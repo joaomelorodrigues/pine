@@ -1861,3 +1861,36 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 		transition: none;
 	}
 }
+
+/* An agent's face (components/agent-face.tsx): the eyes go where --look-x and --look-y say. */
+.agent-face-eyes {
+	transform: translate(var(--look-x, 0), var(--look-y, 0));
+}
+.agent-face-open {
+	transform-box: fill-box;
+	transform-origin: center;
+}
+[data-slot="agent-face"][data-blink] .agent-face-open {
+	transform: scaleY(0.12);
+}
+[data-slot="agent-face"][data-mood="asleep"]:not([data-awake]) .agent-face-open,
+[data-slot="agent-face"][data-awake] .agent-face-shut {
+	display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.agent-face-eyes {
+		transition: transform 120ms ease-out;
+	}
+	[data-slot="agent-face"][data-mood="working"] .agent-face-eyes {
+		transition: transform 500ms ease-in-out;
+	}
+	[data-slot="agent-face"][data-mood="waiting"] {
+		transform-origin: 50% 90%;
+		animation: agent-face-hop 3s ease-in-out infinite;
+	}
+}
+@keyframes agent-face-hop {
+	0%, 18%, 100% { transform: none; }
+	6% { transform: translateY(-9%) scale(0.98, 1.03); }
+	12% { transform: scale(1.04, 0.96); }
+}

@@ -2094,7 +2094,12 @@ export class Store extends Model {
 
 	/** An agent's initials, set at once: one or two characters, such as initials, or "none". */
 	async initialsAgent(id: string, initials: string): Promise<void> {
-		if (!(await this.attempt(() => api.updateAgent(id, { initials })))) return;
+		if (!(await this.attempt(() => api.updateAgent(id, initials !== "none" && this.agent(id)?.shape ? { initials, shape: "none" } : { initials })))) return;
+		this.agents = await this.askAgents().catch(() => this.agents);
+		this.touch();
+	}	/** An agent's shape, set at once: one of `FACES`, which takes its initials away, or "none". */
+	async shapeAgent(id: string, shape: string): Promise<void> {
+		if (!(await this.attempt(() => api.updateAgent(id, shape !== "none" && this.agent(id)?.initials ? { shape, initials: "none" } : { shape })))) return;
 		this.agents = await this.askAgents().catch(() => this.agents);
 		this.touch();
 	}

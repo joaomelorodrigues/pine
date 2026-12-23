@@ -179,6 +179,7 @@ Every key is optional (`{}` is valid). Dotted keys are nested objects. Edit via 
 | `description` | `""` | Fallback summary shown to other agents when `workspace/AGENTS.md` has no non-heading opening paragraph. |
 | `color` | none | Pine app avatar color (`#rrggbb`, stored lowercase). |
 | `initials` | none | Pine app avatar text replacing the initial: 1–2 graphemes (letters, digits, or emoji; no whitespace/control chars; max 32 code units), kept as written. |
+| `shape` | none | Shape of the avatar in the Pine app: `pine`, `acorn`, `mushroom`, `leaf`, `owl`, `sprout`, `log`, `stone`, `mountain`, `cabin`. Wins over `initials`. |
 | `scroll` | `top` | Pine app message scroll: `top` (moves sent message to top) or `follow` (pins to bottom). |
 | `notify` | `true` | Whether Pine app and terminal UI send unfocused/background notifications when this agent finishes, fails, or needs input (`false` mutes this agent — useful for autonomous/background agents that notify via another channel or run silently; toggleable by the agent itself via `set_notifications`, [agents.md](agents.md#background-notifications)). |
 | `workspace` | `agents/<id>/workspace` | Working directory. Auto-created when omitted; an explicit path must already exist. |

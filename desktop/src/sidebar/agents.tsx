@@ -6,6 +6,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { TileBadges } from "@/components/activity-row";
 import { AgentAvatar } from "@/components/agent-avatar";
+import { moodOf } from "@/components/agent-face";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { useCanHover } from "@/components/hover-tooltip";
 import { contextMenu } from "@/components/page-menu";
@@ -120,6 +121,7 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 	const liveCount = s.agentLiveCount(a.id, sessions);
 	const liveTitle = liveCount > 0 ? `\nLive · ${plural(liveCount, "participant")} connected` : "";
 	const liveMark = liveCount > 0 ? <RadioIcon data-slot="agent-live" aria-label={`Live (${plural(liveCount, "participant")} connected)`} className="size-3.5! shrink-0 text-info" /> : null;
+	const mood = a.shape ? moodOf(status, Math.max(0, ...(s.conversations.get(a.id) ?? []).map((c) => c.last ?? 0))) : undefined;
 	const avatarBadges = <TileBadges status={status} size="sm" ringClass="ring-sidebar" />;
 	const isPeer = s.isPeerTarget(a.id);
 	const editing = !isPeer && s.editingAgent?.id === a.id ? s.editingAgent.what : undefined;
@@ -161,17 +163,17 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 	const line = (
 		<SidebarMenu>
 			<SidebarMenuItem {...(inZone ? {} : drop)} className={inZone ? undefined : DROP_TARGET} onContextMenu={(e) => (e.preventDefault(), void menu())}>
-				{!isPeer ? <AgentAvatarPicker agent={a} open={editing === "color"} onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => void s.colorAgent(a.id, c)} onInitials={(i) => void s.initialsAgent(a.id, i)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} /> : null}
+				{!isPeer ? <AgentAvatarPicker agent={a} open={editing === "color"} onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => void s.colorAgent(a.id, c)} onInitials={(i) => void s.initialsAgent(a.id, i)} onShape={(f) => void s.shapeAgent(a.id, f)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} /> : null}
 				{editing === "rename" ? (
 					<div className="flex h-8 items-center gap-2 px-2">
-						<AgentAvatar agent={a} size="sm" />
+						<AgentAvatar agent={a} size="sm" alive mood={mood} />
 						<AgentNameInput id={a.id} className="h-7" onDone={(to) => (s.doneEditingAgent(), to && void s.renameAgent(a.id, to))} />
 					</div>
 				) : (
 					<>
 						{searching && !only ? (
 							<div data-slot="agent-line" className={cn("group/tile flex h-8 items-center gap-2 pr-8 pl-2 text-sm", PAIR_ROOM)}>
-								<AgentAvatar agent={a} size="sm">{avatarBadges}</AgentAvatar>
+								<AgentAvatar agent={a} size="sm" alive mood={mood}>{avatarBadges}</AgentAvatar>
 								{label}
 								{pill}
 							</div>
@@ -198,7 +200,7 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 										title={canHover && s.hoverPreviews ? undefined : `${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}${liveTitle}`}
 										onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}
 									>
-										<AgentAvatar agent={a} size="sm">{avatarBadges}</AgentAvatar>
+										<AgentAvatar agent={a} size="sm" alive mood={mood}>{avatarBadges}</AgentAvatar>
 										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{a.id}</span>
 										{liveMark}
 									</button>
@@ -213,7 +215,7 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 											/>
 										}
 									>
-										<AgentAvatar agent={a} size="sm" className="mr-0.5">{avatarBadges}</AgentAvatar>
+										<AgentAvatar agent={a} size="sm" alive mood={mood} className="mr-0.5">{avatarBadges}</AgentAvatar>
 										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{a.id}</span>
 										{liveMark}
 										{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
@@ -225,13 +227,13 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 							</div>
 						) : only ? (
 							<SidebarMenuButton data-slot="agent-line" data-preview-trigger="sidebar" data-agent={a.id} data-session={only.session} isActive={Boolean(front)} className={cn("group/tile overflow-visible", PAIR_ROOM)} title={canHover && s.hoverPreviews ? undefined : `${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}${liveTitle}`} onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}>
-								<AgentAvatar agent={a} size="sm">{avatarBadges}</AgentAvatar>
+								<AgentAvatar agent={a} size="sm" alive mood={mood}>{avatarBadges}</AgentAvatar>
 								{label}
 								{only.tasks ? <span data-slot="row-time" className="flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}
 							</SidebarMenuButton>
 						) : (
 							<CollapsibleTrigger render={<SidebarMenuButton data-slot="agent-line" className={cn("group/tile overflow-visible", PAIR_ROOM)} title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}${liveTitle}`} />}>
-								<AgentAvatar agent={a} size="sm">{avatarBadges}</AgentAvatar>
+								<AgentAvatar agent={a} size="sm" alive mood={mood}>{avatarBadges}</AgentAvatar>
 								{label}
 							</CollapsibleTrigger>
 						)}

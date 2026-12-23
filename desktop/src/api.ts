@@ -221,6 +221,8 @@ export interface AgentInfo {
 	color?: string;
 	/** What its avatar shows in place of its initial, where it has one: one or two characters, such as initials. */
 	initials?: string;
+	/** The shape of its avatar, where the owner chose one (`FACES`). */
+	shape?: string;
 	/** Where its conversations go when the owner sends a message (`Scroll`). A pine older than it says nothing: top, as it did then. */
 	scroll?: Scroll;
 	/** Whether UIs send notifications when this agent finishes, stops, or needs input while unfocused. Omitted on older daemons (default true). */
@@ -627,6 +629,8 @@ export interface AgentDetail {
 	description: string;
 	color?: string;
 	initials?: string;
+	/** The shape of its avatar, where the owner chose one (`FACES`). */
+	shape?: string;
 	scroll?: Scroll;
 	notify?: boolean;
 	workspace: string;
@@ -1682,6 +1686,8 @@ export interface ShareAgentMeta {
 	id: string;
 	color?: string;
 	initials?: string;
+	/** The shape of its avatar, where the owner chose one (`FACES`). */
+	shape?: string;
 	description?: string;
 }
 
