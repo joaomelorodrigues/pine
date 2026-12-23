@@ -15,6 +15,13 @@
       "source": "abernier/dotagents",
       "sourceType": "github"
     },
+    "pr-evidence": {
+      "commit": "cad1384ad2a56e59d9f27c9d5afb7b6b291d095d",
+      "computedHash": "f8dcb3c6b82ae5218189f56b7bcff5719b4cb7f5860a98385492a16cbc33feec",
+      "skillPath": "shared/skills/pr-evidence/SKILL.md",
+      "source": "abernier/dotagents",
+      "sourceType": "github"
+    },
     "ui-mockup": {
       "commit": "0f8a5e8c665146387284f20dd8c12deb109d16ac",
       "computedHash": "23aed0646762f23b314ecfd83cd97a18bab13f80f6c9163efc22e5cbb9f42cbb",

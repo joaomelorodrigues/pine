@@ -37,6 +37,7 @@ Thumbs.db
 # Pinned external skills restored on demand from skills-lock.json (`npx skills install`)
 /.agents/skills/branchstat
 /.agents/skills/device-reel
+/.agents/skills/pr-evidence
 /.agents/skills/ui-mockup
 
 # mattpocock-skills: each contributor's own specs and tickets (docs/agents/issue-tracker.md); no

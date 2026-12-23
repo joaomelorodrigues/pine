@@ -52,4 +52,4 @@ Reply concisely with:
 - Runtime path used (`pine-driver` `preview`/`electron`, CLI, HTTP, mobile, etc.).
 - Scenarios verified and outcomes (including `0 console/page errors` for UI).
 - Confirmation that the `.scratch/` script was deleted and PR `## Evidence` updated (if a PR exists).
-- If the diff includes visible UI changes and `## Evidence` has no captures, `<!-- pr-reel -->`, or `no-visual-change` yet, add a one-line reminder to run `/skill:pr-evidence` or `/skill:pr-reel` (do not run them automatically).
+- If the diff includes visible UI changes and `## Evidence` has no captures, `<!-- pr-reel -->`, or `no-visual-change` yet, add a one-line reminder to attach clean UI captures (or run `/skill:pr-evidence` — restore via `npm run skills:install` if absent — or `/skill:pr-reel`; do not run them automatically).
