@@ -28,3 +28,7 @@ substitute `<branch>`.
 
 - **Door:** <!-- Two-way (easy to revert) or One-way (hard to reverse, e.g. schema/data/protocol change) -->
 - **Blast Radius:** <!-- Low / Medium / High — one line on scope and potential impact -->
+
+## Model
+
+<!-- Required: exact AI model, version, and reasoning effort used to produce this PR (e.g. `claude-opus-4-6` (effort: high), `gpt-5.4` (effort: xhigh), optionally with the harness/tool), or `none` if written without AI. -->

@@ -37,6 +37,6 @@ Optional contributor/agent skills pinned in `skills-lock.json` (`branchstat`, `d
 
 ## Pull requests
 
-- Target `next` and fill out [.github/pull_request_template.md](.github/pull_request_template.md).
+- Target `next` and fill out [.github/pull_request_template.md](.github/pull_request_template.md), including `## Model` (exact AI model, version, and reasoning effort used, or `none` if written without AI).
 - For visible UI changes, include clean before/after captures on fixture data.
 - Read [TESTS.md](TESTS.md) before adding tests: keep changes focused and avoid browser/timing-race tests.
