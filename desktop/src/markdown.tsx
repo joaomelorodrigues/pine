@@ -152,8 +152,8 @@ const textOf = (node: Node | { type: string; value?: string; children?: unknown[
 
 /**
  * What makes a link without an href one all the same. A click opens it in the conversation's browser (a web
- * page) or the owner's own (an address on this computer, or with ⌘, Ctrl or ⌥ held); the right button offers
- * both. Enter, once it has the focus, opens it as a plain click does; it takes the focus in the order of the
+ * page) or the owner's own (where agents use that one, for an address on this computer, or with ⌘, Ctrl or ⌥
+ * held); the right button offers both. Enter, once it has the focus, opens it as a plain click does; it takes the focus in the order of the
  * page, with the stock focus ring. See `store.openLink`.
  */
 function linkHandlers(url: string, where: Where | undefined) {

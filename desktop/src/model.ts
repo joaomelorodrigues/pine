@@ -1010,6 +1010,8 @@ export class Store extends Model {
 	toolCalls: ToolCallsMode = "standard";
 	/** Whether ghost follow-up reply suggestions are enabled (`defaults.replySuggestions`). */
 	replySuggestions = true;
+	/** Whether agents browse in the owner's own browser (`defaults.browser`): links of an answer open there too. */
+	ownBrowser = false;
 	platform = "darwin";
 	/** Whether there is a "this computer" whose pine the app can use: not under a bridge that only reaches other machines (`AppState.local`). */
 	local = true;
@@ -1956,14 +1958,15 @@ export class Store extends Model {
 
 	/**
 	 * A link of an answer, clicked. A page on the web opens in the conversation's browser, beside
-	 * it, where the agent sees the same page. An address on this computer or the local network goes
+	 * it, where the agent sees the same page, or in the owner's own browser where that is the one agents
+	 * use (`ownBrowser`). An address on this computer or the local network goes
 	 * to the owner's own browser: in the conversation's it would be allowed to the agent, and a
 	 * link's words may come from a page the agent read. The link's menu opens it there on purpose
 	 * (`inPine`). `outside` is the owner's own browser, asked for.
 	 */
 	openLink(agent: string, session: string | undefined, url: string, how: "click" | "inPine" | "outside" = "click"): void {
 		const tab = this.answerTab(agent, session);
-		if (how === "outside" || !tab || (how === "click" && localAddress(url))) return void bridge.open(url);
+		if (how === "outside" || !tab || (how === "click" && (this.ownBrowser || localAddress(url)))) return void bridge.open(url);
 		if (this.active !== tab) this.activate(tab);
 		void this.showInBrowser(tab, url);
 	}
@@ -3255,8 +3258,10 @@ export class Store extends Model {
 		const mode = now === "compact" || now === "extended" ? now : "standard";
 		const replyNow = list.find((s) => s.key === "defaults.replySuggestions")?.now;
 		const replySuggestions = replyNow !== "false";
-		if (mode === this.toolCalls && replySuggestions === this.replySuggestions) return;
+		const ownBrowser = list.find((s) => s.key === "defaults.browser")?.now === "chrome";
+		if (mode === this.toolCalls && replySuggestions === this.replySuggestions && ownBrowser === this.ownBrowser) return;
 		this.toolCalls = mode;
+		this.ownBrowser = ownBrowser;
 		this.replySuggestions = replySuggestions;
 		this.touch();
 	}
@@ -13029,7 +13034,7 @@ export class Store extends Model {
 		}
 		if (e.topic === "pine/git-remote") return void this.refreshGit();
 		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.refreshSkills());
-		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "defaults.replySuggestions" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
+		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "defaults.replySuggestions" || p.key === "defaults.browser" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
 		if (e.topic === "pine/agents") return void this.refreshAgents();
 		if (e.topic === "pine/sidebar") return void this.refreshSidebar();
 		if (e.topic === "pine/shares") return void this.refreshShares();
