@@ -16,6 +16,7 @@ import {
 	formatCompilationPreviewMarkdown,
 	normalizeReelQuality,
 	predictNextReleaseTag,
+	resolvePrCardCopy,
 	upsertCompilationPreviewInNextMd,
 } from "./preview-next-compilation.mjs";
 
@@ -635,6 +636,91 @@ test("preview-tier reels are listed by --list-pending-upgrades, defer P3 compile
 		assert.match(mdMax, /1080p60 MP4/);
 		assert.match(mdMax, /`max` \(release-ready\)/);
 		assert.equal(typeof evaluatePreviewCompilationStatus, "function");
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("resolvePrCardCopy prefers explicit cardTitle/cardSubtitle and invalidates stale compilations on edit", () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-preview-card-copy-"));
+	try {
+		const mp4 = path.join(tmp, "dtcg.mp4");
+		fs.writeFileSync(mp4, Buffer.alloc(2048, 7));
+		const outMp4 = path.join(tmp, "next-compilation.mp4");
+		fs.writeFileSync(outMp4, Buffer.alloc(4096, 9));
+		fs.writeFileSync(`${outMp4}.chapters.json`, JSON.stringify({ chapters: [], chaptersText: "" }));
+		const fp = computeFileFingerprint(mp4);
+
+		const entry = {
+			status: "done",
+			quality: "max",
+			title: "feat(design): full W3C DTCG 2025.10 (Format, Color, Resolver), theme modes, and Style token binding",
+			cardTitle: "dtcg tokens & theme modes",
+			cardSubtitle: "w3c dtcg 2025.10 resolver and live style token binding",
+			localMp4: mp4,
+			direction: "swiss-flat",
+			look: "paper",
+			palette: "pmndre",
+		};
+		assert.deepEqual(resolvePrCardCopy(entry, null, "", 675), {
+			title: "dtcg tokens & theme modes",
+			subtitle: "w3c dtcg 2025.10 resolver and live style token binding",
+			kicker: "design",
+			surface: "design",
+		});
+
+		const collected = collectUnreleasedReels({
+			state: { processedPrs: { 675: entry } },
+			commits: [{ prNumber: 675, subject: `${entry.title} (#675)` }],
+		});
+		assert.equal(collected.clips.length, 1);
+		assert.equal(collected.clips[0].title, "dtcg tokens & theme modes");
+		assert.equal(collected.clips[0].subtitle, "w3c dtcg 2025.10 resolver and live style token binding");
+		assert.equal(collected.clips[0].kicker, "design");
+
+		const staleMeta = {
+			tag: "v0.102.0",
+			quality: "max",
+			pendingMaxUpgradePrs: [],
+			prs: [675],
+			direction: "swiss-flat",
+			look: "paper",
+			palette: "pmndre",
+			format: "16:9-hd",
+			fps: 60,
+			outputPath: outMp4,
+			clips: [
+				{
+					prNumber: 675,
+					title: "full W3C DTCG 2025.10 (Format, Color, Resolver), theme modes, and Style token binding",
+					subtitle: "",
+					quality: "max",
+					localPath: mp4,
+					fingerprint: fp.fingerprint,
+				},
+			],
+		};
+
+		const reuse = canReusePreviewCompilation(staleMeta, {
+			tag: "v0.102.0",
+			prs: [675],
+			state: { processedPrs: { 675: entry } },
+		});
+		assert.equal(reuse.reusable, false);
+		assert.ok(reuse.reasons.some((r) => /card title changed/i.test(r)));
+
+		const evalStale = evaluatePreviewCompilationStatus(staleMeta, { tag: "v0.102.0", collected });
+		assert.equal(evalStale.finalCompilationCurrent, false);
+		assert.equal(evalStale.nextAction, "compile-final");
+		assert.ok(evalStale.reasons.some((r) => /card copy changed/i.test(r)));
+
+		const freshMeta = {
+			...staleMeta,
+			clips: [{ ...staleMeta.clips[0], title: entry.cardTitle, subtitle: entry.cardSubtitle }],
+		};
+		const evalFresh = evaluatePreviewCompilationStatus(freshMeta, { tag: "v0.102.0", collected });
+		assert.equal(evalFresh.finalCompilationCurrent, true);
+		assert.equal(evalFresh.nextAction, "idle");
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
