@@ -4,6 +4,7 @@ import { Logo } from "@/components/logo";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { isHex, onColor } from "../theme.ts";
+import { AgentFace, type FaceMood, faceOf } from "./agent-face.tsx";
 
 /**
  * An agent's initial on the stock avatar, or its initials where it has some (`initials`: one or two characters,
@@ -13,6 +14,7 @@ import { isHex, onColor } from "../theme.ts";
  * icon's own slot inside a compact row or menu item. The main agent's mark is half the avatar wherever it
  * stands: `!`, since a sidebar button sizes every svg inside it (`[&_svg]:size-4`); initials the owner gave
  * it take the mark's place, as they take the initial's for any other agent.
+ * With a `shape` it is a face in that shape instead (`AgentFace`), without eyes at `xs`: there is no room for them.
  */
 type AgentAvatarProps = {
 	/** Avatar size (`xs` matches a 16px icon slot; `sm`, `default` and `lg` are stock `Avatar`'s). */
@@ -21,12 +23,15 @@ type AgentAvatarProps = {
 	className?: string;
 	/** Drawn over the avatar: a stock `AvatarBadge`. */
 	children?: ReactNode;
+	/** What its eyes say, and whether they follow the pointer. Only for one with a shape. */
+	mood?: FaceMood;
+	alive?: boolean;
 	/** Named for a reader where no text beside it names the agent. */
 	"aria-label"?: string;
 } & (
 	| {
 		/** The agent to draw. */
-		agent: { id: string; color?: string; /** What it shows in place of its initial. */ initials?: string; /** The main agent: pine's mark in place of its initial. */ main?: boolean };
+		agent: { id: string; color?: string; /** What it shows in place of its initial. */ initials?: string; /** The shape the owner chose for it (`FACES`). */ shape?: string; /** The main agent: pine's mark in place of its initial. */ main?: boolean };
 		skeleton?: false;
 	}
 	/** While the agent is not known yet: a circle at the avatar's size, from stock Skeleton. */
@@ -49,14 +54,22 @@ const FALLBACK_RADII = {
 	lg: "rounded-[10px]",
 } as const;
 
-export function AgentAvatar({ agent, size = "default", className, skeleton, children, "aria-label": label }: AgentAvatarProps) {
+export function AgentAvatar({ agent, size = "default", className, skeleton, children, mood, alive, "aria-label": label }: AgentAvatarProps) {
 	// The same sizes as the avatar itself (size-4, size-6, size-8, size-10), so nothing moves when the agent lands.
 	if (skeleton || !agent) return <Skeleton className={cn("shrink-0", FALLBACK_RADII[size], SIZES[size], className)} />;
 	const color = isHex(agent.color) ? agent.color.toLowerCase() : undefined;
 	const initials = typeof agent.initials === "string" && agent.initials.trim() ? agent.initials.trim() : undefined;
+	const face = faceOf(agent.shape);
 	// Two wide glyphs need less than half the diameter each. Keep the badge outside the clipped fallback.
 	const pair = initials && /[^a-z0-9]/i.test(initials) && [...graphemes.segment(initials)].length === 2;
 	const style = color ? ({ "--agent": color, "--agent-on": onColor(color) } as CSSProperties) : undefined;
+	if (face)
+		return (
+			<Avatar size={size === "xs" ? "sm" : size} data-agent={agent.id} className={cn("rounded-none after:hidden", size === "xs" && "data-[size=sm]:size-4", className)} role={label ? "img" : undefined} aria-label={label}>
+				<AgentFace shape={face} mood={mood} alive={alive} eyes={size !== "xs"} className={cn("size-full!", color ? "text-(--agent)" : agent.main ? "text-foreground" : "text-muted-foreground")} style={{ ...style, "--face-eyes": color ? onColor(color) : "var(--background)" } as CSSProperties} />
+				{children}
+			</Avatar>
+		);
 	return (
 		<Avatar size={size === "xs" ? "sm" : size} data-agent={agent.id} className={cn(RADII[size], size === "xs" && "data-[size=sm]:size-4", pair && "@container", className)} role={label ? "img" : undefined} aria-label={label}>
 			<AvatarFallback style={style} className={cn("min-w-0 overflow-hidden whitespace-nowrap", FALLBACK_RADII[size], size === "xs" && "group-data-[size=sm]/avatar:text-[10px]", pair && "text-[min(0.875rem,40cqi)]! leading-none", color && "bg-(--agent) text-(--agent-on)")}>

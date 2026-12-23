@@ -14,7 +14,7 @@ const avatarButton = (id: string) => <Button variant="ghost" size="icon" classNa
 
 /** The avatar of an agent in coral, open: None, the presets drawn as its avatar would be, Other, and its initials. */
 export const ColorPicker: Story = {
-	args: { agent: { id: "scout", color: "#e0805a" }, onChange: fn(), onInitials: fn(), trigger: avatarButton("scout"), open: true },
+	args: { agent: { id: "scout", color: "#e0805a" }, onChange: fn(), onInitials: fn(), onShape: fn(), trigger: avatarButton("scout"), open: true },
 	render: (args) => {
 		const [color, setColor] = useState(args.agent.color);
 		const [initials, setInitials] = useState(args.agent.initials);
@@ -28,7 +28,7 @@ export const ColorPicker: Story = {
 
 /** An agent with an emoji for its avatar: the presets show it, and None beside the field takes it away. */
 export const InitialsPicker: Story = {
-	args: { agent: { id: "scout", color: "#e0805a", initials: "🦊" }, onChange: fn(), onInitials: fn(), trigger: avatarButton("scout"), open: true },
+	args: { agent: { id: "scout", color: "#e0805a", initials: "🦊" }, onChange: fn(), onInitials: fn(), onShape: fn(), trigger: avatarButton("scout"), open: true },
 	render: (args) => (
 		<AgentAvatarPicker {...args}>
 			<AgentAvatar agent={args.agent} />
@@ -43,7 +43,7 @@ export const LongAgentName: Story = {
 
 /** An agent without a color of its own: None is chosen, and Other shows a neutral grey. */
 export const ColorPickerNone: Story = {
-	args: { agent: { id: "main" }, onChange: fn(), onInitials: fn(), trigger: avatarButton("main"), open: true },
+	args: { agent: { id: "main" }, onChange: fn(), onInitials: fn(), onShape: fn(), trigger: avatarButton("main"), open: true },
 	render: (args) => (
 		<AgentAvatarPicker {...args}>
 			<AgentAvatar agent={args.agent} />
@@ -53,12 +53,12 @@ export const ColorPickerNone: Story = {
 
 /** The name made editable, as a click on it on the agent's page or Rename in the side bar does. */
 export const NameInput: Story = {
-	args: { agent: { id: "scout" }, onChange: fn(), onInitials: fn(), trigger: avatarButton("scout") },
+	args: { agent: { id: "scout" }, onChange: fn(), onInitials: fn(), onShape: fn(), trigger: avatarButton("scout") },
 	render: () => <AgentNameInput id="scout" className="max-w-60" onDone={fn()} />,
 };
 
 /** A name that cannot be an agent's id ("-" first) is marked, and leaving the field sends nothing. */
 export const NameInputInvalid: Story = {
-	args: { agent: { id: "scout" }, onChange: fn(), onInitials: fn(), trigger: avatarButton("scout") },
+	args: { agent: { id: "scout" }, onChange: fn(), onInitials: fn(), onShape: fn(), trigger: avatarButton("scout") },
 	render: () => <AgentNameInput id="-scout" className="max-w-60" onDone={fn()} />,
 };

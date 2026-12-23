@@ -593,7 +593,7 @@ function NeedsYou({ pick }: { pick: (s: Sel) => void }) {
 				<Item key={j.id} size="xs" className="py-1">
 					<ItemContent className="min-w-0">
 						<ItemTitle className="w-full min-w-0">
-							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, main: store.agent(j.agent)?.main }} size="xs" />
+							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, shape: store.agent(j.agent)?.shape, main: store.agent(j.agent)?.main }} size="xs" />
 							<button type="button" className="truncate text-start" onClick={() => pick({ k: "job", id: j.id })}>
 								<b>{j.agent}</b> asks you: {j.ask!.summary}
 							</button>
@@ -608,7 +608,7 @@ function NeedsYou({ pick }: { pick: (s: Sel) => void }) {
 				<Item key={j.id} size="xs" className="py-1">
 					<ItemContent className="min-w-0">
 						<ItemTitle className="w-full min-w-0">
-							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, main: store.agent(j.agent)?.main }} size="xs" />
+							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, shape: store.agent(j.agent)?.shape, main: store.agent(j.agent)?.main }} size="xs" />
 							<button type="button" className="truncate text-start" onClick={() => pick({ k: "job", id: j.id })}>
 								<b>{j.agent}</b> asks you {j.questions === 1 ? "a question" : `${j.questions} questions`}
 							</button>
@@ -705,7 +705,7 @@ function AgentDetailLive({ id, now, pick }: { id: string; now: number; pick: (s:
 	return (
 		<>
 			<div className="flex items-center gap-2">
-				<AgentAvatar agent={{ id, color: colorOf(id), initials: store.agent(id)?.initials, main: store.agent(id)?.main }} size="sm" />
+				<AgentAvatar agent={{ id, color: colorOf(id), initials: store.agent(id)?.initials, shape: store.agent(id)?.shape, main: store.agent(id)?.main }} size="sm" />
 				<span className="min-w-0 text-sm font-medium">{id}</span>
 				{a.main ? <Badge variant="secondary">main</Badge> : null}
 				<ModeBadge mode={a.mode} />
@@ -852,7 +852,7 @@ function JobDetail({ j, now, pick }: { j: Job; now: number; pick: (s: Sel) => vo
 	return (
 		<>
 			<div className="flex items-center gap-2">
-				<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, main: store.agent(j.agent)?.main }} size="sm" />
+				<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, shape: store.agent(j.agent)?.shape, main: store.agent(j.agent)?.main }} size="sm" />
 				<span className="min-w-0 flex-1 text-sm font-medium">{j.label || "(no text)"}</span>
 				<Button variant="outline" size="xs" data-action="open" onClick={() => openJob(j)}><ExternalLinkIcon data-icon="inline-start" />Open</Button>
 				<Button variant="ghost" size="icon-xs" aria-label="Back to activity" data-action="back" onClick={() => pick(undefined)}><XIcon /></Button>
