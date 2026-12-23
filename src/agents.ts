@@ -76,6 +76,7 @@ import { Goals } from "./goals.ts";
 import { Swarms } from "./swarm.ts";
 import { BtwManager, type BtwLiveActivity, type BtwMessage, type BtwSnapshot } from "./btw.ts";
 import { INTRODUCE, introducedKey, ONBOARDED_KEY } from "./hatch.ts";
+import { ABOUT_PARAM, commandDetails } from "./command-facts.ts";
 import { BACKGROUND_HELP, BACKGROUND_NOT_HERE, BACKGROUND_PARAM, backgroundRefused, endedLabel, endedNotice, endedReport, parseProgressStream, startedText, tailOf, terminalNotice, terminalReport, type TerminalRun, TIMEOUT_HINT, TIMEOUT_HINT_FOREGROUND } from "./background.ts";
 import { BASH_DEFAULT_TIMEOUT_SEC, formatShellSeconds, runShellCommand } from "./shell.ts";
 import { Snapshots } from "./snapshots.ts";
@@ -11643,7 +11644,7 @@ export class AgentManager {
 				const bashProps = {
 					...(bash.parameters as any).properties,
 					timeout: Type.Optional(Type.Number({ description: `Timeout in seconds (default ${Math.min(BASH_DEFAULT_TIMEOUT_SEC, agent.bashTimeoutSec)})` })),
-					...(offerBackground ? { background: Type.Optional(Type.Boolean({ description: BACKGROUND_PARAM })) } : {}),
+					...(offerBackground ? { background: Type.Optional(Type.Boolean({ description: BACKGROUND_PARAM })), description: Type.Optional(Type.String({ description: ABOUT_PARAM })) } : {}),
 				};
 				pi.registerTool({
 					...bash,
@@ -12339,7 +12340,7 @@ export class AgentManager {
 				if (why) {
 					if (lone) return { block: true, reason: `${tool}${subject ? ` (${truncate(subject, 120)})` : ""} was not done. ${SUBAGENT_CANNOT_ASK}` };
 					const summary = `${tool}${subject ? `: ${subject}` : ""}\n${truncate(JSON.stringify(input), 1200)}`;
-					const details = toolApprovalDetails(tool, input, subject);
+					const details = tool === "bash" ? commandDetails(input) : toolApprovalDetails(tool, input, subject);
 					const decision = await this.askApproval(agent, live, run, { agent: agent.id, task: run.task.id, root: run.task.meta.root ?? run.task.id, tool, summary, details, why: why!, remember, persist, critical }, ctx?.signal);
 					if (!decision.allow) return { block: true, reason: `not approved (${decision.by}). Do not retry; tell the user what you wanted to do and why.` };
 					if (decision.persist && persist) {

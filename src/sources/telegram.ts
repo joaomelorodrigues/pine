@@ -408,7 +408,7 @@ export default async function telegram(source: SourceApi): Promise<void> {
 			const action = (() => {
 				const d = r.details;
 				if (!d) return truncate(String(r.summary), 1200);
-				if (r.tool === "bash" && d.code) return `bash: ${truncate(String(d.code), 500)}`;
+				if (r.tool === "bash" && d.code) return [...(d.said ? [`${d.said} (${r.agent}'s own words)`] : []), ...(d.does ? [`pine sees: ${d.does}`] : []), `bash: ${truncate(String(d.code), 500)}`].join("\n");
 				const lines: string[] = [];
 				if (d.headline) lines.push(String(d.headline));
 				if (Array.isArray(d.facts)) for (const f of d.facts) lines.push(`${f.label}: ${f.value}`);

@@ -216,6 +216,8 @@ The bundled browser blocks private and local addresses by default through its gu
 
 ### 5. Approvals
 
+For a shell command the request shows what the agent says it is for (marked as the agent's own words), a few words of pine's on what it sees in the command (deletes files, publishes to Git, installs software), and the command. Both only explain: they decide nothing, and what a script does inside is not seen.
+
 Approvals are delivered with structured facts via TUI/Desktop dialogs (batched per turn), Telegram buttons (one per request; agent-owned bots show only their own), or CLI (`pine approvals`, `pine approve <id> [--always] [--persist]`, `pine deny <id>`).
 
 - **Allow once** (`a`/`y`): approves this call (or the scoped grant when the dialog says so, e.g. a folder or app for this conversation).

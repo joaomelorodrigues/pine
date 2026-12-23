@@ -377,6 +377,10 @@ export interface ApprovalFact {
 
 export interface ApprovalDetails {
 	headline: string;
+	/** What the agent itself says the call is for: its words, which nobody checked. */
+	said?: string;
+	/** What pine sees that a command does, in a few plain words. */
+	does?: string;
 	facts?: ApprovalFact[];
 	code?: string;
 	more?: { label: string; text: string; mono?: boolean };

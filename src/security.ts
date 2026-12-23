@@ -866,6 +866,10 @@ export interface ApprovalFact {
 export interface ApprovalDetails {
 	/** Short, plain one-line description of what is being approved. */
 	headline: string;
+	/** What the agent itself says the call is for. A UI shows it as the agent's words: nobody checked it. */
+	said?: string;
+	/** What pine sees that a command does, in a few plain words (`commandDoes`). */
+	does?: string;
 	/** Key facts the owner needs to decide. */
 	facts?: ApprovalFact[];
 	/** Exact command or short code snippet shown inline in a code block. */
@@ -878,15 +882,16 @@ export interface ApprovalDetails {
 function clipDetails(d?: ApprovalDetails): ApprovalDetails | undefined {
 	if (!d) return undefined;
 	const headline = truncate(String(d.headline ?? "").replace(/\s+/g, " ").trim(), 300);
+	const said = d.said ? truncate(String(d.said).replace(/\s+/g, " ").trim(), 240) : undefined;
 	const facts = d.facts
 		?.map((f) => ({ label: truncate(String(f.label ?? "").trim(), 48), value: truncate(String(f.value ?? "").trim(), 400), ...(f.mono ? { mono: true as const } : {}) }))
 		.filter((f) => f.label && f.value)
 		.slice(0, 12);
-	const code = d.code?.trim() ? truncate(d.code, 1500) : undefined;
+	const code = d.code?.trim() ? truncate(d.code, 6000) : undefined;
 	const moreText = d.more?.text?.trim();
 	const more = moreText ? { label: truncate(String(d.more?.label ?? "Details").trim() || "Details", 48), text: truncate(moreText, 4000), ...(d.more?.mono ? { mono: true as const } : {}) } : undefined;
 	if (!headline && !facts?.length && !code && !more) return undefined;
-	return { headline, ...(facts?.length ? { facts } : {}), ...(code ? { code } : {}), ...(more ? { more } : {}) };
+	return { headline, ...(said ? { said } : {}), ...(d.does ? { does: truncate(d.does, 300) } : {}), ...(facts?.length ? { facts } : {}), ...(code ? { code } : {}), ...(more ? { more } : {}) };
 }
 
 const SHORT_FACT_MAX = 140;

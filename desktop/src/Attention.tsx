@@ -34,7 +34,7 @@ import { SideSheet } from "@/components/side-sheet";
 import { useAnimatedPresence } from "@/hooks/use-animated-presence";
 import type { Approval, KeptQuestion } from "./api.ts";
 import { useTabStrip } from "@/hooks/use-tab-strip";
-import { ApprovalBody, labelParts, Why } from "./ApprovalDialog.tsx";
+import { ApprovalBody, labelParts } from "./ApprovalDialog.tsx";
 import { approvalHeadline } from "./approval-view.ts";
 import {
 	type AttentionFilter,
@@ -55,15 +55,6 @@ function expiresText(expires?: number): string | undefined {
 	if (secs < 60) return `${secs}s left`;
 	const mins = Math.ceil(secs / 60);
 	return `${mins}m left`;
-}
-
-/** Shared explanation of why pine asks and what each yes covers. */
-function WhyLines({ req }: { req: Approval }) {
-	return (
-		<div className="flex flex-col gap-1 text-xs text-muted-foreground">
-			<Why req={req} />
-		</div>
-	);
 }
 
 /** Single-line preview for collapsed drawer rows and the trigger hover overview. */
@@ -631,7 +622,6 @@ function DrawerRow({
 									</AlertDescription>
 								</Alert>
 							) : null}
-							<WhyLines req={req} />
 							<ItemFooter className="flex-wrap items-center justify-end gap-2">
 								{left ? <span className="mr-auto text-xs text-muted-foreground tabular-nums">{left}</span> : null}
 								<Button size="sm" variant="destructive" data-action="deny" onClick={() => void store.decide(req.id, false)}>
