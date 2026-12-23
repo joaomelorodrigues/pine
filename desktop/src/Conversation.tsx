@@ -606,11 +606,14 @@ function OwnerTurnDetails({
 	);
 }
 
-/** The owner's bubble, in the color of the agent they talk to where it has one, and in the theme's own otherwise. It follows a change of that color. */
-function OwnerBubble({ agent, ...props }: { agent?: string } & ComponentProps<typeof Bubble>) {
+/** The brand color for the owner's messages: that of the agent they talk to where it has one, and else the theme's own. It follows a change of that color. */
+function useAgentPrimary(agent: string | undefined): CSSProperties | undefined {
 	const color = useSyncExternalStore(store.subscribe, () => (agent ? store.agent(agent)?.color : undefined));
-	const style = isHex(color) ? ({ "--primary": color, "--primary-foreground": onColor(color) } as CSSProperties) : undefined;
-	return <Bubble align="end" variant={store.chatStyle === "bubbles" ? "default" : "muted"} style={style} {...props} />;
+	return isHex(color) ? ({ "--primary": color, "--primary-foreground": onColor(color) } as CSSProperties) : undefined;
+}
+
+function OwnerBubble({ agent, ...props }: { agent?: string } & ComponentProps<typeof Bubble>) {
+	return <Bubble align="end" variant={store.chatStyle === "bubbles" ? "default" : "muted"} style={useAgentPrimary(agent)} {...props} />;
 }
 
 /** On the brand color what is muted or linked keeps to the ink on it. */
@@ -2497,6 +2500,7 @@ function StickyUserOverlay({
 	status?: StickyUserStatus;
 }) {
 	const { scrollToMessage } = useChatScroll();
+	const primary = useAgentPrimary(tab.agent);
 	const onJump = () => {
 		const id = String(anchorId);
 		scrollToMessage(id, { align: "start", behavior: "smooth" });
@@ -2511,6 +2515,7 @@ function StickyUserOverlay({
 		<LightboxGroupProvider groupId={`sticky:${anchorId}`}>
 			<StickyUserTurn
 				bubbles={store.chatStyle === "bubbles"}
+				style={primary}
 				text={item.text}
 				images={item.images}
 				files={item.files}
