@@ -8,7 +8,7 @@ import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInf
 import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
-import type { Reaction } from "../../src/reactions.ts";
+import type { Reaction, ReactionPart } from "../../src/reactions.ts";
 
 export interface ReleaseHighlight {
 	prNumber?: number;
@@ -1172,7 +1172,8 @@ export const api = {
 	},
 	/** None from an older pine, which has no such route. */
 	reactions: (agent: string, session: string): Promise<Reaction[]> => get<Reaction[]>(`${a(agent)}/reactions${s(session)}`).catch(() => []),
-	react: (agent: string, session: string, task: number, part: Reaction["part"], emoji: string | null) => post<Reaction[]>(`${a(agent)}/reactions`, { session, task, part, emoji }),
+	react: (agent: string, session: string, task: number, part: ReactionPart, emoji: string | null) =>
+		post<Reaction[]>(`${a(agent)}/reactions`, { session, task, part, emoji }),
 	addBookmark: (agent: string, session: string, mark: NewBookmark) => post<Bookmark>(`${a(agent)}/bookmarks`, { session, action: "add", ...mark }),
 	removeBookmark: (agent: string, session: string, id: string) => post<{ removed: boolean }>(`${a(agent)}/bookmarks`, { session, action: "remove", id }),
 	/** Hands a conversation to another agent: a copy for that agent, and the original removed. Not an agent's own one. */
@@ -1573,6 +1574,8 @@ export const api = {
 		post<{ ok: boolean; answer?: string; taskId?: number }>("/shares/remote/run-local", { id, agent, text, wait: false }),
 	remoteShareTyping: (id: string, active: boolean) => post<{ ok: boolean }>("/shares/remote/typing", { id, active }),
 	remoteShareSeen: (id: string, taskId: number) => post<{ ok: boolean }>("/shares/remote/seen", { id, taskId }),
+	remoteShareReact: (id: string, task: number, part: ReactionPart, emoji: string | null) =>
+		post<{ ok: boolean; reactions?: Reaction[] }>("/shares/remote/react", { id, task, part, emoji }),
 	remoteShareLeave: (id: string) => post<{ ok: boolean }>("/shares/remote/leave", { id }),
 	remoteShareProfile: (displayName: string) => post<{ displayName: string }>("/shares/remote/profile", { displayName }),
 };

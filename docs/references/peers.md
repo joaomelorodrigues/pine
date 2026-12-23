@@ -36,8 +36,8 @@ needed, and **Settings > Pair** stays strictly for your own machines.
 
 | Mode (`role`) | What the recipient gets |
 |---|---|
-| `viewer` | Live read-only view of this conversation (`share.snapshot`, `share.media`, `share.event`). Opens as a guest tab under **Live · Shared with you** in Pine, or in any browser. |
-| `chat` | Live shared chat room (`share.post`, `share.ask`, `share.agent_join`, `share.post_agent`, `share.upload_media`, `share.typing`, `share.seen`). Guests can chat directly, `@` any agent participating in the room (sandboxed and read-only, 30 direct requests/hour), and in Pine `@` their own local agents into the room so everyone can talk to them too. |
+| `viewer` | Live read-only view of this conversation (`share.snapshot`, `share.media`, `share.event`, `share.reactions`). Opens as a guest tab under **Live · Shared with you** in Pine, or in any browser. |
+| `chat` | Live shared chat room (`share.post`, `share.react`, `share.ask`, `share.agent_join`, `share.post_agent`, `share.upload_media`, `share.typing`, `share.seen`). Guests can chat directly, react to messages (room UI only, never sent to the owner's `<pine-note>`), `@` any agent participating in the room (sandboxed and read-only, 30 direct requests/hour), and in Pine `@` their own local agents into the room so everyone can talk to them too. |
 
 Every agent stays scoped to the room:
 - Your session's agent is in the room automatically. Mentioning another local agent (like `@cad`) adds it to the room roster for guests as well. Uninvited agents on your machine stay closed (`forbidden`).

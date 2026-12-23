@@ -262,6 +262,8 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			roomContext: (agentId, session) => agents.roomContextForGuest(agentId, session),
 			roomImageRefs: (agentId, session, o) => agents.recentRoomImageRefs(agentId, session, o),
 			postGuestMessage: (o) => agents.postGuestMessage(o),
+			reactionsOf: (agentId, session) => agents.reactionsOf(agentId, session),
+			guestReact: (o) => agents.guestReact(o),
 			resetRoomChain: (agentId, session) => agents.resetRoomChain(agentId, session),
 			onGuestRoomMessage: (o) =>
 				agents.fanOutAmbientRoomAgents(o.agent, o.session, o.text, {

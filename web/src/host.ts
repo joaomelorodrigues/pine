@@ -825,6 +825,9 @@ export function webBridge(deps: WebBridgeDeps) {
 		},
 		guestShareTyping: async () => undefined,
 		guestShareSeen: async () => undefined,
+		guestShareReact: async () => {
+			throw new Error("Guest reactions are only available in a shared conversation.");
+		},
 		/**
 		 * The network is back, the window regained focus, or visibility changed:
 		 * - When hidden, record when hiding started and wake reconnect loops so they park.

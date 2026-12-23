@@ -1766,6 +1766,16 @@ export class HttpServer {
 						this.remoteShares.sendSeen(body.id, body.taskId);
 						return send(200, { ok: true });
 					}
+					if (url.pathname === "/shares/remote/react") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string" || typeof body.task !== "number" || (body.part !== "prompt" && body.part !== "answer")) {
+							throw new HttpError(400, "id, task, and part required");
+						}
+						const emoji = body.emoji === null ? null : typeof body.emoji === "string" ? body.emoji : undefined;
+						if (emoji === undefined) throw new HttpError(400, "emoji or null required");
+						const reactions = await this.remoteShares.react(body.id, body.task, body.part, emoji);
+						return send(200, { ok: true, reactions });
+					}
 				} catch (err) {
 					if (err instanceof PeerError) {
 						const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;

@@ -19,6 +19,7 @@ import {
 	SHARE_MEDIA_PREFIX,
 } from "../src/live-links.ts";
 import { RemoteShareManager } from "../src/remote-shares.ts";
+import { publicReactions, withReaction, type Reaction } from "../src/reactions.ts";
 import {
 	DEFAULT_SHARE_ASK_RATE,
 	DEFAULT_SHARE_MSG_RATE,
@@ -126,6 +127,7 @@ function fixture() {
 	const createdInvites: Array<{ id: string; role: string; hasRawSecret: boolean }> = [];
 	const joinedGrants: Array<{ id: string; role: string }> = [];
 	const extraRoomHostAgents = new Set<string>();
+	let reactions: Reaction[] = [{ task: 1, part: "answer", emoji: "👍", told: true }];
 
 	const provider: ShareDataProvider = {
 		hasAgent: (a) => a === "dev" || a === "cad" || a === "finance",
@@ -169,6 +171,11 @@ function fixture() {
 		askGuestAgent: async (opts) => {
 			askedGuestAgent.push({ agent: opts.agent, grantId: opts.grantId, guestName: opts.guestName, text: opts.text });
 			return { answer: `Reply from ${opts.agent} (leak check: TOP_SECRET_KEY)`, taskId: 200 + askedGuestAgent.length };
+		},
+		reactionsOf: (agent, session) => (agent === "dev" && session === "share-ok" ? publicReactions(reactions) : []),
+		guestReact: (opts) => {
+			reactions = withReaction(reactions, opts.task, opts.part, opts.emoji, { by: opts.grantId, name: opts.guestName });
+			return publicReactions(reactions);
 		},
 	};
 
@@ -1140,6 +1147,73 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			} finally {
 				fs.rmSync(dbDir, { recursive: true, force: true });
 			}
+		} finally {
+			f.cleanup();
+		}
+	});
+
+	it("share.react enforces chat role, validates emoji, strips told, and broadcasts share.reactions", async () => {
+		const f = fixture();
+		try {
+			const baseOpts = { service: "https://pine.example", peerId: f.hostId.peerId };
+			const viewerInv = f.shares.createInvite("dev", "share-ok", { ...baseOpts, role: "viewer" });
+			const chatInv = f.shares.createInvite("dev", "share-ok", { ...baseOpts, role: "chat" });
+			const viewerNotifs: Array<{ method: string; params: unknown }> = [];
+			const viewerConn = await f.connectGuest({
+				secret: viewerInv.link.split(".").pop()!,
+				identity: generatePeerIdentity(),
+				onNotify: (method, params) => viewerNotifs.push({ method, params }),
+			});
+			const chatConn = await f.connectGuest({ secret: chatInv.link.split(".").pop()!, identity: generatePeerIdentity(), device: "Alice" });
+
+			// Snapshot includes public reactions without internal `told` flag
+			const snap = await viewerConn.clientChannel.call<GuestSnapshot>("share.snapshot");
+			assert.deepEqual(snap.reactions, [{ task: 1, part: "answer", emoji: "👍" }]);
+
+			// Viewer cannot react
+			await assert.rejects(
+				() => viewerConn.clientChannel.call("share.react", { task: 1, part: "answer", emoji: "🎉" }),
+				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+			);
+
+			// Chat guest invalid inputs are rejected
+			await assert.rejects(
+				() => chatConn.clientChannel.call("share.react", { task: 1, part: "answer", emoji: "not-an-emoji" }),
+				(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+			);
+			await assert.rejects(
+				() => chatConn.clientChannel.call("share.react", { task: 1, part: "invalid", emoji: "🎉" }),
+				(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+			);
+
+			// Chat guest can set and clear a reaction; broadcast reaches other viewers
+			const setRes = await chatConn.clientChannel.call<{ ok: boolean; reactions: Reaction[] }>("share.react", {
+				task: 1,
+				part: "prompt",
+				emoji: "🔥",
+				name: "Alice",
+			});
+			assert.equal(setRes.ok, true);
+			assert.equal(setRes.reactions.length, 2);
+			assert.equal(setRes.reactions[1].emoji, "🔥");
+			assert.equal(setRes.reactions[1].name, "Alice");
+			assert.ok(setRes.reactions[1].by);
+			assert.equal("told" in setRes.reactions[0], false);
+
+			// Give duplex notification loop a tick
+			await new Promise((r) => setTimeout(r, 10));
+			const rxNotif = viewerNotifs.find((n) => n.method === "share.reactions");
+			assert.ok(rxNotif, "other guests should receive share.reactions broadcast");
+			const notifList = (rxNotif!.params as { reactions: Reaction[] }).reactions;
+			assert.equal(notifList.length, 2);
+
+			const clearRes = await chatConn.clientChannel.call<{ ok: boolean; reactions: Reaction[] }>("share.react", {
+				task: 1,
+				part: "prompt",
+				emoji: null,
+			});
+			assert.equal(clearRes.ok, true);
+			assert.deepEqual(clearRes.reactions, [{ task: 1, part: "answer", emoji: "👍" }]);
 		} finally {
 			f.cleanup();
 		}

@@ -11,6 +11,7 @@ import type {
 	Prefs,
 } from "../../desktop/src/bridge.ts";
 import { applyGuestShareEvent } from "../../desktop/src/guest-share-state.ts";
+import { reactionList, type Reaction, type ReactionPart } from "../../src/reactions.ts";
 import { cleanLook, type Look } from "../../desktop/src/theme.ts";
 import { backoff, type Store } from "./host.ts";
 import { deviceName, type ShareLink } from "./pairing.ts";
@@ -533,6 +534,12 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 						emit("guestShare", { kind: "event", event: ev } satisfies GuestShareUpdate);
 						return;
 					}
+					if (method === "share.reactions" && snapshot && params && typeof params === "object") {
+						const reactions = reactionList((params as { reactions?: unknown }).reactions);
+						snapshot = { ...snapshot, reactions };
+						emit("guestShare", { kind: "reactions", reactions } satisfies GuestShareUpdate);
+						return;
+					}
 					if (method === "share.meta" && snapshot && params && typeof params === "object") {
 						const p = params as { title?: unknown; agent?: unknown; session?: unknown; agents?: unknown };
 						const title = typeof p.title === "string" ? p.title : undefined;
@@ -777,6 +784,32 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") return;
 			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
 			await channel.call("share.seen", { taskId: Math.floor(taskId), ...(cleanName ? { name: cleanName } : {}) }).catch(() => {});
+		},
+		async guestShareReact(
+			task: number,
+			part: ReactionPart,
+			emoji: string | null,
+			name?: string,
+		): Promise<{ ok: boolean; reactions?: Reaction[] }> {
+			if (!channel || channel.isClosed || state.status !== "live" || !snapshot) {
+				throw new Error("Shared conversation is offline.");
+			}
+			if (snapshot.role !== "chat") {
+				throw new Error("This shared conversation is read-only.");
+			}
+			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
+			const res = await channel.call<{ ok: boolean; reactions?: Reaction[] }>("share.react", {
+				task: Math.floor(task),
+				part,
+				emoji,
+				...(cleanName ? { name: cleanName } : {}),
+			});
+			if (res?.reactions && snapshot) {
+				const reactions = reactionList(res.reactions);
+				snapshot = { ...snapshot, reactions };
+				emit("guestShare", { kind: "reactions", reactions } satisfies GuestShareUpdate);
+			}
+			return res;
 		},
 		call: deny,
 		use: deny,

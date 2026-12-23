@@ -3,6 +3,7 @@ import { expect, waitFor } from "storybook/test";
 import { LightboxGalleryProvider } from "@/components/image-lightbox";
 import { MessageScrollArea, MessageScrollContent, MessageScrollViewport } from "@/components/message-scroll-area";
 import { MessageScrollerButton, MessageScrollerItem, MessageScrollerProvider } from "@/components/ui/message-scroller";
+import type { Reaction } from "../../src/reactions.ts";
 import type { Approval } from "./api.ts";
 import { Composer } from "./Composer.tsx";
 import { ConversationSkeleton as ConversationSkeletonView, OwnerActions, OwnerTurn, resolveQuestionAnswers, Row, StatusLine, TaskFooter, Welcome } from "./Conversation.tsx";
@@ -13,11 +14,12 @@ import { resolveSilentEventGroups } from "./silent-event-groups.ts";
 // The items are made by hand, as the model would make them from what the daemon says.
 type Made = Item extends infer I ? (I extends Item ? Omit<I, "id" | "v"> : never) : never;
 
-function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at work in the conversation. */ running?: number[]; /** The conversation's turns, the latest last. */ turns?: number[]; /** The turn whose questions' card the owner folded away. */ folded?: number }) {
+function Items({ items, running, turns, folded, reactions }: { items: Made[]; /** Tasks at work in the conversation. */ running?: number[]; /** The conversation's turns, the latest last. */ turns?: number[]; /** The turn whose questions' card the owner folded away. */ folded?: number; /** Reactions set on agent answers. */ reactions?: Reaction[] }) {
 	const tab = new Tab("chat", "main", "main");
 	for (const id of running ?? []) tab.running.add(id);
 	for (const id of turns ?? []) tab.roots.add(id);
 	tab.folded = folded;
+	if (reactions?.length) tab.reactions = reactions;
 	for (const item of items) tab.add(item as never);
 	const openQTask = store.openQuestions(tab)?.task;
 	const { answers: qAnswers, absorbedInto } = resolveQuestionAnswers(tab.items, tab, openQTask);
@@ -594,6 +596,23 @@ export const SilentEventRuns: Story = {
 				startedAt: watchBase + 48 * 60_000,
 				parts: [{ p: "tool", key: "c3", tool: "bash", subject: "gh pr checks 653 --json name,state", status: "run", depth: 0 }],
 			},
+		],
+	},
+};
+
+/** Reactions on prompts and agent answers: always visible in `MessageFooter` beside hover-revealed actions. */
+export const Reactions: Story = {
+	args: {
+		items: [
+			{ t: "user", text: "Can you check why the build failed?", task: 1, at: now - 120_000 },
+			{ t: "answer", task: 1, agent: "main", live: false, at: now - 100_000, text: "Missing import in `src/reactions.ts`. Fixed and re-ran `npm run check`." },
+			{ t: "user", text: "Thanks, anything else left?", task: 2, at: now - 40_000 },
+			{ t: "answer", task: 2, agent: "main", live: false, at: now - 20_000, text: "All unit tests pass. Ready whenever you want to merge." },
+		],
+		reactions: [
+			{ task: 1, part: "prompt", emoji: "🔥", by: "g1", name: "Alice" },
+			{ task: 1, part: "answer", emoji: "👍" },
+			{ task: 1, part: "answer", emoji: "👍", by: "g1", name: "Alice" },
 		],
 	},
 };

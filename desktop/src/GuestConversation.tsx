@@ -23,7 +23,7 @@ import {
 	UnplugIcon,
 	XIcon,
 } from "lucide-react";
-import { Fragment, memo, useEffect, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useRef, useState } from "react";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport } from "@/components/chat-scroll";
 import { EventRow } from "@/components/event-row";
@@ -32,6 +32,7 @@ import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/ima
 import { Logo } from "@/components/logo";
 import { Printed } from "@/components/printed";
 import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
+import { ReactionMarks, ReactionTrigger } from "@/components/reaction-bar";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
@@ -46,6 +47,7 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
 import { bridge, type GuestShareEntry, type GuestShareSnapshot, type GuestShareState, type GuestShareTurn } from "./bridge.ts";
+import type { Reaction, ReactionPart } from "../../src/reactions.ts";
 import { OwnerTurn } from "./Conversation.tsx";
 import { formatJoinNotice } from "./event-format.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
@@ -266,6 +268,8 @@ const GuestTurnView = memo(function GuestTurnView({
 	agentInfo,
 	canChat,
 	seenReceipt,
+	reactions,
+	onReact,
 }: {
 	turn: GuestShareTurn;
 	myShareId: string;
@@ -273,7 +277,49 @@ const GuestTurnView = memo(function GuestTurnView({
 	agentInfo: { id: string; color?: string; initials?: string };
 	canChat: boolean;
 	seenReceipt?: { seenBy: string[] };
+	reactions?: readonly Reaction[];
+	onReact?: (task: number, part: ReactionPart, emoji: string) => void;
 }) {
+	const reactionFooter = (part: ReactionPart, align: "start" | "end") => {
+		const hasMarks = Boolean(reactions?.some((r) => r.task === turn.taskId && r.part === part));
+		if (!hasMarks && !onReact) return null;
+		const onToggle = onReact ? (emoji: string) => onReact(turn.taskId, part, emoji) : undefined;
+		const active = reactions?.find((r) => r.task === turn.taskId && r.part === part && r.by === myShareId)?.emoji;
+		const trigger = onToggle ? (
+			<div className="flex items-center opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-popup-open:opacity-100 [@media(hover:none)]:opacity-100">
+				<ReactionTrigger active={active} align={align} onReact={onToggle} />
+			</div>
+		) : null;
+		const marks = (
+			<ReactionMarks
+				reactions={reactions}
+				task={turn.taskId}
+				part={part}
+				selfBy={myShareId}
+				hostLabel={hostName}
+				onToggle={onToggle}
+			/>
+		);
+		return (
+			<MessageFooter data-part="actions" className={cn("gap-2 px-0", align === "end" && "justify-end")}>
+				{align === "end" ? (
+					<>
+						{trigger}
+						{marks}
+					</>
+				) : (
+					<>
+						{marks}
+						{trigger}
+					</>
+				)}
+			</MessageFooter>
+		);
+	};
+	const viewerMarks = (part: ReactionPart) =>
+		reactions?.some((r) => r.task === turn.taskId && r.part === part) ? (
+			<ReactionMarks reactions={reactions} task={turn.taskId} part={part} selfBy={myShareId} hostLabel={hostName} />
+		) : undefined;
 	if (turn.kind === "join") {
 		if (!turn.joinEvent) return null;
 		const notice = formatJoinNotice(turn.joinEvent);
@@ -330,6 +376,7 @@ const GuestTurnView = memo(function GuestTurnView({
 										)}
 									</MessageFooter>
 								) : null}
+								{reactionFooter("prompt", "end")}
 							</MessageContent>
 						</Message>
 					</ChatScrollItem>
@@ -360,6 +407,7 @@ const GuestTurnView = memo(function GuestTurnView({
 									))}
 								</div>
 							) : null}
+							{reactionFooter("prompt", "start")}
 						</MessageContent>
 					</Message>
 				</ChatScrollItem>
@@ -393,6 +441,7 @@ const GuestTurnView = memo(function GuestTurnView({
 										))}
 									</div>
 								) : null}
+								{reactionFooter("prompt", "start")}
 							</MessageContent>
 						</Message>
 					</ChatScrollItem>
@@ -401,7 +450,7 @@ const GuestTurnView = memo(function GuestTurnView({
 		}
 		return (
 			<ChatScrollItem messageId={`r-${turn.taskId}`}>
-				<OwnerTurn text={turn.prompt} from={`${hostName} · Guests only`} images={roomMedia.length ? roomMedia : undefined} />
+				<OwnerTurn text={turn.prompt} from={`${hostName} · Guests only`} images={roomMedia.length ? roomMedia : undefined} reactions={viewerMarks("prompt")} />
 			</ChatScrollItem>
 		);
 	}
@@ -441,10 +490,11 @@ const GuestTurnView = memo(function GuestTurnView({
 										))}
 									</div>
 								) : null}
+								{reactionFooter("prompt", "start")}
 							</MessageContent>
 						</Message>
 					) : (
-						<OwnerTurn text={turn.prompt} images={images.length ? images : undefined} />
+						<OwnerTurn text={turn.prompt} images={images.length ? images : undefined} reactions={viewerMarks("prompt")} />
 					)}
 				</ChatScrollItem>
 			) : null}
@@ -471,6 +521,7 @@ const GuestTurnView = memo(function GuestTurnView({
 									))}
 								</div>
 							</div>
+							{!isLive ? reactionFooter("answer", "start") : null}
 						</MessageContent>
 					</Message>
 				</ChatScrollItem>
@@ -514,6 +565,7 @@ const GuestTurnView = memo(function GuestTurnView({
 										where={{ agent: speakerName, guestShare: true, id: `guest:${turn.taskId}:${i}` }}
 									/>
 								</div>
+								{!isLive && lastSeg ? reactionFooter("answer", "start") : null}
 							</MessageContent>
 						</Message>
 					</ChatScrollItem>
@@ -1296,6 +1348,13 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 				});
 				return;
 			}
+			if (update.kind === "reactions") {
+				setState((prev) => {
+					if (!("snapshot" in prev) || !prev.snapshot) return prev;
+					return { ...prev, snapshot: { ...prev.snapshot, reactions: update.reactions } };
+				});
+				return;
+			}
 			if (update.kind === "meta") {
 				setState((prev) => {
 					if (!("snapshot" in prev) || !prev.snapshot) return prev;
@@ -1326,6 +1385,15 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 
 	const snapshot = "snapshot" in state ? state.snapshot : undefined;
 	const latestTaskId = snapshot ? snapshot.turns.reduce((m, t) => (t.taskId > m ? t.taskId : m), 0) : 0;
+
+	const handleGuestReact = useCallback(
+		(task: number, part: ReactionPart, emoji: string) => {
+			if (!snapshot) return;
+			const on = Boolean(snapshot.reactions?.some((r) => r.task === task && r.part === part && r.by === snapshot.shareId && r.emoji === emoji));
+			void bridge.guestShareReact?.(task, part, on ? null : emoji, guestNameRef.current).catch(() => {});
+		},
+		[snapshot],
+	);
 
 	useEffect(() => {
 		if (state.status !== "live" || snapshot?.role !== "chat" || latestTaskId <= lastSeenSentRef.current) return;
@@ -1467,6 +1535,12 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 													hostName={snapshot.hostName}
 													agentInfo={snapshot.agent}
 													canChat={snapshot.role === "chat"}
+													reactions={snapshot.reactions}
+													onReact={
+														snapshot.role === "chat" && state.status === "live" && typeof bridge.guestShareReact === "function"
+															? handleGuestReact
+															: undefined
+													}
 													seenReceipt={
 														snapshot.role === "chat" && turn.taskId === lastMyTaskId
 															? { seenBy: otherSeenList.filter((s) => s.taskId >= turn.taskId).map((s) => s.who) }

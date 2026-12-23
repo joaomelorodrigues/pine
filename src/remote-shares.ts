@@ -39,6 +39,7 @@ import {
 	type ShareAgentMeta,
 	sniffShareMedia,
 } from "./shares.ts";
+import { isEmoji, type Reaction, reactionList, type ReactionPart } from "./reactions.ts";
 import { silent } from "./silent.ts";
 import type { Bus } from "./store.ts";
 import type { ImageRef } from "./types.ts";
@@ -632,6 +633,14 @@ export class RemoteShareManager {
 					this.bus?.publish("pine/remote-share-event", { id, kind: "presence", presence }, { source: "shares", persist: false });
 					return;
 				}
+				if (method === "share.reactions" && params && typeof params === "object") {
+					const reactions = reactionList((params as { reactions?: unknown }).reactions);
+					if (rec.lastSnapshot) {
+						rec.lastSnapshot = { ...rec.lastSnapshot, reactions };
+					}
+					this.bus?.publish("pine/remote-share-event", { id, kind: "reactions", reactions }, { source: "shares", persist: false });
+					return;
+				}
 				if (method === "share.event" && params && typeof params === "object") {
 					const ev = params as GuestStreamEvent;
 					rec.lastSeenAt = this.now();
@@ -746,6 +755,30 @@ export class RemoteShareManager {
 		const ch = this.live.get(id);
 		if (!ch || ch.isClosed) return;
 		ch.notify("share.seen", { taskId: Math.floor(taskId), name: this.guestDisplayName });
+	}
+
+	/** Set or remove this guest's reaction on a message in a `"chat"` remote share. */
+	async react(id: string, task: number, part: ReactionPart, emoji: string | null): Promise<Reaction[]> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		if (!Number.isSafeInteger(task) || task <= 0) throw new PeerError("bad_request", "valid task required");
+		if (part !== "prompt" && part !== "answer") throw new PeerError("bad_request", "valid part required");
+		if (emoji !== null && !isEmoji(emoji)) throw new PeerError("bad_request", "valid emoji or null required");
+		const channel = await this.ensureChannel(rec);
+		const res = await channel.call<{ ok?: boolean; reactions?: Reaction[] }>("share.react", {
+			task,
+			part,
+			emoji,
+			name: this.guestDisplayName,
+		});
+		const reactions = reactionList(res?.reactions);
+		rec.lastSeenAt = this.now();
+		if (rec.lastSnapshot) {
+			rec.lastSnapshot = { ...rec.lastSnapshot, reactions };
+		}
+		this.bus?.publish("pine/remote-share-event", { id, kind: "reactions", reactions }, { source: "shares", persist: false });
+		return reactions;
 	}
 
 	/** Upload an image/media attachment to a `"chat"` remote share (magic-byte validated by host). */

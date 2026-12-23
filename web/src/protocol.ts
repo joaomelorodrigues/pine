@@ -121,6 +121,16 @@ export const METHODS = {
 		Number.isFinite(args[0]) &&
 		args[0] > 0 &&
 		(args[1] === undefined || (typeof args[1] === "string" && args[1].length <= 60)),
+	/** Set or remove a guest emoji reaction in a `role === "chat"` shared conversation. */
+	guestShareReact: (args: unknown[]) =>
+		args.length >= 3 &&
+		args.length <= 4 &&
+		typeof args[0] === "number" &&
+		Number.isFinite(args[0]) &&
+		args[0] > 0 &&
+		(args[1] === "prompt" || args[1] === "answer") &&
+		(args[2] === null || (typeof args[2] === "string" && args[2].length > 0 && args[2].length <= 32)) &&
+		(args[3] === undefined || (typeof args[3] === "string" && args[3].length <= 60)),
 } satisfies Record<string, (args: unknown[]) => boolean>;
 
 export type Method = keyof typeof METHODS;

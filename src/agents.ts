@@ -49,7 +49,7 @@ import {
 } from "./design.ts";
 import { copyDesignWorkspace, listDesignWorkspaces, pruneOldDesigns, readDesignWorkspace, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
-import { isEmoji, type Reaction, reactionLines, reactionList, remapReactions, withReaction } from "./reactions.ts";
+import { isEmoji, publicReactions, type Reaction, reactionLines, reactionList, type ReactionPart, remapReactions, withReaction } from "./reactions.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
 import type { Bus, KeptQuestion, Kv, State, TaskStore } from "./store.ts";
 import { asksAtEnd, type Board, type BoardItem, type BoardProgress, type Boards, formatProgress, normalizeProgress, sameProgress, verdictOf } from "./boards.ts";
@@ -4755,7 +4755,7 @@ export class AgentManager {
 
 	/** The owner reacts to a message, or takes the reaction off (`emoji` null). Only the control API gets here; it starts no turn. */
 	react(agentId: string, session: string, task: unknown, part: unknown, emoji: unknown): Reaction[] {
-		if (part !== "prompt" && part !== "answer") throw new Error('part: "prompt" for your message, "answer" for the agent\'s');
+		if (part !== "prompt" && part !== "answer") throw new Error('part: "prompt" for the message, "answer" for the agent\'s reply');
 		if (emoji !== null && !isEmoji(emoji)) throw new Error("emoji: one emoji, or null to take the reaction off");
 		const key = sessionKey(session);
 		const list = this.reactionsOf(agentId, session);
@@ -4763,15 +4763,36 @@ export class AgentManager {
 		if (!of || of.agent !== agentId || sessionKey(of.session) !== key) throw new Error("task: the number of a message in this conversation");
 		const next = withReaction(list, of.id, part, emoji);
 		this.kv.set(`reactions:${agentId}:${key}`, next.length ? next : null);
+		const pub = publicReactions(next);
+		this.bus.publish("pine/reactions", { agent: agentId, session: key, reactions: pub }, { source: "reactions", persist: false });
+		this.shares?.broadcastReactions(agentId, key, pub);
 		return next;
 	}
 
-	/** The reactions the agent has not heard of, as lines of its next note: each is said once. */
+	/** A `"chat"` guest reacts to a message in a shared room. Never enters the owner's `<pine-note>`. */
+	guestReact(opts: { agent: string; session: string; grantId: string; guestName: string; task: number; part: ReactionPart; emoji: string | null }): Reaction[] {
+		if (opts.part !== "prompt" && opts.part !== "answer") throw new Error('part: "prompt" or "answer"');
+		if (opts.emoji !== null && !isEmoji(opts.emoji)) throw new Error("emoji: one emoji, or null to take the reaction off");
+		const key = sessionKey(opts.session);
+		const list = this.reactionsOf(opts.agent, opts.session);
+		const of = Number.isSafeInteger(opts.task) ? this.tasks.get(opts.task) : undefined;
+		if (!of || of.agent !== opts.agent || sessionKey(of.session) !== key) throw new Error("task: the number of a message in this conversation");
+		const next = withReaction(list, of.id, opts.part, opts.emoji, { by: opts.grantId, name: opts.guestName });
+		this.kv.set(`reactions:${opts.agent}:${key}`, next.length ? next : null);
+		const pub = publicReactions(next);
+		this.bus.publish("pine/reactions", { agent: opts.agent, session: key, reactions: pub }, { source: "reactions", persist: false });
+		return pub;
+	}
+
+	/** The owner's reactions the agent has not heard of, as lines of its next note: each is said once. */
 	private newReactions(agentId: string, key: string): string[] {
 		const list = this.reactionsOf(agentId, key);
-		if (!list.some((r) => !r.told)) return [];
-		const lines = reactionLines(list, this.tasks.list({ agent: agentId, session: key, limit: 500 }));
-		this.kv.set(`reactions:${agentId}:${key}`, list.map((r) => ({ ...r, told: true })));
+		if (!list.some((r) => !r.by && !r.told)) return [];
+		const lines = reactionLines(list, this.tasks.list({ agent: agentId, session: key, limit: 500 }), (id) => {
+			const t = this.tasks.get(id);
+			return t && t.agent === agentId && sessionKey(t.session) === key ? t : undefined;
+		});
+		this.kv.set(`reactions:${agentId}:${key}`, list.map((r) => (r.by ? r : { ...r, told: true })));
 		return lines;
 	}
 

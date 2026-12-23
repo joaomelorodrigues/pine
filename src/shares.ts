@@ -29,6 +29,7 @@ import {
 } from "./live-links.ts";
 import { normalizeMeetService } from "./peer-pairing.ts";
 import { type FrameReader, PeerChannel, PeerError, peerIdFromPublicKey, RateLimiter, type RemoteHello } from "./peer-protocol.ts";
+import { isEmoji, publicReactions, type Reaction, type ReactionPart } from "./reactions.ts";
 import { isUntrustedSession } from "./references.ts";
 import { parseThumbWidth, type ThumbWidth } from "./media-thumbs.ts";
 import { silent } from "./silent.ts";
@@ -364,6 +365,7 @@ export interface GuestSnapshot {
 	agents?: RoomAgentInfo[];
 	seen?: ShareSeenState[];
 	workingAgents?: ShareAgentWorkingState[];
+	reactions?: Reaction[];
 }
 
 export interface ShareConversationInfo {
@@ -403,6 +405,10 @@ export interface ShareDataProvider {
 	roomImageRefs?(agent: string, session: string, opts?: { maxImages?: number }): string[];
 	/** Record a human guest message into a `"chat"` shared conversation. */
 	postGuestMessage?(opts: { agent: string; session: string; grantId: string; guestName: string; text: string; media?: string[] }): { taskId: number; ts: number };
+	/** Current reactions in `(agent, session)` (sanitized via `publicReactions` before sending to guests). */
+	reactionsOf?(agent: string, session: string): Reaction[];
+	/** Record or remove a `"chat"` guest's reaction in a shared room. */
+	guestReact?(opts: { agent: string; session: string; grantId: string; guestName: string; task: number; part: ReactionPart; emoji: string | null }): Reaction[];
 	/** Fan out an ambient plain human message to hot room agents (strict NO_REPLY default, loop-proof). */
 	onGuestRoomMessage?(opts: {
 		agent: string;
@@ -1255,6 +1261,21 @@ export class ShareManager {
 		}
 	}
 
+	/** Broadcast the current public reaction list to all connected guests of `(agent, session)`. */
+	broadcastReactions(agent: string, session: string, reactions: Reaction[]): void {
+		const pub = publicReactions(reactions);
+		for (const g of this.grants.values()) {
+			if (g.agent !== agent || g.session !== session) continue;
+			const set = this.liveByGrant.get(g.id);
+			if (!set) continue;
+			for (const conn of set) {
+				if (!conn.channel.isClosed) {
+					conn.channel.notify("share.reactions", { reactions: pub });
+				}
+			}
+		}
+	}
+
 	private broadcastPresence(agent: string, session: string, ev: SharePresenceEvent, excludeGrantId?: string): void {
 		for (const g of this.grants.values()) {
 			if (g.agent !== agent || g.session !== session) continue;
@@ -2059,6 +2080,8 @@ export class ShareManager {
 				const pres = this.roomPresence(current.agent, current.session);
 				if (pres.seen.length) snapshot.seen = pres.seen;
 				if (pres.workingAgents.length) snapshot.workingAgents = pres.workingAgents;
+				const reactions = this.provider.reactionsOf ? publicReactions(this.provider.reactionsOf(current.agent, current.session)) : [];
+				if (reactions.length) snapshot.reactions = reactions;
 				conn.allowedMedia = allowedMedia;
 				conn.wsMedia = wsMedia;
 				return snapshot;
@@ -2107,6 +2130,48 @@ export class ShareManager {
 				}
 				handlePresence(current, method, params);
 				return { ok: true };
+			}
+			if (method === "share.react") {
+				if (current.role !== "chat") {
+					throw new PeerError("forbidden", "this shared conversation is read-only");
+				}
+				if (!this.provider?.guestReact) {
+					throw new PeerError("internal", "reactions are not configured");
+				}
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const task = typeof p.task === "number" && Number.isSafeInteger(p.task) && p.task > 0 ? p.task : 0;
+				const part = p.part === "prompt" || p.part === "answer" ? p.part : undefined;
+				const emoji = p.emoji === null ? null : isEmoji(p.emoji) ? p.emoji : undefined;
+				if (!task || !part || emoji === undefined) {
+					throw new PeerError("bad_request", "valid task, part, and emoji (or null) are required");
+				}
+				const rate = this.rateLimiter.consume(`${current.id}:react`, DEFAULT_SHARE_MSG_RATE * 2);
+				if (!rate.ok) {
+					throw new PeerError("rate_limited", "rate limit exceeded; try again later");
+				}
+				const guestName = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
+				if (guestName !== current.device) {
+					current.device = guestName;
+					this.save();
+					if (current.broughtAgents?.length) this.notifyAgentsChanged(current.agent, current.session);
+					else this.emitChanged(current.agent, current.session);
+				}
+				let next: Reaction[];
+				try {
+					next = this.provider.guestReact({
+						agent: current.agent,
+						session: current.session,
+						grantId: current.id,
+						guestName: current.device,
+						task,
+						part,
+						emoji,
+					});
+				} catch (err) {
+					throw new PeerError("bad_request", err instanceof Error ? err.message : "invalid reaction");
+				}
+				this.broadcastReactions(current.agent, current.session, next);
+				return { ok: true, reactions: next };
 			}
 			if (method === "share.post") {
 				if (current.role !== "chat") {

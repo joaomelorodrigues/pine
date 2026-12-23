@@ -106,6 +106,8 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 			ask<{ ok: boolean; answer: string; taskId: number; agent: string; hostName: string }>("guestShareAsk", agent, text, name, grantId),
 		guestShareTyping: (active: boolean, name?: string) => void ask("guestShareTyping", active, name).catch(() => undefined),
 		guestShareSeen: (taskId: number, name?: string) => void ask("guestShareSeen", taskId, name).catch(() => undefined),
+		guestShareReact: (task: number, part: "prompt" | "answer", emoji: string | null, name?: string) =>
+			ask<{ ok: boolean; reactions?: import("../../src/reactions.ts").Reaction[] }>("guestShareReact", task, part, emoji, name),
 		// What only the desktop app has, refused or done nothing.
 		reveal: async () => {},
 		notify: async () => {},

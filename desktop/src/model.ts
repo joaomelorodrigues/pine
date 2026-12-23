@@ -31,7 +31,7 @@ import { isUntrustedSession, MAX_REFERENCES, parseReferenceUrls, referenceUrl, s
 import { type DesignPin, type DesignScope, type DesignSelection, type DesignState, type DesignTouch, EMPTY_DESIGN, formatDesignPinsForPrompt, MAX_DESIGN_CHIPS, sanitizeDesignState, type SentDesignChip, stripDesignRefsNote } from "../../src/design.ts";
 import { silent } from "../../src/silent.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
-import type { Reaction } from "../../src/reactions.ts";
+import { reactionList, type Reaction, type ReactionPart } from "../../src/reactions.ts";
 import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
 import { agentSectionKey, clampSectionColor, zoneSectionKey } from "./section-colors.ts";
@@ -3848,6 +3848,24 @@ export class Store extends Model {
 		if ((this.seenSentMax.get(key) ?? 0) >= taskId) return;
 		this.seenSentMax.set(key, taskId);
 		void api.remoteShareSeen(id, taskId).catch(() => {});
+	}
+
+	async reactLiveShare(id: string, task: number, part: ReactionPart, emoji: string): Promise<void> {
+		const share = this.remoteShareOf(id);
+		const snap = this.liveShareSnapshots.get(id) ?? share?.snapshot;
+		const grantId = share?.grantId;
+		const on = Boolean(
+			grantId && snap?.reactions?.some((r) => r.task === task && r.part === part && r.by === grantId && r.emoji === emoji),
+		);
+		const res = await this.attempt(() => api.remoteShareReact(id, task, part, on ? null : emoji));
+		if (!res?.reactions) return;
+		const cur = this.liveShareSnapshots.get(id) ?? snap;
+		if (cur) {
+			this.liveShareSnapshots.set(id, { ...cur, reactions: reactionList(res.reactions) });
+			const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+			if (open) open.touch();
+			this.touch();
+		}
 	}
 
 	async removeRoomAgent(agent: string, session: string, targetAgent: string, grantId?: string): Promise<void> {
@@ -12390,8 +12408,8 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** The reaction to a message, set or (the same again) taken off. The agent hears of it with the owner's next message. */
-	async react(tab: Tab, task: number, part: Reaction["part"], emoji: string): Promise<void> {
+	/** The owner's reaction on a message (`prompt` or `answer`), set or (the same again) taken off. */
+	async react(tab: Tab, task: number, part: ReactionPart, emoji: string): Promise<void> {
 		const on = this.reactionTo(tab, task, part) === emoji;
 		const next = await this.attempt(() => api.react(tab.agent, tab.session, task, part, on ? null : emoji));
 		if (!next) return;
@@ -12399,8 +12417,8 @@ export class Store extends Model {
 		tab.touch();
 	}
 
-	reactionTo(tab: Tab, task: number, part: Reaction["part"]): string | undefined {
-		return tab.reactions.find((r) => r.task === task && r.part === part)?.emoji;
+	reactionTo(tab: Tab, task: number, part: ReactionPart): string | undefined {
+		return tab.reactions.find((r) => r.task === task && r.part === part && !r.by)?.emoji;
 	}
 
 	async addBookmark(tab: Tab, mark: NewBookmark): Promise<void> {
@@ -12936,6 +12954,16 @@ export class Store extends Model {
 		if (e.topic === "pine/sidebar") return void this.refreshSidebar();
 		if (e.topic === "pine/shares") return void this.refreshShares();
 		if (e.topic === "pine/remote-shares") return void this.refreshShares();
+		if (e.topic === "pine/reactions" && typeof p?.agent === "string" && typeof p?.session === "string" && Array.isArray(p?.reactions)) {
+			const next = reactionList(p.reactions);
+			for (const t of this.tabs) {
+				if (t.kind === "chat" && t.agent === p.agent && t.session === p.session) {
+					t.reactions = next;
+					this.dirty.add(t);
+				}
+			}
+			return;
+		}
 		if (e.topic === "pine/share-presence" && typeof p?.agent === "string" && typeof p?.session === "string" && p?.presence && typeof p.presence === "object") {
 			this.applyRoomPresence(`${p.agent}:${p.session}`, p.presence as SharePresenceEvent);
 			return;
@@ -12949,6 +12977,13 @@ export class Store extends Model {
 			}
 			if (p.kind === "presence" && p.presence && typeof p.presence === "object") {
 				this.applyRoomPresence(`live:${id}`, p.presence as SharePresenceEvent);
+				return;
+			}
+			if (p.kind === "reactions" && Array.isArray(p.reactions) && cur) {
+				this.liveShareSnapshots.set(id, { ...cur, reactions: reactionList(p.reactions) });
+				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+				if (open) this.dirty.add(open);
+				this.dirty.add(this);
 				return;
 			}
 			if (p.kind === "meta" && cur) {

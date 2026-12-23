@@ -8,6 +8,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EventRow } from "@/components/event-row";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
 import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
+import { ReactionMarks, ReactionTrigger } from "@/components/reaction-bar";
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -27,6 +28,7 @@ import { GUEST_MEDIA_ACCEPT, guestMediaKind, LinkedText, Markdown, MAX_GUEST_MED
 import { mediaKind, store, type Tab, useModel } from "./model.ts";
 import { oneLine, plural, submitsOnEnter, took } from "./text.ts";
 import { extractMentionedHandles, matchRoomAgent, parseAddressedMention, slugifyOwner } from "../../src/live-links.ts";
+import type { ReactionPart } from "../../src/reactions.ts";
 
 const MAX_GUEST_ATTACHMENTS = 4;
 
@@ -330,6 +332,46 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	const role = snapshot?.role ?? share.role;
 	const canChat = role === "chat" && !share.revoked;
 	const online = share.online && !share.revoked;
+	const reactions = snapshot?.reactions ?? [];
+	const canReact = canChat && online;
+	const reactionFooter = (taskId: number, part: ReactionPart, align: "start" | "end") => {
+		const hasMarks = reactions.some((r) => r.task === taskId && r.part === part);
+		if (!hasMarks && !canReact) return null;
+		const onToggle = canReact ? (emoji: string) => void store.reactLiveShare(share.id, taskId, part, emoji) : undefined;
+		const active = share.grantId
+			? reactions.find((r) => r.task === taskId && r.part === part && r.by === share.grantId)?.emoji
+			: undefined;
+		const trigger = onToggle ? (
+			<div className="flex items-center opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-popup-open:opacity-100 [@media(hover:none)]:opacity-100">
+				<ReactionTrigger active={active} align={align} onReact={onToggle} />
+			</div>
+		) : null;
+		const marks = (
+			<ReactionMarks
+				reactions={reactions}
+				task={taskId}
+				part={part}
+				selfBy={share.grantId}
+				hostLabel={hostName}
+				onToggle={onToggle}
+			/>
+		);
+		return (
+			<MessageFooter data-part="actions" className={cn("gap-2 px-0", align === "end" && "justify-end")}>
+				{align === "end" ? (
+					<>
+						{trigger}
+						{marks}
+					</>
+				) : (
+					<>
+						{marks}
+						{trigger}
+					</>
+				)}
+			</MessageFooter>
+		);
+	};
 	const displayName = s.guestDisplayName || "Guest";
 	const myOwnerSlug = slugifyOwner(displayName);
 
@@ -636,6 +678,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 															)}
 														</MessageFooter>
 													) : null}
+													{reactionFooter(turn.taskId, "prompt", "end")}
 												</MessageContent>
 											</Message>
 										</LightboxGroupProvider>
@@ -664,6 +707,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 														))}
 													</div>
 												) : null}
+												{reactionFooter(turn.taskId, "prompt", "start")}
 											</MessageContent>
 										</Message>
 									</LightboxGroupProvider>
@@ -694,6 +738,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 														))}
 													</div>
 												) : null}
+												{reactionFooter(turn.taskId, "prompt", "start")}
 											</MessageContent>
 										</Message>
 									</LightboxGroupProvider>
@@ -744,6 +789,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 														))}
 													</div>
 												) : null}
+												{reactionFooter(turn.taskId, "prompt", "start")}
 											</MessageContent>
 										</Message>
 									) : null}
@@ -795,6 +841,9 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 														<div className="text-xs text-destructive">Failed{turn.error ? `: ${turn.error}` : ""}</div>
 													) : null}
 												</div>
+												{turn.status !== "running" && (answerText || answerImages.length > 0)
+													? reactionFooter(turn.taskId, "answer", "start")
+													: null}
 											</MessageContent>
 										</Message>
 									) : null}

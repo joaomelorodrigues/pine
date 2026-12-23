@@ -85,8 +85,8 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `POST /agents/<id>/swarm` | `{ session?, objective }` to start, or `{ session?, action: "pause" \| "resume" \| "clear" }` |
 | `GET /agents/<id>/bookmarks?session=` | Conversation bookmarks (≤ 200 items, `text` ≤ 10,000 chars) |
 | `POST /agents/<id>/bookmarks` | `{ session, action: "add", text, source, start, end }` or `{ session, action: "remove", id }` |
-| `GET /agents/<id>/reactions?session=` | The owner's reactions: `[{ task, part, emoji, told? }]` (≤ 500) |
-| `POST /agents/<id>/reactions` | `{ session, task, part: "prompt" \| "answer", emoji }`: one emoji per message, `null` takes it off. Starts no turn; the agent is told in the note of its next one |
+| `GET /agents/<id>/reactions?session=` | Reactions on messages in the conversation: `[{ task, part, emoji, by?, name?, told? }]` (≤ 500) |
+| `POST /agents/<id>/reactions` | `{ session, task, part?, emoji }`: set or replace the owner's single emoji on `part` (`"prompt"` or `"answer"`, default `"answer"`), `null` takes it off. Starts no turn; owner reactions enter `<pine-note>` on the next turn (guest reactions never do), publishes `pine/reactions`, and broadcasts `share.reactions` to connected guests |
 | `GET /ui/tabs`, `POST /ui/tabs` | Get or save terminal UI tabs (`{ tabs, active, code?, notify? }`, ≤ 50 tabs) |
 | `GET /ui/sidebar`, `POST /ui/sidebar` | Get (`{ sidebar: UiSidebar \| null }`) or save durable cross-device sidebar preferences (`colored`, `named`, `pinned`, `pinnedOnlyHere`, `onlyShowInZones`, `showArchive`, `showEphemeral`, `zoneViews`, `foldedZones`, `grouped`, `sorted`); publishes `pine/sidebar` |
 

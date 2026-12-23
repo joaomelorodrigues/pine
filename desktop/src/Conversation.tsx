@@ -3,9 +3,11 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SmilePlusIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ReadAloudInlineBars } from "@/components/read-aloud-control";
+import { ReactionMarks, ReactionTrigger } from "@/components/reaction-bar";
+import type { ReactionPart } from "../../src/reactions.ts";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
 import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
@@ -18,7 +20,7 @@ import { AgentPicker } from "@/components/agent-picker";
 import { ModelNotice } from "@/components/model-notice";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Bubble, BubbleContent, BubbleReactions } from "@/components/ui/bubble";
+import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -462,7 +464,6 @@ function SentReferenceChip({ reference, onOpen }: { reference: SentReference; on
 /** Shared attachments/quotes/text renderer reused by `OwnerTurn` and `StickyUserOverlay`. */
 function OwnerTurnDetails({
 	text,
-	mark,
 	files,
 	images,
 	references,
@@ -475,8 +476,6 @@ function OwnerTurnDetails({
 	compact,
 }: {
 	text?: string;
-	/** On the bubble (`ReactionMark`), when there is one. */
-	mark?: ReactNode;
 	files?: string[];
 	images?: OwnerImage[];
 	references?: SentReference[];
@@ -591,12 +590,11 @@ function OwnerTurnDetails({
 						{body.trim() ? <LinkedText text={body} where={where} /> : null}
 					</div>
 				) : (
-					<Bubble align="end" variant="muted" className="has-data-[slot=bubble-reactions]:mb-3">
+					<Bubble align="end" variant="muted">
 						<BubbleContent className="whitespace-pre-wrap select-text">
 							{quotesNode}
 							<LinkedText text={body} where={where} />
 						</BubbleContent>
-						{mark}
 					</Bubble>
 				)
 			) : null}
@@ -605,7 +603,7 @@ function OwnerTurnDetails({
 }
 
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
-export function OwnerTurn({ text, mark, from, files, images, references, onOpenReference, designChips, onOpenDesignChip, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { text?: string; /** On the bubble (`ReactionMark`), when there is one. */ mark?: ReactNode; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; designChips?: SentDesignChip[]; onOpenDesignChip?: (chip: SentDesignChip) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
+export function OwnerTurn({ text, from, files, images, references, onOpenReference, designChips, onOpenDesignChip, menu, skeleton, footer, actions, reactions, quotes, onQuote, quoteTask, where }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; designChips?: SentDesignChip[]; onOpenDesignChip?: (chip: SentDesignChip) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode; /** Always-visible reaction marks rendered in `MessageFooter` beside the hover-revealed actions. */ reactions?: ReactNode }) {
 	if (skeleton)
 		return (
 			<Message align="end" data-item="user-skeleton">
@@ -618,11 +616,16 @@ export function OwnerTurn({ text, mark, from, files, images, references, onOpenR
 		<Message align="end" data-item="user" data-from={from} data-quote-task={quoteTask} data-quote-part={quoteTask === undefined ? undefined : "prompt"} onContextMenu={menu ? (e) => (e.preventDefault(), menu()) : undefined}>
 			<MessageContent>
 				{from ? <MessageHeader>{from}</MessageHeader> : null}
-				<OwnerTurnDetails text={text} mark={mark} files={files} images={images} references={references} onOpenReference={onOpenReference} designChips={designChips} onOpenDesignChip={onOpenDesignChip} quotes={quotes} onQuote={onQuote} where={where} />
+				<OwnerTurnDetails text={text} files={files} images={images} references={references} onOpenReference={onOpenReference} designChips={designChips} onOpenDesignChip={onOpenDesignChip} quotes={quotes} onQuote={onQuote} where={where} />
 				{footer ? <MessageFooter>{footer}</MessageFooter> : null}
-				{actions ? (
-					<MessageFooter data-part="actions" className="gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 has-data-popup-open:opacity-100 [@media(hover:none)]:opacity-100">
-						{actions}
+				{actions || reactions ? (
+					<MessageFooter data-part="actions" className="gap-2">
+						{actions ? (
+							<div className="flex items-center gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 has-data-popup-open:opacity-100 [@media(hover:none)]:opacity-100">
+								{actions}
+							</div>
+						) : null}
+						{reactions}
 					</MessageFooter>
 				) : null}
 			</MessageContent>
@@ -725,37 +728,23 @@ function SpeakMessageButton({ tab, bubbleId, text, task }: { tab: Tab; bubbleId:
 	);
 }
 
-/** The reactions offered: agree, disagree, thanks, funny, done, thinking, looking, celebrate. */
-const REACTIONS = ["👍", "👎", "❤️", "😂", "✅", "🤔", "👀", "🎉"];
-
-/** The reaction to a message. A row is drawn again only when its message changes, so what shows it listens for itself. */
-const useReaction = (tab: Tab, task: number, part: "prompt" | "answer"): string | undefined => useSyncExternalStore(tab.subscribe, () => store.reactionTo(tab, task, part));
-
-/** Picks a reaction to a message. The one that is on is marked, and picking it again takes it off. */
-function ReactButton({ tab, task, part }: { tab: Tab; task: number; part: "prompt" | "answer" }) {
-	const [open, setOpen] = useState(false);
-	const on = useReaction(tab, task, part);
+/** Always-visible reactions on one message (`prompt` or `answer`), subscribed to tab reaction updates. */
+function TabReactionMarks({ tab, task, part }: { tab: Tab; task: number; part: ReactionPart }) {
+	const reactions = useSyncExternalStore(tab.subscribe, () => tab.reactions);
 	return (
-		<Popover open={open} onOpenChange={setOpen}>
-			<HoverTooltip>
-				<TooltipTrigger render={<PopoverTrigger render={<Button variant="ghost" size="icon-xs" data-action="react" aria-label="React to the message" />} />}><SmilePlusIcon /></TooltipTrigger>
-				<TooltipContent>React</TooltipContent>
-			</HoverTooltip>
-			<PopoverContent side="top" align={part === "prompt" ? "end" : "start"} className="w-auto flex-row gap-0.5 p-1" role="group" aria-label="Reactions">
-				{REACTIONS.map((e) => (
-					<Button key={e} variant={e === on ? "secondary" : "ghost"} size="icon-sm" aria-pressed={e === on} aria-label={`React with ${e}`} className="text-base" onClick={() => (setOpen(false), void store.react(tab, task, part, e))}>{e}</Button>
-				))}
-			</PopoverContent>
-		</Popover>
+		<ReactionMarks
+			reactions={reactions}
+			task={task}
+			part={part}
+			onToggle={(emoji) => void store.react(tab, task, part, emoji)}
+		/>
 	);
 }
 
-/** The reaction on a message, always in sight; a click takes it off. On the edge of the owner's bubble, under an answer, which has none. */
-function ReactionMark({ tab, task, part }: { tab: Tab; task: number; part: "prompt" | "answer" }) {
-	const on = useReaction(tab, task, part);
-	if (!on) return null;
-	const button = <Button variant={part === "prompt" ? "ghost" : "secondary"} size="xs" data-slot="reaction" className="h-6 rounded-full px-1.5 text-sm" aria-label={`Your reaction ${on}. Take it off`} onClick={() => void store.react(tab, task, part, on)}>{on}</Button>;
-	return part === "prompt" ? <BubbleReactions align="start" className="ring-background">{button}</BubbleReactions> : <div className="flex">{button}</div>;
+/** Quick-react + hover/click popover trigger for one message in a host chat tab. */
+function TabReactionTrigger({ tab, task, part, align = "start" }: { tab: Tab; task: number; part: ReactionPart; align?: "start" | "end" }) {
+	const active = useSyncExternalStore(tab.subscribe, () => store.reactionTo(tab, task, part));
+	return <ReactionTrigger active={active} align={align} onReact={(emoji) => void store.react(tab, task, part, emoji)} />;
 }
 
 /**
@@ -763,7 +752,7 @@ function ReactionMark({ tab, task, part }: { tab: Tab; task: number; part: "prom
  * everything after it are taken back, and it returns to the message box), and copying it. `last`: the owner's last
  * message, which the shortcut takes back.
  */
-export function OwnerActions({ at, text, last, tab, bubbleId, onRewind, onBranch, react }: { at?: number; /** The message a reaction goes on; none where there is no agent of this pine to tell. */ react?: { task: number; part: "prompt" | "answer" }; text?: string; last?: boolean; tab?: Tab; bubbleId?: string; onRewind?: () => void; onBranch?: () => void }) {
+export function OwnerActions({ at, text, last, tab, bubbleId, react, onRewind, onBranch }: { at?: number; text?: string; last?: boolean; tab?: Tab; bubbleId?: string; react?: number; onRewind?: () => void; onBranch?: () => void }) {
 	// How long ago, said again each minute: "just now" must not stay so (shares one timer across all messages).
 	useTick(60_000, Boolean(at));
 	// As stock's Message footer: a value in font-normal beside ghost icon buttons, the footer's gap-2 between them.
@@ -772,6 +761,7 @@ export function OwnerActions({ at, text, last, tab, bubbleId, onRewind, onBranch
 			{at ? <time dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()} className="font-normal">{ago(at)}</time> : null}
 			{/* The buttons together, tighter than the time is to them: no gap of their own. */}
 			<div className="flex">
+				{react !== undefined && tab ? <TabReactionTrigger tab={tab} task={react} part="prompt" align="end" /> : null}
 				{onRewind ? (
 					<HoverTooltip>
 						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="rewind" aria-label="Go back to before this message" onClick={onRewind} />}>
@@ -788,7 +778,6 @@ export function OwnerActions({ at, text, last, tab, bubbleId, onRewind, onBranch
 						<TooltipContent>Branch from here: a new conversation with what was said up to this message. This one stays as it is.</TooltipContent>
 					</HoverTooltip>
 				) : null}
-				{react && tab ? <ReactButton tab={tab} {...react} /> : null}
 				{text?.trim() ? <CopyMessageButton text={text} /> : null}
 				{text?.trim() ? <ShareMessageButton text={text} /> : null}
 				{tab && bubbleId && text?.trim() ? <SpeakMessageButton tab={tab} bubbleId={bubbleId} text={text} /> : null}
@@ -798,37 +787,42 @@ export function OwnerActions({ at, text, last, tab, bubbleId, onRewind, onBranch
 }
 
 /**
- * Under a settled answer of the agent's: copying it, sharing it, reading it aloud, quoting it into the composer, quoting it with a dedicated
+ * Under a settled answer of the agent's: reacting, copying, sharing, reading aloud, quoting into the composer, quoting with a dedicated
  * reply box, and when it arrived. Mirrors `OwnerActions` on the start side.
  */
-export function AnswerActions({ at, text, tab, bubbleId, task, onQuote, onReply, react }: { at?: number; /** The message a reaction goes on; none where there is no agent of this pine to tell. */ react?: { task: number; part: "prompt" | "answer" }; text?: string; tab?: Tab; bubbleId?: string; task?: number; onQuote?: () => void; onReply?: () => void }) {
+export function AnswerActions({ at, text, tab, bubbleId, task, onQuote, onReply, react }: { at?: number; /** The answer task a reaction goes on. */ react?: number; text?: string; tab?: Tab; bubbleId?: string; task?: number; onQuote?: () => void; onReply?: () => void }) {
 	useTick(60_000, Boolean(at));
 	const actions = useRef<HTMLDivElement>(null);
 	const hasText = Boolean(text?.trim());
-	if (!hasText && !at) return null;
+	const hasReact = react !== undefined && Boolean(tab);
+	if (!hasText && !hasReact && !at) return null;
 	return (
 		<>
-			{hasText ? (
+			{hasText || hasReact ? (
 				<div ref={actions} className="flex">
-					{react && tab ? <ReactButton tab={tab} {...react} /> : null}
-					<CopyMessageButton text={text!} />
-					<ShareMessageButton text={text!} />
-					{tab && bubbleId ? <SpeakMessageButton tab={tab} bubbleId={bubbleId} text={text!} task={task} /> : null}
-					{onQuote ? (
-						<HoverTooltip>
-							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="quote" aria-label="Quote the message" onClick={onQuote} />}>
-								<QuoteIcon />
-							</TooltipTrigger>
-							<TooltipContent side="bottom" sideOffset={messageTipOffset(actions)}>Quote</TooltipContent>
-						</HoverTooltip>
-					) : null}
-					{onReply ? (
-						<HoverTooltip>
-							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="reply" aria-label="Reply to the message" onClick={onReply} />}>
-								<ReplyIcon />
-							</TooltipTrigger>
-							<TooltipContent side="bottom" sideOffset={messageTipOffset(actions)}>Quote this message and reply to it</TooltipContent>
-						</HoverTooltip>
+					{hasReact ? <TabReactionTrigger tab={tab!} task={react!} part="answer" align="start" /> : null}
+					{hasText ? (
+						<>
+							<CopyMessageButton text={text!} />
+							<ShareMessageButton text={text!} />
+							{tab && bubbleId ? <SpeakMessageButton tab={tab} bubbleId={bubbleId} text={text!} task={task} /> : null}
+							{onQuote ? (
+								<HoverTooltip>
+									<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="quote" aria-label="Quote the message" onClick={onQuote} />}>
+										<QuoteIcon />
+									</TooltipTrigger>
+									<TooltipContent side="bottom" sideOffset={messageTipOffset(actions)}>Quote</TooltipContent>
+								</HoverTooltip>
+							) : null}
+							{onReply ? (
+								<HoverTooltip>
+									<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="reply" aria-label="Reply to the message" onClick={onReply} />}>
+										<ReplyIcon />
+									</TooltipTrigger>
+									<TooltipContent side="bottom" sideOffset={messageTipOffset(actions)}>Quote this message and reply to it</TooltipContent>
+								</HoverTooltip>
+							) : null}
+						</>
 					) : null}
 				</div>
 			) : null}
@@ -1071,7 +1065,7 @@ function Questions({ item, tab, open, answer, absorbed, last }: {
 		>
 			{card}
 			{showFooter ? (
-				<MessageFooter data-part="actions" className="justify-end gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 has-data-popup-open:opacity-100 [@media(hover:none)]:opacity-100">
+				<MessageFooter data-part="actions" className="justify-end gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 [@media(hover:none)]:opacity-100">
 					{answer.from ? <span className="font-normal">via {answer.from}</span> : null}
 					{task !== undefined ? (
 						<OwnerActions
@@ -1328,8 +1322,6 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
-			// A message for a room's guests alone never reaches the agent, so there is nothing to tell it of.
-			const reactTo = task !== undefined && item.text.trim() && !item.roomOnly ? { task, part: "prompt" as const } : undefined;
 			const userActions =
 				task !== undefined || (tab.kind === "peer-chat" && item.text.trim()) ? (
 					<OwnerActions
@@ -1338,11 +1330,12 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 						last={task !== undefined ? last : undefined}
 						tab={tab}
 						bubbleId={`u:${tab.id}:${item.id}`}
+						react={task}
 						onRewind={task !== undefined ? () => void store.undo(tab, false, task) : undefined}
 						onBranch={task !== undefined ? () => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task)) : undefined}
-						react={reactTo}
 					/>
 				) : undefined;
+			const userReactions = task !== undefined ? <TabReactionMarks tab={tab} task={task} part="prompt" /> : undefined;
 			const receiptNode =
 				seenReceipt && !steer && queuedTask === undefined ? (
 					<span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
@@ -1359,12 +1352,13 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 						)}
 					</span>
 				) : undefined;
-			return <OwnerTurn text={item.text} mark={reactTo ? <ReactionMark tab={tab} {...reactTo} /> : undefined} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session, true, true, undefined, false, true)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined || item.roomOnly ? undefined : () => void branchMenu(tab, task)} footer={item.roomOnly ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><UsersIcon className="size-3" />Guests only</span> : steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : receiptNode} actions={userActions} />;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session, true, true, undefined, false, true)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined || item.roomOnly ? undefined : () => void branchMenu(tab, task)} footer={item.roomOnly ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><UsersIcon className="size-3" />Guests only</span> : steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : receiptNode} actions={userActions} reactions={userReactions} />;
 		}
 		case "guest": {
 			const chat = tab.kind === "chat";
 			const hasText = Boolean(item.text.trim());
 			const guestImages = item.images ?? [];
+			const canReactGuest = chat && item.task > 0;
 			return (
 				<Message align="start" data-item="guest" data-task={item.task}>
 					<MessageContent>
@@ -1388,21 +1382,25 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 								))}
 							</div>
 						) : null}
-						{hasText ? (
-							<MessageFooter className="gap-1.5 px-0">
-								{chat ? (
-									<Button
-										variant="ghost"
-										size="xs"
-										data-action="ask-agent-about-guest"
-										className="text-muted-foreground hover:text-foreground"
-										onClick={() => store.askAgentAboutGuest(tab, item.name, item.text)}
-									>
-										<ReplyIcon data-icon="inline-start" />
-										Ask {tab.agent}
-									</Button>
-								) : null}
-								<CopyMessageButton text={item.text} />
+						{hasText || canReactGuest ? (
+							<MessageFooter data-part="actions" className="gap-2 px-0">
+								{canReactGuest ? <TabReactionMarks tab={tab} task={item.task} part="prompt" /> : null}
+								<div className="flex items-center gap-1.5 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-popup-open:opacity-100 [@media(hover:none)]:opacity-100">
+									{canReactGuest ? <TabReactionTrigger tab={tab} task={item.task} part="prompt" align="start" /> : null}
+									{chat && hasText ? (
+										<Button
+											variant="ghost"
+											size="xs"
+											data-action="ask-agent-about-guest"
+											className="text-muted-foreground hover:text-foreground"
+											onClick={() => store.askAgentAboutGuest(tab, item.name, item.text)}
+										>
+											<ReplyIcon data-icon="inline-start" />
+											Ask {tab.agent}
+										</Button>
+									) : null}
+									{hasText ? <CopyMessageButton text={item.text} /> : null}
+								</div>
 							</MessageFooter>
 						) : null}
 					</MessageContent>
@@ -1425,8 +1423,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 				session: isOtherLocalBot ? undefined : tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined,
 			};
 			const ownAgentInfo = store.agent(isOtherLocalBot ? (responder.agentId ?? responder.name) : item.agent);
-			// The note that tells of it goes to this conversation's own agent, so only its answers take one.
-			const reactTo = tab.kind === "chat" && hasActions && item.text.trim() && !isRemoteBot && !isOtherLocalBot ? { task: item.task, part: "answer" as const } : undefined;
+			const reactTo = tab.kind === "chat" && !item.live && item.task > 0 ? item.task : undefined;
 			const showBotHeader = Boolean(responder || isRoom);
 			const botAvatar = responder
 				? {
@@ -1527,19 +1524,21 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 								})}
 							</AttachmentGroup>
 						) : null}
-						{reactTo ? <ReactionMark tab={tab} {...reactTo} /> : null}
-						{hasActions ? (
-							<MessageFooter data-part="actions" className="gap-2 px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 has-data-popup-open:opacity-100 [@media(hover:none)]:opacity-100">
-								<AnswerActions
-									at={item.at}
-									text={item.text}
-									tab={tab}
-									bubbleId={`a:${tab.id}:${item.id}`}
-									task={item.task}
-									onQuote={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, false) : undefined}
-									onReply={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, true) : undefined}
-									react={reactTo}
-								/>
+						{hasActions || reactTo !== undefined ? (
+							<MessageFooter data-part="actions" className="gap-2 px-0">
+								{reactTo !== undefined ? <TabReactionMarks tab={tab} task={reactTo} part="answer" /> : null}
+								<div className="flex items-center gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 has-data-popup-open:opacity-100 [@media(hover:none)]:opacity-100">
+									<AnswerActions
+										at={item.at}
+										text={item.text}
+										tab={tab}
+										bubbleId={`a:${tab.id}:${item.id}`}
+										task={item.task}
+										onQuote={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, false) : undefined}
+										onReply={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, true) : undefined}
+										react={reactTo}
+									/>
+								</div>
 							</MessageFooter>
 						) : null}
 					</MessageContent>

@@ -100,6 +100,7 @@ export type { OutgoingShare, OutgoingShareDownload, OutgoingShareFile, ShareAnch
 export type { Update, UpdaterState } from "../electron/updates.ts";
 export type { WindowAppearance, WindowAppearanceSupport, WindowMaterial } from "../electron/window-appearance.ts";
 export type { ChromeLayout, EnvSidebar, NewWindowOptions, WindowAttachment, WindowDraft, WindowLayout, WindowQuote, WindowTabRef, WindowWidths, ZoneViewSaved } from "../electron/window-layout.ts";
+import type { Reaction, ReactionPart } from "../../src/reactions.ts";
 import type { ShareSupport } from "../electron/share.ts";
 import type { WindowAppearance, WindowAppearanceSupport } from "../electron/window-appearance.ts";
 import type { ChromeLayout, EnvSidebar, WindowDraft, WindowLayout, WindowTabRef } from "../electron/window-layout.ts";
@@ -184,6 +185,7 @@ export interface GuestShareSnapshot {
 	agents?: RoomAgentInfo[];
 	seen?: ShareSeenState[];
 	workingAgents?: ShareAgentWorkingState[];
+	reactions?: Reaction[];
 }
 
 export type GuestShareState =
@@ -197,7 +199,8 @@ export type GuestShareUpdate =
 	| { kind: "state"; state: GuestShareState }
 	| { kind: "event"; event: GuestShareStreamEvent }
 	| { kind: "meta"; title?: string; agent?: string; session?: string; agents?: RoomAgentInfo[] }
-	| { kind: "presence"; presence: SharePresenceEvent };
+	| { kind: "presence"; presence: SharePresenceEvent }
+	| { kind: "reactions"; reactions: Reaction[] };
 
 /** What the bridge's `state()` answers when the page starts. */
 export interface AppState {
@@ -463,6 +466,8 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	guestShareTyping?: (active: boolean, name?: string) => void;
 	/** Send ephemeral read receipt in a `role === "chat"` shared conversation (web client share links only). */
 	guestShareSeen?: (taskId: number, name?: string) => void;
+	/** Set or remove this guest's reaction in a `role === "chat"` shared conversation (web client share links only). */
+	guestShareReact?: (task: number, part: ReactionPart, emoji: string | null, name?: string) => Promise<{ ok: boolean; reactions?: Reaction[] }>;
 	/** Other running local pine daemons on this computer, discovered via `pine list --json`. The desktop app's only. */
 	localDaemons?: Bridge["localDaemons"];
 	/** WSL on Windows: its distributions, and the pine the app carries brought into one. The desktop app's only. */
