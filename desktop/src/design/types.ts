@@ -4,8 +4,11 @@ import {
 	type DesignFrameLayout,
 	type DesignSelection,
 	type DesignToken,
+	type DesignTokenMode,
 	type DesignWorkspaceInfo,
-	extractCssTokens,
+	detectInitialHtmlMode,
+	extractCssModes,
+	extractHtmlModes,
 	instrumentHtml,
 	type ParsedHtml,
 } from "../../../src/design.ts";
@@ -60,6 +63,9 @@ export interface FrameBundle {
 export interface FrameAnalysis {
 	parsed: ParsedHtml;
 	tokens: DesignToken[];
+	modes: DesignTokenMode[];
+	tokensByMode: Record<string, DesignToken[]>;
+	initialMode: string;
 	instrumentedHtml: string;
 }
 
@@ -327,6 +333,13 @@ export function downloadBlob(blob: Blob, name: string): void {
 	}
 }
 
+const DEFAULT_TOKEN_MODE: DesignTokenMode = {
+	id: "default",
+	label: "Default",
+	apply: { kind: "default" },
+	selector: ":root",
+};
+
 // Single-pass per-bundle analysis cache: guarantees each HTML frame is parsed and instrumented
 // at most ONCE per content change, shared by renderer, Layers tab, Tokens tab, and Style inspector.
 const analysisCache = new WeakMap<FrameBundle, FrameAnalysis>();
@@ -335,23 +348,99 @@ export function analyzeBundle(b: FrameBundle): FrameAnalysis {
 	const hit = analysisCache.get(b);
 	if (hit) return hit;
 	const inst = instrumentHtml(b.html, { baseFile: b.file, assetMap: assetPlaceholderMap(b.assets), stripScripts: false });
-	const tokens: DesignToken[] = [...inst.tokens];
-	const seen = new Set(tokens.map((t) => t.name));
+
+	const modeMap = new Map<string, { mode: DesignTokenMode; tokens: DesignToken[]; seen: Set<string> }>();
+	modeMap.set("default", { mode: DEFAULT_TOKEN_MODE, tokens: [], seen: new Set() });
+
+	const mergeResult = (res: { modes: DesignTokenMode[]; tokensByMode: Record<string, DesignToken[]> }) => {
+		for (const m of res.modes) {
+			const list = res.tokensByMode[m.id] ?? [];
+			if (m.id === "default") {
+				const def = modeMap.get("default")!;
+				for (const tok of list) {
+					if (def.seen.has(tok.name)) continue;
+					def.seen.add(tok.name);
+					def.tokens.push(tok);
+				}
+				continue;
+			}
+			if (!list.length) continue;
+			let entry = modeMap.get(m.id);
+			if (!entry) {
+				entry = { mode: m, tokens: [], seen: new Set() };
+				modeMap.set(m.id, entry);
+			} else if (entry.mode.apply.kind === "media" && m.apply.kind !== "media") {
+				entry.mode = m;
+			}
+			for (const tok of list) {
+				if (entry.seen.has(tok.name)) continue;
+				entry.seen.add(tok.name);
+				entry.tokens.push(tok);
+			}
+		}
+	};
+
+	mergeResult(extractHtmlModes(b.html, inst.parsed));
 	for (const [rel, asset] of Object.entries(b.assets)) {
 		if (!asset.mime.startsWith("text/css") && !rel.toLowerCase().endsWith(".css")) continue;
 		try {
-			for (const tok of extractCssTokens(decodeBase64Text(asset.data), rel)) {
-				if (seen.has(tok.name)) continue;
-				seen.add(tok.name);
-				tokens.push(tok);
-			}
+			mergeResult(extractCssModes(decodeBase64Text(asset.data), rel));
 		} catch {
 			// Skip unreadable asset base64 cleanly.
 		}
 	}
-	const out: FrameAnalysis = { parsed: inst.parsed, tokens, instrumentedHtml: inst.html };
+
+	const modes: DesignTokenMode[] = [];
+	const tokensByMode: Record<string, DesignToken[]> = {};
+	for (const entry of modeMap.values()) {
+		modes.push(entry.mode);
+		tokensByMode[entry.mode.id] = entry.tokens;
+	}
+	const tokens = tokensByMode.default ?? [];
+	const initialMode = detectInitialHtmlMode(b.html, modes);
+
+	const out: FrameAnalysis = {
+		parsed: inst.parsed,
+		tokens,
+		modes,
+		tokensByMode,
+		initialMode,
+		instrumentedHtml: inst.html,
+	};
 	analysisCache.set(b, out);
 	return out;
+}
+
+/** Resolves the effective merged token list and overridden names for a given theme mode id. */
+export function effectiveTokensForMode(
+	analysis: FrameAnalysis,
+	modeId: string,
+): { tokens: DesignToken[]; overriddenNames: Set<string>; mode: DesignTokenMode } {
+	const defaultMode = analysis.modes.find((m) => m.id === "default") ?? DEFAULT_TOKEN_MODE;
+	const mode = analysis.modes.find((m) => m.id === modeId) ?? defaultMode;
+	const baseTokens = analysis.tokensByMode.default ?? analysis.tokens;
+	if (mode.id === "default") {
+		return { tokens: baseTokens, overriddenNames: new Set(), mode };
+	}
+	const modeTokens = analysis.tokensByMode[mode.id] ?? [];
+	const byName = new Map<string, DesignToken>();
+	const overriddenNames = new Set<string>();
+	for (const tok of modeTokens) {
+		if (!byName.has(tok.name)) byName.set(tok.name, tok);
+		overriddenNames.add(tok.name);
+	}
+	const tokens: DesignToken[] = [];
+	const seen = new Set<string>();
+	for (const base of baseTokens) {
+		tokens.push(byName.get(base.name) ?? base);
+		seen.add(base.name);
+	}
+	for (const extra of modeTokens) {
+		if (seen.has(extra.name)) continue;
+		seen.add(extra.name);
+		tokens.push(extra);
+	}
+	return { tokens, overriddenNames, mode };
 }
 
 // Bounded in-memory LRU cache so switching tabs or conversations restores workspace data and

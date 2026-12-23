@@ -55,6 +55,7 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["system tray icon linux windows", /^desktop($|#)/],
 		["design flyer artboard annotate", /^design($|#)/],
 		["design export pdf png", /^design($|#)/],
+		["design tokens dtcg oklch figma variables", /^design($|#)/],
 		["designDays cleanup", /^(cleanup|configuration)($|#)/],
 		["lightbox slideshow filmstrip", /^desktop($|#)/],
 		["mermaid flowchart diagram", /^desktop($|#)/],

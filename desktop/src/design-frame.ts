@@ -3,7 +3,7 @@
 // `connect-src 'none'`). All communication with Design.tsx flows over a private MessageChannel
 // port transferred on boot before any design script runs, so design JavaScript can never spoof
 // host messages or trigger file writes.
-import { rewriteCssUrls } from "../../src/design.ts";
+import { type DesignTokenMode, rewriteCssUrls } from "../../src/design.ts";
 
 type ToolMode = "select" | "annotate" | "preview";
 
@@ -11,8 +11,8 @@ type PatchDomMsg =
 	| { type: "patch-dom"; op: "setStyle"; nodeId: string; styles: Record<string, string | null> }
 	| { type: "patch-dom"; op: "setText"; nodeId: string; text: string }
 	| { type: "patch-dom"; op: "setAttr"; nodeId: string; name: string; value: string | null }
-	| { type: "patch-dom"; op: "setToken"; name: string; value: string }
-	| { type: "patch-dom"; op: "setTokens"; tokens: Array<{ name: string; value: string }> };
+	| { type: "patch-dom"; op: "setToken"; name: string; value: string; mode?: string }
+	| { type: "patch-dom"; op: "setTokens"; tokens: Array<{ name: string; value: string }>; mode?: string };
 
 type InMsg =
 	| {
@@ -26,6 +26,12 @@ type InMsg =
 			pinNodeIds?: string[];
 	  }
 	| PatchDomMsg
+	| {
+			type: "set-mode";
+			mode?: DesignTokenMode;
+			allModes?: DesignTokenMode[];
+			overrides?: Array<{ name: string; value: string }>;
+	  }
 	| { type: "select"; nodeId?: string; scroll?: boolean }
 	| { type: "select-selector"; selector: string; scroll?: boolean }
 	| { type: "mode"; mode: ToolMode }
@@ -79,6 +85,14 @@ let pinNodeIds: string[] = [];
 let renderSeq = 0;
 let hasRenderedOnce = false;
 let lastHadScripts = false;
+
+const THEME_ATTRS = ["data-theme", "data-mode", "data-color-scheme"] as const;
+let baseHtmlClass = "";
+const baseThemeAttrs = new Map<string, string>();
+let currentMode: DesignTokenMode | undefined;
+let knownModes: DesignTokenMode[] = [];
+let currentOverrides: Array<{ name: string; value: string }> = [];
+const modeAppliedVarNames = new Set<string>();
 
 // Capture native DOM getters before any artboard script can tamper with prototypes.
 const nativeGetAttribute = Element.prototype.getAttribute;
@@ -751,6 +765,11 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 	const seq = ++renderSeq;
 	finishInlineEdit(false);
 	const sameFile = hasRenderedOnce && currentFile === msg.file;
+	if (hasRenderedOnce && !sameFile) {
+		currentMode = undefined;
+		knownModes = [];
+		currentOverrides = [];
+	}
 	currentFile = msg.file;
 	mode = msg.mode;
 	selectedId = msg.selectedId;
@@ -792,7 +811,15 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 		}
 	}
 
+	baseHtmlClass = parsed.documentElement.getAttribute("class") ?? "";
+	baseThemeAttrs.clear();
+	for (const attr of THEME_ATTRS) {
+		const val = parsed.documentElement.getAttribute(attr);
+		if (val !== null) baseThemeAttrs.set(attr, val);
+	}
 	syncAttrs(document.documentElement, parsed.documentElement, "on", "lang");
+	modeAppliedVarNames.clear();
+	if (currentMode) applyModeToDocument(currentMode, knownModes, currentOverrides);
 
 	const headNodes = [...parsed.head.children].filter((c) => {
 		const tag = c.tagName.toLowerCase();
@@ -881,30 +908,94 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 	}
 }
 
-function applyTokenToDom(name: string, value: string) {
-	const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	const re = new RegExp(`(${escaped}\\s*:\\s*)([^;{}]+)(;)`);
-	for (const styleEl of document.head.querySelectorAll("style[data-pine-design-head]")) {
-		const raw = styleEl.textContent ?? "";
-		if (re.test(raw)) {
-			styleEl.textContent = raw.replace(re, `$1${value}$3`);
-			break;
+function applyModeToDocument(
+	nextMode?: DesignTokenMode,
+	allModes?: DesignTokenMode[],
+	overrides?: Array<{ name: string; value: string }>,
+) {
+	currentMode = nextMode;
+	if (allModes !== undefined) knownModes = [...allModes];
+	if (overrides !== undefined) currentOverrides = overrides.map((o) => ({ name: o.name, value: o.value }));
+
+	const htmlEl = document.documentElement;
+
+	// Restore base className and theme attributes, and clear previously applied inline vars.
+	if (baseHtmlClass) htmlEl.setAttribute("class", baseHtmlClass);
+	else htmlEl.removeAttribute("class");
+	for (const attr of THEME_ATTRS) {
+		const baseVal = baseThemeAttrs.get(attr);
+		if (baseVal !== undefined) htmlEl.setAttribute(attr, baseVal);
+		else htmlEl.removeAttribute(attr);
+	}
+	for (const name of modeAppliedVarNames) {
+		htmlEl.style.removeProperty(name);
+	}
+	modeAppliedVarNames.clear();
+
+	// Strip any class/attr belonging to known modes so switching back to "default" clears e.g. initial
+	// `<html class="dark">` or `<html data-theme="dark">`.
+	for (const km of knownModes) {
+		if (km.apply.kind === "class") {
+			htmlEl.classList.remove(km.apply.name);
+		} else if (km.apply.kind === "attr") {
+			if (htmlEl.getAttribute(km.apply.name) === km.apply.value) {
+				htmlEl.removeAttribute(km.apply.name);
+			}
 		}
 	}
-	document.documentElement.style.setProperty(name, value);
+	if (htmlEl.hasAttribute("class") && !htmlEl.getAttribute("class")?.trim()) {
+		htmlEl.removeAttribute("class");
+	}
+
+	if (!nextMode || nextMode.apply.kind === "default") return;
+	if (nextMode.apply.kind === "class") {
+		htmlEl.classList.add(nextMode.apply.name);
+	} else if (nextMode.apply.kind === "attr") {
+		htmlEl.setAttribute(nextMode.apply.name, nextMode.apply.value);
+	} else if (nextMode.apply.kind === "media") {
+		for (const ov of currentOverrides) {
+			if (!ov.name.startsWith("--")) continue;
+			htmlEl.style.setProperty(ov.name, ov.value);
+			modeAppliedVarNames.add(ov.name);
+		}
+	}
+}
+
+function applyTokenToDom(name: string, value: string, targetMode?: string) {
+	const activeModeId = currentMode?.id ?? "default";
+	if (!targetMode || targetMode === "default") {
+		const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		const re = new RegExp(`(${escaped}\\s*:\\s*)([^;{}]+)(;)`);
+		for (const styleEl of document.head.querySelectorAll("style[data-pine-design-head]")) {
+			const raw = styleEl.textContent ?? "";
+			if (re.test(raw)) {
+				styleEl.textContent = raw.replace(re, `$1${value}$3`);
+				break;
+			}
+		}
+	}
+	if (!targetMode || targetMode === activeModeId) {
+		document.documentElement.style.setProperty(name, value);
+		modeAppliedVarNames.add(name);
+		if (currentMode?.apply.kind === "media") {
+			const idx = currentOverrides.findIndex((o) => o.name === name);
+			if (idx >= 0) currentOverrides[idx] = { name, value };
+			else currentOverrides.push({ name, value });
+		}
+	}
 }
 
 /** Applies a surgical direct edit in place (works on both static and scripted pages with zero flicker). */
 function applyPatchDom(m: PatchDomMsg) {
 	if (m.op === "setToken") {
-		applyTokenToDom(m.name, m.value);
+		applyTokenToDom(m.name, m.value, m.mode);
 		const selEl = findEl(selectedId);
 		if (selEl) tell({ type: "selected", selection: describeElement(selEl), silent: true });
 		emitRects();
 		return;
 	}
 	if (m.op === "setTokens") {
-		for (const tok of m.tokens) applyTokenToDom(tok.name, tok.value);
+		for (const tok of m.tokens) applyTokenToDom(tok.name, tok.value, m.mode);
 		const selEl = findEl(selectedId);
 		if (selEl) tell({ type: "selected", selection: describeElement(selEl), silent: true });
 		emitRects();
@@ -937,6 +1028,13 @@ function handleMessage(m: InMsg) {
 	}
 	if (m.type === "patch-dom") {
 		applyPatchDom(m);
+		return;
+	}
+	if (m.type === "set-mode") {
+		applyModeToDocument(m.mode, m.allModes, m.overrides ?? []);
+		const selEl = findEl(selectedId);
+		if (selEl) tell({ type: "selected", selection: describeElement(selEl), silent: true });
+		emitRects();
 		return;
 	}
 	if (m.type === "select") {

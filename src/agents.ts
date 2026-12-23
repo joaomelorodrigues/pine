@@ -25,7 +25,7 @@ import { buildConsolidationPrompt, clampCompactionSummary, collectCompactionFile
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
 import { easeCodingArgs, families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverLine, serverTool } from "./catalogue.ts";
 import { type Occupant, type Page, SlotBook } from "./slots.ts";
-import { type ApprovalDecision, type ApprovalDetails, type ApprovalFact, type ApprovalRequest, type Approvals, BETWEEN_AGENTS, checkPath, denialTools, gitForWindows, globMatch, grantable, grantPath, isInside, isOpen, isOwn, levelOf, matchesToolPattern, outsidePath, ownFileOf, ownKind, realish, received, type Roots, bin, rootsFor, SANDBOX_BIN, sandboxArgv, sandboxAvailable, sandboxGuard, type SandboxVariant, shellEnv, shellRefuses, shq, skillFolders, tilde, toolApprovalDetails, toolSubject } from "./security.ts";
+import { type ApprovalDecision, type ApprovalDetails, type ApprovalFact, type ApprovalRequest, type Approvals, BETWEEN_AGENTS, browserDownloadsDir, checkPath, denialTools, gitForWindows, globMatch, grantable, grantPath, isInside, isOpen, isOwn, levelOf, matchesToolPattern, outsidePath, ownFileOf, ownKind, realish, received, type Roots, bin, rootsFor, SANDBOX_BIN, sandboxArgv, sandboxAvailable, sandboxGuard, type SandboxVariant, shellEnv, shellRefuses, shq, skillFolders, tilde, toolApprovalDetails, toolSubject } from "./security.ts";
 import { openInBrowser, webLink } from "./open-link.ts";
 import { type AgentChange, applyAgentChange, checkAgentChange, checkAgentId, countFiles, eraseAgent, renameAgent } from "./admin.ts";
 import { createAgent, type NewAgent } from "./agent-admin.ts";
@@ -111,10 +111,10 @@ export const NO_MODEL = "No model yet: sign in to a provider (Settings > Models 
  * say. Only an owner's conversation has local addresses the owner allowed, and only there may the
  * browser be put on the owner's screen.
  */
-export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean, cacheDir?: string, loginDir?: string): Record<string, unknown> =>
+export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean, cacheDir?: string, downloadDir?: string, loginDir?: string): Record<string, unknown> =>
 	owner
-		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome), cacheDir: cacheDir ?? null, loginDir: viewFile && loginDir ? loginDir : null }
-		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: cacheDir ?? null, loginDir: null };
+		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome), cacheDir: cacheDir ?? null, downloadDir: downloadDir ?? null, loginDir: viewFile && loginDir ? loginDir : null }
+		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: cacheDir ?? null, downloadDir: null, loginDir: null };
 
 export const subtaskReport = (res: TaskResult[], left: string[] = []): string => res.map((x, i) => `## Sub-task ${i + 1}: ${x.status}\n${x.status === "done" ? x.text : (x.error ?? "")}${left[i] ? `\n\n${left[i]}` : ""}`).join("\n\n");
 
@@ -3019,11 +3019,13 @@ export class AgentManager {
 		// (outside those roots), dataDir, pine's own code, and other agents' folders.
 		const rawFolder = !untrusted && session ? this.folderOf(agentId, session) : undefined;
 		const folder = rawFolder ? realish(rawFolder) : undefined;
+		const downloads = !untrusted ? realish(browserDownloadsDir(this.cfg.dataDir, agent.id)) : undefined;
 		const inOwnRoot = (target: string) =>
 			isInside(workspace, target) ||
 			isInside(designs, target) ||
 			Boolean(sessionDesigns && isInside(sessionDesigns, target)) ||
-			Boolean(folder && isInside(folder, target));
+			Boolean(folder && isInside(folder, target)) ||
+			Boolean(downloads && isInside(downloads, target));
 		let blockedRoots: { home: string; dataDir: string; pineCode: string; others: string[] } | undefined;
 		const isBlocked = (target: string) => {
 			blockedRoots ??= {
@@ -6279,6 +6281,23 @@ export class AgentManager {
 		const tmp = path.join(home, "tmp");
 		// The output of a command that still runs in the background stays, however long it has been quiet.
 		if (fs.existsSync(tmp)) out.scratch = await removeOld(home, tmp, rules.scratchDays, this.programs.outputs(agent.id));
+		// Files downloaded by this agent's browser live in daemon-owned data/downloads/<agent>.
+		const dlDir = browserDownloadsDir(this.cfg.dataDir, agent.id);
+		if (rules.scratchDays > 0 && fs.existsSync(dlDir)) {
+			const cutoff = Date.now() - rules.scratchDays * 86_400_000;
+			for (const entry of fs.readdirSync(dlDir, { withFileTypes: true })) {
+				const full = path.join(dlDir, entry.name);
+				try {
+					if (fs.lstatSync(full).mtimeMs < cutoff) {
+						fs.rmSync(full, { recursive: true, force: true });
+						out.scratch++;
+					}
+				} catch {}
+			}
+			try {
+				if (!fs.readdirSync(dlDir).length) fs.rmdirSync(dlDir);
+			} catch {}
+		}
 		out.caches = await capCaches(home, rules.cacheMb);
 		const workspace = realish(agent.workspace);
 		const skills = skillFolders(this.cfg, agent);
@@ -6590,7 +6609,7 @@ export class AgentManager {
 			const kept = cacheList.reduce((n, c) => n + c.bytes, 0);
 			const cachePaths = new Set(cacheList.map((c) => c.path));
 			const tmpDir = path.join(home, "tmp");
-			const scratch = await of(tmpDir);
+			const scratch = (await of(tmpDir)) + (await of(browserDownloadsDir(data, agent.id)));
 			const homeBytes = (await sizeOf(home, (f) => f === tmpDir || cachePaths.has(f))).bytes;
 			agents.push({
 				id: agent.id,
@@ -6668,7 +6687,8 @@ export class AgentManager {
 		}
 		if (what !== "scratch") throw new Error('what: "caches", "scratch", "trash" or "designs"');
 		const tmp = path.join(home, "tmp");
-		const before = (await sizeOf(tmp)).bytes;
+		const dlDir = browserDownloadsDir(this.cfg.dataDir, agentId);
+		const before = (await sizeOf(tmp)).bytes + (await sizeOf(dlDir)).bytes;
 		const keep = this.programs.outputs(agentId).map((p) => realish(p));
 		const entries = fs.existsSync(tmp) ? fs.readdirSync(tmp).map((n) => path.join(tmp, n)) : [];
 		// The folder of background output stays while a command writes there.
@@ -6679,7 +6699,8 @@ export class AgentManager {
 				return !keep.some((k) => k === re || isInside(re, k));
 			}),
 		);
-		return Math.max(0, before - (await sizeOf(tmp)).bytes);
+		fs.rmSync(dlDir, { recursive: true, force: true });
+		return Math.max(0, before - (await sizeOf(tmp)).bytes - (await sizeOf(dlDir)).bytes);
 	}
 
 	/** Every trashed file and folder across all agents, newest first. */
@@ -11613,7 +11634,7 @@ export class AgentManager {
 				// The browser of an owner's conversation learns which local addresses the owner allowed there,
 				// and may be put on the owner's screen. A run started from outside gets neither, whatever the options say.
 				// App control: the profile holds this server only where the session may have it; here it learns where its helper is kept.
-				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), this.vault?.connected ? this.loginDir(live.perm) : undefined) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
+				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id), this.vault?.connected ? this.loginDir(live.perm) : undefined) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
 				pi.registerMcpServer(name, toPiMcp(name, server, extra, { acp }));
 			}
 
@@ -11967,7 +11988,7 @@ export class AgentManager {
 					if (!jail && this.effectiveLevel(agent, live) === "safe") return { block: true, reason: "Not run: you are in safe mode, which runs your shell in a sandbox, and this machine has none. Your file tools work. Tell your owner what you wanted to run: they can switch you to auto mode, where your shell runs with their rights." };
 					// Without a sandbox (outside bypass), nothing of the operating system keeps a command out of pine's
 					// own files. What the command names is read instead (pineOwn): a net, said to be one.
-					const own = boxed() || bypass ? undefined : pineOwn(command, { home: roots.home, ownRead: roots.ownedRead, ownWrite: roots.ownedWrite, received: roots.sources, acpRead: roots.acpRead, code: realish(PINE_ROOT), cwd: roots.cwd, ownerHome: realish(os.homedir()), port: cfg.http ? cfg.http.port : undefined });
+					const own = boxed() || bypass ? undefined : pineOwn(command, { home: roots.home, ownRead: roots.ownedRead, ownWrite: roots.ownedWrite, received: roots.sources, acpRead: roots.acpRead, downloads: roots.downloads, code: realish(PINE_ROOT), cwd: roots.cwd, ownerHome: realish(os.homedir()), port: cfg.http ? cfg.http.port : undefined });
 					if (own) return { block: true, reason: pineOwnRefusal(own) };
 				}
 				const fileKind = FILE_TOOLS[tool];
@@ -12107,6 +12128,35 @@ export class AgentManager {
 				// host and port for the conversation. Nothing a page links or redirects to is asked about,
 				// and a run started from outside cannot ask at all.
 				const browser = server !== undefined && profile.mcp[server]?.pine === "browser" ? ((profile.mcp[server].options ?? {}) as { allowHosts?: string[]; denyHosts?: string[]; allowPrivate?: boolean }) : undefined;
+				const browserAction = browser ? tool.slice(prefixes.find((p) => p.name === server)!.prefix.length) : undefined;
+				// Uploading local files to a web page: owner conversations only, checked against the
+				// conversation's read roots (with owner grant prompt when sandboxed), and normalized to
+				// canonical absolute paths so Playwright (whose cwd is a scratch folder) resolves them.
+				let uploadPaths: string[] | undefined;
+				if (browserAction === "browser_file_upload" || browserAction === "browser_drop") {
+					if (live.trust !== "owner") return { block: true, reason: "Uploading local files in the browser is only available in your owner's conversations." };
+					if (Array.isArray(input.paths) && input.paths.length > 0) {
+						const resolved: string[] = [];
+						for (const item of input.paths) {
+							if (typeof item !== "string" || !item.trim()) return { block: true, reason: "Each entry in paths must be a non-empty file path string." };
+							const raw = item.trim();
+							const check = () => checkPath(roots, "read", raw, roots.cwd, live.variant());
+							let whyPath = check();
+							const beyond = whyPath && canAsk() ? outsidePath(roots, "read", raw, roots.cwd, live.variant()) : undefined;
+							if (beyond) {
+								const asked = await seek([{ kind: "read", path: grantPath(beyond) }], `${browserAction} ${raw}`, "before", ctx?.signal);
+								whyPath = check();
+								if (whyPath && !asked.given.length) return { block: true, reason: `${raw} is outside what this conversation may read. ${notGiven(asked)}` };
+								if (asked.given.length) grantedHere = true;
+							}
+							if (whyPath) return { block: true, reason: whyPath };
+							const target = tilde(raw);
+							resolved.push(realish(path.isAbsolute(target) ? target : path.join(roots.cwd, target)));
+						}
+						input.paths = resolved;
+						uploadPaths = resolved;
+					}
+				}
 				// The agent wants the owner to see the browser. Where a window of the owner's own shows it already
 				// (the Pine app), the browser's server is told so, and opens no second one.
 				if (browser && tool.endsWith("__browser_show") && live.trust === "owner") {
@@ -12276,6 +12326,7 @@ export class AgentManager {
 					router: live.routers?.has(tool),
 					mcp: server !== undefined ? { readOnly: pi.getAllTools().find((x: any) => x.name === tool)?.annotations?.readOnlyHint === true, watched: false } : undefined,
 					app: appTool !== undefined ? { look: APP_LOOK.includes(appTool) } : undefined,
+					uploadPaths,
 					sends: false,
 					toOwner: tool === "send" && (this.sources?.tellsOwner(agent.id, String(input?.source ?? ""), conversationOf(agent.id, live.perm)) ?? false),
 					peerTrust: delegatePeer ? this.peers?.get(delegatePeer.peer)?.trust : undefined,

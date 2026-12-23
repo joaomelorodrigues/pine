@@ -15,7 +15,7 @@ to opt a reel out of release notes. Remove this section for non-visual PRs.
 
 ## Evidence
 
-<!-- Commands run and results (e.g. `npm run check`, `npm test`, `npm run desktop:test`), or before/after output. -->
+<!-- Commands run and results (`npm run check`, `npm test`, `npm run desktop:test`), plus concise pre-merge `.scratch/` end-to-end proof scenarios and results (or `no-runtime-change` for pure docs/comment/config PRs). -->
 
 ## Merge Danger
 

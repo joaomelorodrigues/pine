@@ -51,7 +51,7 @@ test("DTCG import resolves aliases, skips cycles, and applies CSS variable namin
 	assert.ok(res.ok);
 	assert.equal(res.skipped.length, 2);
 	assert.deepEqual(asMap(res.tokens), {
-		"--custom-bg": "#112233", "--space-md": "16px", "--accent": "#112233",
+		"--custom-bg": "#112233", "--space-md": "16px", "--accent": "var(--custom-bg)",
 		"--a-text": "#222222", "--b-text": "#333333", "--radius-lg": "8px",
 	});
 });
@@ -59,7 +59,7 @@ test("DTCG import resolves aliases, skips cycles, and applies CSS variable namin
 test("DTCG import reports invalid inputs structurally and patches CSS/HTML atomically", () => {
 	assert.equal(importDtcgTokens("{bad json").ok, false);
 	assert.equal(importDtcgTokens({}).ok, false);
-	const unsupported = importDtcgTokens({ bad: { $type: "gradient", $value: [] } });
+	const unsupported = importDtcgTokens({ bad: { $type: "unknownType", $value: {} } });
 	assert.ok(!unsupported.ok);
 	assert.equal(unsupported.skipped?.length, 1);
 

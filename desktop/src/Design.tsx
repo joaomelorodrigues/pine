@@ -23,12 +23,14 @@ import {
 	type HtmlNode,
 	isDesignHtmlFile,
 	isDesignImageFile,
+	patchCssModeToken,
+	patchCssModeTokens,
 	patchCssToken,
-	patchCssTokens,
 	patchHtml,
-	patchHtmlTokens,
+	patchHtmlModeTokens,
 	selectorOf,
 } from "../../src/design.ts";
+import { importDtcgResolver, isDtcgResolverDocument, serializeDtcgResolver } from "../../src/design-resolver.ts";
 import { importDtcgTokens, serializeDtcgTokens } from "../../src/design-tokens.ts";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
@@ -60,6 +62,7 @@ import {
 	clearCachedWorkspaceView,
 	decodeBase64Text,
 	downloadBlob,
+	effectiveTokensForMode,
 	type BoxRect,
 	type FrameAnalysis,
 	type FrameBundle,
@@ -361,6 +364,9 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const [historyByFile, setHistoryByFile] = useState<Record<string, { past: FrameHistoryEntry[]; future: FrameHistoryEntry[] }>>({});
 	const historyByFileRef = useRef(historyByFile);
 	historyByFileRef.current = historyByFile;
+	const [activeModeByFile, setActiveModeByFile] = useState<Record<string, string>>({});
+	const activeModeByFileRef = useRef(activeModeByFile);
+	activeModeByFileRef.current = activeModeByFile;
 
 	// Live mutable frame rects (for smooth 60fps dragging/resizing before persisting).
 	const liveFramesRef = useRef<DesignFrameLayout[]>(
@@ -418,6 +424,14 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const activeAnalysis = resolvedActiveFile ? analysisByFile.get(resolvedActiveFile) : undefined;
 	const activeParsed = activeAnalysis?.parsed;
 	const activeTokens = activeAnalysis?.tokens ?? [];
+	const activeModes = activeAnalysis?.modes ?? [];
+	const activeModeId = resolvedActiveFile
+		? (activeModeByFile[resolvedActiveFile] ?? activeAnalysis?.initialMode ?? "default")
+		: "default";
+	const activeEffective = useMemo(
+		() => (activeAnalysis ? effectiveTokensForMode(activeAnalysis, activeModeId) : undefined),
+		[activeAnalysis, activeModeId],
+	);
 
 	const allExternalScripts = useMemo(() => {
 		const set = new Set<string>();
@@ -444,6 +458,33 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			portsRef.current.get(file)?.port.postMessage(msg);
 		} catch {}
 	}, []);
+
+	const sendModeToFrame = useCallback(
+		(file: string, modeId: string) => {
+			const analysis = analysisByFileRef.current.get(file);
+			if (!analysis) return;
+			const eff = effectiveTokensForMode(analysis, modeId);
+			sendToFrame(file, {
+				type: "set-mode",
+				mode: eff.mode,
+				allModes: analysis.modes,
+				overrides:
+					eff.mode.apply.kind === "media"
+						? (analysis.tokensByMode[eff.mode.id] ?? []).map((t) => ({ name: t.name, value: t.value }))
+						: undefined,
+			});
+		},
+		[sendToFrame],
+	);
+
+	const onModeChange = useCallback(
+		(file: string, modeId: string) => {
+			activeModeByFileRef.current = { ...activeModeByFileRef.current, [file]: modeId };
+			setActiveModeByFile((prev) => (prev[file] === modeId ? prev : { ...prev, [file]: modeId }));
+			sendModeToFrame(file, modeId);
+		},
+		[sendModeToFrame],
+	);
 
 	const setStageEl = useCallback((file: string, el: HTMLDivElement | null) => {
 		if (el) {
@@ -801,6 +842,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			setDeletingWorkspace(false);
 			setDeletingFrame(undefined);
 			setHistoryByFile({});
+			setActiveModeByFile({});
 			setExtScriptsByFile({});
 			setDismissedExtBanner(false);
 			setFrameKeys({});
@@ -828,6 +870,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			return next;
 		};
 		setHistoryByFile(retain);
+		setActiveModeByFile(retain);
 		setExtScriptsByFile(retain);
 		setFrameKeys(retain);
 	}, [workspace, frameMap]);
@@ -1161,7 +1204,10 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				const ws = workspaceRef.current;
 				if (!ws) return;
 				const prevCss = decodeBase64Text(cur.assets[cssFile].data);
-				const patched = patchCssToken(prevCss, op.name, op.value);
+				const modeSel = op.modeSelector?.trim();
+				const patched = modeSel && modeSel !== ":root"
+					? patchCssModeToken(prevCss, modeSel, op.name, op.value)
+					: patchCssToken(prevCss, op.name, op.value);
 				if (!patched.changed) return;
 				setHistoryByFile((h) => {
 					const entry = h[file] ?? { past: [], future: [] };
@@ -1182,13 +1228,19 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 					const conn = portsRef.current.get(frameFile);
 					if (conn?.ready && conn.rendered) {
 						conn.rendered = { html: conn.rendered.html, assets: nextAssets };
-						sendToFrame(frameFile, { type: "patch-dom", op: "setToken", name: op.name, value: op.value });
+						sendToFrame(frameFile, {
+							type: "patch-dom",
+							op: "setToken",
+							name: op.name,
+							value: op.value,
+							...(op.mode ? { mode: op.mode } : {}),
+						});
 					}
 				}
 				setBundles((prev) => ({ ...prev, ...nextByFrame }));
 				setSaving(true);
 				void api
-					.writeDesignFrame(agent, ws.slug, cssFile, patched.css)
+					.writeDesignFrame(agent, ws.slug, cssFile, patched.css, { session, scope: ws.scope ?? activeScope })
 					.then(() => {
 						selfCodeTickRef.current = tab.codeTick + 1;
 						tab.codeTick++;
@@ -1218,13 +1270,19 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				} else if (op.op === "setAttr") {
 					sendToFrame(file, { type: "patch-dom", op: "setAttr", nodeId: op.nodeId, name: op.name, value: op.value });
 				} else if (op.op === "setToken") {
-					sendToFrame(file, { type: "patch-dom", op: "setToken", name: op.name, value: op.value });
+					sendToFrame(file, {
+						type: "patch-dom",
+						op: "setToken",
+						name: op.name,
+						value: op.value,
+						...(op.mode ? { mode: op.mode } : {}),
+					});
 				}
 			}
 
 			void commitHtml(file, res.html, true, nextBundle);
 		},
-		[clearSelection, commitHtml, sendToFrame],
+		[agent, session, activeScope, clearSelection, commitHtml, sendToFrame, tab],
 	);
 
 	const applyHistoryEntry = useCallback(
@@ -1323,20 +1381,52 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		void applyHistoryEntry(file, next);
 	}, [applyHistoryEntry]);
 
-	const exportTokens = useCallback((file: string) => {
+	const exportTokens = useCallback((file: string, format: "tokens" | "resolver" = "tokens") => {
 		const cur = bundlesRef.current[file];
 		const ws = workspaceRef.current;
-		const tokens = cur ? analyzeBundle(cur).tokens : [];
-		if (!tokens.length) {
+		const analysis = cur ? analyzeBundle(cur) : undefined;
+		if (!analysis) {
 			store.flash("No CSS tokens to export.", "bad", 3000);
 			return;
 		}
 		const frameStem = basenameOf(file).replace(/\.html?$/i, "");
 		const rawStem = frameStem && frameStem.toLowerCase() !== "index" ? frameStem : (ws?.slug || frameStem || "design");
 		const safeStem = rawStem.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "design";
+
+		if (format === "resolver") {
+			const baseTokens = analysis.tokensByMode.default ?? analysis.tokens;
+			const nonDefaultModes = analysis.modes
+				.filter((m) => m.id !== "default")
+				.map((m) => ({
+					id: m.id,
+					label: m.label,
+					tokens: analysis.tokensByMode[m.id] ?? [],
+				}));
+			if (!baseTokens.length && !nonDefaultModes.some((m) => m.tokens.length > 0)) {
+				store.flash("No CSS tokens to export.", "bad", 3000);
+				return;
+			}
+			const filename = `${safeStem}.resolver.json`;
+			const json = serializeDtcgResolver(baseTokens, nonDefaultModes, {
+				name: ws?.name || safeStem,
+				description: `${ws?.name || safeStem} design tokens resolver (W3C DTCG Resolver 2025.10)`,
+			});
+			downloadBlob(new Blob([json], { type: "application/json; charset=utf-8" }), filename);
+			store.flash(`Exported ${filename}`, "good", 2000);
+			return;
+		}
+
+		const modeId = activeModeByFileRef.current[file] ?? analysis.initialMode ?? "default";
+		const eff = effectiveTokensForMode(analysis, modeId);
+		const tokens = eff.tokens;
+		if (!tokens.length) {
+			store.flash("No CSS tokens to export.", "bad", 3000);
+			return;
+		}
 		const filename = `${safeStem}.tokens.json`;
+		const modeNote = eff.mode.id !== "default" ? ` · ${eff.mode.label} mode` : "";
 		const json = serializeDtcgTokens(tokens, {
-			description: `${ws?.name || safeStem} design tokens (W3C DTCG 2025.10, Figma Variables compatible)`,
+			description: `${ws?.name || safeStem} design tokens${modeNote} (W3C DTCG 2025.10, Figma Variables compatible)`,
 		});
 		downloadBlob(new Blob([json], { type: "application/json; charset=utf-8" }), filename);
 		store.flash(`Exported ${filename}`, "good", 2000);
@@ -1351,68 +1441,175 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				store.flash(error, "bad", 5000);
 				return { ok: false, error };
 			}
-			const existingTokens = analyzeBundle(cur).tokens;
-			const parsed = importDtcgTokens(rawJson, existingTokens);
-			if (!parsed.ok) {
-				store.flash(parsed.error, "bad", 6000);
-				return { ok: false, error: parsed.error };
+			let parsedJson: unknown;
+			try {
+				parsedJson = JSON.parse(rawJson);
+			} catch (e) {
+				const error = `Invalid JSON: ${e instanceof Error ? e.message : String(e)}`;
+				store.flash(error, "bad", 6000);
+				return { ok: false, error };
 			}
 
-			const existingByName = new Map(existingTokens.map((t) => [t.name, t]));
-			const linkedFiles = [...new Set(existingTokens.map((t) => t.file).filter((f): f is string => Boolean(f)))];
-			const hasInlineTokens = existingTokens.some((t) => !t.file);
+			const analysis = analyzeBundle(cur);
+			const existingBaseByName = new Map(analysis.tokens.map((t) => [t.name, t]));
+			const allExistingTokens = [...analysis.tokens, ...Object.values(analysis.tokensByMode).flat()];
+			const linkedFiles = [...new Set(allExistingTokens.map((t) => t.file).filter((f): f is string => Boolean(f)))];
+			const hasInlineTokens = allExistingTokens.some((t) => !t.file);
 			const defaultExternalCss = !hasInlineTokens && linkedFiles.length === 1 && cur.assets[linkedFiles[0]]
 				? linkedFiles[0]
 				: undefined;
 
-			const htmlUpdates: CssTokenUpdate[] = [];
-			const cssUpdatesByFile = new Map<string, CssTokenUpdate[]>();
-			for (const tok of parsed.tokens) {
-				const existing = existingByName.get(tok.name);
-				const targetCss = existing?.file && cur.assets[existing.file]
-					? existing.file
-					: !existing && defaultExternalCss
-						? defaultExternalCss
-						: undefined;
-				if (targetCss) {
-					const list = cssUpdatesByFile.get(targetCss) ?? [];
-					list.push({ name: tok.name, value: tok.value });
-					cssUpdatesByFile.set(targetCss, list);
-				} else {
-					htmlUpdates.push({ name: tok.name, value: tok.value });
+			type ImportBatch = {
+				modeId: string;
+				modeSelector?: string;
+				tokens: ReadonlyArray<{ name: string; value: string }>;
+			};
+
+			let batches: ImportBatch[];
+			let skippedCount = 0;
+			let isResolver = false;
+			let totalImportedTokens = 0;
+			let importedModesCount = 0;
+			let activeModeLabel: string | undefined;
+
+			if (isDtcgResolverDocument(parsedJson)) {
+				isResolver = true;
+				const res = importDtcgResolver(parsedJson as Record<string, unknown>, analysis.tokens, analysis.tokensByMode);
+				if (!res.ok) {
+					store.flash(res.error, "bad", 6000);
+					return { ok: false, error: res.error };
+				}
+				skippedCount = res.skipped.length;
+				batches = [];
+				if (res.base.length) {
+					batches.push({ modeId: "default", modeSelector: ":root", tokens: res.base });
+				}
+				for (const mode of res.modes) {
+					if (!mode.tokens.length) continue;
+					const existingMode = analysis.modes.find(
+						(m) => m.id !== "default" && (m.id === mode.id || m.id === mode.context.toLowerCase()),
+					);
+					batches.push({
+						modeId: existingMode?.id ?? mode.id,
+						modeSelector: existingMode?.selector || mode.selector,
+						tokens: mode.tokens,
+					});
+					importedModesCount++;
+				}
+				totalImportedTokens = res.base.length + res.modes.reduce((sum, m) => sum + m.tokens.length, 0);
+			} else {
+				const modeId = activeModeByFileRef.current[file] ?? analysis.initialMode ?? "default";
+				const eff = effectiveTokensForMode(analysis, modeId);
+				const activeMode = eff.mode;
+				const existingForImport = activeMode.id !== "default"
+					? [...(analysis.tokensByMode[activeMode.id] ?? []), ...analysis.tokens]
+					: analysis.tokens;
+				const parsed = importDtcgTokens(
+					parsedJson && typeof parsedJson === "object" && !Array.isArray(parsedJson)
+						? (parsedJson as Record<string, unknown>)
+						: rawJson,
+					existingForImport,
+				);
+				if (!parsed.ok) {
+					store.flash(parsed.error, "bad", 6000);
+					return { ok: false, error: parsed.error };
+				}
+				skippedCount = parsed.skipped.length;
+				totalImportedTokens = parsed.tokens.length;
+				if (activeMode.id !== "default") activeModeLabel = activeMode.label;
+				batches = [
+					{
+						modeId: activeMode.id,
+						modeSelector: activeMode.id !== "default" ? activeMode.selector : undefined,
+						tokens: parsed.tokens,
+					},
+				];
+			}
+
+			let nextHtml = cur.html;
+			let htmlChanged = false;
+			const prevCssByFile: Record<string, string> = {};
+			const workingCssByFile: Record<string, string> = {};
+			const changedCssSet = new Set<string>();
+			let totalUpdated = 0;
+			let totalAdded = 0;
+			const singleBatchHtmlUpdates: CssTokenUpdate[] = [];
+			const singleBatchCssUpdates = new Map<string, CssTokenUpdate[]>();
+
+			for (const batch of batches) {
+				const modeExistingByName = new Map((analysis.tokensByMode[batch.modeId] ?? []).map((t) => [t.name, t]));
+				const htmlUpdates: CssTokenUpdate[] = [];
+				const cssUpdatesByFile = new Map<string, CssTokenUpdate[]>();
+
+				for (const tok of batch.tokens) {
+					const existing = modeExistingByName.get(tok.name) ?? existingBaseByName.get(tok.name);
+					const targetCss = existing?.file && cur.assets[existing.file]
+						? existing.file
+						: !existing && defaultExternalCss
+							? defaultExternalCss
+							: undefined;
+					if (targetCss) {
+						const list = cssUpdatesByFile.get(targetCss) ?? [];
+						list.push({ name: tok.name, value: tok.value });
+						cssUpdatesByFile.set(targetCss, list);
+					} else {
+						htmlUpdates.push({ name: tok.name, value: tok.value });
+					}
+				}
+
+				if (batches.length === 1) {
+					singleBatchHtmlUpdates.push(...htmlUpdates);
+					for (const [cssFile, list] of cssUpdatesByFile) singleBatchCssUpdates.set(cssFile, list);
+				}
+
+				if (htmlUpdates.length) {
+					const htmlRes = patchHtmlModeTokens(nextHtml, batch.modeSelector, htmlUpdates);
+					if (htmlRes.changed) {
+						nextHtml = htmlRes.html;
+						htmlChanged = true;
+						totalUpdated += htmlRes.updated;
+						totalAdded += htmlRes.added;
+					}
+				}
+				for (const [cssFile, updates] of cssUpdatesByFile) {
+					if (!(cssFile in prevCssByFile)) {
+						const asset = cur.assets[cssFile];
+						if (!asset) continue;
+						const decoded = decodeBase64Text(asset.data);
+						prevCssByFile[cssFile] = decoded;
+						workingCssByFile[cssFile] = decoded;
+					}
+					const cssRes = patchCssModeTokens(workingCssByFile[cssFile], batch.modeSelector, updates);
+					if (cssRes.changed) {
+						workingCssByFile[cssFile] = cssRes.css;
+						changedCssSet.add(cssFile);
+						totalUpdated += cssRes.updated;
+						totalAdded += cssRes.added;
+					}
 				}
 			}
 
-			const htmlRes = htmlUpdates.length
-				? patchHtmlTokens(cur.html, htmlUpdates)
-				: { html: cur.html, changed: false, updated: 0, added: 0 };
-
-			const prevCssByFile: Record<string, string> = {};
-			const nextCssByFile: Record<string, string> = {};
-			let totalUpdated = htmlRes.updated;
-			let totalAdded = htmlRes.added;
-
-			for (const [cssFile, updates] of cssUpdatesByFile) {
-				const asset = cur.assets[cssFile];
-				if (!asset) continue;
-				const prevCss = decodeBase64Text(asset.data);
-				const cssRes = patchCssTokens(prevCss, updates);
-				if (!cssRes.changed) continue;
-				prevCssByFile[cssFile] = prevCss;
-				nextCssByFile[cssFile] = cssRes.css;
-				totalUpdated += cssRes.updated;
-				totalAdded += cssRes.added;
-			}
-
-			const changedCssFiles = Object.keys(nextCssByFile);
-			if (!htmlRes.changed && !changedCssFiles.length) {
-				store.flash(`Imported ${parsed.tokens.length} tokens from ${filename} (already up to date)`, "good", 2400);
+			const modeLabelPart = isResolver && importedModesCount > 0
+				? ` + ${importedModesCount} ${importedModesCount === 1 ? "mode" : "modes"}`
+				: activeModeLabel
+					? ` into ${activeModeLabel}`
+					: "";
+			const changedCssFiles = [...changedCssSet];
+			if (!htmlChanged && !changedCssFiles.length) {
+				const skipNote = skippedCount ? `, ${skippedCount} skipped` : "";
+				store.flash(
+					`Imported ${totalImportedTokens} tokens${modeLabelPart} from ${filename} (already up to date${skipNote})`,
+					"good",
+					2400,
+				);
 				return { ok: true };
 			}
 
 			// Push a single atomic undo entry for the whole import.
+			const undoPrevCss: Record<string, string> = {};
+			for (const cssFile of changedCssFiles) undoPrevCss[cssFile] = prevCssByFile[cssFile];
 			const prevEntry: FrameHistoryEntry = changedCssFiles.length
-				? { html: cur.html, assets: prevCssByFile }
+				? { html: cur.html, assets: undoPrevCss }
 				: { html: cur.html };
 			setHistoryByFile((h) => {
 				const entry = h[file] ?? { past: [], future: [] };
@@ -1425,10 +1622,13 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			for (const cssFile of changedCssFiles) {
 				encodedAssets[cssFile] = {
 					mime: cur.assets[cssFile].mime,
-					data: arrayBufferToBase64(new TextEncoder().encode(nextCssByFile[cssFile]).buffer),
+					data: arrayBufferToBase64(new TextEncoder().encode(workingCssByFile[cssFile]).buffer),
 				};
 			}
 
+			// Plain `:root` imports use the 0ms `patch-dom` fast path; multi-mode / mode-scoped
+			// imports let the render effect sync full stylesheets so mode switching reflects new rules.
+			const canFastPatchDom = !isResolver && !activeModeLabel;
 			for (const [frameFile, b] of Object.entries(prevBundles)) {
 				let touchedCss = false;
 				let nextAssets = b.assets;
@@ -1441,25 +1641,25 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 					}
 					if (touchedCss) nextAssets = copied;
 				}
-				const isActive = frameFile === file && htmlRes.changed;
+				const isActive = frameFile === file && htmlChanged;
 				if (!isActive && !touchedCss) continue;
 				const nextBundle: FrameBundle = {
 					...b,
-					html: isActive ? htmlRes.html : b.html,
+					html: isActive ? nextHtml : b.html,
 					assets: nextAssets,
 					etag: undefined,
 				};
 				nextByFrame[frameFile] = nextBundle;
 
 				const conn = portsRef.current.get(frameFile);
-				if (conn?.ready && conn.rendered) {
+				if (canFastPatchDom && conn?.ready && conn.rendered) {
 					const nextAnalysis = analyzeBundle(nextBundle);
 					conn.rendered = { html: nextAnalysis.instrumentedHtml, assets: nextAssets };
 					const domTokens: Array<{ name: string; value: string }> = [];
-					if (isActive) domTokens.push(...htmlUpdates);
+					if (isActive) domTokens.push(...singleBatchHtmlUpdates);
 					for (const cssFile of changedCssFiles) {
 						if (!b.assets[cssFile]) continue;
-						domTokens.push(...(cssUpdatesByFile.get(cssFile) ?? []));
+						domTokens.push(...(singleBatchCssUpdates.get(cssFile) ?? []));
 					}
 					if (domTokens.length) {
 						sendToFrame(frameFile, { type: "patch-dom", op: "setTokens", tokens: domTokens });
@@ -1472,9 +1672,9 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 			const writes: Array<Promise<unknown>> = [];
 			const writeOpts = { session, scope: ws.scope ?? activeScope };
-			if (htmlRes.changed) writes.push(api.writeDesignFrame(agent, ws.slug, file, htmlRes.html, writeOpts));
+			if (htmlChanged) writes.push(api.writeDesignFrame(agent, ws.slug, file, nextHtml, writeOpts));
 			for (const cssFile of changedCssFiles) {
-				writes.push(api.writeDesignFrame(agent, ws.slug, cssFile, nextCssByFile[cssFile], writeOpts));
+				writes.push(api.writeDesignFrame(agent, ws.slug, cssFile, workingCssByFile[cssFile], writeOpts));
 			}
 			void Promise.all(writes)
 				.then(() => {
@@ -1490,12 +1690,12 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			const parts: string[] = [];
 			if (totalUpdated) parts.push(`${totalUpdated} updated`);
 			if (totalAdded) parts.push(`${totalAdded} added`);
-			if (parsed.skipped.length) parts.push(`${parsed.skipped.length} skipped`);
+			if (skippedCount) parts.push(`${skippedCount} skipped`);
 			const summary = parts.length ? ` (${parts.join(", ")})` : "";
-			store.flash(`Imported ${parsed.tokens.length} tokens from ${filename}${summary}`, "good", 3000);
+			store.flash(`Imported ${totalImportedTokens} tokens${modeLabelPart} from ${filename}${summary}`, "good", 3000);
 			return { ok: true };
 		},
-		[agent, sendToFrame, tab],
+		[agent, session, activeScope, sendToFrame, tab],
 	);
 
 	// Persist frame layout updates (`x`, `y`, `width`, `height`, `label`, `preset`).
@@ -1559,6 +1759,11 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				connection.scripted = Boolean(m.hasScripts);
 				const ext = Array.isArray(m.externalScripts) ? m.externalScripts.map(String) : [];
 				setExtScriptsByFile((prev) => (sameStrings(prev[file] ?? [], ext) ? prev : { ...prev, [file]: ext }));
+				const analysis = analysisByFileRef.current.get(file);
+				const chosen = activeModeByFileRef.current[file];
+				if (analysis && (chosen !== undefined || analysis.initialMode !== "default")) {
+					sendModeToFrame(file, chosen ?? analysis.initialMode);
+				}
 			}
 			const wanted = selectionRef.current;
 			if (wanted && wanted.file === file) {
@@ -3172,7 +3377,11 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 								activeFrame={activeFrame}
 								frameMenu={frameMenu}
 								activeParsed={activeParsed}
-								activeTokens={activeTokens}
+								activeTokens={activeEffective?.tokens ?? activeTokens}
+								activeModes={activeModes}
+								activeModeId={activeEffective?.mode.id ?? activeModeId}
+								overriddenTokenNames={activeEffective?.overriddenNames}
+								onModeChange={onModeChange}
 								selection={selection}
 								selectedNode={selectedNode}
 								workspacePins={workspacePins}

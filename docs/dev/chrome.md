@@ -58,6 +58,13 @@ A background tab is hidden and stops drawing, which stalls Playwright's clicks. 
 sends `Emulation.setFocusEmulationEnabled` on attach and after each main-frame navigation, which
 keeps the page awake without bringing it to the front.
 
+Downloads in Pine in Chrome rely on per-tab `Page.downloadWillBegin` and `Page.downloadProgress`
+events already emitted by `chrome.debugger` (no `downloads` extension permission is added).
+`mcp/chrome.ts` bridges them to root `Browser.download*` events and notifies a loopback hook in
+`mcp/browser.ts`, which locates the completed file in the browser's Downloads folder (avoiding
+macOS TCC stalls in the browser-spawned native host) and copies it into Playwright's artifact
+folder so `mcp/browser.ts` can move it into `data/downloads/<agent>/`.
+
 ## The id and the key
 
 `extension/manifest.json` has a `key`, so an extension loaded from a folder has the id in

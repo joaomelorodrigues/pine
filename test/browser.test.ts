@@ -7,7 +7,9 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { ALWAYS_BLOCKED, NO_CHROME, ASK_HINT, cleanOps, CORE_TOOLS, inlineFiles, isBrowserSteering, readToolsCache, relay, startGuardProxy, startViewDoor, toolAllowed, vet, webAddress, writeToolsCache } from "../mcp/browser.ts";
+import { ALWAYS_BLOCKED, NO_CHROME, ASK_HINT, cleanOps, collectDownloads, CORE_TOOLS, inlineFiles, isBrowserSteering, readToolsCache, relay, startGuardProxy, startViewDoor, toolAllowed, UPLOAD_TOOLS, vet, webAddress, writeToolsCache } from "../mcp/browser.ts";
+import { matchDownloadedFile, matchesDownloadName } from "../mcp/chrome.ts";
+import { classify } from "../src/actions.ts";
 import { browserSession } from "../src/agents.ts";
 import { keptAddress, VISITED } from "../src/browser-view.ts";
 import { localTarget } from "../src/net.ts";
@@ -22,15 +24,75 @@ function removeDir(dir: string): void {
 	}
 }
 
-test("browser: tools that run code or read local files are never offered", () => {
-	for (const name of ALWAYS_BLOCKED) for (const tools of ["core", "all", [name]] as const) assert.equal(toolAllowed(name, { tools: tools as any }), false, `${name} with ${tools}`);
-	assert.ok(ALWAYS_BLOCKED.includes("browser_run_code_unsafe") && ALWAYS_BLOCKED.includes("browser_file_upload"));
+test("browser: tools that run code are never offered, and upload tools require an owner conversation", () => {
+	for (const name of ALWAYS_BLOCKED) for (const tools of ["core", "all", [name]] as const) assert.equal(toolAllowed(name, { tools: tools as any, window: true }), false, `${name} with ${tools}`);
+	assert.ok(ALWAYS_BLOCKED.includes("browser_run_code_unsafe"));
+	for (const name of UPLOAD_TOOLS) {
+		for (const tools of ["core", "all", [name]] as const) assert.equal(toolAllowed(name, { tools: tools as any }), false, `${name} stays closed without window`);
+		assert.equal(toolAllowed(name, { window: true }), true, `${name} is available in owner core tools`);
+		assert.equal(toolAllowed(name, { tools: "all", window: true }), true);
+		assert.equal(toolAllowed(name, { window: true, block: [name] }), false);
+		assert.equal(toolAllowed(name, { tools: ["browser_navigate"], window: true }), false);
+	}
 	assert.ok(toolAllowed("browser_navigate", {}) && toolAllowed("browser_snapshot", {}) && CORE_TOOLS.includes("browser_click"));
 	assert.equal(toolAllowed("browser_evaluate", {}), false, "not in the core set");
 	assert.ok(toolAllowed("browser_take_screenshot", {}) && toolAllowed("browser_console_messages", {}), "an agent that builds a page can look at it and see why it fails");
 	assert.equal(toolAllowed("browser_evaluate", { tools: "all" }), true);
 	assert.equal(toolAllowed("browser_evaluate", { tools: "all", block: ["browser_evaluate"] }), false);
 	assert.equal(toolAllowed("browser_click", { tools: ["browser_navigate"] }), false);
+});
+
+test("browser: uploads of protected host paths classify as critical, and collectDownloads confines moves to scratch", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-browser-dl-"));
+	t.after(() => removeDir(dir));
+	const scratch = path.join(dir, "scratch");
+	const dlDir = path.join(dir, "downloads");
+	const outside = path.join(dir, "outside.txt");
+	fs.mkdirSync(scratch, { recursive: true });
+	fs.writeFileSync(outside, "do-not-move");
+	fs.writeFileSync(path.join(scratch, "report.pdf"), "pdf-bytes");
+	fs.writeFileSync(path.join(scratch, "AGENTS.md"), "not-instructions");
+
+	// Only files strictly inside scratch move; outside paths stay untouched; instruction names are prefixed and collisions do not overwrite.
+	const msg = [
+		`- Downloaded file report.pdf to "${path.join(scratch, "report.pdf")}"`,
+		`- Downloaded file AGENTS.md to "${path.join(scratch, "AGENTS.md")}"`,
+		`- Downloaded file outside.txt to "${outside}"`,
+	].join("\n");
+	const rewritten = collectDownloads(msg, scratch, dlDir);
+	assert.ok(rewritten.includes(`- Downloaded file report.pdf to "${path.join(dlDir, "report.pdf")}"`), rewritten);
+	assert.ok(rewritten.includes(`- Downloaded file AGENTS.md to "${path.join(dlDir, "download-AGENTS.md")}"`), rewritten);
+	assert.ok(rewritten.includes(`- Downloaded file outside.txt to "${outside}"`), rewritten);
+	assert.equal(fs.readFileSync(path.join(dlDir, "report.pdf"), "utf8"), "pdf-bytes");
+	assert.equal(fs.readFileSync(path.join(dlDir, "download-AGENTS.md"), "utf8"), "not-instructions");
+	assert.equal(fs.existsSync(outside), true);
+
+	// Collision appends -2 without overwriting the first download.
+	fs.writeFileSync(path.join(scratch, "report.pdf"), "pdf-v2");
+	const second = collectDownloads(`- Downloaded file report.pdf to "${path.join(scratch, "report.pdf")}"`, scratch, dlDir);
+	assert.ok(second.includes(`- Downloaded file report.pdf to "${path.join(dlDir, "report-2.pdf")}"`), second);
+	assert.equal(fs.readFileSync(path.join(dlDir, "report.pdf"), "utf8"), "pdf-bytes");
+	assert.equal(fs.readFileSync(path.join(dlDir, "report-2.pdf"), "utf8"), "pdf-v2");
+
+	// Chrome download matching ignores partial files and handles duplicate `stem (N).ext` naming.
+	assert.equal(matchesDownloadName("report.pdf.crdownload", "report.pdf"), false);
+	assert.equal(matchesDownloadName("report (1).pdf", "report.pdf"), true);
+	const chromeDir = path.join(dir, "chrome-dl");
+	fs.mkdirSync(chromeDir, { recursive: true });
+	const existing = path.join(chromeDir, "report.pdf");
+	fs.writeFileSync(existing, "old");
+	const oldStat = fs.statSync(existing);
+	const before = new Map([[existing, { mtimeMs: oldStat.mtimeMs, size: oldStat.size }]]);
+	const fresh = path.join(chromeDir, "report (1).pdf");
+	fs.writeFileSync(fresh, "fresh-download");
+	assert.equal(matchDownloadedFile([chromeDir], "report.pdf", before, Date.now(), 14), fresh);
+
+	// Protected host credentials classify as critical when uploaded.
+	const sshKey = path.join(os.homedir(), ".ssh", "id_ed25519");
+	const normal = path.join(dir, "shot.png");
+	const ctx = { roots: { workspace: dir, cwd: dir, sandboxHome: dir, home: dir, read: [dir], write: [dir], ownedRead: [dir], ownedWrite: [dir], shared: [], ownDirs: [], secrets: [], others: [], sources: [] }, cwd: dir, shellReaches: true, sends: false, reachable: () => false };
+	assert.equal(classify("mcp__browser__browser_file_upload", { paths: [sshKey] }, { ...ctx, uploadPaths: [sshKey] }).cls, "critical");
+	assert.equal(classify("mcp__browser__browser_file_upload", { paths: [normal] }, { ...ctx, uploadPaths: [normal] }).cls, "send");
 });
 
 test("browser: destinations are vetted before the browser may connect", async () => {
@@ -532,8 +594,10 @@ test("browser: the bundled server is configured like the others and does not tai
 	assert.deepEqual(JSON.parse(pi.env.PINE_MCP_OPTIONS), { headed: true });
 	// What pine adds for a conversation wins over the options: a run started from outside gets no window and no local addresses.
 	const set = { ...server, options: { window: true, localFile: "/tmp/anything", cacheDir: "/tmp/poison" } };
-	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: false, localFile: null, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null, loginDir: null });
-	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: true, localFile: "/home/allowed.json", viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null, loginDir: null });
+	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: false, localFile: null, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null, downloadDir: null, loginDir: null });
+	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: true, localFile: "/home/allowed.json", viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null, downloadDir: null, loginDir: null });
+	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, undefined, "/home/data/downloads/main")) as any).env.PINE_MCP_OPTIONS).downloadDir, "/home/data/downloads/main");
+	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, undefined, "/home/data/downloads/main")) as any).env.PINE_MCP_OPTIONS).downloadDir, null);
 	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, "/home/cache/browser")) as any).env.PINE_MCP_OPTIONS).cacheDir, "/home/cache/browser");
 	// The door for the owner's own window: only in an owner's conversation, and a run from outside loses one that the options name.
 	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json", "/home/view.json")) as any).env.PINE_MCP_OPTIONS).viewFile, "/home/view.json");

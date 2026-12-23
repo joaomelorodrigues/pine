@@ -294,7 +294,7 @@ function criticalShell(c: string, cwd: string, readOnly: boolean): string | unde
  * of the command line, so it is a net and not a wall: what a script or a variable holds is not
  * seen, and a command that walks a whole folder is not followed into it.
  */
-export function pineOwn(command: string, o: { home: string; own?: string[]; ownRead?: string[]; ownWrite?: string[]; code: string; cwd: string; ownerHome: string; port?: number; received?: string[]; acpRead?: string[] }): string | undefined {
+export function pineOwn(command: string, o: { home: string; own?: string[]; ownRead?: string[]; ownWrite?: string[]; code: string; cwd: string; ownerHome: string; port?: number; received?: string[]; acpRead?: string[]; downloads?: string }): string | undefined {
 	const where = { cwd: o.cwd, shellHome: o.ownerHome, ownerHome: o.ownerHome };
 	const ownWrite = o.ownWrite ?? o.own ?? [];
 	const ownRead = o.ownRead ?? o.own ?? [];
@@ -304,6 +304,8 @@ export function pineOwn(command: string, o: { home: string; own?: string[]; ownR
 	const fromSource = (p: string) => Boolean(o.received?.some((r) => isInside(r, p)));
 	// Spilled tool outputs of the conversation's ACP session lie in pine's home and are read-only.
 	const fromAcp = (p: string) => Boolean(o.acpRead?.some((r) => isInside(r, p)));
+	// Files downloaded by this agent's browser lie in pine's data folder and are read-only.
+	const fromDownload = (p: string) => Boolean(o.downloads && isInside(o.downloads, p));
 	// A relative path (including "./../../../.env" or ".pine/.env") is read from where the shell starts.
 	// After a "cd" that is no longer where the command is, so only what stands up to the first one is read that way.
 	const moved = /(^|[;&|(\n])\s*(cd|pushd)\s+("[^"]*"|'[^']*'|[^\s;&|)]+)/.exec(command);
@@ -320,7 +322,9 @@ export function pineOwn(command: string, o: { home: string; own?: string[]; ownR
 	if (changed) return `${changed.text} is a file an event source received, which you can read and not change: copy it into your workspace and work on the copy`;
 	const changedAcp = named.find((r) => r.write && closedWrite(r.path) && fromAcp(r.path));
 	if (changedAcp) return `${changedAcp.text} is an ACP session output folder, which you can read and not change: copy it into your workspace and work on the copy`;
-	const hit = named.find((r) => (r.write ? closedWrite(r.path) : closedRead(r.path)) && !fromSource(r.path) && !fromAcp(r.path));
+	const changedDownload = named.find((r) => r.write && closedWrite(r.path) && fromDownload(r.path));
+	if (changedDownload) return `${changedDownload.text} is a file the browser downloaded, which you can read and not change: copy it into your workspace and work on the copy`;
+	const hit = named.find((r) => (r.write ? closedWrite(r.path) : closedRead(r.path)) && !fromSource(r.path) && !fromAcp(r.path) && !fromDownload(r.path));
 	if (hit) return `${hit.text} is part of pine itself, which is closed to every agent in every mode`;
 	// pine's program files can be read. What a command plainly writes there (a redirect, touch, rm, cp to it) is not run.
 	const written = named.find((r) => r.write && isInside(o.code, r.path));
@@ -353,6 +357,8 @@ export interface ActionContext {
 	peerTrust?: "owner" | "untrusted";
 	/** Whether this conversation has handled outside content. */
 	tainted?: boolean;
+	/** Resolved local file paths being uploaded to a web page (browser_file_upload / browser_drop). */
+	uploadPaths?: string[];
 	/** Whether an address is one the agent can read anyway. */
 	reachable(url: unknown): boolean;
 	/** For a shell without a sandbox: why a command is critical because of what it names (pine's own program files), or undefined. */
@@ -407,6 +413,10 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 	// app, for the conversation: it is not asked about click by click. An owner who wants each
 	// action looked at sets "approve" on the server.
 	if (ctx.app) return ctx.app.look ? { cls: "look" } : ctx.mcp?.watched ? { cls: "send", note: "a tool of a server that acts on your behalf" } : { cls: "local", note: "acts in an app the owner allowed for this conversation" };
+	if (ctx.uploadPaths?.length) {
+		if (ctx.uploadPaths.some((p) => isProtectedPath(p))) return { cls: "critical", note: "uploads a file that holds credentials or makes other programs run" };
+		return { cls: "send", note: "uploads local files to a web page" };
+	}
 	if (ctx.mcp) return ctx.mcp.readOnly ? { cls: "look" } : ctx.mcp.watched ? { cls: "send", note: "a tool of a server that acts on your behalf" } : { cls: "local" };
 	if (tool === "bash") {
 		const command = String(input?.command ?? "");
