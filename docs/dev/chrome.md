@@ -52,11 +52,29 @@ changes meaning.
 |---|---|
 | `cdp {tabId, sessionId?, method, params}` | An event of a tab, or of a frame or worker in it |
 | `joined {room, tabId, targetInfo}` | The owner dragged a tab into the room's group |
+| `away {tabId}`, `back {tabId, targetInfo}` | Chrome took the tab while it is still in the group, and it is attached again. Only to a host whose `hello` says `holds: true`; others get `gone` |
 | `gone {tabId}` | Closed, dragged out, or cancelled on the browser's bar |
 
 A background tab is hidden and stops drawing, which stalls Playwright's clicks. The extension
 sends `Emulation.setFocusEmulationEnabled` on attach and after each main-frame navigation, which
 keeps the page awake without bringing it to the front.
+
+## A tab that Chrome takes away
+
+Chrome detaches `chrome.debugger` from a tab (`target_closed`) as soon as the page shows a frame of another extension, and
+refuses to attach until it is gone. A password manager's menu at a field is such a frame, so a click into a login form is
+enough. Nothing in the protocol prevents it.
+
+- The extension says `away` and tries again until it may attach. Behind another tab the page loses the focus with the debugger
+  and a menu closes by itself. In front, and only when the agent acted in the tab within the glow's time, another tab is put in
+  front for a moment.
+- Before it wakes the page (`awake` gives it the focus back), it takes the focus off the field (`unfocus`): the menu would open
+  again and Chrome would take the tab again, for ever. The field gets it back right before the next key (`refocus`).
+- To Playwright the page stays the same one. The host holds its commands (`hold`, `toTab`), and when the tab is back gives the new
+  session what the old one was prepared with (`PREPARES`) and says that the scripts' worlds are new (`resume`). Element references
+  hold, but Playwright has to look once: `mcp/browser.ts` does that and repeats the call.
+- A panel that waits for the owner ("Save this login?") stays, also over a reload. After a few seconds the agent goes on in a copy
+  of the tab (`goOnInCopy`), at most three in a row, and the owner keeps the one with the panel.
 
 ## The id and the key
 

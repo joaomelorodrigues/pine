@@ -1087,7 +1087,10 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				if (!grant) throw new Error("Your owner has not allowed this login. Call browser_login again.");
 				if (grant.password) secrets.add(grant.password);
 				signing = { call: msg, id: ++ownIds, grant, origin: grant.origin, username: grant.username };
-				return write({ jsonrpc: "2.0", id: msg.id, method: "tools/call", params: { name: "browser_run_code_unsafe", arguments: { code: `async page => page.pineLogin(${signing.id})`, _meta: { json: true } } } });
+				const code = `async page => page.pineLogin(${signing.id})`;
+				const go = () => inFlight === msg && write({ jsonrpc: "2.0", id: msg.id, method: "tools/call", params: { name: "browser_run_code_unsafe", arguments: { code, _meta: { json: true } } } });
+				// In the owner's own browser the tab may have been away since the agent looked (mcp/chrome.ts, `hold`): Playwright looks again, so that the references hold.
+				return void (inChrome ? call("browser_snapshot", {}, 15_000).then(go) : go());
 			} catch (e) {
 				return answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: (e as Error).message }], isError: true } }, msg);
 			}
@@ -1407,6 +1410,14 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		}
 		if (mine) return mine.resolve(msg);
 		if (listIds.delete(msg.id) && Array.isArray(msg.result?.tools)) msg.result.tools = filterTools(msg.result.tools);
+		// In the owner's own browser Chrome may take a tab from pine for a moment (mcp/chrome.ts, `hold`). The page is the same after it
+		// and its elements keep their references, but Playwright has to look once to know them again. Nothing was done yet: once more.
+		if (inChrome && current && msg.result?.isError && !current.again && /Ref \S+ not found in the current page snapshot/.test(textOf(msg))) {
+			current.again = true;
+			return void call("browser_snapshot", {}, 15_000).then(() => {
+				if (inFlight === current && from === child) write({ jsonrpc: current.jsonrpc, id: current.id, method: current.method, params: current.params });
+			});
+		}
 		// A page that is still loading its fonts makes a screenshot give up after five seconds. Once more does it.
 		if (current?.params?.name === "browser_take_screenshot" && msg.result?.isError && !current.again && /Timeout/.test(textOf(msg))) {
 			current.again = true;
@@ -1417,6 +1428,9 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		else if (current) navigating = undefined;
 		if (closed && inChrome && hosted) void io.bye?.(hosted).catch(() => {});
 		for (const part of msg.result?.content ?? []) if (part.type === "text" && typeof part.text === "string") part.text = inlineFiles(part.text, io.scratch);
+		if (current && inChrome && msg.result?.isError && Array.isArray(msg.result.content) && /page, context or browser has been closed/.test(textOf(msg))) {
+			msg.result.content.push({ type: "text", text: "pine: that tab is not yours any more: it was closed, or another extension of your owner's opened a panel in it (such as a password manager asking to save a login) and you go on in a copy of it. Look at the page (browser_snapshot) before you do the step again: it may have been done." });
+		}
 		if (msg.result?.content && io.refused.length && msg.result.isError) msg.result.content.push({ type: "text", text: `pine: the browser was refused ${io.refused.at(-1)}` });
 		// What a page reached for by itself and did not get, the agent would otherwise only meet as an
 		// error of the page's own ("Establishing a tunnel via proxy server failed") and take for something else.
