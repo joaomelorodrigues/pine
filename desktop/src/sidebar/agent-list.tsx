@@ -169,6 +169,16 @@ function ChatsToggle({ a, className }: { a: AgentInfo; className?: string }) {
 	);
 }
 
+/** Starts a conversation with an agent, beside its `ChatsToggle`. */
+function NewChat({ a, className }: { a: AgentInfo; className?: string }) {
+	const { setOpenMobile } = useSidebar();
+	return (
+		<Button variant="ghost" size="icon-xs" data-action="start-chat" title="New conversation" aria-label={`New conversation with ${a.id}`} className={cn("absolute text-faint hover:text-foreground", className)} onClick={() => (setOpenMobile(false), void store.openDraft({ agent: a.id }))}>
+			<PlusIcon />
+		</Button>
+	);
+}
+
 /** How many of an agent's conversations show before the rest is asked for. */
 const CHATS_SHOWN = 8;
 
@@ -211,7 +221,6 @@ function AgentChats({ a }: { a: AgentInfo }) {
 		<SidebarMenuSub data-slot="agent-chats" className="mr-1 ml-7 pr-0">
 			{(all ? sorted : sorted.slice(0, CHATS_SHOWN)).map(row)}
 			{!all && sorted.length > CHATS_SHOWN ? action(`Show ${sorted.length - CHATS_SHOWN} more`, <ChevronDownIcon />, () => setAll(true), "more-chats") : null}
-			{action("New conversation", <PlusIcon />, go(() => s.openDraft({ agent: a.id })), "new-chat")}
 			{archived.length ? action(`Archived (${archived.length})`, <ArchiveIcon />, () => setOld(!old), "archived") : null}
 			{old ? archived.map(row) : null}
 		</SidebarMenuSub>
@@ -236,6 +245,7 @@ function PinnedAgent({ a }: { a: AgentInfo }) {
 			<Face a={a} size="xl" last={latest?.last} />
 			<span className="w-full truncate px-4 text-xs">{a.id}</span>
 		</Button>
+		<NewChat a={a} className="bottom-1.5 left-0 size-5" />
 		<ChatsToggle a={a} className="right-0 bottom-1.5 size-5" />
 		</div>
 	);
@@ -262,7 +272,7 @@ function AgentLine({ a }: { a: AgentInfo }) {
 				data-agent={a.id}
 				isActive={on && !(chats && s.active?.kind === "chat")}
 				aria-description={says || undefined}
-				className={cn("h-14 gap-2.5 pr-8", mark)}
+				className={cn("h-14 gap-2.5 pr-14", mark)}
 				onClick={open}
 				onContextMenu={onContextMenu}
 			>
@@ -272,6 +282,7 @@ function AgentLine({ a }: { a: AgentInfo }) {
 					<span className={cn("truncate text-xs font-normal text-muted-foreground", line.tone)}>{line.text}</span>
 				</span>
 			</SidebarMenuButton>
+			<NewChat a={a} className="top-4 right-7" />
 			<ChatsToggle a={a} className="top-4 right-1" />
 			{chats ? <AgentChats a={a} /> : null}
 		</SidebarMenuItem>
