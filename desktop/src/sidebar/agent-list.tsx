@@ -1,4 +1,4 @@
-import { ArchiveIcon, ChevronDownIcon, ChevronRightIcon, MessageSquarePlusIcon, PlusIcon, StarIcon, UserPlusIcon } from "lucide-react";
+import { ArchiveIcon, ChevronDownIcon, ChevronRightIcon, ChevronsDownUpIcon, ChevronsUpDownIcon, MessageSquarePlusIcon, PlusIcon, StarIcon, UserPlusIcon } from "lucide-react";
 import { type MouseEvent, type ReactNode, useEffect, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -7,6 +7,8 @@ import { SidebarGroup, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, Sideba
 import { TileBadges } from "@/components/activity-row";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
+import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { HoverTooltip } from "@/components/hover-tooltip";
 import { StatusMark } from "@/components/status-mark";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import type { AgentInfo, Conversation } from "../api.ts";
@@ -21,9 +23,16 @@ import { SidebarSearchTrigger } from "./search.tsx";
 /** Beside the window's buttons, over the agent list: search and what can be started, nothing that picks an agent. */
 export function AgentListTools() {
 	const s = useModel(store);
+	const all = s.openChats.size ? "Collapse all chats" : "Expand all chats";
 	return (
 		<SidebarMenu className="[-webkit-app-region:no-drag] ml-auto w-auto">
 			<SidebarMenuItem className="flex items-center gap-0.5">
+				<HoverTooltip>
+					<TooltipTrigger render={<Button variant="ghost" size="icon-sm" data-action="all-chats" aria-label={all} disabled={s.waitingForDaemon} onClick={() => s.toggleAllChats()} />}>
+						{s.openChats.size ? <ChevronsDownUpIcon /> : <ChevronsUpDownIcon />}
+					</TooltipTrigger>
+					<TooltipContent side="bottom">{all}</TooltipContent>
+				</HoverTooltip>
 				<SidebarSearchTrigger />
 				<AddMenu label="New" disabled={s.waitingForDaemon}>
 					<DropdownMenuItem onClick={() => void s.newConversation()}><MessageSquarePlusIcon />New conversation</DropdownMenuItem>

@@ -2182,6 +2182,8 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
  * What a conversation is, in one line at its top, as a path from general to specific: what it
  * branched from and which conversation or task it is; plus steps and bookmarks
  * on the right. Whose it is, its tab says; where it works, the composer footer bar says.
+ * Beside the list of agents the title bar and the side bar name it: then only a branch has the path, and a line with
+ * nothing on it is not there.
  */
 function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPrompt?: Extract<Item, { t: "user" }>; onJumpToFirstPrompt?: () => void }) {
 	useModel(store);
@@ -2200,6 +2202,7 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 			: chat
 				? store.titleOf(tab.agent, tab.session)
 				: `task #${tab.task}`;
+	const named = store.sidebarStyle === "agents" && chat && !ancestors.length;
 	const leadButton = Boolean(!ancestors.length && chat && titleKnown && firstPrompt);
 	const pinned = chat && store.pins.has(tab.key);
 	const stepItems = tab.steps?.items;
@@ -2208,8 +2211,8 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 	const trail = depth === 1 ? "@max-xs/trail:hidden" : depth === 2 ? "@max-lg/trail:hidden" : "hidden";
 	const collapsed = depth === 1 ? "@xs/trail:hidden" : depth === 2 ? "@lg/trail:hidden" : undefined;
 	return (
-		<div data-slot="conversation-head" data-agent={tab.agent} data-session={tab.session} className={cn("@container flex h-10 min-w-0 shrink-0 items-center gap-2 pr-2 text-xs", leadButton ? "pl-2" : "pl-4")}>
-			<Breadcrumb className="@container/trail min-w-0 flex-1">
+		<div data-slot="conversation-head" data-agent={tab.agent} data-session={tab.session} className={cn("@container flex h-10 min-w-0 shrink-0 items-center gap-2 pr-2 text-xs", leadButton ? "pl-2" : "pl-4", named && "justify-end has-[>[data-slot=head-actions]:empty]:hidden")}>
+			{named ? null : <Breadcrumb className="@container/trail min-w-0 flex-1">
 				<BreadcrumbList className="min-w-0 flex-nowrap text-xs">
 					{depth > 0 ? (
 						<BreadcrumbItem className={cn("shrink-0", collapsed)}>
@@ -2255,8 +2258,8 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 						)}
 					</BreadcrumbItem>
 				</BreadcrumbList>
-			</Breadcrumb>
-			<div className="flex max-w-2/3 shrink-0 items-center gap-1 @max-xs:[&_[data-slot=bookmarks-button]_[data-slot=badge]]:hidden">
+			</Breadcrumb>}
+			<div data-slot="head-actions" className="flex max-w-2/3 shrink-0 items-center gap-1 @max-xs:[&_[data-slot=bookmarks-button]_[data-slot=badge]]:hidden">
 				{stepItems?.length ? <StepsCapsule items={stepItems} live={store.isWorking(tab)} /> : null}
 				{peer ? (
 					<Button variant="ghost" size="xs" className="text-muted-foreground hover:text-foreground" onClick={() => store.openSettings("pair")} title="Manage in Settings > Pair">
