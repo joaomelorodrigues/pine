@@ -77,6 +77,7 @@ export interface SettingPlacement {
 const SHORT_TITLES: Record<string, string> = {
 	"ui.toolCalls": "Tool calls",
 	"defaults.replySuggestions": "Suggest replies",
+	"defaults.chatTitles": "Name chats by what they are about",
 	"defaults.search": "Default search engine",
 	"defaults.browser": "Default browser",
 };
@@ -86,7 +87,7 @@ export function settingTitle(s: Setting): string {
 
 /** Map a backend setting key to the page, sub-tab and card heading that shows it (undefined = handled specially or hidden). */
 export function settingPlace(key: string): SettingPlacement | undefined {
-	if (key === "ui.toolCalls" || key === "defaults.replySuggestions") return { section: "general", tab: "appearance", group: "Appearance" };
+	if (key === "ui.toolCalls" || key === "defaults.replySuggestions" || key === "defaults.chatTitles") return { section: "general", tab: "appearance", group: "Appearance" };
 	if ((GENERAL_DEFAULT_KEYS as readonly string[]).includes(key)) return { section: "general", tab: "defaults", group: "Agent defaults" };
 	if (key === "defaults.search") return { section: "mcp", group: "Web search" };
 	if (key === "defaults.browser" || key === "defaults.closeBrowserTabs") return { section: "mcp", group: "Browser" };

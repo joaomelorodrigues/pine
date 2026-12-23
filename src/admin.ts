@@ -658,7 +658,7 @@ export function checkAgentId(cfg: PineConfig, id: string): void {
 }
 
 /** The prefixes of what pine stores per conversation as "<prefix>:<agent>:<conversation>". */
-const BY_CONVERSATION = ["taint", "keep", "allowed", "folder", "worktree", "nudge", "nudge-dismiss", "todos", "todos-at", "design", "turns", "undone", "prefix", "note", "timedOut", "branch", "visited", "goal", "swarm", "bookmarks", "reactions", "name", "model", "thinking", "mode", "chrome", "refgrant"];
+const BY_CONVERSATION = ["taint", "keep", "allowed", "folder", "worktree", "nudge", "nudge-dismiss", "todos", "todos-at", "design", "turns", "undone", "prefix", "note", "timedOut", "branch", "visited", "goal", "swarm", "bookmarks", "reactions", "title", "name", "model", "thinking", "mode", "chrome", "refgrant"];
 const AGENT_KEYS = [introducedKey, (id: string) => `verdict:${id}`];
 
 /** The offline CLI has no live slot book. Apply the same eviction rules to the saved one. */
@@ -1302,6 +1302,7 @@ export const SETTINGS: Record<string, Setting> = {
 	"defaults.checker": { title: "Check of a swarm's answer", about: "In a swarm (/swarm), a fresh helper checks the final answer before finishing. Picking a different AI model here helps catch mistakes the main agent missed. If not set, uses the agent's own model.", kind: "model", now: (c) => c.defaults.checker ?? "not set (the agent's own model)", live: true },
 	"defaults.introduce": { title: "Agents introduce themselves", about: "When on, each agent introduces itself once in its very first reply to you. When off, agents skip the introduction and answer directly.", kind: "boolean", now: (c) => String(c.defaults.introduce), live: true },
 	"defaults.replySuggestions": { title: "Ghost reply suggestions", about: "When on (the default), agents suggest a short follow-up reply at the end of their answer with no extra turn, shown as Tab-acceptable ghost text in the composer.", kind: "boolean", now: (c) => String(c.defaults.replySuggestions), live: true },
+	"defaults.chatTitles": { title: "Name chats by what they are about", about: "When on (the default), a chat you did not name gets a short title that sums up what it is about, instead of your first message. The chat's own AI model writes it from your messages, which is one small extra request now and then. When off, your first message is the title.", kind: "boolean", now: (c) => String(c.defaults.chatTitles), live: true },
 	"defaults.browser": {
 		title: "Browser",
 		about: "Which web browser agents use in your conversations.\npine: Pine's built-in browser, separate from your personal logins and blocked from your local network.\nchrome: your own Chrome, Brave, or Edge browser when running with Pine's extension, using a tab group with your logins. Links you click in the app's conversations then open in your own browser too. You can also ask an agent to switch browsers mid-conversation.",

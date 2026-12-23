@@ -77,9 +77,11 @@ import { grantUpload, sensitiveFile, UPLOAD_BYTES, uploadCall, uploadSite } from
 import { grantLogin, loginCall } from "./browser-login.ts";
 import type { Vault } from "./vault.ts";
 import { Goals } from "./goals.ts";
+import { type StoredTitle, Titles } from "./titles.ts";
 import { Swarms } from "./swarm.ts";
 import { BtwManager, type BtwLiveActivity, type BtwMessage, type BtwSnapshot } from "./btw.ts";
 import { INTRODUCE, introducedKey, ONBOARDED_KEY } from "./hatch.ts";
+import { ABOUT_PARAM, commandDetails } from "./command-facts.ts";
 import { BACKGROUND_HELP, BACKGROUND_NOT_HERE, BACKGROUND_PARAM, backgroundRefused, endedLabel, endedNotice, endedReport, parseProgressStream, startedText, tailOf, terminalNotice, terminalReport, type TerminalRun, TIMEOUT_HINT, TIMEOUT_HINT_FOREGROUND } from "./background.ts";
 import { BASH_DEFAULT_TIMEOUT_SEC, formatShellSeconds, runShellCommand } from "./shell.ts";
 import { Snapshots } from "./snapshots.ts";
@@ -1151,6 +1153,8 @@ export class AgentManager {
 	readonly programs: Programs;
 	/** Goal mode: what the owner wants a conversation to reach, and the rounds until a judge says it is (src/goals.ts). */
 	readonly goals: Goals;
+	/** What conversations without a name are called (src/titles.ts). */
+	readonly titles: Titles = new Titles(this);
 	/** Swarms: a job the owner has a conversation lead instead of do, on its board, until the board says it is done and checked (src/swarm.ts). */
 	readonly swarms: Swarms;
 	/** Ephemeral side questions (/btw): answer from the live conversation snapshot without steering or pausing (src/btw.ts). */
@@ -3430,7 +3434,7 @@ export class AgentManager {
 				fs.renameSync(dir, `${dir}.reset-${Date.now()}`);
 				found = true;
 			}
-			this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "reactions", "refgrant"]);
+			this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "reactions", "title", "refgrant"]);
 		}
 		const detached = this.detachedOf(agentId, keys);
 		// What was said in it is not its history any more: a UI reads a conversation from its tasks.
@@ -4558,6 +4562,7 @@ export class AgentManager {
 		const foldersMap = loadMap<string>("folder");
 		const worktreesMap = loadMap<worktrees.Worktree>("worktree");
 		const taintsMap = loadMap<string>("taint");
+		const titlesMap = this.cfg.defaults.chatTitles ? loadMap<StoredTitle>("title") : new Map<string, StoredTitle>();
 		const branchesMap = loadMap<{ from: string; at?: number }>("branch");
 		const goalsMap = loadMap<{ status?: string }>("goal");
 		const swarmsMap = loadMap<{ status?: string }>("swarm");
@@ -4628,7 +4633,7 @@ export class AgentManager {
 			const expires = stays ? undefined : archivedAt !== undefined ? Math.max(archivedAt, s.last) + archiveDays * 86_400_000 : s.last + days * 86_400_000;
 			const working = workingSessions.has(s.session);
 			const name = untrusted ? undefined : nameFor(baseKey);
-			const topic = untrusted ? undefined : s.topic;
+			const topic = untrusted ? undefined : (titlesMap.get(baseKey)?.text ?? s.topic);
 			const model = modelFor(s.session);
 			const thinking = thinkingFor(s.session);
 			const mode = modeFor(s.session);
@@ -5208,7 +5213,7 @@ export class AgentManager {
 				if (base) return `${base} · branch${num}`;
 			}
 		}
-		const topic = this.tasks.sessionTopicOf(agentId, session);
+		const topic = this.titles.of(agentId, session) ?? this.tasks.sessionTopicOf(agentId, session);
 		if (topic) return topic;
 		if (AUTO_SESSION.test(session)) {
 			const wtBranch = this.worktreeOf(agentId, session)?.branch?.replace(/^pine\//, "");
@@ -5392,7 +5397,7 @@ export class AgentManager {
 	 * works now, a UI asks. Nothing is kept of it: what is kept is the list of tabs, which a UI
 	 * that starts later opens.
 	 */
-	conversationChanged(change: "open" | "close" | "rename" | "remove" | "pin" | "zone" | "folder" | "model" | "thinking" | "mode" | "taint" | "nudge", agentId: string, session: string, to?: string): void {
+	conversationChanged(change: "open" | "close" | "rename" | "remove" | "pin" | "zone" | "folder" | "model" | "thinking" | "mode" | "taint" | "nudge" | "title", agentId: string, session: string, to?: string): void {
 		this.bus.publish("pine/conversation", { change, agent: agentId, session, ...(to ? { to } : {}) }, { persist: false, source: "pine" });
 	}
 
@@ -5485,7 +5490,7 @@ export class AgentManager {
 				fs.rmSync(path.join(root, name), { recursive: true, force: true });
 				removed = true;
 			}
-			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "reactions", "todos", "todos-at", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss", "ensure"])) removed = true;
+			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "reactions", "title", "todos", "todos-at", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss", "ensure"])) removed = true;
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
 			this.shares?.removeSession(agentId, key);
 		}
@@ -5811,7 +5816,7 @@ export class AgentManager {
 				map.delete(was);
 				if (had !== undefined) map.set(now, had);
 			}
-			for (const mark of ["taint", "keep", "allowed", "prefix", "note", "timedOut", "visited", "bookmarks", "reactions", "todos", "todos-at", "design", "name", "refgrant"]) {
+			for (const mark of ["taint", "keep", "allowed", "prefix", "note", "timedOut", "visited", "bookmarks", "reactions", "title", "todos", "todos-at", "design", "name", "refgrant"]) {
 				const had = this.kv.get(`${mark}:${agentId}:${a}${end}`);
 				this.kv.set(`${mark}:${agentId}:${a}${end}`, null);
 				if (had !== undefined && had !== null) this.kv.set(`${mark}:${agentId}:${b}${end}`, had);
@@ -8403,6 +8408,7 @@ export class AgentManager {
 		} catch (e) {
 			this.log.warn(`the goal of ${task.agent}/${task.session} could not be looked at after task #${task.id}`, errText(e));
 		}
+		this.titles.ended(done);
 		// A turn of a swarm's lead ended: the board says whether it is called again (src/swarm.ts).
 		try {
 			this.swarms.ended(done, stopped);
@@ -11659,7 +11665,7 @@ export class AgentManager {
 				const bashProps = {
 					...(bash.parameters as any).properties,
 					timeout: Type.Optional(Type.Number({ description: `Timeout in seconds (default ${Math.min(BASH_DEFAULT_TIMEOUT_SEC, agent.bashTimeoutSec)})` })),
-					...(offerBackground ? { background: Type.Optional(Type.Boolean({ description: BACKGROUND_PARAM })) } : {}),
+					...(offerBackground ? { background: Type.Optional(Type.Boolean({ description: BACKGROUND_PARAM })), description: Type.Optional(Type.String({ description: ABOUT_PARAM })) } : {}),
 				};
 				pi.registerTool({
 					...bash,
@@ -12428,7 +12434,7 @@ export class AgentManager {
 				if (why) {
 					if (lone) return { block: true, reason: `${tool}${subject ? ` (${truncate(subject, 120)})` : ""} was not done. ${SUBAGENT_CANNOT_ASK}` };
 					const summary = `${tool}${subject ? `: ${subject}` : ""}\n${truncate(JSON.stringify(input), 1200)}`;
-					const details = toolApprovalDetails(tool, input, subject);
+					const details = tool === "bash" ? commandDetails(input) : toolApprovalDetails(tool, input, subject);
 					const decision = await this.askApproval(agent, live, run, { agent: agent.id, task: run.task.id, root: run.task.meta.root ?? run.task.id, tool, summary, details, why: why!, remember, persist, critical }, ctx?.signal);
 					if (!decision.allow) return { block: true, reason: `not approved (${decision.by}). Do not retry; tell the user what you wanted to do and why.` };
 					if (decision.persist && persist) {

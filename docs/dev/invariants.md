@@ -240,6 +240,8 @@ says what a call is (`look`, `local`, `reach`, `send`, `tell`, `own`, `critical`
 gate decides by ordered permission rules, Hard Red Lines, and mode. A new tool gets its class
 there, not a check of its own somewhere else: one that only reads goes into `LOOK_TOOLS`. No
 model judges a call: pine has no reviewer, and none is to be added.
+What the owner is shown of a command (`src/command-facts.ts`) explains and decides nothing: the
+agent's own sentence is always marked as the agent's, and the gate reads neither it nor pine's words beside it.
 Persistent ordered rules (`src/permissions.ts`, `permissions` in `pine.json` then `agent.json`,
 last match wins) run at the gate (`matchPermission`): `bypass` skips all permission rules and
 prompts; outside `bypass`, `deny` blocks, `allow` skips prompting, and `ask` pauses unless already remembered in

@@ -150,8 +150,10 @@ export function ApprovalSections({
 }) {
 	const details = resolveApprovalDetails(req);
 	const hasBody = Boolean(details.facts?.length || details.code || details.more);
-	const showHeadline = !hideHeadline || !hasBody || Boolean(meta);
-	let firstBand = !showHeadline;
+	/** A command says what it is for in plain words, which take the place of the headline. */
+	const plain = Boolean(details.said || details.does);
+	const showHeadline = !plain && (!hideHeadline || !hasBody || Boolean(meta));
+	let firstBand = !showHeadline && !plain;
 	const leadSeparator = () => {
 		if (firstBand) {
 			firstBand = false;
@@ -172,6 +174,14 @@ export function ApprovalSections({
 						{meta}
 					</CardContent>
 				)
+			) : null}
+			{plain ? (
+				<CardContent className="flex flex-col gap-1 py-2.5" data-slot="approval-plain">
+					{details.said ? <div className="text-sm font-medium wrap-anywhere text-foreground">{details.said}</div> : null}
+					<div className="text-xs text-muted-foreground wrap-anywhere">
+						{[details.said ? `In ${req.agent}'s own words.` : "", details.does ? `Pine sees that it ${details.does}.` : ""].filter(Boolean).join(" ")}
+					</div>
+				</CardContent>
 			) : null}
 			{details.facts?.length ? (
 				<>
@@ -194,7 +204,8 @@ export function ApprovalSections({
 				<>
 					{leadSeparator()}
 					<CardContent className="py-2.5">
-						<ApprovalCodeBlock text={details.code} />
+						{/* A dangerous one is never folded: the owner sees all of it. */}
+						<ApprovalCodeBlock text={details.code} collapsible={!req.critical} />
 					</CardContent>
 				</>
 			) : null}

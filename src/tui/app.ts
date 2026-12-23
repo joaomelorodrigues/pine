@@ -1322,6 +1322,8 @@ function tuiApprovalLines(req: any, width: number, maxLines = 12, indent = "  ")
 	if (!d) return asText(req?.summary).split("\n").slice(0, 8).flatMap((l) => wrapTextWithAnsi(`${indent}${l}`, width)).slice(0, maxLines);
 	const out: string[] = [];
 	if (d.headline) out.push(...wrapTextWithAnsi(`${indent}${c.bold(asText(d.headline))}`, width));
+	if (d.said) out.push(...wrapTextWithAnsi(`${indent}${c.gray(`${asText(req.agent)} says:`)} ${asText(d.said)}`, width));
+	if (d.does) out.push(...wrapTextWithAnsi(`${indent}${c.gray(`pine sees: ${asText(d.does)}`)}`, width));
 	if (Array.isArray(d.facts)) {
 		for (const f of d.facts) out.push(...wrapTextWithAnsi(`${indent}${c.gray(`${asText(f.label)}:`)} ${asText(f.value)}`, width));
 	}

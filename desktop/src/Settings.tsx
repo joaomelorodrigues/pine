@@ -463,6 +463,7 @@ function General() {
 	const field = useId();
 	const notes = overview.data ? [...overview.data.warnings, ...overview.data.modelNotes] : [];
 	const toolCalls = settings.data?.find((x) => x.key === "ui.toolCalls");
+	const chatTitles = settings.data?.find((x) => x.key === "defaults.chatTitles");
 	const replySuggestions = settings.data?.find((x) => x.key === "defaults.replySuggestions");
 	const quickDefaults = settings.data ? GENERAL_DEFAULT_KEYS.map((k) => settings.data!.find((x) => x.key === k)).filter((x): x is Setting => Boolean(x)) : undefined;
 	const modelList = models.data ?? (models.error ? [] : undefined);
@@ -563,6 +564,7 @@ function General() {
 					</Field>
 					{toolCalls ? <SettingRow s={toolCalls} reload={settings.reload} /> : null}
 					{replySuggestions ? <SettingRow s={replySuggestions} reload={settings.reload} hint="Press Tab to accept a suggestion." /> : null}
+					{chatTitles ? <SettingRow s={chatTitles} reload={settings.reload} /> : null}
 					{supportsSpeech(s.platform) ? (
 						<Field orientation="responsive" data-find="voice-language">
 							<FieldContent>
@@ -911,7 +913,8 @@ function SafetyPage() {
 			x.key !== "defaults.browser" &&
 			x.key !== "defaults.closeBrowserTabs" &&
 			x.key !== "defaults.standardSkills" &&
-			x.key !== "defaults.replySuggestions",
+			x.key !== "defaults.replySuggestions" &&
+			x.key !== "defaults.chatTitles",
 	);
 
 	return (

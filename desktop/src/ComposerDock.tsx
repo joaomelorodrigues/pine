@@ -67,7 +67,9 @@ function approvalRowLabel(req: Approval): string {
 		const names = req.inputs.map((f) => f.name).join(", ");
 		return `Secret needed: ${names}`;
 	}
-	return oneLine(approvalHeadline(req));
+	// What a command does stands under the heading, in plain words, and the command under that.
+	const details = resolveApprovalDetails(req);
+	return oneLine(details.said || details.does ? details.headline : approvalHeadline(req));
 }
 
 function ApprovalMarks({ req }: { req: Approval }) {
