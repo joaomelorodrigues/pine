@@ -24,6 +24,7 @@ macOS/Windows helpers build on first use; code naming pine's own module files at
 | `npm run baseline` | 59 pi SDK checks in `baseline/`. Run after upgrading pi. |
 | `node src/cli.ts <cmd>` | Run the CLI without installing. |
 | `node src/dev/driver.ts` | Dev-only stdio MCP server (`pine-driver`) to drive an isolated target Pine (daemon + `preview` / headless `electron` UI). See `.agents/skills/pine-driver/SKILL.md`. |
+| `.agents/skills/pine-try/bin/pine-try [ref\|#PR]` | Prepare and launch Electron + daemon for any git ref or PR against a CoW clone of `~/.pine`. See `.agents/skills/pine-try/SKILL.md`. |
 | `npm run desktop` / `npm run desktop:test` | Build & open the Electron app / run `desktop/` pure-Node unit tests. See [desktop/AGENTS.md](desktop/AGENTS.md) for `dev`, `test:unit`, `dev:preview`, `storybook`, `desktop:pack`, and headless `smoke.mjs`. |
 | `mobile/` | Bridge, Kotlin/Swift core, APK/AAB/IPA, emulator/simulator smoke, Play & TestFlight. See [mobile/AGENTS.md](mobile/AGENTS.md). |
 | `web/` & `web/relay/` | Browser client, Cloudflare Worker relay/meeting service, and `wrangler` smoke/previews. See [web/AGENTS.md](web/AGENTS.md). |
