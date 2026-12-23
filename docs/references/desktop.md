@@ -547,7 +547,7 @@ tested immediately on save; password stored encrypted; direct connections still 
 |---|---|
 | Daemon token isolation | Token stays in Electron's main process; the renderer page has no token and no direct filesystem/process access. |
 | Markdown sanitization | Strips scripts, styles, forms, frames, raw `<svg>`, media tags, and `javascript:` URLs. Small `data:` images (png/jpeg/gif/webp) and sanitized Mermaid SVGs render safely. |
-| Visible links | Prints the destination URL beside any link whose label differs; only `http`/`https` open. Web links open in the conversation browser, local links in your browser (`⌘`/`⌥`-click opens any link externally). |
+| Visible links | Prints the destination URL beside any link whose label differs; only `http`/`https` open. Web links open in the conversation browser, or in your own browser when `defaults.browser` is `chrome`; local links always open in your browser (`⌘`/`⌥`-click opens any link externally). |
 | Zero auto-fetch | Remote images, videos, and audio never auto-load; clicking fetches through the daemon's private-network SSRF guard. |
 | Electron permissions | `pagePermits` allows only **`clipboard-sanitized-write`** (Copy buttons/terminal) and user-gesture **`fullscreen`** (inline `<video>` fullscreen), strictly for the app's own main frame at its own origin. Camera, microphone, geolocation, clipboard read, `automatic-fullscreen`, notifications, iframes, and browser tabs are all refused. |
 | Notifications | Only shown when no Pine window is focused; stripped of control/bidi characters and markdown; action buttons attach only to plain pending approvals (never inputs, sign-ins, or Always-here on critical/tainted actions). |

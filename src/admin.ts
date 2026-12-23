@@ -1295,7 +1295,7 @@ export const SETTINGS: Record<string, Setting> = {
 	"defaults.replySuggestions": { title: "Ghost reply suggestions", about: "When on (the default), agents suggest a short follow-up reply at the end of their answer with no extra turn, shown as Tab-acceptable ghost text in the composer.", kind: "boolean", now: (c) => String(c.defaults.replySuggestions), live: true },
 	"defaults.browser": {
 		title: "Browser",
-		about: "Which web browser agents use in your conversations.\npine: Pine's built-in browser, separate from your personal logins and blocked from your local network.\nchrome: your own Chrome, Brave, or Edge browser when running with Pine's extension, using a tab group with your logins. You can also ask an agent to switch browsers mid-conversation.",
+		about: "Which web browser agents use in your conversations.\npine: Pine's built-in browser, separate from your personal logins and blocked from your local network.\nchrome: your own Chrome, Brave, or Edge browser when running with Pine's extension, using a tab group with your logins. Links you click in the app's conversations then open in your own browser too. You can also ask an agent to switch browsers mid-conversation.",
 		kind: { one: ["pine", "chrome"] },
 		now: (c) => c.defaults.browser ?? "pine",
 		live: true,
