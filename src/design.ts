@@ -882,6 +882,11 @@ function stripCssComments(text: string): string {
 	let i = 0;
 	while (i < text.length) {
 		const ch = text.charCodeAt(i);
+		if (ch === 92 && i + 1 < text.length) {
+			out += text.slice(i, i + 2);
+			i += 2;
+			continue;
+		}
 		if (ch === 47 && text.charCodeAt(i + 1) === 42) {
 			i = skipCssComment(text, i);
 			continue;
@@ -905,6 +910,10 @@ function splitSelectorList(selector: string): string[] {
 	let i = 0;
 	while (i < selector.length) {
 		const ch = selector.charCodeAt(i);
+		if (ch === 92) {
+			i += 2;
+			continue;
+		}
 		if (ch === 34 || ch === 39) {
 			i = skipCssString(selector, i);
 			continue;
@@ -933,6 +942,10 @@ function findTopLevelRules(css: string): CssRuleBlock[] {
 	let ruleStart = 0;
 	while (i < n) {
 		const ch = css.charCodeAt(i);
+		if (ch === 92) {
+			i += 2;
+			continue;
+		}
 		if (ch === 47 && css.charCodeAt(i + 1) === 42) {
 			i = skipCssComment(css, i);
 			continue;
@@ -953,6 +966,10 @@ function findTopLevelRules(css: string): CssRuleBlock[] {
 			i++;
 			while (i < n && depth > 0) {
 				const c = css.charCodeAt(i);
+				if (c === 92) {
+					i += 2;
+					continue;
+				}
 				if (c === 47 && css.charCodeAt(i + 1) === 42) {
 					i = skipCssComment(css, i);
 					continue;
@@ -1017,6 +1034,10 @@ function extractBlockTokens(
 			let nested = false;
 			while (i < block.closeBrace) {
 				const c = css.charCodeAt(i);
+				if (c === 92) {
+					i += 2;
+					continue;
+				}
 				if (c === 47 && css.charCodeAt(i + 1) === 42) {
 					i = skipCssComment(css, i);
 					continue;
@@ -1033,6 +1054,10 @@ function extractBlockTokens(
 						i++;
 						while (i < block.closeBrace && depth > 0) {
 							const nc = css.charCodeAt(i);
+							if (nc === 92) {
+								i += 2;
+								continue;
+							}
 							if (nc === 47 && css.charCodeAt(i + 1) === 42) {
 								i = skipCssComment(css, i);
 								continue;
