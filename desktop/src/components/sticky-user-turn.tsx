@@ -1,6 +1,6 @@
 import { cn } from "cn";
 import { ClockIcon, MessageSquareIcon, PaperclipIcon, QuoteIcon, ReplyIcon } from "lucide-react";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useRef } from "react";
 import { opening } from "@/components/quote-chip";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { Badge } from "@/components/ui/badge";
@@ -29,6 +29,8 @@ export interface StickyUserTurnProps {
 	alwaysVisible?: boolean;
 	/** In the brand color, as the owner's bubbles are (`store.chatStyle`). */
 	bubbles?: boolean;
+	/** Another brand color for it: the agent's. */
+	style?: CSSProperties;
 	/** Starts expanded in-place (Storybook). */
 	defaultExpanded?: boolean;
 	className?: string;
@@ -146,6 +148,7 @@ export function StickyUserTurn({
 	onJump,
 	alwaysVisible = false,
 	bubbles = false,
+	style,
 	defaultExpanded = false,
 	className,
 }: StickyUserTurnProps) {
@@ -564,6 +567,7 @@ export function StickyUserTurn({
 			data-always-visible={alwaysVisible ? "" : undefined}
 			aria-hidden={!alwaysVisible || undefined}
 			className={cn("pointer-events-none absolute inset-x-0 top-0 z-10 pt-4", className)}
+			style={style}
 		>
 			<div className="mx-auto flex w-full max-w-3xl justify-end px-7">
 				<div
