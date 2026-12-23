@@ -7,6 +7,7 @@ import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitl
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { AGENT_COLORS, isHex } from "../theme.ts";
 import { AgentAvatar } from "./agent-avatar.tsx";
+import { FACE_SHAPES, faceOf } from "./agent-face.tsx";
 
 /** What an agent id may be: the daemon checks the same (`checkAgentId` in src/admin.ts). */
 export const AGENT_ID = /^[a-z][a-z0-9_-]{1,30}$/;
@@ -23,15 +24,16 @@ export function isAgentInitials(v: string): boolean {
 
 /**
  * An agent's avatar, changed on the avatar itself: a popover with its color (None for the stock avatar, the
- * presets drawn as its avatar would be in each, and any other color) and its initials (one or two characters in place of the
- * name's first letter). Every color pick is the change, at once ("none" takes the color away); the initials
+ * presets drawn as its avatar would be in each, and any other color), its shape, and initials (one or two characters in place of the
+ * shape). Every color pick is the change, at once ("none" takes the color away); the initials
  * is sent on Enter or when the field is left, and "none" (the None button, or an emptied field) takes it away.
  * `trigger` is what opens it: the avatar as a button on the agent's settings page; in the side bar, where the
  * avatar lies inside the button that folds the group, a mark over it that only the menu opens.
  */
-export function AgentAvatarPicker({ agent, onChange, onInitials, trigger, nativeButton = true, open, onOpenChange, children }: { agent: { id: string; color?: string; initials?: string; main?: boolean }; onChange: (color: string) => void; onInitials: (initials: string) => void; trigger: ReactElement; nativeButton?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; children?: ReactNode }) {
+export function AgentAvatarPicker({ agent, onChange, onInitials, onShape, trigger, nativeButton = true, open, onOpenChange, children }: { agent: { id: string; color?: string; initials?: string; shape?: string; main?: boolean }; onChange: (color: string) => void; onInitials: (initials: string) => void; onShape: (shape: string) => void; trigger: ReactElement; nativeButton?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; children?: ReactNode }) {
 	const field = useId();
 	const color = isHex(agent.color) ? agent.color.toLowerCase() : undefined;
+	const shape = agent.shape || !agent.initials ? faceOf(agent.id, agent.main, agent.shape) : undefined;
 	const choice = !color ? "none" : AGENT_COLORS.some((c) => c.hex === color) ? color : "other";
 	return (
 		<Popover open={open} onOpenChange={onOpenChange}>
@@ -43,12 +45,19 @@ export function AgentAvatarPicker({ agent, onChange, onInitials, trigger, native
 					<PopoverTitle className="wrap-anywhere">Avatar of {agent.id}</PopoverTitle>
 					<PopoverDescription>How the agent's avatar looks throughout the app.</PopoverDescription>
 				</PopoverHeader>
+				<ToggleGroup aria-label={`Shape of ${agent.id}`} size="lg" className="grid w-full grid-cols-5 gap-1" value={shape ? [shape] : []} onValueChange={(v) => v[0] && onShape(v[0])}>
+					{FACE_SHAPES.map((f) => (
+						<ToggleGroupItem key={f} value={f} data-shape={f} aria-label={f} title={f} className="h-12 px-1">
+							<AgentAvatar agent={{ id: agent.id, color, shape: f, main: agent.main }} size="default" alive />
+						</ToggleGroupItem>
+					))}
+				</ToggleGroup>
 				<ToggleGroup aria-label={`Color of ${agent.id}`} variant="outline" size="sm" className="max-w-full flex-wrap" value={[choice]} onValueChange={(v) => v[0] && v[0] !== "other" && onChange(v[0])}>
 					<ToggleGroupItem value="none" data-color="none">None</ToggleGroupItem>
 					{AGENT_COLORS.map((c) => (
 						<ToggleGroupItem key={c.hex} className="relative" value={c.hex} data-color={c.hex} aria-label={c.name} title={c.name}>
 							{choice === c.hex ? <CheckIcon aria-hidden className="absolute top-0.5 right-0 size-2.5" /> : null}
-							<AgentAvatar agent={{ id: agent.id, color: c.hex, initials: agent.initials, main: agent.main }} size="sm" />
+							<AgentAvatar agent={{ id: agent.id, color: c.hex, initials: agent.initials, shape: agent.shape, main: agent.main }} size="sm" />
 						</ToggleGroupItem>
 					))}
 				</ToggleGroup>
@@ -80,7 +89,7 @@ function AgentInitialsField({ id, agent, onInitials }: { id: string; agent: { id
 					id={id}
 					data-field="initials"
 					aria-invalid={!valid || undefined}
-					placeholder={agent.main ? "" : agent.id.slice(0, 1).toUpperCase()}
+					placeholder="AB"
 					value={value}
 					onChange={(e) => setValue(e.target.value)}
 					onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), send())}

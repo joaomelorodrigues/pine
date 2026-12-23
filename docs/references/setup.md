@@ -60,6 +60,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 |---|---|
 | `color` | `#rrggbb` or `"none"` |
 | `initials` | 1–2 avatar characters in Pine app, or `"none"` |
+| `shape` | Avatar shape in Pine app: `pine`, `acorn`, `mushroom`, `leaf`, `owl`, `sprout`, `log`, `stone`, `mountain`, `cabin`, or `"none"`. Wins over `initials` |
 | `scroll` | `top` (default, message moves to top), `follow`, or `"default"` |
 | `notify` | Boolean; whether UIs send unfocused/background notifications for this agent (default `true`; `false` for autonomous/background agents with their own channel or silent scheduled/event work) |
 | `instructions` | Full replacement for `AGENTS.md` (read with `agents` first; non-empty) |

@@ -9,7 +9,7 @@ import path from "node:path";
 import { askProblem, type AskQuestions } from "./ask.ts";
 import { whereIs } from "./decisions.ts";
 import { removeTrashAgent, renameTrashAgent } from "./cleanup.ts";
-import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, CLEANUP_KEYS, cleanupOf, DEFAULT_MODE, RUN_LIMITS, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, TOOL_CALLS, trashDir, trashMetaFile, UNATTENDED_APPROVALS, unsandboxed } from "./config.ts";
+import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, AVATAR_SHAPES, CLEANUP_KEYS, cleanupOf, DEFAULT_MODE, RUN_LIMITS, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, TOOL_CALLS, trashDir, trashMetaFile, UNATTENDED_APPROVALS, unsandboxed } from "./config.ts";
 import { renameEnv, secretName, unsetEnv } from "./env-file.ts";
 import { introducedKey } from "./hatch.ts";
 import { DEFAULT_THEME, listThemes } from "./themes.ts";
@@ -43,6 +43,8 @@ export interface AgentChange {
 	color?: string;
 	/** What its avatar shows in the Pine app in place of its initial: one or two characters, such as initials; "none" or empty takes it away. */
 	initials?: string;
+	/** The shape of its avatar in the Pine app (`AVATAR_SHAPES`); it wins over the initials. "none" or empty takes it away. */
+	shape?: string;
 	/** Where its conversations go in the Pine app when the owner sends a message: top or follow (`SCROLLS`); "default" is top. */
 	scroll?: string;
 	/** Whether UIs notify the owner when this agent finishes, stops, or needs input while unfocused (default true). */
@@ -141,6 +143,13 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 		const initials = checkInitials(change.initials);
 		lines.push(`initials: ${initials ?? "none"}`);
 		steps.push((raw) => (initials ? (raw.initials = initials) : delete raw.initials));
+	}
+	if (change.shape !== undefined) {
+		const given = String(change.shape).trim().toLowerCase();
+		const shape = given && given !== "none" ? given : undefined;
+		if (shape && !AVATAR_SHAPES.includes(shape)) throw new Error(`shape is one of ${AVATAR_SHAPES.join(", ")} (got ${JSON.stringify(change.shape)}); "none" takes it away`);
+		lines.push(`shape: ${shape ?? "none"}`);
+		steps.push((raw) => (shape ? (raw.shape = shape) : delete raw.shape));
 	}
 	if (change.scroll !== undefined) {
 		const none = change.scroll === "default" || change.scroll === "";
@@ -441,7 +450,7 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 	// Its own tooling can be empty: then only what holds for all agents holds for it.
 	const tooling = change.tooling?.trim();
 	if (tooling !== undefined) lines.push(tooling ? `the agent's own defaults and preferences for tools (the agent's TOOLS.md) replaced by:\n${tooling.length > 1200 ? `${tooling.slice(0, 1200)}...` : tooling}` : "the agent's own defaults and preferences for tools (the agent's TOOLS.md) taken back: the file is emptied");
-	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, initials, scroll, notify, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget, listen, context, standardSkills, subagentWait, cleanup");
+	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, initials, shape, scroll, notify, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget, listen, context, standardSkills, subagentWait, cleanup");
 	return { lines, warnings, mode, json: (raw) => steps.forEach((s) => s(raw)), instructions, soul, tooling };
 }
 

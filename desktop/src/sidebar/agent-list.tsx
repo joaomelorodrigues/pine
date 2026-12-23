@@ -7,12 +7,13 @@ import { SidebarGroup, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, Sideba
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { TileBadges } from "@/components/activity-row";
 import { AgentAvatar } from "@/components/agent-avatar";
+import type { FaceMood } from "@/components/agent-face";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import type { AgentInfo, Conversation } from "../api.ts";
 import { PREVIEWS, store, useModel } from "../model.ts";
-import { tileStatusSummary } from "../standing.ts";
+import { type TileStatus, tileStatusSummary } from "../standing.ts";
 import { baseName, shortAgo, stripMarkdown } from "../text.ts";
 import { agentItems, agentPicked } from "./agent-menu.ts";
 import { AddMenu } from "./add-menu.tsx";
@@ -109,13 +110,23 @@ function useAgentLine(a: AgentInfo) {
 	};
 }
 
-function Face({ a, size, ring }: { a: AgentInfo; size: "lg" | "xl"; ring?: string }) {
+/** After this long without a word an agent's eyes are shut, until the pointer comes near. */
+const ASLEEP_MS = 3 * 24 * 60 * 60 * 1000;
+function moodOf(status: TileStatus, last?: number): FaceMood {
+	if (status.waits || status.failed) return "waiting";
+	if (status.working) return "working";
+	if (status.unread) return "happy";
+	return last && Date.now() - last > ASLEEP_MS ? "asleep" : "idle";
+}
+
+function Face({ a, size, ring, last }: { a: AgentInfo; size: "lg" | "xl"; ring?: string; last?: number }) {
 	const s = store;
+	const status = s.agentTileStatus(a.id);
 	const edit = s.editingAgent?.id === a.id && s.editingAgent.what === "color";
 	return (
 		<span className="group/tile relative flex shrink-0">
-			<AgentAvatar agent={a} size="lg" className={size === "xl" ? "size-14 rounded-xl text-xl after:rounded-xl *:rounded-xl *:text-xl" : undefined} />
-			<TileBadges status={s.agentTileStatus(a.id)} ringClass={ring} />
+			<AgentAvatar agent={a} size="lg" alive mood={moodOf(status, last)} className={size === "xl" ? "size-14 rounded-xl text-xl after:rounded-xl *:rounded-xl *:text-xl" : undefined} />
+			<TileBadges status={status} ringClass={ring} />
 			{edit ? (
 				<span onClick={(e) => e.stopPropagation()}><AgentAvatarPicker
 					agent={a}
@@ -123,6 +134,7 @@ function Face({ a, size, ring }: { a: AgentInfo; size: "lg" | "xl"; ring?: strin
 					onOpenChange={(now) => now || s.doneEditingAgent()}
 					onChange={(c) => void s.colorAgent(a.id, c)}
 					onInitials={(i) => void s.initialsAgent(a.id, i)}
+					onShape={(f) => void s.shapeAgent(a.id, f)}
 					nativeButton={false}
 					trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute inset-0" />}
 				/></span>
@@ -132,7 +144,7 @@ function Face({ a, size, ring }: { a: AgentInfo; size: "lg" | "xl"; ring?: strin
 }
 
 function PinnedAgent({ a }: { a: AgentInfo }) {
-	const { on, open, status, mark, onContextMenu } = useAgentLine(a);
+	const { on, open, latest, status, mark, onContextMenu } = useAgentLine(a);
 	const says = tileStatusSummary(status);
 	return (
 		<Button
@@ -145,7 +157,7 @@ function PinnedAgent({ a }: { a: AgentInfo }) {
 			onClick={open}
 			onContextMenu={onContextMenu}
 		>
-			<Face a={a} size="xl" />
+			<Face a={a} size="xl" last={latest?.last} />
 			<span className="w-full truncate text-xs">{a.id}</span>
 		</Button>
 	);
@@ -175,7 +187,7 @@ function AgentLine({ a }: { a: AgentInfo }) {
 				onClick={open}
 				onContextMenu={onContextMenu}
 			>
-				<Face a={a} size="lg" />
+				<Face a={a} size="lg" last={latest?.last} />
 				<span className="flex min-w-0 flex-1 flex-col">
 					<span className="flex items-baseline gap-2">
 						<span className="min-w-0 flex-1 truncate font-medium text-foreground">{a.id}</span>

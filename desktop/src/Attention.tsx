@@ -97,7 +97,7 @@ function ProvenanceLine({
 
 	push(
 		<>
-			<AgentAvatar agent={{ id: item.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, main: agentInfo?.main }} size="xs" />
+			<AgentAvatar agent={{ id: item.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, shape: agentInfo?.shape, main: agentInfo?.main }} size="xs" />
 			<span className="min-w-0 font-medium wrap-anywhere text-foreground">{item.agent}</span>
 		</>,
 		"agent",
@@ -494,7 +494,7 @@ export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
 									>
 										<div className="flex items-center gap-1.5 text-xs">
 											<AgentAvatar
-												agent={{ id: entry.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, main: agentInfo?.main }}
+												agent={{ id: entry.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, shape: agentInfo?.shape, main: agentInfo?.main }}
 												size="xs"
 											/>
 											<span className="truncate font-medium text-foreground">{entry.agent}</span>

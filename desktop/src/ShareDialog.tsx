@@ -83,7 +83,7 @@ function previewMeta(text: string | undefined, files: SharedFile[]) {
 
 function agentAvatarOf(id: string, agents: Map<string, AgentInfo>) {
 	const info = agents.get(id);
-	return info ? { id: info.id, color: info.color, initials: info.initials, main: info.id === "main" } : { id, main: id === "main" };
+	return info ? { id: info.id, color: info.color, initials: info.initials, shape: info.shape, main: info.id === "main" } : { id, main: id === "main" };
 }
 
 export function ShareDialog({ share, agents, conversations, activeAgent, previewUrl, busy, onPick, onCancel }: ShareDialogProps) {

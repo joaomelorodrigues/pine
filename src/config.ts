@@ -443,6 +443,8 @@ export interface AgentConfig {
 	color?: string;
 	/** What its avatar shows in the Pine app in place of its initial: one or two characters, such as initials, as written. Display only. */
 	initials?: string;
+	/** The shape of its avatar in the Pine app, one of `AVATAR_SHAPES`. Display only. */
+	shape?: string;
 	/** Where a conversation with it goes when the owner sends a message (`SCROLLS`). Display only. */
 	scroll: Scroll;
 	/** Whether UIs send notifications when this agent finishes, stops, or needs input while unfocused. Default true. */
@@ -707,6 +709,9 @@ export const isScroll = (v: unknown): v is Scroll => SCROLLS.includes(v as Scrol
 /** An agent's color as agent.json keeps it: `#rrggbb`, in any case. */
 export const isColor = (v: unknown): v is string => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v);
 
+/** The shapes of an agent's avatar. The app draws them (`FACES` in desktop/src/components/agent-face.tsx). */
+export const AVATAR_SHAPES = ["pine", "acorn", "mushroom", "leaf", "owl", "sprout", "log", "stone", "mountain", "cabin"];
+
 /**
  * An agent's initials, the text of its avatar: one or two graphemes, each a letter, a digit or an emoji (taken as text)
  * ("AB", "7", "🧑‍💻"), with no space or control character. Kept as written, in any case.
@@ -762,6 +767,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 	if (sub.tools !== undefined && !stringList(sub.tools)) problems.push(`${where}: use a list of tool names for subagents.tools`);
 	const state = raw.state ?? {};
 	if (raw.color !== undefined && !isColor(raw.color)) problems.push(`${where}: color must be written #rrggbb, for example #e0805a (got ${JSON.stringify(raw.color)})`);
+	if (raw.shape !== undefined && !AVATAR_SHAPES.includes(raw.shape)) problems.push(`${where}: shape is one of ${AVATAR_SHAPES.join(", ")} (got ${JSON.stringify(raw.shape)})`);
 	if (raw.initials !== undefined && !isInitials(raw.initials)) problems.push(`${where}: initials are one or two characters, for example "AB" or "7" (got ${JSON.stringify(raw.initials)})`);
 	if (raw.scroll !== undefined && !isScroll(raw.scroll)) problems.push(`${where}: scroll is one of ${SCROLLS.join(", ")} (got ${JSON.stringify(raw.scroll)})`);
 	if (raw.notify !== undefined && typeof raw.notify !== "boolean") problems.push(`${where}: notify must be true or false (got ${JSON.stringify(raw.notify)})`);
@@ -775,6 +781,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		color: isColor(raw.color) ? raw.color.toLowerCase() : undefined,
 		// The same for the initials.
 		initials: isInitials(raw.initials) ? raw.initials : undefined,
+		shape: AVATAR_SHAPES.includes(raw.shape) ? raw.shape : undefined,
 		scroll: isScroll(raw.scroll) ? raw.scroll : "top",
 		notify: raw.notify !== false,
 		workspace,

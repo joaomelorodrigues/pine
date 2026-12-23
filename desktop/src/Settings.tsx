@@ -992,12 +992,12 @@ const TOOL_ABOUT: Record<string, string> = {
  * opens its color and initials, the name turns into a field that renames it. Both are saved at once, apart from
  * the page's other changes.
  */
-function AgentHeading({ id, color, initials }: { id: string; color?: string; initials?: string }) {
+function AgentHeading({ id, color, initials, shape }: { id: string; color?: string; initials?: string; shape?: string }) {
 	const [editing, setEditing] = useState(false);
 	return (
 		<span className="flex items-center gap-2">
-			<AgentAvatarPicker agent={{ id, color, initials, main: store.agent(id)?.main }} onChange={(c) => void store.colorAgent(id, c)} onInitials={(i) => void store.initialsAgent(id, i)} trigger={<Button variant="ghost" size="icon" className="rounded-lg" data-action="agent-color" aria-label={`Avatar of ${id}`} title="Change the agent's avatar" />}>
-				<AgentAvatar agent={{ id, color, initials, main: store.agent(id)?.main }} />
+			<AgentAvatarPicker agent={{ id, color, initials, shape, main: store.agent(id)?.main }} onChange={(c) => void store.colorAgent(id, c)} onInitials={(i) => void store.initialsAgent(id, i)} onShape={(f) => void store.shapeAgent(id, f)} trigger={<Button variant="ghost" size="icon" className="rounded-lg" data-action="agent-color" aria-label={`Avatar of ${id}`} title="Change the agent's avatar" />}>
+				<AgentAvatar agent={{ id, color, initials, shape, main: store.agent(id)?.main }} alive />
 			</AgentAvatarPicker>
 			{editing ? (
 				<AgentNameInput id={id} className="max-w-60" onDone={(to) => (setEditing(false), to && void store.renameAgent(id, to))} />
@@ -1235,7 +1235,7 @@ function AgentPage({ id, back }: { id: string; /** Back to the list of agents, w
 	return (
 		<Page
 			back={back && { label: "Agents", onClick: back }}
-			title={<AgentHeading id={d.id} color={(store.agent(d.id) ?? d).color} initials={(store.agent(d.id) ?? d).initials} />}
+			title={<AgentHeading id={d.id} color={(store.agent(d.id) ?? d).color} initials={(store.agent(d.id) ?? d).initials} shape={(store.agent(d.id) ?? d).shape} />}
 			lead={agentLead(d)}
 			actions={<Button variant="outline" data-action="open-conversation" onClick={() => void store.openTab(id, "main")}><MessageSquareIcon data-icon="inline-start" />Open conversation</Button>}
 		>
