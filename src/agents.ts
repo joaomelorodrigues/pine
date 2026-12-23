@@ -2164,6 +2164,10 @@ export class AgentManager {
 		// A leading underscore is reserved for one-off sessions ("_t<task id>").
 		const session = ephemeral ? "pending" : `${sessionKey(wanted)}${level ? `~${level}` : ""}${trust === "untrusted" ? "~u" : ""}`;
 		const kind = o.kind ?? (o.event ? "event" : "prompt");
+		// A conversation that the owner begins by a name ("/new Saúde") keeps it as written: its key takes only plain letters.
+		if (trust === "owner" && kind === "prompt" && !o.parent && !/[~:]/.test(wanted) && session !== wanted && session === sessionKey(wanted) && !this.nameOf(agent.id, session) && !this.tasks.hasSession(agent.id, session)) {
+			this.nameSession(agent.id, session, wanted);
+		}
 		const isBg = isBgEvent(kind, o.reply, o.answers);
 		const sourceKey = bgSourceKey(o.event, o.label);
 		// An interactive message from the owner resets any background circuit breaker immediately.
@@ -5759,7 +5763,13 @@ export class AgentManager {
 			return { session: "main", name };
 		}
 		const b = other ?? (sessionKey(name) === a ? a : this.keyForName(agentId, name));
-		const named = () => (this.nameSession(agentId, b, name), { session: b, ...(this.nameOf(agentId, b) ? { name } : {}) });
+		const named = () => {
+			this.nameSession(agentId, b, name);
+			// One without a message yet is in no list by its tasks: kept by itself, so that a UI finds the name it was given.
+			if (a !== b) this.kv.set(`ensure:${agentId}:${a}`, null);
+			if (!this.tasks.hasSession(agentId, b)) this.ensureConversation(agentId, b);
+			return { session: b, ...(this.nameOf(agentId, b) ? { name } : {}) };
+		};
 		if (a === b) {
 			const done = named();
 			this.shares?.renameSession(agentId, from, b);
