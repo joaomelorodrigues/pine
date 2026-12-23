@@ -20,9 +20,10 @@ at all than brittle or flaky tests:
   `npm run test:rules`, `npm test`, `npm run desktop:test`).
 - **Throwaway E2E verification in `.scratch/` (encouraged, never run unprompted, never committed):**
   proofs over committed test bloat. For behavioral changes not yet verified against the running
-  system, offer to run a quick throwaway `.scratch/` E2E proof right before marking a PR ready for
-  review (or declaring the change ready to merge) — never launch one behind the owner's back, and
-  delete the script before committing (keep `.scratch/<feature>/` specs/tickets untouched).
+  system, offer to run `/skill:verify-e2e` (`.agents/skills/verify-e2e/SKILL.md`) right before
+  marking a PR ready for review (or declaring the change ready to merge) — never launch one behind
+  the owner's back, and delete the script before committing (keep `.scratch/<feature>/` specs/tickets
+  untouched).
 - **When a test IS explicitly requested (or required for a security invariant):** write very few,
   focused **pure unit tests** only — calling deterministic functions directly with no daemon, no
   subprocess, no UI, and no network. Assert **observable behaviour** (state transitions, edge cases,
@@ -37,20 +38,16 @@ at all than brittle or flaky tests:
 ### End-to-end verification in `.scratch/`
 
 Instead of committing unsolicited unit, functional, or UI tests, verify behavioral changes against
-the real running system when helpful — and offer a quick throwaway proof before marking a PR ready
-for review (never before intermediate commits or draft PRs, and never unprompted):
+the real running system via [`/skill:verify-e2e`](.agents/skills/verify-e2e/SKILL.md) when helpful
+— and offer it before marking a PR ready for review (never before intermediate commits or draft PRs,
+and never unprompted):
 
-- **Run against the real system:** write an ephemeral script in `.scratch/` exercising the actual
-  runtime path — isolated Pine B daemon + Desktop preview/Electron via `pine-driver`, real CLI,
-  real HTTP/MCP endpoint, or mobile path as applicable.
-- **Cover touched user-facing flows:** use real assertions on observable outcomes, and assert
-  zero console or page errors for UI changes.
-- **Update PR `## Evidence`:** replace the `Not verified end-to-end yet` warning in the PR template
-  with the concise list of verified scenarios and results (leave the warning if unverified; remove
-  it for non-behavioral changes).
-- **Delete before committing:** remove the `.scratch/` proof script once verified so zero
-  throwaway code lands in git (`.scratch/` is gitignored; leave `.scratch/<feature>/` specs and
-  tickets untouched).
+- **Follow `/skill:verify-e2e`:** pick the matching real runtime (`pine-driver` `preview`/`electron`,
+  real CLI, HTTP/MCP, web, or mobile), assert observable outcomes (and zero console/page errors for
+  UI), delete the `.scratch/` script immediately after, and replace the `Not verified end-to-end yet`
+  warning in PR `## Evidence` with the concise summary.
+- **Unverified draft PRs:** leave the template's `[!WARNING]` notice with `<branch>` filled in (or
+  remove it for non-behavioral changes).
 - **Security boundaries stay committed:** Tier 1 security invariants are never replaced by
   ephemeral proofs — they remain permanently pinned hard in the committed suite.
 

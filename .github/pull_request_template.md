@@ -5,9 +5,14 @@
 ## Evidence
 
 > [!WARNING]
-> **Not verified end-to-end yet.** Replace this notice with what you verified in real execution (manual check, smoke run, or throwaway `.scratch/` proof), or remove it for non-behavioral changes.
+> **Not verified end-to-end yet.**
+> - Try locally: `.agents/skills/pine-try/bin/pine-try <branch>`
+> - Agent proof: `/skill:verify-e2e` (or prompt: `Verify this PR end-to-end in .scratch/ per TESTS.md, replace this warning in ## Evidence, and delete the scratch script.`)
 
 <!--
+Replace the warning above with what you verified in real execution (manual check, smoke run, or
+`/skill:verify-e2e`), or remove it for non-behavioral changes. When leaving it on a draft PR,
+substitute `<branch>` (or adapt/omit the `Try locally` line for non-Desktop changes).
 - Visual (UI changes — desktop, mobile, web, TUI): follow `desktop/DESIGN.md` (and
   `desktop/AGENTS.md#shared-conversation-surfaces` for conversation UI), update Storybook stories,
   and check `pmndre` + `github-light` at 360×780 and 1280×820. Attach clean captures on fixture
