@@ -4,20 +4,10 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import type { Lens } from "../lenses.ts";
 import { store, useModel } from "../model.ts";
+import { ChatRow } from "./rows.tsx";
 
-const PLACEHOLDER: Record<Lens, string> = {
-	all: "Search conversations…",
-	work: "Search work…",
-	automations: "Search automations…",
-};
-
-const LABEL: Record<Lens, string> = {
-	all: "Search conversations",
-	work: "Search work",
-	automations: "Search automations",
-};
+const LABEL = "Search conversations";
 
 /**
  * Toolbar button that opens (or re-focuses) the inline sidebar search field below the toolbar.
@@ -45,14 +35,14 @@ export function SidebarSearchTrigger() {
 						aria-expanded={visible}
 						disabled={waiting}
 						className="w-8 flex-none"
-						aria-label={active ? `${LABEL[s.lens]}: ${s.searchQuery}` : visible ? "Close search" : LABEL[s.lens]}
+						aria-label={active ? `${LABEL}: ${s.searchQuery}` : visible ? "Close search" : LABEL}
 						onClick={onClick}
 					/>
 				}
 			>
 				<SearchIcon />
 			</TooltipTrigger>
-			<TooltipContent side="bottom">{active ? `Searching “${s.searchQuery}”` : visible ? "Close search" : LABEL[s.lens]}</TooltipContent>
+			<TooltipContent side="bottom">{active ? `Searching “${s.searchQuery}”` : visible ? "Close search" : LABEL}</TooltipContent>
 		</HoverTooltip>
 	);
 }
@@ -72,13 +62,13 @@ export function SidebarSearchField() {
 	}, [focusSeq]);
 
 	const close = () => {
-		input.current?.closest("[data-sidebar=header]")?.querySelector<HTMLElement>("[data-slot=search-trigger], [data-selection-action=clear]")?.focus();
+		input.current?.closest("[data-sidebar=header]")?.querySelector<HTMLElement>("[data-slot=search-trigger]")?.focus();
 		s.closeSearch();
 	};
 
 	const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
 		if (e.key === "ArrowDown") {
-			const first = document.querySelector<HTMLElement>("[data-slot=lens-list] [data-slot=sidebar-menu-button], [data-slot=lens-list] [role=option]");
+			const first = document.querySelector<HTMLElement>("[data-slot=search-results] button");
 			if (first) {
 				e.preventDefault();
 				first.focus();
@@ -103,8 +93,8 @@ export function SidebarSearchField() {
 				data-slot="sidebar-search"
 				type="text"
 				disabled={waiting}
-				aria-label={LABEL[s.lens]}
-				placeholder={PLACEHOLDER[s.lens]}
+				aria-label={LABEL}
+				placeholder={`${LABEL}…`}
 				value={s.searchQuery}
 				onFocus={() => void s.refreshSaid()}
 				onChange={(e) => s.setSearchQuery(e.target.value)}
@@ -130,5 +120,17 @@ export function SidebarSearchField() {
 				</InputGroupAddon>
 			) : null}
 		</InputGroup>
+	);
+}
+
+/** What fits the search, from every agent, the newest first: by its title, or by what was said in it. */
+export function SearchResults() {
+	const s = useModel(store);
+	const found = s.searchHits();
+	if (!found.length) return <p data-slot="search-empty" className="px-4 py-3 text-sm text-muted-foreground">No conversation has that in its title or its messages.</p>;
+	return (
+		<ul data-slot="search-results" aria-label="Conversations found" className="flex flex-col gap-0.5 p-2">
+			{found.map((e) => <ChatRow key={`${e.agent}:${e.c.session}`} agent={e.agent} c={e.c} face />)}
+		</ul>
 	);
 }

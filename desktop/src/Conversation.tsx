@@ -597,7 +597,7 @@ function OwnerTurnDetails({
 					<div className="flex w-full min-w-0 justify-end gap-1">
 						{tools}
 						<OwnerBubble agent={where?.agent} className="has-data-[slot=bubble-reactions]:mb-3">
-							<BubbleContent className={cn("whitespace-pre-wrap select-text", store.chatStyle === "bubbles" && ON_PRIMARY)}>
+							<BubbleContent className={cn("whitespace-pre-wrap select-text", ON_PRIMARY)}>
 								{quotesNode}
 								<LinkedText text={body} where={where} />
 							</BubbleContent>
@@ -617,7 +617,7 @@ function useAgentPrimary(agent: string | undefined): CSSProperties | undefined {
 }
 
 function OwnerBubble({ agent, ...props }: { agent?: string } & ComponentProps<typeof Bubble>) {
-	return <Bubble align="end" variant={store.chatStyle === "bubbles" ? "default" : "muted"} style={useAgentPrimary(agent)} {...props} />;
+	return <Bubble align="end" style={useAgentPrimary(agent)} {...props} />;
 }
 
 /** On the brand color what is muted or linked keeps to the ink on it. */
@@ -781,7 +781,7 @@ function ReactionMark({ tab, task, part }: { tab: Tab; task: number; part: "prom
 }
 
 /**
- * Beside a bubble (`store.chatStyle`): reply, and a menu of the rest. The same on both sides. Shown while the pointer or
+ * Beside a bubble: reply, and a menu of the rest. The same on both sides. Shown while the pointer or
  * the focus is on the message, and always on a touch screen. `onUndo` takes the conversation back to before the message.
  */
 function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranch, onUndo, react }: { at?: number; /** The message a reaction goes on; none where there is no agent of this pine to tell. */ react?: { task: number; part: "prompt" | "answer" }; text: string; tab: Tab; bubbleId: string; task?: number; onReply?: () => void; onQuote?: () => void; onBranch?: () => void; onUndo?: () => void }) {
@@ -1409,7 +1409,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const steer = tab.kind === "chat" ? item.steer : undefined;
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
 			const branch = () => void (tab.folder ? branchMenu(tab, task!) : store.branch(tab.agent, tab.session, task));
-			const userTools = store.chatStyle === "bubbles" && item.text.trim() && (task !== undefined || tab.kind === "peer-chat") ? (
+			const userTools = item.text.trim() && (task !== undefined || tab.kind === "peer-chat") ? (
 				<MessageTools
 					at={item.at}
 					text={item.text}
@@ -1544,7 +1544,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			);
 			// An answer goes with the message it answers: only one of the owner's own can be taken back.
 			const asked = chat && tab.items.some((it) => it.t === "user" && it.task === item.task);
-			const tools = store.chatStyle === "bubbles" && !isRemoteBot && hasActions && item.text.trim() ? (
+			const tools = !isRemoteBot && hasActions && item.text.trim() ? (
 				<MessageTools
 					at={item.at}
 					text={item.text}
@@ -1595,7 +1595,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 						) : null}
 						{isRemoteBot ? (
 							<div className="border-l-2 border-info/55 pl-3.5">{bodyNode}</div>
-						) : store.chatStyle === "bubbles" ? (
+						) : (
 							<div className="flex w-full min-w-0 gap-1">
 								<Bubble variant="secondary" className={tools ? "max-w-[calc(100%-5.5rem)] has-data-[slot=bubble-reactions]:mb-3" : "max-w-[92%]"}>
 									<BubbleContent className="rounded-2xl px-3.5 py-2.5">{bodyNode}</BubbleContent>
@@ -1603,8 +1603,6 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 								</Bubble>
 								{tools}
 							</div>
-						) : (
-							bodyNode
 						)}
 						{touches?.length ? (
 							<AttachmentGroup
@@ -2250,7 +2248,7 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 			: chat
 				? store.titleOf(tab.agent, tab.session)
 				: `task #${tab.task}`;
-	const named = store.sidebarStyle === "agents" && chat && !ancestors.length;
+	const named = chat && !ancestors.length;
 	const leadButton = Boolean(!ancestors.length && chat && titleKnown && firstPrompt);
 	const pinned = chat && store.pins.has(tab.key);
 	const stepItems = tab.steps?.items;
@@ -2559,7 +2557,6 @@ function StickyUserOverlay({
 	return (
 		<LightboxGroupProvider groupId={`sticky:${anchorId}`}>
 			<StickyUserTurn
-				bubbles={store.chatStyle === "bubbles"}
 				style={primary}
 				text={item.text}
 				images={item.images}

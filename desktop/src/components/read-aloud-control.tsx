@@ -147,7 +147,7 @@ export function ReadAloudComposerButton({
 	}
 
 	// Beside the list of agents it is turned on in the chat menu (`ReadAloudItem`): here only while it is on, to stop it.
-	if (!on && store.sidebarStyle === "agents") return null;
+	if (!on) return null;
 	const label = on ? "Stop read aloud" : "Read aloud";
 	return (
 		<HoverTooltip>

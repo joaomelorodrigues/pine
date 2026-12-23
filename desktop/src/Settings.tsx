@@ -63,7 +63,7 @@ import { VaultPage } from "./Vault.tsx";
 import { peerAliasFromHost } from "./Peers.tsx";
 import { ACTION_GRID, Control, CONTROL, DialogFields, Disclosure, Failed, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, PICKER, Section, SECTION_ACTION, SELECT_ACTION_GRID, SettingsDialog as DialogContent, SettingsItem, SettingsRows, Wrapped } from "./settings-parts.tsx";
 export { SettingsItem } from "./settings-parts.tsx";
-import { subscriber } from "./lenses.ts";
+import { subscriber } from "./entries.ts";
 import { changed, DECIDE_ANSWERS, goTo, LISTS, OPENED, openThing, routeKept, routeOf, routeSaid, span, wakes } from "./things.ts";
 import { agentTabOf, entries, type Entry, GENERAL_DEFAULT_KEYS, LABELS, type Lists, NAV_GROUPS, search, settingTitle, TIMEOUT_KEYS } from "./settings-index.ts";
 import { AgentWork } from "./AgentWork.tsx";
@@ -95,8 +95,8 @@ const SECTIONS: Array<{ id: string; label: string; icon: LucideIcon }> = NAV_GRO
  */
 export const offersAccess = (s: { local: boolean; remote?: string; service?: { host?: string } }) => s.local && !s.remote && !s.service?.host && typeof bridge.access === "function";
 
-/** The sections in the navigation. Beside the list of agents, Agents is not one: each agent's settings open from the agent. */
-const offeredSections = (s: { sidebarStyle: string }) => (s.sidebarStyle === "agents" ? SECTIONS.filter((x) => x.id !== "agents") : SECTIONS);
+/** The sections in the navigation. Agents is not one: each agent's settings open from the agent. */
+const OFFERED = SECTIONS.filter((x) => x.id !== "agents");
 
 /** Remember each page's selected tab between visits, including jumps from search. */
 class SectionTabs extends Model {
@@ -111,13 +111,14 @@ class SectionTabs extends Model {
 	}
 }
 const SECTION_TABS = new SectionTabs();
+const SHARED_TAB = { id: "shared", label: "Shared instructions" };
 const GENERAL_TABS = [
 	{ id: "appearance", label: "Appearance" },
 	{ id: "defaults", label: "Agent defaults" },
 	{ id: "app", label: "App & pine" },
+	SHARED_TAB,
 ];
 /** Without an Agents page, the instructions all agents share are here. */
-const SHARED_TAB = { id: "shared", label: "Shared instructions" };
 const MODEL_TABS = [
 	{ id: "providers", label: "Providers" },
 	{ id: "acp", label: "Coding agents (ACP)" },
@@ -444,8 +445,7 @@ function SettingRow({ s, models, reload, hint }: { s: Setting; models?: string[]
 
 function General() {
 	const s = useModel(store);
-	const tabs = s.sidebarStyle === "agents" ? [...GENERAL_TABS, SHARED_TAB] : GENERAL_TABS;
-	const [tab, setTab] = useSettingsTab("general", s.settingsSection === "app" ? "app" : s.settingsSection === "instructions" ? "shared" : "appearance", tabs.map((t) => t.id));
+	const [tab, setTab] = useSettingsTab("general", s.settingsSection === "app" ? "app" : s.settingsSection === "instructions" ? "shared" : "appearance", GENERAL_TABS.map((t) => t.id));
 	useModel(LISTS);
 	const overview = useLoad(() => api.overview(), [LISTS.v]);
 	const settings = useLoad(() => api.settings());
@@ -500,41 +500,6 @@ function General() {
 					<ThemePicker />
 					{s.windowAppearance && materialsFor(s.platform).length ? <WindowBackdropField /> : null}
 					{s.windowAppearance && materialsFor(s.platform).length ? <WindowOpacityField /> : null}
-					<Field orientation="responsive" data-find="sidebar-style">
-						<FieldContent>
-							<FieldLabel htmlFor={`${field}-sidebar-style`}>Sidebar shows</FieldLabel>
-						</FieldContent>
-						<Control>
-							<Choose
-								id={`${field}-sidebar-style`}
-								row
-								value={s.sidebarStyle}
-								items={[
-									{ value: "threads", label: "Conversations" },
-									{ value: "agents", label: "Agents" },
-								]}
-								onChange={(style) => s.setSidebarStyle(style)}
-							/>
-						</Control>
-					</Field>
-					<Field orientation="responsive" data-find="sidebar-layout">
-						<FieldContent>
-							<FieldLabel htmlFor={`${field}-sidebar-layout`}>Sidebar layout</FieldLabel>
-						</FieldContent>
-						<Control>
-							<Choose
-								id={`${field}-sidebar-layout`}
-								row
-								value={s.sidebarLayout}
-								items={[
-									{ value: "curved", label: "Curved rail" },
-									{ value: "tree", label: "Straight rail" },
-									{ value: "flush", label: "Flush" },
-								]}
-								onChange={(sidebarLayout) => void setPref({ sidebarLayout })}
-							/>
-						</Control>
-					</Field>
 					<Field orientation="horizontal" data-find="hover-previews">
 						<FieldContent>
 							<FieldLabel htmlFor={`${field}-hover-previews`}>Preview conversations on hover</FieldLabel>
@@ -546,23 +511,6 @@ function General() {
 
 			<Section title="Conversations">
 				<SettingsRows>
-					<Field orientation="responsive" data-find="chat-style">
-						<FieldContent>
-							<FieldLabel htmlFor={`${field}-chat-style`}>Messages</FieldLabel>
-						</FieldContent>
-						<Control>
-							<Choose
-								id={`${field}-chat-style`}
-								row
-								value={s.chatStyle}
-								items={[
-									{ value: "plain", label: "Plain" },
-									{ value: "bubbles", label: "Bubbles" },
-								]}
-								onChange={(style) => s.setChatStyle(style)}
-							/>
-						</Control>
-					</Field>
 					{toolCalls ? <SettingRow s={toolCalls} reload={settings.reload} /> : null}
 					{replySuggestions ? <SettingRow s={replySuggestions} reload={settings.reload} hint="Press Tab to accept a suggestion." /> : null}
 					{chatTitles ? <SettingRow s={chatTitles} reload={settings.reload} /> : null}
@@ -770,12 +718,12 @@ function General() {
 	);
 
 	return (
-		<Page title="General" navigation={{ tabs, value: tab, onChange: setTab }}>
+		<Page title="General" navigation={{ tabs: GENERAL_TABS, value: tab, onChange: setTab }}>
 			{notices}
 			{appearance}
 			{defaults}
 			{app}
-			{tabs.includes(SHARED_TAB) ? <PageTabPanel value="shared"><SharedInstructions /></PageTabPanel> : null}
+			<PageTabPanel value="shared"><SharedInstructions /></PageTabPanel>
 		</Page>
 	);
 }
@@ -5387,9 +5335,8 @@ export function useSettingsIndex(on: boolean): Entry[] {
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 		[lists, s.agents, s.prefs.hosts, s.local, s.updates, s.selfUpdate, access, s.windowAppearance],
 	);
-	const own = s.sidebarStyle === "agents";
-	// The shared instructions are on General where there is no Agents page (offeredSections).
-	return useMemo(() => (own ? all.map((e) => (e.id === "place:shared-instructions" ? { ...e, path: [LABELS.general, SHARED_TAB.label], place: { ...e.place, section: "general" } } : e)) : all), [all, own]);
+	// The shared instructions are on General where there is no Agents page (`OFFERED`).
+	return useMemo(() => all.map((e) => (e.id === "place:shared-instructions" ? { ...e, path: [LABELS.general, SHARED_TAB.label], place: { ...e.place, section: "general" } } : e)), [all]);
 }
 
 /** What fits the words, as a page of its own in place of the page that was open. */
@@ -5469,7 +5416,7 @@ function SettingsSearch({ field, query, setQuery, keys, narrow }: { field: React
 
 export function Settings() {
 	const s = useModel(store);
-	const sections = offeredSections(s);
+	const sections = OFFERED;
 	const offered = new Set(sections.map((x) => x.id));
 	// Legacy section names open where they live now: App → General, Instructions → Agents, Security/Limits → Safety & Limits, Cleanup → Storage, Environments/Browser access/Peers → Pair.
 	const current = s.settingsSection;
@@ -5477,7 +5424,7 @@ export function Settings() {
 		current === "app"
 			? "general"
 			: current === "instructions"
-				? s.sidebarStyle === "agents" ? "general" : "agents"
+				? "general"
 				: current === "security" || current === "limits"
 					? "safety"
 					: current === "cleanup"

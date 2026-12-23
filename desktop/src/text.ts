@@ -134,18 +134,6 @@ export function ago(ts: number, now = Date.now()): string {
 	return d < 30 ? `${d} d ago` : new Date(ts).toLocaleDateString();
 }
 
-/** How long ago, in a side-bar row's narrow column: "now", "5m", "3h", "12d", "2mo", "1y". */
-export function shortAgo(ts: number, now = Date.now()): string {
-	const s = Math.max(0, Math.round((now - ts) / 1000));
-	if (s < 60) return "now";
-	if (s < 3600) return `${Math.floor(s / 60)}m`;
-	if (s < 86_400) return `${Math.floor(s / 3600)}h`;
-	const d = Math.floor(s / 86_400);
-	if (d < 30) return `${d}d`;
-	if (d < 365) return `${Math.floor(d / 30)}mo`;
-	return `${Math.floor(d / 365)}y`;
-}
-
 /** Elapsed time of a running turn in a narrow side-bar row: "0:08", "1:24", "1h 02m", "2d 4h", then "30d". */
 export function shortElapsed(started: number, now = Date.now()): string {
 	const s = Math.max(0, Math.floor((now - started) / 1000));
@@ -272,13 +260,6 @@ export function describeEphemeral(task: { kind?: string; prompt?: string; meta?:
 	if (task.meta?.copyOf) return `This session was created for a background check of "${task.meta.copyOf}".`;
 	if (task.meta?.unattended) return "This session was created for a background run.";
 	return "Ephemeral session created for a one-off run.";
-}
-
-/** Full hover tooltip text for an ephemeral session chip in the sidebar. */
-export function ephemeralTooltip(origin: string | undefined, pinned?: boolean): string {
-	const base = origin || "Ephemeral session created for a one-off run.";
-	const lifecycle = pinned ? "Pinned, so auto-cleanup skips it." : "Moves to Trash automatically under Settings > Storage.";
-	return `${base} ${lifecycle}`;
 }
 
 export function taskSummary(status: string, stats: Stats | undefined, error?: string): string {

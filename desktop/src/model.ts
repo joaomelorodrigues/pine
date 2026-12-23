@@ -8,9 +8,9 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar,  media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
-import { bridge, orderShareAgents, type AppState, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { bridge, orderShareAgents, type AppState, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget,  type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
 import {
 	parseLiveShareLink,
@@ -23,7 +23,7 @@ import {
 } from "../../src/live-links.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
-import { cleanEnvSidebar, cleanFavorites, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
+import { cleanEnvSidebar, cleanFavorites, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite } from "../electron/window-layout.ts";
 import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { attachedFiles } from "../../src/attached.ts";
@@ -35,12 +35,11 @@ import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import type { Reaction } from "../../src/reactions.ts";
 import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
-import { agentSectionKey, clampSectionColor, zoneSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
 import { EMPTY_TILE_STATUS, isWorkingBackground, STANDING_WEIGHT, type Standing, type TileStatus } from "./standing.ts";
 import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewMetadata } from "./conversation-preview.ts";
-import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isEphemeral, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
-import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
+import { conversationKey, type Entry, isEphemeral } from "./entries.ts";
+import { singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 import { composeQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
 import { type NavEntry, NavHistory, type NavHistoryItem } from "./nav-history.ts";
 
@@ -81,11 +80,6 @@ export interface ActiveSubtask {
 	origin: { agent: string; session: string };
 }
 
-/** One selected conversation's live worktree status as read from the daemon. */
-export type LoadedWorktree = { agent: string; session: string; w: WorktreeInfo };
-
-type WorktreeCache = { key: string; at: number; pending?: Promise<LoadedWorktree[] | null | undefined>; list?: LoadedWorktree[] | null };
-
 /** The reasoning levels, each with what it means for the answer. */
 export const REASONING_ABOUT: Record<string, string> = { off: "answers at once", minimal: "a moment of thought", low: "thinks briefly", medium: "thinks it through", high: "thinks long", xhigh: "thinks very long", max: "as long as the model can" };
 
@@ -105,12 +99,12 @@ export class Model {
 
 /**
  * Says that one of the lists changed (sources, schedules, routes, skills...), so that every list on screen asks
- * again: a page and its "Agents' own", the Automations lens. Touched by the page's own changes and by pine's word
+ * again: a page and its "Agents' own". Touched by the page's own changes and by pine's word
  * that the automations changed by another hand (`pine/automations`).
  */
 export const LISTS = new Model();
 
-/** Says that ongoing work changed (boards, step lists, goals, swarms), so the Work lens asks again. */
+/** Says that ongoing work changed (boards, step lists, goals, swarms), so the lists of work ask again. */
 export const WORK = new Model();
 
 /** Says that a file on disk may have changed (a tool call ended, window focused, a file saved). */
@@ -119,8 +113,6 @@ export const DISK = new Model();
 /** Narrow signal for cached conversation previews (hover cards, reference chips) so loading a preview never re-renders the whole app. */
 export const PREVIEWS = new Model();
 
-export type SidebarStyle = "threads" | "agents";
-export type ChatStyle = "plain" | "bubbles";
 /** A section of the list of agents. */
 export interface AgentSection {
 	name: string;
@@ -492,8 +484,6 @@ export interface DraftSetup {
 	base?: string;
 	/** Optional Work mode (`"goal"`, `"swarm"`, or `"board-task"`), shown as an attached strip above the composer. */
 	loop?: DraftLoop;
-	/** Optional target zone (`"pinned"` or custom zone id) when opened from inside a zone so the draft stays in that zone and persists there on first prompt. */
-	zone?: string;
 }
 
 export interface DraftOptions {
@@ -502,7 +492,6 @@ export interface DraftOptions {
 	worktree?: boolean;
 	base?: string;
 	loop?: DraftLoop;
-	zone?: string;
 	/** Reuse an identical untouched blank draft when true (default true). */
 	reuse?: boolean;
 }
@@ -665,7 +654,7 @@ export class Tab extends Model {
 	boards: BoardBrief[] = [];
 	boardTick = 0;
 	boardAsked = 0;
-	/** Board id requested when opened directly from the Work lens. */
+	/** Board id requested when opened directly from a list of work. */
 	boardPicked?: number;
 	stopped?: { at: number; waiting: number; spared: Set<number> };
 	pauseNoted = false;
@@ -908,53 +897,6 @@ export type UpdatePhase = { phase: "waiting" | "ready" | "downloading" | "instal
 /** `loading`: the dialog is open while what it lists is still asked for, and draws skeleton lines. */
 export type Picker = { title: string; loading?: boolean; items: Array<{ value: string; label: string; about?: string; tone?: Tone; /** Not shown: more it is found by in the search (`narrow`). */ words?: string }>; current?: string; done: (value: string | undefined) => void; placeholder?: string; free?: boolean; /** With `free`: the text it starts with, and how much of it is selected (a file's name without its extension). */ initial?: string; selected?: number };
 
-const storedLens = (value: string | null | undefined): Lens => (isLens(value) ? value : DEFAULT_LENS);
-
-/** A section's fold among the folded keys the window keeps. */
-const sectionFold = (lens: Lens, key: string) => `section:${lens}:${key}`;
-
-const ZONE_FOLD_PREFIX = "section:all:zone:";
-/** Fold key in `Store.folded` for a top-level sidebar zone (`"pinned"`, `"archive"`, or a custom zone id). */
-const zoneFoldKey = (id: string) => (id === "pinned" || id === "archive" ? sectionFold("all", id) : `${ZONE_FOLD_PREFIX}${id}`);
-/** Zone id (`"pinned"`, `"archive"`, or custom zone id) when `key` is a top-level zone fold key, else `undefined`. */
-const zoneIdFromFoldKey = (key: string): string | undefined => {
-	if (key === "section:all:pinned") return "pinned";
-	if (key === "section:all:archive") return "archive";
-	if (key.startsWith(ZONE_FOLD_PREFIX)) {
-		const id = key.slice(ZONE_FOLD_PREFIX.length);
-		if (id && !id.includes("/")) return id;
-	}
-	return undefined;
-};
-
-/** Ephemeral sections (`"ephemeral"` or `".../ephemeral"`) start folded; `folded` records keys toggled away from their default. */
-const isEphemeralSection = (key: string) => key === "ephemeral" || key.endsWith("/ephemeral");
-
-/** How the side bar's list is shown, as it is kept with the window: each lens's group-by and filters, and the agents shown. */
-interface SideView {
-	grouped?: Record<string, string>;
-	/** "last:down", "name:up" and the like. */
-	sorted?: Record<string, string>;
-	filtered?: Record<string, string[]>;
-	shown?: string[];
-}
-
-/** The lens views a window starts with: for each lens (and each single agent's view of it) the group-by, sort and filters that were kept, where the lens has them. */
-function storedLensViews(kept: SideView | undefined): Record<string, LensView> {
-	const views = freshLensViews();
-	const keys = new Set<string>([...LENSES, ...Object.keys(kept?.grouped ?? {}), ...Object.keys(kept?.sorted ?? {}), ...Object.keys(kept?.filtered ?? {})]);
-	for (const key of keys) {
-		const lens = viewKeyLens(key);
-		if (!lens) continue;
-		const group = parseGroupBy(lens, kept?.grouped?.[key]);
-		const filters = (kept?.filtered?.[key] ?? []).filter((f): f is Filter => (FILTERS[lens] as readonly string[]).includes(f));
-		const sort = parseSort(kept?.sorted?.[key]);
-		const view: LensView = { ...(group ? { group } : {}), ...(sort ? { sort } : {}), filters };
-		if (isLens(key) || view.group || view.sort || view.filters.length) views[key] = view;
-	}
-	return views;
-}
-
 /** Parse a JSON value from localStorage safely, falling back when missing or malformed. */
 function localJson<T>(key: string, fallback: T, valid: (v: unknown) => v is T): T {
 	try {
@@ -968,11 +910,6 @@ function localJson<T>(key: string, fallback: T, valid: (v: unknown) => v is T): 
 }
 const isPlainObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
-const isStringRecord = (v: unknown): v is Record<string, string> => isPlainObject(v) && Object.values(v).every((x) => typeof x === "string");
-
-/** What a page outside the app (the web client, the phone) kept of the side bar's view. */
-const storedSideView = (): SideView => localJson("pine.sideView", {} as SideView, (v): v is SideView => isPlainObject(v));
-
 const ENV_SIDEBARS_KEY = "pine.envSidebars";
 const MAX_ENV_SIDEBARS_BYTES = 12_000;
 
@@ -1004,7 +941,7 @@ export class Store extends Model {
 	private lastReadyLabel?: { host?: string; label?: string };
 	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
 	private catchUpAgain = new Set<Tab>();
-	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true };
+	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, worktreeByDefault: true, hoverPreviews: true };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
 	themes: ThemeEntry[] = [];
 	/** Whether `refreshThemes` has answered once, read or not: Settings draws skeletons until then. */
@@ -1120,10 +1057,6 @@ export class Store extends Model {
 	sessionModes = new Map<string, string>();
 	bypassWhenTainted = false;
 	pins = new Set<string>();
-	/** Cross-agent custom sidebar zones (generalizing Pinned), as kept by the daemon. */
-	zones: Zone[] = [];
-	pinnedAt = 0;
-	zoneOrderRaw: string[] = [];
 	/** Conversations placed in the built-in Archive zone ("agent:session" -> archivedAt ms). */
 	archived = new Map<string, number>();
 
@@ -1136,23 +1069,8 @@ export class Store extends Model {
 	manualAt: { chapter: string; section?: string; row?: string; n: number } = { chapter: "pine", n: 0 };
 	/** Whether the dialog that makes a new agent is open: over whatever is in front, from the side bar's agent picker and from Settings > Agents. */
 	newAgent = false;
-	lens: Lens = storedLens(localStorage.getItem("pine.lens"));
-	/** The agents the side bar shows (none means all of them), shared across every lens, kept with the window. */
-	scope: string[] = [...(storedSideView().shown ?? [])];
-	/** Each lens's group-by and filters (`LensView`), kept with the window like the agents shown: the side bar comes back as it was left. */
-	lensViews: Record<string, LensView> = storedLensViews(storedSideView());
 	/** The agent whose name or avatar is being changed in the side bar: on its own line where it has one, else at the picker (`agentLineShown`). */
 	editingAgent?: { id: string; what: "rename" | "color" };
-	/** Pinned projects and worktrees, by folder ("project:<folder>", "worktree:<path>"). */
-	lensPins = new Set<string>(localJson("pine.lensPins", [] as string[], isStringArray));
-	/** Pinned conversations are shown only in the Pinned zone and hidden from the list below. */
-	pinnedOnlyHere = localStorage.getItem("pine.pinnedOnlyHere") === "true";
-	/** Global default for newly created custom zones' `onlyHere` flag (updated when toggling "Only show in zones"; default true). */
-	onlyShowInZones = localStorage.getItem("pine.onlyShowInZones") !== "false";
-	/** Whether the populated Archive zone is shown at rest in the sidebar (default true; the drag-reveal drop well stays active when false). */
-	showArchive = localStorage.getItem("pine.showArchive") !== "false";
-	/** Whether ephemeral `_t...` sessions are shown in the sidebar list (default true). */
-	showEphemeral = localStorage.getItem("pine.showEphemeral") !== "false";
 	/** Latest native mobile push status (Android/iOS only), used by the one-time contextual opt-in primer. */
 	pushStatus?: PushStatus;
 	/** True while the mobile notification primer is requesting OS permission and registering the device. */
@@ -1165,28 +1083,6 @@ export class Store extends Model {
 	wakeWordPrimerDismissed = localStorage.getItem("pine.wakeword.primer.dismissed") === "1";
 	/** Chat tab key where the owner used dictation in this session, making the wake-word primer eligible. */
 	wakeWordPrimerTabKey?: string;
-	/** Per-zone view overrides ("pinned", "archive", or custom zone ids); absent means Global defaults is on. */
-	zoneViews = new Map<string, { group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>(
-		Object.entries(localJson("pine.zoneViews", {} as Record<string, ZoneViewSaved>, (v): v is Record<string, ZoneViewSaved> => Boolean(v && typeof v === "object" && !Array.isArray(v)))).flatMap(([id, raw]) => {
-			if (!raw || typeof raw !== "object" || raw.global === true) return [];
-			const group = parseGroupBy("all", raw.group) ?? (["none"] as GroupBy[]);
-			const sort = parseSort(raw.sort) ?? DEFAULT_SORT;
-			const allowed = FILTERS.all as readonly Filter[];
-			const filters = Array.isArray(raw.filters) ? raw.filters.filter((f): f is Filter => typeof f === "string" && allowed.includes(f as Filter)) : [];
-			const layout: SidebarLayout = raw.layout === "flush" || raw.layout === "tree" || raw.layout === "curved" ? raw.layout : "flush";
-			return [[id, { group, sort, filters, layout }] as const];
-		}),
-	);
-	/** The names the owner gave folders in the side bar, by folder; a folder without one goes by its own name (`projectName`). */
-	projectNames = new Map<string, string>(Object.entries(localJson("pine.projectNames", {} as Record<string, string>, isStringRecord)));
-	/** The colors the owner gave sidebar collapsible sections (folders and groups), by section key (`#rrggbb`, clamped for readability). */
-	sectionColors = new Map<string, string>(
-		Object.entries(localJson("pine.sectionColors", {} as Record<string, string>, isStringRecord))
-			.map(([k, v]) => [k, clampSectionColor(v)] as const)
-			.filter((entry): entry is [string, string] => Boolean(entry[1])),
-	);
-	/** Project folder waiting to be scrolled into view in the list by folder. */
-	pendingProjectReveal?: string;
 	/** True while the native folder picker is open. */
 	choosingFolder = false;
 	/** Conversations in which an agent is at work right now, whether a tab shows them or not: "agent:session". */
@@ -1224,15 +1120,9 @@ export class Store extends Model {
 	folded = new Set<string>(localJson("pine.folded", [] as string[], isStringArray));
 	/** Whether the side bar shows as a column in a wide window. Kept like its width, so that it is after a restart as it was left. */
 	sidebar = localStorage.getItem("pine.sidebar") !== "hidden";
-	/** Whether the narrow favorites icon rail beside the sidebar (or standalone beside content) is open. */
-	favoritesRail = localStorage.getItem("pine.favoritesRail") === "shown";
-	/** What the side bar lists: every conversation ("threads"), or each agent once ("agents", Settings > General). */
-	sidebarStyle: SidebarStyle = localStorage.getItem("pine.sidebarStyle") === "threads" ? "threads" : "agents";
-	/** How messages are drawn (Settings > General): the answer as plain text, or both sides in bubbles as in a messenger. */
-	chatStyle: ChatStyle = localStorage.getItem("pine.chatStyle") === "plain" ? "plain" : "bubbles";
 	/** The owner's sections in the list of agents, in order; an agent is in one at most. */
 	agentSections: AgentSection[] = readAgentSections(localStorage.getItem("pine.agentSections"));
-	/** Owner-pinned shortcuts on the favorites rail (`undefined` until customized, so starter defaults can be derived). */
+	/** The owner's pins, first in the list of agents (`undefined` until changed: the main agent then). */
 	favorites?: SidebarFavorite[] = (() => {
 		try {
 			const raw = localStorage.getItem("pine.favorites");
@@ -1241,8 +1131,6 @@ export class Store extends Model {
 			return undefined;
 		}
 	})();
-	/** Ephemeral folder scope filter set when activating a folder or folder-scoped view from the favorites rail. */
-	folderFilter?: string;
 	/** Which part of the side panel is in front (its files, the browser, the terminal...). */
 	codeView: CodeView = "files";
 	/** Whether the Design canvas fills the entire window (ephemeral, never persisted). */
@@ -1488,90 +1376,19 @@ export class Store extends Model {
 		}
 	}
 
-	private savedZoneViews(): Record<string, ZoneViewSaved> | undefined {
-		if (!this.zoneViews.size) return undefined;
-		return Object.fromEntries(
-			[...this.zoneViews.entries()].map(([id, v]) => [
-				id,
-				{
-					global: false,
-					group: formatGroupBy(v.group),
-					sort: formatSort(v.sort),
-					...(v.filters.length ? { filters: [...v.filters] } : {}),
-					layout: v.layout,
-				},
-			]),
-		);
-	}
-
-	private loadZoneViews(raw?: Record<string, ZoneViewSaved>): Map<string, { group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }> {
-		const out = new Map<string, { group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>();
-		if (!raw) return out;
-		const allowed = FILTERS.all as readonly Filter[];
-		for (const [id, entry] of Object.entries(raw)) {
-			if (!entry || typeof entry !== "object" || entry.global === true) continue;
-			const group = parseGroupBy("all", entry.group) ?? (["none"] as GroupBy[]);
-			const sort = parseSort(entry.sort) ?? DEFAULT_SORT;
-			const filters = Array.isArray(entry.filters) ? entry.filters.filter((f): f is Filter => typeof f === "string" && allowed.includes(f as Filter)) : [];
-			const layout: SidebarLayout = entry.layout === "flush" || entry.layout === "tree" || entry.layout === "curved" ? entry.layout : "flush";
-			out.set(id, { group, sort, filters, layout });
-		}
-		return out;
-	}
-
 	private captureSidebar(): EnvSidebar {
-		const zoneViews = this.savedZoneViews();
-		return {
-			lens: this.lens,
-			folded: [...this.folded],
-			...(this.lensPins.size ? { pinned: [...this.lensPins] } : {}),
-			...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
-			...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
-			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
-			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
-			...(this.showArchive ? {} : { showArchive: false }),
-			...(this.showEphemeral ? {} : { showEphemeral: false }),
-			...(zoneViews ? { zoneViews } : {}),
-			...(this.favorites !== undefined ? { favorites: this.favorites } : {}),
-			...this.sideView(),
-		};
+		return { folded: [...this.folded], ...(this.favorites !== undefined ? { favorites: this.favorites } : {}) };
 	}
 
 	private applySidebar(saved?: EnvSidebar): void {
-		this.lens = saved?.lens ? storedLens(saved.lens) : DEFAULT_LENS;
-		this.scope = [...(saved?.shown ?? [])];
-		this.lensViews = storedLensViews(saved);
 		this.folded = new Set(saved?.folded ?? []);
-		this.lensPins = new Set(saved?.pinned ?? []);
-		this.projectNames = new Map(Object.entries(saved?.named ?? {}));
-		this.sectionColors = new Map(
-			Object.entries(saved?.colored ?? {})
-				.map(([k, v]) => [k, clampSectionColor(v)] as const)
-				.filter((entry): entry is [string, string] => Boolean(entry[1])),
-		);
-		this.pinnedOnlyHere = saved?.pinnedOnlyHere === true;
-		this.onlyShowInZones = saved?.onlyShowInZones !== false;
-		this.showArchive = saved?.showArchive !== false;
-		this.showEphemeral = saved?.showEphemeral !== false;
-		this.zoneViews = this.loadZoneViews(saved?.zoneViews);
 		this.favorites = saved?.favorites !== undefined ? cleanFavorites(saved.favorites) : undefined;
-		this.folderFilter = undefined;
-		this.dropUnseenView();
+		this.sidebarRest = {};
 	}
 
 	private syncFlatSidebarStorage(): void {
 		try {
-			localStorage.setItem("pine.lens", this.lens);
-			localStorage.setItem("pine.sideView", JSON.stringify(this.sideView()));
 			localStorage.setItem("pine.folded", JSON.stringify([...this.folded]));
-			localStorage.setItem("pine.lensPins", JSON.stringify([...this.lensPins]));
-			localStorage.setItem("pine.projectNames", JSON.stringify(Object.fromEntries(this.projectNames)));
-			localStorage.setItem("pine.sectionColors", JSON.stringify(Object.fromEntries(this.sectionColors)));
-			localStorage.setItem("pine.pinnedOnlyHere", this.pinnedOnlyHere ? "true" : "false");
-			localStorage.setItem("pine.onlyShowInZones", this.onlyShowInZones ? "true" : "false");
-			localStorage.setItem("pine.showArchive", this.showArchive ? "true" : "false");
-			localStorage.setItem("pine.showEphemeral", this.showEphemeral ? "true" : "false");
-			localStorage.setItem("pine.zoneViews", JSON.stringify(this.savedZoneViews() ?? {}));
 			if (this.favorites !== undefined) localStorage.setItem("pine.favorites", JSON.stringify(this.favorites));
 			else localStorage.removeItem("pine.favorites");
 		} catch {
@@ -1600,74 +1417,19 @@ export class Store extends Model {
 	private sidebarSaving = 0;
 	private sidebarGen = 0;
 
-	private savedFoldedZones(): string[] | undefined {
-		const ids: string[] = [];
-		for (const key of this.folded) {
-			const id = zoneIdFromFoldKey(key);
-			if (id) ids.push(id);
-		}
-		return ids.length ? ids.sort() : undefined;
-	}
+	/** What the daemon keeps of the side bar that this app has no use for (an older app's views and colors): handed back as it came, so that saving the pins loses none of it. */
+	private sidebarRest: UiSidebar = {};
 
 	private captureDaemonSidebar(): UiSidebar {
-		const side = this.sideView();
-		const zoneViews = this.savedZoneViews();
-		const foldedZones = this.savedFoldedZones();
-		return {
-			...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
-			...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
-			...(this.lensPins.size ? { pinned: [...this.lensPins] } : {}),
-			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
-			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
-			...(this.showArchive ? {} : { showArchive: false }),
-			...(this.showEphemeral ? {} : { showEphemeral: false }),
-			...(zoneViews ? { zoneViews } : {}),
-			...(foldedZones ? { foldedZones } : {}),
-			...(side.grouped ? { grouped: side.grouped } : {}),
-			...(side.sorted ? { sorted: side.sorted } : {}),
-			...(this.favorites !== undefined ? { favorites: this.favorites } : {}),
-		};
+		return { ...this.sidebarRest, ...(this.favorites !== undefined ? { favorites: this.favorites } : {}) };
 	}
 
 	private applyDaemonSidebar(remote: UiSidebar): void {
-		const before = JSON.stringify(this.captureDaemonSidebar());
-		this.sectionColors = new Map(
-			Object.entries(remote.colored ?? {})
-				.map(([k, v]) => [k, clampSectionColor(v)] as const)
-				.filter((entry): entry is [string, string] => Boolean(entry[1])),
-		);
-		this.projectNames = new Map(Object.entries(remote.named ?? {}));
-		this.lensPins = new Set(remote.pinned ?? []);
-		this.pinnedOnlyHere = remote.pinnedOnlyHere === true;
-		this.onlyShowInZones = remote.onlyShowInZones !== false;
-		this.showArchive = remote.showArchive !== false;
-		this.showEphemeral = remote.showEphemeral !== false;
-		this.zoneViews = this.loadZoneViews(remote.zoneViews);
-		if (remote.favorites !== undefined) this.favorites = cleanFavorites(remote.favorites);
-		// Sync top-level zone fold state while keeping local non-zone section folds intact.
-		for (const key of [...this.folded]) {
-			if (zoneIdFromFoldKey(key) !== undefined) this.folded.delete(key);
-		}
-		for (const id of remote.foldedZones ?? []) {
-			if (typeof id === "string" && id && id.length <= 80 && !id.includes("\0") && !id.includes("/")) {
-				this.folded.add(zoneFoldKey(id));
-			}
-		}
-		const remoteLensViews = storedLensViews({ grouped: remote.grouped, sorted: remote.sorted });
-		const keys = new Set([...Object.keys(this.lensViews), ...Object.keys(remoteLensViews)]);
-		const nextLensViews: Record<string, LensView> = {};
-		for (const key of keys) {
-			const filters = this.lensViews[key]?.filters ?? [];
-			const view = remoteLensViews[key];
-			const next: LensView = {
-				...(view?.group ? { group: view.group } : {}),
-				...(view?.sort ? { sort: view.sort } : {}),
-				filters,
-			};
-			if (next.group || next.sort || next.filters.length || isLens(key)) nextLensViews[key] = next;
-		}
-		this.lensViews = nextLensViews;
-		if (JSON.stringify(this.captureDaemonSidebar()) !== before) {
+		const before = JSON.stringify(this.favorites);
+		const { favorites, ...rest } = remote;
+		this.sidebarRest = rest;
+		if (favorites !== undefined) this.favorites = cleanFavorites(favorites);
+		if (JSON.stringify(this.favorites) !== before) {
 			this.keepSidebar(true, false);
 			this.touch();
 		}
@@ -1874,7 +1636,6 @@ export class Store extends Model {
 		this.chromeView = chrome?.view === true;
 		if (chrome) {
 			this.sidebar = chrome.sidebar !== false;
-			this.favoritesRail = chrome.favoritesRail === true;
 			this.widths = { ...chrome.widths };
 			this.applySidebar(first.windowLayout ? sidebarOf(first.windowLayout) : (this.envSidebars.get(initialEnv) ?? sidebarOf(chrome)));
 			if (chrome.codeView && isCodeView(chrome.codeView)) this.codeView = chrome.codeView;
@@ -2017,9 +1778,6 @@ export class Store extends Model {
 		for (const key of [...this.scrolls.keys()]) if (key.startsWith(`chat:${id}:`) || key.startsWith(`file:${id}:`)) this.scrolls.delete(key);
 		const drafts = this.envDrafts();
 		for (const key of [...drafts.keys()]) if (key.startsWith(`${id}:`)) drafts.delete(key);
-		this.sectionColors.delete(agentSectionKey(id));
-		this.scope = this.scope.filter((x) => x !== id);
-		this.dropAgentViews((agent) => agent === id);
 		this.keepSidebar(false);
 		this.saveTabs();
 		if (!this.tabs.length && this.agents[0]) await this.openTab((this.agents.find((a) => a.main) ?? this.agents[0]).id, "main", false);
@@ -2070,23 +1828,11 @@ export class Store extends Model {
 			this.favorites = this.favorites.map((f) => (f.kind === "agent" && f.agent === from ? { ...f, agent: to } : f));
 			this.saveFavorites();
 		}
-		for (const [key, value] of [...this.sectionColors]) {
-			const next = key === agentSectionKey(from)
-				? agentSectionKey(to)
-				: key.startsWith(`${from}:group:`)
-					? `${to}${key.slice(from.length)}`
-					: key;
-			if (next === key) continue;
-			this.sectionColors.delete(key);
-			this.sectionColors.set(next, value);
-		}
 		if (this.settingsAgent === from) this.settingsAgent = to;
 		// Renamed here first, so that the side bar finds the agent it shows under its new name before the daemon's list comes.
 		this.agents = this.agents.map((a) => (a.id === from ? { ...a, id: to } : a));
-		this.scope = this.scope.map((x) => (x === from ? to : x));
 		this.forgetAgentLists(from);
 		this.navHistory.renameAgent(from, to);
-		this.renameAgentViews(from, to);
 		this.keepSidebar(false);
 		this.saveTabs();
 		this.agents = await this.askAgents().catch(() => this.agents);
@@ -2754,8 +2500,6 @@ export class Store extends Model {
 		this.resetReads();
 		this.restoring = false;
 		this.sideMemo = undefined;
-		this.worktreeCache = undefined;
-		this.selectedFrom = undefined;
 		this.propGen.clear();
 		this.ownFolderEvents.clear();
 		this.ownRemoves.clear();
@@ -2807,19 +2551,14 @@ export class Store extends Model {
 		this.dock = dock.group();
 		this.focus = undefined;
 		this.chatLast = undefined;
-		this.selected = new Set();
 		this.searchQuery = "";
 		this.searchOpen = false;
 		this.applySidebar(this.envSidebars.get(nextEnv));
 		if (typeof bridge.windowLayout !== "function") this.syncFlatSidebarStorage();
-		this.pendingProjectReveal = undefined;
 		this.conversations = new Map();
 		this.taints = new Map();
 		this.sessionModes = new Map();
 		this.pins = new Set();
-		this.zones = [];
-		this.pinnedAt = 0;
-		this.zoneOrderRaw = [];
 		this.archived = new Map();
 		this.busy = new Map();
 		this.busySince = new Map();
@@ -3053,7 +2792,6 @@ export class Store extends Model {
 			const agents = await this.askAgents();
 			if (epoch !== this.loadEpoch) return;
 			this.agents = agents;
-			this.scopeToAgents();
 		} catch (e) {
 			if (epoch !== this.loadEpoch) return;
 			// Said in the gate, which would otherwise wait for agents that are not coming. Once the page is open
@@ -3387,7 +3125,6 @@ export class Store extends Model {
 			this.navHistory.removeAgent(id);
 			this.shut(this.tabs.filter((x) => x.agent === id && (x.kind === "chat" || x.kind === "task")));
 		}
-		if (gone.length) this.scopeToAgents();
 		this.touch();
 		for (const id of fresh) void this.refreshConversations(id);
 	}
@@ -3601,12 +3338,11 @@ export class Store extends Model {
 		return this.agent(id) ?? this.peerAgentInfo(id);
 	}
 
-	/** Remote peer agent targets that have direct chats, open tabs, or are explicitly scoped in the sidebar. */
+	/** Remote peer agent targets that have direct chats or open tabs. */
 	peerChatTargets(): string[] {
 		const targets = new Set<string>();
 		for (const c of this.peerChats) targets.add(c.target);
 		for (const t of this.tabs) if (t.kind === "peer-chat") targets.add(t.agent);
-		for (const id of this.scope) if (this.isPeerTarget(id)) targets.add(id);
 		return [...targets].sort((a, b) => a.localeCompare(b));
 	}
 
@@ -3712,31 +3448,9 @@ export class Store extends Model {
 		return this.shares.get(`${agent}:${session}`);
 	}
 
-	isShared(agent: string, session: string): boolean {
-		const s = this.shares.get(`${agent}:${session}`);
-		return Boolean(s && (s.grants.length > 0 || s.invites.length > 0));
-	}
-
 	/** Live participants currently connected to `(agent, session)`. */
 	sessionLiveCount(agent: string, session: string): number {
 		return this.shares.get(`${agent}:${session}`)?.onlineCount ?? 0;
-	}
-
-	/** Whether `(agent, session)` has any active share or pending invite. */
-	sessionHasShared(agent: string, session: string): boolean {
-		return this.isShared(agent, session);
-	}
-
-	/** Live participants across an agent's sessions (optionally scoped to `sessions`). */
-	agentLiveCount(agent: string, sessions?: string[]): number {
-		const allowed = sessions ? new Set(sessions) : undefined;
-		let total = 0;
-		for (const share of this.shares.values()) {
-			if (share.agent !== agent || !share.session) continue;
-			if (allowed && !allowed.has(share.session)) continue;
-			total += share.onlineCount;
-		}
-		return total;
 	}
 
 	hasChatGuests(agent: string, session: string): boolean {
@@ -3749,10 +3463,6 @@ export class Store extends Model {
 	roomGuestAgents(agent: string, session: string): import("./api.ts").RoomAgentInfo[] {
 		const s = this.shares.get(`${agent}:${session}`);
 		return (s?.roomAgents ?? []).filter((a) => a.owner === "guest");
-	}
-
-	liveRooms(): RemoteShareSummary[] {
-		return this.remoteShares.filter((r) => r.role === "viewer" || r.role === "chat");
 	}
 
 	remoteShareOf(id: string): RemoteShareSummary | undefined {
@@ -3975,7 +3685,7 @@ export class Store extends Model {
 		this.liveShareJoining.add(pendingId);
 		this.redeemingLiveLinks.set(clean, pendingTab);
 		this.tabs.push(pendingTab);
-		this.activate(pendingTab, { reveal: false });
+		this.activate(pendingTab);
 		const toastId = toast.add({
 			title: "Joining shared chat…",
 			description: "Connecting over P2P…",
@@ -4008,7 +3718,6 @@ export class Store extends Model {
 			} else {
 				await this.openLiveShareTab(redeemed.id);
 			}
-			this.revealLiveShare(redeemed.id);
 			toast.add({
 				title: `Joined ${redeemed.hostName}'s chat`,
 				description: redeemed.role === "chat" ? "Live P2P chat · type @ to ask or invite agents" : "Live P2P read-only view",
@@ -4037,15 +3746,6 @@ export class Store extends Model {
 				timeout: 6000,
 			});
 			return undefined;
-		}
-	}
-
-	async openLiveShareFromSidebar(id: string): Promise<void> {
-		this.fromSidebar = true;
-		try {
-			await this.openLiveShareTab(id);
-		} finally {
-			this.fromSidebar = false;
 		}
 	}
 
@@ -4316,12 +4016,7 @@ export class Store extends Model {
 		const target = `${agent}@${peer}`;
 		const key = `${target}:${session}`;
 		this.pins.delete(key);
-		this.selected.delete(conversationKey(target, session));
-		if (this.zones.some((z) => z.members.includes(key)) || this.archived.has(key)) {
-			this.zones = this.zones.map((z) => ({ ...z, members: z.members.filter((m) => m !== key) }));
-			this.archived.delete(key);
-			void this.refreshZones();
-		}
+		if (this.archived.delete(key)) void this.refreshArchived();
 		const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === target && t.session === session);
 		if (open) this.closeTab(open);
 		await this.refreshPeers();
@@ -4486,226 +4181,17 @@ export class Store extends Model {
 		this.ask_("find");
 	}
 
-	toggleFold(key: string): void {
-		if (this.folded.has(key)) this.folded.delete(key);
-		else this.folded.add(key);
-		this.keepSidebar(true, zoneIdFromFoldKey(key) !== undefined);
-		this.touch();
-	}
-
-	/** Whether a lens's section is open (`key` as the lens's sections name it). Ephemeral sections start closed by default. */
-	sectionOpen(key: string, lens: Lens = this.lens): boolean {
-		const toggled = this.folded.has(sectionFold(lens, key));
-		return isEphemeralSection(key) ? toggled : !toggled;
-	}
-
-	/** Fold or unfold a lens's section (an agent, a folder, a worktree, a day): kept with the window, like a folded group. */
-	toggleSection(key: string, lens: Lens = this.lens): void {
-		this.toggleFold(sectionFold(lens, key));
-	}
-
-	/** Show pinned conversations only in the Pinned zone (`true`) or keep them in the list below too (`false`, default). */
-	setPinnedOnlyHere(onlyHere: boolean): void {
-		if (this.pinnedOnlyHere === onlyHere) return;
-		this.pinnedOnlyHere = onlyHere;
-		this.keepSidebar(true, true);
-		this.touch();
-	}
-
-	/** Show or hide the populated Archive zone at rest (the drag-reveal drop target always stays active). */
-	setShowArchive(show: boolean): void {
-		if (this.showArchive === show) return;
-		this.showArchive = show;
-		this.keepSidebar(true, true);
-		this.touch();
-	}
-
-	/** Show or hide ephemeral `_t...` sessions in the sidebar list. */
-	setShowEphemeral(show: boolean): void {
-		if (this.showEphemeral === show) return;
-		this.showEphemeral = show;
-		this.keepSidebar(true, true);
-		this.touch();
-	}
-
-	/** Aggregate state of "Only show in zone" across populated toggleable zones (Pinned + custom zones); `undefined` when none exist. */
-	onlyShowInZonesState(): "all" | "none" | "mixed" | undefined {
-		const values: boolean[] = [];
-		if (this.zoneRawEntries("pinned").length > 0) values.push(this.pinnedOnlyHere);
-		for (const z of this.zones) {
-			if (this.zoneRawEntries(z.id).length > 0) values.push(z.onlyHere);
-		}
-		if (!values.length) return undefined;
-		const on = values.filter(Boolean).length;
-		if (on === values.length) return "all";
-		if (on === 0) return "none";
-		return "mixed";
-	}
-
-	/** Master toggle: sets `onlyHere` on Pinned and every custom zone at once, and keeps the choice as the default for newly created zones. */
-	async setAllZonesOnlyHere(onlyHere: boolean): Promise<void> {
-		this.onlyShowInZones = onlyHere;
-		this.pinnedOnlyHere = onlyHere;
-		const changed = this.zones.filter((z) => z.onlyHere !== onlyHere);
-		if (changed.length) {
-			this.zones = this.zones.map((z) => (z.onlyHere === onlyHere ? z : { ...z, onlyHere }));
-		}
-		this.keepSidebar(true, true);
-		this.touch();
-		for (const z of changed) {
-			const res = await this.attempt(() => api.setZoneOnlyHere(z.id, onlyHere));
-			if (res) {
-				this.zones = res.zones;
-				this.touch();
-			}
-		}
-	}
-
-	/** Whether a zone hides its conversations from the main list below (Archive always does). */
-	zoneOnlyHere(id: string): boolean {
-		if (id === "archive") return true;
-		if (id === "pinned") return this.pinnedOnlyHere;
-		return this.zones.find((z) => z.id === id)?.onlyHere ?? true;
-	}
-
-	/** Whether a zone (`"pinned"`, `"archive"`, or a custom zone id) follows global sidebar view settings (default true). */
-	zoneUsesGlobal(id: string): boolean {
-		return !this.zoneViews.has(id);
-	}
-
-	/** Switch a zone between following global sidebar settings (`true`, default) and its own independent settings (`false`). */
-	setZoneGlobalDefaults(id: string, useGlobal: boolean): void {
-		if (useGlobal) {
-			if (!this.zoneViews.has(id)) return;
-			this.zoneViews.delete(id);
-		} else {
-			if (this.zoneViews.has(id)) return;
-			const sort = this.sort();
-			this.zoneViews.set(id, {
-				group: [...this.groupBys("all")],
-				sort: { by: [...sort.by], up: sort.up },
-				filters: [...this.lensView("all").filters],
-				layout: this.sidebarLayout,
-			});
-		}
-		this.keepSidebar(true, true);
-		this.touch();
-	}
-
-	private patchZoneView(id: string, patch: Partial<{ group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>): void {
-		const cur = this.zoneViews.get(id);
-		if (!cur) return;
-		this.zoneViews.set(id, { ...cur, ...patch });
-		this.keepSidebar(true, true);
-		this.touch();
-	}
-
-	/** Effective group-by levels for a zone (global when Global defaults is checked, else its own setting). */
-	zoneGroupBys(id: string): GroupBy[] {
-		const cur = this.zoneViews.get(id);
-		if (!cur) return this.groupBys("all");
-		return groupBysOf("all", this.scope, cur.group);
-	}
-
-	/** Effective sort for a zone (global when Global defaults is checked, else its own setting). */
-	zoneSort(id: string): Sort {
-		const cur = this.zoneViews.get(id);
-		if (!cur) return this.sort();
-		return cur.sort;
-	}
-
-	/** Effective filters for a zone (global when Global defaults is checked, else its own setting). */
-	zoneFilters(id: string): Filter[] {
-		const cur = this.zoneViews.get(id);
-		if (!cur) return this.lensView("all").filters;
-		return cur.filters;
-	}
-
-	/** Effective layout (`curved` / `tree` / `flush`) for a zone (global when Global defaults is checked, else its own setting). */
-	zoneLayout(id: string): SidebarLayout {
-		const cur = this.zoneViews.get(id);
-		if (!cur) return this.sidebarLayout;
-		return cur.layout;
-	}
-
-	toggleZoneGroupBy(id: string, g: GroupBy): void {
-		const allowed = GROUP_BY.all.filter((x) => x !== "agent" || this.scope.length !== 1);
-		this.patchZoneView(id, { group: toggleGroupByIn(this.zoneGroupBys(id), g, allowed) });
-	}
-
-	setZoneGroupBy(id: string, next: readonly GroupBy[]): void {
-		const normalized = normalizeGroupBy("all", next);
-		this.patchZoneView(id, { group: normalized.length ? normalized : ["none"] });
-	}
-
-	toggleZoneSortBy(id: string, by: SortBy): void {
-		const cur = this.zoneSort(id);
-		this.patchZoneView(id, { sort: { ...cur, by: toggleSortByIn(cur.by, by) } });
-	}
-
-	setZoneSortBy(id: string, next: readonly SortBy[]): void {
-		const cur = this.zoneSort(id);
-		this.patchZoneView(id, { sort: { ...cur, by: normalizeSortBy(next) } });
-	}
-
-	setZoneSortUp(id: string, up: boolean): void {
-		const cur = this.zoneSort(id);
-		this.patchZoneView(id, { sort: { ...cur, up } });
-	}
-
-	toggleZoneFilter(id: string, f: Filter): void {
-		const cur = this.zoneFilters(id);
-		this.patchZoneView(id, { filters: cur.includes(f) ? cur.filter((x) => x !== f) : [...cur, f] });
-	}
-
-	setZoneLayout(id: string, layout: SidebarLayout): void {
-		this.patchZoneView(id, { layout });
-	}
-
-	/** Filter match counts scoped to the conversations inside a single zone (`"pinned"`, `"archive"`, or custom zone id). */
-	zoneFilterCounts(id: string): Partial<Record<Filter, number>> {
-		const standing = this.entryStandings();
-		const q = this.searchQuery.trim().toLowerCase();
-		const matches = this.conversationMatcher(q);
-		const raw = this.zoneRawEntries(id).filter((e) => matches(e.agent, e.c));
-		const byFolder = this.zoneGroupBys(id).includes("folder");
-		const out: Partial<Record<Filter, number>> = {};
-		for (const f of FILTERS.all) {
-			out[f] = raw.filter((e) => {
-				const folder = e.c.worktree?.repo ?? e.c.folder;
-				const pinned = id === "pinned" || e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
-				return passes([f], pinned, standing(e));
-			}).length;
-		}
-		return out;
-	}
-
-	/** Raw scoped entries belonging to a zone before filters/search (used to keep customized zones accessible and count filters). */
-	zoneRawEntries(id: string): Entry[] {
-		if (id === "pinned") return this.scopedEntries().filter((e) => isPinned(e.c));
-		if (id === "archive") return this.archived.size ? this.scopedEntries().filter((e) => this.archived.has(`${e.agent}:${e.c.session}`)) : [];
-		const zone = this.zones.find((z) => z.id === id);
-		if (!zone) return [];
-		const m = this.sideState();
-		return this.scopedEntries().filter((e) => this.zoneOf(e.agent, e.c.session, m) === id);
-	}
-
 	/** Whether a conversation is currently in the built-in Archive zone. */
 	isArchived(agent: string, session: string): boolean {
 		return this.archived.has(`${agent}:${session}`);
 	}
 
-	/**
-	 * Every conversation of every agent: the same ones in every grouping of the side bar. An agent's own conversation
-	 * is among them from the start, before anything was said in it, so that no agent is ever without one.
-	 */
 	/** Per-render cache for expensive sidebar selectors so multiple sidebar components share one computation. */
 	private sideMemo?: {
 		v: number;
 		tabsLen: number;
 		tabsV: number;
 		agentsRef: AgentInfo[];
-		zonesRef: Zone[];
 		archivedRef: Map<string, number>;
 		archivedSize: number;
 		convsSize: number;
@@ -4719,18 +4205,7 @@ export class Store extends Model {
 		standingByAgent?: Map<string, Standing>;
 		allEntries?: Entry[];
 		scopedEntries?: Entry[];
-		pinnedEntries?: Entry[];
-		archiveEntries?: Entry[];
-		zoneEntries?: Map<string, Entry[]>;
-		zoneTrees?: Map<string, { minute: number; list: ConversationNode[] }>;
-		zoneByKey?: Map<string, string>;
-		hiddenInMain?: Set<string>;
-		folderView?: FolderView;
-		tree?: { minute: number; list: ConversationNode[] };
-		agentBodies?: Map<string, AgentBody>;
 		rows?: Map<string, Map<string, Conversation>>;
-		lensEmpty?: { empty: boolean; unfilteredEmpty: boolean };
-		allFilterCounts?: Partial<Record<Filter, number>>;
 		searchHits?: { q: string; keys: Set<string> };
 	};
 
@@ -4744,7 +4219,6 @@ export class Store extends Model {
 			m.tabsLen === this.tabs.length &&
 			m.tabsV === tabsV &&
 			m.agentsRef === this.agents &&
-			m.zonesRef === this.zones &&
 			m.archivedRef === this.archived &&
 			m.archivedSize === this.archived.size &&
 			m.convsSize === this.conversations.size &&
@@ -4767,7 +4241,6 @@ export class Store extends Model {
 			tabsLen: this.tabs.length,
 			tabsV,
 			agentsRef: this.agents,
-			zonesRef: this.zones,
 			archivedRef: this.archived,
 			archivedSize: this.archived.size,
 			convsSize: this.conversations.size,
@@ -4874,6 +4347,14 @@ export class Store extends Model {
 		return this.searchQuery.trim().length > 0;
 	}
 
+	/** The conversations that fit the search, by title or by what was said in them, the newest first. */
+	searchHits(): Entry[] {
+		const q = this.searchQuery.trim().toLowerCase();
+		if (!q) return [];
+		const fits = this.conversationMatcher(q);
+		return this.allEntries().filter((e) => !isEphemeral(e.c) && fits(e.agent, e.c)).sort((a, b) => b.c.last - a.c.last);
+	}
+
 	/** Whether the sidebar's inline search field is shown: explicitly opened, or whenever a query is active. */
 	searchVisible(): boolean {
 		return this.searchOpen || this.searchQuery.length > 0;
@@ -4893,17 +4374,7 @@ export class Store extends Model {
 		this.searchOpen = false;
 		if (this.searchQuery) {
 			this.searchQuery = "";
-			if (this.selected.size) this.selected = new Set();
 		}
-		this.touch();
-	}
-
-	setLens(lens: Lens): void {
-		if (lens === this.lens) return;
-		this.lens = lens;
-		this.dropUnseenView();
-		this.selected = new Set();
-		this.keepSidebar();
 		this.touch();
 	}
 
@@ -4911,7 +4382,6 @@ export class Store extends Model {
 		if (query === this.searchQuery) return;
 		const prev = this.searchQuery;
 		this.searchQuery = query;
-		if (this.selected.size) this.selected = new Set();
 		if (query.trim() && (!prev.trim() || !this.titled)) void this.refreshSaid();
 		this.touch();
 	}
@@ -4953,17 +4423,6 @@ export class Store extends Model {
 		return keys;
 	}
 
-	/** Whether a conversation's message contents match the active (or given lower-case) sidebar search query. */
-	matchesConversationContent(agent: string, session: string, q = this.searchQuery.trim().toLowerCase()): boolean {
-		if (!q) return false;
-		return this.contentMatchKeys(q).has(conversationKey(agent, session));
-	}
-
-	/** Whether a conversation's title or contents match the active (or given lower-case) sidebar search query. */
-	matchesConversation(agent: string, c: Conversation, q = this.searchQuery.trim().toLowerCase()): boolean {
-		return this.conversationMatcher(q)(agent, c);
-	}
-
 	private conversationMatcher(q: string) {
 		let hits: Set<string> | undefined;
 		return (agent: string, c: Conversation) => {
@@ -4971,246 +4430,6 @@ export class Store extends Model {
 			hits ??= this.contentMatchKeys(q);
 			return hits.has(conversationKey(agent, c.session));
 		};
-	}
-
-	/** The view (group-by, sort, filters) for a lens and scope: each single agent keeps its own apart from All agents. */
-	lensView(lens: Lens = this.lens, scope: string[] = this.scope): LensView {
-		return this.lensViews[viewKey(lens, scope)] ?? { filters: [] };
-	}
-
-	private patchLens(lens: Lens, patch: Partial<LensView>, scope: string[] = this.scope): void {
-		const key = viewKey(lens, scope);
-		const next: LensView = { ...(this.lensViews[key] ?? { filters: [] }), ...patch };
-		const empty = !next.group && !next.sort && next.filters.length === 0;
-		if (empty && !isLens(key)) {
-			const { [key]: _, ...rest } = this.lensViews;
-			this.lensViews = rest;
-		} else {
-			this.lensViews = { ...this.lensViews, [key]: next };
-		}
-		if ("filters" in patch) this.selected = new Set();
-		this.keepSideView("group" in patch || "sort" in patch);
-		this.touch();
-	}
-
-	/** The agents the side bar shows across every lens (all of them for an empty list): the picker's "All agents", or one agent alone for a click on its row. Each agent keeps its own view. */
-	setScope(scope: string[]): void {
-		this.scope = [...new Set(scope)];
-		// What is selected is what the owner sees: a list that shows other things has nothing selected.
-		this.selected = new Set();
-		this.keepSideView();
-		this.touch();
-	}
-
-	/** The agent added to the side bar's scope, or taken out of it: the trailing button of a picker's row, or Cmd-click. */
-	toggleScope(agent: string): void {
-		this.setScope(toggledIn(this.scope, agent));
-	}
-
-	/** The owner's group-by (single or ordered levels) for a lens in the current scope (picking the current scope's default returns it to default). */
-	setGroupBy(group: GroupBy | readonly GroupBy[], lens: Lens = this.lens): void {
-		const raw = Array.isArray(group) ? group : [group];
-		const next = normalizeGroupBy(lens, raw);
-		if (!next.length) return;
-		const def = [defaultGroupBy(lens, this.scope)];
-		this.patchLens(lens, { group: sameGroupBy(next, def) ? undefined : next });
-	}
-
-	/** Adds or removes a group-by level, keeping the selection order (`toggleGroupByIn`). */
-	toggleGroupBy(group: GroupBy, lens: Lens = this.lens): void {
-		const allowed = GROUP_BY[lens].filter((g) => g !== "agent" || lens === "all" || this.scope.length !== 1);
-		const next = toggleGroupByIn(this.groupBys(lens), group, allowed);
-		this.setGroupBy(next, lens);
-	}
-
-	/** The order of the Agents lens's list: one for every grouping, the last used first until the owner chooses. */
-	sort(): Sort {
-		return this.lensView("all").sort ?? DEFAULT_SORT;
-	}
-
-	/** The owner's order for the list: what it is by (single or priority list), which way, or both. */
-	setSort(to: { by?: SortBy | readonly SortBy[]; up?: boolean }): void {
-		const cur = this.sort();
-		const by = to.by === undefined ? cur.by : normalizeSortBy(Array.isArray(to.by) ? to.by : [to.by]);
-		const next: Sort = { by, up: to.up ?? cur.up };
-		this.patchLens("all", { sort: sameSort(next, DEFAULT_SORT) ? undefined : next });
-	}
-
-	/** Checks or unchecks a sort criterion in priority order (`toggleSortByIn`). */
-	toggleSortBy(by: SortBy): void {
-		this.setSort({ by: toggleSortByIn(this.sort().by, by) });
-	}
-
-	/** The list as a window first shows it: default grouping, order, filters, layout, and sidebar toggles. The agents shown stay. */
-	resetView(lens: Lens = this.lens): void {
-		this.patchLens(lens, { group: undefined, sort: undefined, filters: [] });
-		let changed = false;
-		if (this.folderFilter) {
-			this.folderFilter = undefined;
-			changed = true;
-		}
-		if (lens === "all") {
-			if (this.sidebarLayout !== "curved") void this.setSidebarLayout("curved");
-			if (!this.showArchive) {
-				this.showArchive = true;
-				changed = true;
-			}
-			if (!this.showEphemeral) {
-				this.showEphemeral = true;
-				changed = true;
-			}
-			if (!this.onlyShowInZones || this.pinnedOnlyHere || this.zones.some((z) => !z.onlyHere)) {
-				this.onlyShowInZones = true;
-				this.pinnedOnlyHere = false;
-				const changedZones = this.zones.filter((z) => !z.onlyHere);
-				if (changedZones.length) {
-					this.zones = this.zones.map((z) => (z.onlyHere ? z : { ...z, onlyHere: true }));
-				}
-				changed = true;
-				for (const z of changedZones) {
-					void this.attempt(() => api.setZoneOnlyHere(z.id, true)).then((res) => {
-						if (res) {
-							this.zones = res.zones;
-							this.touch();
-						}
-					});
-				}
-			}
-		}
-		if (changed) {
-			this.keepSidebar(true, true);
-			this.touch();
-		}
-	}
-
-	/** Whether a lens's list is grouped, ordered, filtered, and configured as a window first shows it. */
-	viewAtDefault(lens: Lens = this.lens): boolean {
-		const view = this.lensView(lens);
-		const sort = view.sort ?? DEFAULT_SORT;
-		if (this.folderFilter || !sameGroupBy(this.groupBys(lens), [defaultGroupBy(lens, this.scope)]) || view.filters.length !== 0 || !sameSort(sort, DEFAULT_SORT)) {
-			return false;
-		}
-		if (lens !== "all") return true;
-		const zonesAtDefault =
-			(this.zoneRawEntries("pinned").length === 0 || !this.pinnedOnlyHere) &&
-			this.zones.every((z) => this.zoneRawEntries(z.id).length === 0 || z.onlyHere);
-		return this.sidebarLayout === "curved" && this.showArchive && this.showEphemeral && zonesAtDefault;
-	}
-
-	/** The side bar's order for conversations across agents, by active standing, when each was last used, or title. */
-	private entryOrder(standing: (e: Entry) => Standing | undefined, sort: Sort = this.sort()): (x: Entry, y: Entry) => number {
-		return compareBy<Entry>(
-			sort,
-			(e) => e.c.last,
-			(e) => this.titleOf(e.agent, e.c.session),
-			(e) => standingWeight(standing(e)),
-		);
-	}
-
-	/** How the side bar's list is shown, as it is kept with the window: what the owner chose, and nothing for what is at its default. */
-	private sideView(): SideView {
-		const entries = Object.entries(this.lensViews);
-		const grouped = Object.fromEntries(entries.flatMap(([key, view]) => (view.group?.length ? [[key, formatGroupBy(view.group)]] : [])));
-		const filtered = Object.fromEntries(entries.flatMap(([key, view]) => (view.filters.length ? [[key, [...view.filters]]] : [])));
-		const sorted = Object.fromEntries(entries.flatMap(([key, view]) => (view.sort ? [[key, formatSort(view.sort)]] : [])));
-		return { ...(Object.keys(grouped).length ? { grouped } : {}), ...(Object.keys(sorted).length ? { sorted } : {}), ...(Object.keys(filtered).length ? { filtered } : {}), ...(this.scope.length ? { shown: [...this.scope] } : {}) };
-	}
-
-	/** Keeps the side bar's view with the window, after a change to it. */
-	private keepSideView(syncDaemon = false): void {
-		this.keepSidebar(true, syncDaemon);
-	}
-
-	/** Drops per-agent lens views matching `gone`. Returns whether anything was removed. */
-	private dropAgentViews(gone: (agent: string) => boolean): boolean {
-		let changed = false;
-		const next: Record<string, LensView> = {};
-		for (const [key, view] of Object.entries(this.lensViews)) {
-			const agent = viewKeyAgent(key);
-			if (agent && gone(agent)) {
-				changed = true;
-				continue;
-			}
-			next[key] = view;
-		}
-		if (changed) this.lensViews = next;
-		return changed;
-	}
-
-	/** Moves an agent's per-agent lens views when the agent is renamed. */
-	private renameAgentViews(from: string, to: string): void {
-		const next: Record<string, LensView> = {};
-		for (const [key, view] of Object.entries(this.lensViews)) {
-			const agent = viewKeyAgent(key);
-			const lens = viewKeyLens(key);
-			next[agent === from && lens ? `${lens}:${to}` : key] = view;
-		}
-		this.lensViews = next;
-	}
-
-	/** An agent that is no more is not shown: after the agents were asked for, and at a start, where the window may have kept one. */
-	private scopeToAgents(): void {
-		const known = (id: string) => this.agents.some((a) => a.id === id) || this.isPeerTarget(id);
-		const live = this.scope.filter(known);
-		const prunedViews = this.agents.length > 0 && this.dropAgentViews((id) => !known(id));
-		if (live.length === this.scope.length && !prunedViews) return;
-		this.scope = live;
-		this.keepSideView();
-	}
-
-	/** The ordered group-by levels a lens draws with now (`groupBysOf`). */
-	groupBys(lens: Lens = this.lens): GroupBy[] {
-		return groupBysOf(lens, this.scope, this.lensView(lens).group);
-	}
-
-	/** The primary (outermost) group-by a lens draws with now (`groupByOf`). */
-	groupBy(lens: Lens = this.lens): GroupBy {
-		return groupByOf(lens, this.scope, this.lensView(lens).group);
-	}
-
-	toggleLensFilter(filter: Filter, lens: Lens = this.lens): void {
-		if (!(FILTERS[lens] as readonly Filter[]).includes(filter)) return;
-		const on = this.lensView(lens).filters;
-		this.patchLens(lens, { filters: on.includes(filter) ? on.filter((f) => f !== filter) : [...on, filter] });
-	}
-
-	clearLensFilters(lens: Lens = this.lens): void {
-		this.patchLens(lens, { filters: [] });
-	}
-
-	/**
-	 * How many rows each of a lens's filters keeps on its own, in the side bar's scope: conversations, work items, or
-	 * automations (whose lists the Work and Automations lenses load themselves, and hand in).
-	 */
-	filterCounts(lens: Lens = this.lens, lists?: AutomationLists | WorkLists): Partial<Record<Filter, number>> {
-		if (lens === "all") {
-			const m = this.sideState();
-			if (m.allFilterCounts) return m.allFilterCounts;
-			const standing = this.entryStandings();
-			const out = { unread: 0, working: 0, pinned: 0 };
-			const singles = FILTERS.all.map((f) => [f] as const);
-			for (const e of this.scopedEntries()) {
-				if (!this.showEphemeral && isEphemeral(e.c) && !isPinned(e.c) && !this.zoneOf(e.agent, e.c.session, m) && !this.isArchived(e.agent, e.c.session)) continue;
-				const state = standing(e);
-				for (const filter of singles) if (passes(filter, e.c.pinned, state)) out[filter[0]]++;
-			}
-			return (m.allFilterCounts = out);
-		}
-		const count = (filter: Filter): number => {
-			if (lens === "automations") return lists && "sources" in lists ? (automationSections("none", lists, { scope: this.scope, order: [], filters: [filter], main: this.mainId() })[0]?.items.length ?? 0) : 0;
-			return lists && "boards" in lists ? (workSections("none", lists, { scope: this.scope, order: [], filters: [filter] })[0]?.items.length ?? 0) : 0;
-		};
-		return Object.fromEntries(FILTERS[lens].map((f) => [f, count(f)]));
-	}
-
-	/** The agents the side bar shows, in section order (the scope's, else the main agent first and the others by name). */
-	scopedAgents(): AgentInfo[] {
-		return agentOrder(this.agents, this.scope).flatMap((id) => this.agent(id) ?? []);
-	}
-
-	/** The agent the side bar shows when it shows exactly one. */
-	soleAgent(): AgentInfo | undefined {
-		return this.scope.length === 1 ? this.sidebarAgent(this.scope[0]) : undefined;
 	}
 
 	/** Full status counts across every active conversation (or a filtered subset `sessions`) for one agent. */
@@ -5235,29 +4454,6 @@ export class Store extends Model {
 			}
 		}
 		return out;
-	}
-
-	/** Full status counts across a concrete list of sidebar entries (e.g. an agent group inside a folder or zone). */
-	entriesTileStatus(entries: Entry[]): TileStatus {
-		const { bySession } = this.standingMaps();
-		const out: TileStatus = { ...EMPTY_TILE_STATUS };
-		for (const e of entries) {
-			const st = bySession.get(conversationKey(e.agent, e.c.session));
-			if (st) out[st]++;
-		}
-		return out;
-	}
-
-	/**
-	 * The agents that call for something, the weightiest first (`waits` `!`, `failed`, `unread`, `working`, `queued`):
-	 * what the integrated top-bar activity stack lists.
-	 */
-	activity(): Array<{ agent: AgentInfo; standing: Standing; status: TileStatus }> {
-		const m = this.sideState();
-		return activity(this.agents.map((a) => a.id), (id) => this.standing(id)).flatMap((c) => {
-			const agent = this.agent(c.agent);
-			return agent ? [{ agent, standing: c.standing, status: this.agentTileStatus(c.agent, undefined, m) }] : [];
-		});
 	}
 
 	/** The agents whose conversations are shown under them in the list of agents. None at first, so that the list stays short. */
@@ -5293,35 +4489,9 @@ export class Store extends Model {
 		await this.openTab(at?.agent ?? id, at?.session ?? this.agentConversations(id)[0]?.session ?? "main", true, true, undefined, false, true);
 	}
 
-	setChatStyle(style: ChatStyle): void {
-		if (this.chatStyle === style) return;
-		this.chatStyle = style;
-		localStorage.setItem("pine.chatStyle", style);
-		this.touch();
-	}
-
-	setSidebarStyle(style: SidebarStyle): void {
-		if (this.sidebarStyle === style) return;
-		this.sidebarStyle = style;
-		localStorage.setItem("pine.sidebarStyle", style);
-		this.dropUnseenView();
-		this.keepSideView();
-		this.touch();
-	}
-
-	/** The list of agents has no picker and no view menu: agents, a folder or filters chosen elsewhere would narrow its search unseen. */
-	private dropUnseenView(): void {
-		if (this.sidebarStyle !== "agents") return;
-		// Work and Automations are on each agent's page (Settings > Agents).
-		this.lens = "all";
-		this.scope = [];
-		this.folderFilter = undefined;
-		this.lensViews = { ...this.lensViews, all: { ...this.lensView("all", []), filters: [] } };
-	}
-
 	/** Whether what the panel's Agent tab shows is on the agent's page in Settings instead: beside the list of agents, for an agent of this pine. */
 	agentOnItsPage(tab: Tab | undefined): boolean {
-		return this.sidebarStyle === "agents" && tab?.kind === "chat";
+		return tab?.kind === "chat";
 	}
 
 	/** The Settings tab's name: beside the list of agents, an agent's page is a page of its own. */
@@ -5331,7 +4501,7 @@ export class Store extends Model {
 
 	/** The agent whose page the Settings tab shows alone, without the pages of Settings around it. */
 	agentSettings(): AgentInfo | undefined {
-		return this.sidebarStyle === "agents" && this.settingsSection === "agents" && this.settingsAgent ? this.agent(this.settingsAgent) : undefined;
+		return this.settingsSection === "agents" && this.settingsAgent ? this.agent(this.settingsAgent) : undefined;
 	}
 
 	private saveAgentSections(next: AgentSection[]): void {
@@ -5359,75 +4529,9 @@ export class Store extends Model {
 		this.saveAgentSections(this.agentSections.flatMap((x) => (x === from ? [] : x === into ? [{ ...x, agents: [...x.agents, ...from.agents] }] : [x])));
 	}
 
-	/** An activity row's click: the conversation that calls for the most comes to the front (`calling`), the agent's main one when none does. The scope does not change. */
-	async openCalling(agent: string): Promise<void> {
-		const at = this.calling(agent);
-		await this.openTab(at?.agent ?? agent, at?.session ?? "main");
-	}
-
-	/** Clear every unread ("new answer") mark across open tabs and background runs; waits, failures, and running work stay. */
-	clearUnread(): void {
-		let changed = false;
-		for (const [key, kind] of [...this.ended.entries()]) {
-			if (kind === "unread") {
-				this.ended.delete(key);
-				changed = true;
-			}
-		}
-		for (const t of this.tabs) {
-			if (t.kind === "chat" && t.unread) {
-				t.unread = false;
-				changed = true;
-			}
-		}
-		if (!changed) return;
-		this.touch();
-		this.badge();
-	}
-
-	/** The agents in scope with those in the activity first: what a "+" menu offers. */
-	agentsActivityFirst(): AgentInfo[] {
-		const ids = this.scopedAgents().map((a) => a.id);
-		return activityFirst(ids, (id) => this.standing(id)).flatMap((id) => this.agent(id) ?? []);
-	}
-
-	/** Whether a row shows its agent's avatar: not when the side bar shows one agent, nor when grouped by agent at any level. */
-	rowShowsAgent(lens: Lens = this.lens, zoneId?: string): boolean {
-		const groups = zoneId ? this.zoneGroupBys(zoneId) : this.groupBys(lens);
-		return !this.soleAgent() && !groups.includes("agent");
-	}
-
-	/** Check the sidebar snapshot once per list, not for each row and sort comparison. */
-	private entryStandings(): (e: Entry) => Standing | undefined {
-		const { bySession } = this.standingMaps();
-		return (e) => bySession.get(conversationKey(e.agent, e.c.session));
-	}
-
-	/** What a list of lens entries calls for: the weightiest standing among them. */
-	entriesStanding(entries: Entry[]): Standing | undefined {
-		return mostStanding(entries.map(this.entryStandings()));
-	}
-
 	/** The main agent's id, which a route without `of` belongs to. */
 	private mainId(): string {
 		return this.agents.find((a) => a.main)?.id ?? "main";
-	}
-
-	/** The conversations in scope (`allEntries`), optionally narrowed to `folderFilter`. */
-	private scopedEntries(): Entry[] {
-		const m = this.sideState();
-		if (!m.scopedEntries) {
-			const folder = this.folderFilter;
-			m.scopedEntries = this.allEntries().filter((e) => {
-				if (!inScope(this.scope, e.agent)) return false;
-				if (folder) {
-					const dir = e.c.worktree?.repo ?? e.c.folder;
-					if (dir !== folder) return false;
-				}
-				return true;
-			});
-		}
-		return m.scopedEntries;
 	}
 
 	/** Every conversation of an agent's: those it keeps, those only a tab shows yet, or an untouched placeholder when it has none. */
@@ -5439,7 +4543,6 @@ export class Store extends Model {
 			for (const c of this.peerChats) {
 				if (c.target !== id) continue;
 				const key = `${id}:${c.session}`;
-				const zone = this.zoneOf(id, c.session, memo);
 				const archivedAt = c.archived ?? this.archived.get(key);
 				const open = this.tabs.some((t) => t.kind === "peer-chat" && t.agent === id && t.session === c.session);
 				rows.set(c.session, {
@@ -5448,7 +4551,6 @@ export class Store extends Model {
 					tasks: Math.max(1, c.count),
 					last: c.updatedAt,
 					pinned: Boolean(c.pinned) || this.pins.has(key),
-					...(zone ? { zone } : {}),
 					...(archivedAt !== undefined ? { archived: archivedAt } : {}),
 					open,
 				});
@@ -5456,7 +4558,6 @@ export class Store extends Model {
 			for (const t of this.tabs) {
 				if (t.kind !== "peer-chat" || t.agent !== id || rows.has(t.session)) continue;
 				const key = `${id}:${t.session}`;
-				const zone = this.zoneOf(id, t.session, memo);
 				const archivedAt = this.archived.get(key);
 				const first = t.items.find((it): it is Of<"user"> => it.t === "user")?.text.trim();
 				const lastItem = t.items[t.items.length - 1];
@@ -5467,7 +4568,6 @@ export class Store extends Model {
 					tasks: t.items.length,
 					last: lastAt,
 					pinned: this.pins.has(key),
-					...(zone ? { zone } : {}),
 					...(archivedAt !== undefined ? { archived: archivedAt } : {}),
 					open: true,
 				});
@@ -5489,8 +4589,7 @@ export class Store extends Model {
 			rows.set(t.session, {
 				...(c ?? { session: t.session, tasks: eph?.tasks ?? 0 }),
 				last: c?.last || (eph?.last ?? (t.session === "main" ? 0 : t.createdAt)),
-				pinned: c?.pinned || this.pins.has(t.key) || t.draftSetup?.zone === "pinned",
-				zone: this.zoneOf(id, t.session, memo),
+				pinned: c?.pinned || this.pins.has(t.key),
 				...(archivedAt !== undefined ? { archived: archivedAt } : {}),
 				open: true,
 				...(!c?.folder && t.folder ? { folder: t.folder } : {}),
@@ -5509,317 +4608,12 @@ export class Store extends Model {
 			if (rows.has(session)) continue;
 			const eph = session.startsWith("_t") ? this.ephemeralMeta.get(key) : undefined;
 			const last = eph?.last || this.busySince.get(key) || this.queuedOf(id, session)?.since || 0;
-			const zone = this.zoneOf(id, session);
 			const archivedAt = this.archived.get(key);
-			rows.set(session, { session, tasks: eph?.tasks ?? (last ? 1 : 0), last, pinned: this.pins.has(key), ...(zone ? { zone } : {}), ...(archivedAt !== undefined ? { archived: archivedAt } : {}), open: false });
+			rows.set(session, { session, tasks: eph?.tasks ?? (last ? 1 : 0), last, pinned: this.pins.has(key), ...(archivedAt !== undefined ? { archived: archivedAt } : {}), open: false });
 		}
 		if (!rows.size) rows.set("main", { session: "main", tasks: 0, last: 0, pinned: false, open: false });
 		(memo.rows ??= new Map()).set(id, rows);
 		return rows;
-	}
-
-	/**
-	 * The one conversation of an agent that has no other and no title/messages/pin/folder yet. In the list by agent
-	 * such an agent is one line, which is that conversation, with nothing to fold. Once anything is said in it (or it
-	 * is renamed, pinned, or given a folder), the conversation shows on its own row under the agent.
-	 */
-	soleConversation(id: string): Conversation | undefined {
-		if (this.isPeerTarget(id)) return undefined;
-		const rows = this.agentRows(id);
-		const only = rows.get("main");
-		const visibleCount = this.showEphemeral ? rows.size : [...rows.values()].filter((c) => !isEphemeral(c)).length;
-		return visibleCount === 1 && only && !only.tasks && !only.name && !only.topic && !only.folder && !only.pinned && !this.zoneOf(id, "main") && !this.isArchived(id, "main") && !this.titles.has(`${id}:main`) ? only : undefined;
-	}
-
-	/** The custom zone id a conversation (or unsent draft) belongs to, if any (O(1) via sidebar memo). */
-	zoneOf(agent: string, session: string, m = this.sideState()): string | undefined {
-		if (!m.zoneByKey) {
-			const byKey = new Map<string, string>();
-			for (const z of this.zones) for (const member of z.members) if (!byKey.has(member)) byKey.set(member, z.id);
-			for (const t of this.tabs) {
-				if (t.kind !== "chat" || !t.draftSetup?.zone || t.draftSetup.zone === "pinned") continue;
-				const key = `${t.agent}:${t.session}`;
-				if (!byKey.has(key) && this.zones.some((z) => z.id === t.draftSetup!.zone)) byKey.set(key, t.draftSetup.zone);
-			}
-			m.zoneByKey = byKey;
-		}
-		return m.zoneByKey.get(`${agent}:${session}`);
-	}
-
-	private hiddenByZoneKeys(m = this.sideState()): Set<string> {
-		if (m.hiddenInMain) return m.hiddenInMain;
-		const keys = new Set<string>();
-		for (const z of this.zones) if (this.zoneOnlyHere(z.id)) for (const member of z.members) keys.add(member);
-		for (const t of this.tabs) {
-			if (t.kind !== "chat" || !t.draftSetup?.zone || t.draftSetup.zone === "pinned") continue;
-			const z = this.zones.find((x) => x.id === t.draftSetup!.zone);
-			if (z && this.zoneOnlyHere(z.id)) keys.add(`${t.agent}:${t.session}`);
-		}
-		for (const key of this.archived.keys()) keys.add(key);
-		return (m.hiddenInMain = keys);
-	}
-
-	/**
-	 * One agent's list as an Agent section of Conversations draws it: its main conversation, every conversation it
-	 * keeps and every one a tab shows, in its groups, with the lens's filters applied.
-	 */
-	agentBody(id: string): AgentBody {
-		const m = this.sideState();
-		if (!m.agentBodies) m.agentBodies = new Map();
-		const cached = m.agentBodies.get(id);
-		if (cached) return cached;
-		const all = [...this.agentRows(id, m).values()];
-		const hiddenZones = this.hiddenByZoneKeys(m);
-		const pinnedOnly = this.zoneOnlyHere("pinned");
-		const rows = all.filter((c) => (this.showEphemeral || !isEphemeral(c)) && !(pinnedOnly && isPinned(c)) && !hiddenZones.has(`${id}:${c.session}`));
-		const filters = this.lensView("all").filters;
-		const { bySession } = this.standingMaps(m);
-		const standing = (c: Conversation) => bySession.get(conversationKey(id, c.session));
-		const q = this.searchQuery.trim().toLowerCase();
-		const matches = this.conversationMatcher(q);
-		const keep = filters.length || q ? (c: Conversation) => passes(filters, c.pinned, standing(c)) && matches(id, c) : undefined;
-		const body = agentBody(rows, (session) => this.titleOf(id, session), keep, this.sort(), standing);
-		m.agentBodies.set(id, body);
-		return body;
-	}
-
-	/** The Agents lens's unified grouping tree for any single or multi-level `groupBys("all")`. */
-	conversationTree(now?: number): ConversationNode[] {
-		const build = (ts: number) => {
-			const levels = this.groupBys("all");
-			const filters = this.lensView("all").filters;
-			const byFolder = levels.includes("folder");
-			const standing = this.entryStandings();
-			const q = this.searchQuery.trim().toLowerCase();
-			const matches = this.conversationMatcher(q);
-			const hiddenZones = this.hiddenByZoneKeys();
-			const pinnedOnly = this.zoneOnlyHere("pinned");
-			const entries = this.scopedEntries().filter((e) => {
-				if (!this.showEphemeral && isEphemeral(e.c)) return false;
-				if (pinnedOnly && isPinned(e.c)) return false;
-				if (hiddenZones.has(`${e.agent}:${e.c.session}`)) return false;
-				const folder = e.c.worktree?.repo ?? e.c.folder;
-				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
-				return (!filters.length || passes(filters, pinned, standing(e))) && matches(e.agent, e.c);
-			});
-			return conversationTree(levels, entries, {
-				now: ts,
-				order: [...this.scopedAgents().map((a) => a.id), ...this.peerChatTargets().filter((id) => inScope(this.scope, id))],
-				sole: this.soleAgent()?.id,
-				filtered: filters.length > 0 || Boolean(q),
-				pins: this.lensPins,
-				sort: this.sort(),
-				standing,
-				titleOf: (e) => this.titleOf(e.agent, e.c.session),
-				nameOf: (folder) => this.projectName(folder),
-				entryOrder: this.entryOrder(standing),
-			});
-		};
-		if (now === undefined) {
-			const m = this.sideState();
-			const minute = Math.floor(Date.now() / 60_000);
-			if (m.tree && m.tree.minute === minute) return m.tree.list;
-			const list = build(Date.now());
-			m.tree = { minute, list };
-			return list;
-		}
-		return build(now);
-	}
-
-	/**
-	 * The pinned conversations of the agents shown that pass the filters, the newest first: the Pinned section at the
-	 * top of the Agents lens, the same in every grouping. It is a way to them, not where they are kept: the list below
-	 * is complete, and a pinned conversation is still under its agent, in its folder, on its day. An agent's own
-	 * conversation is always kept and is not one.
-	 */
-	pinnedEntries(): Entry[] {
-		const m = this.sideState();
-		if (m.pinnedEntries) return m.pinnedEntries;
-		const filters = this.zoneFilters("pinned");
-		const sort = this.zoneSort("pinned");
-		const standing = this.entryStandings();
-		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
-		m.pinnedEntries = this.scopedEntries().filter((e) => isPinned(e.c) && passes(filters, true, standing(e)) && matches(e.agent, e.c)).sort(this.entryOrder(standing, sort));
-		return m.pinnedEntries;
-	}
-
-	/** The conversations belonging to a custom zone that are in scope and pass that zone's effective filters/search. */
-	zoneEntries(zoneId: string): Entry[] {
-		const m = this.sideState();
-		if (!m.zoneEntries) m.zoneEntries = new Map();
-		const cached = m.zoneEntries.get(zoneId);
-		if (cached) return cached;
-		const zone = this.zones.find((z) => z.id === zoneId);
-		if (!zone) {
-			m.zoneEntries.set(zoneId, []);
-			return [];
-		}
-		const filters = this.zoneFilters(zoneId);
-		const sort = this.zoneSort(zoneId);
-		const byFolder = this.zoneGroupBys(zoneId).includes("folder");
-		const standing = this.entryStandings();
-		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
-		const list = this.scopedEntries()
-			.filter((e) => {
-				if (this.zoneOf(e.agent, e.c.session, m) !== zoneId) return false;
-				const folder = e.c.worktree?.repo ?? e.c.folder;
-				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
-				return passes(filters, pinned, standing(e)) && matches(e.agent, e.c);
-			})
-			.sort(this.entryOrder(standing, sort));
-		m.zoneEntries.set(zoneId, list);
-		return list;
-	}
-
-	/** The archived conversations in scope that pass Archive's effective filters/search, ordered by Archive's sort. */
-	archiveEntries(): Entry[] {
-		const m = this.sideState();
-		if (m.archiveEntries) return m.archiveEntries;
-		if (!this.archived.size) return (m.archiveEntries = []);
-		const filters = this.zoneFilters("archive");
-		const sort = this.zoneSort("archive");
-		const byFolder = this.zoneGroupBys("archive").includes("folder");
-		const standing = this.entryStandings();
-		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
-		m.archiveEntries = this.scopedEntries()
-			.filter((e) => {
-				if (!this.archived.has(`${e.agent}:${e.c.session}`)) return false;
-				const folder = e.c.worktree?.repo ?? e.c.folder;
-				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
-				return passes(filters, pinned, standing(e)) && matches(e.agent, e.c);
-			})
-			.sort(this.entryOrder(standing, sort));
-		return m.archiveEntries;
-	}
-
-	/** Grouped tree for a zone's entries following that zone's effective group-by and sort-by, with isolated fold keys. */
-	zoneTree(zoneId: string, prefix: string, entries: Entry[], now?: number): ConversationNode[] {
-		const build = (ts: number) => {
-			if (!entries.length) return [];
-			const levels = this.zoneGroupBys(zoneId);
-			const sort = this.zoneSort(zoneId);
-			const standing = this.entryStandings();
-			return conversationTree(levels, entries, {
-				now: ts,
-				order: [...this.scopedAgents().map((a) => a.id), ...this.peerChatTargets().filter((id) => inScope(this.scope, id))],
-				sole: this.soleAgent()?.id,
-				filtered: true,
-				keepEmpty: false,
-				prefix,
-				pins: this.lensPins,
-				sort,
-				standing,
-				titleOf: (e) => this.titleOf(e.agent, e.c.session),
-				nameOf: (folder) => this.projectName(folder),
-				entryOrder: this.entryOrder(standing, sort),
-			});
-		};
-		if (now === undefined) {
-			const m = this.sideState();
-			const minute = Math.floor(Date.now() / 60_000);
-			const cached = m.zoneTrees?.get(prefix);
-			if (cached && cached.minute === minute) return cached.list;
-			const list = build(Date.now());
-			(m.zoneTrees ??= new Map()).set(prefix, { minute, list });
-			return list;
-		}
-		return build(now);
-	}
-
-	/** Custom zones shown at rest: only populated ones (or ones whose zone-local filter hides existing members so the filter stays reachable). Empty zones appear only while dragging. */
-	visibleZones(): Zone[] {
-		const searching = this.isSearching();
-		return this.zones.filter((z) => {
-			if (this.zoneEntries(z.id).length > 0) return true;
-			if (!searching && !this.zoneUsesGlobal(z.id) && this.zoneFilters(z.id).length > 0 && this.zoneRawEntries(z.id).length > 0) return true;
-			return false;
-		});
-	}
-
-	/** What a folder is called in the side bar: the name the owner gave it, else its own. */
-	projectName(folder: string): string {
-		return this.projectNames.get(folder) ?? baseName(folder);
-	}
-
-	/** Give a folder a name of the owner's in the side bar, or with nothing (or its own name) take that name away. The folder itself is not touched. */
-	nameProject(folder: string, name?: string): void {
-		const to = name?.trim().slice(0, 60);
-		if (to && to !== baseName(folder)) this.projectNames.set(folder, to);
-		else this.projectNames.delete(folder);
-		this.keepSidebar(true, true);
-		this.touch();
-	}
-
-	/** Ask for a folder's name in the side bar (`nameProject`). */
-	async renameProject(folder: string): Promise<void> {
-		const to = await this.pick({ title: `Name ${tilde(folder)} in the side bar`, items: [], free: true, placeholder: "A name of your own. The folder itself keeps its name", initial: this.projectName(folder) });
-		if (to?.trim()) this.nameProject(folder, to);
-	}
-
-	/** The color the owner gave a sidebar collapsible section (folder, group, or agent), if any. */
-	sectionColor(key: string): string | undefined {
-		return this.sectionColors.get(key);
-	}
-
-	/** Sets or clears a sidebar collapsible section's color (clamped to stay restrained and readable). */
-	setSectionColor(key: string, color?: string): void {
-		const safe = color && color !== "none" ? clampSectionColor(color) : undefined;
-		if (safe) this.sectionColors.set(key, safe);
-		else this.sectionColors.delete(key);
-		this.keepSidebar(true, true);
-		this.touch();
-	}
-
-	/** The Agents lens by folder, for the scope and its filters: projects with their worktrees, then what works in no folder. */
-	folderView(): FolderView {
-		const m = this.sideState();
-		if (!m.folderView) {
-			const q = this.searchQuery.trim().toLowerCase();
-			const matches = this.conversationMatcher(q);
-			const entries = q ? this.scopedEntries().filter((e) => matches(e.agent, e.c)) : this.scopedEntries();
-			m.folderView = folderView(entries, { filters: this.lensView("all").filters, standing: this.entryStandings(), pins: this.lensPins, sort: this.sort(), titleOf: (e) => this.titleOf(e.agent, e.c.session), nameOf: (folder) => this.projectName(folder) });
-		}
-		return m.folderView;
-	}
-
-	/** Whether hidden ephemeral conversations exist that match the current scope/filters/search while `showEphemeral` is off. */
-	hasHiddenEphemeral(): boolean {
-		if (this.showEphemeral) return false;
-		const filters = this.lensView("all").filters;
-		const standing = this.entryStandings();
-		const q = this.searchQuery.trim().toLowerCase();
-		const matches = this.conversationMatcher(q);
-		const hiddenZones = this.hiddenByZoneKeys();
-		const pinnedOnly = this.zoneOnlyHere("pinned");
-		return this.scopedEntries().some((e) => {
-			if (!isEphemeral(e.c)) return false;
-			if (pinnedOnly && isPinned(e.c)) return false;
-			if (hiddenZones.has(`${e.agent}:${e.c.session}`)) return false;
-			return (!filters.length || passes(filters, e.c.pinned, standing(e))) && matches(e.agent, e.c);
-		});
-	}
-
-	/** Whether the Agents lens shows no rows (`empty`), and whether it also has nothing before filters (`unfilteredEmpty`). */
-	lensEmpty(): { empty: boolean; unfilteredEmpty: boolean } {
-		const m = this.sideState();
-		if (m.lensEmpty) return m.lensEmpty;
-		if (this.agents.length > 0 && this.conversations.size === 0) return (m.lensEmpty = { empty: true, unfilteredEmpty: true });
-		const hasZoneMatch = this.zones.some((z) => this.zoneEntries(z.id).length > 0);
-		const hasVisiblePinned = this.pinnedEntries().length > 0;
-		const hasVisibleArchive = this.showArchive && this.archiveEntries().length > 0;
-		const empty = !hasVisiblePinned && !hasZoneMatch && !hasVisibleArchive && this.conversationTree().length === 0;
-		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.folderFilter && !this.isSearching() && this.showArchive && this.showEphemeral ? empty : this.allEntries().filter((e) => inScope(this.scope, e.agent)).length === 0;
-		return (m.lensEmpty = { empty, unfilteredEmpty });
-	}
-
-	/**
-	 * Whether an agent has a line of its own in the side bar's list: in the Agents lens with agent as the outermost
-	 * grouping and more than one agent shown, while the filters leave it a section. Where it has none, its name and
-	 * color are changed at the picker.
-	 */
-	agentLineShown(id: string): boolean {
-		if (this.lens !== "all" || this.groupBy("all") !== "agent" || this.soleAgent()) return false;
-		return this.conversationTree().some((node) => node.kind === "agent" && node.agent === id);
 	}
 
 	/** Start changing an agent's name or avatar where the side bar shows it (`editingAgent`). */
@@ -5832,76 +4626,6 @@ export class Store extends Model {
 		if (!this.editingAgent) return;
 		this.editingAgent = undefined;
 		this.touch();
-	}
-
-	/** The Automations lens's sections for the scope, its group-by and its filters, and the conversations they woke last (in scope). */
-	automationSections(lists: AutomationLists): { sections: AutomationSection[]; woke: Entry[] } {
-		const view = this.lensView("automations");
-		const order = this.scopedAgents().map((a) => a.id);
-		const main = this.mainId();
-		const q = this.searchQuery.trim().toLowerCase();
-		const sections = automationSections(this.groupBys("automations"), lists, {
-			scope: this.scope,
-			order,
-			filters: view.filters,
-			main,
-			...(q ? { match: (a) => matchesAutomation(a, q) } : {}),
-		});
-		const filtered = view.filters.length
-			? automationSections("none", lists, { scope: this.scope, order, filters: view.filters, main })
-			: undefined;
-		const shown = filtered
-			? {
-				sources: filtered.flatMap((s) => s.items.flatMap((a) => (a.kind === "source" ? [a.source] : []))),
-				schedules: filtered.flatMap((s) => s.items.flatMap((a) => (a.kind === "schedule" ? [a.schedule] : []))),
-				routes: filtered.flatMap((s) => s.items.flatMap((a) => (a.kind === "route" ? [a.route] : []))),
-			}
-			: lists;
-		const matches = this.conversationMatcher(q);
-		const woke = woken(wokeTargets(shown, this.agents.map((a) => a.id)), this.scopedEntries())
-			.filter((e) => matches(e.agent, e.c))
-			.slice(0, WOKE_SHOWN);
-		return { sections, woke };
-	}
-
-	/** The Work lens's sections for the scope, its group-by and its filters. */
-	workSections(lists: WorkLists): WorkSection[] {
-		const view = this.lensView("work");
-		const q = this.searchQuery.trim().toLowerCase();
-		return workSections(this.groupBys("work"), lists, {
-			scope: this.scope,
-			order: this.scopedAgents().map((a) => a.id),
-			filters: view.filters,
-			...(q ? { match: (w) => matchesWorkItem(w, q, (a, s) => this.titleOf(a, s)) } : {}),
-		});
-	}
-
-	toggleLensPin(key: string): void {
-		if (this.lensPins.has(key)) this.lensPins.delete(key);
-		else this.lensPins.add(key);
-		this.keepSidebar(true, true);
-		this.touch();
-	}
-
-	/** A project brought into view: the Agents lens by folder, every agent, no filter, its line unfolded and scrolled to. */
-	showProject(folder: string): void {
-		this.sidebar = true;
-		this.scope = [];
-		this.lensViews = { ...this.lensViews, all: { ...this.lensView("all", []), group: ["folder"], filters: [] } };
-		this.folded.delete(sectionFold("all", projectKey(folder)));
-		this.keepSideView(true);
-		this.pendingProjectReveal = folder;
-		if (this.lens === "all") {
-			this.touch();
-		} else {
-			this.setLens("all");
-		}
-	}
-
-	consumeProjectReveal(): string | undefined {
-		const folder = this.pendingProjectReveal;
-		this.pendingProjectReveal = undefined;
-		return folder;
 	}
 
 	/**
@@ -6577,7 +5301,7 @@ export class Store extends Model {
 
 	// ---- tabs --------------------------------------------------------------------------------------
 
-	activate(tab: Tab | undefined, options?: { reveal?: boolean; skipLiveFetch?: boolean }): void {
+	activate(tab: Tab | undefined, options?: { skipLiveFetch?: boolean }): void {
 		if (!tab) return;
 		if (tab !== this.active) this.designFullscreen = false;
 		this.active = tab;
@@ -6587,13 +5311,6 @@ export class Store extends Model {
 		const nav = this.navEntryOf(tab);
 		if (nav) this.recordNav(nav);
 		tab.unread = false;
-		// The side bar follows the tab in front, unless the side bar itself brought it there (its row is where the owner is)
-		// or closing/removing a tab had to fall back outside the current agent scope.
-		if (tab.kind === "chat" && this.opened && !this.fromSidebar && options?.reveal !== false) this.revealConversation(tab.agent, tab.session, true);
-		if (tab.kind === "live-share" && this.opened && !this.fromSidebar && options?.reveal !== false) {
-			const shareId = tab.liveShareId ?? tab.session;
-			if (this.remoteShareOf(shareId)) this.revealLiveShare(shareId, true);
-		}
 		if (tab.kind === "chat" || tab.kind === "peer-chat") ((this.chatLast = tab), this.ended.delete(`${tab.agent}:${tab.session}`));
 		this.placeNoModelNotice(tab);
 		this.closeAttentionToastsForTab(tab);
@@ -6621,187 +5338,6 @@ export class Store extends Model {
 		}
 	}
 
-	/** The conversations selected in the side bar ("agent:session"), for what is done to several at once: removed, pinned, moved, dragged. In memory. */
-	selected = new Set<string>();
-	/** Where a range of the selection starts: the row last selected by itself. */
-	private selectedFrom?: string;
-
-	/**
-	 * Whether a conversation can be selected. Every one can: an agent's own too, which is then started over where the
-	 * others are removed (an agent is never without it), and is left as it is by what cannot be done to it (pinned,
-	 * moved, dragged).
-	 */
-	selectable(session: string): boolean {
-		return !session.endsWith("~u");
-	}
-
-	/** Cached live worktree statuses for the current sidebar selection so context submenus open immediately. */
-	private worktreeCache?: WorktreeCache;
-
-	/** Adds a conversation to the selection, or takes it out (a click with ⌘, Ctrl elsewhere). */
-	toggleSelected(agent: string, session: string): void {
-		if (!this.selectable(session)) return;
-		const key = conversationKey(agent, session);
-		if (!this.selected.delete(key)) this.selected.add(key);
-		this.selectedFrom = key;
-		this.prefetchSelectedWorktrees();
-		this.touch();
-	}
-
-	/**
-	 * Selects everything from where the owner is to this row (a click with Shift), as an editor's file list does: over
-	 * the rows in the order the list shows them (`order`, "agent:session"), from the row last clicked or selected by
-	 * itself, else from the conversation in front, to this one. It is the selection then, in place of what was selected;
-	 * the row it starts from stays, so that another click with Shift selects from there again.
-	 */
-	selectTo(agent: string, session: string, order: string[]): void {
-		const to = conversationKey(agent, session);
-		const front = this.active?.kind === "chat" ? conversationKey(this.active.agent, this.active.session) : undefined;
-		const from = [this.selectedFrom, front].find((key) => key !== undefined && order.includes(key)) ?? to;
-		const [first, last] = [order.indexOf(from), order.indexOf(to)].sort((x, y) => x - y);
-		const range = first < 0 ? [to] : order.slice(first, last + 1);
-		this.selected = new Set(range.filter((key) => this.selectable(key.slice(key.indexOf(":") + 1))));
-		this.selectedFrom = from;
-		this.prefetchSelectedWorktrees();
-		this.touch();
-	}
-
-	/** Nothing is selected any more. With a row (the one just clicked, to open it), a range selected next starts from it. */
-	clearSelection(from?: { agent: string; session: string }): void {
-		const start = from ? conversationKey(from.agent, from.session) : undefined;
-		if (!this.selected.size && this.selectedFrom === start) return;
-		this.selected = new Set();
-		this.selectedFrom = start;
-		this.worktreeCache = undefined;
-		this.touch();
-	}
-
-	/** Starts fetching live worktree statuses in the background while all selected conversations are worktrees. */
-	prefetchSelectedWorktrees(): void {
-		if (this.service.status !== "ready") return;
-		const entries = this.selectedEntries();
-		if (!entries.length || !entries.every((e) => Boolean(e.c.worktree))) {
-			this.worktreeCache = undefined;
-			return;
-		}
-		void this.loadSelectedWorktrees();
-	}
-
-	/**
-	 * Live worktree statuses for all selected worktree conversations (reusing an in-flight or just-loaded
-	 * prefetch unless `fresh` is set). Returns the loaded list, `null` if any selected conversation is
-	 * not/no longer a worktree, or `undefined` if the daemon could not be reached.
-	 */
-	async loadSelectedWorktrees(opts?: { fresh?: boolean }): Promise<LoadedWorktree[] | null | undefined> {
-		const entries = this.selectedEntries();
-		if (!entries.length || !entries.every((e) => Boolean(e.c.worktree))) {
-			this.worktreeCache = undefined;
-			return null;
-		}
-		const key = entries.map((e) => conversationKey(e.agent, e.c.session)).sort().join("\0");
-		const cached = this.worktreeCache;
-		if (!opts?.fresh && cached && cached.key === key) {
-			if (cached.pending) return cached.pending;
-			if (cached.list !== undefined && Date.now() - cached.at < 2000) return cached.list;
-		}
-		const box: WorktreeCache = { key, at: Date.now() };
-		const pending = (async (): Promise<LoadedWorktree[] | null | undefined> => {
-			try {
-				const loaded = await Promise.all(entries.map(async (e) => ({ agent: e.agent, session: e.c.session, w: (await api.worktree(e.agent, e.c.session)).worktree })));
-				const missing = loaded.filter((x) => !x.w);
-				if (missing.length) {
-					void Promise.all([...new Set(entries.map((e) => e.agent))].map((agent) => this.refreshConversations(agent)));
-					if (this.worktreeCache === box) ((box.pending = undefined), (box.list = null), (box.at = Date.now()));
-					return null;
-				}
-				const list = loaded.map((x) => ({ agent: x.agent, session: x.session, w: x.w! }));
-				if (this.worktreeCache === box) ((box.pending = undefined), (box.list = list), (box.at = Date.now()));
-				return list;
-			} catch {
-				if (this.worktreeCache === box) this.worktreeCache = undefined;
-				return undefined;
-			}
-		})();
-		box.pending = pending;
-		this.worktreeCache = box;
-		return pending;
-	}
-
-	/** The selected conversations there still are, with whose they are; one that is gone meanwhile is forgotten. */
-	selectedEntries(): Entry[] {
-		const found: Entry[] = [];
-		if (!this.selected.size) return found;
-		const memo = this.sideState();
-		const agents = new Set(this.agents.map((a) => a.id));
-		for (const key of this.selected) {
-			const at = key.indexOf(":");
-			const agent = key.slice(0, at);
-			const rows = agents.has(agent) ? memo.rows?.get(agent) ?? this.agentRows(agent, memo) : undefined;
-			const c = rows?.get(key.slice(at + 1));
-			if (c) found.push({ agent, c });
-			else this.selected.delete(key);
-		}
-		return found;
-	}
-
-	/**
-	 * What a drag of a row takes along: the selection when the row is part of it, else the row alone. Only what can be
-	 * moved: not one of an outside run, and not a branch that stands under its original (it goes where that goes).
-	 */
-	dragged(agent: string, session: string): Array<{ agent: string; session: string; pinned: boolean; zone?: string; archived: boolean }> {
-		const memo = this.sideState();
-		const c = this.agentRows(agent, memo).get(session);
-		const entries = this.selected.has(conversationKey(agent, session)) ? this.selectedEntries() : c ? [{ agent, c }] : [];
-		const under = (e: Entry) => Boolean(e.c.branch && e.c.branch.from !== e.c.session && this.agentRows(e.agent, memo).has(e.c.branch.from));
-		return entries
-			.filter((e) => !e.c.session.endsWith("~u") && (e.c.session === session || !under(e)))
-			.map((e) => ({ agent: e.agent, session: e.c.session, pinned: e.c.pinned, zone: this.zoneOf(e.agent, e.c.session, memo), archived: this.isArchived(e.agent, e.c.session) }));
-	}
-
-	/** Removes the selected conversations for good, after one yes for all of them. */
-	async removeSelected(): Promise<void> {
-		const entries = this.selectedEntries();
-		if (!entries.length) return;
-		if (entries.length === 1) {
-			const [{ agent, c }] = entries;
-			const sure = await this.pick({ title: `Remove the conversation ${this.titleOf(agent, c.session)} with ${agent}?`, items: [{ value: "yes", label: "Remove permanently", about: "This deletes the messages, the permissions you gave the agent here, the conversation's subscriptions, and anything set up only for this conversation.", tone: "bad" }, { value: "no", label: "Cancel" }] });
-			if (sure !== "yes") return;
-		} else {
-			const names = entries.map((e) => this.titleOf(e.agent, e.c.session));
-			const sure = await this.pick({ title: `Remove ${plural(entries.length, "conversation")} permanently?`, items: [{ value: "yes", label: `Remove ${plural(entries.length, "conversation")} permanently`, about: `${names.slice(0, 8).join(", ")}${names.length > 8 ? ` and ${names.length - 8} more` : ""}: the messages, the permissions you gave the agents there, and anything set up only for these conversations are deleted. This cannot be undone.`, tone: "bad" }, { value: "no", label: "Cancel" }] });
-			if (sure !== "yes") return;
-		}
-		let gone = 0;
-		const localAgents = new Set<string>();
-		let touchedPeers = false;
-		for (const { agent, c } of entries) {
-			if (this.isPeerTarget(agent)) {
-				const at = agent.indexOf("@");
-				await api.peersDeleteChat(agent.slice(at + 1), agent.slice(0, at), c.session).catch(() => {});
-				const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === agent && t.session === c.session);
-				if (open) this.closeTab(open);
-				this.pins.delete(`${agent}:${c.session}`);
-				touchedPeers = true;
-				gone++;
-				continue;
-			}
-			const unmark = this.markRemove(agent, c.session);
-			if (!(await this.attempt(() => api.removeSession(agent, c.session)))) {
-				unmark();
-				continue;
-			}
-			this.dropTabs(agent, c.session);
-			localAgents.add(agent);
-			gone++;
-		}
-		this.clearSelection();
-		if (gone) this.flash(`Removed ${plural(gone, "conversation")}.`, "muted", 4000);
-		for (const agent of localAgents) void this.refreshConversations(agent);
-		if (touchedPeers) {
-			void this.refreshPeers();
-			void this.refreshZones();
-		}
-	}
 
 	/**
 	 * Hands conversations to another agent (a drop on that agent, Move to Agent in a menu), after one yes for all of
@@ -6840,69 +5376,11 @@ export class Store extends Model {
 			// The tab that showed it shows it again, under the agent it is with now.
 			if (shown) await this.openTab(to, done.session, shown === front, true, shown.folder ? { folder: shown.folder, repo: shown.repo } : undefined);
 		}
-		this.clearSelection();
 		if (arrived.length) this.flash(`Moved ${plural(arrived.length, "conversation")} to ${to}.`, "muted", 4000);
 		for (const agent of new Set([...from, to])) await this.refreshConversations(agent);
-		if (arrived.length) await this.refreshZones();
+		if (arrived.length) await this.refreshArchived();
 		// What was said is the other agent's now: read again, so that each is called by how it began there too.
 		if (arrived.length) await this.refreshSaid(true);
-	}
-
-	/** Pins the selected conversations, or unpins them when every one is pinned. */
-	async pinSelected(): Promise<void> {
-		const entries = this.selectedEntries();
-		if (!entries.length) return;
-		await this.pinMany(entries.map((e) => ({ agent: e.agent, session: e.c.session })), !entries.every((e) => e.c.pinned));
-		this.clearSelection();
-	}
-
-	/** Pins or unpins several conversations (the selection; what was dropped on Pinned). */
-	async pinMany(items: Array<{ agent: string; session: string }>, pinned: boolean): Promise<void> {
-		let unzoned = false;
-		const keys = new Set<string>();
-		for (const { agent, session } of items) {
-			if (!(await this.attempt(() => api.pinSession(agent, session, pinned)))) continue;
-			const key = `${agent}:${session}`;
-			keys.add(key);
-			if (pinned) this.pins.add(key);
-			else this.pins.delete(key);
-		}
-		if (pinned && keys.size && (this.zones.some((z) => z.members.some((m) => keys.has(m))) || [...keys].some((k) => this.archived.has(k)))) {
-			this.zones = this.zones.map((z) => ({ ...z, members: z.members.filter((m) => !keys.has(m)) }));
-			for (const k of keys) this.archived.delete(k);
-			this.archived = new Map(this.archived);
-			unzoned = true;
-		}
-		this.touch();
-		if (unzoned) void this.refreshZones();
-		for (const agent of new Set(items.map((i) => i.agent))) void this.refreshConversations(agent);
-	}
-
-	/** Creates a custom zone (auto-named `Zone N` when `name` is omitted) and optionally moves conversations into it. */
-	async createZoneWith(items: Array<{ agent: string; session: string }> = [], name?: string): Promise<Zone | undefined> {
-		const res = await this.attempt(() => api.addZone({ ...(name?.trim() ? { name: name.trim() } : {}), onlyHere: this.onlyShowInZones, ...(items.length ? { items } : {}) }));
-		if (!res) return undefined;
-		this.zones = res.zones;
-		if (res.order) this.zoneOrderRaw = res.order;
-		if (res.archived) this.archived = new Map(Object.entries(res.archived));
-		for (const { agent, session } of items) this.pins.delete(`${agent}:${session}`);
-		this.touch();
-		for (const agent of new Set(items.map((i) => i.agent))) void this.refreshConversations(agent);
-		return res.zone;
-	}
-
-	/** Moves one or more conversations into a custom zone, or with `null` out of any custom zone. */
-	async moveManyToZone(items: Array<{ agent: string; session: string }>, zoneId: string | null): Promise<void> {
-		if (!items.length) return;
-		const res = await this.attempt(() => api.setZone(items, zoneId));
-		if (!res) return;
-		this.zones = res.zones;
-		if (res.archived) this.archived = new Map(Object.entries(res.archived));
-		if (zoneId !== null) {
-			for (const { agent, session } of items) this.pins.delete(`${agent}:${session}`);
-		}
-		this.touch();
-		for (const agent of new Set(items.map((i) => i.agent))) void this.refreshConversations(agent);
 	}
 
 	/** Moves one or more conversations into the built-in Archive zone, or out of it when `archived` is false. */
@@ -6910,7 +5388,6 @@ export class Store extends Model {
 		if (!items.length) return;
 		const res = await this.attempt(() => api.archiveSessions(items, archived));
 		if (!res) return;
-		this.zones = res.zones;
 		this.archived = new Map(Object.entries(res.archived));
 		if (archived) {
 			for (const { agent, session } of items) this.pins.delete(`${agent}:${session}`);
@@ -6919,248 +5396,6 @@ export class Store extends Model {
 		for (const agent of new Set(items.map((i) => i.agent))) void this.refreshConversations(agent);
 	}
 
-	/** Permanently deletes all conversations currently in the Archive zone after owner confirmation. */
-	async emptyArchive(): Promise<void> {
-		const entries = this.allEntries().filter((e) => this.archived.has(`${e.agent}:${e.c.session}`));
-		if (!entries.length) return;
-		const sure = await this.pick({
-			title: `Empty Archive (${plural(entries.length, "conversation")})?`,
-			items: [
-				{ value: "yes", label: `Remove ${plural(entries.length, "conversation")} permanently`, about: "This deletes the archived messages, permissions, subscriptions, and conversation-scoped setup. This cannot be undone.", tone: "bad" },
-				{ value: "no", label: "Cancel" },
-			],
-		});
-		if (sure !== "yes") return;
-		let gone = 0;
-		const localAgents = new Set<string>();
-		let touchedPeers = false;
-		this.emptyingArchive++;
-		try {
-			for (const { agent, c } of entries) {
-				if (this.isPeerTarget(agent)) {
-					const at = agent.indexOf("@");
-					await api.peersDeleteChat(agent.slice(at + 1), agent.slice(0, at), c.session).catch(() => {});
-					const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === agent && t.session === c.session);
-					if (open) this.closeTab(open);
-					this.archived.delete(`${agent}:${c.session}`);
-					touchedPeers = true;
-					gone++;
-					continue;
-				}
-				const unmark = this.markRemove(agent, c.session);
-				if (!(await this.attempt(() => api.removeSession(agent, c.session)))) {
-					unmark();
-					continue;
-				}
-				this.archived.delete(`${agent}:${c.session}`);
-				this.dropTabs(agent, c.session);
-				localAgents.add(agent);
-				gone++;
-			}
-		} finally {
-			this.emptyingArchive--;
-		}
-		this.archived = new Map(this.archived);
-		this.touch();
-		await Promise.all([
-			...[...localAgents].map((agent) => this.refreshConversations(agent)),
-			...(touchedPeers ? [this.refreshPeers()] : []),
-			this.refreshZones(),
-		]);
-		if (gone) this.flash(`Removed ${plural(gone, "archived conversation")}.`);
-	}
-
-	async renameZone(id: string, to: string): Promise<boolean> {
-		const res = await this.attempt(() => api.renameZone(id, to));
-		if (!res) return false;
-		this.zones = res.zones;
-		this.touch();
-		return true;
-	}
-
-	async setZoneIcon(id: string, icon: string | undefined): Promise<void> {
-		const res = await this.attempt(() => api.setZoneIcon(id, icon ?? null));
-		if (!res) return;
-		this.zones = res.zones;
-		this.touch();
-	}
-
-	async setZoneOnlyHere(id: string, onlyHere: boolean): Promise<void> {
-		const res = await this.attempt(() => api.setZoneOnlyHere(id, onlyHere));
-		if (!res) return;
-		this.zones = res.zones;
-		this.touch();
-	}
-
-	/** Unified order of the built-in Pinned and Archive wells and all custom zone ids. */
-	zoneOrder(): string[] {
-		const customIds = new Set(this.zones.map((z) => z.id));
-		const valid = new Set<string>(["pinned", "archive", ...customIds]);
-		if (this.zoneOrderRaw.length) {
-			const seen = new Set<string>();
-			const out: string[] = [];
-			for (const id of this.zoneOrderRaw) {
-				if (valid.has(id) && !seen.has(id)) {
-					seen.add(id);
-					out.push(id);
-				}
-			}
-			if (!seen.has("pinned")) out.unshift("pinned");
-			for (const z of this.zones) if (!seen.has(z.id)) out.push(z.id);
-			if (!seen.has("archive")) out.push("archive");
-			return out;
-		}
-		const ids = this.zones.map((z) => z.id);
-		const at = Math.max(0, Math.min(ids.length, this.pinnedAt));
-		ids.splice(at, 0, "pinned");
-		ids.push("archive");
-		return ids;
-	}
-
-	async moveZone(id: string, to: number): Promise<void> {
-		const curOrder = this.zoneOrder();
-		const from = curOrder.indexOf(id);
-		const dest = Math.max(0, Math.min(curOrder.length - 1, Math.floor(to)));
-		if (from < 0 || from === dest) return;
-		// Optimistic reorder so pointer-drag drop settles immediately without snapping back.
-		const nextOrder = [...curOrder];
-		const [moved] = nextOrder.splice(from, 1);
-		nextOrder.splice(dest, 0, moved);
-		const byId = new Map(this.zones.map((z) => [z.id, z]));
-		this.zoneOrderRaw = nextOrder;
-		this.zones = nextOrder.filter((k) => k !== "pinned" && k !== "archive").map((k) => byId.get(k)!);
-		this.pinnedAt = Math.max(0, nextOrder.filter((k) => k !== "archive").indexOf("pinned"));
-		this.touch();
-		const res = await this.attempt(() => api.moveZone(id, dest));
-		if (!res) {
-			void this.refreshZones();
-			return;
-		}
-		this.zones = res.zones;
-		this.pinnedAt = res.pinnedAt;
-		if (res.order) this.zoneOrderRaw = res.order;
-		this.touch();
-	}
-
-	/** Removes a custom zone container; conversations inside it stay untouched. */
-	async removeZone(id: string): Promise<void> {
-		const res = await this.attempt(() => api.removeZone(id));
-		if (!res) return;
-		this.zones = res.zones;
-		this.pinnedAt = res.pinnedAt;
-		if (res.order) this.zoneOrderRaw = res.order;
-		const colorKey = zoneSectionKey(id);
-		const foldKey = sectionFold("all", `zone:${id}`);
-		let sidebarDirty = false;
-		if (this.sectionColors.delete(colorKey)) sidebarDirty = true;
-		if (this.folded.delete(foldKey)) sidebarDirty = true;
-		if (this.zoneViews.delete(id)) sidebarDirty = true;
-		if (sidebarDirty) this.keepSidebar();
-		this.touch();
-	}
-
-	/** While a row of the side bar opens its conversation: the list is not moved under the owner's hand. */
-	private fromSidebar = false;
-	/** Active `emptyArchive()` runs: closing one archived tab must not unfold a collapsed Archive to reveal another. */
-	private emptyingArchive = 0;
-
-	/** The conversation or live shared room the side bar was last asked to show (`revealConversation` / `revealLiveShare`), counted so that the same one asked for again is shown again. The list scrolls to it where no row of it is in sight. */
-	revealed?: { agent: string; session: string; n: number } | { liveShareId: string; n: number };
-
-	/** A row of the side bar opens its conversation as a preview tab (replacing the group's last preview tab), without moving the side bar. */
-	async openFromSidebar(agent: string, session: string, preview = true): Promise<void> {
-		const q = this.searchQuery.trim();
-		const found = Boolean(q && this.matchesConversationContent(agent, session, q.toLowerCase()));
-		if (found) this.pendingFind = { key: `${agent}:${session}`, query: q };
-		this.fromSidebar = true;
-		try {
-			await this.openTab(agent, session, true, true, undefined, false, preview);
-			if (found) this.ask_("find");
-		} finally {
-			this.fromSidebar = false;
-		}
-	}
-
-	/** Opens a conversation from the side bar and brings the side panel to its Changes view. */
-	async openChangesFromSidebar(agent: string, session: string): Promise<void> {
-		await this.openFromSidebar(agent, session, false);
-		if (this.active?.kind === "chat" && this.active.agent === agent && this.active.session === session) {
-			this.setCodeView(this.lastChangesRange);
-			this.open("code");
-		}
-	}
-
-	/**
-	 * Shows a conversation in the side bar's list: its agent is shown (in place of the one agent shown, or beside the
-	 * several), and whatever holds its row in the grouping is unfolded (its agent's line and its group, its folder and
-	 * its worktree, its day). The filters stay as they are: they are the owner's narrowing, and the menu's button says
-	 * that one is on. The list then scrolls to the row, if none of it is in sight (`revealed`).
-	 */
-	revealConversation(agent: string, session: string, silent = false): void {
-		if (this.emptyingArchive > 0 && this.isArchived(agent, session)) return;
-		if (this.scope.length && !this.scope.includes(agent)) {
-			this.scope = this.scope.length === 1 ? [agent] : [...this.scope, agent];
-			this.keepSideView();
-		}
-		const c = this.agentRows(agent).get(session);
-		const sole = Boolean(this.soleAgent());
-		const now = Date.now();
-		let changed = false;
-		const unfoldFor = (levels: readonly GroupBy[], prefix?: string) => {
-			for (const key of revealSectionKeys(levels, agent, c, sole, now)) {
-				const full = prefix ? `${prefix}/${key}` : key;
-				const foldKey = sectionFold("all", full);
-				if (isEphemeralSection(key)) {
-					if (!this.folded.has(foldKey)) {
-						this.folded.add(foldKey);
-						changed = true;
-					}
-				} else if (this.folded.delete(foldKey)) {
-					changed = true;
-				}
-			}
-		};
-		const openTab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
-		const draftZone = openTab?.draftSetup?.zone;
-		const zoneId = this.zoneOf(agent, session);
-		const zone = zoneId ? this.zones.find((z) => z.id === zoneId) : undefined;
-		if (this.isArchived(agent, session)) {
-			if (this.folded.delete(sectionFold("all", "archive"))) changed = true;
-			unfoldFor(this.zoneGroupBys("archive"), "archive");
-		} else if ((this.zoneOnlyHere("pinned") || draftZone === "pinned") && c && isPinned(c)) {
-			if (this.folded.delete(sectionFold("all", "pinned"))) changed = true;
-			unfoldFor(this.zoneGroupBys("pinned"), "pinned");
-		} else if (zone && (this.zoneOnlyHere(zone.id) || draftZone === zone.id)) {
-			const zKey = `zone:${zone.id}`;
-			if (this.folded.delete(sectionFold("all", zKey))) changed = true;
-			unfoldFor(this.zoneGroupBys(zone.id), zKey);
-		} else {
-			unfoldFor(this.groupBys("all"));
-		}
-		if (changed) {
-			this.keepSidebar();
-		}
-		this.revealed = { agent, session, n: (this.revealed?.n ?? 0) + 1 };
-		if (!silent) this.touch();
-	}
-
-	/** Shows a live shared room in the side bar's `Live · Shared with you` section and scrolls it into view. */
-	revealLiveShare(id: string, silent = false): void {
-		if (this.lens !== "all") {
-			this.lens = "all";
-			this.selected = new Set();
-			this.keepSidebar();
-		}
-		if (this.searchOpen || this.searchQuery) {
-			this.searchOpen = false;
-			if (this.searchQuery) {
-				this.searchQuery = "";
-				if (this.selected.size) this.selected = new Set();
-			}
-		}
-		this.revealed = { liveShareId: id, n: (this.revealed?.n ?? 0) + 1 };
-		if (!silent) this.touch();
-	}
 
 	/** The last save of the tabs, so that what needs the daemon to know a tab (a group for a new conversation) can wait for it. */
 	private tabsSaved: Promise<unknown> = Promise.resolve();
@@ -7447,7 +5682,6 @@ export class Store extends Model {
 				...(activeItem ? { activeItem } : {}),
 				...(this.tabs.length === 0 ? { noTab: true } : {}),
 				sidebar: this.sidebar,
-				...(this.favoritesRail ? { favoritesRail: true } : {}),
 				code: this.hasPane("code"),
 				codeView: this.codeView,
 				changesRange: this.lastChangesRange,
@@ -7459,17 +5693,7 @@ export class Store extends Model {
 				dock: arranged,
 				widths: { ...this.widths },
 				folded: [...this.folded],
-				lens: this.lens,
-				...(this.lensPins.size ? { pinned: [...this.lensPins] } : {}),
-				...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
-				...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
-				...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
-				...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
-				...(this.showArchive ? {} : { showArchive: false }),
-				...(this.showEphemeral ? {} : { showEphemeral: false }),
-				...(this.savedZoneViews() ? { zoneViews: this.savedZoneViews() } : {}),
 				...(this.favorites !== undefined ? { favorites: this.favorites } : {}),
-				...this.sideView(),
 			};
 			this.tabsSaved = bridge.windowLayout(snapshot).catch(() => {});
 		} else {
@@ -7688,7 +5912,7 @@ export class Store extends Model {
 		if (!info) return this.flash(`There is no agent called ${agent}.`, "bad");
 		const tab = new Tab("chat", agent, session);
 		tab.preview = Boolean(preview && front && !fresh && !seed?.draftSetup);
-		// Seed folder/worktree/draftSetup before activating so the sidebar places the row under its zone/folder immediately instead of jumping to the main list.
+		// Seed folder/worktree/draftSetup before activating so the sidebar places the row under its folder immediately instead of jumping to the main list.
 		const listed = this.convOf(agent, session);
 		tab.folder = seed?.folder ?? listed?.folder;
 		tab.repo = seed?.repo ?? listed?.repo;
@@ -8707,11 +6931,6 @@ export class Store extends Model {
 		return preview;
 	}
 
-	/** Cached explanation of what created an ephemeral `_t...` session, for the sidebar chip tooltip. */
-	ephemeralOriginOf(agent: string, session: string): string | undefined {
-		return this.ephemeralMeta.get(`${agent}:${session}`)?.origin;
-	}
-
 	/** Lazily fetch origin, task count, and real activity timestamp for an ephemeral `_t...` session (and drop stale background tabs whose session is gone). */
 	loadEphemeralOrigin(agent: string, session: string): void {
 		if (!session.startsWith("_t")) return;
@@ -8859,41 +7078,19 @@ export class Store extends Model {
 		);
 	}
 
-	/** Whether a tab belongs to the agents currently shown in the side bar's scope. */
-	private inCurrentSpace(tab: Tab): boolean {
-		return (tab.kind === "chat" || tab.kind === "task") && inScope(this.scope, tab.agent);
-	}
-
 	/**
 	 * The fallback tab to bring to the front after the active tab closed or was removed when back history holds no
-	 * open tab. Prefers the most recently active remaining tab (staying inside the side bar's agent scope when
-	 * narrowed), then the neighbour/front tab.
+	 * open tab. Prefers the most recently active remaining tab, then the neighbour/front tab.
 	 */
-	private nextAfterClose(holder: dock.Group | undefined): { tab?: Tab; reveal: boolean } {
+	private nextAfterClose(holder: dock.Group | undefined): Tab | undefined {
 		const same = holder ? dock.findGroup(this.dock, holder.id) : undefined;
 		const fronts = dock.groupsOf(this.dock).map((g) => this.tabOf(g.front)).filter((t): t is Tab => Boolean(t));
 		const sameFront = this.tabOf(same?.front);
-		if (this.scope.length) {
-			for (let i = this.recentTabs.length - 1; i >= 0; i--) {
-				const t = this.recentTabs[i];
-				if (this.tabs.includes(t) && this.inCurrentSpace(t)) return { tab: t, reveal: true };
-			}
-			const inSpace = (t: Tab | undefined): t is Tab => Boolean(t && this.inCurrentSpace(t));
-			const nextInSpace =
-				(inSpace(sameFront) ? sameFront : undefined) ??
-				same?.items.map((i) => this.tabOf(i)).find(inSpace) ??
-				fronts.find(inSpace) ??
-				this.tabs.find(inSpace);
-			if (nextInSpace) return { tab: nextInSpace, reveal: true };
-			const fallback = sameFront ?? same?.items.map((i) => this.tabOf(i)).find(Boolean) ?? fronts[0] ?? this.tabs[0];
-			return { tab: fallback, reveal: false };
-		}
 		for (let i = this.recentTabs.length - 1; i >= 0; i--) {
 			const t = this.recentTabs[i];
-			if (this.tabs.includes(t)) return { tab: t, reveal: true };
+			if (this.tabs.includes(t)) return t;
 		}
-		const next = sameFront ?? same?.items.map((i) => this.tabOf(i)).find(Boolean) ?? fronts[0] ?? this.tabs[0];
-		return { tab: next, reveal: true };
+		return sameFront ?? same?.items.map((i) => this.tabOf(i)).find(Boolean) ?? fronts[0] ?? this.tabs[0];
 	}
 
 	private removeFromDock(tabs: Tab[]): { holder: ReturnType<typeof dock.groupHolding>; wasActive: boolean } {
@@ -8912,8 +7109,8 @@ export class Store extends Model {
 			const prev = this.rewindToOpenNav();
 			if (prev) this.activateNavTab(prev.entry, prev.tab);
 			else {
-				const { tab: next, reveal } = this.nextAfterClose(holder);
-				if (next) this.activate(next, { reveal });
+				const next = this.nextAfterClose(holder);
+				if (next) this.activate(next);
 				else ((this.active = undefined), this.saveTabs(), this.touch(), this.badge());
 			}
 		} else {
@@ -9051,7 +7248,7 @@ export class Store extends Model {
 	async openDraft(opts: DraftOptions = {}): Promise<Tab | undefined> {
 		if (this.loadingWorkspace) return undefined;
 		if (!this.agents.length) this.agents = await this.askAgents().catch(() => this.agents);
-		const id = opts.agent ?? this.soleAgent()?.id ?? this.agentInFront() ?? (this.agent("main") ? "main" : this.agents[0]?.id);
+		const id = opts.agent ?? this.agentInFront() ?? (this.agent("main") ? "main" : this.agents[0]?.id);
 		if (!id) return undefined;
 		if (this.isPeerTarget(id)) {
 			await this.openPeerChat(id);
@@ -9061,14 +7258,12 @@ export class Store extends Model {
 		const worktree = opts.worktree;
 		const base = opts.base;
 		const loop = opts.loop;
-		const zone = opts.zone && opts.zone !== "archive" ? opts.zone : undefined;
 		if (opts.reuse !== false) {
 			const matches = (t: Tab): boolean => {
 				if (t.kind !== "chat" || !t.draftSetup || t.starting || t.drafted || t.items.length > 0 || t.busy) return false;
 				if (t.agent !== id) return false;
 				if ((t.draftSetup.folder ?? undefined) !== folder) return false;
 				if ((t.draftSetup.loop ?? undefined) !== loop) return false;
-				if ((t.draftSetup.zone ?? undefined) !== zone) return false;
 				if (opts.worktree !== undefined && t.draftSetup.worktree !== opts.worktree) return false;
 				if (opts.base !== undefined && t.draftSetup.base !== opts.base) return false;
 				return true;
@@ -9086,7 +7281,6 @@ export class Store extends Model {
 			worktree: worktree ?? false,
 			...(base ? { base } : {}),
 			...(loop ? { loop } : {}),
-			...(zone ? { zone } : {}),
 		};
 		await this.openTab(id, session, true, true, { ...(folder ? { folder } : {}), draftSetup }, true);
 		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === id && t.session === session);
@@ -9337,7 +7531,6 @@ export class Store extends Model {
 	/** Refreshes open tabs and sidebar rows for several conversations whose worktrees changed. */
 	private async followWorktrees(items: Array<{ agent: string; session: string }>): Promise<void> {
 		const epoch = this.loadEpoch;
-		this.worktreeCache = undefined;
 		const open = items.filter(({ agent, session }) => this.tabs.some((t) => t.kind === "chat" && t.agent === agent && t.session === session));
 		await Promise.all(
 			open.map(async ({ agent, session }) => {
@@ -9466,157 +7659,6 @@ export class Store extends Model {
 		return discarded;
 	}
 
-	/**
-	 * Worktree actions for all selected worktree conversations: only the common denominator of what
-	 * each selected worktree's chip offers. Operations run sequentially so merges/discards in the
-	 * same repository do not race on git refs or locks.
-	 */
-	async worktreeSelected(): Promise<void> {
-		const entries = this.selectedEntries();
-		if (!entries.length || !entries.every((e) => Boolean(e.c.worktree))) return;
-		if (entries.length === 1) {
-			const [{ agent, c }] = entries;
-			const open = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === c.session);
-			if (open) return this.worktreeMenu(open);
-			const w = (await this.loadPick(`Worktree of ${agent} · ${c.session}`, () => api.worktree(agent, c.session)))?.worktree;
-			if (w === undefined) return;
-			if (!w) {
-				await this.refreshConversations(agent);
-				return this.flash(`${this.titleOf(agent, c.session)} is no longer in a worktree.`, "bad");
-			}
-			return this.runWorktreeMenu(agent, c.session, w);
-		}
-		const loaded = await this.loadPick(plural(entries.length, "worktree"), () => Promise.all(entries.map(async (e) => ({ entry: e, worktree: (await api.worktree(e.agent, e.c.session)).worktree }))));
-		if (!loaded) return;
-		const missing = loaded.filter((x) => !x.worktree);
-		if (missing.length) {
-			await Promise.all([...new Set(entries.map((e) => e.agent))].map((agent) => this.refreshConversations(agent)));
-			return this.flash(missing.length === 1 ? `${this.titleOf(missing[0].entry.agent, missing[0].entry.c.session)} is no longer in a worktree.` : `${plural(missing.length, "selected conversation")} are no longer in a worktree.`, "bad");
-		}
-		const list = loaded.map((x) => ({ agent: x.entry.agent, session: x.entry.c.session, w: x.worktree! }));
-		const { title, items } = multiWorktreePicker(list.map((x) => x.w));
-		const chosen = await this.pick({ title, items });
-		if (!chosen) return;
-		await this.runSelectedWorktreeAction(chosen as WorktreeAction, list);
-	}
-
-	/**
-	 * Executes one common worktree action directly across the selected worktrees (from a context submenu,
-	 * the selection bar dropdown, or the fallback picker). Only discarding unmerged/dirty worktrees asks
-	 * for confirmation.
-	 */
-	async runSelectedWorktreeAction(chosen: WorktreeAction, loaded?: LoadedWorktree[]): Promise<void> {
-		const list = loaded ?? (await this.loadSelectedWorktrees({ fresh: true }));
-		if (!list?.length) return;
-		if (list.length === 1) {
-			const [{ agent, session, w }] = list;
-			const open = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
-			if (await this.runWorktreeAction(agent, session, w, chosen, open)) this.clearSelection();
-			this.prefetchSelectedWorktrees();
-			return;
-		}
-		const bases = [...new Set(list.map((x) => x.w.base))];
-		const sameBase = bases.length === 1 ? bases[0] : undefined;
-		const unsafe = list.map((x) => x.w).filter((w) => !worktreeSafeToDiscard(w));
-		if (chosen === "merge" || chosen === "squash") {
-			let done = 0;
-			let totalCommits = 0;
-			const failed: Array<{ branch: string; error: string }> = [];
-			for (const item of list) {
-				try {
-					const r = await api.mergeWorktree(item.agent, item.session, chosen);
-					done++;
-					totalCommits += r.commits;
-				} catch (e) {
-					failed.push({ branch: item.w.branch, error: errText(e) });
-				}
-			}
-			await this.followWorktrees(list);
-			this.prefetchSelectedWorktrees();
-			const verb = chosen === "squash" ? "Squashed" : "Merged";
-			if (!failed.length) this.flash(`${verb} ${plural(done, "worktree")}${sameBase ? ` into ${sameBase}` : ""} (${plural(totalCommits, "commit")}).`, "good");
-			else if (done) this.flash(`${verb} ${done} of ${list.length} worktrees. Failed: ${failed.map((f) => `${f.branch} (${f.error})`).join("; ")}`, "bad");
-			else this.flash(`Could not ${chosen} the selected worktrees: ${failed.map((f) => `${f.branch} (${f.error})`).join("; ")}`, "bad");
-		} else if (chosen === "update") {
-			let updated = 0;
-			const conflicts: Array<{ branch: string; files: string[] }> = [];
-			const failed: Array<{ branch: string; error: string }> = [];
-			for (const item of list) {
-				try {
-					const r = await api.updateWorktree(item.agent, item.session);
-					if ("conflicts" in r) conflicts.push({ branch: item.w.branch, files: r.conflicts });
-					else updated++;
-				} catch (e) {
-					failed.push({ branch: item.w.branch, error: errText(e) });
-				}
-			}
-			await this.followWorktrees(list);
-			this.prefetchSelectedWorktrees();
-			if (!conflicts.length && !failed.length) this.flash(`Updated ${plural(updated, "worktree")}${sameBase ? ` from ${sameBase}` : ""}.`, "good");
-			else {
-				const parts: string[] = [];
-				if (updated) parts.push(`Updated ${updated} of ${list.length} worktrees`);
-				if (conflicts.length) parts.push(`Conflicts in ${conflicts.map((c) => `${c.branch} (${c.files.join(", ")})`).join("; ")}`);
-				if (failed.length) parts.push(`Failed: ${failed.map((f) => `${f.branch} (${f.error})`).join("; ")}`);
-				this.flash(`${parts.join(". ")}.`, "bad");
-			}
-		} else if (chosen === "commit") {
-			let sent = 0;
-			const failed: Array<{ branch: string; error: string }> = [];
-			for (const item of list) {
-				const open = this.tabs.find((t) => t.kind === "chat" && t.agent === item.agent && t.session === item.session);
-				try {
-					if (open) await this.submit(open, WORKTREE_COMMIT_PROMPT, "queue", true);
-					else await api.prompt(item.agent, WORKTREE_COMMIT_PROMPT, item.session, undefined, "queue", undefined, undefined, !this.remote);
-					sent++;
-				} catch (e) {
-					failed.push({ branch: item.w.branch, error: errText(e) });
-				}
-			}
-			await Promise.all([...new Set(list.map((i) => i.agent))].map((agent) => this.refreshConversations(agent)));
-			this.worktreeCache = undefined;
-			if (!failed.length) this.flash(`Asked ${plural(sent, "conversation")} to commit.`, "muted", 4000);
-			else this.flash(`Asked ${sent} of ${list.length} conversations to commit. Failed: ${failed.map((f) => `${f.branch} (${f.error})`).join("; ")}`, "bad");
-		} else {
-			if (chosen === "discard" && unsafe.length) {
-				const totalAhead = unsafe.reduce((s, w) => s + w.ahead, 0);
-				const totalDirty = unsafe.reduce((s, w) => s + w.dirty, 0);
-				const detail = [totalAhead ? `${plural(totalAhead, "commit")} not merged` : "", totalDirty ? plural(totalDirty, "changed file") : ""].filter(Boolean).join(", ");
-				const about = detail ? `${detail} across ${plural(unsafe.length, "worktree")}. This cannot be undone.` : `${plural(unsafe.length, "worktree")} may have unmerged work. This cannot be undone.`;
-				const sure = await this.pick({
-					title: `Delete ${plural(list.length, "worktree")} and everything in them?`,
-					items: [
-						{ value: "yes", label: `Delete ${plural(list.length, "worktree")}`, about, tone: "bad" },
-						{ value: "no", label: "Cancel" },
-					],
-				});
-				if (sure !== "yes") return;
-			}
-			const succeeded: Array<{ agent: string; session: string }> = [];
-			const failed: Array<{ branch: string; error: string }> = [];
-			for (const item of list) {
-				try {
-					const r = await api.discardWorktree(item.agent, item.session, chosen === "keep");
-					succeeded.push({ agent: item.agent, session: item.session });
-					const open = this.tabs.find((t) => t.kind === "chat" && t.agent === item.agent && t.session === item.session);
-					if (open) open.note(`The worktree is removed${chosen === "keep" ? `, but the branch ${item.w.branch} is kept` : ""}. This conversation works in ${r.folder ? tilde(r.folder) : "the agent's workspace"} again.`);
-				} catch (e) {
-					failed.push({ branch: item.w.branch, error: errText(e) });
-				}
-			}
-			await this.followWorktrees(list);
-			if (!failed.length) this.clearSelection();
-			else if (succeeded.length) {
-				for (const item of succeeded) this.selected.delete(conversationKey(item.agent, item.session));
-				this.touch();
-				this.prefetchSelectedWorktrees();
-			}
-			if (!failed.length) this.flash(`Discarded ${plural(succeeded.length, "worktree")}${chosen === "keep" ? " (branches kept)" : ""}.`, "muted", 4000);
-			else if (succeeded.length) this.flash(`Discarded ${succeeded.length} of ${list.length} worktrees. Failed: ${failed.map((f) => `${f.branch} (${f.error})`).join("; ")}`, "bad");
-			else this.flash(`Could not discard the selected worktrees: ${failed.map((f) => `${f.branch} (${f.error})`).join("; ")}`, "bad");
-		}
-	}
-
 	private convInFlight = new Map<string, Promise<void>>();
 	private convAgain = new Set<string>();
 	private gitLastAt = 0;
@@ -9655,13 +7697,10 @@ export class Store extends Model {
 		return run;
 	}
 
-	async refreshZones(): Promise<void> {
+	async refreshArchived(): Promise<void> {
 		const epoch = this.loadEpoch;
 		const state = await api.zones().catch(() => undefined);
 		if (epoch !== this.loadEpoch || !state) return;
-		this.zones = state.zones;
-		this.pinnedAt = state.pinnedAt;
-		this.zoneOrderRaw = state.order ?? [];
 		this.archived = new Map(Object.entries(state.archived ?? {}));
 		this.touch();
 	}
@@ -9673,7 +7712,7 @@ export class Store extends Model {
 		}
 		const epoch = this.loadEpoch;
 		const ids = agent ? [agent] : this.agents.map((a) => a.id);
-		await Promise.all([...ids.map((id) => this.refreshOneAgent(id)), ...(agent ? [] : [this.refreshZones()])]);
+		await Promise.all([...ids.map((id) => this.refreshOneAgent(id)), ...(agent ? [] : [this.refreshArchived()])]);
 		if (epoch !== this.loadEpoch) return;
 		this.titled = true;
 		this.touch();
@@ -10094,18 +8133,8 @@ export class Store extends Model {
 		let attachedModel = false;
 		let attachedReasoning = false;
 		let attachedMode = false;
-		let attachedZone = false;
-		let attachedPin = false;
 
 		const rollback = async () => {
-			if (attachedPin) {
-				this.pins.delete(key);
-				await api.pinSession(tab.agent, tab.session, false).catch(() => {});
-			}
-			if (attachedZone) {
-				const res = await api.setZone([{ agent: tab.agent, session: tab.session }], null).catch(() => undefined);
-				if (res) this.zones = res.zones;
-			}
 			if (attachedReasoning) await api.setThinking(tab.agent, null, tab.session).catch(() => {});
 			if (attachedModel) await api.setModel(tab.agent, null, tab.session).catch(() => {});
 			if (createdWorktree) {
@@ -10142,7 +8171,7 @@ export class Store extends Model {
 					tab.mode = res.override;
 				}
 			}
-			// Independent session overrides (model, reasoning, pin/zone) run in parallel with folder/worktree setup.
+			// Independent session overrides (model, reasoning) run in parallel with folder/worktree setup.
 			const steps: Array<Promise<void>> = [];
 			if (setup.folder) {
 				const folderPath = setup.folder;
@@ -10205,24 +8234,6 @@ export class Store extends Model {
 							gen.follow++;
 							tab.reasoning = res.override;
 						}
-					})(),
-				);
-			}
-			if (setup.zone === "pinned") {
-				steps.push(
-					(async () => {
-						await api.pinSession(tab.agent, tab.session, true);
-						this.pins.add(key);
-						attachedPin = true;
-					})(),
-				);
-			} else if (setup.zone && this.zones.some((z) => z.id === setup.zone)) {
-				const zone = setup.zone;
-				steps.push(
-					(async () => {
-						const res = await api.setZone([{ agent: tab.agent, session: tab.session }], zone);
-						this.zones = res.zones;
-						attachedZone = true;
 					})(),
 				);
 			}
@@ -11108,29 +9119,24 @@ export class Store extends Model {
 		const key = `${tab.agent}:${tab.session}`;
 		if (pinned) this.pins.add(key);
 		else this.pins.delete(key);
-		if (pinned && (this.zones.some((z) => z.members.includes(key)) || this.archived.has(key))) {
-			this.zones = this.zones.map((z) => ({ ...z, members: z.members.filter((m) => m !== key) }));
-			if (this.archived.delete(key)) this.archived = new Map(this.archived);
-			void this.refreshZones();
+		if (pinned && this.archived.delete(key)) {
+			this.archived = new Map(this.archived);
+			void this.refreshArchived();
 		}
 		this.touch();
 		void this.refreshConversations(tab.agent);
 	}
 
-	/** Keeps client-side pin, custom zone, archive, and selection keys aligned when a conversation session key changes (rename). */
+	/** Keeps client-side pin and archive keys aligned when a conversation session key changes (rename). */
 	private remapConversationKey(fromKey: string, toKey: string): void {
 		if (fromKey === toKey) return;
 		if (this.pins.delete(fromKey)) this.pins.add(toKey);
-		if (this.zones.some((z) => z.members.includes(fromKey))) {
-			this.zones = this.zones.map((z) => (z.members.includes(fromKey) ? { ...z, members: z.members.map((m) => (m === fromKey ? toKey : m)) } : z));
-		}
 		const archivedAt = this.archived.get(fromKey);
 		if (archivedAt !== undefined) {
 			this.archived.delete(fromKey);
 			this.archived.set(toKey, archivedAt);
 			this.archived = new Map(this.archived);
 		}
-		if (this.selected.delete(fromKey)) this.selected.add(toKey);
 	}
 
 	async rename(agent: string, session: string, to: string): Promise<string | undefined> {
@@ -11145,7 +9151,7 @@ export class Store extends Model {
 		this.saveTabs();
 		this.touch();
 		void this.refreshConversations(agent);
-		void this.refreshZones();
+		void this.refreshArchived();
 		void this.refreshTaints();
 		return done.session;
 	}
@@ -11208,7 +9214,6 @@ export class Store extends Model {
 			this.codeFiles.delete(key);
 			this.scrolls.delete(`chat:${key}`);
 			if (this.conversationPreviews.delete(key)) PREVIEWS.touch();
-			this.selected.delete(conversationKey(agent, session));
 			this.navHistory.removeSession(agent, session);
 			const list = this.conversations.get(agent);
 			if (list) this.conversations.set(agent, list.filter((c) => c.session !== session));
@@ -11466,21 +9471,6 @@ export class Store extends Model {
 		this.wakeWordPrimerDismissed = true;
 		this.wakeWordPrimerTabKey = undefined;
 		localStorage.setItem("pine.wakeword.primer.dismissed", "1");
-		this.touch();
-	}
-
-	/** How the sidebar indents rows under folders and agents (Settings > General and the sidebar view menu). */
-	get sidebarLayout(): SidebarLayout {
-		const v = this.prefs.sidebarLayout;
-		return v === "tree" || v === "flush" ? v : "curved";
-	}
-
-	/** Switch the sidebar layout between flush-left and tree rail, keeping Settings and the view menu in sync. */
-	async setSidebarLayout(sidebarLayout: SidebarLayout): Promise<void> {
-		if (this.sidebarLayout === sidebarLayout) return;
-		this.prefs = { ...this.prefs, sidebarLayout };
-		this.touch();
-		this.prefs = await bridge.prefs({ sidebarLayout }).catch(() => this.prefs);
 		this.touch();
 	}
 
@@ -12165,73 +10155,16 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/**
-	 * Current 4-step Gray-code layout state for the sidebar & favorites rail:
-	 * 0 = neither (content only)
-	 * 1 = sidebar only
-	 * 2 = sidebar + favorites rail
-	 * 3 = favorites rail only
-	 */
-	sidebarCycleState(mobileOpen?: boolean): 0 | 1 | 2 | 3 {
-		const side = mobileOpen !== undefined ? mobileOpen : this.sidebar;
-		if (this.sidebarStyle === "agents") return side ? 1 : 0;
-		if (!side && !this.favoritesRail) return 0;
-		if (side && !this.favoritesRail) return 1;
-		if (side && this.favoritesRail) return 2;
-		return 3;
-	}
-
-	/** Cycles through all four layouts: none → sidebar → sidebar + rail → rail only → none. */
-	cycleSidebar(): void {
-		const cur = this.sidebarCycleState();
-		if (this.sidebarStyle === "agents") return this.setSidebarLayoutState(cur === 0, this.favoritesRail);
-		if (cur === 0) this.setSidebarLayoutState(true, false);
-		else if (cur === 1) this.setSidebarLayoutState(true, true);
-		else if (cur === 2) this.setSidebarLayoutState(false, true);
-		else this.setSidebarLayoutState(false, false);
-	}
-
-	/** Jumps directly to any of the four `(sidebar, favoritesRail)` layout states. */
-	setSidebarLayoutState(sidebar: boolean, favoritesRail: boolean): void {
-		if (this.sidebar === sidebar && this.favoritesRail === favoritesRail) return;
-		this.sidebar = sidebar;
-		this.favoritesRail = favoritesRail;
-		if (typeof bridge.windowLayout !== "function") {
-			localStorage.setItem("pine.sidebar", sidebar ? "shown" : "hidden");
-			localStorage.setItem("pine.favoritesRail", favoritesRail ? "shown" : "hidden");
-		}
+	/** Shows and hides the side bar. */
+	toggleSidebar(): void {
+		this.sidebar = !this.sidebar;
+		if (typeof bridge.windowLayout !== "function") localStorage.setItem("pine.sidebar", this.sidebar ? "shown" : "hidden");
 		this.reportLayout();
 		this.touch();
 	}
 
-	/** Shows or hides the favorites icon rail without changing `sidebar`. */
-	setFavoritesRail(open: boolean): void {
-		if (this.favoritesRail === open) return;
-		this.favoritesRail = open;
-		if (typeof bridge.windowLayout !== "function") localStorage.setItem("pine.favoritesRail", open ? "shown" : "hidden");
-		this.reportLayout();
-		this.touch();
-	}
 
-	/** Filters the Agents lens to conversations belonging to one folder/repo (or clears the filter). */
-	setFolderFilter(folder?: string): void {
-		const next = folder?.trim() || undefined;
-		if (next === this.folderFilter) return;
-		this.folderFilter = next;
-		this.selected = new Set();
-		this.touch();
-	}
-
-	/** Two-letter monogram code derived from a folder's sidebar name for a favorites rail tile. */
-	defaultFolderCode(folder: string): string {
-		const name = this.projectName(folder).trim();
-		const words = name.split(/[\s._-]+/).filter(Boolean);
-		if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
-		const letters = name.replace(/[^a-z0-9]/gi, "");
-		return (letters.slice(0, 2) || name.slice(0, 2) || "FD").toUpperCase();
-	}
-
-	/** Favorites displayed in the icon rail: owner's persisted list, or just the main agent on first run until customized. */
+	/** The owner's pins, or just the main agent until they are changed. */
 	resolvedFavorites(): SidebarFavorite[] {
 		if (this.favorites !== undefined) return this.favorites;
 		const main = this.agents.find((a) => a.main) ?? this.agents[0];
@@ -12250,222 +10183,21 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Pins a new agent, folder, or saved view shortcut to the favorites rail (deduplicating agent/folder targets). */
-	pinFavorite(input: SidebarFavorite extends infer F ? (F extends SidebarFavorite ? Omit<F, "id"> : never) : never): SidebarFavorite {
+	/** Pins an agent; one that is pinned already stays as it is. */
+	pinAgent(agent: string): void {
 		const list = this.ensureCustomFavorites();
-		if (input.kind === "agent") {
-			const existing = list.find((f) => f.kind === "agent" && f.agent === input.agent);
-			if (existing) return existing;
-		} else if (input.kind === "folder") {
-			const existing = list.find((f) => f.kind === "folder" && f.folder === input.folder);
-			if (existing) return existing;
-		}
-		const id = `${input.kind}:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-		const item = { ...input, id } as SidebarFavorite;
-		this.favorites = [...list, item].slice(0, 40);
+		if (list.some((f) => f.kind === "agent" && f.agent === agent)) return;
+		this.favorites = [...list, { id: `agent:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, kind: "agent" as const, agent }].slice(0, 40);
 		this.saveFavorites();
-		return item;
 	}
 
-	/** Updates an existing favorite shortcut in place (label, icon, code, color, or view snapshot). */
-	updateFavorite(id: string, patch: Partial<SidebarFavorite>): void {
-		const list = this.ensureCustomFavorites();
-		let changed = false;
-		this.favorites = list.map((f) => {
-			if (f.id !== id) return f;
-			changed = true;
-			return { ...f, ...patch, id: f.id, kind: f.kind } as SidebarFavorite;
-		});
-		if (changed) this.saveFavorites();
-	}
-
-	/** Removes a favorite shortcut from the rail. */
+	/** Removes a pin. */
 	removeFavorite(id: string): void {
 		const list = this.ensureCustomFavorites();
 		const next = list.filter((f) => f.id !== id);
 		if (next.length === list.length) return;
 		this.favorites = next;
 		this.saveFavorites();
-	}
-
-	/** Moves a favorite shortcut to a new position in the rail relative to `toId` (`"before"` or `"after"`). */
-	reorderFavorites(fromId: string, toId: string, edge?: "before" | "after"): void {
-		if (fromId === toId) return;
-		const list = [...this.ensureCustomFavorites()];
-		const from = list.findIndex((f) => f.id === fromId);
-		const target = list.findIndex((f) => f.id === toId);
-		if (from < 0 || target < 0) return;
-		let dest = edge === "after" ? target + 1 : target;
-		if (from < dest) dest -= 1;
-		if (dest === from) return;
-		const [moved] = list.splice(from, 1);
-		list.splice(dest, 0, moved);
-		this.favorites = list;
-		this.saveFavorites();
-	}
-
-	/** Moves a favorite up (-1) or down (+1) one slot. */
-	moveFavorite(id: string, delta: -1 | 1): void {
-		const list = [...this.ensureCustomFavorites()];
-		const idx = list.findIndex((f) => f.id === id);
-		const next = idx + delta;
-		if (idx < 0 || next < 0 || next >= list.length) return;
-		const [moved] = list.splice(idx, 1);
-		list.splice(next, 0, moved);
-		this.favorites = list;
-		this.saveFavorites();
-	}
-
-	/** Snapshot of the current sidebar view (lens, scope, folder filter, group-by, filters) for one-click saving in the `+` popover. */
-	currentViewSnapshot(): { lens: Lens; scope: string[]; folder?: string; group?: GroupBy[]; filters: Filter[]; summary: string; defaultLabel: string } {
-		const lens = this.lens;
-		const scope = [...this.scope];
-		const folder = this.folderFilter;
-		const view = this.lensView(lens, scope);
-		const group = view.group?.length ? [...view.group] : undefined;
-		const filters = [...view.filters];
-		const parts: string[] = [];
-		if (lens !== "all") parts.push(lens === "work" ? "Work" : "Automations");
-		if (scope.length === 1) parts.push(scope[0]);
-		else if (scope.length > 1) parts.push(`${scope.length} agents`);
-		if (folder) parts.push(this.projectName(folder));
-		if (group?.length) parts.push(`By ${group.join(" / ")}`);
-		if (filters.length) parts.push(filters.join(" + "));
-		const summary = parts.length ? parts.join(" · ") : "All conversations";
-		const defaultLabel = folder
-			? this.projectName(folder)
-			: filters.length
-				? filters.map((f) => f[0].toUpperCase() + f.slice(1)).join(" & ")
-				: scope.length === 1
-					? `${scope[0]} view`
-					: lens === "work"
-						? "Work"
-						: lens === "automations"
-							? "Automations"
-							: "Saved view";
-		return { lens, scope, ...(folder ? { folder } : {}), ...(group ? { group } : {}), filters, summary, defaultLabel };
-	}
-
-	/** Which favorite tile currently matches the active sidebar state, if any. */
-	activeFavoriteId(): string | undefined {
-		const list = this.resolvedFavorites();
-		const curFilters = [...this.lensView(this.lens).filters].sort().join(",");
-		const curScope = [...this.scope].sort().join(",");
-		const curGroup = this.lensView(this.lens).group?.join(",") ?? "";
-		// Check specific views first so a scoped view wins over a plain agent/folder pin.
-		for (const f of list) {
-			if (f.kind !== "view") continue;
-			if (f.lens !== this.lens) continue;
-			if ((f.folder ?? undefined) !== this.folderFilter) continue;
-			const fScope = [...(f.scope ?? [])].sort().join(",");
-			if (fScope !== curScope) continue;
-			const fFilters = [...(f.filters ?? [])].sort().join(",");
-			if (fFilters !== curFilters) continue;
-			if (f.group?.length && f.group.join(",") !== curGroup) continue;
-			return f.id;
-		}
-		if (this.lens === "all" && this.folderFilter && this.scope.length === 0 && !curFilters) {
-			const hit = list.find((f) => f.kind === "folder" && f.folder === this.folderFilter);
-			if (hit) return hit.id;
-		}
-		if (this.lens === "all" && !this.folderFilter && this.scope.length === 1 && !curFilters) {
-			const hit = list.find((f) => f.kind === "agent" && f.agent === this.scope[0]);
-			if (hit) return hit.id;
-		}
-		return undefined;
-	}
-
-	/** Activates a favorites rail tile (opens the sidebar if clicked from rail-only mode; toggles back to All when already active with sidebar open). */
-	activateFavorite(fav: SidebarFavorite): void {
-		const wasClosed = !this.sidebar;
-		if (wasClosed) {
-			this.sidebar = true;
-			if (typeof bridge.windowLayout !== "function") localStorage.setItem("pine.sidebar", "shown");
-		}
-		const already = !wasClosed && this.activeFavoriteId() === fav.id;
-		if (already) {
-			this.lens = "all";
-			this.scope = [];
-			this.folderFilter = undefined;
-			this.patchLens("all", { filters: [] }, []);
-			this.selected = new Set();
-			this.keepSidebar();
-			this.touch();
-			return;
-		}
-		if (fav.kind === "agent") {
-			this.lens = "all";
-			this.folderFilter = undefined;
-			this.scope = [fav.agent];
-			this.selected = new Set();
-			this.keepSideView();
-			this.touch();
-			return;
-		}
-		if (fav.kind === "folder") {
-			this.lens = "all";
-			this.scope = [];
-			this.folderFilter = fav.folder;
-			this.selected = new Set();
-			this.keepSideView();
-			this.touch();
-			return;
-		}
-		this.lens = fav.lens;
-		this.scope = [...(fav.scope ?? [])];
-		this.folderFilter = fav.folder;
-		const validGroup = fav.group?.length ? normalizeGroupBy(fav.lens, fav.group as GroupBy[]) : undefined;
-		const validFilters = (fav.filters ?? []).filter((f): f is Filter => (FILTERS[fav.lens] as readonly string[]).includes(f));
-		const key = viewKey(fav.lens, this.scope);
-		const prev = this.lensViews[key] ?? { filters: [] };
-		const def = [defaultGroupBy(fav.lens, this.scope)];
-		const nextGroup = validGroup?.length && !sameGroupBy(validGroup, def) ? validGroup : undefined;
-		this.lensViews = {
-			...this.lensViews,
-			[key]: {
-				...(nextGroup ? { group: nextGroup } : prev.group && !fav.group ? { group: prev.group } : {}),
-				...(prev.sort ? { sort: prev.sort } : {}),
-				filters: validFilters,
-			},
-		};
-		this.selected = new Set();
-		this.keepSidebar(true, false);
-		this.touch();
-	}
-
-	/** Full per-state status counts (`waits`, `failed`, `unread`, `working`, `queued`) for a favorites rail tile. */
-	favoriteBadge(fav: SidebarFavorite): TileStatus {
-		const m = this.sideState();
-		if (fav.kind === "agent") return this.agentTileStatus(fav.agent, undefined, m);
-		const { bySession } = this.standingMaps(m);
-		const out: TileStatus = { ...EMPTY_TILE_STATUS };
-		if (fav.kind === "folder") {
-			for (const e of this.allEntries()) {
-				const dir = e.c.worktree?.repo ?? e.c.folder;
-				if (dir !== fav.folder) continue;
-				const st = bySession.get(conversationKey(e.agent, e.c.session));
-				if (st) out[st]++;
-			}
-			return out;
-		}
-		if (fav.lens === "all") {
-			const scope = fav.scope ?? [];
-			const filters = (fav.filters ?? []) as Filter[];
-			for (const e of this.allEntries()) {
-				if (!inScope(scope, e.agent)) continue;
-				if (fav.folder && (e.c.worktree?.repo ?? e.c.folder) !== fav.folder) continue;
-				const st = bySession.get(conversationKey(e.agent, e.c.session));
-				if (filters.length && !passes(filters, e.c.pinned, st)) continue;
-				if (st) out[st]++;
-			}
-			return out;
-		}
-		if (fav.lens === "work") {
-			const counts = this.filterCounts("work");
-			return { ...EMPTY_TILE_STATUS, waits: counts.needs ?? 0, working: counts.active ?? 0 };
-		}
-		const counts = this.filterCounts("automations");
-		return { ...EMPTY_TILE_STATUS, failed: counts.errors ?? 0 };
 	}
 
 	/** Whether a pane can be drawn at all: code needs a conversation, view needs a view. */
@@ -13743,7 +11475,7 @@ export class Store extends Model {
 				this.backgrounds.set(`${agent}:${p.to}`, bg.map((j) => ({ ...j, session: p.to })));
 				this.backgroundsV++;
 			}
-			void this.refreshZones();
+			void this.refreshArchived();
 			void this.refreshTaints();
 		} else if (p.change === "remove") {
 			const key = `${agent}:${session}`;
@@ -13769,7 +11501,7 @@ export class Store extends Model {
 		else if (p.change === "nudge") return void (await this.followNudge(agent, session), this.touch());
 		else if (p.change === "taint") return void (await this.refreshTaints());
 		else if (p.change === "zone") {
-			await this.refreshZones();
+			await this.refreshArchived();
 			if (agent) void this.refreshConversations(agent);
 			return;
 		}

@@ -13,7 +13,6 @@ import { cn } from "cn";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox";
-import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
 import { api, bytesOf, type Notice } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { CodePanel, CodeTabs } from "./CodePanel.tsx";
@@ -33,7 +32,7 @@ import { Breakable, MachineList, NewAgent, Settings, ThingDialog } from "./Setti
 import { HomeFiles } from "./HomeFiles.tsx";
 import { Manual } from "./Manual.tsx";
 import { computerWord, firstScreen, isLocalHome, isPaired, isPeerHost, localHomeOf, noMachineSaid, peerHostOf } from "./machines.ts";
-import { AttentionDrawer, AttentionTrigger } from "./Attention.tsx";
+import { AttentionDrawer } from "./Attention.tsx";
 import { Palette } from "./Palette.tsx";
 import { PairConfirm } from "./Pairing.tsx";
 import { PickDialog } from "./PickDialog.tsx";
@@ -48,17 +47,14 @@ import { ConversationPreviewHoverHost } from "@/components/conversation-preview"
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
-import { ActivityRow, TileBadges } from "@/components/activity-row";
+import { TileBadges } from "@/components/tile-badges";
 import { EMPTY_TILE_STATUS, type TileStatus } from "@/standing";
 import { WhatsNew } from "@/components/whats-new";
-import { LensHeader, SidebarActivity } from "./sidebar/header.tsx";
-import { SidebarSearchField } from "./sidebar/search.tsx";
+import { SearchResults, SidebarSearchField } from "./sidebar/search.tsx";
 import { AgentListBody, AgentListTools, ConversationTitle } from "./sidebar/agent-list.tsx";
-import { FAVORITES_RAIL_WIDTH, FavoritesRail } from "./sidebar/favorites-rail.tsx";
-import { LENS_VIEW, Title } from "./sidebar/index.tsx";
 import { WorkItems } from "./sidebar/work.tsx";
 import { AutomationItems } from "./sidebar/automations.tsx";
-import { conversationItems, conversationPicked, ROW_ACTION } from "./sidebar/rows.tsx";
+import { conversationItems, conversationPicked, Title } from "./sidebar/rows.tsx";
 import { StatusMark } from "@/components/status-mark";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Kbd } from "@/components/ui/kbd";
@@ -69,7 +65,7 @@ import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarHeader, S
 import { MenuEntries } from "@/components/page-menu";
 import { ReadAloudItem } from "@/components/read-aloud-control";
 import { canShareTab, ShareChat } from "@/components/share-popover";
-import { SidebarCycleButton } from "@/components/sidebar-toggle";
+import { SidebarToggle } from "@/components/sidebar-toggle";
 import { useAnimatedPresence } from "@/hooks/use-animated-presence";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { Pulse } from "@/components/pulse";
@@ -276,16 +272,13 @@ export function Gate() {
 }
 
 // ---- the side ----------------------------------------------------------------------------------------
-export { AgentConversations, ConversationRow } from "./sidebar/index.tsx";
 
 /** Scrollable sidebar list column shared by the wide animated desktop shell, the mobile sheet, and Storybook. */
 function SidebarColumnContent() {
 	const s = useModel(store);
 	const update = s.updatePhase;
 	const older = s.service.status === "ready" && s.service.olderThan ? s.service : undefined;
-	// The list of agents stands in for the Agents lens; a search still goes through every conversation.
-	const list = s.sidebarStyle === "agents";
-	const Body = list && !s.isSearching() ? AgentListBody : LENS_VIEW[s.lens].Body;
+	const Body = s.isSearching() ? SearchResults : AgentListBody;
 	const sideScroll = useRef<HTMLDivElement>(null);
 	const sideRestored = useRef(false);
 	useEffect(() => {
@@ -347,7 +340,7 @@ function SidebarColumnContent() {
 	}, [s.opened, s.agents.length, s.conversations.size]);
 	return (
 		<div className="flex min-h-0 min-w-0 flex-1 flex-col">
-			{!list ? <SidebarHeader className="pt-0"><LensHeader /></SidebarHeader> : s.searchVisible() ? <SidebarHeader className="pt-0"><SidebarSearchField /></SidebarHeader> : null}
+			{s.searchVisible() ? <SidebarHeader className="pt-0"><SidebarSearchField /></SidebarHeader> : null}
 			<SidebarContent ref={sideScroll}>
 				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
 					<ScrollContent><Body /></ScrollContent>
@@ -371,47 +364,17 @@ function SidebarColumnContent() {
 export function Sidebar() {
 	const s = useModel(store);
 	const { isMobile } = useSidebar();
-	const calling = s.activity();
-	const header = useRef<HTMLDivElement>(null);
-	// On a Mac the sheet has a free edge on the right. In a column, activity sits beside the header controls.
-	const hintRight = isMobile && s.platform === "darwin" && calling.length > 0;
-	const activity = <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} hintRight={hintRight} noDrag={!isMobile} />;
-	const railOpen = s.favoritesRail && s.sidebarStyle !== "agents";
-	const railPresence = useAnimatedPresence(railOpen, 220);
 	return (
 		<SidebarRoot
 			collapsible={isMobile ? "offcanvas" : "none"}
 			className="w-full min-w-0 bg-transparent text-sm"
-			style={isMobile && railOpen ? ({ "--sidebar-width-mobile": "21rem" } as React.CSSProperties) : undefined}
 		>
-			{/* Shared 48px drag bar across both the favorites rail and the sidebar list: the two-line toggle button
-			    stays anchored right beside the macOS window buttons so all four cycle clicks happen in place. */}
-			<SidebarHeader ref={header} className={cn("h-12 flex-none flex-row items-center gap-1 pt-2.5 pr-2 pb-1.5 pl-window-buttons", !isMobile && "[-webkit-app-region:drag]")}>
-				<SidebarCycleButton className={cn(!isMobile && "[-webkit-app-region:no-drag]")} tooltipSide="bottom" tooltipAlign="start" />
+			<SidebarHeader className={cn("h-12 flex-none flex-row items-center gap-1 pt-2.5 pr-2 pb-1.5 pl-window-buttons", !isMobile && "[-webkit-app-region:drag]")}>
+				<SidebarToggle className={cn(!isMobile && "[-webkit-app-region:no-drag]")} tooltipSide="bottom" tooltipAlign="start" />
 				{!isMobile && <HistoryNav noDrag />}
-				{s.sidebarStyle === "agents" ? <AgentListTools /> : activity}
+				<AgentListTools />
 			</SidebarHeader>
-			<div className="flex min-h-0 min-w-0 flex-1">
-				<div
-					data-slot="favorites-rail-shell"
-					data-state={railPresence.shown ? "open" : "closed"}
-					inert={!railOpen ? true : undefined}
-					style={{ width: railPresence.shown ? FAVORITES_RAIL_WIDTH : 0 }}
-					className="flex min-h-0 flex-none overflow-hidden"
-					onTransitionEnd={railPresence.onTransitionEnd}
-				>
-					{railPresence.mounted ? (
-						<div
-							data-slot="favorites-rail-inner"
-							data-state={railPresence.shown ? "open" : "closed"}
-							className="flex min-h-0 w-[52px] flex-none"
-						>
-							<FavoritesRail mobile={isMobile} />
-						</div>
-					) : null}
-				</div>
-				<SidebarColumnContent />
-			</div>
+			<SidebarColumnContent />
 		</SidebarRoot>
 	);
 }
@@ -588,8 +551,6 @@ function AttentionButton() {
 function MachineButton() {
 	const s = useModel(store);
 	const [open, setOpen] = useState(false);
-	// Beside the list of agents this is pine's own menu.
-	const main = s.sidebarStyle === "agents";
 	const button = useRef<HTMLButtonElement>(null);
 	const state = s.service;
 	const notice = s.connectionNotice;
@@ -656,7 +617,7 @@ function MachineButton() {
 						data-phase={notice?.phase}
 						data-origin={state.status !== "ready" ? undefined : state.host && !localHome ? "remote" : state.started ? "started" : "attached"}
 						title={[text, about].filter(Boolean).join("\n")}
-						aria-label={main ? `Pine menu, ${text}` : `The pine this app uses: ${text}. Switch to another`}
+						aria-label={`Pine menu, ${text}`}
 						className={cn(
 							"@container/machine",
 							notice && (notice.phase === "offline" ? "bg-destructive/10 text-foreground hover:bg-destructive/15" : "bg-warn-soft text-foreground hover:bg-warn-soft"),
@@ -689,9 +650,9 @@ function MachineButton() {
 						text
 					)}
 				</span>
-				{notice ? null : main ? <MenuIcon className="text-faint" /> : <ChevronsUpDownIcon className="text-faint" />}
+				{notice ? null : <MenuIcon className="text-faint" />}
 			</DropdownMenuTrigger>
-			<MachineMenuContent side="top" align="start" close={() => setOpen(false)} pine={main ? <PineItems button={button} /> : undefined} />
+			<MachineMenuContent side="top" align="start" close={() => setOpen(false)} pine={<PineItems button={button} />} />
 		</DropdownMenu>
 	);
 }
@@ -808,7 +769,7 @@ export function Machines() {
 					<TooltipTrigger
 						render={
 							<SidebarMenuAction
-								className={ROW_ACTION}
+								className="top-1 right-1 size-6 after:hidden"
 								data-action="retry-connection"
 								aria-label="Retry connection"
 								onClick={() => void s.retryConnection()}
@@ -1055,13 +1016,12 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 }
 
 /** What is pine's and not one chat's, as items of a menu: the panes and pages beside the conversations, then Settings and the Manual. */
-function PineItems({ button, before, after }: { button: RefObject<HTMLButtonElement | null>; before?: ReactNode; after?: ReactNode }) {
+function PineItems({ button }: { button: RefObject<HTMLButtonElement | null> }) {
 	const s = useModel(store);
 	const waiting = s.waitingForDaemon;
 	return (
 		<>
 			<DropdownMenuGroup>
-				{before}
 				{s.hasView ? (
 					<DropdownMenuCheckboxItem data-window-menu="view" data-toggle="view" checked={s.shown("view")} closeOnClick onCheckedChange={() => s.toggle("view")}>
 						<RadarIcon />
@@ -1069,13 +1029,6 @@ function PineItems({ button, before, after }: { button: RefObject<HTMLButtonElem
 						<DropdownMenuShortcut>{shortcut("⇧⌘O")}</DropdownMenuShortcut>
 					</DropdownMenuCheckboxItem>
 				) : null}
-				{s.sidebarStyle === "agents" ? null : (
-					<DropdownMenuCheckboxItem data-window-menu="attention" data-toggle="attention" checked={s.attentionOpen} disabled={waiting} closeOnClick onCheckedChange={() => s.toggleAttention()}>
-						<BellIcon />
-						Attention
-						<DropdownMenuShortcut>{shortcut("⇧⌘N")}</DropdownMenuShortcut>
-					</DropdownMenuCheckboxItem>
-				)}
 				<DropdownMenuItem data-window-menu="events" disabled={waiting} onClick={() => void s.openEvents()}>
 					<AudioLinesIcon />
 					Events
@@ -1085,7 +1038,6 @@ function PineItems({ button, before, after }: { button: RefObject<HTMLButtonElem
 					<FolderTreeIcon />
 					Files
 				</DropdownMenuItem>
-				{after}
 			</DropdownMenuGroup>
 			<DropdownMenuSeparator />
 			<DropdownMenuGroup>
@@ -1138,18 +1090,6 @@ function PanelButton() {
 	);
 }
 
-/** Shows and hides the panel, which is of the conversation in front. */
-function CodeItem() {
-	const s = useModel(store);
-	return (
-		<DropdownMenuCheckboxItem data-window-menu="code" data-toggle="code" checked={s.shown("code")} disabled={!s.codeTab} closeOnClick onCheckedChange={() => s.toggle("code")}>
-			<CodeXmlIcon />
-			Panel
-			<DropdownMenuShortcut>{shortcut("⌥⌘B")}</DropdownMenuShortcut>
-		</DropdownMenuCheckboxItem>
-	);
-}
-
 /**
  * The menu at the right of the title bar. Beside the list of agents it is the chat's: sharing it, and what its row in
  * a list offers, with Attention's and the panel's own buttons before it; what is pine's is in the menu at the foot of the side bar (`MachineButton`).
@@ -1162,18 +1102,17 @@ function WindowControls() {
 	// The chat being shared keeps its popover. It opens once the menu is gone, which hands the focus back to the button.
 	const [sharing, setSharing] = useState<Tab>();
 	const next = useRef<Tab>(undefined);
-	const ofChat = s.sidebarStyle === "agents";
 	const talk = s.active?.kind === "chat" || s.active?.kind === "peer-chat" ? s.active : undefined;
-	const row = ofChat && talk && !talk.isDraft ? s.conversationRow(talk.agent, talk.session) : undefined;
-	const label = ofChat ? "Chat menu" : "Menu";
+	const row = talk && !talk.isDraft ? s.conversationRow(talk.agent, talk.session) : undefined;
+	const label = "Chat menu";
 	const share = (
 		<DropdownMenuItem data-window-menu="share" disabled={waiting || !canShareTab(front)} onClick={() => (next.current = front)}>
 			<RadioIcon />
 			Share chat…
 		</DropdownMenuItem>
 	);
-	const buttons = ofChat ? <><AttentionButton />{s.codeTab ? <PanelButton /> : null}</> : null;
-	if (ofChat && !talk) return buttons;
+	const buttons = <><AttentionButton />{s.codeTab ? <PanelButton /> : null}</>;
+	if (!talk) return buttons;
 	return (
 		<div className="relative flex shrink-0">
 			{buttons}
@@ -1186,22 +1125,18 @@ function WindowControls() {
 			>
 				<HoverTooltip>
 					<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={trigger} variant="ghost" size="icon-sm" className="shrink-0 [-webkit-app-region:no-drag]" data-slot="window-menu" aria-label={label} />} />}>
-						{ofChat ? <EllipsisIcon /> : <MenuIcon />}
+						<EllipsisIcon />
 					</TooltipTrigger>
 					<TooltipContent side="bottom">{label}</TooltipContent>
 				</HoverTooltip>
 				<DropdownMenuContent align="end" className="w-fit min-w-52">
-					{ofChat ? (
+					<DropdownMenuGroup>{share}{talk ? <ReadAloudItem tab={talk} /> : null}</DropdownMenuGroup>
+					{row && talk ? (
 						<>
-							<DropdownMenuGroup>{share}{talk ? <ReadAloudItem tab={talk} /> : null}</DropdownMenuGroup>
-							{row && talk ? (
-								<>
-									<DropdownMenuSeparator />
-									<MenuEntries items={conversationItems(row, talk.agent).filter((i) => !NOT_IN_FRONT.has(i.id))} onPick={(id) => void conversationPicked(talk.agent, row, id)} />
-								</>
-							) : null}
+							<DropdownMenuSeparator />
+							<MenuEntries items={conversationItems(row, talk.agent).filter((i) => !NOT_IN_FRONT.has(i.id))} onPick={(id) => void conversationPicked(talk.agent, row, id)} />
 						</>
-					) : <PineItems button={trigger} before={<CodeItem />} after={share} />}
+					) : null}
 				</DropdownMenuContent>
 			</DropdownMenu>
 			{sharing ? <ShareChat key={sharing.key} tab={sharing} open onOpenChange={(open) => open || setSharing(undefined)} anchor={trigger} /> : null}
@@ -1210,7 +1145,7 @@ function WindowControls() {
 }
 
 /** Of a conversation's row menu, what says nothing for the one in front: to open it, or what only the full side bar shows. */
-const NOT_IN_FRONT = new Set(["open", "select", "zone"]);
+const NOT_IN_FRONT = new Set(["open"]);
 
 /** A history entry's name as text, for the history list's search: matches what `NavEntryFace` shows. */
 function navEntryLabel(entry: NavEntry): string {
@@ -1432,7 +1367,7 @@ function HistoryNav({ noDrag, className }: { noDrag?: boolean; className?: strin
 function NewConversationButton({ group, disabled, noDrag }: { group?: string; disabled?: boolean; noDrag?: boolean }) {
 	const s = store;
 	const front = group ? s.tabOf(dock.findGroup(s.dock, group)?.front) : s.active;
-	const agent = s.soleAgent()?.id ?? (front && (front.kind === "chat" || front.kind === "task") && s.agent(front.agent) ? front.agent : undefined);
+	const agent = front && (front.kind === "chat" || front.kind === "task") && s.agent(front.agent) ? front.agent : undefined;
 	const say = agent ? `New conversation with ${agent}` : "New conversation";
 	return <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" disabled={disabled} className={cn("shrink-0 text-muted-foreground", noDrag && "[-webkit-app-region:no-drag]")} onClick={() => (group && s.focusGroup(group), void s.newConversation())} aria-label={say} />}><PlusIcon /></TooltipTrigger><TooltipContent side="bottom">{say}<Kbd>{shortcut("⌘T")}</Kbd></TooltipContent></HoverTooltip>;
 }
@@ -1455,31 +1390,6 @@ function tabLabel(item: string): string {
 	}
 	if (tab.kind === "peer-chat") return `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}`;
 	return !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}`;
-}
-
-/**
- * The list of a row's tabs, after its last tab, before the new conversation's button: stock's combobox in a popup, a
- * search over the tabs' names above every tab, the one in front checked, so that a tab the row has scrolled out of
- * sight is a few letters away. Beside the new conversation's button while the row has two tabs or more: after the
- * tabs, it moves none of them when it comes or goes. No shortcut of its own: ⇧⌘A, the browsers' key for it, attaches
- * files here, and the palette (⌘K) finds any tab by name.
- */
-function TabListButton({ items, front, noDrag }: { items: string[]; front?: string; noDrag?: boolean }) {
-	const say = "Search the tabs";
-	return (
-		<Combobox<string> items={items} autoHighlight value={front ?? null} onValueChange={(item) => void (item && store.front(item))} itemToStringLabel={tabLabel}>
-			<HoverTooltip>
-				<TooltipTrigger render={<ComboboxPrimitive.Trigger render={<Button variant="ghost" size="icon-xs" data-slot="tab-list" className={cn("shrink-0 text-muted-foreground", noDrag && "[-webkit-app-region:no-drag]")} aria-label={say} />} />}><ChevronDownIcon /></TooltipTrigger>
-				<TooltipContent side="bottom">{say}</TooltipContent>
-			</HoverTooltip>
-			<ComboboxContent align="end" className="w-72">
-				{/* Stock means no ring in a combobox's popup, where the search always has the keyboard, but its focus-visible ring wins. */}
-				<ComboboxInput showTrigger={false} placeholder="Search tabs" className="has-[[data-slot=input-group-control]:focus-visible]:border-input/30 has-[[data-slot=input-group-control]:focus-visible]:ring-0" />
-				<ComboboxEmpty>No tab by that name.</ComboboxEmpty>
-				<ComboboxList>{(item: string) => <ComboboxItem key={item} value={item} data-item={item}><TabFace item={item} /></ComboboxItem>}</ComboboxList>
-			</ComboboxContent>
-		</Combobox>
-	);
 }
 
 /**
@@ -1574,7 +1484,7 @@ function Tabbed({ items, group, front, noDrag }: { items: string[]; group?: stri
 	const last = useRef<string>(undefined);
 	const talks = items.filter((i) => ["chat", "peer-chat"].includes(s.tabOf(i)?.kind ?? ""));
 	if (front && talks.includes(front)) last.current = front;
-	if (s.sidebarStyle !== "agents" || !talks.length) return <TabRow items={items} group={group} front={front} noDrag={noDrag} />;
+	if (!talks.length) return <TabRow items={items} group={group} front={front} noDrag={noDrag} />;
 	const shown = last.current && talks.includes(last.current) ? last.current : talks[0];
 	const others = items.filter((i) => !talks.includes(i));
 	return (
@@ -1589,7 +1499,7 @@ function Tabbed({ items, group, front, noDrag }: { items: string[]; group?: stri
 /** Whether a row holds the code panel and nothing else, beside the list of agents: its tabs are then the row's own, not a second row under one tab. */
 const codeAlone = (items: string[]): boolean => {
 	const shown = items.filter((i) => paneOf(i) !== "view" || store.hasView);
-	return store.sidebarStyle === "agents" && store.codeTab !== undefined && shown.length === 1 && paneOf(shown[0]) === "code";
+	return store.codeTab !== undefined && shown.length === 1 && paneOf(shown[0]) === "code";
 };
 
 /** The panel's tabs as a row's own. What they show is of the conversation in front. Over a sheet, which covers the button that closes it (`PanelButton`), with a Close. */
@@ -1621,10 +1531,8 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 	const topLeft = sides.top && sides.left;
 	const lead = topLeft && !column;
 	const tail = sides.top && sides.right;
-	// Agents are only in the side bar where it lists them.
-	const calling = s.sidebarStyle === "agents" ? [] : s.activity();
 	const leadPresence = useAnimatedPresence(lead, 220, "grid-template-columns");
-	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
+	const hasLeadItems = leadPresence.mounted && (s.connecting || s.service.status !== "ready" || !s.connected);
 	// The tab list's button and the new conversation's go together, side by side without the bar's gap, on a row that
 	// holds a conversation: a row of the panes alone (two tabs at most) has neither, an empty row only the new conversation's.
 	const talks = items.some((i) => !paneOf(i));
@@ -1642,7 +1550,7 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 			style={topLeft && leadPadding !== undefined ? { marginLeft: leadPadding } : undefined}
 			className={cn("@container/title flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && leadPadding === undefined && "pl-[calc(var(--spacing-window-buttons)-6px)]", tail && s.platform !== "darwin" && !drawer && "pr-window-controls")}
 		>
-			{lead && leadPadding === undefined ? <SidebarCycleButton className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" /> : null}
+			{lead && leadPadding === undefined ? <SidebarToggle className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" /> : null}
 			{lead && leadPadding === undefined ? <HistoryNav noDrag /> : null}
 			{topLeft && leadPadding !== undefined ? (
 				hasLeadItems ? (
@@ -1656,7 +1564,6 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 					>
 						<div className="flex items-center gap-1 pr-1">
 							<ConnectionStatusButton />
-							<ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" className={items.length ? "@max-sm/title:hidden" : undefined} noDrag />
 							{s.connecting ? <ConnectingPill /> : null}
 						</div>
 					</div>
@@ -1664,22 +1571,15 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 			) : (
 				<>
 					{lead ? <ConnectionStatusButton /> : null}
-					{lead ? <ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" className={items.length ? "@max-sm/title:hidden" : undefined} noDrag /> : null}
 					{lead && s.connecting ? <ConnectingPill /> : null}
 				</>
 			)}
 			{codeAlone(items) ? <CodeBar group={g.id} noDrag={sides.top} /> : <Tabbed items={items} group={g.id} front={g.front} noDrag={sides.top} />}
-			{talks || !items.length ? (
-				<div className="flex shrink-0 items-center">
-					{talks && items.length > 1 && s.sidebarStyle !== "agents" ? <TabListButton items={items} front={g.front} noDrag={sides.top} /> : null}
-					{talks && s.sidebarStyle === "agents" ? null : <NewConversationButton group={g.id} disabled={s.loadingWorkspace} noDrag={sides.top} />}
-				</div>
-			) : null}
+			{items.length ? null : <NewConversationButton group={g.id} disabled={s.loadingWorkspace} noDrag={sides.top} />}
 			{/* Fill remaining top-row bar space as a drag handle without reserving a fixed gap when tabs overflow. */}
 			{tail ? (
 				<>
 					<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
-					{s.sidebarStyle === "agents" ? null : <AttentionTrigger noDrag />}
 					<WindowControls />
 				</>
 			) : sides.top ? (
@@ -1696,10 +1596,8 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 	useMediaQuery(ROOM);
 	const { isMobile } = useSidebar();
 	const column = columnShown !== undefined ? columnShown : (s.sidebar && !isMobile);
-	// Agents are only in the side bar where it lists them.
-	const calling = s.sidebarStyle === "agents" ? [] : s.activity();
 	const leadPresence = useAnimatedPresence(!column, 220, "grid-template-columns");
-	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
+	const hasLeadItems = leadPresence.mounted && (s.connecting || s.service.status !== "ready" || !s.connected);
 	// This row runs to the window's edge, the pane's frame below stops `pr-1.5` short of it: the last control ends on that
 	// frame's edge, and the first tab starts the tab list's own 3px inside its other, as in a group's bar.
 	return (
@@ -1711,7 +1609,7 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 			style={pinnedChrome && leadPadding !== undefined ? { marginLeft: leadPadding } : undefined}
 			className={cn("@container/title flex h-12 flex-none items-center gap-1 pt-2.5 pb-1.5 text-sm [-webkit-app-region:drag]", s.platform === "darwin" ? "pr-1.5" : "pr-window-controls", !pinnedChrome && !column && "pl-window-buttons")}
 		>
-			{pinnedChrome || column ? null : <SidebarCycleButton className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" />}
+			{pinnedChrome || column ? null : <SidebarToggle className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" />}
 			{pinnedChrome || column ? null : <HistoryNav noDrag />}
 			{pinnedChrome ? (
 				hasLeadItems ? (
@@ -1725,7 +1623,6 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 					>
 						<div className="flex items-center gap-1 pr-1">
 							<ConnectionStatusButton />
-							<ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={76} align="start" className={s.tabs.length ? "@max-sm/title:hidden" : undefined} noDrag />
 							{s.connecting ? <ConnectingPill /> : null}
 						</div>
 					</div>
@@ -1733,18 +1630,12 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 			) : (
 				<>
 					{column ? null : <ConnectionStatusButton />}
-					{/* When native window buttons take most of the bar, activity is still in the sidebar. */}
-					{column ? null : <ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={76} align="start" className={s.tabs.length ? "@max-sm/title:hidden" : undefined} noDrag />}
 					{!column && s.connecting ? <ConnectingPill /> : null}
 				</>
 			)}
 			<Tabbed items={s.ordered.map((t) => t.item)} front={s.active?.item} noDrag />
-			<div className="flex shrink-0 items-center">
-				{s.ordered.length > 1 && s.sidebarStyle !== "agents" ? <TabListButton items={s.ordered.map((t) => t.item)} front={s.active?.item} noDrag /> : null}
-				{s.sidebarStyle === "agents" && s.tabs.length ? null : <NewConversationButton disabled={s.loadingWorkspace} noDrag />}
-			</div>
+			{s.tabs.length ? null : <NewConversationButton disabled={s.loadingWorkspace} noDrag />}
 			<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
-			{s.sidebarStyle === "agents" ? null : <AttentionTrigger noDrag />}
 			<WindowControls />
 		</header>
 	);
@@ -1940,24 +1831,16 @@ function Edge({ h, next }: { h: dock.Handle; next?: string }) {
  */
 function DockArea({
 	column,
-	railOnly,
 	narrow = false,
 	columnShown = column,
-	railShown = false,
 	resizing = false,
 }: {
 	column: boolean;
-	railOnly: boolean;
 	narrow?: boolean;
 	columnShown?: boolean;
-	railShown?: boolean;
 	resizing?: boolean;
 }) {
 	const s = useModel(store);
-	const { isMobile, openMobile, setOpenMobile } = useSidebar();
-	// In wide mode the favorites rail lives in the unified left sidebar shell; only narrow mode hosts a standalone rail here.
-	const showRail = narrow && railOnly && !(isMobile && openMobile);
-	const mobileRail = useAnimatedPresence(showRail, 220);
 	// Drawn again when the window crosses the width where the groups give way to one tab at a time and the panes to sheets (`store.sheets`).
 	useMediaQuery(ROOM);
 	const [room, setRoom] = useState<{ width: number; height: number }>();
@@ -1998,7 +1881,7 @@ function DockArea({
 	// drawer alternate between sheet and column. Never rewrite the saved tree for a smaller window.
 	const tree = s.tabs.length ? s.dock : NONE;
 	const groups = dock.groupsOf(tree);
-	const leftInset = narrow ? (showRail ? FAVORITES_RAIL_WIDTH : GAP) : 0;
+	const leftInset = narrow ? GAP : 0;
 	const gutter = leftInset + GAP;
 	// Leave a compact composer and readable transcript under each bar, even in a stack.
 	const unit = rem();
@@ -2023,7 +1906,7 @@ function DockArea({
 	}));
 	const dragging = !sheets && (s.dragging !== undefined || s.tabDragIn);
 	const leadPadding = !narrow
-		? (columnShown ? "0px" : railShown ? "calc(var(--spacing-window-buttons) + 5.25rem - 52px)" : "calc(var(--spacing-window-buttons) + 5.25rem - 6px)")
+		? (columnShown ? "0px" : "calc(var(--spacing-window-buttons) + 5.25rem - 6px)")
 		: undefined;
 	/** Where a group's body lies: under its bar. */
 	const bodyOf = (id: string): dock.Rect | undefined => {
@@ -2067,32 +1950,11 @@ function DockArea({
 					);
 				})
 			) : null}
-			{narrow ? (
-				<div
-					data-slot="favorites-rail-shell"
-					data-state={mobileRail.shown ? "open" : "closed"}
-					inert={!showRail ? true : undefined}
-					style={{ width: mobileRail.shown ? FAVORITES_RAIL_WIDTH : 0 }}
-					className="absolute top-12 bottom-0 left-0 flex overflow-hidden"
-					onTransitionEnd={mobileRail.onTransitionEnd}
-				>
-					{mobileRail.mounted ? (
-						<div
-							data-slot="favorites-rail-inner"
-							data-state={mobileRail.shown ? "open" : "closed"}
-							className="flex min-h-0 w-[52px] flex-none"
-						>
-							<FavoritesRail standalone onActivate={() => isMobile && setOpenMobile(true)} />
-						</div>
-					) : null}
-				</div>
-			) : null}
 			{bodies.map((b) => (
 				<div
 					key={b.key}
 					id={!sheets ? (b.item === PANE.code ? "code-panel" : b.item === PANE.view ? "view-panel" : undefined) : undefined}
 					data-slot={sheets ? "room" : "group-body"}
-					data-rail-animated={sheets && narrow ? "" : undefined}
 					data-group={b.g?.id}
 					data-index={b.g ? groups.indexOf(b.g) : undefined}
 					data-edges={b.g && at ? (["top", "left", "right", "bottom"] as const).filter((e) => at.sides.get(b.g!.id)?.[e]).join(" ") : undefined}
@@ -2105,7 +1967,7 @@ function DockArea({
 							: b.rect
 								? { left: b.rect.x, top: b.rect.y, width: b.rect.width, height: b.rect.height }
 								: narrow
-									? { paddingLeft: mobileRail.shown ? FAVORITES_RAIL_WIDTH : GAP }
+									? { paddingLeft: GAP }
 									: undefined
 					}
 					// A click into a group brings its tab to the front of the window. Not a focus: a conversation that comes
@@ -2147,26 +2009,8 @@ function DockArea({
 function SidebarSignals() {
 	const s = useModel(store);
 	const { isMobile, openMobile, setOpenMobile } = useSidebar();
-	// The menu's Toggle Sidebar (⌘B) follows the same 4-step cycle as clicking the sidebar button.
-	useSignal("sidebar", () => {
-		if (!isMobile) {
-			s.cycleSidebar();
-			return;
-		}
-		const state = s.sidebarCycleState(openMobile);
-		if (state === 0) {
-			s.setFavoritesRail(false);
-			setOpenMobile(true);
-		} else if (state === 1) {
-			s.setFavoritesRail(true);
-		} else if (state === 2) {
-			s.setFavoritesRail(true);
-			setOpenMobile(false);
-		} else {
-			s.setFavoritesRail(false);
-			setOpenMobile(false);
-		}
-	});
+	// The menu's Toggle Sidebar (⌘B).
+	useSignal("sidebar", () => (isMobile ? setOpenMobile(!openMobile) : s.toggleSidebar()));
 	// The sheet of a narrow window is put away once another tab comes to the front (from the sheet, the palette,
 	// a menu), and when the window gets wide. A click on the conversation already in front puts it away too (ConversationRow).
 	useEffect(() => setOpenMobile(false), [s.active?.id, isMobile, setOpenMobile]);
@@ -2406,12 +2250,10 @@ function saveSideWidth(px: number) {
 
 /**
  * Wide-window workspace layout: pins the sidebar toggle and history arrows at top-left so they never move or
- * duplicate across all four cycle states, and smoothly animates the favorites icon rail (`0 ↔ 52px`) and
- * left sidebar column (`0 ↔ sideWidth`) in lockstep with the main dock area.
+ * duplicate, and smoothly animates the sidebar column (`0 ↔ sideWidth`) in lockstep with the main dock area.
  */
 function DesktopWorkspaceLayout() {
 	const s = useModel(store);
-	const calling = s.activity();
 	const shellRef = useRef<HTMLDivElement>(null);
 	const [shellWidth, setShellWidth] = useState(0);
 	useLayoutEffect(() => {
@@ -2425,9 +2267,7 @@ function DesktopWorkspaceLayout() {
 	}, []);
 
 	const column = s.sidebar;
-	const rail = s.favoritesRail && s.sidebarStyle !== "agents";
 	const columnPresence = useAnimatedPresence(column, 220);
-	const railPresence = useAnimatedPresence(rail, 220);
 
 	const savedSideWidth = Math.min(SIDE_MAX, Math.max(SIDE_MIN, s.widthOf("sidebar") ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH)));
 	const [preferredWidth, setPreferredWidth] = useState(savedSideWidth);
@@ -2437,8 +2277,7 @@ function DesktopWorkspaceLayout() {
 		setPreferredWidth(savedSideWidth);
 	}
 	const [resizing, setResizing] = useState(false);
-	const railExtra = rail ? FAVORITES_RAIL_WIDTH : 0;
-	const maxAllowed = shellWidth > 0 ? Math.min(SIDE_MAX, Math.max(SIDE_MIN, Math.floor(shellWidth - railExtra - MAIN_MIN))) : SIDE_MAX;
+	const maxAllowed = shellWidth > 0 ? Math.min(SIDE_MAX, Math.max(SIDE_MIN, Math.floor(shellWidth - MAIN_MIN))) : SIDE_MAX;
 	const sideWidth = Math.min(maxAllowed, Math.max(SIDE_MIN, preferredWidth));
 
 	const commitSideWidth = (px: number) => {
@@ -2448,9 +2287,7 @@ function DesktopWorkspaceLayout() {
 		saveSideWidth(clamped);
 	};
 
-	const leftShellWidth = columnPresence.shown
-		? (railPresence.shown ? FAVORITES_RAIL_WIDTH + sideWidth : sideWidth)
-		: (railPresence.shown ? FAVORITES_RAIL_WIDTH : GAP);
+	const leftShellWidth = columnPresence.shown ? sideWidth : GAP;
 
 	const drag = useRef<{ pointer: number; startX: number; startWidth: number; width: number }>(undefined);
 	const onResizeMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -2475,12 +2312,11 @@ function DesktopWorkspaceLayout() {
 				data-slot="sidebar-shell"
 				data-sidebar={columnPresence.mounted ? "sidebar" : undefined}
 				data-sidebar-open={columnPresence.shown || undefined}
-				data-rail-open={railPresence.shown || undefined}
 				data-resizing={resizing || undefined}
 				style={{ width: leftShellWidth }}
 				className="relative flex h-full flex-none flex-col overflow-hidden bg-transparent text-sm text-sidebar-foreground"
 			>
-				{/* Shared 48px top cap across the rail + sidebar list. Only the area to the right of the pinned controls
+				{/* Shared 48px top cap over the sidebar list. Only the area to the right of the pinned controls
 				    carries `-webkit-app-region: drag`, so Electron never maps the sidebar toggle or history arrows as draggable. */}
 				<div
 					data-slot={columnPresence.mounted ? "sidebar-header" : undefined}
@@ -2493,31 +2329,12 @@ function DesktopWorkspaceLayout() {
 							inert={!column ? true : undefined}
 							className="ml-[calc(var(--spacing-window-buttons)+5.25rem)] flex h-full min-w-0 flex-1 items-center pt-2.5 pb-1.5 [-webkit-app-region:drag]"
 						>
-							{s.sidebarStyle === "agents" ? <AgentListTools /> : <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} noDrag />}
+							<AgentListTools />
 						</div>
 					) : null}
 				</div>
 
 				<div className="flex min-h-0 min-w-0 flex-1">
-					<div
-						data-slot="favorites-rail-shell"
-						data-state={railPresence.shown ? "open" : "closed"}
-						inert={!rail ? true : undefined}
-						style={{ width: railPresence.shown ? FAVORITES_RAIL_WIDTH : 0 }}
-						className="flex min-h-0 flex-none overflow-hidden"
-						onTransitionEnd={railPresence.onTransitionEnd}
-					>
-						{railPresence.mounted ? (
-							<div
-								data-slot="favorites-rail-inner"
-								data-state={railPresence.shown ? "open" : "closed"}
-								className="flex min-h-0 w-[52px] flex-none"
-							>
-								<FavoritesRail standalone={!column} />
-							</div>
-						) : null}
-					</div>
-
 					<div
 						data-slot="sidebar-list-shell"
 						data-state={columnPresence.shown ? "open" : "closed"}
@@ -2584,10 +2401,8 @@ function DesktopWorkspaceLayout() {
 				<SidebarSignals />
 				<DockArea
 					column={column}
-					railOnly={!column && rail}
 					narrow={false}
 					columnShown={columnPresence.shown}
-					railShown={railPresence.shown}
 					resizing={resizing}
 				/>
 			</div>
@@ -2598,7 +2413,7 @@ function DesktopWorkspaceLayout() {
 				data-slot="window-leading-controls"
 				className="absolute top-2.5 left-window-buttons z-20 flex h-8 items-center gap-1 [-webkit-app-region:no-drag]"
 			>
-				<SidebarCycleButton className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" />
+				<SidebarToggle className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" />
 				<HistoryNav noDrag />
 			</div>
 		</div>
@@ -2764,16 +2579,16 @@ function OwnerApp() {
 			{!showWorkspace ? (
 				<Gate />
 			) : (
-				// The stock provider follows the model: its own ⌘B, where the page gets the key before the menu, cycles
-				// through closed → sidebar → sidebar + favorites rail → favorites rail only → closed. Its height is the window's (h-full),
+				// The stock provider follows the model: its own ⌘B, where the page gets the key before the menu,
+				// shows and hides the side bar. Its height is the window\'s (h-full),
 				// not the stock min-h-svh: on a phone the page ends above the home indicator and the keyboard, short of the screen.
-				<SidebarProvider className="min-h-0" open={s.sidebar} onOpenChange={() => s.cycleSidebar()}>
+				<SidebarProvider className="min-h-0" open={s.sidebar} onOpenChange={() => s.toggleSidebar()}>
 					{narrow ? (
 						<>
 							<Sidebar />
 							<div id="main" className="flex min-h-0 min-w-0 flex-1">
 								<SidebarSignals />
-								<DockArea column={false} railOnly={s.favoritesRail && s.sidebarStyle !== "agents"} narrow />
+								<DockArea column={false} narrow />
 							</div>
 						</>
 					) : (
