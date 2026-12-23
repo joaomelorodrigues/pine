@@ -70,14 +70,9 @@ function approvalRowLabel(req: Approval): string {
 	return oneLine(approvalAsk(req));
 }
 
+/** The one mark that stays on the heading: the request may come from what the agent read. The tool and "critical" are under "Technical details". */
 function ApprovalMarks({ req }: { req: Approval }) {
-	return (
-		<>
-			<Badge variant="secondary" className="h-auto min-h-5 max-w-full py-0 whitespace-normal wrap-anywhere">{req.tool}</Badge>
-			{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
-			{req.tainted ? <Badge variant="destructive" data-mark="tainted">after outside content</Badge> : null}
-		</>
-	);
+	return req.tainted ? <Badge variant="destructive" data-mark="tainted">after outside content</Badge> : null;
 }
 
 /** Short muted preview shown on a collapsed rail row when the row is not expanded. */

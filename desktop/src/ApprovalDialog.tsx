@@ -1,6 +1,7 @@
 import { cn } from "cn";
 import { ChevronDownIcon } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockLine } from "@/components/ui/code-block";
@@ -142,6 +143,10 @@ export function ApprovalSections({
 				</CollapsibleTrigger>
 				<CollapsibleContent>
 					<CardContent className="flex flex-col gap-2.5 pt-1 pb-3 text-xs text-muted-foreground">
+						<div className="flex flex-wrap gap-1">
+							<Badge variant="secondary" className="h-auto min-h-5 max-w-full py-0 whitespace-normal wrap-anywhere">{req.tool}</Badge>
+							{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
+						</div>
 						{details.code ? <ApprovalCodeBlock text={details.code} /> : null}
 						{details.more ? (
 							<div className="flex flex-col gap-1.5">
