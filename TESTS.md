@@ -18,11 +18,11 @@ at all than brittle or flaky tests:
 
 - **Default to zero new tests.** Verify your changes by running the existing suite (`npm run check`,
   `npm run test:rules`, `npm test`, `npm run desktop:test`).
-- **Pre-merge E2E proof in `.scratch/` (mandatory, never committed):** proofs over committed test
-  bloat. Every behavioral PR must be proven end-to-end locally in `.scratch/` against the real
-  running system before marking ready or merging, summarized in PR `## Evidence`, and deleted
-  before committing (keep `.scratch/<feature>/` specs/tickets untouched). Pure docs/comment/config
-  PRs note `no-runtime-change`.
+- **Throwaway E2E verification in `.scratch/` (encouraged, never run unprompted, never committed):**
+  proofs over committed test bloat. For behavioral changes not yet verified against the running
+  system, offer to run a quick throwaway `.scratch/` E2E proof right before marking a PR ready for
+  review (or declaring the change ready to merge) — never launch one behind the owner's back, and
+  delete the script before committing (keep `.scratch/<feature>/` specs/tickets untouched).
 - **When a test IS explicitly requested (or required for a security invariant):** write very few,
   focused **pure unit tests** only — calling deterministic functions directly with no daemon, no
   subprocess, no UI, and no network. Assert **observable behaviour** (state transitions, edge cases,
@@ -34,18 +34,20 @@ at all than brittle or flaky tests:
   To test time-dependent logic (debounce, TTL, backoff, timeouts), inject a clock or extract a pure
   function `(state, now) => nextState`.
 
-### Pre-merge end-to-end proof (`.scratch/`)
+### End-to-end verification in `.scratch/`
 
-Instead of committing unsolicited unit, functional, or UI tests, prove every behavioral PR against
-the real running system right before marking ready or merging:
+Instead of committing unsolicited unit, functional, or UI tests, verify behavioral changes against
+the real running system when helpful — and offer a quick throwaway proof before marking a PR ready
+for review (never before intermediate commits or draft PRs, and never unprompted):
 
 - **Run against the real system:** write an ephemeral script in `.scratch/` exercising the actual
   runtime path — isolated Pine B daemon + Desktop preview/Electron via `pine-driver`, real CLI,
   real HTTP/MCP endpoint, or mobile path as applicable.
-- **Cover every touched user-facing flow:** use real assertions on observable outcomes, and assert
+- **Cover touched user-facing flows:** use real assertions on observable outcomes, and assert
   zero console or page errors for UI changes.
-- **Record in PR `## Evidence`:** paste the concise list of verified scenarios and their results
-  into the PR body (`no-runtime-change` for pure docs, comment, or config-only PRs).
+- **Update PR `## Evidence`:** replace the `Not verified end-to-end yet` warning in the PR template
+  with the concise list of verified scenarios and results (leave the warning if unverified; remove
+  it for non-behavioral changes).
 - **Delete before committing:** remove the `.scratch/` proof script once verified so zero
   throwaway code lands in git (`.scratch/` is gitignored; leave `.scratch/<feature>/` specs and
   tickets untouched).

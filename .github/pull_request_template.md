@@ -18,7 +18,10 @@ to opt a reel out of release notes. Remove this section for non-visual PRs.
 
 ## Evidence
 
-<!-- Commands run and results (`npm run check`, `npm test`, `npm run desktop:test`), plus concise pre-merge `.scratch/` end-to-end proof scenarios and results (or `no-runtime-change` for pure docs/comment/config PRs). -->
+> [!WARNING]
+> **Not verified end-to-end yet.** Replace this notice with what you verified in real execution (manual check, smoke run, or throwaway `.scratch/` proof), or remove it for non-behavioral changes.
+
+<!-- Commands run and results (e.g. `npm run check`, `npm test`, `npm run desktop:test`). -->
 
 ## Merge Danger
 
