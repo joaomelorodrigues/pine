@@ -1,5 +1,5 @@
 // Development: the page from Vite's server (it reloads as you edit), the main process built once.
-// The page is served at this checkout's own port (scripts/launch-json.mjs; $PORT wins, and the next
+// The page is served at this checkout's own port (scripts/ports.mjs; $PORT wins, and the next
 // free one is taken when it is in use). Electron, and the daemon it started, end with this process,
 // and this process ends with whatever started it (scripts/leash.mjs).
 //   npm run dev
@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { createServer } from "vite";
 import { buildMain } from "./build.mjs";
-import { ports } from "./launch-json.mjs";
+import { ports } from "./ports.mjs";
 import { whenParentGone } from "./leash.mjs";
 import { devElectron } from "./dev-electron.mjs";
 

@@ -14,7 +14,7 @@ All generic mockup rules — rendering real app chrome, `xray-artboard snapshot`
 Restore the pinned `ui-mockup` skill from `skills-lock.json` if it is not installed locally yet (gitignored so it stays out of git):
 
 ```bash
-[ -d .agents/skills/ui-mockup ] || npx --yes skills install --frozen-lockfile -a universal -a claude-code
+[ -d .agents/skills/ui-mockup ] || npx --yes skills install --frozen-lockfile -a universal
 ```
 
 Read `.agents/skills/ui-mockup/SKILL.md` and follow its workflow.

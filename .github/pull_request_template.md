@@ -30,5 +30,5 @@ to opt a reel out of release notes. Remove this section for non-visual PRs.
 <!--
 Replace this section with the output of `/branchstat --md` (or run
 `bash .agents/skills/branchstat/branchstat.sh --md` after restoring pinned skills with
-`npx --yes skills install --frozen-lockfile -a universal -a claude-code`).
+`npx --yes skills install --frozen-lockfile -a universal`).
 -->

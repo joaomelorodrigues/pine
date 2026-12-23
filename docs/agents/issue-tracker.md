@@ -1,6 +1,6 @@
 # Issue tracker: Local Markdown
 
-Issues and specs for this repo live as markdown files in `.scratch/`, which is gitignored: each contributor keeps their own, on their own machine. Every worktree Claude Code makes links `.scratch/` to the main checkout's (`worktree.symlinkDirectories` in `.claude/settings.json`), so all sessions share one tracker.
+Issues and specs for this repo live as markdown files in `.scratch/`, which is gitignored: each contributor keeps their own, on their own machine. Symlink `.scratch/` across worktrees if you want all sessions to share one tracker.
 
 ## Conventions
 

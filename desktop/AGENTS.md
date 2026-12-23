@@ -12,7 +12,7 @@ exception in `DESIGN.md`, not here.
 @.agents/skills/shadcn/SKILL.md
 @DESIGN.md
 
-Run `npm install` in `desktop/` once before running scripts directly in `desktop/` (root `npm run desktop`, `desktop:test`, and `desktop:pack` run it automatically when `desktop/node_modules` is missing). Installing also writes `.claude/launch.json` via `scripts/launch-json.mjs`; re-run `node scripts/launch-json.mjs` if `desktop-preview` is missing.
+Run `npm install` in `desktop/` once before running scripts directly in `desktop/` (root `npm run desktop`, `desktop:test`, and `desktop:pack` run it automatically when `desktop/node_modules` is missing).
 
 ## Commands
 

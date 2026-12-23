@@ -25,7 +25,7 @@ Never hardcode upstream brand/film catalogs here — query `resolve-da.mjs --lis
 Restore the pinned `device-reel` skill from `skills-lock.json` if missing locally:
 
 ```bash
-[ -d .agents/skills/device-reel ] || npx --yes skills install --frozen-lockfile -a universal -a claude-code
+[ -d .agents/skills/device-reel ] || npx --yes skills install --frozen-lockfile -a universal
 ```
 
 Work inside `<repo>/reel/<slug>/` (gitignored). `device-reel` CLIs live in `.agents/skills/device-reel/bin/`.
