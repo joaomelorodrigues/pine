@@ -26,6 +26,8 @@ npm run desktop:test     # Desktop pure-Node & renderer-security tests
 
 Run `npm --prefix desktop run check` and `npm --prefix web run check` as well when touching `desktop/src/` (the same renderer page powers desktop, web, and mobile).
 
+Optional contributor/agent skills pinned in `skills-lock.json` (`branchstat`, `device-reel`, `ui-mockup`) can be restored on demand with `npm run skills:install`.
+
 ## UI changes (`desktop/src/`)
 
 - **Start from stock shadcn.** Pine uses stock shadcn Base Nova on Base UI, Tailwind v4, and Lucide (never Radix). Read `desktop/.agents/skills/shadcn/SKILL.md` (and its `rules/`) plus [desktop/DESIGN.md](desktop/DESIGN.md) before writing UI.
