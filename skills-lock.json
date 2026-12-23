@@ -1,8 +1,8 @@
 {
   "skills": {
     "branchstat": {
-      "commit": "c0635d40912dc8bce4a6362732e7726d306e8ce7",
-      "computedHash": "fefcd2a5555a92a80c7114f7eeab171f9033bd1775d9516bdaa4b20a0a2b8f54",
+      "commit": "513a9dcc4a6ca0dd95afa2d5facdaa92913afe63",
+      "computedHash": "b9065e43fa01eb07eb0d0bf8940b54b6f3dd1f4977b8efa0e7fa78c86efea017",
       "ref": "main",
       "skillPath": "shared/skills/branchstat/SKILL.md",
       "source": "abernier/dotagents",
