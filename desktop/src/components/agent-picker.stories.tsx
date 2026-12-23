@@ -5,7 +5,7 @@ import { ChevronDownIcon, PaletteIcon, PencilLineIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CommandGroup, CommandItem } from "@/components/ui/command";
 import { SidebarMenu, SidebarMenuItem, SidebarProvider } from "@/components/ui/sidebar";
-import { toggledIn } from "../lenses.ts";
+const toggledIn = (scope: string[], id: string) => (scope.includes(id) ? scope.filter((x) => x !== id) : [...scope, id]);
 import type { Standing } from "../standing.ts";
 import { macKeys } from "../text.ts";
 import { AgentPicker as Picker } from "./agent-picker.tsx";

@@ -113,7 +113,6 @@ interface Prefs {
 	/** Whether a new conversation in a git repository starts in a worktree by default (Settings > General). */
 	worktreeByDefault: boolean;
 	/** How the sidebar indents rows under folders and agents (Settings > General and the sidebar view menu). */
-	sidebarLayout: "curved" | "tree" | "flush";
 	/** Optional BCP-47 speech language override for dictation & Read Aloud (unset = OS default / Android 14+ auto-switch). */
 	voiceLanguage?: string;
 	/** Whether hovering a conversation in the sidebar opens a preview card (Settings > Appearance). */
@@ -143,7 +142,7 @@ interface Prefs {
 }
 
 const prefsFile = () => path.join(app.getPath("userData"), "prefs.json");
-let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true, updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
+let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, worktreeByDefault: true, hoverPreviews: true, updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
 
 /** Preferences shape exposed to renderer pages (omits main-process window geometry and snapshots). */
 const publicPrefs = () => ({ ...prefs, bounds: undefined, layout: undefined, envSidebars: undefined, windows: undefined });
@@ -182,7 +181,6 @@ function loadPrefs(): void {
 			use: undefined,
 			notify: raw.notify !== false,
 			worktreeByDefault: raw.worktreeByDefault !== false,
-			sidebarLayout: raw.sidebarLayout === "tree" || raw.sidebarLayout === "flush" ? raw.sidebarLayout : "curved",
 			voiceLanguage: cleanSpeechLanguage(raw.voiceLanguage),
 			hoverPreviews: raw.hoverPreviews !== false,
 			updates: raw.updates !== false,
@@ -2296,10 +2294,6 @@ function wire(): void {
 		}
 		if (typeof change.worktreeByDefault === "boolean") {
 			prefs.worktreeByDefault = change.worktreeByDefault;
-			globalChanged = true;
-		}
-		if (change.sidebarLayout === "curved" || change.sidebarLayout === "tree" || change.sidebarLayout === "flush") {
-			prefs.sidebarLayout = change.sidebarLayout;
 			globalChanged = true;
 		}
 		if (typeof change.hoverPreviews === "boolean") {

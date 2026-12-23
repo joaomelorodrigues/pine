@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import { GlobeIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { AttentionDrawer, AttentionTrigger } from "../Attention.tsx";
+import { AttentionDrawer } from "../Attention.tsx";
 import { store } from "../model.ts";
 import { SideSheet } from "./side-sheet.tsx";
 
@@ -63,7 +63,7 @@ export const Sheet: Story = {
 	},
 	render: ({ sheet }) => (
 		<div className="flex h-12 items-center justify-end px-2">
-			<AttentionTrigger />
+			<Button variant="ghost" size="sm" onClick={() => store.toggleAttention()}>Attention</Button>
 			<AttentionDrawer sheet={sheet} />
 		</div>
 	),

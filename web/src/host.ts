@@ -128,7 +128,7 @@ function fileName(name: string): string {
 }
 
 /** The page's own preferences, as the bridge keeps them. */
-type PagePrefs = { notify: boolean; updates: boolean; keepRunning: boolean; worktreeByDefault: boolean; sidebarLayout: "curved" | "tree" | "flush"; hoverPreviews: boolean; look?: Look; storage?: PageStorage };
+type PagePrefs = { notify: boolean; updates: boolean; keepRunning: boolean; worktreeByDefault: boolean; hoverPreviews: boolean; look?: Look; storage?: PageStorage };
 
 /**
  * What the page keeps in its Web Storage (the side panel's widths, what is folded), which its
@@ -149,7 +149,7 @@ function cleanStorage(value: unknown): PageStorage | undefined {
 }
 type Kept = { prefs: PagePrefs; hosts: string[]; use?: string; names: Record<string, string> };
 
-const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true };
+const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, worktreeByDefault: true, hoverPreviews: true };
 const MAX_HOSTS = 20;
 const KEY_COMMENT = "pine-web";
 
@@ -638,8 +638,7 @@ export function webBridge(deps: WebBridgeDeps) {
 		async prefs(change: Record<string, unknown>) {
 			await load();
 			const flag = (k: "notify" | "updates" | "keepRunning" | "worktreeByDefault" | "hoverPreviews") => (typeof change[k] === "boolean" ? (change[k] as boolean) : kept.prefs[k]);
-			const sidebarLayout = change.sidebarLayout === "curved" || change.sidebarLayout === "tree" || change.sidebarLayout === "flush" ? change.sidebarLayout : kept.prefs.sidebarLayout;
-			const next: PagePrefs = { notify: flag("notify"), updates: flag("updates"), keepRunning: flag("keepRunning"), worktreeByDefault: flag("worktreeByDefault"), sidebarLayout, hoverPreviews: flag("hoverPreviews") };
+			const next: PagePrefs = { notify: flag("notify"), updates: flag("updates"), keepRunning: flag("keepRunning"), worktreeByDefault: flag("worktreeByDefault"), hoverPreviews: flag("hoverPreviews") };
 			const look = "look" in change ? cleanLook(change.look) : kept.prefs.look;
 			if (look) next.look = look;
 			const storage = "storage" in change ? cleanStorage(change.storage) : kept.prefs.storage;

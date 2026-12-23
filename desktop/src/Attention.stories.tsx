@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { AttentionDrawer, AttentionTrigger } from "./Attention.tsx";
+import { AttentionDrawer } from "./Attention.tsx";
 import type { AgentInfo, Approval, Conversation, KeptQuestion } from "./api.ts";
 import { store } from "./model.ts";
 
@@ -126,9 +126,6 @@ function Frame({ open, empty = false }: { open: boolean; empty?: boolean }) {
 	return (
 		<div className="relative flex h-[760px] w-full bg-muted">
 			<div className="flex min-w-0 flex-1 flex-col p-3">
-				<div className="flex h-10 items-center justify-end gap-2">
-					<AttentionTrigger />
-				</div>
 				<div className="flex flex-1 items-center justify-center rounded-xl border bg-background text-xs text-muted-foreground">
 					Workspace canvas
 				</div>

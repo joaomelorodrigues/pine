@@ -18,7 +18,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Input } from "@/components/ui/input";
 import { Item, ItemActions, ItemDescription, ItemFooter, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Kbd } from "@/components/ui/kbd";
@@ -401,125 +400,6 @@ function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; ta
 }
 
 // ---- Top-bar trigger -------------------------------------------------------------------------
-
-/**
- * Compact top-bar pill (`BellIcon` + waiting count) reachable from every tab and window layout.
- * Hidden while the Attention drawer is open. Hovering opens an overview card (matching `ContextUsage`)
- * with counts by type and a per-agent breakdown; clicking opens the docked Attention drawer (`⇧⌘N`).
- */
-export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
-	const s = useModel(store);
-	if (s.attentionOpen) return null;
-	const items = s.attentionItems();
-	const summary = summarizeAttention(items);
-	const count = summary.total;
-	const label = count > 0 ? `Needs you (${count})` : "Attention";
-	const previewAgents = summary.byAgent.slice(0, 5);
-	const extraAgents = Math.max(0, summary.byAgent.length - previewAgents.length);
-
-	return (
-		<HoverCard>
-			<HoverCardTrigger
-				delay={10}
-				closeDelay={100}
-				render={
-					<Button
-						variant={count > 0 ? "outline" : "ghost"}
-						size={count > 0 ? "sm" : "icon-sm"}
-						data-slot="attention-trigger"
-						data-count={count}
-						aria-label={label}
-						className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]")}
-						onClick={() => s.openAttention()}
-					/>
-				}
-			>
-				<BellIcon data-icon={count > 0 ? "inline-start" : undefined} className={cn(count > 0 && "text-destructive")} />
-				{count > 0 ? (
-					<>
-						<span className="hidden sm:inline">Needs you</span>
-						<Badge variant="destructive" className="tabular-nums">{count}</Badge>
-					</>
-				) : null}
-			</HoverCardTrigger>
-			<HoverCardContent align="end" className="flex w-80 flex-col gap-2.5">
-				<div className="flex items-center gap-2">
-					<BellIcon className={cn("size-3.5 shrink-0", count > 0 ? "text-destructive" : "text-muted-foreground")} />
-					<span className="text-xs font-medium text-foreground">Attention</span>
-					{count > 0 ? <Badge variant="destructive" className="h-4 px-1.5 text-[11px] tabular-nums">{count}</Badge> : null}
-					<Kbd className="ml-auto">{shortcut("⇧⌘N")}</Kbd>
-				</div>
-				{count === 0 ? (
-					<p className="text-xs text-muted-foreground">
-						Nothing waiting. Approvals, token prompts, and questions from all agents show up here.
-					</p>
-				) : (
-					<>
-						<dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs tabular-nums">
-							{summary.permCount > 0 ? (
-								<>
-									<dt className="text-muted-foreground">Permissions</dt>
-									<dd className="text-right text-foreground">
-										{summary.permCount}
-										{summary.guardedPermIds.length > 0 ? (
-											<span className="text-destructive"> · {summary.guardedPermIds.length} flagged</span>
-										) : null}
-									</dd>
-								</>
-							) : null}
-							{summary.tokenCount > 0 ? (
-								<>
-									<dt className="text-muted-foreground">Tokens</dt>
-									<dd className="text-right text-foreground">{summary.tokenCount}</dd>
-								</>
-							) : null}
-							{summary.questionCount > 0 ? (
-								<>
-									<dt className="text-muted-foreground">Questions</dt>
-									<dd className="text-right text-foreground">{summary.questionCount}</dd>
-								</>
-							) : null}
-						</dl>
-						<Separator />
-						<div className="flex flex-col gap-1">
-							{previewAgents.map((entry) => {
-								const agentInfo = s.agent(entry.avatarAgent);
-								const contextHint = entry.folders[0] ?? "";
-								return (
-									<button
-										key={entry.agent}
-										type="button"
-										className="-mx-1.5 flex flex-col gap-0.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-accent"
-										onClick={() => s.openAttention(entry.sample.key)}
-									>
-										<div className="flex items-center gap-1.5 text-xs">
-											<AgentAvatar
-												agent={{ id: entry.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, main: agentInfo?.main }}
-												size="xs"
-											/>
-											<span className="truncate font-medium text-foreground">{entry.agent}</span>
-											{contextHint ? <span className="truncate text-muted-foreground">· {contextHint}</span> : null}
-											<span className="ml-auto shrink-0 text-muted-foreground tabular-nums">{entry.count}</span>
-										</div>
-										<div className="truncate pl-5 font-mono text-xs text-muted-foreground">
-											{itemPreview(entry.sample)}
-										</div>
-									</button>
-								);
-							})}
-							{extraAgents > 0 ? (
-								<div className="px-0.5 text-xs text-muted-foreground">
-									+{extraAgents} more agent{extraAgents === 1 ? "" : "s"} waiting
-								</div>
-							) : null}
-						</div>
-						<p className="text-xs text-muted-foreground">Click to open Attention.</p>
-					</>
-				)}
-			</HoverCardContent>
-		</HoverCard>
-	);
-}
 
 // ---- Docked Attention Drawer -----------------------------------------------------------------
 

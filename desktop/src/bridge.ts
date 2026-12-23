@@ -49,8 +49,6 @@ export type ServiceState = {
 			passing?: boolean;
 	  };
 
-/** How the sidebar indents rows under folders and agents: flush-left for wider titles, or along a subtle tree rail. */
-export type SidebarLayout = "curved" | "tree" | "flush";
 
 export interface Prefs {
 	home?: string;
@@ -68,8 +66,6 @@ export interface Prefs {
 	updates: boolean;
 	/** Whether a new conversation in a git repository starts in a worktree by default. Absent: on. */
 	worktreeByDefault?: boolean;
-	/** How the sidebar indents rows under folders and agents ("curved" by default for a rounded tree rail, "tree" for a straight rail, or "flush" for flush-left). */
-	sidebarLayout?: SidebarLayout;
 	/** Whether hovering a conversation in the sidebar opens a preview card. Absent: on. */
 	hoverPreviews?: boolean;
 	/** Optional BCP-47 speech language override for dictation and Read Aloud (unset = OS default / Android 14+ auto-switch). */
@@ -99,7 +95,7 @@ export type SpeechEvent =
 export type { OutgoingShare, OutgoingShareDownload, OutgoingShareFile, ShareAnchor, ShareOutcome, ShareSupport } from "../electron/share.ts";
 export type { Update, UpdaterState } from "../electron/updates.ts";
 export type { WindowAppearance, WindowAppearanceSupport, WindowMaterial } from "../electron/window-appearance.ts";
-export type { ChromeLayout, EnvSidebar, NewWindowOptions, WindowAttachment, WindowDraft, WindowLayout, WindowQuote, WindowTabRef, WindowWidths, ZoneViewSaved } from "../electron/window-layout.ts";
+export type { ChromeLayout, EnvSidebar, NewWindowOptions, WindowAttachment, WindowDraft, WindowLayout, WindowQuote, WindowTabRef, WindowWidths } from "../electron/window-layout.ts";
 import type { ShareSupport } from "../electron/share.ts";
 import type { WindowAppearance, WindowAppearanceSupport } from "../electron/window-appearance.ts";
 import type { ChromeLayout, EnvSidebar, WindowDraft, WindowLayout, WindowTabRef } from "../electron/window-layout.ts";

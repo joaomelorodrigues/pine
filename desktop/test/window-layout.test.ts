@@ -144,28 +144,10 @@ test("cleanNewWindowOptions, cleanTabDrag, and cleanTabDragEnd sanitize IPC payl
 	assert.deepEqual(cleanTabDragEnd({ outside: true, x: Infinity, y: 1 }), { outside: true, alone: false });
 });
 
-test("cleanWindowLayout keeps lens and per-agent grouped, sorted, and filtered views and drops invalid keys", () => {
-	const cleaned = cleanWindowLayout({
-		tabs: [],
-		lens: "search" as unknown as "all",
-		grouped: {
-			all: "folder,time",
-			"all:dev": "agent,folder,time",
-			"automations:main": "none",
-			work: "kind,agent",
-			"bad:dev": "folder",
-			"all:": "folder",
-			[`all:${"a".repeat(61)}`]: "folder",
-			search: "none",
-			automations: "a,b,c,d,e",
-		},
-		sorted: { all: "name:up", "all:dev": "active,last:down", "other:dev": "name:up" },
-		filtered: { all: ["unread"], "all:dev": ["working", "pinned"], "bad:x": ["unread"], "all:": ["unread"] },
-	});
-	assert.equal(cleaned?.lens, undefined);
-	assert.deepEqual(cleaned?.grouped, { all: "folder,time", "all:dev": "agent,folder,time", "automations:main": "none", work: "kind,agent" });
-	assert.deepEqual(cleaned?.sorted, { all: "name:up", "all:dev": "active,last:down" });
-	assert.deepEqual(cleaned?.filtered, { all: ["unread"], "all:dev": ["working", "pinned"] });
+test("cleanWindowLayout drops the views an older app kept of its side bar", () => {
+	const cleaned = cleanWindowLayout({ tabs: [], folded: ["section:agents"], lens: "work", grouped: { all: "folder" }, colored: { "agent:dev": "#9c77d4" }, favoritesRail: true });
+	assert.deepEqual(cleaned?.folded, ["section:agents"]);
+	for (const gone of ["lens", "grouped", "colored", "favoritesRail"]) assert.ok(!(gone in cleaned!));
 });
 
 test("cleanBounds keeps maximized/fullScreen flags and fitBounds clamps off-screen windows", () => {
@@ -271,9 +253,7 @@ test("cleanEnvSidebars, sidebarOf, and withEnvSidebar isolate per-environment si
 				sorted: { "all:dev": "name:up" },
 				filtered: { "all:dev": ["working", "bad!"] },
 				folded: ["section:all:agent:main", "section:all:agent:main"],
-				pinned: ["project:/tmp/app"],
-				named: { "/tmp/app": "App" },
-				colored: { "project:/tmp/app": "#46B29D", "agent:dev": "#9c77d4", bad: "red", "null\0key": "#5c8dd6" },
+				favorites: [{ id: "agent:dev", kind: "agent", agent: "dev" }],
 			},
 			studio: { lens: "all", folded: [] },
 			removed: { lens: "automations", shown: ["ops"], folded: [] },
@@ -283,18 +263,11 @@ test("cleanEnvSidebars, sidebarOf, and withEnvSidebar isolate per-environment si
 	);
 	assert.deepEqual(cleaned, {
 		"": {
-			lens: "work" as const,
-			shown: ["dev"],
-			grouped: { all: "time", "all:dev": "agent" },
-			sorted: { "all:dev": "name:up" },
-			filtered: { "all:dev": ["working"] },
 			folded: ["section:all:agent:main"],
-			pinned: ["project:/tmp/app"],
-			named: { "/tmp/app": "App" },
-			colored: { "project:/tmp/app": "#46b29d", "agent:dev": "#9c77d4" },
+			favorites: [{ id: "agent:dev", kind: "agent" as const, agent: "dev" }],
 		},
-		studio: { lens: "all" as const, folded: [] },
-		"local:/tmp/other-home": { shown: ["dev"], folded: ["g1"] },
+		studio: { folded: [] },
+		"local:/tmp/other-home": { folded: ["g1"] },
 	});
 
 	assert.ok(cleaned);
@@ -312,15 +285,12 @@ test("cleanEnvSidebars, sidebarOf, and withEnvSidebar isolate per-environment si
 	assert.equal(studioChrome.view, true);
 	assert.equal(studioChrome.codeView, "changes");
 	assert.deepEqual(studioChrome.widths, { sidebar: 290, code: 420 });
-	assert.equal(studioChrome.lens, "all");
-	assert.equal(studioChrome.shown, undefined);
-	assert.equal(studioChrome.grouped, undefined);
-	assert.equal(studioChrome.colored, undefined);
+	assert.equal(studioChrome.favorites, undefined);
 	assert.deepEqual(studioChrome.folded, []);
 
 	// Replacing with no saved sidebar yields fresh sidebar defaults without leaking the previous env.
 	const freshChrome = withEnvSidebar(localChrome, undefined);
 	assert.deepEqual(freshChrome.widths, { sidebar: 290, code: 420 });
-	assert.equal(freshChrome.shown, undefined);
+	assert.equal(freshChrome.favorites, undefined);
 	assert.deepEqual(freshChrome.folded, []);
 });

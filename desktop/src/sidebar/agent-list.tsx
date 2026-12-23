@@ -1,15 +1,14 @@
-import { ArchiveIcon, ChevronDownIcon, ChevronRightIcon, ChevronsDownUpIcon, ChevronsUpDownIcon, MessageSquarePlusIcon, PlusIcon, StarIcon, UserPlusIcon } from "lucide-react";
+import { ArchiveIcon, ChevronDownIcon, ChevronRightIcon, ChevronsDownUpIcon, ChevronsUpDownIcon, MessageSquarePlusIcon, PlusIcon,  UserPlusIcon } from "lucide-react";
 import { type MouseEvent, type ReactNode, useEffect, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { SidebarGroup, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem, useSidebar } from "@/components/ui/sidebar";
-import { TileBadges } from "@/components/activity-row";
+import { TileBadges } from "@/components/tile-badges";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { StatusMark } from "@/components/status-mark";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import type { AgentInfo, Conversation } from "../api.ts";
 import { PREVIEWS, store, useModel } from "../model.ts";
@@ -17,7 +16,7 @@ import { tileStatusSummary } from "../standing.ts";
 import { stripMarkdown } from "../text.ts";
 import { agentItems, agentPicked } from "./agent-menu.ts";
 import { AddMenu } from "./add-menu.tsx";
-import { conversationItems, conversationPicked, ConversationsSkeleton, Title } from "./rows.tsx";
+import { AgentsSkeleton, ChatRow, conversationItems, conversationPicked, Title } from "./rows.tsx";
 import { SidebarSearchTrigger } from "./search.tsx";
 
 /** Beside the window's buttons, over the agent list: search and what can be started, nothing that picks an agent. */
@@ -62,7 +61,7 @@ async function menu(a: AgentInfo, closed: () => void): Promise<void> {
 		],
 	);
 	closed();
-	if (picked === "top") return void (pin ? s.removeFavorite(pin.id) : s.pinFavorite({ kind: "agent", agent: a.id }));
+	if (picked === "top") return void (pin ? s.removeFavorite(pin.id) : s.pinAgent(a.id));
 	if (picked === "no-section") return s.moveToSection(a.id, undefined);
 	if (picked?.startsWith("section:")) return s.moveToSection(a.id, picked.slice("section:".length));
 	if (picked === "new-section") {
@@ -173,33 +172,12 @@ const CHATS_SHOWN = 8;
 /** An agent's conversations, under it: pinned first, then the newest, and the archived ones when asked for. */
 function AgentChats({ a }: { a: AgentInfo }) {
 	const s = store;
-	const { setOpenMobile } = useSidebar();
 	const [all, setAll] = useState(false);
 	const [old, setOld] = useState(false);
 	const rows = s.agentConversations(a.id);
 	const sorted = [...rows.filter((c) => c.pinned), ...rows.filter((c) => !c.pinned)];
 	const archived = s.agentConversations(a.id, true);
-	const go = (what: () => unknown) => () => (setOpenMobile(false), void what());
-	const row = (c: Conversation) => {
-		const standing = s.standing(a.id, [c.session]);
-		return (
-			<SidebarMenuSubItem key={c.session}>
-				<SidebarMenuSubButton
-					render={<button type="button" />}
-					data-slot="agent-chat"
-					data-session={c.session}
-					isActive={s.active?.kind === "chat" && s.active.agent === a.id && s.active.session === c.session}
-					className="w-full text-muted-foreground data-active:text-foreground"
-					onClick={go(() => s.openTab(a.id, c.session, true, true, undefined, false, true))}
-					onContextMenu={(e) => (e.preventDefault(), void contextMenu(conversationItems(c, a.id)).then((picked) => conversationPicked(a.id, c, picked)))}
-				>
-					{c.pinned ? <StarIcon aria-label="Pinned" className="size-3! fill-current stroke-none text-warn!" /> : null}
-					<span className="min-w-0 flex-1 truncate text-left"><Title agent={a.id} session={c.session} /></span>
-					{standing ? <StatusMark standing={standing} /> : null}
-				</SidebarMenuSubButton>
-			</SidebarMenuSubItem>
-		);
-	};
+	const row = (c: Conversation) => <ChatRow key={c.session} agent={a.id} c={c} />;
 	const action = (label: ReactNode, icon: ReactNode, onClick: () => void, slot: string) => (
 		<SidebarMenuSubItem>
 			<SidebarMenuSubButton render={<button type="button" />} data-action={slot} className="w-full text-faint [&>svg]:text-faint" onClick={onClick}>{icon}<span className="truncate">{label}</span></SidebarMenuSubButton>
@@ -303,7 +281,7 @@ function Section({ name, agents }: { name?: string; agents: AgentInfo[] }) {
 /** Every agent once: the pinned ones large at the top, the rest under the owner's sections. */
 export function AgentListBody() {
 	const s = useModel(store);
-	if (s.waitingForDaemon || (s.conversations.size === 0 && s.agents.length > 0)) return <SidebarGroup><ConversationsSkeleton /></SidebarGroup>;
+	if (s.waitingForDaemon || (s.conversations.size === 0 && s.agents.length > 0)) return <AgentsSkeleton />;
 	const pinned = s.resolvedFavorites().flatMap((f) => (f.kind === "agent" ? (s.sidebarAgent(f.agent) ?? []) : []));
 	const top = new Set(pinned.map((a) => a.id));
 	const rest = s.agents.filter((a) => !top.has(a.id));
