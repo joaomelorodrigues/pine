@@ -37,7 +37,32 @@ const NOT_IN_A_TAB = /^(Browser\.|Target\.(createTarget|attachToTarget|attachToB
 /** Where a tab is sent when it is made: the web, and an empty page. */
 const goes = (url: string) => /^(https?:|about:blank)/i.test(url);
 
+/** Commands that prepare a session and hold until it ends: a tab that comes back gets them again. */
+const PREPARES = /^(Target\.setAutoAttach|Runtime\.addBinding|Page\.addScriptToEvaluateOnNewDocument|(Page|Runtime|Network|Log|DOM|Fetch|Security|ServiceWorker|Accessibility|Performance)\.(enable|disable)|Emulation\.(set|clear)\w+|Page\.set(LifecycleEventsEnabled|BypassCSP|InterceptFileChooserDialog)|Network\.set(ExtraHTTPHeaders|CacheDisabled|BypassServiceWorker|UserAgentOverride|BlockedURLs)|Network\.emulateNetworkConditions|Security\.setIgnoreCertificateErrors)$/;
+/** Of those, the ones that add up; of the others the last counts. */
+const ADDS = /^(Runtime\.addBinding|Page\.addScriptToEvaluateOnNewDocument)$/;
+/** How Chrome says that the page a command was meant for has gone, which Playwright knows from a navigation and tries again. */
+const INTERRUPTED = "Inspected target navigated or closed";
+/** Less than Playwright gives an action, so that the agent hears why. */
+const PATIENCE_MS = 4000;
+const HELD = "The browser took this tab from pine: another extension, such as a password manager, shows a menu or panel in the page. pine goes on by itself when that is closed. If it stays, your owner has to close it or turn that extension off for this site";
+
+/** A tab Chrome took from pine for now (the extension's `away`). */
+interface Pause {
+	back: Promise<boolean>;
+	end(back: boolean): void;
+}
+
 interface Tab {
+	/** What Playwright prepared in it, by what it is (`PREPARES`). */
+	prepared: Map<string, { method: string; params: unknown }>;
+	/** The document it showed last, and the address. */
+	loader?: string;
+	paused?: Pause;
+	/** Counts how often it was taken and came back. */
+	turn: number;
+	/** The sessions of frames and workers inside it, with their targets. */
+	inside: Map<string, string>;
 	/** The browser's own id of the page target, which Playwright takes for its main frame's id. */
 	id: string;
 	/** The extension's number for the tab. */
@@ -215,6 +240,8 @@ export function groupTitle(room: string): string {
 export interface ChromeHostOptions {
 	/** The version of the extension that lies with this pine: an extension loaded from pine's folder loads it when it differs. */
 	extension?: string;
+	/** How long a command waits for a tab that Chrome took (`Pause`). */
+	patienceMs?: number;
 	/** The extension said hello: the door is open. */
 	onReady?: () => void;
 	/** Candidate directories to look for completed browser downloads in (defaults to `chromeDownloadDirs()`). */
@@ -342,12 +369,14 @@ export class ChromeHost {
 		if (m.ev === "hello") {
 			const agent = typeof m.agent === "string" ? m.agent.slice(0, 400) : "";
 			this.browser = { name: typeof m.browser === "string" ? m.browser.replace(/[^\w .-]+/g, "").slice(0, 40) : "", agent, version: agent.match(/Chrome\/([\d.]+)/)?.[1] ?? "" };
-			this.toExtension({ ev: "hello", protocol: PROTOCOL, ...(this.o.extension ? { extension: this.o.extension } : {}) });
+			this.toExtension({ ev: "hello", protocol: PROTOCOL, holds: true, ...(this.o.extension ? { extension: this.o.extension } : {}) });
 			if (m.protocol === PROTOCOL) this.o.onReady?.();
 			return;
 		}
 		if (!Number.isInteger(m.tabId)) return;
 		if (m.ev === "gone") return this.forget(m.tabId);
+		if (m.ev === "away") return this.hold(m.tabId);
+		if (m.ev === "back") return void this.resume(m.tabId).catch(() => {});
 		if (m.ev === "joined" && typeof m.room === "string") {
 			const room = this.rooms.get(m.room);
 			if (room?.ws) this.add(room, m.tabId, m.targetInfo);
@@ -358,8 +387,14 @@ export class ChromeHost {
 		if (!at) return;
 		const { room, tab } = at;
 		const inner = typeof m.sessionId === "string" && m.sessionId ? m.sessionId : undefined;
-		if (m.method === "Target.attachedToTarget" && typeof m.params?.sessionId === "string") room.inner.set(m.params.sessionId, tab);
-		if (m.method === "Target.detachedFromTarget" && typeof m.params?.sessionId === "string") room.inner.delete(m.params.sessionId);
+		if (m.method === "Target.attachedToTarget" && typeof m.params?.sessionId === "string") {
+			room.inner.set(m.params.sessionId, tab);
+			tab.inside.set(m.params.sessionId, String(m.params.targetInfo?.targetId ?? ""));
+		}
+		if (m.method === "Target.detachedFromTarget" && typeof m.params?.sessionId === "string") {
+			room.inner.delete(m.params.sessionId);
+			tab.inside.delete(m.params.sessionId);
+		}
 		// Bridge per-tab Page.download* events to root Browser.download* events so Playwright receives downloads.
 		if (m.method === "Page.downloadWillBegin" && room.downloadPath && typeof m.params?.guid === "string" && SAFE_GUID.test(m.params.guid)) {
 			const guid = m.params.guid as string;
@@ -393,13 +428,16 @@ export class ChromeHost {
 			}
 		}
 		// Where the tab is now, for whoever asks which tabs there are.
-		if (!inner && m.method === "Page.frameNavigated" && !m.params?.frame?.parentId && typeof m.params?.frame?.url === "string") tab.url = m.params.frame.url;
+		if (!inner && m.method === "Page.frameNavigated" && !m.params?.frame?.parentId && typeof m.params?.frame?.url === "string") {
+			tab.url = m.params.frame.url;
+			tab.loader = m.params.frame.loaderId;
+		}
 		this.send(room, { method: m.method, params: m.params, sessionId: inner ?? tab.session });
 	}
 
 	private add(room: Room, tabId: number, targetInfo: any): Tab | undefined {
 		if (typeof targetInfo?.targetId !== "string" || this.byTab.has(tabId)) return undefined;
-		const tab: Tab = { id: targetInfo.targetId, tabId, session: `pine-${++this.n}`, title: String(targetInfo.title ?? ""), url: String(targetInfo.url ?? "") };
+		const tab: Tab = { id: targetInfo.targetId, tabId, session: `pine-${++this.n}`, title: String(targetInfo.title ?? ""), url: String(targetInfo.url ?? ""), prepared: new Map(), inside: new Map(), turn: 0 };
 		room.tabs.push(tab);
 		this.byTab.set(tabId, { room, tab });
 		if (room.auto) this.announce(room, tab);
@@ -409,12 +447,96 @@ export class ChromeHost {
 	/** Page commands have no timeout. Once detached, the debugger may never answer them. */
 	private detach(tab: Tab): void {
 		this.byTab.delete(tab.tabId);
+		tab.paused?.end(false);
 		for (const [id, waiting] of this.asked) {
 			if (waiting.tab !== tab) continue;
 			clearTimeout(waiting.timer);
 			this.asked.delete(id);
 			waiting.reject(new Error("No session with given id"));
 		}
+	}
+
+	/** One command to a tab. One that Chrome took from pine is waited for a while. */
+	private async toTab(room: Room, tab: Tab, method: string, params: unknown, inner?: string): Promise<any> {
+		const until = Date.now() + (this.o.patienceMs ?? PATIENCE_MS);
+		const here = () => this.byTab.get(tab.tabId)?.tab === tab;
+		for (;;) {
+			if (tab.paused && !(await Promise.race([tab.paused.back, new Promise<boolean>((r) => setTimeout(r, Math.max(0, until - Date.now()), false).unref())]))) {
+				throw new Error(here() ? HELD : "No session with given id");
+			}
+			if (inner && !room.inner.has(inner)) throw new Error("No session with given id");
+			try {
+				return (await this.ask({ do: "cdp", tabId: tab.tabId, ...(inner ? { sessionId: inner } : {}), method, params })).result ?? {};
+			} catch (e) {
+				const said = e instanceof Error ? e.message : String(e);
+				const under = /Detached while handling/i.test(said);
+				if (!under && !/Debugger is not attached|No tab with given id/i.test(said)) throw e;
+				// The extension says a moment later what became of the tab.
+				for (let i = 0; i < 25 && here() && !tab.paused; i++) await new Promise((r) => setTimeout(r, 20));
+				if (!here() || !tab.paused || Date.now() >= until) throw e;
+				if (!under) continue;
+				// It was with the page already. A click or key that was cut off is not given twice.
+				if (method.startsWith("Input.")) return {};
+				throw new Error(INTERRUPTED);
+			}
+		}
+	}
+
+	/** Chrome took a tab from pine while it is still there. To Playwright it stays the same page, whose scripts' worlds are new when it is back. */
+	private hold(tabId: number): void {
+		const at = this.byTab.get(tabId);
+		if (!at) return;
+		const { room, tab } = at;
+		// Taken again while it was being made ready: that starts over with the next `back`.
+		tab.turn++;
+		if (!tab.paused) {
+			const { promise: back, resolve: end } = Promise.withResolvers<boolean>();
+			tab.paused = { back, end };
+		}
+		for (const [id, waiting] of this.asked) {
+			if (waiting.tab !== tab) continue;
+			clearTimeout(waiting.timer);
+			this.asked.delete(id);
+			waiting.reject(new Error("Detached while handling command."));
+		}
+		for (const [sessionId, targetId] of tab.inside) {
+			room.inner.delete(sessionId);
+			this.send(room, { method: "Target.detachedFromTarget", params: { sessionId, targetId }, sessionId: tab.session });
+		}
+		tab.inside.clear();
+	}
+
+	/** The tab is back, with a session that knows nothing of the one before. */
+	private async resume(tabId: number): Promise<void> {
+		const at = this.byTab.get(tabId);
+		const pause = at?.tab.paused;
+		if (!at || !pause) return;
+		const { room, tab } = at;
+		const say = (method: string, params: unknown) => this.send(room, { method, params, sessionId: tab.session });
+		const turn = ++tab.turn;
+		const ask = async (method: string, params: unknown = {}) => (await this.ask({ do: "cdp", tabId, method, params }, 5000)).result ?? {};
+		const { frameTree } = await ask("Page.getFrameTree");
+		if (tab.turn !== turn) return;
+		say("Runtime.executionContextsCleared", {});
+		const main = frameTree.frame;
+		if (tab.loader !== undefined && main.loaderId !== tab.loader) {
+			// It went to another page while nobody looked.
+			const tell = (tree: any, parentFrameId?: string) => {
+				if (parentFrameId) say("Page.frameAttached", { frameId: tree.frame.id, parentFrameId });
+				say("Page.frameNavigated", { frame: tree.frame, type: "Navigation" });
+				for (const child of tree.childFrames ?? []) tell(child, tree.frame.id);
+			};
+			tell(frameTree);
+			tab.loader = main.loaderId;
+		} else if (`${main.url}${main.urlFragment ?? ""}` !== tab.url) say("Page.navigatedWithinDocument", { frameId: main.id, url: `${main.url}${main.urlFragment ?? ""}` });
+		tab.url = `${main.url}${main.urlFragment ?? ""}`;
+		for (const { method, params } of [...tab.prepared.values()]) {
+			// One that the browser refuses now is not worth the tab.
+			await ask(method, params).catch(() => {});
+			if (tab.turn !== turn) return;
+		}
+		tab.paused = undefined;
+		pause.end(true);
 	}
 
 	/** A tab is no longer this conversation's: closed, dragged out of the group, or the owner said so on the browser's bar. */
@@ -570,7 +692,14 @@ export class ChromeHost {
 				if (m.method === "Page.navigate" && (typeof m.params?.url !== "string" || !goes(m.params.url))) {
 					return fail("Page.navigate only allows http://, https://, or about:blank");
 				}
-				return reply((await this.ask({ do: "cdp", tabId: tab.tabId, ...(inner ? { sessionId: m.sessionId } : {}), method: m.method, params: m.params ?? {} })).result ?? {});
+				const params = m.params ?? {};
+				if (own && PREPARES.test(m.method)) {
+					if (m.method.endsWith(".disable")) own.prepared.delete(m.method.replace(/disable$/, "enable"));
+					else own.prepared.set(ADDS.test(m.method) ? `${m.method} ${JSON.stringify(params)}` : m.method, { method: m.method, params });
+				}
+				const result = await this.toTab(room, tab, m.method, params, inner ? m.sessionId : undefined);
+				if (own && m.method === "Page.getFrameTree") own.loader ??= result.frameTree?.frame?.loaderId;
+				return reply(result);
 			}
 			switch (m.method) {
 				case "Browser.getVersion":

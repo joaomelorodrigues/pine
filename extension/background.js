@@ -27,6 +27,18 @@ const tabs = new Map();
 const rooms = new Map();
 /** Tabs this worker is putting into a group itself: their move is not the owner's. */
 const pending = new Set();
+/**
+ * Tabs that Chrome took from this worker while they are still in their group: tabId -> the conversation. It does that as soon as
+ * a page shows a frame of another extension, such as a password manager's menu at a field, and lets nobody attach until it is gone.
+ */
+const away = new Map();
+/** The host holds such a tab (`away`, `back`) rather than taking it for closed. An older one is told `gone`. */
+let holds = false;
+/** Copies of tabs (`goOnInCopy`), with how many came before: a panel that follows into each is not run away from for ever. */
+const copies = new Map();
+const MAX_COPIES = 3;
+/** Tabs whose field lost the focus when they came back: it gets it again before the next key. */
+const blurred = new Set();
 /** Messages of the host that came in pieces: id -> the pieces so far. */
 const parts = new Map();
 
@@ -125,6 +137,7 @@ async function hello(m) {
 	}
 	connected = true;
 	why = "";
+	holds = m.holds === true;
 	// An extension loaded from pine's own folder: when pine brought a newer one, load it.
 	const version = chrome.runtime.getManifest().version;
 	if (typeof m.extension !== "string" || m.extension === version) return;
@@ -140,6 +153,10 @@ async function hello(m) {
 async function command(source, m) {
 	const room = tabs.get(m.tabId);
 	if (room === undefined) throw new Error("No tab with given id");
+	if (blurred.has(m.tabId) && !m.sessionId) {
+		if (KEYS.test(m.method)) await refocus(m.tabId);
+		else if (m.method === "Input.dispatchMouseEvent" && m.params?.type === "mousePressed") blurred.delete(m.tabId);
+	}
 	if (!m.sessionId && STEER.test(m.method)) steer(m.tabId, m.method === "Input.dispatchMouseEvent" ? (m.params ?? {}) : undefined);
 	const target = m.sessionId ? { tabId: m.tabId, sessionId: m.sessionId } : { tabId: m.tabId };
 	const mask = !m.sessionId && m.method === "Page.captureScreenshot" && worlds.has(m.tabId);
@@ -183,7 +200,7 @@ async function groupOf(room) {
 const roomOfGroup = (groupId) => Object.keys(groups).find((room) => groups[room] === groupId);
 
 /** Attaches to a tab. Nothing when Chrome does not let anybody attach there (its own pages, the web store). */
-async function attach(tabId, room) {
+async function attach(tabId, room, again = away.has(tabId)) {
 	try {
 		await chrome.debugger.attach({ tabId }, "1.3");
 	} catch (e) {
@@ -191,7 +208,9 @@ async function attach(tabId, room) {
 	}
 	try {
 		const { targetInfo } = await chrome.debugger.sendCommand({ tabId }, "Target.getTargetInfo");
+		if (again) await unfocus(tabId);
 		tabs.set(tabId, room);
+		away.delete(tabId);
 		await awake(tabId);
 		return targetInfo;
 	} catch {
@@ -206,6 +225,126 @@ async function attach(tabId, room) {
  * agent works without taking the front.
  */
 const awake = (tabId) => chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+
+/** What needs the field it is meant for to have the focus. */
+const KEYS = /^Input\.(insertText|dispatchKeyEvent|imeSetComposition)$/;
+
+/**
+ * Before the page is woken again (`awake` gives it the focus back): a field that still has it would call the other extension's
+ * menu once more, and Chrome would take the tab again, and so on for ever.
+ */
+async function unfocus(tabId) {
+	const had = await inWorld(tabId, `(() => {
+		let e = document.activeElement;
+		for (let inner; (inner = e?.shadowRoot?.activeElement ?? sameOrigin(e)?.activeElement); ) e = inner;
+		function sameOrigin(f) { try { return f?.contentDocument; } catch {} }
+		globalThis.pineField = undefined;
+		if (!e || e === e.ownerDocument.body || e === e.ownerDocument.documentElement) return false;
+		globalThis.pineField = e;
+		e.blur();
+		return true;
+	})()`).catch(() => false);
+	if (had) blurred.add(tabId);
+	else blurred.delete(tabId);
+}
+
+async function refocus(tabId) {
+	blurred.delete(tabId);
+	// Not where the page or the agent chose another field meanwhile.
+	await inWorld(tabId, `(() => {
+		const e = globalThis.pineField;
+		const now = e?.ownerDocument.activeElement;
+		if (e?.isConnected && (!now || now === e.ownerDocument.body)) e.focus({ preventScroll: true });
+	})()`).catch(() => {});
+}
+
+/** Chrome took a tab. The host is told, and the tab comes back as soon as Chrome lets it. */
+async function pause(tabId, room) {
+	const kept = await chrome.tabs.get(tabId).catch(() => undefined);
+	if (!holds || !kept || kept.groupId !== (await groupOf(room))) return gone(tabId);
+	if (!tabs.delete(tabId)) return;
+	away.set(tabId, room);
+	worlds.delete(tabId);
+	drawing.delete(tabId);
+	send({ ev: "away", tabId });
+	// Whether the agent brought this about just now, and not the owner's own hand in the same tab.
+	const agents = (glowing.get(tabId) ?? 0) > Date.now();
+	let front;
+	for (let wait = 50, n = 0; away.get(tabId) === room && rooms.has(room); wait = Math.min(wait * 1.5, 1000), n++) {
+		await new Promise((r) => setTimeout(r, wait));
+		if (away.get(tabId) !== room || !rooms.has(room)) break;
+		// Behind another tab the page has lost the focus with the debugger, and such a menu closes. In front it stays.
+		if (n === 3 && agents) front = await stepBack(tabId);
+		if (n === 8) await front?.();
+		const targetInfo = await attach(tabId, room);
+		if (!targetInfo) {
+			// A panel that waits for the owner ("Save this login?") is no menu: it stays, also when the page is loaded again.
+			if (n === 9 && agents && (await goOnInCopy(tabId, room))) return;
+			continue;
+		}
+		await front?.();
+		// Dragged out or closed while it was attached to.
+		if (tabs.get(tabId) === room) send({ ev: "back", tabId, targetInfo });
+		return;
+	}
+	await front?.();
+}
+
+/**
+ * The agent goes on in a copy of the tab, which Chrome makes with the page's address, history and session. The one with the
+ * panel stays as it is for the owner to answer, and is closed with the agent's other tabs if it was one of them.
+ */
+async function goOnInCopy(tabId, room) {
+	const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+	const before = copies.get(tabId) ?? 0;
+	if (!tab || before >= MAX_COPIES) return false;
+	const [front] = await chrome.tabs.query({ windowId: tab.windowId, active: true });
+	const copy = await chrome.tabs.duplicate(tabId).catch(() => undefined);
+	if (!copy) return false;
+	pending.add(copy.id);
+	try {
+		// Chrome puts a copy in front. The owner keeps what they were looking at.
+		if (front && front.id !== tabId) await chrome.tabs.update(front.id, { active: true }).catch(() => {});
+		const groupId = await groupOf(room);
+		if (groupId !== undefined && copy.groupId !== groupId) await chrome.tabs.group({ tabIds: [copy.id], groupId });
+		mine[copy.id] = room;
+		copies.set(copy.id, before + 1);
+		const targetInfo = away.get(tabId) === room && rooms.has(room) ? await attach(copy.id, room) : undefined;
+		if (!targetInfo) {
+			delete mine[copy.id];
+			await chrome.tabs.remove(copy.id).catch(() => {});
+			return false;
+		}
+		send({ ev: "joined", room, tabId: copy.id, targetInfo });
+		// The browser server takes a moment to know the new one. Without any tab left it would open an empty one.
+		await new Promise((r) => setTimeout(r, 1000));
+		const own = mine[tabId];
+		gone(tabId);
+		if (own !== undefined) mine[tabId] = own;
+		save();
+		return true;
+	} finally {
+		pending.delete(copy.id);
+	}
+}
+
+/** Puts another tab in front for a moment, if this one is. Answers how to put it back, which it does once, and not where the owner went elsewhere. */
+async function stepBack(tabId) {
+	const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+	if (!tab?.active) return undefined;
+	const beside = (await chrome.tabs.query({ windowId: tab.windowId })).filter((t) => t.id !== tabId);
+	const near = beside.sort((a, b) => Math.abs(a.index - tab.index) - Math.abs(b.index - tab.index))[0];
+	const other = near ?? (await chrome.tabs.create({ windowId: tab.windowId, url: "about:blank", active: false }).catch(() => undefined));
+	if (!other || !(await chrome.tabs.update(other.id, { active: true }).catch(() => undefined))) return undefined;
+	let done = false;
+	return async () => {
+		if (done) return;
+		done = true;
+		const now = await chrome.tabs.get(other.id).catch(() => undefined);
+		if (now?.active) await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+		if (!near) await chrome.tabs.remove(other.id).catch(() => {});
+	};
+}
 
 /** A conversation's browser is here from now on: every tab of its group is its agent's. */
 async function enter(room, title) {
@@ -256,8 +395,9 @@ async function open(room, title, url) {
 }
 
 async function close(tabId) {
-	if (!tabs.has(tabId)) throw new Error("No tab with given id");
+	if (!tabs.has(tabId) && !away.has(tabId)) throw new Error("No tab with given id");
 	tabs.delete(tabId);
+	away.delete(tabId);
 	delete mine[tabId];
 	save();
 	await chrome.tabs.remove(tabId).catch(() => {});
@@ -267,6 +407,7 @@ async function close(tabId) {
 /** A conversation's browser is here no longer (it rests, or pine stopped). Its group and every tab stay; nobody is attached. */
 async function leave(room) {
 	rooms.delete(room);
+	for (const [tabId, of] of [...away]) if (of === room) away.delete(tabId);
 	for (const [tabId, of] of [...tabs]) {
 		if (of !== room) continue;
 		await clearOverlay(tabId);
@@ -296,6 +437,7 @@ async function clear(room) {
 /** pine is gone: nothing stays attached. The groups and their tabs stay as they are. */
 async function releaseAll() {
 	rooms.clear();
+	away.clear();
 	for (const tabId of [...tabs.keys()]) {
 		await clearOverlay(tabId);
 		tabs.delete(tabId);
@@ -312,13 +454,17 @@ function gone(tabId) {
 		delete mine[tabId];
 		save();
 	}
-	if (tabs.delete(tabId)) send({ ev: "gone", tabId });
+	blurred.delete(tabId);
+	const was = away.delete(tabId);
+	if (tabs.delete(tabId) || was) send({ ev: "gone", tabId });
 }
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
 	if (source.tabId === undefined || !tabs.has(source.tabId)) return;
 	// A page from another site is another process: it is kept awake like the one before it.
 	if (!source.sessionId && method === "Page.frameNavigated" && !params?.frame?.parentId) {
+		blurred.delete(source.tabId);
+		copies.delete(source.tabId);
 		worlds.delete(source.tabId);
 		void awake(source.tabId);
 		if ((glowing.get(source.tabId) ?? 0) > Date.now()) steer(source.tabId);
@@ -330,19 +476,23 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 
 chrome.debugger.onDetach.addListener((source, reason) => {
 	if (source.tabId === undefined || source.sessionId || !tabs.has(source.tabId)) return;
+	if (reason === "target_closed") return void pause(source.tabId, tabs.get(source.tabId));
 	gone(source.tabId);
 	// The owner pressed Cancel on Chrome's bar: the tab is theirs alone again, and says so by leaving the group.
 	if (reason === "canceled_by_user") void chrome.tabs.ungroup(source.tabId).catch(() => {});
 });
 
-chrome.tabs.onRemoved.addListener(gone);
+chrome.tabs.onRemoved.addListener((tabId) => {
+	copies.delete(tabId);
+	gone(tabId);
+});
 
 // The owner drags a tab into a conversation's group, or out of it.
 chrome.tabs.onUpdated.addListener(async (tabId, change) => {
 	if (change.groupId === undefined || pending.has(tabId)) return;
 	await ready;
 	const room = roomOfGroup(change.groupId);
-	const was = tabs.get(tabId);
+	const was = tabs.get(tabId) ?? away.get(tabId);
 	if (was !== undefined && was !== room) {
 		gone(tabId);
 		await chrome.debugger.detach({ tabId }).catch(() => {});
@@ -350,7 +500,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, change) => {
 		delete mine[tabId];
 		save();
 	}
-	if (room === undefined || !rooms.has(room) || tabs.has(tabId)) return;
+	if (room === undefined || !rooms.has(room) || tabs.has(tabId) || away.has(tabId)) return;
 	const targetInfo = await attach(tabId, room);
 	if (targetInfo) send({ ev: "joined", room, tabId, targetInfo });
 });
@@ -422,6 +572,13 @@ async function draw(tabId, args) {
 	const { executionContextId } = await chrome.debugger.sendCommand({ tabId }, "Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: WORLD });
 	worlds.set(tabId, executionContextId);
 	await call(executionContextId);
+}
+
+/** Runs an expression in that world of the page's. */
+async function inWorld(tabId, expression) {
+	const { frameTree } = await chrome.debugger.sendCommand({ tabId }, "Page.getFrameTree");
+	const { executionContextId: contextId } = await chrome.debugger.sendCommand({ tabId }, "Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: WORLD });
+	return (await chrome.debugger.sendCommand({ tabId }, "Runtime.evaluate", { expression, contextId, returnByValue: true })).result?.value;
 }
 
 /**

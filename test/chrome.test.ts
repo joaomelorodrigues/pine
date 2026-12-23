@@ -110,7 +110,7 @@ test("chrome host: messages travel as the browser frames them, a long one in pie
 
 test("chrome host: a conversation's browser is the tabs of its own group, the ones it opens and the ones the owner drags in, and no other tab", async (t) => {
 	const { ext, host } = await hostWith(t);
-	assert.deepEqual(ext.asked[0], { ev: "hello", protocol: PROTOCOL, extension: "9.9.9" });
+	assert.deepEqual(ext.asked[0], { ev: "hello", protocol: PROTOCOL, holds: true, extension: "9.9.9" });
 	assert.match(host.url!, /^ws:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{64}$/);
 	assert.deepEqual(host.browser, { name: "Brave", agent: host.browser.agent, version: "142.0.7444.60" });
 
@@ -217,7 +217,7 @@ test("chrome host: only pine's extension starts it; it says where its door is wh
 	child.stdout.on("data", frames((m) => got.push(m)));
 	for (const frame of framed({ ev: "hello", protocol: PROTOCOL, version: "0.1.0", agent: "Mozilla/5.0 Chrome/142.0.0.0 Safari/537.36", browser: "Google Chrome" })) child.stdin.write(frame);
 	await until(() => got.length > 0, 5000, "the host's hello");
-	assert.deepEqual(got[0], { ev: "hello", protocol: PROTOCOL, extension: extensionVersion() });
+	assert.deepEqual(got[0], { ev: "hello", protocol: PROTOCOL, holds: true, extension: extensionVersion() });
 	await until(() => fs.existsSync(file), 5000, "the host to say where its door is");
 	const said = JSON.parse(fs.readFileSync(file, "utf8"));
 	assert.deepEqual([said.browser, said.version, said.pid], ["Google Chrome", "142.0.0.0", child.pid]);
