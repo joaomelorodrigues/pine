@@ -1,5 +1,5 @@
 import { CheckIcon, ChevronRightIcon, MessageSquarePlusIcon, PlusIcon, SendIcon, VariableIcon, XIcon } from "lucide-react";
-import { type CSSProperties, memo, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, memo, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,9 @@ import {
 } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -112,13 +114,25 @@ const TokenPicker = memo(function TokenPicker({
 			aria-label={boundName ? `${label}: bound to ${boundName}` : `Bind ${label.toLowerCase()} to token`}
 			className={cn(
 				boundName
-					? "bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary"
+					? "bg-selection-mark/15 text-selection-mark hover:bg-selection-mark/20 hover:text-selection-mark"
 					: "text-muted-foreground hover:text-foreground",
 			)}
 		>
 			<VariableIcon />
 		</InputGroupButton>
 	);
+
+	const handleListKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+		if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+		const items = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+		if (!items.length) return;
+		e.preventDefault();
+		const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+		if (e.key === "Home") items[0].focus();
+		else if (e.key === "End") items[items.length - 1].focus();
+		else if (e.key === "ArrowDown") items[idx < 0 || idx >= items.length - 1 ? 0 : idx + 1].focus();
+		else items[idx <= 0 ? items.length - 1 : idx - 1].focus();
+	};
 
 	return (
 		<Popover open={open} onOpenChange={setOpen}>
@@ -128,19 +142,19 @@ const TokenPicker = memo(function TokenPicker({
 			</HoverTooltip>
 			<PopoverContent
 				align="end"
-				className="w-56 gap-1 p-1"
+				className="w-64 gap-0 p-1.5"
 				// Stop portal-bubbled clicks from hitting InputGroupAddon's focus-input handler.
 				onClick={(e) => e.stopPropagation()}
 			>
-				<div className="flex items-center justify-between gap-1.5 border-b border-border/60 px-1.5 py-1">
+				<div className="flex items-center justify-between gap-2 px-1 py-1">
 					<span
 						className={cn(
-							"min-w-0 truncate text-[11px] font-medium text-muted-foreground",
+							"min-w-0 truncate text-xs font-medium text-muted-foreground",
 							boundName && "font-mono text-foreground",
 						)}
 						title={boundName ? `Bound: ${boundName}` : "Tokens"}
 					>
-						{boundName ? `Bound: ${boundName}` : "Tokens"}
+						{boundName ? boundName : "Tokens"}
 					</span>
 					{boundName ? (
 						<Button
@@ -157,41 +171,53 @@ const TokenPicker = memo(function TokenPicker({
 						</Button>
 					) : null}
 				</div>
-				<div className="flex max-h-52 flex-col gap-0.5 overflow-y-auto" role="listbox" aria-label="CSS tokens">
-					{tokens.map((tok) => {
-						const active = tok.name === boundName;
-						const preview = tok.resolvedValue || tok.value;
-						const isTransparent = !preview || preview.toLowerCase() === "transparent";
-						return (
-							<button
-								key={tok.name}
-								type="button"
-								role="option"
-								aria-selected={active}
-								data-action-row=""
-								data-token-option={tok.name}
-								title={`${tok.name}: ${preview}`}
-								onClick={() => {
-									onSelect(`var(${tok.name})`);
-									setOpen(false);
-								}}
-								className={cn(
-									"flex min-h-6 w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-accent",
-									active && "bg-accent font-medium",
-								)}
-							>
-								{tok.kind === "color" ? (
-									<span aria-hidden className="size-3.5 shrink-0 overflow-hidden rounded-xs border border-border/80" style={CHECKERBOARD_STYLE}>
-										{!isTransparent ? <span className="block size-full" style={{ backgroundColor: preview }} /> : null}
+				<Separator className="-mx-1.5 my-1" />
+				<ScrollArea className="flex min-w-0 flex-col *:data-[slot=scroll-area-viewport]:max-h-56">
+					<div
+						className="flex flex-col gap-0.5"
+						role="listbox"
+						aria-label="CSS tokens"
+						onKeyDown={handleListKeyDown}
+					>
+						{tokens.map((tok) => {
+							const active = tok.name === boundName;
+							const preview = tok.resolvedValue || tok.value;
+							const isTransparent = !preview || preview.toLowerCase() === "transparent";
+							return (
+								<button
+									key={tok.name}
+									type="button"
+									role="option"
+									aria-selected={active}
+									data-action-row=""
+									data-token-option={tok.name}
+									title={`${tok.name}: ${preview}`}
+									onClick={() => {
+										onSelect(`var(${tok.name})`);
+										setOpen(false);
+									}}
+									className={cn(
+										"flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent",
+										active && "font-medium",
+									)}
+								>
+									{tok.kind === "color" ? (
+										<span aria-hidden className="size-4 shrink-0 overflow-hidden rounded-xs border border-border/80" style={CHECKERBOARD_STYLE}>
+											{!isTransparent ? <span className="block size-full" style={{ backgroundColor: preview }} /> : null}
+										</span>
+									) : null}
+									<span className="flex min-w-0 flex-1 flex-col">
+										<span className="truncate font-mono text-xs text-foreground">{tok.name}</span>
+										<span className="truncate font-mono text-xs text-muted-foreground">{preview}</span>
 									</span>
-								) : null}
-								<span className="min-w-0 flex-1 truncate font-mono text-xs">{tok.name}</span>
-								<span className="max-w-20 shrink-0 truncate font-mono text-[10px] text-muted-foreground">{preview}</span>
-								{active ? <CheckIcon className="size-3.5 shrink-0 text-primary" /> : null}
-							</button>
-						);
-					})}
-				</div>
+									<span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>
+										{active ? <CheckIcon className="size-4 text-selection-mark" /> : null}
+									</span>
+								</button>
+							);
+						})}
+					</div>
+				</ScrollArea>
 			</PopoverContent>
 		</Popover>
 	);
@@ -221,6 +247,8 @@ const TokenPickerAddon = memo(function TokenPickerAddon({
 /** Color swatch + CSS color input. Debounces disk commits during color-picker drags while updating live at 0ms. */
 export const ColorInput = memo(function ColorInput({
 	label,
+	labelActive,
+	labelEnd,
 	value,
 	swatchValue,
 	clearable,
@@ -230,6 +258,8 @@ export const ColorInput = memo(function ColorInput({
 	className,
 }: {
 	label: string;
+	labelActive?: boolean;
+	labelEnd?: ReactNode;
 	value: string;
 	swatchValue?: string;
 	clearable?: boolean;
@@ -293,7 +323,18 @@ export const ColorInput = memo(function ColorInput({
 
 	return (
 		<div className={cn("relative flex min-w-0 flex-col gap-1", className)}>
-			<Label htmlFor={fieldId} className="text-xs font-normal wrap-anywhere text-muted-foreground">{label}</Label>
+			<div className="flex items-center justify-between gap-1.5">
+				<Label
+					htmlFor={fieldId}
+					className={cn(
+						"min-w-0 text-xs wrap-anywhere",
+						labelActive ? "font-medium text-foreground" : "font-normal text-muted-foreground",
+					)}
+				>
+					{label}
+				</Label>
+				{labelEnd}
+			</div>
 			<InputGroup className="h-7 rounded-md">
 				<InputGroupAddon align="inline-start" className="py-0 pr-0 pl-0.5 has-[>button]:ml-0">
 					<InputGroupButton
@@ -444,6 +485,8 @@ export const AffixInput = memo(function AffixInput({
 
 export const PropInput = memo(function PropInput({
 	label,
+	labelActive,
+	labelEnd,
 	value,
 	placeholder,
 	tokens,
@@ -452,6 +495,8 @@ export const PropInput = memo(function PropInput({
 	className,
 }: {
 	label: string;
+	labelActive?: boolean;
+	labelEnd?: ReactNode;
 	value: string;
 	placeholder?: string;
 	tokens?: BindableToken[];
@@ -474,7 +519,18 @@ export const PropInput = memo(function PropInput({
 	const fieldId = useId();
 	return (
 		<div className={cn("flex min-w-0 flex-col gap-1", className)}>
-			<Label htmlFor={fieldId} className="text-xs font-normal wrap-anywhere text-muted-foreground">{label}</Label>
+			<div className="flex items-center justify-between gap-1.5">
+				<Label
+					htmlFor={fieldId}
+					className={cn(
+						"min-w-0 text-xs wrap-anywhere",
+						labelActive ? "font-medium text-foreground" : "font-normal text-muted-foreground",
+					)}
+				>
+					{label}
+				</Label>
+				{labelEnd}
+			</div>
 			{tokens?.length ? (
 				<InputGroup className="h-7 rounded-md">
 					<InputGroupInput
