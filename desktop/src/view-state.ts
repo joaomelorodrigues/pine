@@ -15,7 +15,7 @@
 // it asked; of a piece of work its last tool calls by the tools' names, with how long each took and how it went.
 // Never: a prompt, a task's text, what stands on a board, an answer, an error's text, a tool's arguments or subject (a path, a
 // command), a question's text, a conversation's name, a folder, a model, a secret, or what an event said.
-import type { ViewAgent, ViewBoard, ViewConversation, ViewHappening, ViewInput, ViewSchedule, ViewState, ViewTarget, ViewWork } from "../../src/view-kit.ts";
+import type { ViewAgent, ViewBoard, ViewConversation, ViewFace, ViewHappening, ViewInput, ViewSchedule, ViewState, ViewTarget, ViewWork } from "../../src/view-kit.ts";
 import { ENDED, type From, type Job, type TalkNews, type World } from "./view-world.ts";
 
 /** What an agent has, as the daemon's detail of it says (`holdings`): only the names are taken. */
@@ -186,10 +186,11 @@ function work(world: World, j: Job, holdings: Map<string, Holdings>, board: numb
 }
 
 /** pine as a view sees it. */
-export function viewStateOf(world: World, o: { colorOf: (agent: string) => string; holdings: Map<string, Holdings>; selected?: ViewTarget; dark: boolean; focused?: boolean }): ViewState {
+export function viewStateOf(world: World, o: { colorOf: (agent: string) => string; faceOf?: (agent: string) => ViewFace | undefined; holdings: Map<string, Holdings>; selected?: ViewTarget; dark: boolean; focused?: boolean }): ViewState {
 	const agents: ViewAgent[] = world.agents().map((a) => {
 		const h = o.holdings.get(a.id);
-		return { id: a.id, main: a.main, color: o.colorOf(a.id), mode: a.mode, mcp: names(h?.servers), skills: names(h?.skills), sources: names(h?.sources), schedules: names(h?.schedules), conversations: conversations(world, a.id) };
+		const face = o.faceOf?.(a.id);
+		return { id: a.id, main: a.main, color: o.colorOf(a.id), ...(face ? { face } : {}), mode: a.mode, mcp: names(h?.servers), skills: names(h?.skills), sources: names(h?.sources), schedules: names(h?.schedules), conversations: conversations(world, a.id) };
 	});
 	const inputs: ViewInput[] = world.inputs().map((s) => ({ id: s.id, kind: s.kind, name: s.name, ...(s.type ? { type: s.type } : {}), count: s.count, ...(s.last !== undefined ? { last: s.last - world.skew } : {}), agents: [...(world.sourceInfo.get(s.id)?.agents ?? [])], failing: Boolean(world.sourceInfo.get(s.id)?.failing) }));
 	const page = (t: number | undefined) => (t !== undefined ? t - world.skew : undefined);

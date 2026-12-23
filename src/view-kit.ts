@@ -21,6 +21,8 @@ export interface ViewAgent {
 	main: boolean;
 	/** Its color, as #rrggbb. */
 	color: string;
+	/** The shape of its avatar. None for an agent whose avatar shows initials. */
+	face?: ViewFace;
 	/** How it works: "manual", "safe" (a sandbox), "auto" (the owner's account), "bypass" (asks nothing), "plan". */
 	mode: string;
 	/** The names of the MCP servers it has, of the skills it has, of the event sources it listens to, of its schedules. */
@@ -30,6 +32,17 @@ export interface ViewAgent {
 	schedules: string[];
 	/** Its conversations with the owner: the main one first, then the one used last. Their shape, never their names. */
 	conversations: ViewConversation[];
+}
+
+/**
+ * The shape of an agent's avatar on a 100×100 grid: `d` is the outline as an SVG path, to be filled and stroked 10 wide
+ * with round joins. The eyes are at the height `y`, `gap` apart around `x`.
+ */
+export interface ViewFace {
+	d: string;
+	x: number;
+	y: number;
+	gap: number;
 }
 
 /** A conversation of an agent, as a view knows it: a number and its shape. */

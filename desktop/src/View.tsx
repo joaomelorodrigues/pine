@@ -21,12 +21,13 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
+import { FACES, faceOf } from "@/components/agent-face";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Pulse } from "@/components/pulse";
 import { SideSheet } from "@/components/side-sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import type { ViewHappening, ViewTarget } from "../../src/view-kit.ts";
+import type { ViewFace, ViewHappening, ViewTarget } from "../../src/view-kit.ts";
 import { api } from "./api.ts";
 import { boardLabel, taskLine, TaskProgress } from "./Board.tsx";
 import { Entry } from "./Conversation.tsx";
@@ -90,6 +91,11 @@ store.taps.add((batch) => {
 
 const PALETTE = AGENT_COLORS.map((c) => c.hex);
 const colorOf = (agent: string) => colorFor(world.places.get(agent), PALETTE);
+/** The shape a view draws an agent in: its avatar's, and none where the avatar shows initials. */
+const viewFaceOf = (id: string): ViewFace | undefined => {
+	const a = store.agent(id);
+	return a?.initials && !a.shape ? undefined : FACES[faceOf(id, a?.main, a?.shape)];
+};
 
 /**
  * The world, drawn again as it changes, but four times a second at most: while agents write, the daemon
@@ -491,7 +497,7 @@ function ViewFrame({ id, sel, pick }: { id: string; sel: Sel; pick: (s: Sel) => 
 			const s = live.current.sel;
 			return s?.k === "agent" ? { agent: s.id } : s?.k === "job" ? { work: s.id } : s?.k === "board" ? { board: s.id, ...(s.task !== undefined ? { task: s.task } : {}) } : undefined;
 		};
-		const stateNow = () => viewStateOf(world, { colorOf, holdings, selected: target(), dark: document.documentElement.classList.contains("dark"), focused: store.focused });
+		const stateNow = () => viewStateOf(world, { colorOf, faceOf: viewFaceOf, holdings, selected: target(), dark: document.documentElement.classList.contains("dark"), focused: store.focused });
 		const post = (m: unknown) => f.contentWindow?.postMessage(m, "*");
 		let loaded = false;
 		let sent = 0;

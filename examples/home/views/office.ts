@@ -1,7 +1,8 @@
 // office: pine as a little tower house, cut open, seen from the garden. A view for the panel of the Pine
 // app (docs/references/views.md); it draws what "pine/view" tells it and nothing else.
 //
-//   an agent            a room with its robot, made from the agent's name; the main agent lives under the roof,
+//   an agent            a room with its robot, in the shape of the agent's avatar (one made from its name, for an
+//                       avatar with initials); the main agent lives under the roof,
 //                       the others on the floors below, filled from the garden up. The door plate says its name
 //                       and its mode: a shield for a sandbox (safe), a lock (manual), a bolt (auto), hazard
 //                       stripes and a beacon (bypass), a blueprint (plan)
@@ -34,7 +35,7 @@
 // A camera goes where agents work. Scroll, drag or pinch to look yourself; the target button follows again.
 // Click a room or a robot to see it under the view; double-click to open it. The ? shows what is what.
 
-import { along, type Box, type Cam, defineView, ease, frame, hashOf, inside, lengthOf, mix, type Pt, rgb, seeded, tasksOf, tiling, union, unsettled, type ViewAgent, type ViewBoard, type ViewHappening, type ViewHost, type ViewInput, type ViewSchedule, type ViewState, type ViewWork } from "pine/view";
+import { along, type Box, type Cam, defineView, ease, frame, hashOf, inside, lengthOf, mix, type Pt, rgb, seeded, tasksOf, tiling, union, unsettled, type ViewAgent, type ViewBoard, type ViewFace, type ViewHappening, type ViewHost, type ViewInput, type ViewSchedule, type ViewState, type ViewWork } from "pine/view";
 
 // ---- what is there, each frame ----------------------------------------------------------------------------------------
 
@@ -1183,12 +1184,241 @@ export interface RobotArgs {
 	eye?: string;
 	shield?: boolean;
 	lit?: boolean;
+	/** The shape of its avatar: it is drawn in that, and as a robot without one. */
+	face?: ViewFace;
 	/** The color of what it holds: a book, a letter. */
 	prop?: string;
 }
 
+/** Where a body has its arms and its head, for `drawArms`. */
+interface Joints {
+	o: RobotArgs;
+	t: number;
+	dir: 1 | -1;
+	color: string;
+	/** The color of its hands. */
+	hand: string;
+	cx: number;
+	shL: number;
+	shR: number;
+	shY: number;
+	BH: number;
+	bodyTop: number;
+	headTop: number;
+	headBottom: number;
+	right: number;
+}
+
+/** What a body does with its hands, what it holds in them, and what rises from its head. */
+function drawArms({ o, t, dir, color, hand: shell, cx, shL, shR, shY, BH, bodyTop, headTop, headBottom, right }: Joints): void {
+	const s = Boolean(o.small);
+	const pose = o.pose;
+	const f4 = Math.floor(t / 130) % 4;
+	// Arms: a thin one with a mitten at its end, wherever the hand is.
+	const arm = (sx: number, hx2: number, hy2: number) => {
+		line(sx, shY, hx2, hy2, LIMB);
+		R(hx2 - (hx2 < sx ? 1 : 0), hy2, 2, 2, shell);
+		R(hx2 - (hx2 < sx ? 1 : 0), hy2 + 1, 2, 1, tone(shell, -1));
+	};
+	const down = BH - 1;
+	const front = dir > 0 ? shR : shL;
+	const back = dir > 0 ? shL : shR;
+	const tap = Math.floor(t / 100) % 2;
+	if (s) {
+		// A small one has stubs.
+		const up = pose === "ask" || pose === "cheer" ? -3 - (tap ? 1 : 0) : pose === "type" || pose === "read" ? 0 : 2;
+		R(shL, shY + Math.min(0, up), 1, Math.abs(up) + 1, LIMB);
+		R(shR, shY + Math.min(0, up - (pose === "type" ? tap : 0)), 1, Math.abs(up) + 1, LIMB);
+		if (pose === "read") stamp(BOOK, { a: tone(o.prop ?? "#c96a4a", -1), b: PAPER, c: tone(PAPER, -1) }, cx - 3, bodyTop);
+	} else if (pose === "type") {
+		arm(front, front + dir * 3, shY + 2 - tap);
+		arm(back, back + dir * 4, shY + 1 + tap);
+	} else if (pose === "read" || pose === "skill") {
+		const c = o.prop ?? "#c96a4a";
+		arm(shL, cx - 4, shY + 2);
+		arm(shR, cx + 3, shY + 2);
+		stamp(BOOK, { a: tone(c, -1), b: PAPER, c: Math.floor(t / 900) % 4 === 0 ? PAPER : tone(PAPER, -1) }, cx - 3, shY);
+		if (pose === "skill") {
+			const tw = Math.floor(t / 160) % 4;
+			R(cx - 6 + tw * 4, shY - 3 - (tw % 2), 1, 1, "#ffe27a");
+			R(cx + 5 - tw * 3, shY - 1 + (tw % 2), 1, 1, "#fff6c8");
+		}
+	} else if (pose === "think") {
+		arm(front, cx + dir * 3, headBottom);
+		arm(back, back, shY + down);
+	} else if (pose === "ask" || pose === "cheer") {
+		const w = Math.floor(t / 160) % 2;
+		arm(shL, shL - 2 - w, headTop + 1 - (pose === "cheer" ? 2 : 0) + w);
+		arm(shR, shR + 2 + (1 - w), headTop + 1 - (pose === "cheer" ? 2 : 0) + (1 - w));
+	} else if (pose === "sip") {
+		const lifted = Math.floor(t / 1400) % 3 === 0;
+		arm(back, back, shY + down);
+		arm(front, front + dir * 2, lifted ? headBottom - 2 : shY + 2);
+		stamp(MUG, { a: "#fffdf5", b: tone("#fffdf5", -1) }, front + dir * 2 + (dir > 0 ? 1 : -4), (lifted ? headBottom - 2 : shY + 2) - 2, dir < 0);
+		const st = Math.floor(t / 260) % 3;
+		if (!lifted) R(front + dir * 3 + (st === 1 ? 1 : 0), shY - 2 - st, 1, 1, "#e8eef5");
+	} else if (pose === "rack") {
+		arm(back, back, shY + down);
+		arm(front, front + dir * 4, shY - 1 + tap);
+	} else if (pose === "hand") {
+		arm(back, back, shY + down);
+		arm(front, front + dir * 3, headTop);
+		stamp(LETTER, { a: PAPER, b: o.prop ?? color }, front + dir * 3 - 3, headTop - 5);
+	} else if (pose === "water") {
+		arm(back, back, shY + down);
+		arm(front, front + dir * 3, shY + 1);
+		stamp(CAN, { a: "#6fb7d8", b: "#4a90b8" }, front + dir * 3 + (dir > 0 ? 0 : -6), shY - 2, dir < 0);
+		const dr = Math.floor(t / 120) % 4;
+		R(front + dir * 10, shY + dr * 2, 1, 1, "#8fd4f2");
+	} else {
+		const sw = pose === "walk" ? [1, 0, -1, 0][f4] : 0;
+		arm(shL, shL + (pose === "walk" ? sw : 0), shY + down - Math.abs(sw));
+		arm(shR, shR - (pose === "walk" ? sw : 0), shY + down - Math.abs(sw));
+	}
+
+	if (pose === "sleep") {
+		const z = Math.floor(t / 700) % 3;
+		const zx = right + 1 + z * 2;
+		const zy = headTop - 2 - z * 3;
+		R(zx, zy, 3, 1, "#cfd8ff");
+		R(zx + 1, zy + 1, 1, 1, "#cfd8ff");
+		R(zx, zy + 2, 3, 1, "#cfd8ff");
+	}
+	if (pose === "sad") {
+		const k = Math.floor(t / 200) % 4;
+		R(cx - 1 + (k % 2), headTop - 4 - k, 2, 2, "#8a8fa6");
+		R(cx + 2 - (k % 2), headTop - 6 - k, 1, 1, "#b4b8c8");
+	}
+}
+
+/** The pixels of an agent's shape at a size: each row as the runs it is made of. Drawn once and kept. */
+const shapes = new Map<string, boolean[][]>();
+function pixelsOf(face: ViewFace, size: number): boolean[][] {
+	const key = `${size} ${face.d}`;
+	let rows = shapes.get(key);
+	if (!rows) {
+		const c = document.createElement("canvas").getContext("2d")!;
+		const path = new Path2D(face.d);
+		// Thinner than in the app: so few pixels would close the notches of a pine and an acorn.
+		c.lineWidth = 3;
+		c.lineJoin = "round";
+		const at = (n: number) => 10 + ((n + 0.5) / size) * 80;
+		rows = Array.from({ length: size }, (_, y) => Array.from({ length: size }, (_, x) => c.isPointInPath(path, at(x), at(y)) || c.isPointInStroke(path, at(x), at(y))));
+		// What the grid cut off under the shape would leave it hanging over its feet.
+		while (rows.length > 1 && !rows.at(-1)!.some(Boolean)) rows.pop();
+		shapes.set(key, rows);
+	}
+	return rows;
+}
+
+/** An agent in the shape of its avatar, with legs and arms: the same poses as a robot's, at the same place. */
+function drawFace(face: ViewFace, look: Look, color: string, x: number, y: number, o: RobotArgs): Box {
+	const s = Boolean(o.small);
+	const N = s ? 13 : 21;
+	const LEG = s ? 2 : 3;
+	const t = o.t + (look.seed % 977);
+	const dir = o.dir ?? 1;
+	const pose = o.pose;
+	const seated = pose === "sit" || pose === "type" || pose === "wait" || pose === "sleep";
+	const f4 = Math.floor(t / 130) % 4;
+	const hop = pose === "cheer" ? [0, 2, 3, 2][Math.floor(t / 110) % 4] : pose === "ask" ? [0, 1, 2, 1][Math.floor(t / 140) % 4] : 0;
+	const cx = Math.round(x);
+	const feet = Math.round(y) - hop;
+	const bottom = seated ? feet : feet - LEG;
+	const bob = pose === "type" ? Math.floor(t / 170) % 2 : pose === "walk" ? f4 % 2 : pose === "sad" ? 0 : Math.floor(t / (pose === "sleep" ? 1100 : 650)) % 2;
+	const rows = pixelsOf(face, N);
+	const left = cx - Math.floor(N / 2);
+	const top = bottom - rows.length - (seated ? 0 : bob);
+	const px = (n: number) => Math.round(((n - 10) / 80) * N);
+
+	if (!seated) {
+		const walk = pose === "walk";
+		const lift = [walk ? [0, 1, 0, 0][f4] : 0, walk ? [0, 0, 0, 1][f4] : 0];
+		const stride = walk ? [0, 1, 0, -1][f4] * dir : 0;
+		for (const k of [0, 1]) {
+			const lx = cx + (k ? (s ? 1 : 2) + stride : (s ? -2 : -4) - stride);
+			// Up into the body, which is drawn over it: some shapes are narrow or uneven at their foot.
+			R(lx, bottom - 4, s ? 1 : 2, LEG + 4 - lift[k], LIMB);
+			R(lx - (dir < 0 ? 1 : 0), feet - 1 - lift[k], s ? 2 : 3, 1, INK);
+		}
+	}
+
+	// The shape: an outline, then its color, lighter along the top and darker along the foot.
+	const on = (cxx: number, cy: number) => Boolean(rows[cy]?.[cxx]);
+	const paint = (test: (i: number, j: number) => boolean, c: string, from = 0, to = 0) => {
+		for (let j = -from; j < rows.length + to; j++) {
+			for (let i = -from; i < N + to; i++) {
+				if (!test(i, j)) continue;
+				let n = 1;
+				while (i + n < N + to && test(i + n, j)) n++;
+				R(left + i, top + j, n, 1, c);
+				i += n;
+			}
+		}
+	};
+	paint((i, j) => on(i, j) || on(i - 1, j) || on(i + 1, j) || on(i, j - 1) || on(i, j + 1), INK, 1, 1);
+	paint(on, color);
+	paint((i, j) => on(i, j) && !on(i, j - 1), tone(color, 1));
+	paint((i, j) => on(i, j) && !on(i, j + 1), tone(color, -1));
+	if (seated) {
+		const swing = pose === "wait" ? Math.floor(t / 320) % 2 : 0;
+		for (const k of [0, 1]) {
+			const lx = cx + dir * (s ? 1 : 3) + (dir > 0 ? 0 : -(s ? 2 : 3));
+			R(lx, bottom - 2 + k, s ? 3 : 4, 1, LIMB);
+			const fx = dir > 0 ? lx + (s ? 2 : 3) : lx;
+			const down = (s ? 2 : 3) - (k === swing ? 1 : 0);
+			R(fx, bottom - 2 + k, 1, down, LIMB);
+			R(fx + (dir > 0 ? 0 : -1), bottom - 2 + k + down, 2, 1, INK);
+		}
+	}
+
+	// The eyes, from the front only.
+	const ey = top + px(face.y) - 1;
+	if (pose !== "look") {
+		const w = s ? 1 : 2;
+		const gaze = pose === "think" ? 0 : pose === "read" || pose === "skill" ? (Math.floor(t / 300) % 3) - 1 : dir;
+		const e = [px(face.x - face.gap / 2), px(face.x + face.gap / 2)].map((n) => left + n - (s ? 0 : 1) + (s ? 0 : gaze));
+		const eye = pose === "sad" ? "#a8262b" : INK;
+		const blink = t % 3900 < 130 || (t + 700) % 7100 < 110;
+		const down = pose === "read" || pose === "skill" || pose === "type" ? 1 : pose === "think" ? -1 : 0;
+		for (const ex of e) {
+			if (pose === "sleep" || (blink && pose !== "cheer")) R(ex - (s ? 0 : 1), ey + 1, w + (s ? 0 : 1), 1, eye);
+			else if (pose === "cheer") {
+				R(ex, ey, w, 1, eye);
+				R(ex - 1, ey + 1, 1, 1, eye);
+				R(ex + w, ey + 1, 1, 1, eye);
+			} else {
+				R(ex, ey + down - (pose === "ask" && !s ? 1 : 0), w, pose === "ask" && !s ? 3 : 2, eye);
+				// Amber after outside content.
+				if (o.eye) R(ex, ey + down, w, 1, o.eye);
+			}
+		}
+	}
+	if (o.shield) {
+		const sx = cx + (s ? 1 : 4);
+		R(sx - 1, bottom - 7, 5, 4, INK);
+		R(sx, bottom - 3, 3, 1, INK);
+		R(sx, bottom - 6, 3, 2, "#4aa8f0");
+		R(sx + 1, bottom - 4, 1, 1, "#4aa8f0");
+	}
+	// The main agent has a star at its tip, which shines while it works.
+	if (o.main && !s) {
+		const star = o.lit && Math.floor(t / 300) % 2 ? "#fff6c8" : "#ffd24a";
+		R(cx - 1, top - 3, 3, 1, star);
+		R(cx, top - 4, 1, 3, star);
+	}
+
+	// Its arms come out where the shape ends, a little under the eyes.
+	const row = Math.min(rows.length - 3, px(face.y) + (s ? 2 : 4));
+	const shL = left + Math.max(0, rows[row].indexOf(true)) - 1;
+	const shR = left + rows[row].lastIndexOf(true) + 1;
+	drawArms({ o, t, dir, color, hand: tone(color, 1), cx, shL, shR, shY: top + row, BH: s ? 3 : 5, bodyTop: top + row - 1, headTop: top + (s ? 1 : 3), headBottom: top + row, right: left + N });
+	return { x: left - 1, y: top - 5, w: N + 2, h: Math.round(y) - top + 6 };
+}
+
 /** A robot with its feet on (`x`, `y`), `x` its middle; seated, `y` is the seat. Returns the box it takes. */
 function drawRobot(look: Look, color: string, x: number, y: number, o: RobotArgs): Box {
+	if (o.face) return drawFace(o.face, look, color, x, y, o);
 	const s = Boolean(o.small);
 	const HW = s ? 9 : 13;
 	const HH = s ? 7 : 10;
@@ -1379,84 +1609,7 @@ function drawRobot(look: Look, color: string, x: number, y: number, o: RobotArgs
 		}
 	}
 
-	// Arms: a thin one with a mitten at its end, wherever the hand is.
-	const shL = bx - 1;
-	const shR = bx + BW;
-	const shY = bodyTop + 1;
-	const arm = (sx: number, hx2: number, hy2: number) => {
-		line(sx, shY, hx2, hy2, LIMB);
-		R(hx2 - (hx2 < sx ? 1 : 0), hy2, 2, 2, shell);
-		R(hx2 - (hx2 < sx ? 1 : 0), hy2 + 1, 2, 1, tone(shell, -1));
-	};
-	const down = BH - 1;
-	const front = dir > 0 ? shR : shL;
-	const back = dir > 0 ? shL : shR;
-	const tap = Math.floor(t / 100) % 2;
-	if (s) {
-		// A small one has stubs.
-		const up = pose === "ask" || pose === "cheer" ? -3 - (tap ? 1 : 0) : pose === "type" || pose === "read" ? 0 : 2;
-		R(shL, shY + Math.min(0, up), 1, Math.abs(up) + 1, LIMB);
-		R(shR, shY + Math.min(0, up - (pose === "type" ? tap : 0)), 1, Math.abs(up) + 1, LIMB);
-		if (pose === "read") stamp(BOOK, { a: tone(o.prop ?? "#c96a4a", -1), b: PAPER, c: tone(PAPER, -1) }, cx - 3, bodyTop);
-	} else if (pose === "type") {
-		arm(front, front + dir * 3, shY + 2 - tap);
-		arm(back, back + dir * 4, shY + 1 + tap);
-	} else if (pose === "read" || pose === "skill") {
-		const c = o.prop ?? "#c96a4a";
-		arm(shL, cx - 4, shY + 2);
-		arm(shR, cx + 3, shY + 2);
-		stamp(BOOK, { a: tone(c, -1), b: PAPER, c: Math.floor(t / 900) % 4 === 0 ? PAPER : tone(PAPER, -1) }, cx - 3, shY);
-		if (pose === "skill") {
-			const tw = Math.floor(t / 160) % 4;
-			R(cx - 6 + tw * 4, shY - 3 - (tw % 2), 1, 1, "#ffe27a");
-			R(cx + 5 - tw * 3, shY - 1 + (tw % 2), 1, 1, "#fff6c8");
-		}
-	} else if (pose === "think") {
-		arm(front, cx + dir * 3, headBottom);
-		arm(back, back, shY + down);
-	} else if (pose === "ask" || pose === "cheer") {
-		const w = Math.floor(t / 160) % 2;
-		arm(shL, shL - 2 - w, headTop + 1 - (pose === "cheer" ? 2 : 0) + w);
-		arm(shR, shR + 2 + (1 - w), headTop + 1 - (pose === "cheer" ? 2 : 0) + (1 - w));
-	} else if (pose === "sip") {
-		const lifted = Math.floor(t / 1400) % 3 === 0;
-		arm(back, back, shY + down);
-		arm(front, front + dir * 2, lifted ? headBottom - 2 : shY + 2);
-		stamp(MUG, { a: "#fffdf5", b: tone("#fffdf5", -1) }, front + dir * 2 + (dir > 0 ? 1 : -4), (lifted ? headBottom - 2 : shY + 2) - 2, dir < 0);
-		const st = Math.floor(t / 260) % 3;
-		if (!lifted) R(front + dir * 3 + (st === 1 ? 1 : 0), shY - 2 - st, 1, 1, "#e8eef5");
-	} else if (pose === "rack") {
-		arm(back, back, shY + down);
-		arm(front, front + dir * 4, shY - 1 + tap);
-	} else if (pose === "hand") {
-		arm(back, back, shY + down);
-		arm(front, front + dir * 3, headTop);
-		stamp(LETTER, { a: PAPER, b: o.prop ?? color }, front + dir * 3 - 3, headTop - 5);
-	} else if (pose === "water") {
-		arm(back, back, shY + down);
-		arm(front, front + dir * 3, shY + 1);
-		stamp(CAN, { a: "#6fb7d8", b: "#4a90b8" }, front + dir * 3 + (dir > 0 ? 0 : -6), shY - 2, dir < 0);
-		const dr = Math.floor(t / 120) % 4;
-		R(front + dir * 10, shY + dr * 2, 1, 1, "#8fd4f2");
-	} else {
-		const sw = pose === "walk" ? [1, 0, -1, 0][f4] : 0;
-		arm(shL, shL + (pose === "walk" ? sw : 0), shY + down - Math.abs(sw));
-		arm(shR, shR - (pose === "walk" ? sw : 0), shY + down - Math.abs(sw));
-	}
-
-	if (pose === "sleep") {
-		const z = Math.floor(t / 700) % 3;
-		const zx = hx + HW + 1 + z * 2;
-		const zy = headTop - 2 - z * 3;
-		R(zx, zy, 3, 1, "#cfd8ff");
-		R(zx + 1, zy + 1, 1, 1, "#cfd8ff");
-		R(zx, zy + 2, 3, 1, "#cfd8ff");
-	}
-	if (pose === "sad") {
-		const k = Math.floor(t / 200) % 4;
-		R(cx - 1 + (k % 2), headTop - 4 - k, 2, 2, "#8a8fa6");
-		R(cx + 2 - (k % 2), headTop - 6 - k, 1, 1, "#b4b8c8");
-	}
+	drawArms({ o, t, dir, color, hand: shell, cx, shL: bx - 1, shR: bx + BW, shY: bodyTop + 1, BH, bodyTop, headTop, headBottom, right: hx + HW });
 	const top = headTop - (o.main ? 8 : 6);
 	return { x: hx - 3, y: top, w: HW + 6, h: Math.round(y) - top + 1 };
 }
@@ -3583,7 +3736,7 @@ export class Office {
 		const seated = !w.walking && (w.act === "sit" || w.act === "type" || w.act === "wait" || w.act === "sleep");
 		const lesser = w.small || w.extra;
 		const pose: Pose = w.walking ? "walk" : w.act === "stand" ? "stand" : w.act;
-		const args: RobotArgs = { pose, t: now, dir: w.dir, small: w.small, main: room.main && !lesser, eye, shield: Boolean(j?.held), lit: Boolean(j && !ended(j)), prop: w.act === "skill" ? "#e0b040" : w.act === "hand" ? color : undefined };
+		const args: RobotArgs = { pose, t: now, dir: w.dir, small: w.small, main: room.main && !lesser, face: s.agent.get(w.agent)?.face, eye, shield: Boolean(j?.held), lit: Boolean(j && !ended(j)), prop: w.act === "skill" ? "#e0b040" : w.act === "hand" ? color : undefined };
 		// A sleeping robot keeps the light of its eyes; everything else of it is as dark as its room.
 		T = tint;
 		// Its shadow on the boards.
@@ -3746,7 +3899,7 @@ const KEY: Array<[Sign, string, string]> = [
 	["wait", "waiting for others", HUE.wait],
 	["ask", "needs your answer: see above", HUE.ask],
 	["hand", "delegated task: a winged letter", HUE.hand],
-	["copy", "sub-agent: a small robot", HUE.hand],
+	["copy", "sub-agent: a small one of it", HUE.hand],
 	["mail", "event: a capsule in the tube", "#3b8fd8"],
 	["clock", "schedule: clocks, the turret", "#9b59c7"],
 	["note", "task board: a card for each task", "#c98f55"],

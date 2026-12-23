@@ -9,7 +9,7 @@ tools, MCP servers, skills, sources, schedules, conversations, boards, and pendi
 | View | Description |
 |---|---|
 | `overview` | Default. Text-based board showing triggers, agents, tools, and boards side by side (stacked when tall), joined by live activity lines; swarm leads show `swarm · round X of Y`. |
-| `office` | Pixel-art tower house with a room and color-coded robot per agent (main under the roof), day/night sky, and animated hand-offs. |
+| `office` | Pixel-art tower house with a room per agent, at work in it in the shape and color of its avatar (a robot for one with initials) (main under the roof), day/night sky, and animated hand-offs. |
 | `workshop` | North Pole workshop: main agent is Santa, other agents are elves. |
 
 Pine updates these three on startup. To customize one, copy it to your own filename
@@ -82,7 +82,7 @@ text, or event payloads. When you select a task, the panel renders its text outs
 | Type | Shape |
 |---|---|
 | `ViewState` | `{ at, agents, work, inputs, schedules, boards, selected?, dark, focused }`. Times are page-clock `Date.now()` ms. `dark`: dark theme active. `focused`: app window is in front (throttle animations when `false`). |
-| `ViewAgent` | `{ id, main, color, mode, mcp, skills, sources, schedules, conversations }` (main agent first; `color` is `#rrggbb`). |
+| `ViewAgent` | `{ id, main, color, face?, mode, mcp, skills, sources, schedules, conversations }` (main agent first; `color` is `#rrggbb`; `face`: `{ d, x, y, gap }`, the avatar's shape as an SVG path on a 100×100 grid to fill and stroke 10 wide, with where its eyes are; none for an avatar with initials). |
 | `ViewConversation` | `{ id, main, branchOf?, worktree, busy, outside, goal?, swarm? }`. `id` is a session-stable number (never the name). `goal`: `"active" \| "paused" \| "met" \| "blocked" \| "limit"`. `swarm`: `{ status: "active" \| "waiting" \| "done" \| "paused" \| "limit", round, until, checking }`. |
 | `ViewWork` | Active runs and runs ended within 30 minutes: `id`, `agent`, `copy` (sub-agent), `parent?`, `depth`, `from` (`ViewFrom`), `doing` (`ViewDoing`), `tool?`, `mcp?`, `skill?`, `steps?` (`{ done, total }`), `round?`, `board?`, `waitingOn`, `started`, `finished?`, `tools` (count), `calls?` (last 12 `ViewCall`: `{ tool, mcp?, at, ms?, ok? }`), `asking`, `mode?`, `held` (stricter than agent mode), `outside`, `conversation?`, `branch`, `worktree`, `swarm?` (`"lead" \| "check"`). |
 | `ViewFrom` | `{ k: "you" }`, `{ k: "clock", name? }`, `{ k: "source", name }`, `{ k: "outside", name }`, `{ k: "agent", id }`, `{ k: "copy", id }`, `{ k: "pine" }`. |
