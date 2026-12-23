@@ -133,7 +133,7 @@ Manual index: [docs/SKILL.md](docs/SKILL.md).
 | Reacting to the world | [Event sources and subscriptions](docs/references/sources.md), [Source types](docs/references/source-types.md), [Schedules and routes](docs/references/events.md), [Recipe: a page as an agent's control panel](docs/references/interfaces.md) |
 | Setting pine up | [Setup by asking an agent](docs/references/setup.md), [Configuration files](docs/references/configuration.md), [Security and its limits](docs/references/security.md) |
 | Reference | [Commands](docs/references/commands.md), [Control API](docs/references/api.md), [Technology](docs/references/stack.md) |
-| Contributing | [AGENTS.md](AGENTS.md), [docs/dev](docs/dev/README.md) |
+| Contributing | [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), [docs/dev](docs/dev/README.md) |
 
 ### Privacy
 
