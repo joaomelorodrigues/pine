@@ -10,7 +10,7 @@ import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { TileBadges } from "@/components/activity-row";
+import { TileBadges } from "@/components/tile-badges";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { BotsIcon } from "@/components/bots-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";

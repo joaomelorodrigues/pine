@@ -6,7 +6,7 @@ import { ItemGroup, ItemSeparator } from "@/components/ui/item";
 import { StatusMark } from "@/components/status-mark";
 import { api } from "./api.ts";
 import { boardLabel } from "./Board.tsx";
-import { EVERY, type WorkItem, workKey, workOwners, workStanding } from "./lenses.ts";
+import { EVERY, type WorkItem, workKey, workOwners, workStanding } from "./entries.ts";
 import { store, useModel, WORK } from "./model.ts";
 import { Failed, FLUSH_LIST, Section, SettingsItem } from "./settings-parts.tsx";
 import { boardCountsSummary, workMenu } from "./sidebar/work.tsx";

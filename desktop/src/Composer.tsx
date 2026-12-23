@@ -40,7 +40,6 @@ import type { DesignWorkspaceInfo } from "../../src/design.ts";
 import { questionLabel } from "./questions.ts";
 import { readAloud, supportsSpeech } from "./read-aloud.ts";
 import { downsampleBars } from "./voice-speech.ts";
-import { heldDrag, takeDrag } from "./sidebar/drag.ts";
 import { enterInsertsNewline, errText, shortcut, size, submitsOnEnter } from "./text.ts";
 import { isUntrustedSession } from "../../src/references.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, slashTokenAt, suggestSkills } from "../../src/skill-suggest.ts";
@@ -216,9 +215,9 @@ export async function attach(tab: Tab, files: File[]): Promise<void> {
 	}
 }
 
-/** Whether a drag event carries OS files (and is not an in-app sidebar or tab drag). */
+/** Whether a drag event carries OS files (and is not an in-app tab drag). */
 export function isFileDrag(e: React.DragEvent | DragEvent): boolean {
-	if (heldDrag()?.length || store.dragging || store.tabDragIn) return false;
+	if (store.dragging || store.tabDragIn) return false;
 	const dt = e.dataTransfer;
 	if (!dt) return false;
 	return [...dt.types].includes("Files");
@@ -1209,12 +1208,8 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		}
 	};
 
-	/** Shareable, non-self conversations currently held in a sidebar or tab drag. */
+	/** Shareable, non-self conversations currently held in a tab drag. */
 	const draggedReferences = (): Array<{ agent: string; session: string }> => {
-		const held = heldDrag();
-		if (held?.length) {
-			return held.filter((h) => !isUntrustedSession(h.session) && !(h.agent === tab.agent && h.session === tab.session));
-		}
 		if (store.dragging) {
 			const draggedTab = store.tabs.find((t) => t.kind === "chat" && t.item === store.dragging);
 			if (draggedTab && !isUntrustedSession(draggedTab.session) && !(draggedTab.agent === tab.agent && draggedTab.session === tab.session)) {
@@ -1225,15 +1220,6 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 	};
 
 	const onDrop = async (e: React.DragEvent) => {
-		const held = takeDrag();
-		if (held?.length) {
-			e.preventDefault();
-			e.stopPropagation();
-			setOver(false);
-			store.addReferences(tab, held);
-			area.current?.focus();
-			return;
-		}
 		if (store.dragging) {
 			const draggedTab = store.tabs.find((t) => t.kind === "chat" && t.item === store.dragging);
 			if (draggedTab) {
@@ -1318,7 +1304,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 						setOver("reference");
 						return;
 					}
-					if (heldDrag()?.length || store.dragging) {
+					if (store.dragging) {
 						e.preventDefault();
 						e.stopPropagation();
 						e.dataTransfer.dropEffect = "none";
@@ -1346,7 +1332,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					</ScrollArea>
 				) : null}
 				<SharedRoomPresenceBar tab={tab} draft={text} />
-				<InputGroup ref={anchor} className={cn("overflow-hidden md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", store.chatStyle === "bubbles" && "rounded-3xl", dropState && "ring-2 ring-info/70")}>
+				<InputGroup ref={anchor} className={cn("overflow-hidden md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", "rounded-3xl", dropState && "ring-2 ring-info/70")}>
 					{voice !== "off" ? (
 						<DictationStrip
 							phase={voice}

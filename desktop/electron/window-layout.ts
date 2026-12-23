@@ -51,8 +51,6 @@ export interface WindowLayout {
 	activeItem?: ActiveTabRef;
 	noTab?: boolean;
 	sidebar: boolean;
-	/** Whether the narrow favorites icon rail beside the sidebar is open. */
-	favoritesRail?: boolean;
 	code: boolean;
 	/** Which view of the side panel is open ("files", "changes", "terminal", "browser", ...). */
 	codeView?: CodeViewName;
@@ -72,60 +70,25 @@ export interface WindowLayout {
 	dock?: Saved<DockItem>;
 	widths: WindowWidths;
 	folded: string[];
-	lens?: Lens;
-	pinned?: string[];
-	/** The names the owner gave folders in the side bar, by folder. */
-	named?: Record<string, string>;
-	/** The colors the owner gave sidebar collapsible sections (folders, zones, agents), by section key (`#rrggbb`). */
-	colored?: Record<string, string>;
-	/** How each lens's list is grouped, where the owner chose: a lens to a group-by, both checked by the page. */
-	grouped?: Record<string, string>;
-	/** How each lens's list is ordered, where the owner chose: a lens to "last:down", "name:up" and the like, checked by the page. */
-	sorted?: Record<string, string>;
-	/** The filters that are on in each lens: a lens to filter names, checked by the page. */
-	filtered?: Record<string, string[]>;
-	/** The agents the side bar shows, where it does not show all of them. */
-	shown?: string[];
-	/** When true, pinned conversations appear only in the Pinned zone and are hidden from the list below. */
-	pinnedOnlyHere?: boolean;
-	/** Default `onlyHere` for newly created custom zones, updated when toggling the global "Only show in zones" master control (default true). */
-	onlyShowInZones?: boolean;
-	/** Whether the populated Archive zone is shown at rest in the sidebar (default true; the drag-reveal drop target stays active when false). */
-	showArchive?: boolean;
-	/** Whether ephemeral `_t...` sessions are shown in the sidebar list (default true). */
-	showEphemeral?: boolean;
-	/** Per-zone view overrides ("pinned", "archive", or custom zone ids) when "Global defaults" is unchecked. */
-	zoneViews?: Record<string, ZoneViewSaved>;
-	/** Pinned shortcuts shown in the favorites icon rail (agents, folders, and saved sidebar views). */
+	/** Pinned agents, and what an older app kept beside them on its favorites rail. */
 	favorites?: SidebarFavorite[];
 }
 
 export const SIDEBAR_FAVORITE_ICONS = ["inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"] as const;
 export type SidebarFavoriteIcon = (typeof SIDEBAR_FAVORITE_ICONS)[number];
 
-/** One pinned shortcut on the sidebar's favorites icon rail. */
+/** A pin of the owner: an agent in the list of agents. The other kinds are an older app's, kept as they came. */
 export type SidebarFavorite =
 	| { id: string; kind: "agent"; agent: string; label?: string }
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
 	| { id: string; kind: "view"; label: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string; lens: Lens; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
 
-/** Per-zone view overrides persisted per window/environment; absent means Global defaults is on. */
-export interface ZoneViewSaved {
-	global?: boolean;
-	group?: string;
-	sort?: string;
-	filters?: string[];
-	layout?: "flush" | "tree" | "curved";
-}
+/** The lists an older app's saved view (`SidebarFavorite`) can be of. */
+const LENSES = ["all", "work", "automations"] as const;
 
-/** The sidebar lenses, in tab order ("all" is Agents: the agents and their conversations). Single source of truth for both Electron main and renderer. */
-export const LENSES = ["all", "work", "automations"] as const;
+type Lens = (typeof LENSES)[number];
 
-export type Lens = (typeof LENSES)[number];
-
-export const DEFAULT_LENS: Lens = "all";
-
-export const isLens = (value: unknown): value is Lens => typeof value === "string" && (LENSES as readonly string[]).includes(value);
+const isLens = (value: unknown): value is Lens => typeof value === "string" && (LENSES as readonly string[]).includes(value);
 
 /** Non-chat tabs that can be persisted in a window's dock and restored across restarts. */
 export const NON_CHAT_TABS = ["settings", "files", "events", "manual"] as const;
@@ -175,10 +138,10 @@ export function cleanDockItem(raw: unknown): DockItem | undefined {
 }
 
 /** Chrome-only layout preserved as the fallback when reopening after all windows are closed. */
-export type ChromeLayout = Pick<WindowLayout, "sidebar" | "favoritesRail" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "zoneViews" | "favorites">;
+export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "favorites">;
 
 /** Per-environment sidebar configuration kept separately for each pine environment (`host ?? ""`). */
-export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "zoneViews" | "favorites">;
+export type EnvSidebar = Pick<WindowLayout, "folded" | "favorites">;
 
 /** Options for opening a new desktop window via `bridge.newWindow`. */
 export interface NewWindowOptions {
@@ -273,67 +236,6 @@ function cleanFolded(raw: unknown): string[] {
 	return [...new Set(raw.filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= 400))].slice(0, 500);
 }
 
-/** Whether `key` is a lens name ("all", "automations") or one agent's view of a lens ("all:dev"). */
-function isViewKey(key: string): boolean {
-	if (isLens(key)) return true;
-	const colon = key.indexOf(":");
-	if (colon <= 0) return false;
-	const agent = key.slice(colon + 1);
-	return isLens(key.slice(0, colon)) && agent.length > 0 && agent.length <= 60;
-}
-
-/** Sanitizes the owner's group-by, or order, of each lens (and each single agent's view of it): key to a short word ("folder", "folder,time", "name:up", "active,last:down"). Whether the lens has it, the page decides. */
-function cleanGrouped(raw: unknown): Record<string, string> | undefined {
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-	const out: Record<string, string> = {};
-	for (const [key, group] of Object.entries(raw as Record<string, unknown>).slice(0, 200)) if (isViewKey(key) && typeof group === "string" && /^[a-z]{1,20}(,[a-z]{1,20}){0,3}(:[a-z]{1,10})?$/.test(group)) out[key] = group;
-	return Object.keys(out).length ? out : undefined;
-}
-
-/** Sanitizes the filters that are on in each lens (and each single agent's view of it): key to a few short words. Whether the lens has them, the page decides. */
-function cleanFiltered(raw: unknown): Record<string, string[]> | undefined {
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-	const out: Record<string, string[]> = {};
-	for (const [key, filters] of Object.entries(raw as Record<string, unknown>).slice(0, 200)) {
-		if (!isViewKey(key) || !Array.isArray(filters)) continue;
-		const on = [...new Set(filters.filter((f): f is string => typeof f === "string" && /^[a-z]{1,20}$/.test(f)))].slice(0, 10);
-		if (on.length) out[key] = on;
-	}
-	return Object.keys(out).length ? out : undefined;
-}
-
-/** Sanitizes the agents the side bar shows: agent ids, as plain short text. Whether there is such an agent, the page decides. */
-function cleanShown(raw: unknown): string[] | undefined {
-	if (!Array.isArray(raw)) return undefined;
-	const out = [...new Set(raw.filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= 60))].slice(0, 100);
-	return out.length ? out : undefined;
-}
-
-/** Sanitizes the names given to folders: a folder's path to a short name, both plain text. */
-function cleanNamed(raw: unknown): Record<string, string> | undefined {
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-	const out: Record<string, string> = {};
-	for (const [folder, name] of Object.entries(raw as Record<string, unknown>).slice(0, 200)) {
-		if (typeof name !== "string" || !folder || folder.length > 400) continue;
-		const trimmed = name.trim().slice(0, 60);
-		if (trimmed) out[folder] = trimmed;
-	}
-	return Object.keys(out).length ? out : undefined;
-}
-
-const HEX_COLOR = /^#[0-9a-f]{6}$/i;
-
-/** Sanitizes the colors given to sidebar collapsible sections: a section key to a `#rrggbb` hex string. */
-function cleanColored(raw: unknown): Record<string, string> | undefined {
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-	const out: Record<string, string> = {};
-	for (const [key, color] of Object.entries(raw as Record<string, unknown>).slice(0, 200)) {
-		if (!key || key.length > 420 || key.includes("\0") || typeof color !== "string" || !HEX_COLOR.test(color)) continue;
-		out[key] = color.toLowerCase();
-	}
-	return Object.keys(out).length ? out : undefined;
-}
-
 /** Sanitizes open file paths per conversation (or "home" for the Files tab). */
 function cleanCodeFiles(raw: unknown): Record<string, string> | undefined {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
@@ -368,50 +270,6 @@ function cleanScroll(raw: unknown): Record<string, number> | undefined {
 		if (Object.keys(out).length >= 100) break;
 	}
 	return Object.keys(out).length ? out : undefined;
-}
-
-const isSidebarLayout = (v: unknown): v is "flush" | "tree" | "curved" => v === "flush" || v === "tree" || v === "curved";
-
-function cleanZoneViews(raw: unknown): Record<string, ZoneViewSaved> | undefined {
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-	const out: Record<string, ZoneViewSaved> = {};
-	for (const [id, entry] of Object.entries(raw as Record<string, unknown>)) {
-		if (!id || id.length > 80 || !entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-		const r = entry as Record<string, unknown>;
-		if (r.global === true) continue;
-		const group = typeof r.group === "string" && r.group.trim() && r.group.length <= 80 ? r.group.trim() : undefined;
-		const sort = typeof r.sort === "string" && r.sort.trim() && r.sort.length <= 80 ? r.sort.trim() : undefined;
-		const filters = Array.isArray(r.filters)
-			? [...new Set(r.filters.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 40))].slice(0, 12)
-			: undefined;
-		const layout = isSidebarLayout(r.layout) ? r.layout : undefined;
-		if (r.global !== false && !group && !sort && !filters?.length && !layout) continue;
-		out[id] = {
-			global: false,
-			...(group ? { group } : {}),
-			...(sort ? { sort } : {}),
-			...(filters?.length ? { filters } : {}),
-			...(layout ? { layout } : {}),
-		};
-		if (Object.keys(out).length >= 50) break;
-	}
-	return Object.keys(out).length ? out : undefined;
-}
-
-function cloneZoneViews(views?: Record<string, ZoneViewSaved>): Record<string, ZoneViewSaved> | undefined {
-	if (!views || !Object.keys(views).length) return undefined;
-	return Object.fromEntries(
-		Object.entries(views).map(([id, v]) => [
-			id,
-			{
-				...(v.global === false ? { global: false } : {}),
-				...(v.group ? { group: v.group } : {}),
-				...(v.sort ? { sort: v.sort } : {}),
-				...(v.filters?.length ? { filters: [...v.filters] } : {}),
-				...(v.layout ? { layout: v.layout } : {}),
-			},
-		]),
-	);
 }
 
 const FAV_HEX = /^#[0-9a-f]{6}$/i;
@@ -520,15 +378,6 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 	const codeFiles = cleanCodeFiles(r.codeFiles);
 	const settings = cleanSettings(r.settings);
 	const scroll = cleanScroll(r.scroll);
-	const lens = isLens(r.lens) ? r.lens : undefined;
-	const pinned = cleanFolded(r.pinned);
-	const named = cleanNamed(r.named);
-	const colored = cleanColored(r.colored);
-	const grouped = cleanGrouped(r.grouped);
-	const sorted = cleanGrouped(r.sorted);
-	const filtered = cleanFiltered(r.filtered);
-	const shown = cleanShown(r.shown);
-	const zoneViews = cleanZoneViews(r.zoneViews);
 	const favorites = cleanFavorites(r.favorites);
 	return {
 		...(host ? { host } : {}),
@@ -537,7 +386,6 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		...(activeItem ? { activeItem } : {}),
 		...(r.noTab === true ? { noTab: true } : {}),
 		sidebar: r.sidebar !== false,
-		...(r.favoritesRail === true ? { favoritesRail: true } : {}),
 		code: r.code === true,
 		...(codeView ? { codeView } : {}),
 		...(changesRange ? { changesRange } : {}),
@@ -550,19 +398,6 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		...(dock ? { dock } : {}),
 		widths: cleanWidths(r.widths),
 		folded: cleanFolded(r.folded),
-		...(lens ? { lens } : {}),
-		...(pinned.length ? { pinned } : {}),
-		...(named ? { named } : {}),
-		...(colored ? { colored } : {}),
-		...(grouped ? { grouped } : {}),
-		...(sorted ? { sorted } : {}),
-		...(filtered ? { filtered } : {}),
-		...(shown ? { shown } : {}),
-		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
-		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
-		...(r.showArchive === false ? { showArchive: false } : {}),
-		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
-		...(zoneViews ? { zoneViews } : {}),
 		...(favorites !== undefined ? { favorites } : {}),
 	};
 }
@@ -574,19 +409,9 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 	const order = cleanOrder(r.order);
 	const codeView = isCodeView(r.codeView) ? r.codeView : undefined;
 	const changesRange = isChangesRange(r.changesRange) ? r.changesRange : undefined;
-	const lens = isLens(r.lens) ? r.lens : undefined;
-	const pinned = cleanFolded(r.pinned);
-	const named = cleanNamed(r.named);
-	const colored = cleanColored(r.colored);
-	const grouped = cleanGrouped(r.grouped);
-	const sorted = cleanGrouped(r.sorted);
-	const filtered = cleanFiltered(r.filtered);
-	const shown = cleanShown(r.shown);
-	const zoneViews = cleanZoneViews(r.zoneViews);
 	const favorites = cleanFavorites(r.favorites);
 	return {
 		sidebar: r.sidebar !== false,
-		...(r.favoritesRail === true ? { favoritesRail: true } : {}),
 		aside: r.aside === true,
 		view: r.view === true,
 		...(codeView ? { codeView } : {}),
@@ -594,19 +419,6 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 		...(order ? { order } : {}),
 		widths: cleanWidths(r.widths),
 		folded: cleanFolded(r.folded),
-		...(lens ? { lens } : {}),
-		...(pinned.length ? { pinned } : {}),
-		...(named ? { named } : {}),
-		...(colored ? { colored } : {}),
-		...(grouped ? { grouped } : {}),
-		...(sorted ? { sorted } : {}),
-		...(filtered ? { filtered } : {}),
-		...(shown ? { shown } : {}),
-		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
-		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
-		...(r.showArchive === false ? { showArchive: false } : {}),
-		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
-		...(zoneViews ? { zoneViews } : {}),
 		...(favorites !== undefined ? { favorites } : {}),
 	};
 }
@@ -615,7 +427,6 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 export function chromeOf(layout: WindowLayout): ChromeLayout {
 	return {
 		sidebar: layout.sidebar,
-		...(layout.favoritesRail ? { favoritesRail: true } : {}),
 		aside: layout.aside,
 		view: layout.view,
 		...(layout.codeView ? { codeView: layout.codeView } : {}),
@@ -623,19 +434,6 @@ export function chromeOf(layout: WindowLayout): ChromeLayout {
 		...(layout.order ? { order: [...layout.order] } : {}),
 		widths: { ...layout.widths },
 		folded: [...layout.folded],
-		...(layout.lens ? { lens: layout.lens } : {}),
-		...(layout.pinned?.length ? { pinned: [...layout.pinned] } : {}),
-		...(layout.named ? { named: { ...layout.named } } : {}),
-		...(layout.colored ? { colored: { ...layout.colored } } : {}),
-		...(layout.grouped ? { grouped: { ...layout.grouped } } : {}),
-		...(layout.sorted ? { sorted: { ...layout.sorted } } : {}),
-		...(layout.filtered ? { filtered: Object.fromEntries(Object.entries(layout.filtered).map(([lens, on]) => [lens, [...on]])) } : {}),
-		...(layout.shown ? { shown: [...layout.shown] } : {}),
-		...(layout.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
-		...(layout.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
-		...(layout.showArchive === false ? { showArchive: false } : {}),
-		...(layout.showEphemeral === false ? { showEphemeral: false } : {}),
-		...(cloneZoneViews(layout.zoneViews) ? { zoneViews: cloneZoneViews(layout.zoneViews) } : {}),
 		...(layout.favorites !== undefined ? { favorites: cloneFavorites(layout.favorites) } : {}),
 	};
 }
@@ -644,19 +442,6 @@ export function chromeOf(layout: WindowLayout): ChromeLayout {
 export function sidebarOf(layout: Pick<ChromeLayout, keyof EnvSidebar>): EnvSidebar {
 	return {
 		folded: [...layout.folded],
-		...(layout.lens ? { lens: layout.lens } : {}),
-		...(layout.pinned?.length ? { pinned: [...layout.pinned] } : {}),
-		...(layout.named ? { named: { ...layout.named } } : {}),
-		...(layout.colored ? { colored: { ...layout.colored } } : {}),
-		...(layout.grouped ? { grouped: { ...layout.grouped } } : {}),
-		...(layout.sorted ? { sorted: { ...layout.sorted } } : {}),
-		...(layout.filtered ? { filtered: Object.fromEntries(Object.entries(layout.filtered).map(([key, on]) => [key, [...on]])) } : {}),
-		...(layout.shown?.length ? { shown: [...layout.shown] } : {}),
-		...(layout.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
-		...(layout.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
-		...(layout.showArchive === false ? { showArchive: false } : {}),
-		...(layout.showEphemeral === false ? { showEphemeral: false } : {}),
-		...(cloneZoneViews(layout.zoneViews) ? { zoneViews: cloneZoneViews(layout.zoneViews) } : {}),
 		...(layout.favorites !== undefined ? { favorites: cloneFavorites(layout.favorites) } : {}),
 	};
 }
@@ -665,7 +450,6 @@ export function sidebarOf(layout: Pick<ChromeLayout, keyof EnvSidebar>): EnvSide
 export function withEnvSidebar(chrome: ChromeLayout, sidebar?: EnvSidebar): ChromeLayout {
 	const next: ChromeLayout = {
 		sidebar: chrome.sidebar,
-		...(chrome.favoritesRail ? { favoritesRail: true } : {}),
 		aside: chrome.aside,
 		view: chrome.view,
 		...(chrome.codeView ? { codeView: chrome.codeView } : {}),
@@ -681,31 +465,9 @@ export function withEnvSidebar(chrome: ChromeLayout, sidebar?: EnvSidebar): Chro
 export function cleanEnvSidebar(raw: unknown): EnvSidebar | undefined {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
 	const r = raw as Record<string, unknown>;
-	const lens = isLens(r.lens) ? r.lens : undefined;
-	const pinned = cleanFolded(r.pinned);
-	const named = cleanNamed(r.named);
-	const colored = cleanColored(r.colored);
-	const grouped = cleanGrouped(r.grouped);
-	const sorted = cleanGrouped(r.sorted);
-	const filtered = cleanFiltered(r.filtered);
-	const shown = cleanShown(r.shown);
-	const zoneViews = cleanZoneViews(r.zoneViews);
 	const favorites = cleanFavorites(r.favorites);
 	return {
 		folded: cleanFolded(r.folded),
-		...(lens ? { lens } : {}),
-		...(pinned.length ? { pinned } : {}),
-		...(named ? { named } : {}),
-		...(colored ? { colored } : {}),
-		...(grouped ? { grouped } : {}),
-		...(sorted ? { sorted } : {}),
-		...(filtered ? { filtered } : {}),
-		...(shown ? { shown } : {}),
-		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
-		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
-		...(r.showArchive === false ? { showArchive: false } : {}),
-		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
-		...(zoneViews ? { zoneViews } : {}),
 		...(favorites !== undefined ? { favorites } : {}),
 	};
 }

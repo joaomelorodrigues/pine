@@ -959,7 +959,7 @@ html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
 	border-color: var(--input);
 }
 [data-slot="checkbox"]:not([aria-invalid="true"]),
-[data-slot="questionnaire-choice-indicator"], [data-slot="order-box"] {
+[data-slot="questionnaire-choice-indicator"] {
 	border-color: var(--control-edge);
 }
 [data-slot="checkbox"][data-checked],
@@ -967,10 +967,6 @@ html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
 	--primary-foreground: var(--selection-mark);
 	background-color: var(--background);
 	color: var(--selection-mark);
-}
-[data-slot="order-box"][data-checked] {
-	background-color: var(--background);
-	color: var(--foreground);
 }
 [data-slot="slider-track"], [data-slot="progress-track"] {
 	background-color: color-mix(in srgb, var(--foreground) 18%, transparent);
@@ -1125,9 +1121,6 @@ html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
 }
 /* A moving highlight isn't a second selection. Keep the current row's tint and the
    selected segment's own mark, even while the pointer is on its neighbour. */
-[data-section-tinted] .group\/menu-button {
-	--action-hover: var(--sidebar-accent);
-}
 .group\/menu-button[data-active]:not([data-picked]) {
 	--action-hover: color-mix(in srgb, var(--sidebar-accent) 94%, var(--foreground));
 	background-color: var(--action-hover);
@@ -1190,13 +1183,7 @@ button.group\/tile:enabled:active > [data-slot="card"],
 }
 
 /* A destructive confirmation can share its action name with an approval. */
-.group\/button:not(.text-destructive):is(
-	[data-action="send"], [data-action="send-answer"], [data-action="send-now"],
-	[data-action="allow"], [data-action="bulk-allow"], [data-action="confirm"],
-	[data-slot="pairing-allow"], [data-slot="pair-confirm-yes"], [data-slot="trust-host-key"],
-	[data-action^="new-"], [data-empty-action^="new-"], [data-action="design-new"],
-	[data-action="add-device"], [data-action="install"], [data-create]
-) {
+.group\/button:not(.text-destructive):is([data-action="send"], [data-action="send-answer"], [data-action="send-now"], [data-action="allow"], [data-action="bulk-allow"], [data-action="confirm"], [data-slot="pairing-allow"], [data-slot="pair-confirm-yes"], [data-slot="trust-host-key"], [data-action^="new-"], [data-action="design-new"], [data-action="add-device"], [data-action="install"], [data-create]) {
 	--action-hover: color-mix(in srgb, var(--positive-fill) 88%, var(--positive-shift));
 	--action-press: color-mix(in srgb, var(--positive-fill) 78%, var(--positive-shift));
 	background-color: var(--positive-fill);
@@ -1207,34 +1194,6 @@ button.group\/tile:enabled:active > [data-slot="card"],
 		background-color: transparent;
 		box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent);
 	}
-}
-
-/* Colored sidebar collapsibles (folders, zones, agent sections): no box, border, or
-   extra padding, so colored and uncolored sections stay flush on the same grid. The color tints the
-   existing structure — header icon, label, tree rail (`--sidebar-border`), and a quiet wash on
-   hovered/active rows (`--sidebar-accent`) — while keeping semantic running/status colors intact.
-   `--section-tint`, `--section-ink-light`, and `--section-ink-dark` are clamped in OKLCH by
-   `sectionTintStyle()` (src/section-colors.ts) so every pick stays readable in light and dark themes. */
-[data-section-tinted] {
-	--section-ink: var(--section-ink-light);
-	--sidebar-accent: color-mix(in srgb, var(--section-tint) 11%, var(--press));
-}
-.dark [data-section-tinted] {
-	--section-ink: var(--section-ink-dark);
-	--sidebar-accent: color-mix(in srgb, var(--section-tint) 12%, var(--press));
-}
-[data-section-tinted]:not([data-slot="pinned-zone"]) {
-	--sidebar-border: color-mix(in srgb, var(--section-tint) 52%, var(--line));
-}
-[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="project-name"],
-[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="group-label"],
-[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-name"],
-[data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > svg,
-[data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > [data-slot="row-slot"] > svg,
-[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg,
-[data-slot="pinned-zone"][data-section-tinted] :is([data-slot="pinned-label"], [data-slot="archive-label"], [data-slot="zone-label"]),
-[data-slot="pinned-zone"][data-section-tinted] > div > [data-slot="sidebar-group-label"] > [data-slot="row-slot"] > svg:not(.text-warn):not([data-slot="archive-icon"]) {
-	color: var(--section-ink);
 }
 
 /* Unified menus: comfortable spacing and one gray highlight (`--accent`) across every menu kind
@@ -1416,86 +1375,6 @@ button.group\/tile:enabled:active > [data-slot="card"],
 
 /* Recessed Pinned drop well in the sidebar: pure recessed pocket at rest; flush muted animated
    dashed border during an eligible drag (respecting prefers-reduced-motion). */
-[data-slot="pinned-zone"] {
-	position: relative;
-	border-radius: var(--radius-lg);
-	background-color: color-mix(in srgb, var(--foreground) 4%, var(--sunk));
-	box-shadow: var(--inset-shadow-sm);
-	transition: background-color 150ms ease, box-shadow 150ms ease;
-}
-[data-slot="pinned-zone"]:not([data-section-tinted]) [data-slot="sidebar-group-label"] {
-	--sidebar-accent: var(--muted);
-}
-.dark [data-slot="pinned-zone"] {
-	background-color: color-mix(in srgb, black 34%, var(--sunk));
-	box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.25);
-}
-/* Near-black dark sidebars (e.g. GitHub Dark #010409) cannot recess darker than `--sunk`;
-   step the well gently above `--sunk` and lift header hover above it. */
-html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"] {
-	background-color: color-mix(in srgb, var(--foreground) 4.5%, var(--sunk));
-	box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.25);
-}
-html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"]:not([data-section-tinted]) [data-slot="sidebar-group-label"] {
-	--sidebar-accent: var(--press);
-}
-html[data-translucent="true"] [data-slot="pinned-zone"] {
-	background-color: color-mix(in srgb, var(--sunk) 55%, transparent);
-}
-html[data-translucent="true"] [data-slot="pinned-zone"]:not([data-section-tinted]) [data-slot="sidebar-group-label"] {
-	--sidebar-accent: var(--sidebar);
-}
-[data-slot="pinned-zone"][data-section-tinted]:not([data-drop]) {
-	background-color: color-mix(in srgb, var(--section-tint) 6%, color-mix(in srgb, var(--foreground) 4%, var(--sunk)));
-}
-.dark [data-slot="pinned-zone"][data-section-tinted]:not([data-drop]) {
-	background-color: color-mix(in srgb, var(--section-tint) 7%, color-mix(in srgb, black 34%, var(--sunk)));
-}
-html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"][data-section-tinted]:not([data-drop]) {
-	background-color: color-mix(in srgb, var(--section-tint) 8%, color-mix(in srgb, var(--foreground) 4.5%, var(--sunk)));
-}
-html[data-translucent="true"] [data-slot="pinned-zone"][data-section-tinted]:not([data-drop]) {
-	background-color: color-mix(in srgb, var(--section-tint) 8%, color-mix(in srgb, var(--sunk) 55%, transparent));
-}
-[data-slot="pinned-zone"][data-drop] {
-	background-color: color-mix(in srgb, var(--press) 45%, var(--sunk));
-	box-shadow: inset 0 0 0 2px var(--sidebar-ring);
-}
-.dark [data-slot="pinned-zone"][data-drop] {
-	background-color: color-mix(in srgb, var(--foreground) 3.5%, var(--sunk));
-}
-html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"][data-drop] {
-	background-color: color-mix(in srgb, var(--foreground) 8%, var(--sunk));
-}
-
-/* Archive zone: calm subdued gray well with a green check icon; green drop target highlight on drag-over. */
-[data-slot="pinned-zone"][data-zone-kind="archive"] [data-slot="archive-icon"] {
-	color: var(--positive-ink);
-}
-[data-slot="pinned-zone"][data-zone-kind="archive"][data-drop] {
-	background-color: color-mix(in srgb, var(--add) 14%, var(--sunk));
-	box-shadow: inset 0 0 0 2px var(--add);
-}
-
-/* Empty zones revealed during a drag match collapsed zones verbatim, softened by opacity alone until dragged over. */
-[data-slot="pinned-zone"][data-drag-reveal] {
-	opacity: 0.55;
-	transition: background-color 150ms ease, box-shadow 150ms ease, opacity 120ms ease;
-}
-[data-slot="pinned-zone"][data-drag-reveal][data-drop] {
-	opacity: 1;
-}
-@keyframes zone-drag-reveal {
-	from {
-		opacity: 0;
-	}
-}
-@media (prefers-reduced-motion: no-preference) {
-	[data-slot="pinned-zone"][data-drag-reveal],
-	[data-section="new-zone"] {
-		animation: zone-drag-reveal 120ms ease-out;
-	}
-}
 
 /* Sticky last owner message: GPU-only `opacity` dock cross-fade driven by
    `IntersectionObserver` in `sticky-user-turn.tsx`; `[data-sticky-docked]` fades the anchor
@@ -1717,11 +1596,10 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 		transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Sidebar, favorites icon rail, and Attention drawer open/close transitions.
+/* Sidebar and Attention drawer open/close transitions.
    Outer shells animate width cleanly (disabled during live drag resize via `[data-resizing]`);
    inner fixed-width surfaces slide and fade without text reflow. */
 [data-slot="sidebar-shell"],
-[data-slot="favorites-rail-shell"],
 [data-slot="sidebar-list-shell"],
 [data-slot="attention-drawer-shell"] {
 	transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -1733,9 +1611,6 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 [data-slot="group-bar"][data-lead-animated],
 [data-slot="title-bar"][data-lead-animated] {
 	transition: margin-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-[data-slot="room"][data-rail-animated] {
-	transition: padding-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 [data-slot="group-bar"][data-resizing],
 [data-slot="title-bar"][data-resizing] {
@@ -1763,21 +1638,12 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	min-width: 0;
 	overflow: hidden;
 }
-[data-slot="favorites-rail-inner"],
 [data-slot="sidebar-list-inner"],
 [data-slot="attention-drawer-inner"] {
 	will-change: transform, opacity;
 	transition:
 		transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
 		opacity 160ms ease;
-}
-[data-slot="favorites-rail-inner"][data-state="closed"] {
-	opacity: 0;
-	transform: translate3d(-12px, 0, 0);
-}
-[data-slot="favorites-rail-inner"][data-state="open"] {
-	opacity: 1;
-	transform: translate3d(0, 0, 0);
 }
 [data-slot="sidebar-list-inner"][data-state="closed"] {
 	opacity: 0;
@@ -1826,17 +1692,14 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-dense"],
 	[data-slot="composer-dock-morph"][data-morph-ready][data-morph-dense] [data-slot="composer-dock-dense"],
 	[data-slot="sidebar-shell"],
-	[data-slot="favorites-rail-shell"],
 	[data-slot="sidebar-list-shell"],
-	[data-slot="favorites-rail-inner"],
 	[data-slot="sidebar-list-inner"],
 	[data-slot="sidebar-header-content"],
 	[data-slot="attention-drawer-shell"],
 	[data-slot="attention-drawer-inner"],
 	[data-slot="group-bar"][data-lead-animated],
 	[data-slot="title-bar"][data-lead-animated],
-	[data-slot="lead-cluster"],
-	[data-slot="room"][data-rail-animated] {
+	[data-slot="lead-cluster"] {
 		transition: none;
 	}
 	[data-slot="pulse"], [data-slot="avatar-badge"][data-standing="working"],

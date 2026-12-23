@@ -289,6 +289,7 @@ export interface Zone {
 	members: string[];
 }
 
+import type { Brand } from "./brand.ts";
 import type { SidebarFavorite } from "../electron/window-layout.ts";
 
 /** Durable owner sidebar preferences synced across devices via `/ui/sidebar`. */
@@ -1162,15 +1163,6 @@ export const api = {
 			order: undefined as string[] | undefined,
 			archived: {} as Record<string, number>,
 		})),
-	addZone: (opts?: { name?: string; icon?: string; onlyHere?: boolean; items?: Array<{ agent: string; session: string }> }) =>
-		post<{ zone: Zone; zones: Zone[]; order?: string[]; archived?: Record<string, number> }>("/zones", { action: "add", ...(opts ?? {}) }),
-	renameZone: (id: string, to: string) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "rename", id, to }),
-	setZoneIcon: (id: string, icon: string | null) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "icon", id, icon }),
-	setZoneOnlyHere: (id: string, onlyHere: boolean) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "only-here", id, onlyHere }),
-	moveZone: (id: string, to: number) => post<{ zones: Zone[]; pinnedAt: number; order?: string[] }>("/zones", { action: "move", id, to }),
-	removeZone: (id: string) => post<{ removed: boolean; zones: Zone[]; pinnedAt: number; order?: string[] }>("/zones", { action: "remove", id }),
-	setZone: (items: Array<{ agent: string; session: string }>, zone: string | null) =>
-		post<{ zones: Zone[]; archived?: Record<string, number> }>("/zones", { action: "set", items, zone }),
 	archiveSessions: (items: Array<{ agent: string; session: string }>, archived: boolean) =>
 		post<{ archived: Record<string, number>; zones: Zone[] }>("/zones", { action: "archive", items, archived }),
 	bookmarks: async (agent: string, session: string): Promise<Bookmark[]> => {
@@ -1362,6 +1354,8 @@ export const api = {
 	saveTabs: (tabs: Array<{ agent: string; session: string }>, active: number, code: boolean) => post<{ ok: boolean }>("/ui/tabs", { tabs, active, code }),
 	sidebar: () => get<{ sidebar: UiSidebar | null }>("/ui/sidebar"),
 	saveSidebar: (sidebar: UiSidebar) => post<{ sidebar: UiSidebar }>("/ui/sidebar", sidebar),
+	brand: () => get<{ brand: Brand }>("/ui/brand"),
+	saveBrand: (brand: Brand) => post<{ brand: Brand }>("/ui/brand", brand),
 	events: (topic?: string, limit = 200) => get<PineEvent[]>(`/events${qs({ topic, limit })}`),
 	emit: (topic: string, payload: unknown) => post<{ id: number }>("/events", { topic, payload }),
 	state: (pattern = "#") => get<Array<{ key: string; value: unknown; ts?: number; source?: string }>>(`/state?key=${e(pattern)}`),

@@ -39,7 +39,7 @@ export const MEDIA_SOURCE = { android: ORIGINS.android.app, ios: "pine-media:" }
  * has checked every value before (as main.ts does), so the plugin keeps the object whole: it reads
  * nothing in it.
  */
-export type PagePrefs = Required<Pick<Prefs, "notify" | "updates" | "keepRunning" | "worktreeByDefault" | "sidebarLayout">>
+export type PagePrefs = Required<Pick<Prefs, "notify" | "updates" | "keepRunning" | "worktreeByDefault">>
 	& Pick<Prefs, "hoverPreviews" | "voiceLanguage" | "look">;
 
 /** What the plugin has stored: the page's preferences, the machines and the one in use. */
