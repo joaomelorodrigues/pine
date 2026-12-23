@@ -33,6 +33,7 @@ import { HomeFiles } from "./HomeFiles.tsx";
 import { Manual } from "./Manual.tsx";
 import { computerWord, firstScreen, isLocalHome, isPaired, isPeerHost, localHomeOf, noMachineSaid, peerHostOf } from "./machines.ts";
 import { AttentionDrawer } from "./Attention.tsx";
+import { BRAND_NAME } from "./brand.ts";
 import { Palette } from "./Palette.tsx";
 import { PairConfirm } from "./Pairing.tsx";
 import { PickDialog } from "./PickDialog.tsx";
@@ -42,7 +43,7 @@ import { macKeys, newApp, shortcut, tilde, until } from "./text.ts";
 import { type NavEntry, type NavHistoryItem, navShortcut } from "./nav-history.ts";
 import { LABELS } from "./settings-index.ts";
 import { onPick } from "./lists.tsx";
-import { Logo } from "@/components/logo";
+import { BrandLogo } from "@/components/brand";
 import { ConversationPreviewHoverHost } from "@/components/conversation-preview";
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -75,7 +76,6 @@ import { SideSheet } from "@/components/side-sheet";
 import { Printed } from "@/components/printed";
 
 // Pieces of the frame drawn the same in several places.
-const DOT = "size-2 flex-none rounded-full";
 
 // ---- before pine answers -----------------------------------------------------------------------------
 
@@ -105,7 +105,7 @@ function GateSkeleton() {
 		<GateFrame data-slot="gate-skeleton">
 			<EmptyHeader className="w-full">
 				<EmptyMedia>
-					<Logo className="size-9" />
+					<BrandLogo className="size-9" />
 				</EmptyMedia>
 				<Skeleton className="h-5 w-64 max-w-full" />
 			</EmptyHeader>
@@ -259,7 +259,7 @@ export function Gate() {
 			<EmptyHeader className="w-full">
 				{back}
 				<EmptyMedia>
-					<Logo className="size-9" />
+					<BrandLogo className="size-9" />
 				</EmptyMedia>
 				{/* A long host (a Tailscale Funnel name and its port) wraps instead of spilling past the card. */}
 				<EmptyTitle className="max-w-full wrap-anywhere">{title}</EmptyTitle>
@@ -540,13 +540,12 @@ function AttentionButton() {
 }
 
 /**
- * The pine the app uses, at the foot of the side bar: its state and version, and on which machine it
- * runs. A click lists the machines (this one, and those added in Settings > Environments) to use
+ * The pine the app uses, at the foot of the side bar: its state, and on which machine it runs. A click lists the machines (this one, and those added in Settings > Environments) to use
  * another or open one in a new window, and leads to those settings. Under a bridge with no local
  * machine (`store.local`), only the machines added.
  *
- * Scales with the side bar's width: version alone when very narrow, "pine <version>" in the middle,
- * and the active machine beside it when there is room. Anything that is wrong is shown in full.
+ * Connected, it wears the app's logo and name (`store.brand`: the owner's own, or neither), with the
+ * machine beside them where it is another one. Anything that is wrong is shown in full instead.
  */
 function MachineButton() {
 	const s = useModel(store);
@@ -563,7 +562,10 @@ function MachineButton() {
 	const joining = state.status === "ready" && !s.connected && !s.opened && Boolean(reached);
 	const isOffline = notice?.phase === "offline" || state.status === "error" || (state.status === "ready" && !s.connected && !inGrace && !joining && !reached);
 	const hostLabel = notice?.label ?? reached;
-	const place = state.host ? (isPaired(state.host) ? (on ?? s.nameOf(state.host)) : s.nameOf(state.host)) : s.local ? `This ${computerWord(s.platform)}` : undefined;
+	// Said only of another machine: this one goes without saying.
+	const place = state.host ? (isPaired(state.host) ? (on ?? s.nameOf(state.host)) : s.nameOf(state.host)) : undefined;
+	const name = s.brand.name ?? BRAND_NAME;
+	const show = s.brand.show ?? "both";
 	const text = notice
 		? notice.phase === "offline"
 			? hostLabel
@@ -586,7 +588,7 @@ function MachineButton() {
 					? reached
 						? `Reconnecting to ${reached}…`
 						: "pine is not responding"
-					: `pine${state.version ? ` ${state.version}` : ""} · ${on ?? (state.started ? "started here" : "attached")}`;
+					: `${name} · ${on ?? (state.started ? "started here" : "attached")}`;
 	const about =
 		state.status === "ready"
 			? `${state.home} · ${
@@ -625,26 +627,17 @@ function MachineButton() {
 					/>
 				}
 			>
-				{/* Connected keeps the quiet primary dot aligned with icons above; degraded states switch to dedicated icons (Spinner / UnplugIcon) so they never resemble conversation Pulse dots. */}
-				{fine ? (
-					<span className="grid size-4 flex-none place-items-center"><span className={cn(DOT, "bg-primary")} /></span>
-				) : isOffline ? (
-					<UnplugIcon aria-hidden="true" className="text-destructive" />
-				) : (
-					<Spinner aria-hidden="true" className="text-warn" />
+				{/* Connected, the app's own logo and name; anything that is wrong takes their place, with an icon of its own (Spinner / UnplugIcon). */}
+				{!fine ? (
+					isOffline ? <UnplugIcon aria-hidden="true" className="text-destructive" /> : <Spinner aria-hidden="true" className="text-warn" />
+				) : show === "none" ? null : (
+					<BrandLogo className="size-5!" />
 				)}
 				<span className="min-w-0 flex-1 truncate">
 					{fine ? (
 						<>
-							{state.version ? (
-								<>
-									<span className="hidden @[11rem]/machine:inline">pine </span>
-									{state.version}
-								</>
-							) : (
-								"pine"
-							)}
-							{place ? <span className="hidden text-muted-foreground @[14rem]/machine:inline"> {place}</span> : null}
+							{show === "both" ? <span data-slot="brand-name" className="font-medium">{name}</span> : null}
+							{place ? <span className="text-muted-foreground"> {place}</span> : null}
 						</>
 					) : (
 						text
@@ -2561,7 +2554,7 @@ function OwnerApp() {
 	const tab = s.active;
 	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? s.settingsLabel() : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "task" ? `${tab.agent} #${tab.task}` : tab.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab.liveShareId ?? tab.session); return rs ? `${rs.hostName} · ${rs.title}` : tab.agent; })() : tab.kind === "peer-chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}` : !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;
 	const envLabel = s.remote ?? (isLocalHome(s.service.host) ? (s.service.status === "ready" ? s.service.label : s.nameOf(s.service.host!)) : undefined);
-	const windowTitle = [tabLabel, envLabel, "Pine"].filter(Boolean).join(" — ");
+	const windowTitle = [tabLabel, envLabel, s.brand.name ?? BRAND_NAME].filter(Boolean).join(" — ");
 	useEffect(() => {
 		document.title = windowTitle;
 	}, [windowTitle]);

@@ -471,6 +471,7 @@ export class HttpServer {
 				if (url.pathname === "/sources") return send(200, this.sources?.list() ?? []);
 				if (url.pathname === "/ui/tabs") return send(200, this.manager.uiTabs());
 				if (url.pathname === "/ui/sidebar") return send(200, this.manager.uiSidebar());
+				if (url.pathname === "/ui/brand") return send(200, this.manager.uiBrand());
 				if (url.pathname === "/ui/push/info") {
 					if (!this.push) throw new HttpError(404, "push unavailable");
 					return send(200, this.push.info());
@@ -1157,6 +1158,8 @@ export class HttpServer {
 			if (url.pathname === "/ui/tabs") return send(200, (this.manager.saveUiTabs(body.tabs, body.active, body.code, body.notify), { ok: true }));
 			// Durable owner sidebar configuration synced across devices (colors, folder names, pins, zone views, group/sort).
 			if (url.pathname === "/ui/sidebar") return send(200, this.manager.saveUiSidebar(body));
+			// The name and logo the owner gave the apps.
+			if (url.pathname === "/ui/brand") return send(200, this.manager.saveUiBrand(body));
 			// Mobile push notification registration, focus heartbeats, host binding, and E2E inline actions.
 			if (parts[0] === "ui" && parts[1] === "push" && parts.length === 3) {
 				if (!this.push) throw new HttpError(404, "push unavailable");

@@ -80,7 +80,7 @@ export const MachinesWithoutLocal: Story = {
 	},
 };
 
-/** The side bar foot at three widths: version alone when very narrow, "pine <version>" in the middle, and the active machine beside it when wide. */
+/** The side bar foot at three widths: the logo and the name, and the machine beside them where it is another one. */
 export const MachinesResponsive: Story = {
 	args: { local: true },
 	render: () => {
@@ -108,9 +108,9 @@ export const MachinesResponsive: Story = {
 	},
 	play: async ({ canvasElement }) => {
 		const text = (size: string) => canvasElement.querySelector<HTMLElement>(`[data-size=${size}] [data-slot=service-status]`)!.innerText.trim();
-		await waitFor(() => expect(text("narrow")).toBe("0.23.0"));
-		await expect(text("medium")).toBe("pine 0.23.0");
-		await expect(text("wide")).toBe("pine 0.23.0 ph@Pauls-MacBook-Pro.local");
+		await waitFor(() => expect(text("narrow")).toContain("Pine"));
+		await expect(text("medium")).toContain("Pine");
+		await expect(text("wide")).toBe("Pine ph@Pauls-MacBook-Pro.local");
 	},
 };
 

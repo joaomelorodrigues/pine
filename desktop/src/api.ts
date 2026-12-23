@@ -286,6 +286,7 @@ export interface Zone {
 	members: string[];
 }
 
+import type { Brand } from "./brand.ts";
 import type { SidebarFavorite } from "../electron/window-layout.ts";
 
 /** Durable owner sidebar preferences synced across devices via `/ui/sidebar`. */
@@ -1336,6 +1337,8 @@ export const api = {
 	saveTabs: (tabs: Array<{ agent: string; session: string }>, active: number, code: boolean) => post<{ ok: boolean }>("/ui/tabs", { tabs, active, code }),
 	sidebar: () => get<{ sidebar: UiSidebar | null }>("/ui/sidebar"),
 	saveSidebar: (sidebar: UiSidebar) => post<{ sidebar: UiSidebar }>("/ui/sidebar", sidebar),
+	brand: () => get<{ brand: Brand }>("/ui/brand"),
+	saveBrand: (brand: Brand) => post<{ brand: Brand }>("/ui/brand", brand),
 	events: (topic?: string, limit = 200) => get<PineEvent[]>(`/events${qs({ topic, limit })}`),
 	emit: (topic: string, payload: unknown) => post<{ id: number }>("/events", { topic, payload }),
 	state: (pattern = "#") => get<Array<{ key: string; value: unknown; ts?: number; source?: string }>>(`/state?key=${e(pattern)}`),

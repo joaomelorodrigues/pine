@@ -87,6 +87,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `POST /agents/<id>/bookmarks` | `{ session, action: "add", text, source, start, end }` or `{ session, action: "remove", id }` |
 | `GET /ui/tabs`, `POST /ui/tabs` | Get or save terminal UI tabs (`{ tabs, active, code?, notify? }`, ≤ 50 tabs) |
 | `GET /ui/sidebar`, `POST /ui/sidebar` | Get (`{ sidebar: UiSidebar \| null }`) or save durable cross-device sidebar preferences (`colored`, `named`, `pinned`, `pinnedOnlyHere`, `onlyShowInZones`, `showArchive`, `showEphemeral`, `zoneViews`, `foldedZones`, `grouped`, `sorted`); publishes `pine/sidebar` |
+| `GET /ui/brand`, `POST /ui/brand` | Get (`{ brand }`) or replace the name and logo the apps wear: `{ name?, logo?, show? }` (`logo` a PNG, JPEG or WebP `data:` URL up to 100,000 characters, `show` `"logo"` or `"none"`); empty is Pine's own; publishes `pine/brand` |
 
 ## Tasks and approvals
 

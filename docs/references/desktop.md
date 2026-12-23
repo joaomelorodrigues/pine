@@ -72,6 +72,14 @@ On macOS (from Applications) and Linux (`.deb`), first launch symlinks `pine` in
 Otherwise use **Pine > pine in a Terminal…** or **Settings > General** (which also manages/removes
 the link). Windows installs `pine.cmd` onto user `PATH`.
 
+## Your own name and logo
+
+**Settings > General > Appearance > Branding** replaces Pine's name and logo at the foot of the
+sidebar, in the window title, and on the start screens, on every app connected to this pine. Leave the
+name empty or press **Reset** for Pine's own; **Show in the sidebar** picks logo and name, logo only,
+or nothing. The app icon and the name in the system's menus stay as installed. The version is in
+**Settings > General > App & pine**.
+
 ## Daemon connection
 
 Pine calls `pine service` ([commands.md](commands.md)) on startup:
@@ -400,7 +408,7 @@ An optional `"pine"` object overrides exact UI tokens (`#rrggbb` / `#rrggbbaa`):
 
 ## Environments: local homes and remote machines
 
-Each window connects to one pine daemon, shown in the sidebar footer (version for default home,
+Each window connects to one pine daemon, shown in the sidebar footer (nothing extra for default home,
 folder name for another local home, or host name remotely).
 
 - **Local homes**: Other running `--home` daemons (`pine list`) appear under **Running on this

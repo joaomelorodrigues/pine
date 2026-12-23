@@ -36,6 +36,7 @@ import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.
 import * as dock from "./dock.ts";
 import { EMPTY_TILE_STATUS, isWorkingBackground, STANDING_WEIGHT, type Standing, type TileStatus } from "./standing.ts";
 import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewMetadata } from "./conversation-preview.ts";
+import { type Brand, cleanBrand, keepBrand, keptBrand } from "./brand.ts";
 import { conversationKey, type Entry, isEphemeral } from "./entries.ts";
 import { singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 import { composeQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
@@ -1118,6 +1119,8 @@ export class Store extends Model {
 	sidebar = localStorage.getItem("pine.sidebar") !== "hidden";
 	/** The owner's sections in the list of agents, in order; an agent is in one at most. */
 	agentSections: AgentSection[] = readAgentSections(localStorage.getItem("pine.agentSections"));
+	/** What the app calls itself and the logo it wears; empty is pine's own. */
+	brand: Brand = keptBrand();
 	/** The owner's pins, first in the list of agents (`undefined` until changed: the main agent then). */
 	favorites?: SidebarFavorite[] = (() => {
 		try {
@@ -2957,6 +2960,7 @@ export class Store extends Model {
 		if (this.palette || this.isSearching()) void this.refreshSaid(true);
 		void this.pending();
 		void this.refreshThemes();
+		void this.refreshBrand();
 		void this.refreshViews();
 		void this.refreshToolCalls();
 		this.touch();
@@ -2985,6 +2989,27 @@ export class Store extends Model {
 			const prefs = await bridge.prefs({ look }).catch(() => undefined);
 			if (prefs && current()) this.prefs = prefs;
 		}
+		this.touch();
+	}
+
+	/** Asks pine for the name and logo the owner gave the app. A pine older than that has none: what was kept stays. */
+	async refreshBrand(): Promise<void> {
+		const current = this.beginRefresh("brand");
+		const got = await api.brand().catch(() => undefined);
+		if (got && current()) this.wearBrand(got.brand);
+	}
+
+	async setBrand(change: Partial<Brand>): Promise<void> {
+		// Worn before it is saved, so that a change made meanwhile starts from this one; what was asked for before says nothing any more.
+		this.wearBrand({ ...this.brand, ...change });
+		this.beginRefresh("brand");
+		const brand = this.brand;
+		if (!(await this.attempt(() => api.saveBrand(brand)))) await this.refreshBrand();
+	}
+
+	private wearBrand(brand: Brand): void {
+		this.brand = cleanBrand(brand);
+		keepBrand(this.brand);
 		this.touch();
 	}
 
@@ -10785,6 +10810,7 @@ export class Store extends Model {
 		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "defaults.replySuggestions" || p.key === "defaults.browser" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
 		if (e.topic === "pine/agents") return void this.refreshAgents();
 		if (e.topic === "pine/sidebar") return void this.refreshSidebar();
+		if (e.topic === "pine/brand") return void this.refreshBrand();
 		if (e.topic === "pine/shares") return void this.refreshShares();
 		if (e.topic === "pine/remote-shares") return void this.refreshShares();
 		if (e.topic === "pine/share-presence" && typeof p?.agent === "string" && typeof p?.session === "string" && p?.presence && typeof p.presence === "object") {

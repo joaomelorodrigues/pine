@@ -298,6 +298,24 @@ export type UiSidebarFavorite =
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
 	| { id: string; kind: "view"; label: string; icon?: string; initials?: string; color?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
 
+/** What the owner's apps call themselves and the logo they wear, synced across devices via `/ui/brand`; empty is pine's own. */
+export interface UiBrand {
+	name?: string;
+	/** A small raster picture as a `data:` URL. */
+	logo?: string;
+	/** How much of it the foot of the side bar shows; both without one. */
+	show?: "logo" | "none";
+}
+
+/** Sanitizes the brand before storing or serving it: a short name, and a picture that is one (no SVG, which can carry more than a picture). */
+export function cleanUiBrand(raw: unknown): UiBrand {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+	const r = raw as Record<string, unknown>;
+	const name = typeof r.name === "string" ? r.name.replace(/\p{Cc}/gu, " ").trim().slice(0, 40).trim() : "";
+	const logo = typeof r.logo === "string" && r.logo.length <= 100_000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(r.logo) ? r.logo : undefined;
+	return { ...(name ? { name } : {}), ...(logo ? { logo } : {}), ...(r.show === "logo" || r.show === "none" ? { show: r.show } : {}) };
+}
+
 /** Durable owner sidebar configuration synced across devices via `/ui/sidebar` (ephemeral navigation stays local). */
 export interface UiSidebar {
 	colored?: Record<string, string>;
@@ -4487,6 +4505,18 @@ export class AgentManager {
 		this.kv.set("ui:sidebar", next);
 		this.sidebarChanged();
 		return { sidebar: next };
+	}
+
+	uiBrand(): { brand: UiBrand } {
+		return { brand: cleanUiBrand(this.kv.get<unknown>("ui:brand")) };
+	}
+
+	/** Saves the brand and notifies connected UIs so other devices follow. */
+	saveUiBrand(raw: unknown): { brand: UiBrand } {
+		const brand = cleanUiBrand(raw);
+		this.kv.set("ui:brand", brand);
+		this.bus.publish("pine/brand", {}, { persist: false, source: "pine" });
+		return { brand };
 	}
 
 	/** Everything a UI needs to open a conversation besides its task history, gathered in one round-trip. */
