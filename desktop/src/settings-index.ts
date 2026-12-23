@@ -121,6 +121,9 @@ const system = { ...app, path: [...app.path, "System & CLI"] };
 
 export const PLACES: Static[] = [
 	// General
+	{ id: "brand-name", ...appearance, title: "App name", about: "Give the app a name of your own in the sidebar and the window title.", words: "brand branding white label title rename pine" },
+	{ id: "brand-logo", ...appearance, title: "Logo", about: "Use your own logo in place of Pine's.", words: "brand branding white label icon picture image" },
+	{ id: "brand-show", ...appearance, title: "Show in the sidebar", about: "Choose whether the logo and name show at the foot of the sidebar.", words: "brand branding hide logo name footer" },
 	{ id: "theme", ...appearance, title: "Theme", about: "Pick the app's colors using any VS Code color theme.", words: "dark light appearance color colour look", find: "[data-setting=theme]" },
 	{ id: "window-backdrop", ...appearance, title: "Window blur / backdrop", about: "Choose the frosted blur or glass backdrop behind translucent window surfaces.", words: "transparency translucent vibrancy blur acrylic mica glass frosted material ghostty subtle medium strong", find: at("window-backdrop"), when: (s) => s.windowAppearance === true },
 	{ id: "window-opacity", ...appearance, title: "Background opacity", about: "Adjust how opaque panels and the terminal are over the window backdrop.", words: "transparency translucent alpha opacity background-opacity ghostty", find: at("window-opacity"), when: (s) => s.windowAppearance === true },

@@ -63,6 +63,8 @@ import { VaultPage } from "./Vault.tsx";
 import { peerAliasFromHost } from "./Peers.tsx";
 import { ACTION_GRID, Control, CONTROL, DialogFields, Disclosure, Failed, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, PICKER, Section, SECTION_ACTION, SELECT_ACTION_GRID, SettingsDialog as DialogContent, SettingsItem, SettingsRows, Wrapped } from "./settings-parts.tsx";
 export { SettingsItem } from "./settings-parts.tsx";
+import { BRAND_NAME, type BrandShow, logoFrom, MAX_BRAND_NAME } from "./brand.ts";
+import { BrandLogo } from "@/components/brand";
 import { subscriber } from "./entries.ts";
 import { changed, DECIDE_ANSWERS, goTo, LISTS, OPENED, openThing, routeKept, routeOf, routeSaid, span, wakes } from "./things.ts";
 import { agentTabOf, entries, type Entry, GENERAL_DEFAULT_KEYS, LABELS, type Lists, NAV_GROUPS, search, settingTitle, TIMEOUT_KEYS } from "./settings-index.ts";
@@ -495,6 +497,7 @@ function General() {
 
 	const appearance = (
 		<PageTabPanel value="appearance">
+			<BrandSection />
 			<Section title="Window and sidebar">
 				<SettingsRows>
 					<ThemePicker />
@@ -4751,6 +4754,76 @@ function WindowOpacityField() {
 				</div>
 			</Control>
 		</Field>
+	);
+}
+
+/** The name and logo the app wears in place of pine's: at the foot of the side bar, in the window's title and on the screens it starts with. */
+function BrandSection() {
+	const s = useModel(store);
+	const id = useId();
+	const picker = useRef<HTMLInputElement>(null);
+	const [name, setName] = useState<string>();
+	const [error, setError] = useState<string>();
+	const commit = () => {
+		if (name !== undefined && name.trim() !== (s.brand.name ?? "")) void s.setBrand({ name });
+		setName(undefined);
+	};
+	const choose = async (file: File | undefined) => {
+		if (!file) return;
+		setError(undefined);
+		try {
+			await s.setBrand({ logo: await logoFrom(file) });
+		} catch (e) {
+			setError(e instanceof Error ? e.message : String(e));
+		}
+	};
+	const shows: Array<{ value: BrandShow; label: string }> = [
+		{ value: "both", label: "Logo and name" },
+		{ value: "logo", label: "Logo only" },
+		{ value: "none", label: "Nothing" },
+	];
+	return (
+		<Section title="Branding">
+			<SettingsRows>
+				<Field orientation="responsive" data-find="brand-name">
+					<FieldContent>
+						<FieldLabel htmlFor={`${id}-name`}>App name</FieldLabel>
+					</FieldContent>
+					<Control>
+						<Input id={`${id}-name`} className={CONTROL} maxLength={MAX_BRAND_NAME} placeholder={BRAND_NAME} value={name ?? s.brand.name ?? ""} onChange={(e) => setName(e.target.value)} onBlur={commit} onKeyDown={(e) => (e.key === "Enter" ? commit() : e.key === "Escape" ? setName(undefined) : undefined)} />
+					</Control>
+				</Field>
+				<Field orientation="responsive" data-find="brand-logo" data-invalid={error ? true : undefined}>
+					<FieldContent>
+						<FieldTitle>Logo</FieldTitle>
+						{error ? <FieldError>{error}</FieldError> : null}
+					</FieldContent>
+					<Control>
+						<BrandLogo className="size-7" />
+						{s.brand.logo ? <Button variant="outline" size="sm" data-action="reset-logo" onClick={() => (setError(undefined), void s.setBrand({ logo: undefined }))}>Reset</Button> : null}
+						<Button variant="outline" size="sm" data-action="choose-logo" onClick={() => picker.current?.click()}>Choose…</Button>
+						<input ref={picker} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" aria-label="Logo file" hidden onChange={(e) => (void choose(e.target.files?.[0]), (e.target.value = ""))} />
+					</Control>
+				</Field>
+				<Field orientation="responsive" data-find="brand-show">
+					<FieldContent>
+						<FieldLabel htmlFor={`${id}-show`}>Show in the sidebar</FieldLabel>
+					</FieldContent>
+					<Control>
+						<Select items={shows} value={s.brand.show ?? "both"} onValueChange={(show) => show && void s.setBrand({ show })}>
+							<SelectTrigger size="sm" id={`${id}-show`} className={PICKER}>
+								<SelectValue />
+							</SelectTrigger>
+							<SelectContent alignItemWithTrigger={false} align="end" className={LIST}>
+								<SelectGroup>
+									{shows.map((x) => <SelectItem key={x.value} value={x.value} data-value={x.value}>{x.label}</SelectItem>)}
+								</SelectGroup>
+							</SelectContent>
+						</Select>
+					</Control>
+				</Field>
+			</SettingsRows>
+		</Section>
 	);
 }
 
