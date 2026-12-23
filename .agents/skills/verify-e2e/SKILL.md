@@ -12,7 +12,7 @@ Only run when explicitly asked by the owner or invoked via `/skill:verify-e2e` â
 
 ## 1. Inspect scope
 
-- Check the diff against `origin/next` (`git diff --stat origin/next...HEAD`, or `gh pr view <N>` + `gh pr diff <N>` when a PR number is passed).
+- Check the diff against `origin/next` (`git diff --stat origin/next...HEAD`, or `git diff --stat origin/next...<ref>` / `gh pr view <ref|#PR>` + `gh pr diff` when a branch or PR is passed).
 - Identify every user-facing behavioral flow and edge case touched by the change.
 - If the diff is non-behavioral (docs, comments, config, or workflow metadata only): skip running a script, remove the `Not verified end-to-end yet.` warning from the PR's `## Evidence` if present, and report `no-runtime-change`.
 
