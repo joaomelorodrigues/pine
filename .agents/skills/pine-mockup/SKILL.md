@@ -91,7 +91,7 @@ Open the captured frames side by side with the `design` tool (`action: "open"`, 
 - **0ms synchronized token and mode editing**: Pine Design reads `:root` and `.light` from `theme.css` in the **Tokens** tab. Switching `Default` / `Light` or editing any Pine/shadcn token (such as `--brand`) persists to `theme.css` and updates both Mobile and Desktop frames immediately.
 - **Direct Style, Layers, and `var(--token)` binding**: select any real shadcn element on the canvas or in **Layers** to edit styles, bind CSS properties to `var(--token)` via the token picker, or import/export W3C DTCG 2025.10 tokens (`pmndre/brand`'s `tokens/pine.{dark,light}.tokens.json`).
 - **DOM pins**: collect owner feedback directly on elements via Design pins, then clear resolved pins with `design` `clear_pins`.
-- **2x PNG export for PRs**: export finalized frames at `scale: 2` (`design` `export`, `format: "png"`, `scale: 2`) for [`pr-evidence`](../pr-evidence/SKILL.md) and PR `## Screenshots`.
+- **2x PNG export for PRs**: export finalized frames at `scale: 2` (`design` `export`, `format: "png"`, `scale: 2`) for [`pr-evidence`](../pr-evidence/SKILL.md) under PR `## Evidence`.
 
 ## 5. Cleanup and hand-off
 
