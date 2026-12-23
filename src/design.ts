@@ -179,6 +179,19 @@ export interface DesignState {
 	updatedAt: number;
 }
 
+export type DesignModeApply =
+	| { kind: "default" }
+	| { kind: "class"; name: string }
+	| { kind: "attr"; name: string; value: string }
+	| { kind: "media"; scheme: "dark" | "light" };
+
+export interface DesignTokenMode {
+	id: string;
+	label: string;
+	apply: DesignModeApply;
+	selector: string;
+}
+
 export interface DesignToken {
 	name: string;
 	value: string;
@@ -187,6 +200,13 @@ export interface DesignToken {
 	line: number;
 	/** Relative path of the linked CSS stylesheet when the token comes from an external `.css` file. */
 	file?: string;
+	/** Theme mode id when extracted from a mode override rule (or `"default"` for `:root`). */
+	mode?: string;
+}
+
+export interface DesignModesResult {
+	modes: DesignTokenMode[];
+	tokensByMode: Record<string, DesignToken[]>;
 }
 
 export interface DesignArtboardMeta {
@@ -234,7 +254,7 @@ export type DesignPatchOp =
 	| { op: "setText"; nodeId: string; text: string }
 	| { op: "setStyle"; nodeId: string; styles: Record<string, string | null> }
 	| { op: "setAttr"; nodeId: string; name: string; value: string | null }
-	| { op: "setToken"; name: string; value: string; file?: string }
+	| { op: "setToken"; name: string; value: string; file?: string; mode?: string; modeSelector?: string }
 	| { op: "delete"; nodeId: string }
 	| { op: "duplicate"; nodeId: string }
 	| { op: "move"; nodeId: string; direction: "up" | "down" };
@@ -833,6 +853,10 @@ interface CssRootBlock {
 	closeBrace: number;
 }
 
+interface CssRuleBlock extends CssRootBlock {
+	selector: string;
+}
+
 function skipCssComment(css: string, i: number): number {
 	const close = css.indexOf("*/", i + 2);
 	return close < 0 ? css.length : close + 2;
@@ -858,6 +882,11 @@ function stripCssComments(text: string): string {
 	let i = 0;
 	while (i < text.length) {
 		const ch = text.charCodeAt(i);
+		if (ch === 92 && i + 1 < text.length) {
+			out += text.slice(i, i + 2);
+			i += 2;
+			continue;
+		}
 		if (ch === 47 && text.charCodeAt(i + 1) === 42) {
 			i = skipCssComment(text, i);
 			continue;
@@ -881,6 +910,10 @@ function splitSelectorList(selector: string): string[] {
 	let i = 0;
 	while (i < selector.length) {
 		const ch = selector.charCodeAt(i);
+		if (ch === 92) {
+			i += 2;
+			continue;
+		}
 		if (ch === 34 || ch === 39) {
 			i = skipCssString(selector, i);
 			continue;
@@ -899,14 +932,20 @@ function splitSelectorList(selector: string): string[] {
 	return parts;
 }
 
-/** Finds top-level CSS rule blocks whose selector list includes `:root` or `html`. */
-function findRootBlocks(css: string): CssRootBlock[] {
-	const blocks: CssRootBlock[] = [];
+const isBareRootSelector = (sel: string): boolean => /^(?::root|html)$/i.test(sel.trim());
+
+/** Finds all top-level CSS rule blocks (including `@` blocks like `@media`). */
+function findTopLevelRules(css: string): CssRuleBlock[] {
+	const rules: CssRuleBlock[] = [];
 	const n = css.length;
 	let i = 0;
 	let ruleStart = 0;
 	while (i < n) {
 		const ch = css.charCodeAt(i);
+		if (ch === 92) {
+			i += 2;
+			continue;
+		}
 		if (ch === 47 && css.charCodeAt(i + 1) === 42) {
 			i = skipCssComment(css, i);
 			continue;
@@ -922,11 +961,15 @@ function findRootBlocks(css: string): CssRootBlock[] {
 		}
 		if (ch === 123) {
 			const openBrace = i;
-			const rawSelector = stripCssComments(css.slice(ruleStart, openBrace)).trim();
+			const selector = stripCssComments(css.slice(ruleStart, openBrace)).trim();
 			let depth = 1;
 			i++;
 			while (i < n && depth > 0) {
 				const c = css.charCodeAt(i);
+				if (c === 92) {
+					i += 2;
+					continue;
+				}
 				if (c === 47 && css.charCodeAt(i + 1) === 42) {
 					i = skipCssComment(css, i);
 					continue;
@@ -941,12 +984,7 @@ function findRootBlocks(css: string): CssRootBlock[] {
 			}
 			const closeBrace = i;
 			if (depth === 0) {
-				if (rawSelector && !rawSelector.startsWith("@")) {
-					const items = splitSelectorList(rawSelector);
-					if (items.some((item) => /^(?::root|html)$/i.test(item))) {
-						blocks.push({ openBrace, closeBrace });
-					}
-				}
+				if (selector) rules.push({ selector, openBrace, closeBrace });
 				i++;
 				ruleStart = i;
 			}
@@ -954,15 +992,31 @@ function findRootBlocks(css: string): CssRootBlock[] {
 		}
 		i++;
 	}
+	return rules;
+}
+
+/** Finds top-level CSS rule blocks whose selector list includes `:root` or `html`. */
+function findRootBlocks(css: string): CssRootBlock[] {
+	const blocks: CssRootBlock[] = [];
+	for (const rule of findTopLevelRules(css)) {
+		if (rule.selector.startsWith("@")) continue;
+		if (splitSelectorList(rule.selector).some(isBareRootSelector)) {
+			blocks.push({ openBrace: rule.openBrace, closeBrace: rule.closeBrace });
+		}
+	}
 	return blocks;
 }
 
-/** Extracts `:root` / `html` CSS custom properties (`--name: value;`) from a CSS stylesheet string. */
-export function extractCssTokens(css: string, file?: string): DesignToken[] {
-	const lineStarts = buildLineIndex(css);
+function extractBlockTokens(
+	css: string,
+	blocks: ReadonlyArray<CssRootBlock>,
+	lineStarts: number[],
+	file?: string,
+	mode?: string,
+): DesignToken[] {
 	const tokens: DesignToken[] = [];
 	const seen = new Set<string>();
-	for (const block of findRootBlocks(css)) {
+	for (const block of blocks) {
 		let i = block.openBrace + 1;
 		while (i < block.closeBrace) {
 			const ch = css.charCodeAt(i);
@@ -977,8 +1031,13 @@ export function extractCssTokens(css: string, file?: string): DesignToken[] {
 			const declStart = i;
 			let colonAt = -1;
 			let parens = 0;
+			let nested = false;
 			while (i < block.closeBrace) {
 				const c = css.charCodeAt(i);
+				if (c === 92) {
+					i += 2;
+					continue;
+				}
 				if (c === 47 && css.charCodeAt(i + 1) === 42) {
 					i = skipCssComment(css, i);
 					continue;
@@ -987,12 +1046,41 @@ export function extractCssTokens(css: string, file?: string): DesignToken[] {
 					i = skipCssString(css, i);
 					continue;
 				}
+				if (c === 123) {
+					const maybeProp = colonAt >= 0 ? stripCssComments(css.slice(declStart, colonAt)).trim() : "";
+					if (colonAt < 0 || !/^--[A-Za-z0-9_-]+$/.test(maybeProp)) {
+						// Skip nested CSS rule / at-rule block inside this rule.
+						let depth = 1;
+						i++;
+						while (i < block.closeBrace && depth > 0) {
+							const nc = css.charCodeAt(i);
+							if (nc === 92) {
+								i += 2;
+								continue;
+							}
+							if (nc === 47 && css.charCodeAt(i + 1) === 42) {
+								i = skipCssComment(css, i);
+								continue;
+							}
+							if (nc === 34 || nc === 39) {
+								i = skipCssString(css, i);
+								continue;
+							}
+							if (nc === 123) depth++;
+							else if (nc === 125) depth--;
+							i++;
+						}
+						nested = true;
+						break;
+					}
+				}
 				if (c === 40) parens++;
 				else if (c === 41 && parens > 0) parens--;
 				else if (c === 58 && colonAt < 0 && parens === 0) colonAt = i;
 				else if (c === 59 && parens === 0) break;
 				i++;
 			}
+			if (nested) continue;
 			const declEnd = i;
 			if (i < block.closeBrace && css.charCodeAt(i) === 59) i++;
 			if (colonAt < 0) continue;
@@ -1029,10 +1117,287 @@ export function extractCssTokens(css: string, file?: string): DesignToken[] {
 			const value = css.slice(vs, ve).trim();
 			if (!value) continue;
 			seen.add(name);
-			tokens.push({ name, value, valueStart: vs, valueEnd: ve, line: lineAt(lineStarts, vs), ...(file ? { file } : {}) });
+			tokens.push({
+				name,
+				value,
+				valueStart: vs,
+				valueEnd: ve,
+				line: lineAt(lineStarts, vs),
+				...(file ? { file } : {}),
+				...(mode ? { mode } : {}),
+			});
 		}
 	}
 	return tokens;
+}
+
+/** Extracts `:root` / `html` CSS custom properties (`--name: value;`) from a CSS stylesheet string. */
+export function extractCssTokens(css: string, file?: string): DesignToken[] {
+	return extractBlockTokens(css, findRootBlocks(css), buildLineIndex(css), file);
+}
+
+const DEFAULT_TOKEN_MODE: DesignTokenMode = {
+	id: "default",
+	label: "Default",
+	apply: { kind: "default" },
+	selector: ":root",
+};
+
+const ATTR_MODE_RE =
+	/^(?:(?::root|html))?\[\s*(data-theme|data-mode|data-color-scheme)\s*=\s*(?:"([^"\]\r\n{}]+)"|'([^'\]\r\n{}]+)'|([A-Za-z0-9_-]+))(?:\s+[is])?\s*\]$/i;
+const CLASS_MODE_RE = /^(?:(?::root|html))?\.(dark|light)$/i;
+const MEDIA_SCHEME_RE = /^@media(?:\s+(?:all|screen)\s+and)?\s*\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)$/i;
+
+function slugifyModeId(raw: string): string {
+	return raw
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "");
+}
+
+function formatModeLabel(id: string): string {
+	if (id === "default") return "Default";
+	return id
+		.split(/[-_\s]+/)
+		.filter(Boolean)
+		.map((w) => w[0].toUpperCase() + w.slice(1))
+		.join(" ");
+}
+
+function parseModeSelectorItem(raw: string): DesignTokenMode | null {
+	const sel = raw.trim();
+	const attrMatch = ATTR_MODE_RE.exec(sel);
+	if (attrMatch) {
+		const attrName = attrMatch[1].toLowerCase();
+		const value = (attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? "").trim();
+		const id = slugifyModeId(value);
+		if (!value || !id) return null;
+		return {
+			id,
+			label: formatModeLabel(id),
+			apply: { kind: "attr", name: attrName, value },
+			selector: `[${attrName}="${value}"]`,
+		};
+	}
+	const classMatch = CLASS_MODE_RE.exec(sel);
+	if (classMatch) {
+		const cls = classMatch[1];
+		if (cls !== "dark" && cls !== "light") return null;
+		return {
+			id: cls,
+			label: formatModeLabel(cls),
+			apply: { kind: "class", name: cls },
+			selector: `.${cls}`,
+		};
+	}
+	return null;
+}
+
+function parseMediaColorScheme(raw: string): "dark" | "light" | null {
+	const m = MEDIA_SCHEME_RE.exec(raw.trim());
+	if (!m) return null;
+	return m[1].toLowerCase() === "light" ? "light" : "dark";
+}
+
+interface ModeAccumulatorEntry {
+	mode: DesignTokenMode;
+	tokens: DesignToken[];
+	seen: Set<string>;
+}
+
+function createModeMap(): Map<string, ModeAccumulatorEntry> {
+	const map = new Map<string, ModeAccumulatorEntry>();
+	map.set("default", { mode: DEFAULT_TOKEN_MODE, tokens: [], seen: new Set() });
+	return map;
+}
+
+function mergeModeEntry(
+	map: Map<string, ModeAccumulatorEntry>,
+	mode: DesignTokenMode,
+	tokens: ReadonlyArray<DesignToken>,
+): void {
+	if (mode.id === "default") {
+		const def = map.get("default")!;
+		for (const t of tokens) {
+			if (def.seen.has(t.name)) continue;
+			def.seen.add(t.name);
+			def.tokens.push(t.mode === "default" ? t : { ...t, mode: "default" });
+		}
+		return;
+	}
+	if (!tokens.length) return;
+	const incomingExplicit = mode.apply.kind !== "media";
+	const existing = map.get(mode.id);
+	if (!existing) {
+		const seen = new Set<string>();
+		const list: DesignToken[] = [];
+		for (const t of tokens) {
+			if (seen.has(t.name)) continue;
+			seen.add(t.name);
+			list.push(t.mode === mode.id ? t : { ...t, mode: mode.id });
+		}
+		map.set(mode.id, { mode, tokens: list, seen });
+		return;
+	}
+	const existingExplicit = existing.mode.apply.kind !== "media";
+	if (incomingExplicit && !existingExplicit) {
+		// Explicit class/attr selector supersedes `@media` as primary while preserving missing `@media` tokens.
+		existing.mode = mode;
+		const seen = new Set<string>();
+		const merged: DesignToken[] = [];
+		for (const t of tokens) {
+			if (seen.has(t.name)) continue;
+			seen.add(t.name);
+			merged.push(t.mode === mode.id ? t : { ...t, mode: mode.id });
+		}
+		for (const t of existing.tokens) {
+			if (seen.has(t.name)) continue;
+			seen.add(t.name);
+			merged.push(t.mode === mode.id ? t : { ...t, mode: mode.id });
+		}
+		existing.tokens = merged;
+		existing.seen = seen;
+		return;
+	}
+	// Keep existing primary selector (explicit beats media, earlier explicit beats later explicit) and merge missing tokens.
+	for (const t of tokens) {
+		if (existing.seen.has(t.name)) continue;
+		existing.seen.add(t.name);
+		existing.tokens.push(t.mode === mode.id ? t : { ...t, mode: mode.id });
+	}
+}
+
+function finalizeModeMap(map: Map<string, ModeAccumulatorEntry>): DesignModesResult {
+	const modes: DesignTokenMode[] = [];
+	const tokensByMode: Record<string, DesignToken[]> = {};
+	for (const entry of map.values()) {
+		modes.push(entry.mode);
+		tokensByMode[entry.mode.id] = entry.tokens;
+	}
+	return { modes, tokensByMode };
+}
+
+/**
+ * Extracts `:root` (`"default"`) and top-level theme mode override custom properties (`[data-theme]`,
+ * `[data-mode]`, `[data-color-scheme]`, `.dark`/`.light`, `@media (prefers-color-scheme: ...)`)
+ * from a CSS stylesheet string.
+ */
+export function extractCssModes(css: string, file?: string): DesignModesResult {
+	const lineStarts = buildLineIndex(css);
+	const rules = findTopLevelRules(css);
+	const modeMap = createModeMap();
+
+	for (const rule of rules) {
+		if (rule.selector.startsWith("@")) {
+			const scheme = parseMediaColorScheme(rule.selector);
+			if (!scheme) continue;
+			const innerOffset = rule.openBrace + 1;
+			const innerCss = css.slice(innerOffset, rule.closeBrace);
+			const innerRoots = findRootBlocks(innerCss).map((b) => ({
+				openBrace: innerOffset + b.openBrace,
+				closeBrace: innerOffset + b.closeBrace,
+			}));
+			if (!innerRoots.length) continue;
+			const tokens = extractBlockTokens(css, innerRoots, lineStarts, file, scheme);
+			if (!tokens.length) continue;
+			mergeModeEntry(
+				modeMap,
+				{
+					id: scheme,
+					label: formatModeLabel(scheme),
+					apply: { kind: "media", scheme },
+					selector: `@media (prefers-color-scheme: ${scheme})`,
+				},
+				tokens,
+			);
+			continue;
+		}
+
+		const items = splitSelectorList(rule.selector);
+		if (items.some(isBareRootSelector)) {
+			const tokens = extractBlockTokens(css, [{ openBrace: rule.openBrace, closeBrace: rule.closeBrace }], lineStarts, file, "default");
+			mergeModeEntry(modeMap, DEFAULT_TOKEN_MODE, tokens);
+			continue;
+		}
+
+		const matchedById = new Map<string, DesignTokenMode>();
+		for (const item of items) {
+			const parsedMode = parseModeSelectorItem(item);
+			if (parsedMode && !matchedById.has(parsedMode.id)) matchedById.set(parsedMode.id, parsedMode);
+		}
+		if (!matchedById.size) continue;
+
+		const rawTokens = extractBlockTokens(css, [{ openBrace: rule.openBrace, closeBrace: rule.closeBrace }], lineStarts, file);
+		if (!rawTokens.length) continue;
+		for (const mode of matchedById.values()) {
+			mergeModeEntry(
+				modeMap,
+				mode,
+				rawTokens.map((t) => ({ ...t, mode: mode.id })),
+			);
+		}
+	}
+
+	return finalizeModeMap(modeMap);
+}
+
+/**
+ * Extracts `:root` (`"default"`) and top-level theme mode override custom properties across all
+ * `<style>` blocks in an HTML document.
+ */
+export function extractHtmlModes(html: string, preParsed?: ParsedHtml): DesignModesResult {
+	const parsed = preParsed ?? parseHtmlSource(html);
+	const lineStarts = parsed.lineStarts ?? buildLineIndex(html);
+	const modeMap = createModeMap();
+	for (const node of parsed.nodes) {
+		if (node.tag !== "style" || node.closeStart === undefined) continue;
+		const cssStart = node.openEnd;
+		const css = html.slice(cssStart, node.closeStart);
+		const extracted = extractCssModes(css);
+		for (const mode of extracted.modes) {
+			const shifted = (extracted.tokensByMode[mode.id] ?? []).map((tok) => {
+				const valueStart = cssStart + tok.valueStart;
+				const valueEnd = cssStart + tok.valueEnd;
+				return { ...tok, valueStart, valueEnd, line: lineAt(lineStarts, valueStart) };
+			});
+			mergeModeEntry(modeMap, mode, shifted);
+		}
+	}
+	return finalizeModeMap(modeMap);
+}
+
+/**
+ * Inspects `<html class="...">` and `<html data-theme/data-mode/data-color-scheme="...">` to detect
+ * which extracted theme mode is active by default (falling back to `"default"`).
+ */
+export function detectInitialHtmlMode(html: string, modes: ReadonlyArray<DesignTokenMode>): string {
+	const parsed = parseHtmlSource(html);
+	const htmlNode = parsed.nodes.find((n) => n.tag === "html");
+	if (!htmlNode) return "default";
+	const attrValues = new Map<string, string>();
+	for (const attr of htmlNode.attrs) {
+		if (attr.name === "data-theme" || attr.name === "data-mode" || attr.name === "data-color-scheme") {
+			attrValues.set(attr.name, attr.value.trim());
+		}
+	}
+	for (const mode of modes) {
+		if (mode.apply.kind === "attr" && attrValues.get(mode.apply.name) === mode.apply.value) {
+			return mode.id;
+		}
+	}
+	const classList = new Set(
+		(htmlNode.attrs.find((a) => a.name === "class")?.value ?? "")
+			.trim()
+			.split(/\s+/)
+			.filter(Boolean),
+	);
+	for (const mode of modes) {
+		if (mode.apply.kind === "class" && classList.has(mode.apply.name)) {
+			return mode.id;
+		}
+	}
+	return "default";
 }
 
 function cleanTokenUpdates(updates: ReadonlyArray<CssTokenUpdate>): Array<[string, string]> {
@@ -1084,6 +1449,58 @@ function formatRootBlockAppend(css: string, block: CssRootBlock, added: Array<[s
 function formatNewRootBlock(added: Array<[string, string]>, indent = "  "): string {
 	const lines = added.map(([n, v]) => `${indent}${n}: ${v};`).join("\n");
 	return `:root {\n${lines}\n}`;
+}
+
+function formatNewModeBlock(modeSelector: string, added: Array<[string, string]>, indent = "  "): string {
+	if (/^@media\b/i.test(modeSelector)) {
+		const lines = added.map(([n, v]) => `${indent}${indent}${n}: ${v};`).join("\n");
+		return `${modeSelector} {\n${indent}:root {\n${lines}\n${indent}}\n}`;
+	}
+	const lines = added.map(([n, v]) => `${indent}${n}: ${v};`).join("\n");
+	return `${modeSelector} {\n${lines}\n}`;
+}
+
+function normalizeSelectorText(sel: string): string {
+	return sel.trim().replace(/\s+/g, " ");
+}
+
+function isValidModeSelector(sel: string): boolean {
+	return Boolean(sel) && !/[{};<>\r\n]/.test(sel);
+}
+
+/** Finds top-level CSS blocks (or inner `:root`/`html` blocks for `@media`) matching `modeSelector`. */
+function findModeBlocks(css: string, modeSelector: string): CssRootBlock[] {
+	const sel = modeSelector.trim();
+	const targetMedia = parseMediaColorScheme(sel);
+	const targetMode = targetMedia ? null : parseModeSelectorItem(sel);
+	const normalizedTarget = normalizeSelectorText(sel);
+	const isMediaTarget = targetMedia !== null || /^@media\b/i.test(sel);
+	const blocks: CssRootBlock[] = [];
+
+	for (const rule of findTopLevelRules(css)) {
+		if (isMediaTarget) {
+			if (!/^@media\b/i.test(rule.selector)) continue;
+			const matched = targetMedia
+				? parseMediaColorScheme(rule.selector) === targetMedia
+				: normalizeSelectorText(rule.selector).toLowerCase() === normalizedTarget.toLowerCase();
+			if (!matched) continue;
+			const innerOffset = rule.openBrace + 1;
+			const innerCss = css.slice(innerOffset, rule.closeBrace);
+			for (const b of findRootBlocks(innerCss)) {
+				blocks.push({ openBrace: innerOffset + b.openBrace, closeBrace: innerOffset + b.closeBrace });
+			}
+			continue;
+		}
+		if (rule.selector.startsWith("@")) continue;
+		const items = splitSelectorList(rule.selector);
+		if (items.some(isBareRootSelector)) continue;
+		const matched = targetMode
+			? items.some((item) => parseModeSelectorItem(item)?.selector === targetMode.selector)
+			: items.some((item) => normalizeSelectorText(item) === normalizedTarget);
+		if (matched) blocks.push({ openBrace: rule.openBrace, closeBrace: rule.closeBrace });
+	}
+
+	return blocks;
 }
 
 function findCssRuleInsertOffset(css: string): number {
@@ -1229,6 +1646,163 @@ export function patchHtmlTokens(html: string, updates: ReadonlyArray<CssTokenUpd
 		}
 		if (!appended) {
 			const styleTag = `<style>\n${formatNewRootBlock(toAdd)}\n</style>`;
+			const headNode = parsed.nodes.find((n) => n.tag === "head" && n.closeStart !== undefined);
+			if (headNode) {
+				const beforeClose = html.slice(headNode.openEnd, headNode.closeStart!);
+				const prefix = beforeClose.length > 0 && !beforeClose.endsWith("\n") ? "\n" : "";
+				edits.push({ start: headNode.closeStart!, end: headNode.closeStart!, text: `${prefix}${styleTag}\n` });
+			} else {
+				const htmlNode = parsed.nodes.find((n) => n.tag === "html");
+				if (htmlNode) {
+					edits.push({ start: htmlNode.openEnd, end: htmlNode.openEnd, text: `\n<head>\n${styleTag}\n</head>` });
+				} else {
+					edits.push({ start: 0, end: 0, text: `${styleTag}\n` });
+				}
+			}
+		}
+	}
+
+	if (!edits.length) return { html, changed: false, updated: 0, added: 0 };
+	return { html: applyTextEdits(html, edits), changed: true, updated, added: toAdd.length };
+}
+
+/**
+ * Surgically updates or inserts a single custom property inside a theme mode rule block in a
+ * standalone CSS stylesheet (delegating `:root` / empty modeSelector to `patchCssToken`).
+ */
+export function patchCssModeToken(
+	css: string,
+	modeSelector: string | undefined,
+	name: string,
+	value: string,
+): { css: string; changed: boolean } {
+	const sel = modeSelector?.trim() ?? "";
+	if (!sel || sel === ":root") return patchCssToken(css, name, value);
+	const res = patchCssModeTokens(css, sel, [{ name, value }]);
+	return { css: res.css, changed: res.changed };
+}
+
+/**
+ * Atomically updates existing custom properties and appends missing ones inside a matching theme
+ * mode rule block (including `@media (prefers-color-scheme: ...)` `:root` blocks), appending a
+ * clean new rule block when none exists.
+ */
+export function patchCssModeTokens(
+	css: string,
+	modeSelector: string | undefined,
+	updates: ReadonlyArray<CssTokenUpdate>,
+): PatchCssTokensResult {
+	const sel = modeSelector?.trim() ?? "";
+	if (!sel || sel === ":root") return patchCssTokens(css, updates);
+	if (!isValidModeSelector(sel)) return { css, changed: false, updated: 0, added: 0 };
+	const clean = cleanTokenUpdates(updates);
+	if (!clean.length) return { css, changed: false, updated: 0, added: 0 };
+
+	const modeBlocks = findModeBlocks(css, sel);
+	const existing = new Map(extractBlockTokens(css, modeBlocks, buildLineIndex(css)).map((t) => [t.name, t]));
+	const edits: Array<{ start: number; end: number; text: string }> = [];
+	const toAdd: Array<[string, string]> = [];
+	let updated = 0;
+
+	for (const [name, value] of clean) {
+		const hit = existing.get(name);
+		if (hit) {
+			if (hit.value !== value) {
+				edits.push({ start: hit.valueStart, end: hit.valueEnd, text: value });
+				updated++;
+			}
+		} else {
+			toAdd.push([name, value]);
+		}
+	}
+
+	if (toAdd.length) {
+		if (modeBlocks.length) {
+			edits.push(formatRootBlockAppend(css, modeBlocks[0], toAdd));
+		} else {
+			const block = formatNewModeBlock(sel, toAdd);
+			const trimmedEnd = css.trimEnd();
+			const text = trimmedEnd.length === 0 ? `${block}\n` : `\n\n${block}\n`;
+			edits.push({ start: trimmedEnd.length, end: css.length, text });
+		}
+	}
+
+	if (!edits.length) return { css, changed: false, updated: 0, added: 0 };
+	return { css: applyTextEdits(css, edits), changed: true, updated, added: toAdd.length };
+}
+
+/**
+ * Atomically updates existing custom properties and appends missing ones inside a matching theme
+ * mode rule block in an HTML document's `<style>` tags (creating the mode block or `<style>` in
+ * `<head>` when missing).
+ */
+export function patchHtmlModeTokens(
+	html: string,
+	modeSelector: string | undefined,
+	updates: ReadonlyArray<CssTokenUpdate>,
+): PatchHtmlTokensResult {
+	const sel = modeSelector?.trim() ?? "";
+	if (!sel || sel === ":root") return patchHtmlTokens(html, updates);
+	if (!isValidModeSelector(sel)) return { html, changed: false, updated: 0, added: 0 };
+	const clean = cleanTokenUpdates(updates);
+	if (!clean.length) return { html, changed: false, updated: 0, added: 0 };
+
+	const parsed = parseHtmlSource(html);
+	const lineStarts = parsed.lineStarts ?? buildLineIndex(html);
+	const styleNodes = parsed.nodes.filter((n) => n.tag === "style" && n.closeStart !== undefined);
+	const existing = new Map<string, DesignToken>();
+	let firstMatch: { cssStart: number; css: string; block: CssRootBlock } | undefined;
+
+	for (const styleNode of styleNodes) {
+		const cssStart = styleNode.openEnd;
+		const css = html.slice(cssStart, styleNode.closeStart!);
+		const blocks = findModeBlocks(css, sel);
+		if (!blocks.length) continue;
+		if (!firstMatch) firstMatch = { cssStart, css, block: blocks[0] };
+		for (const tok of extractBlockTokens(css, blocks, lineStarts)) {
+			if (existing.has(tok.name)) continue;
+			const valueStart = cssStart + tok.valueStart;
+			const valueEnd = cssStart + tok.valueEnd;
+			existing.set(tok.name, { ...tok, valueStart, valueEnd, line: lineAt(lineStarts, valueStart) });
+		}
+	}
+
+	const edits: Array<{ start: number; end: number; text: string }> = [];
+	const toAdd: Array<[string, string]> = [];
+	let updated = 0;
+
+	for (const [name, value] of clean) {
+		const hit = existing.get(name);
+		if (hit) {
+			if (hit.value !== value) {
+				edits.push({ start: hit.valueStart, end: hit.valueEnd, text: value });
+				updated++;
+			}
+		} else {
+			toAdd.push([name, value]);
+		}
+	}
+
+	if (toAdd.length) {
+		if (firstMatch) {
+			const edit = formatRootBlockAppend(firstMatch.css, firstMatch.block, toAdd);
+			edits.push({ start: firstMatch.cssStart + edit.start, end: firstMatch.cssStart + edit.end, text: edit.text });
+		} else if (styleNodes.length) {
+			const styleNode = styleNodes[styleNodes.length - 1];
+			const cssStart = styleNode.openEnd;
+			const cssEnd = styleNode.closeStart!;
+			const css = html.slice(cssStart, cssEnd);
+			const block = formatNewModeBlock(sel, toAdd);
+			const lastNl = css.lastIndexOf("\n");
+			const closeIndent = lastNl >= 0 && /^[ \t]*$/.test(css.slice(lastNl + 1)) ? css.slice(lastNl + 1) : "";
+			if (css.trim().length > 0) {
+				const trimmedLen = css.trimEnd().length;
+				edits.push({ start: cssStart + trimmedLen, end: cssEnd, text: `\n\n${block}\n${closeIndent}` });
+			} else {
+				edits.push({ start: cssStart, end: cssEnd, text: `\n${block}\n${closeIndent}` });
+			}
+		} else {
+			const styleTag = `<style>\n${formatNewModeBlock(sel, toAdd)}\n</style>`;
 			const headNode = parsed.nodes.find((n) => n.tag === "head" && n.closeStart !== undefined);
 			if (headNode) {
 				const beforeClose = html.slice(headNode.openEnd, headNode.closeStart!);
@@ -1513,6 +2087,11 @@ const SAFE_CSS_PROP = /^(?:--[A-Za-z0-9_-]+|[a-z]+(?:-[a-z0-9]+)*)$/;
  */
 export function patchHtml(html: string, op: DesignPatchOp): { html: string; changed: boolean } {
 	if (op.op === "setToken") {
+		const modeSel = op.modeSelector?.trim();
+		if (modeSel && modeSel !== ":root") {
+			const res = patchHtmlModeTokens(html, modeSel, [{ name: op.name, value: op.value }]);
+			return { html: res.html, changed: res.changed };
+		}
 		const res = replaceTokenValue(html, extractTokens(html), op.name, op.value);
 		return { html: res.text, changed: res.changed };
 	}

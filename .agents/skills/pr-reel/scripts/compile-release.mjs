@@ -746,7 +746,7 @@ export async function renderCards(
 				for (const job of jobs) {
 					const qs = new URLSearchParams(job.params).toString();
 					await page.goto(`${baseUrl}/${job.template}?${qs}`, { waitUntil: "networkidle" });
-					await page.evaluate(() => document.fonts.ready);
+					await page.evaluate(() => window.__cardFitReady ?? document.fonts.ready);
 					await page.screenshot({
 						path: job.outPath,
 						clip: { x: 0, y: 0, width, height },
@@ -938,12 +938,21 @@ export async function compileReleaseVideo({
 		if (!(probe.durationSec > 0)) {
 			throw new Error(`Could not probe duration for clip: ${obj.path}`);
 		}
-		const baseTitle = obj.title || cleanPrTitle(obj.prTitle) || path.basename(obj.path, path.extname(obj.path));
+		const baseTitle =
+			(obj.cardTitle && String(obj.cardTitle).trim()) ||
+			obj.title ||
+			cleanPrTitle(obj.prTitle) ||
+			path.basename(obj.path, path.extname(obj.path));
+		const subtitle = String(obj.cardSubtitle ?? obj.subtitle ?? "").trim();
+		const kicker =
+			(obj.cardKicker && String(obj.cardKicker).trim()) ||
+			obj.kicker ||
+			(obj.surface ? obj.surface : `feature ${String(idx + 1).padStart(2, "0")}`);
 		return {
 			...obj,
 			title: baseTitle,
-			subtitle: obj.subtitle || "",
-			kicker: obj.kicker || (obj.surface ? obj.surface : `feature ${String(idx + 1).padStart(2, "0")}`),
+			subtitle,
+			kicker,
 			headerRight: obj.headerRight || (obj.prNumber ? `pr #${obj.prNumber}` : ""),
 			meta2: obj.meta2 || obj.device || "",
 			probe,

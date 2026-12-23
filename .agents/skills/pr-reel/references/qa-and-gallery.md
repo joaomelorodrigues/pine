@@ -32,7 +32,7 @@ If any check fails, fix orientation, UVs, framing, or capture and re-render befo
 
 ---
 
-## 2. Attach to the PR (`## Screenshots`)
+## 2. Attach to the PR (`## Evidence`)
 
 1. **Choose the PR thumbnail** (rendered at `210px` wide in GitHub Releases and `CHANGELOG.md` via `scripts/changelog.mjs`). Default to whichever communicates the PR best:
    - Compact 16:9 animated `preview.gif` (`< 5 MB`) when motion tells the story:
@@ -46,7 +46,7 @@ If any check fails, fix orientation, UVs, framing, or capture and re-render befo
 
 2. **Host media:** Upload `<slug>.mp4`, `preview.gif`, `poster.png`, and `sheet.jpg` to Cloudflare R2 (`node .agents/skills/pr-reel/scripts/upload-r2.mjs --dir reel/<slug> --prefix reels/pr-<N> --rev auto --files <slug>.mp4,preview.gif,poster.png,sheet.jpg`) for immutable, cache-busted HTTPS URLs with no 100 MB GitHub file cap and native HTTP Range streaming. Read URLs from `manifest.urls["preview.gif"]` / `manifest.urls["<slug>.mp4"]` / `manifest.urls["sheet.jpg"]` (or `uploaded[].file`) and assert every URL starts with `https://` before writing markdown.
 
-3. **Update the PR body** under `## Screenshots` (or `## Evidence`) via `gh pr edit`, wrapped in `<!-- pr-reel --> ... <!-- /pr-reel -->`. After updating the PR body and `01-next.md`, verify zero `undefined` URLs appear in either document AND verify the rendered `camo.githubusercontent.com` preview image on the Gist returns `HTTP 200` (`content-type: image/gif`):
+3. **Update the PR body** under `## Evidence` via `gh pr edit`, wrapped in `<!-- pr-reel --> ... <!-- /pr-reel -->`. After updating the PR body and `01-next.md`, verify zero `undefined` URLs appear in either document AND verify the rendered `camo.githubusercontent.com` preview image on the Gist returns `HTTP 200` (`content-type: image/gif`):
 
 ```markdown
 <!-- pr-reel -->

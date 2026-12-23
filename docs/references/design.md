@@ -69,21 +69,33 @@ All frames of the active workspace render together on one pan/zoom canvas.
 - **Inspector tabs** (resizable panel on the right, or below when narrow):
   - **Style**: focused frame label, size preset, and `W×H`, plus element **Content & Attributes**
     (`class`, `src`, `alt`, `href`, `target`, `placeholder`, `type`), **Layout & Spacing**,
-    **Typography**, **Fill & Background**, and **Border & Radius**.
+    **Typography**, **Fill & Background**, and **Border & Radius**. When the frame defines CSS
+    tokens, color, spacing, radius, typography, shadow, and gradient controls support one-click
+    **token binding** (`var(--token)` with live resolved swatches and detach).
   - **Layers**: DOM tree for the focused HTML frame (reorder, duplicate, delete).
-  - **Tokens**: live editor for `:root` CSS custom properties (`--*`) with W3C DTCG 2025.10
-    `.tokens.json` **Import** and **Export** (natively compatible with Figma Variables JSON):
-    - **Export** downloads `<frame-or-workspace>.tokens.json` with `srgb` color objects
-      (`components`, `alpha`, 6-digit `hex`), `dimension` (`{ value, unit }`), `duration`
-      normalized to seconds (`s`), single-string `fontFamily`, `number`, and `string` fallback,
-      plus `$extensions["com.figma.codeSyntax"].WEB` (`var(--<name>)`) for lossless Figma Dev Mode
-      and CSS round-trips.
-    - **Import** (also available from the empty "No CSS tokens" state) accepts W3C DTCG 2025.10
-      and 2022 draft `.tokens.json` / `.json` files, resolves `{group.token}` aliases, maps each
-      token by `com.figma.codeSyntax.WEB` → existing `--<path-kebab>` / unique `--<leaf>` →
-      new `--<path-kebab>`, preserves existing CSS font fallback stacks when the primary family
-      already matches, and applies all changes atomically (creating `:root` / `<style>` when
-      missing) as a single Undo/Redo step.
+  - **Tokens**: live editor for CSS custom properties (`--*`) across `:root` and theme modes, with
+    full W3C DTCG 2025.10 Format + Color + Resolver Module (`.tokens.json` / `.resolver.json`)
+    **Import** and **Export** (compatible with the 2022 draft and Figma Variables JSON via
+    `$extensions["com.figma.codeSyntax"].WEB`), including resolved color swatches for wide-gamut
+    colors and `var(--*)` aliases:
+    - **Modes & W3C DTCG Resolver 2025.10**: auto-detects CSS theme modes (`:root`,
+      `.dark`/`.light`, `[data-theme="..."]`, `[data-mode="..."]`,
+      `@media (prefers-color-scheme: ...)`) with a live mode switcher and per-mode edits; imports
+      and exports `.resolver.json` (`version: "2025.10"`, `sets`, `modifiers`, `contexts`,
+      `resolutionOrder`) alongside `.tokens.json`.
+    - **Color spaces (14)**: `srgb`, `oklch`, `oklab`, `display-p3`, `lch`, `lab`, `hwb`, `hsl`,
+      `srgb-linear`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `xyz-d65`, `xyz-d50`, with CSS Color 4
+      round-trips and 6-digit sRGB `hex` fallback.
+    - **Token types (13 + fallback)**: `color`, `dimension`, `duration`, `fontFamily`, `fontWeight`,
+      `cubicBezier`, `number`, `strokeStyle`, `border`, `transition`, `shadow`, `gradient`,
+      `typography` (fanned out to sibling CSS variables), plus `string` fallback.
+    - **Format features & round-trip**: supports group `$extends`, RFC 6901 `$ref`, `$root`, and
+      alias preservation (`{group.token}` ↔ `var(--name)`). **Export** writes
+      `<frame-or-workspace>.tokens.json` with `com.figma.codeSyntax.WEB` (`var(--<name>)`).
+      **Import** (also in the empty "No CSS tokens" state) maps tokens by `com.figma.codeSyntax.WEB`
+      → existing `--<path-kebab>` / unique `--<leaf>` → new `--<path-kebab>`, keeps matching CSS
+      font fallback stacks, and applies all edits atomically (creating `:root` / `<style>` if
+      missing) as one Undo/Redo step.
   - **Notes**: numbered pins across the workspace. Pins and the current selection appear as chips
     above the composer; sending a message delivers them to the agent and clears the pins.
 - **Frame presets**:

@@ -3908,6 +3908,7 @@ export class Store extends Model {
 				() => false,
 			);
 			void this.refreshShares();
+			if (role === "chat") void this.followMode(agent, session);
 			const title = this.titleOf(agent, session);
 			const roleDesc =
 				role === "chat"

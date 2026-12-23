@@ -37,6 +37,8 @@ export interface Jail {
 	sources?: string[];
 	/** Read-only folders inside an ACP program's home that this conversation may read (e.g. spilled tool outputs). */
 	acpRead?: string[];
+	/** Read-only folder of files downloaded by this agent's browser (`data/downloads/<agent>`). */
+	downloads?: string;
 	/**
 	 * Folders in which the services of the machine listen (/run). They stay readable, but the
 	 * sockets in them are covered, for the case that the network (and with it sockets) is
@@ -237,9 +239,9 @@ export function bwrapArgs(jail: Jail): string[] {
 	const opened = [...jail.read, ...jail.write, ...own];
 	const hidden = (p: string) => (isInside(jail.pineHome, p) ? !own.some((r) => isInside(r, p)) : isInside(jail.userHome, p) && !opened.some((r) => isInside(r, p)));
 	for (const p of shallowFirst(jail.closed)) if (!hidden(p)) close(p);
-	// What its event sources received and read-only ACP session output folders are put back for reading,
+	// What its event sources received, browser downloads, and read-only ACP session output folders are put back for reading,
 	// after everything was closed. A folder the agent writes anyway (a watched one in its workspace) is left as it is.
-	for (const p of shallowFirst([...(jail.sources ?? []), ...(jail.acpRead ?? [])])) if (!writable(p)) ro(p);
+	for (const p of shallowFirst([...(jail.sources ?? []), ...(jail.acpRead ?? []), ...(jail.downloads ? [jail.downloads] : [])])) if (!writable(p)) ro(p);
 	// The services of the machine and of the desktop: what the macOS profile denies by name
 	// (keychain, clipboard, other programs) is reached through sockets here.
 	for (const p of sockets(jail.shared ?? SHARED, jail.closed)) if (!isClosed(p)) args.push("--ro-bind", "/dev/null", p);

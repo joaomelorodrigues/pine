@@ -587,9 +587,9 @@ async function resolveVideoMedia(
 				const meta = itemsByUrl.get(url) || compileOpts.items?.[idx] || {};
 				return {
 					path: clipPaths[idx],
-					title: meta.title || meta.prTitle || `feature ${idx + 1}`,
-					subtitle: meta.subtitle || "",
-					kicker: meta.kicker || meta.surface || "",
+					title: meta.cardTitle || meta.title || meta.prTitle || `feature ${idx + 1}`,
+					subtitle: meta.cardSubtitle ?? meta.subtitle ?? "",
+					kicker: meta.cardKicker || meta.kicker || meta.surface || "",
 					prNumber: meta.prNumber,
 					device: meta.device || "",
 					surface: meta.surface || "",
@@ -649,7 +649,7 @@ async function resolveVideoMedia(
 					offsets.push(cursor);
 					segs.push({
 						durationSec: dur,
-						chapterTitle: meta.title || meta.prTitle || `feature ${idx + 1}`,
+						chapterTitle: meta.cardTitle || meta.title || meta.prTitle || `feature ${idx + 1}`,
 						prNumber: meta.prNumber ?? null,
 					});
 					cursor += dur;

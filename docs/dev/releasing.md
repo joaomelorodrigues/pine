@@ -205,7 +205,7 @@ omitted), and submits it through App Store Connect's `reviewSubmissions` API.
 
 ## Visual changelog & PR media
 
-UI pull requests can include static screenshots under `## Screenshots`
+UI pull requests can include static captures under `## Evidence`
 (`.github/pull_request_template.md`) for code review, or a uniform 16:9 demo reel generated with
 `/skill:pr-reel`. To keep release galleries visually uniform, `scripts/changelog.mjs` only picks
 up reels explicitly marked with `<!-- pr-reel -->` (linking a `preview.gif` thumbnail to its HD
@@ -235,7 +235,7 @@ optional Pine looks in `.agents/skills/pr-reel/looks/`), gates, and 2D (`--stage
 (Blender, with `scripts/ensure-model.mjs` fetching an optional CC-BY-4.0 laptop GLB into gitignored
 `.scratch/reel-assets/` with SHA-256 verification) assembly. Finished reels are published to a
 GitHub Gist as an HD `.mp4` plus a clickable thumbnail (`preview.gif` or hero poster frame) wrapped
-in `<!-- pr-reel --> ... <!-- /pr-reel -->` under `## Screenshots`.
+in `<!-- pr-reel --> ... <!-- /pr-reel -->` under `## Evidence`.
 
 ## npm publishing
 

@@ -12,7 +12,7 @@ exception in `DESIGN.md`, not here.
 @.agents/skills/shadcn/SKILL.md
 @DESIGN.md
 
-Run `npm install` in `desktop/` once before running scripts directly in `desktop/` (root `npm run desktop`, `desktop:test`, and `desktop:pack` run it automatically when `desktop/node_modules` is missing). Installing also writes `.claude/launch.json` via `scripts/launch-json.mjs`; re-run `node scripts/launch-json.mjs` if `desktop-preview` is missing.
+Run `npm install` in `desktop/` once before running scripts directly in `desktop/` (root `npm run desktop`, `desktop:test`, and `desktop:pack` run it automatically when `desktop/node_modules` is missing).
 
 ## Commands
 
@@ -22,7 +22,7 @@ Run `npm install` in `desktop/` once before running scripts directly in `desktop
 | `npm run check` | Type check (`tsc --noEmit`). |
 | `npm test` / `npm run test:unit` | Pure-Node unit and renderer-security tests (`test/*.test.ts`). No build, no Electron window, no browser (~5 s). Run after changing `desktop/`, `src/http.ts`, or `src/owner.ts`. |
 | `npm run dev:preview` / `dev:preview:home` | Use `dev:preview` for UI review. It runs a throwaway pine in a normal browser. `dev:preview:home` uses the owner's `~/.pine`, not a fixture. |
-| `npm run storybook` | Component stories at port 6006 (`*.stories.tsx`; toolbar covers themes + 360/1280 widths). For changes under `src/components/` outside `ui/`, update the story that exercises the part, including its host story when needed. |
+| `npm run storybook` | Component stories at port 6006 (`*.stories.tsx`; toolbar covers themes + 360/1280 widths). For visible UI changes under `src/`, add or update the story that exercises the part, including its host story when needed. |
 | `npm run desktop:pack` (root) + `node desktop/scripts/smoke.mjs` | Pack `Pine.app` / unpacked folder (`--dist` for AppImage/deb/NSIS) and run headless bundle verification (`node-pty`, `node-datachannel`, bundled Node & daemon, `codesign`). No Electron window, no Playwright. |
 
 ## Layout
@@ -32,6 +32,16 @@ Run `npm install` in `desktop/` once before running scripts directly in `desktop
 - `src/` — Renderer page (React, Tailwind v4, shadcn on Base UI, Streamdown for markdown, lucide icons, `usehooks-ts`).
 - `test/` — `*.test.ts` (main/pure & renderer security unit tests). Read root [TESTS.md](../TESTS.md) first: do not add new tests unless explicitly asked or for a security boundary; no Electron window, browser, UI, or timing/promise-race tests.
 - `scripts/` — Build, test, preview, pack, smoke, update feed.
+
+## Shared conversation surfaces
+
+Features that touch messages, turns, or transcript controls must check all three conversation renderers (and daemon-side `src/shares.ts` / `src/remote-shares.ts` when state syncs over P2P shares):
+
+| Surface | File | Role |
+|---|---|---|
+| Owner conversation | `src/Conversation.tsx` | Primary desktop, web, and mobile conversation view |
+| Live P2P guest tab | `src/LiveShareTab.tsx` | Shared conversation hosted on another Pine (`viewer` or `chat` mode inside Pine) |
+| Web guest view | `src/GuestConversation.tsx` | Sandboxed web share iframe (`viewer` or `chat` mode in the browser client) |
 
 ## Further reading
 

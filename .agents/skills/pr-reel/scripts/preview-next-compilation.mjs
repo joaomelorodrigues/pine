@@ -112,6 +112,29 @@ export function cleanPrFeatureTitle(rawTitle) {
 }
 
 /**
+ * Resolves concise editorial intertitle copy for a PR reel, preferring explicit
+ * `cardTitle` / `cardSubtitle` / `cardKicker` fields from `pr-reels-state.json` (or `perfDb`)
+ * over the raw cleaned PR title.
+ * @param {any} entry
+ * @param {any} [perf]
+ * @param {string} [fallbackSubject]
+ * @param {number} [prNumber]
+ * @returns {{ title: string; subtitle: string; kicker: string; surface: string }}
+ */
+export function resolvePrCardCopy(entry = {}, perf = null, fallbackSubject = "", prNumber = 0) {
+	const cleaned = cleanPrFeatureTitle(entry?.title || fallbackSubject || (prNumber ? `PR #${prNumber}` : ""));
+	const cardTitle = String(entry?.cardTitle || perf?.cardTitle || "").trim();
+	const cardSubtitle = String(entry?.cardSubtitle ?? perf?.cardSubtitle ?? "").trim();
+	const cardKicker = String(entry?.cardKicker || perf?.cardKicker || "").trim();
+	return {
+		title: cardTitle || cleaned.title,
+		subtitle: cardSubtitle,
+		kicker: cardKicker || cleaned.surface,
+		surface: cleaned.surface,
+	};
+}
+
+/**
  * Lists git tags in `repoDir`.
  * @param {string} repoDir
  */
@@ -251,12 +274,13 @@ export function collectUnreleasedReels({ state = {}, commits = [], perfDb = null
 
 		if (quality === "preview") pendingMaxUpgradePrs.push(n);
 
-		const cleaned = cleanPrFeatureTitle(entry.title || c.subject || `PR #${n}`);
+		const copy = resolvePrCardCopy(entry, perf, c.subject || "", n);
 		clips.push({
 			prNumber: n,
-			title: cleaned.title,
-			kicker: cleaned.surface,
-			surface: cleaned.surface,
+			title: copy.title,
+			subtitle: copy.subtitle,
+			kicker: copy.kicker,
+			surface: copy.surface,
 			device: entry.device || perf?.device || "",
 			quality,
 			localPath: hasLocal ? path.resolve(localPath) : null,
@@ -382,6 +406,15 @@ export function canReusePreviewCompilation(meta, expected = {}) {
 				reasons.push(`PR #${clip.prNumber} mp4Url changed (refilmed)`);
 				continue;
 			}
+			const curCopy = resolvePrCardCopy(cur, null, "", clip.prNumber);
+			if (clip.title && curCopy.title && clip.title !== curCopy.title) {
+				reasons.push(`PR #${clip.prNumber} card title changed`);
+				continue;
+			}
+			if (String(clip.subtitle || "") !== String(curCopy.subtitle || "")) {
+				reasons.push(`PR #${clip.prNumber} card subtitle changed`);
+				continue;
+			}
 			const localPath = cur.localMp4 || clip.localPath;
 			if (clip.fingerprint && localPath && isUsableLocalVideo(localPath)) {
 				const fp = computeFileFingerprint(localPath);
@@ -489,13 +522,20 @@ export function evaluatePreviewCompilationStatus(meta, { tag, collected, brandDi
 				continue;
 			}
 			const urlChanged = Boolean(mc.mp4Url && cur.mp4Url && mc.mp4Url !== cur.mp4Url);
+			const copyChanged =
+				(Boolean(mc.title) && Boolean(cur.title) && mc.title !== cur.title) ||
+				String(mc.subtitle || "") !== String(cur.subtitle || "");
 			let fpChanged = false;
 			if (mc.fingerprint && cur.localPath && isUsableLocalVideo(cur.localPath)) {
 				fpChanged = computeFileFingerprint(cur.localPath).fingerprint !== mc.fingerprint;
 			}
 			// For P2a preview freshness, ignore a preview -> max upgrade mid-P2b so we don't recompile
-			// after every single P2b reel; DO invalidate on a P1 refilm or a max -> max refilm.
+			// after every single P2b reel; DO invalidate on a P1 refilm, copy change, or max -> max refilm.
 			const isMidQueueUpgrade = mc.quality === "preview" && cur.quality === "max";
+			if (copyChanged) {
+				previewReasons.push(`PR #${cur.prNumber} card copy changed`);
+				finalReasons.push(`PR #${cur.prNumber} card copy changed`);
+			}
 			if (!isMidQueueUpgrade && (urlChanged || fpChanged)) {
 				previewReasons.push(`PR #${cur.prNumber} clip changed (refilmed)`);
 			}
@@ -834,6 +874,7 @@ export async function runWorkerCompile(spec) {
 		clips: resolvedClips.map((c) => ({
 			path: c.path,
 			title: c.title,
+			subtitle: c.subtitle || "",
 			kicker: c.kicker || "",
 			surface: c.surface || "",
 			prNumber: c.prNumber,
@@ -895,6 +936,8 @@ export async function runWorkerCompile(spec) {
 		clips: resolvedClips.map((c) => ({
 			prNumber: c.prNumber,
 			title: c.title,
+			subtitle: c.subtitle || "",
+			kicker: c.kicker || "",
 			quality: c.quality || "max",
 			localPath: c.localPath || null,
 			mp4Url: c.mp4Url || null,

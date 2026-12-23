@@ -25,7 +25,7 @@ Never hardcode upstream brand/film catalogs here — query `resolve-da.mjs --lis
 Restore the pinned `device-reel` skill from `skills-lock.json` if missing locally:
 
 ```bash
-[ -d .agents/skills/device-reel ] || npx --yes skills install --frozen-lockfile -a universal -a claude-code
+[ -d .agents/skills/device-reel ] || npx --yes skills install --frozen-lockfile -a universal
 ```
 
 Work inside `<repo>/reel/<slug>/` (gitignored). `device-reel` CLIs live in `.agents/skills/device-reel/bin/`.
@@ -76,7 +76,7 @@ node .agents/skills/pr-reel/scripts/check-variety.mjs \
    Inspect `sheet.jpg` + **>= 2 full-res `1920x1080` frames** from `<slug>.mp4` (30 fps for P1 preview, 60 fps for P2 max), and verify `ffprobe` (`hevc`, `yuv420p10le`, `bt709`) / `preview.gif < 5 MB`. Checklist: [references/qa-and-gallery.md](references/qa-and-gallery.md).
 
 5. **Attach, log & reconcile:**
-   Host media (`<slug>.mp4`, `preview.gif`, `poster.png`, `sheet.jpg`) on Cloudflare R2 via `scripts/upload-r2.mjs`, wrap in `<!-- pr-reel --> ... <!-- /pr-reel -->` under `## Screenshots`, update the gallery Gist (`01-next.md`), and retire/refilm superseded unreleased reels before tagging. Spec: [references/qa-and-gallery.md](references/qa-and-gallery.md).
+   Host media (`<slug>.mp4`, `preview.gif`, `poster.png`, `sheet.jpg`) on Cloudflare R2 via `scripts/upload-r2.mjs`, wrap in `<!-- pr-reel --> ... <!-- /pr-reel -->` under `## Evidence`, record a concise `cardTitle` (2–5 words, `<= 32` chars) + optional `cardSubtitle` (`<= 55` chars) in `pr-reels-state.json` for release intertitles, update the gallery Gist (`01-next.md`), and retire/refilm superseded unreleased reels before tagging. Spec: [references/qa-and-gallery.md](references/qa-and-gallery.md).
 
 ## 4. Release compilation
 

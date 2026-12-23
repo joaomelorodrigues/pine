@@ -13,7 +13,7 @@ Use it for local E2E verification instead of adding browser/Electron tests to `t
 
 - **As an MCP server in Pine** (once per agent, `scope: "agent"`):
   `add_mcp_server` with `name: "pine-driver"`, `command: "node /absolute/path/to/pine/src/dev/driver.ts"`.
-- **In Claude Code / Codex / other MCP clients**: `.mcp.json` at the repo root already declares `pine-driver` (`node src/dev/driver.ts`).
+- **In other MCP clients**: `.mcp.json` at the repo root already declares `pine-driver` (`node src/dev/driver.ts`).
 - **Without pre-registering MCP** (one-off verification in a sub-agent or `.scratch/` script): spawn `node src/dev/driver.ts` over stdio JSON-RPC (import `onLines` from `mcp/lib.ts`) and delete the `.scratch/` script when done.
 
 ## 2. Standard workflow

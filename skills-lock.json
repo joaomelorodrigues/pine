@@ -1,8 +1,8 @@
 {
   "skills": {
     "branchstat": {
-      "commit": "c0635d40912dc8bce4a6362732e7726d306e8ce7",
-      "computedHash": "fefcd2a5555a92a80c7114f7eeab171f9033bd1775d9516bdaa4b20a0a2b8f54",
+      "commit": "513a9dcc4a6ca0dd95afa2d5facdaa92913afe63",
+      "computedHash": "b9065e43fa01eb07eb0d0bf8940b54b6f3dd1f4977b8efa0e7fa78c86efea017",
       "ref": "main",
       "skillPath": "shared/skills/branchstat/SKILL.md",
       "source": "abernier/dotagents",
@@ -15,9 +15,16 @@
       "source": "abernier/dotagents",
       "sourceType": "github"
     },
+    "pr-evidence": {
+      "commit": "cad1384ad2a56e59d9f27c9d5afb7b6b291d095d",
+      "computedHash": "f8dcb3c6b82ae5218189f56b7bcff5719b4cb7f5860a98385492a16cbc33feec",
+      "skillPath": "shared/skills/pr-evidence/SKILL.md",
+      "source": "abernier/dotagents",
+      "sourceType": "github"
+    },
     "ui-mockup": {
-      "commit": "734a9049a0c74f6e1a38b965806664e114817fc0",
-      "computedHash": "b435df2531caa71a2f0c66cb1f0344cc5f46d71b3bed5b9cfab1bf7280a1b941",
+      "commit": "0f8a5e8c665146387284f20dd8c12deb109d16ac",
+      "computedHash": "23aed0646762f23b314ecfd83cd97a18bab13f80f6c9163efc22e5cbb9f42cbb",
       "skillPath": "shared/skills/ui-mockup/SKILL.md",
       "source": "abernier/dotagents",
       "sourceType": "github"

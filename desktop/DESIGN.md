@@ -184,6 +184,17 @@ not native OS popups. Use the [same rows and highlights](#menus-and-overlays) in
 context menus, selects, comboboxes and searchable pickers. `src/index.css` matches the rendered
 slots, groups and roles, including custom triggers.
 
+### Pine extensions over stock shadcn
+
+These extend stock shadcn for Pine's runtime constraints; use them instead of the raw primitive or generic upstream example:
+
+| Stock primitive / pattern | Use in Pine | Why |
+|---|---|---|
+| `Tooltip` (`ui/tooltip`) | `HoverTooltip` (`src/components/hover-tooltip.tsx`) | Opens only on `(hover: hover)` devices so touch WebViews do not pop tooltips on programmatic focus. |
+| `Spinner` / `TraceLine` shimmer | `Pulse` / `STEPPED_TRACE_TITLE` (`src/components/pulse.tsx`) | Stepped fade avoids continuous per-frame repaints while an agent works. |
+| Native OS context menu | `PageMenu` (`src/components/page-menu.tsx`) | Keeps menu rows, spacing, and theme identical across desktop, web, and mobile. |
+| `BubbleReactions` (cutout-ring overlay on `Bubble`) | Inline controls in `MessageFooter` | Agent answers are unboxed and cutout rings are disabled (`src/index.css`), so controls stay symmetric on every turn without margins. |
+
 ## A control means one thing
 
 A list the owner lives in (the side bar first of all) is learnt once. Whatever is changed about how

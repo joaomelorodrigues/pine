@@ -123,7 +123,7 @@ function fixture() {
 	const postedGuestMessages: Array<{ agent: string; session: string; grantId: string; guestName: string; text: string }> = [];
 	const postedRoomTurns: Array<{ agent: string; session: string; answer: string; responder: unknown }> = [];
 	const askedGuestAgent: Array<{ agent: string; grantId: string; guestName: string; text: string }> = [];
-	const createdInvites: Array<{ id: string; role: string; hasRawSecret: boolean }> = [];
+	const createdInvites: Array<{ id: string; role: string; hasRawSecret: boolean; firstChat?: boolean }> = [];
 	const joinedGrants: Array<{ id: string; role: string }> = [];
 	const extraRoomHostAgents = new Set<string>();
 
@@ -160,8 +160,8 @@ function fixture() {
 			const taskId = 300 + postedRoomTurns.length;
 			return { taskId, ts: now };
 		},
-		onInviteCreated: (invite) => {
-			createdInvites.push({ id: invite.id, role: invite.role, hasRawSecret: "link" in invite || "secret" in invite });
+		onInviteCreated: (invite, info) => {
+			createdInvites.push({ id: invite.id, role: invite.role, hasRawSecret: "link" in invite || "secret" in invite, firstChat: info?.firstChat });
 		},
 		onGuestJoined: (grant) => {
 			joinedGrants.push({ id: grant.id, role: grant.role });
@@ -1140,6 +1140,30 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			} finally {
 				fs.rmSync(dbDir, { recursive: true, force: true });
 			}
+		} finally {
+			f.cleanup();
+		}
+	});
+
+	it("marks only the transition into a shared chat room as firstChat (viewer stays false; re-sharing after stop is true)", () => {
+		const f = fixture();
+		try {
+			// Viewer invite does not start a shared chat room
+			f.shares.createInvite("dev", "share-ok", { service: "https://meet.example", peerId: f.hostId.peerId, role: "viewer" });
+			assert.equal(f.createdInvites.at(-1)?.firstChat, false);
+
+			// First chat invite transitions the conversation into shared chat
+			f.shares.createInvite("dev", "share-ok", { service: "https://meet.example", peerId: f.hostId.peerId, role: "chat" });
+			assert.equal(f.createdInvites.at(-1)?.firstChat, true);
+
+			// Additional chat invites while already shared do not re-trigger firstChat (preserves owner's manual mode choice)
+			f.shares.createInvite("dev", "share-ok", { service: "https://meet.example", peerId: f.hostId.peerId, role: "chat" });
+			assert.equal(f.createdInvites.at(-1)?.firstChat, false);
+
+			// Stopping sharing and starting a new chat share triggers firstChat again
+			f.shares.stopConversation("dev", "share-ok");
+			f.shares.createInvite("dev", "share-ok", { service: "https://meet.example", peerId: f.hostId.peerId, role: "chat" });
+			assert.equal(f.createdInvites.at(-1)?.firstChat, true);
 		} finally {
 			f.cleanup();
 		}
