@@ -38,6 +38,14 @@ const NOT_IN_A_TAB = /^(Browser\.|Target\.(createTarget|attachToTarget|attachToB
 /** Where a tab is sent when it is made: the web, and an empty page. */
 const goes = (url: string) => /^(https?:|about:blank)/i.test(url);
 
+/**
+ * How Playwright numbers what it sees in a page (`[ref=e12]`). Its script counts for itself, and is new in the page after Chrome
+ * took the tab, while the elements keep the numbers they have: two would get the same one, and a click could go to the wrong
+ * one. So the count stays with the script's world in the page, which lives as long as the elements' numbers do.
+ */
+const COUNTS = "++lastRef";
+const COUNTS_ON = "(globalThis.pineLastRef = (globalThis.pineLastRef || 0) + 1)";
+
 /** Commands that prepare a session and hold until it ends: a tab that comes back gets them again. */
 const PREPARES = /^(Target\.setAutoAttach|Runtime\.addBinding|Page\.addScriptToEvaluateOnNewDocument|(Page|Runtime|Network|Log|DOM|Fetch|Security|ServiceWorker|Accessibility|Performance)\.(enable|disable)|Emulation\.(set|clear)\w+|Page\.set(LifecycleEventsEnabled|BypassCSP|InterceptFileChooserDialog)|Network\.set(ExtraHTTPHeaders|CacheDisabled|BypassServiceWorker|UserAgentOverride|BlockedURLs)|Network\.emulateNetworkConditions|Security\.setIgnoreCertificateErrors)$/;
 /** Of those, the ones that add up; of the others the last counts. */
@@ -477,7 +485,10 @@ export class ChromeHost {
 				if (m.method === "Page.navigate" && (typeof m.params?.url !== "string" || !goes(m.params.url))) {
 					return fail("Page.navigate only allows http://, https://, or about:blank");
 				}
-				const params = m.params ?? {};
+				let params = m.params ?? {};
+				if (m.method === "Runtime.evaluate" && typeof params.expression === "string" && params.expression.includes(COUNTS)) {
+					params = { ...params, expression: params.expression.replace(COUNTS, COUNTS_ON) };
+				}
 				if (own && PREPARES.test(m.method)) {
 					if (m.method.endsWith(".disable")) own.prepared.delete(m.method.replace(/disable$/, "enable"));
 					else own.prepared.set(ADDS.test(m.method) ? `${m.method} ${JSON.stringify(params)}` : m.method, { method: m.method, params });

@@ -73,6 +73,8 @@ enough. Nothing in the protocol prevents it.
 - To Playwright the page stays the same one. The host holds its commands (`hold`, `toTab`), and when the tab is back gives the new
   session what the old one was prepared with (`PREPARES`) and says that the scripts' worlds are new (`resume`). Element references
   hold, but Playwright has to look once: `mcp/browser.ts` does that and repeats the call.
+- The elements keep their reference numbers and Playwright's script, new in the page, would count from 1 again. So the host makes
+  it keep the count in the script's world (`COUNTS`). After an upgrade of Playwright, check that its script still says `++lastRef`.
 - A panel that waits for the owner ("Save this login?") stays, also over a reload. After a few seconds the agent goes on in a copy
   of the tab (`goOnInCopy`), at most three in a row, and the owner keeps the one with the panel.
 
