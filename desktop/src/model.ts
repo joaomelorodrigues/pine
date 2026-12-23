@@ -39,6 +39,7 @@ import * as dock from "./dock.ts";
 import { EMPTY_TILE_STATUS, isWorkingBackground, STANDING_WEIGHT, type Standing, type TileStatus } from "./standing.ts";
 import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewMetadata } from "./conversation-preview.ts";
 import { type Brand, cleanBrand, keepBrand, keptBrand } from "./brand.ts";
+import { inOrder, placed } from "./order.ts";
 import { conversationKey, type Entry, isEphemeral } from "./entries.ts";
 import { singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 import { composeQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
@@ -1386,7 +1387,10 @@ export class Store extends Model {
 	private applySidebar(saved?: EnvSidebar): void {
 		this.folded = new Set(saved?.folded ?? []);
 		this.favorites = saved?.favorites !== undefined ? cleanFavorites(saved.favorites) : undefined;
+		this.agentOrder = [];
+		this.chatOrder = new Map();
 		this.sidebarRest = {};
+		this.sidebarRead = false;
 	}
 
 	private syncFlatSidebarStorage(): void {
@@ -1422,17 +1426,32 @@ export class Store extends Model {
 
 	/** What the daemon keeps of the side bar that this app has no use for (an older app's views and colors): handed back as it came, so that saving the pins loses none of it. */
 	private sidebarRest: UiSidebar = {};
+	/** Whether the daemon has said what it keeps: nothing is saved over it before. */
+	private sidebarRead = false;
+	/** The agents as the owner put them; one that is not named comes after them. */
+	private agentOrder: string[] = [];
+	/** An agent's conversations as the owner put them, by agent; one that is not named is newer, and comes before them. */
+	private chatOrder = new Map<string, string[]>();
 
 	private captureDaemonSidebar(): UiSidebar {
-		return { ...this.sidebarRest, ...(this.favorites !== undefined ? { favorites: this.favorites } : {}) };
+		return {
+			...this.sidebarRest,
+			...(this.favorites !== undefined ? { favorites: this.favorites } : {}),
+			...(this.agentOrder.length ? { agentOrder: this.agentOrder } : {}),
+			...(this.chatOrder.size ? { chatOrder: Object.fromEntries(this.chatOrder) } : {}),
+		};
 	}
 
 	private applyDaemonSidebar(remote: UiSidebar): void {
-		const before = JSON.stringify(this.favorites);
-		const { favorites, ...rest } = remote;
+		const now = () => JSON.stringify([this.favorites, this.agentOrder, [...this.chatOrder]]);
+		const before = now();
+		const { favorites, agentOrder, chatOrder, ...rest } = remote;
 		this.sidebarRest = rest;
+		this.sidebarRead = true;
 		if (favorites !== undefined) this.favorites = cleanFavorites(favorites);
-		if (JSON.stringify(this.favorites) !== before) {
+		this.agentOrder = agentOrder ?? [];
+		this.chatOrder = new Map(Object.entries(chatOrder ?? {}));
+		if (now() !== before) {
 			this.keepSidebar(true, false);
 			this.touch();
 		}
@@ -1444,9 +1463,22 @@ export class Store extends Model {
 		this.sidebarSaveTimer = undefined;
 		if (!this.opened) return;
 		const epoch = this.loadEpoch;
-		const payload = this.captureDaemonSidebar();
 		this.sidebarSaving++;
-		void api.saveSidebar(payload)
+		void (async () => {
+			if (!this.sidebarRead) {
+				// Changed before the daemon said what it keeps: the rest of that is read first, so that it is not saved away.
+				const kept = await api.sidebar();
+				if (epoch !== this.loadEpoch) return;
+				const { favorites, agentOrder = [], chatOrder = {}, ...rest } = kept.sidebar ?? {};
+				this.sidebarRest = rest;
+				this.favorites ??= favorites && cleanFavorites(favorites);
+				if (!this.agentOrder.length) this.agentOrder = agentOrder;
+				this.chatOrder = new Map([...Object.entries(chatOrder), ...this.chatOrder]);
+				this.sidebarRead = true;
+				this.touch();
+			}
+			await api.saveSidebar(this.captureDaemonSidebar());
+		})()
 			.catch(() => {})
 			.finally(() => {
 				if (epoch === this.loadEpoch && this.sidebarSaving > 0) this.sidebarSaving--;
@@ -1468,6 +1500,7 @@ export class Store extends Model {
 		const res = await api.sidebar().catch(() => undefined);
 		if (epoch !== this.loadEpoch || gen !== this.sidebarGen || this.sidebarSaveTimer || this.sidebarSaving > 0 || !res) return;
 		if (res.sidebar === null) {
+			this.sidebarRead = true;
 			// One-time migration: push existing local sidebar settings once so other devices pick them up.
 			const local = this.captureDaemonSidebar();
 			if (Object.keys(local).length > 0) {
@@ -1827,6 +1860,9 @@ export class Store extends Model {
 		}
 		for (const set of [this.pins, this.folded]) for (const key of [...set]) if (moved(key) !== key) set.delete(key), set.add(moved(key));
 		this.saveAgentSections(this.agentSections.map((x) => ({ ...x, agents: x.agents.map(moved) })));
+		this.agentOrder = this.agentOrder.map(moved);
+		const chats = this.chatOrder.get(from);
+		if (chats && this.chatOrder.delete(from)) this.chatOrder.set(to, chats);
 		if (this.favorites?.some((f) => f.kind === "agent" && f.agent === from)) {
 			this.favorites = this.favorites.map((f) => (f.kind === "agent" && f.agent === from ? { ...f, agent: to } : f));
 			this.saveFavorites();
@@ -4500,6 +4536,59 @@ export class Store extends Model {
 	/** One agent's conversations for the list of agents and its menu, the newest first and no ephemeral ones: those in use, or the archived. */
 	agentConversations(id: string, archived = false): Conversation[] {
 		return [...this.agentRows(id).values()].filter((c) => !isEphemeral(c) && (c.archived !== undefined) === archived).sort((a, b) => b.last - a.last);
+	}
+
+	/** The same as its list shows them: pinned first, and each part as the owner put it, what came since on top. */
+	orderedChats(id: string): Conversation[] {
+		const rows = inOrder(this.agentConversations(id), (c) => c.session, this.chatOrder.get(id), "first");
+		return [...rows.filter((c) => c.pinned), ...rows.filter((c) => !c.pinned)];
+	}
+
+	hasChatOrder(id: string): boolean {
+		return this.chatOrder.has(id);
+	}
+
+	/** Back to the newest first. */
+	forgetChatOrder(id: string): void {
+		if (this.chatOrder.delete(id)) this.keepOrder();
+	}
+
+	/** Puts a conversation before or after another of its agent's. The whole list is kept as it stands then. */
+	placeChat(agent: string, session: string, target: string, after: boolean): void {
+		const now = this.orderedChats(agent).map((c) => c.session);
+		if (!now.includes(session) || !now.includes(target)) return;
+		this.chatOrder.set(agent, placed(now, session, target, after));
+		this.keepOrder();
+	}
+
+	/** The agents that are in no section of the owner's, as the list shows them. */
+	orderedAgents(): AgentInfo[] {
+		return inOrder(this.agents, (a) => a.id, this.agentOrder, "last");
+	}
+
+	/** Puts an agent before or after another in the list: among the pinned ones, in the other's section, or among the rest. */
+	placeAgent(id: string, target: string, after: boolean): void {
+		if (id === target) return;
+		const pins = this.resolvedFavorites();
+		const pinOf = (agent: string) => pins.find((f) => f.kind === "agent" && f.agent === agent);
+		const at = pinOf(target);
+		if (at) {
+			const own = pinOf(id) ?? { id: `agent:${id}`, kind: "agent" as const, agent: id };
+			const byId = new Map([...pins, own].map((f) => [f.id, f]));
+			this.favorites = placed(pins.map((f) => f.id), own.id, at.id, after).map((x) => byId.get(x)!);
+			return this.keepOrder();
+		}
+		if (pinOf(id)) this.favorites = pins.filter((f) => f.kind !== "agent" || f.agent !== id);
+		const section = this.agentSections.find((x) => x.agents.includes(target));
+		if (section || this.agentSections.some((x) => x.agents.includes(id)))
+			this.saveAgentSections(this.agentSections.map((x) => ({ ...x, agents: x === section ? placed(x.agents, id, target, after) : x.agents.filter((a) => a !== id) })));
+		if (!section) this.agentOrder = placed(this.orderedAgents().map((a) => a.id), id, target, after);
+		this.keepOrder();
+	}
+
+	private keepOrder(): void {
+		this.keepSidebar(true, true);
+		this.touch();
 	}
 
 	/** The row a conversation has in the lists, archived ones too. */
@@ -9191,6 +9280,12 @@ export class Store extends Model {
 			this.archived.delete(fromKey);
 			this.archived.set(toKey, archivedAt);
 			this.archived = new Map(this.archived);
+		}
+		const agent = fromKey.slice(0, fromKey.indexOf(":"));
+		const order = this.chatOrder.get(agent);
+		if (order?.some((x) => `${agent}:${x}` === fromKey)) {
+			this.chatOrder.set(agent, order.map((x) => (`${agent}:${x}` === fromKey ? toKey.slice(toKey.indexOf(":") + 1) : x)));
+			this.keepSidebar(false, true);
 		}
 	}
 

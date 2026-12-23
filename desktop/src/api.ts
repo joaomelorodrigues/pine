@@ -306,6 +306,8 @@ export interface UiSidebar {
 	grouped?: Record<string, string>;
 	sorted?: Record<string, string>;
 	favorites?: SidebarFavorite[];
+	agentOrder?: string[];
+	chatOrder?: Record<string, string[]>;
 }
 
 /** A conversation's worktree and where it stands against what it was made from. */

@@ -117,7 +117,11 @@ for you across connected machines.
   star, then the newest, and **Archived**. The `+` starts a new one. The button beside search expands or
   collapses those of all agents. Right-click an agent to pin it to the top, move it to a section of your
   own, or open **Agent settings**, a page of its own with its sources, schedules, routes, boards, goals
-  and swarms. Pins sync across devices via `/ui/sidebar`; sections are kept per device.
+  and swarms. Drag an agent or a
+  conversation to change its place (or `Alt`+`↑`/`↓` on it): an agent among the pinned ones, in a section,
+  or among the rest; a conversation among its agent's. New conversations come on top; **Newest chats
+  first** in the agent's menu drops the order. Pins and the order sync across devices via `/ui/sidebar`;
+  sections are kept per device.
 - **Search** (`🔍`): finds conversations of every agent by title or by what was said, the newest first.
 - **Pine's menu** (`☰`, at the foot of the sidebar): **View** (`⇧⌘O`), **Events**, **Files**,
   **Settings** (`⌘,`), **Manual**, the environments, and app menus on Linux/Windows.
