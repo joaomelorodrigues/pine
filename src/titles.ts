@@ -1,7 +1,7 @@
 // What a conversation without a name is called: a few words on what it is about, in place of the owner's first message.
 //
-// They are written by the conversation's own model from the owner's messages and nothing else. No answer, tool result
-// or file goes in: a title shows up in other conversations' lists, and must not carry there what a web page said.
+// They are written from the owner's messages and the names of their files, and nothing else. No answer, tool result
+// or file's content goes in: a title shows up in other conversations' lists, and must not carry there what a web page said.
 import type { AgentManager } from "./agents.ts";
 import type { Task } from "./types.ts";
 import { AUTO_SESSION, errText } from "./util.ts";
@@ -52,11 +52,11 @@ export class Titles {
 		return this.m.cfg.defaults.chatTitles ? this.m.kv.get<StoredTitle>(`title:${agent}:${session}`)?.text : undefined;
 	}
 
-	/** A task ended: when it was a message of the owner's and a title is due, one is written, beside whatever goes on. */
-	ended(task: Task): void {
+	/** Work on a message of the owner's began: when a title is due, one is written beside the answer, which does not wait for it. */
+	started(task: Task): void {
 		const { agent, session } = task;
 		const id = `${agent}:${session}`;
-		if (!this.m.cfg.defaults.chatTitles || task.kind !== "prompt" || task.depth > 0 || task.status !== "done" || task.meta.compact || task.meta.unattended) return;
+		if (!this.m.cfg.defaults.chatTitles || task.kind !== "prompt" || task.depth > 0 || task.meta.compact || task.meta.unattended) return;
 		if (session !== "main" && !AUTO_SESSION.test(session)) return;
 		if (this.busy.has(id) || this.m.nameOf(agent, session)) return;
 		const messages = this.m.tasks.ownerMessages(agent, session);
@@ -69,12 +69,13 @@ export class Titles {
 
 	private async write(agentId: string, session: string, messages: string[]): Promise<void> {
 		const agent = this.m.cfg.agents[agentId];
-		const own = this.m.sessionModel(agentId, session);
-		const model = own ? this.m.resolveModel(own) : this.m.modelFor(agent);
+		// A model of its own where one is set (`defaults.titleModel`): a small or local one is enough for this.
+		const ref = this.m.cfg.defaults.titleModel ?? this.m.sessionModel(agentId, session);
+		const model = ref ? this.m.resolveModel(ref) : this.m.modelFor(agent);
 		// Another program's agent (src/acp.ts) is no plain model: a question to it would open a session there.
 		if (!model || String(model.provider).startsWith("acp-")) return;
 		const signal = AbortSignal.any([this.m.shutdownSignal, AbortSignal.timeout(TIMEOUT_MS)]);
-		const slot = await this.m.limiterOf(own ?? agent.model ?? this.m.cfg.defaults.model).acquire(0, signal);
+		const slot = await this.m.limiterOf(ref ?? agent.model ?? this.m.cfg.defaults.model).acquire(0, signal);
 		try {
 			const place = await this.m.callSlot(model, `${agentId}:~title-${session}`, signal);
 			let msg: any;

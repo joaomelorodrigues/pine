@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { silent } from "./silent.ts";
 import type { AskedQuestion, PineEvent, PublishOptions, Task, TaskStatus, Trust } from "./types.ts";
+import { attachedFiles } from "./attached.ts";
 import { errText, matchesAny, promptTopic, stripPromptSuffixes, topicMatches, type Logger } from "./util.ts";
 
 const SCHEMA = `
@@ -445,7 +446,7 @@ function ownText(prompt: string, meta: Task["meta"] | undefined): string {
 	return typeof body === "string" && (!meta?.quotes?.length || body.trim()) ? body : prompt;
 }
 function sessionTopic(prompt: string, meta: Task["meta"] | undefined): string | undefined {
-	return promptTopic(ownText(prompt, meta));
+	return promptTopic(ownText(prompt, meta)) ?? promptTopic(prompt);
 }
 
 export class TaskStore {
@@ -581,12 +582,12 @@ export class TaskStore {
 		});
 	}
 
-	/** What the owner wrote in a conversation, oldest first. */
+	/** What the owner wrote in a conversation, oldest first, with the names of the files they sent. */
 	ownerMessages(agent: string, session: string): string[] {
 		const rows = this.db
 			.prepare("SELECT prompt, meta FROM tasks WHERE agent = ? AND session = ? AND kind = 'prompt' AND depth = 0 AND COALESCE(json_extract(meta, '$.compact'), 0) != 1 ORDER BY id ASC")
 			.all(agent, session) as Array<{ prompt: string; meta: string | null }>;
-		return rows.map((r) => stripPromptSuffixes(ownText(r.prompt, parse(r.meta))).trim()).filter(Boolean);
+		return rows.map((r) => [stripPromptSuffixes(ownText(r.prompt, parse(r.meta))).trim(), ...attachedFiles(r.prompt).map((f) => `[file: ${f}]`)].filter(Boolean).join("\n")).filter(Boolean);
 	}
 
 	/** First owner prompt topic for a single session (indexed lookup). */

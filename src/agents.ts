@@ -7483,6 +7483,7 @@ export class AgentManager {
 			this.tasks.update(task.id, { status: "running", started, meta: task.meta });
 			if (task.kind !== "subagent" && !task.session.startsWith("_t")) this.adoptBgClaims(`${agent.id}:${task.session}`, task.id);
 			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), ...(usedModel ? { model: usedModel } : {}), thinking: usedThinking, prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, designChips: task.meta.designChips, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000), ...(task.meta.ambient ? { silentStart: true } : {}) }, { source, cause: this.causeOf(task) });
+			this.titles.started(task);
 		} catch (e) {
 			slot.release();
 			releaseBg();
@@ -8408,7 +8409,6 @@ export class AgentManager {
 		} catch (e) {
 			this.log.warn(`the goal of ${task.agent}/${task.session} could not be looked at after task #${task.id}`, errText(e));
 		}
-		this.titles.ended(done);
 		// A turn of a swarm's lead ended: the board says whether it is called again (src/swarm.ts).
 		try {
 			this.swarms.ended(done, stopped);

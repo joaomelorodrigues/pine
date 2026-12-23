@@ -757,6 +757,7 @@ function modelUsers(cfg: PineConfig, of: (ref: string) => boolean): string[] {
 		...(is(cfg.defaults.model) ? [`the default model (${Object.values(cfg.agents).filter((a) => !a.model).map((a) => a.id).join(", ") || "no agent right now"})`] : []),
 		...(is(cfg.defaults.judge) ? ["the judge of goals (defaults.judge)"] : []),
 		...(is(cfg.defaults.checker) ? ["the check of a swarm's answer (defaults.checker)"] : []),
+		...(is(cfg.defaults.titleModel) ? ["chat titles (defaults.titleModel)"] : []),
 		...cfg.routes.filter((r) => is(r.call?.model)).map((r) => `the route ${r.name}`),
 	];
 }
