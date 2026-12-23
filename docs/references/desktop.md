@@ -116,12 +116,12 @@ for you across connected machines.
   pin agents, folders, and presets — synced across devices via `/ui/sidebar`.
 - **Agents in the sidebar**: **Settings > General > Sidebar shows > Agents** lists each agent once,
   with its last message, instead of every conversation. Right-click an agent to pin it to the top or
-  move it to a section of your own; pins are the favorites rail's. The title bar shows the
-  conversation in front, and its menu holds the agent's other conversations: pinned first with a star, then the
-  newest, and **Archived** at the end. Search still covers
+  move it to a section of your own; pins are the favorites rail's. The arrow on an
+  agent shows its conversations under it, closed at first: pinned ones with a star, then the newest, **New
+  conversation**, and **Archived**. The title bar shows the conversation in front, and a click on it opens that list. Search still covers
   every conversation. The favorites rail, agent picker, and activity monitor are hidden here, and so are the Work and Automations
   lenses and the panel's Agent tab: an agent's settings have them all. They open as a
-  page of their own from the agent (**Agent settings** in the title menu or the right-click menu), and
+  page of their own from the agent (**Agent settings** in the right-click menu), and
   Settings has no **Agents** page: **Shared instructions** move to **General**. Sections are kept per device.
 - **Menus with Agents in the sidebar**: The foot of the sidebar is Pine's menu: **View**,
   **Events**, **Files**, **Settings**, **Manual**, and the environments. The title bar's `…` is the
