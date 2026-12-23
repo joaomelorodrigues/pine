@@ -512,7 +512,7 @@ export class HttpServer {
 					};
 					if (parts.length === 3) {
 						if (sub === "sources") return send(200, this.sources?.available(needAgent(), session) ?? []);
-						if (sub === "sessions") return send(200, this.manager.conversations(needAgent(), { ephemeral: q.get("ephemeral") === "1" }));
+						if (sub === "sessions") return send(200, this.manager.conversations(needAgent(), { ephemeral: q.get("ephemeral") === "1", generatedTitles: true }));
 						if (sub === "open") return send(200, await this.manager.openConversation(needAgent(), session));
 						if (sub === "folder") {
 							const folder = this.manager.folderOf(needAgent(), session);
@@ -1289,6 +1289,31 @@ export class HttpServer {
 					return send(200, await this.manager.removeSession(parts[1], body.session));
 				} catch (e) {
 					throw new HttpError(409, errText(e));
+				}
+			}
+			// Auto-title suggestions & on-demand title regeneration: owner-only via the control API.
+			if (parts[0] === "agents" && parts[2] === "title" && parts.length === 3) {
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				if (typeof body.session !== "string" || !body.session) throw new HttpError(400, "session: the conversation's name");
+				try {
+					if (body.action === "accept") {
+						const out = this.manager.acceptChatTitle(parts[1], body.session, typeof body.title === "string" ? body.title : undefined);
+						if (body.alwaysAuto === true) {
+							await this.owner.post(["settings"], { key: "defaults.chatTitles", value: "auto" }, () => {});
+						}
+						return send(200, { ...out, chatTitles: this.cfg.defaults.chatTitles });
+					}
+					if (body.action === "dismiss") {
+						return send(200, this.manager.dismissChatTitle(parts[1], body.session));
+					}
+					if (body.action === "regenerate") {
+						res.setTimeout(0);
+						return send(200, await this.manager.regenerateChatTitle(parts[1], body.session, { apply: body.apply === true }));
+					}
+					throw new HttpError(400, 'action: "accept", "dismiss", or "regenerate"');
+				} catch (e) {
+					if (e instanceof HttpError) throw e;
+					throw new HttpError(400, errText(e));
 				}
 			}
 			// Goal mode & swarms: the owner's to start, pause, resume and clear; no tool reaches them.

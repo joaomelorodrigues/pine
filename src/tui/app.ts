@@ -3962,7 +3962,7 @@ export class PineTui {
 			return;
 		}
 		if (e.topic === "pine/conversation") return void this.followed(p);
-		if (e.topic === "pine/settings") return void (p.key === "ui.toolCalls" && this.refreshToolCalls());
+		if (e.topic === "pine/settings") return void (p.key === "ui.toolCalls" ? this.refreshToolCalls() : p.key === "defaults.chatTitles" && this.refreshPins());
 		if (e.topic === "pine/agents") return void this.client.agents().then((a) => (this.agents = a)).catch(() => {});
 		// Something changed on a board: the pane reads it again while it shows the boards.
 		if (e.topic === "pine/board") return void (this.codeOpen && this.code.view === "board" && this.code.touch());
@@ -4136,7 +4136,7 @@ export class PineTui {
 			if (!this.tabs.length) await this.openTab(agent, "main");
 			else if (showing.includes(this.active)) this.activate(this.tabs[0]);
 			if (showing.length) this.saveTabs();
-		} else if (p.change === "pin") void this.refreshPins();
+		} else if (p.change === "pin" || p.change === "title") void this.refreshPins();
 		// Its folder was changed, or a worktree made or discarded, in another UI: the bar says where it works now.
 		else if (p.change === "folder" && showing.length) await this.followWorktree(showing[0]);
 		else if (p.change === "model" && showing.length) {

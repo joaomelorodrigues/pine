@@ -253,6 +253,8 @@ export interface Conversation {
 	session: string;
 	name?: string;
 	topic?: string;
+	/** Auto-title proposal waiting for owner confirmation (`defaults.chatTitles === "ask"`). */
+	pendingTitle?: string;
 	tasks: number;
 	last: number;
 	pinned: boolean;
@@ -1139,6 +1141,16 @@ export const api = {
 	sessions: (agent: string) => get<Conversation[]>(`${a(agent)}/sessions?ephemeral=1`),
 	removeSession: (agent: string, session: string) => post<{ removed: boolean; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/remove`, { session }),
 	renameSession: (agent: string, session: string, to: string) => post<{ session: string; name?: string }>(`${a(agent)}/rename`, { session, to }),
+	acceptTitle: (agent: string, session: string, opts?: { title?: string; alwaysAuto?: boolean }) =>
+		post<{ title: string; chatTitles: "ask" | "auto" | "off" }>(`${a(agent)}/title`, {
+			session,
+			action: "accept",
+			...(opts?.title ? { title: opts.title } : {}),
+			...(opts?.alwaysAuto ? { alwaysAuto: true } : {}),
+		}),
+	dismissTitle: (agent: string, session: string) => post<{ dismissed: boolean }>(`${a(agent)}/title`, { session, action: "dismiss" }),
+	regenerateTitle: (agent: string, session: string, opts?: { apply?: boolean }) =>
+		post<{ title: string; applied: boolean }>(`${a(agent)}/title`, { session, action: "regenerate", ...(opts?.apply ? { apply: true } : {}) }),
 	pinSession: (agent: string, session: string, pinned: boolean) => post<{ pinned: boolean }>(`${a(agent)}/pin`, { session, pinned }),
 	// Cross-agent sidebar zones. A pine older than zones has none: an empty list.
 	zones: () =>

@@ -146,8 +146,12 @@ filters persist per window separately for All agents and each single agent):
   Open a Folder…, Rename…, **Avatar…** (avatar color & 1–2 char initials), **Mute / Turn On
   Notifications**, Agent Settings…, and Remove… (non-main). On a **folder**: New Conversation, New
   Worktree, Rename…, **Color…** (tints the folder section), Pin/Unpin.
-- **Rename in place**: Double-click a conversation row to edit its name where it stands; `Enter`
-  or clicking away confirms, `Esc` keeps the old name.
+- **Rename in place & auto-titles**: Double-click a conversation row to edit its name where it
+  stands; `Enter` or clicking away confirms, `Esc` keeps the old name. Under `defaults.chatTitles`
+  (`ask` by default), agents propose a short title at the end of due answers (no extra model turn)
+  in a confirmation toast with **Apply**, **Keep**, **Regenerate**, and a **Don't ask again**
+  checkbox (`auto`). Right-click any conversation for **Regenerate Title** to ask for a fresh
+  title on demand.
 - **Active sub-agents**: Running sub-tasks (sub-agents and one-off delegated runs) nest directly
   under their parent conversation row with a pulsing dot and live elapsed timer; click to inspect
   in a tab; they disappear when finished.
@@ -426,7 +430,7 @@ The daemon validates and saves changes. Settings that need a restart are marked 
 | Capabilities | `Skills` | **Standard skills** (`defaults.standardSkills` for `~/.agents/skills` and project `.agents/skills` / `.claude/skills`), shared skills (create/edit/delete), and **Agents' own** links. |
 | Capabilities | `Extensions` | Installed extensions (check updates, install from npm/git/path, remove) and **In pi** migration list ([extensions.md](extensions.md)). |
 | Capabilities | `Events` | Sub-tabs for shared **Sources** (typed forms + secret fields, subscribe/remove), **Schedules**, and **Routes** (read-only if using advanced features). |
-| System | `General` | **Appearance**: theme, window blur/backdrop and background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), **Speech language**, **Speech voice** (downloadable Supertonic 2 / 3 on-device neural packs, up to 300 MB total), **Wake word** (opt-in `"Hey Pine"` / `"Pine"` on-device spotter on macOS/Linux), notifications, worktree default, `ui.toolCalls`, `defaults.replySuggestions` (press Tab to accept a suggested reply). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. **App & pine**: updates, daemon status and restart, Keep pine running, and **System & CLI** for the `pine` command and home folder. |
+| System | `General` | **Appearance**: theme, window blur/backdrop and background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), **Speech language**, **Speech voice** (downloadable Supertonic 2 / 3 on-device neural packs, up to 300 MB total), **Wake word** (opt-in `"Hey Pine"` / `"Pine"` on-device spotter on macOS/Linux), notifications, worktree default, `ui.toolCalls`, `defaults.replySuggestions` (press Tab to accept a suggested reply), `defaults.chatTitles` (`ask` toast / `auto` / `off` for zero-turn conversation titles). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. **App & pine**: updates, daemon status and restart, Keep pine running, and **System & CLI** for the `pine` command and home folder. |
 | System | `Safety & Limits` | **Security & approvals** (`security.*`), **Saved permissions** (global and per-agent ordered `allow`/`ask`/`deny` rules), **Limits & timeouts** (`limits.*`, `defaults.bashTimeoutSec`, `defaults.taskTimeoutSec`), and **More agent defaults** (`defaults.subagentWait`, `defaults.introduce`, goal/swarm judges). |
 | System | `Storage` | **Disk usage**: per-agent breakdown (conversations, sub-agent history, workspace, **designs**, temp, caches, trash) with **Clear** (incl. Designs), **Tidy now**, **Review workspaces**, pine DB/log, and abandoned worktrees (Fold/Discard). **Trash**: inspect/restore/delete `~/.pine/trash/<agent>`. **Cleanup rules**: global `cleanup.*` rules including `cleanup.designDays` ([cleanup.md](cleanup.md)). |
 | System | `Environments` | Switch, save, add, or forget local pine homes and SSH/WSL machines. |

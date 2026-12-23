@@ -1,3 +1,4 @@
+import { attachedFiles, attachmentName } from "../../src/attached.ts";
 import { stripReferencesNote } from "../../src/references.ts";
 import { silent } from "../../src/silent.ts";
 import type { AskedQuestion, Conversation, GitBrief, GitPrBrief, PineEvent, Task, Todo } from "./api.ts";
@@ -134,17 +135,6 @@ export function sortAttentionItems(items: readonly PreviewAttentionItem[]): Prev
 		.map((entry) => entry.item);
 }
 
-function cleanAttachmentName(rawPath: string): string {
-	const trimmed = rawPath.trim();
-	const base = trimmed.split(/[\\/]/).pop() ?? "";
-	return /(?:^|[\\/])inbox[\\/]/.test(trimmed) ? base.replace(/^[0-9a-z]{7,}-/, "") : base;
-}
-
-function extractAttachedFiles(prompt: string): string[] {
-	const m = prompt.match(/\[files attached by your owner, saved in your workspace: ([^\]]+)\]\s*$/);
-	return m ? (m[1].split(";")[0] ?? "").split(",").map(cleanAttachmentName).filter(Boolean) : [];
-}
-
 function cleanPreviewText(raw: string): string {
 	return stripReferencesNote(raw)
 		.replace(/\[(?:your owner points at|files attached by your owner,)[\s\S]*$/, "")
@@ -191,12 +181,12 @@ export function buildPreviewFromHistory(
 		if (Array.isArray(t.meta?.images)) {
 			t.meta.images.forEach((img, idx) => {
 				const rawPath = typeof img === "object" && img !== null && "path" in img && typeof (img as { path?: unknown }).path === "string" ? (img as { path: string }).path : "";
-				const label = (rawPath && cleanAttachmentName(rawPath)) || `image-${idx + 1}`;
+				const label = (rawPath && attachmentName(rawPath)) || `image-${idx + 1}`;
 				seen.add(label);
 				attachments.push({ kind: "image", label });
 			});
 		}
-		for (const file of extractAttachedFiles(String(t.prompt ?? ""))) {
+		for (const file of attachedFiles(String(t.prompt ?? ""))) {
 			if (!seen.has(file)) {
 				seen.add(file);
 				attachments.push({ kind: "file", label: file });

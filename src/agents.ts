@@ -88,7 +88,7 @@ import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat
 import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolveGitHubToken } from "./github.ts";
 import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllowed, redoMessage, restoreAttachments, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
 import { maybeSilent, silent } from "./silent.ts";
-import { createReplyStreamFilter, fallbackReplySuggestion, splitReplySuggestion } from "./reply-suggest.ts";
+import { buildRegenerateTitlePrompt, CHAT_TITLE_NOTE, createReplyStreamFilter, fallbackReplySuggestion, normalizeChatTitle, splitReplySuggestion, type StoredTitle, titleDue } from "./reply-suggest.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun, stopText as acpStopText } from "./acp.ts";
 import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
 import { type Quota, Quotas } from "./quota.ts";
@@ -3424,7 +3424,7 @@ export class AgentManager {
 				fs.renameSync(dir, `${dir}.reset-${Date.now()}`);
 				found = true;
 			}
-			this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "refgrant"]);
+			this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "title", "refgrant"]);
 		}
 		const detached = this.detachedOf(agentId, keys);
 		// What was said in it is not its history any more: a UI reads a conversation from its tasks.
@@ -3450,6 +3450,10 @@ export class AgentManager {
 		const key = sessionKey(session);
 		const res = to !== undefined ? await undoTo(this.undoHost(), agentId, key, to) : await undoMessage(this.undoHost(), agentId, key);
 		this.kv.set(`timedOut:${agentId}:${key}`, null);
+		if (this.tasks.ownerMessageCount(agentId, key) === 0 && this.kv.get(`title:${agentId}:${key}`)) {
+			this.kv.set(`title:${agentId}:${key}`, null);
+			this.conversationChanged("title", agentId, key);
+		}
 		return res;
 	}
 
@@ -4520,7 +4524,7 @@ export class AgentManager {
 	 * An agent's conversations: pinned ones first, then the most recently used. `expires` is when
 	 * one is removed by itself if nothing more is said in it; one without it stays.
 	 */
-	conversations(agentId: string, opts?: { ephemeral?: boolean }): Array<{ session: string; name?: string; topic?: string; tasks: number; last: number; pinned: boolean; zone?: string; archived?: number; open: boolean; working: boolean; outside?: string; expires?: number; folder?: string; repo?: boolean; model?: string; thinking?: string; mode?: Mode; branch?: { from: string; at?: number }; worktree?: { branch: string; base: string; path: string; repo: string } }> {
+	conversations(agentId: string, opts?: { ephemeral?: boolean; generatedTitles?: boolean }): Array<{ session: string; name?: string; topic?: string; pendingTitle?: string; tasks: number; last: number; pinned: boolean; zone?: string; archived?: number; open: boolean; working: boolean; outside?: string; expires?: number; folder?: string; repo?: boolean; model?: string; thinking?: string; mode?: Mode; branch?: { from: string; at?: number }; worktree?: { branch: string; base: string; path: string; repo: string } }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		const pinned = new Set(this.pinned());
@@ -4545,6 +4549,8 @@ export class AgentManager {
 			return out;
 		};
 		const namesMap = loadMap<string>("name");
+		// Model-generated titles are UI-only (`opts.generatedTitles`): agent-facing listings (`pine_list: conversations`) keep owner-written topics so outside content from one chat can never steer another.
+		const titlesMap = opts?.generatedTitles ? loadMap<StoredTitle>("title") : undefined;
 		const modelsMap = loadMap<string>("model");
 		const thinkingsMap = loadMap<string>("thinking");
 		const modesMap = loadMap<string>("mode");
@@ -4621,7 +4627,9 @@ export class AgentManager {
 			const expires = stays ? undefined : archivedAt !== undefined ? Math.max(archivedAt, s.last) + archiveDays * 86_400_000 : s.last + days * 86_400_000;
 			const working = workingSessions.has(s.session);
 			const name = untrusted ? undefined : nameFor(baseKey);
-			const topic = untrusted ? undefined : s.topic;
+			const storedTitle = untrusted ? undefined : titlesMap?.get(baseKey);
+			const topic = untrusted ? undefined : (storedTitle?.text || s.topic);
+			const pendingTitle = untrusted || !storedTitle?.pending ? undefined : storedTitle.pending;
 			const model = modelFor(s.session);
 			const thinking = thinkingFor(s.session);
 			const mode = modeFor(s.session);
@@ -4629,7 +4637,7 @@ export class AgentManager {
 			const worktree = untrusted ? undefined : worktreeBrief(worktreesMap.get(baseKey) ?? undefined);
 			const repo = !untrusted && (Boolean(worktree) || isRepo(folder));
 			const branch = untrusted ? undefined : (branchesMap.get(baseKey) ?? undefined);
-			return { session: s.session, tasks: s.tasks, last: s.last, ...(name ? { name } : {}), ...(topic ? { topic } : {}), pinned: isPinned, ...(zone ? { zone } : {}), ...(archivedAt !== undefined ? { archived: archivedAt } : {}), open: isOpen, working, outside: outsideFor(s.session), expires, folder, ...(repo ? { repo: true } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), ...(mode ? { mode } : {}), branch, worktree };
+			return { session: s.session, tasks: s.tasks, last: s.last, ...(name ? { name } : {}), ...(topic ? { topic } : {}), ...(pendingTitle ? { pendingTitle } : {}), pinned: isPinned, ...(zone ? { zone } : {}), ...(archivedAt !== undefined ? { archived: archivedAt } : {}), open: isOpen, working, outside: outsideFor(s.session), expires, folder, ...(repo ? { repo: true } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), ...(mode ? { mode } : {}), branch, worktree };
 		});
 		// An untouched "main" conversation with a user-set name, pin, zone, archive, model, reasoning or mode still appears so UIs keep that state across reloads.
 		if (!list.some((s) => s.session === "main")) {
@@ -5155,6 +5163,128 @@ export class AgentManager {
 		return typeof name === "string" && name ? name : undefined;
 	}
 
+	/** Auto-generated or accepted title stored for an unnamed owner conversation (UI-only). */
+	private chatTitleOf(agentId: string, session: string): string | undefined {
+		const stored = this.kv.get<StoredTitle>(`title:${agentId}:${sessionKey(session.replace(/~u$/, ""))}`);
+		return stored?.text || undefined;
+	}
+
+	/** Apply a validated title to an owner conversation (used when the owner accepts a suggestion or regenerates). */
+	private storeAppliedTitle(agentId: string, key: string, title: string, of: number, avoid?: string[]): void {
+		const isAutoOrMain = key === "main" || AUTO_SESSION.test(key);
+		if (isAutoOrMain) {
+			// Clear any previous manual name when the owner explicitly applies a regenerated title.
+			if (this.nameOf(agentId, key)) this.kv.set(`name:${agentId}:${key}`, null);
+		} else {
+			// Named slug sessions display `name` over `session`, so update `name` for visibility.
+			this.nameSession(agentId, key, title);
+		}
+		this.kv.set(`title:${agentId}:${key}`, { text: title, of, ...(avoid?.length ? { avoid } : {}) } satisfies StoredTitle);
+		this.conversationChanged("title", agentId, key);
+	}
+
+	/** Accept a pending (or explicit) auto-title suggestion for an owner conversation. */
+	acceptChatTitle(agentId: string, session: string, rawTitle?: string): { title: string } {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		if (!session || session.endsWith("~u") || session.startsWith("_t")) throw new Error("this conversation cannot be titled");
+		const key = sessionKey(session);
+		const stored = this.kv.get<StoredTitle>(`title:${agentId}:${key}`);
+		const title = (rawTitle !== undefined ? normalizeChatTitle(rawTitle) : undefined) ?? stored?.pending;
+		if (!title) throw new Error("no pending title to apply");
+		const count = Math.max(stored?.of ?? 0, this.tasks.ownerMessageCount(agentId, key));
+		this.storeAppliedTitle(agentId, key, title, count, stored?.avoid);
+		return { title };
+	}
+
+	/** Dismiss a pending auto-title suggestion without changing the conversation's title. */
+	dismissChatTitle(agentId: string, session: string): { dismissed: boolean } {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		const key = sessionKey(session.replace(/~u$/, ""));
+		const stored = this.kv.get<StoredTitle>(`title:${agentId}:${key}`);
+		if (!stored?.pending) return { dismissed: false };
+		const avoid = [...new Set([...(stored.avoid ?? []), stored.pending])].slice(-6);
+		this.kv.set(`title:${agentId}:${key}`, { text: stored.text, of: stored.of, ...(avoid.length ? { avoid } : {}) } satisfies StoredTitle);
+		this.conversationChanged("title", agentId, key);
+		return { dismissed: true };
+	}
+
+	/** On-demand title regeneration from owner-written messages only (never assistant/tool/web content). */
+	async regenerateChatTitle(agentId: string, session: string, opts?: { apply?: boolean }): Promise<{ title: string; applied: boolean }> {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) throw new Error(`unknown agent "${agentId}"`);
+		if (!session || session.endsWith("~u") || session.startsWith("_t")) throw new Error("this conversation cannot be titled");
+		const key = sessionKey(session);
+		const messages = this.tasks.ownerMessages(agentId, key);
+		if (!messages.length) throw new Error("this conversation has no messages to title yet");
+
+		// Prefer the conversation's own model if it is a direct/local model; fall back to another configured non-ACP model.
+		const candidates = [this.sessionModel(agentId, key), agent.model, this.cfg.defaults.model].filter((x): x is string => Boolean(x));
+		let chosenRef: string | undefined;
+		let chosenModel: any;
+		const tryRef = (ref: string): boolean => {
+			if (ref.startsWith(ACP_PREFIX)) return false;
+			try {
+				const m = this.resolveModel(ref);
+				if (m && !String(m.provider).startsWith(ACP_PREFIX)) {
+					chosenRef = ref;
+					chosenModel = m;
+					return true;
+				}
+			} catch {}
+			return false;
+		};
+		for (const ref of candidates) if (tryRef(ref)) break;
+		if (!chosenModel) {
+			for (const ref of await this.availableModels()) if (tryRef(ref)) break;
+		}
+		if (!chosenModel) {
+			throw new Error("Regenerating a title on demand requires a direct API or local model; ACP agents write titles at the end of their turns.");
+		}
+
+		const stored = this.kv.get<StoredTitle>(`title:${agentId}:${key}`);
+		const currentVisible = this.nameOf(agentId, key) ?? stored?.text ?? this.tasks.sessionTopicOf(agentId, key);
+		const avoid = [...new Set([...(stored?.avoid ?? []), ...(currentVisible ? [currentVisible] : []), ...(stored?.pending ? [stored.pending] : [])])].slice(-6);
+		const { systemPrompt, userPrompt } = buildRegenerateTitlePrompt(messages, avoid);
+
+		const signal = AbortSignal.any([this.shutdownSignal, AbortSignal.timeout(45_000)]);
+		const slot = await this.limiterOf(chosenRef).acquire(0, signal);
+		let raw = "";
+		try {
+			const place = await this.callSlot(chosenModel, `${agentId}:~title-${key}`, signal);
+			try {
+				const msg: any = await this.models.completeSimple(
+					chosenModel,
+					{ systemPrompt, messages: [{ role: "user", content: [{ type: "text", text: userPrompt }], timestamp: Date.now() }] } as any,
+					{
+						signal,
+						cacheRetention: "none",
+						sessionId: "pine-title",
+						onPayload: (payload: any) => (place.slot === undefined ? undefined : { ...payload, id_slot: place.slot }),
+					} as any,
+				);
+				if (msg.stopReason === "error" || msg.stopReason === "aborted") throw new Error(msg.errorMessage ?? `model call ${msg.stopReason}`);
+				raw = (msg.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("");
+			} finally {
+				place.done();
+			}
+		} finally {
+			slot.release();
+		}
+
+		const title = normalizeChatTitle(raw);
+		if (!title) throw new Error("the model did not return a usable title");
+		if (!this.tasks.ownerMessageCount(agentId, key)) throw new Error("this conversation was cleared while generating a title");
+
+		const nextAvoid = [...new Set([...avoid, ...(stored?.pending ? [stored.pending] : [])])].slice(-6);
+		if (opts?.apply) {
+			this.storeAppliedTitle(agentId, key, title, messages.length, nextAvoid);
+			return { title, applied: true };
+		}
+		this.kv.set(`title:${agentId}:${key}`, { text: stored?.text ?? "", of: messages.length, pending: title, ...(nextAvoid.length ? { avoid: nextAvoid } : {}) } satisfies StoredTitle);
+		this.conversationChanged("title-suggestion", agentId, key, title);
+		return { title, applied: false };
+	}
+
 	/**
 	 * Resolved human-readable title for a conversation, matching `conversationTitle()` in `src/util.ts`
 	 * while never falling back to a raw auto-generated `s<base36>` key or bare `"main"`.
@@ -5173,7 +5303,7 @@ export class AgentManager {
 				if (base) return `${base} · branch${num}`;
 			}
 		}
-		const topic = this.tasks.sessionTopicOf(agentId, session);
+		const topic = this.chatTitleOf(agentId, session) ?? this.tasks.sessionTopicOf(agentId, session);
 		if (topic) return topic;
 		if (AUTO_SESSION.test(session)) {
 			const wtBranch = this.worktreeOf(agentId, session)?.branch?.replace(/^pine\//, "");
@@ -5221,6 +5351,9 @@ export class AgentManager {
 		const key = sessionKey(session.replace(/~u$/, ""));
 		const text = cleanName(name);
 		this.kv.set(`name:${agentId}:${key}`, text && (text !== key || key === "main" || AUTO_SESSION.test(key)) ? text : null);
+		// A manual rename supersedes any pending auto-title suggestion.
+		const stored = this.kv.get<StoredTitle>(`title:${agentId}:${key}`);
+		if (stored?.pending) this.kv.set(`title:${agentId}:${key}`, { text: stored.text, of: stored.of, ...(stored.avoid?.length ? { avoid: stored.avoid } : {}) } satisfies StoredTitle);
 	}
 
 	/**
@@ -5357,7 +5490,7 @@ export class AgentManager {
 	 * works now, a UI asks. Nothing is kept of it: what is kept is the list of tabs, which a UI
 	 * that starts later opens.
 	 */
-	conversationChanged(change: "open" | "close" | "rename" | "remove" | "pin" | "zone" | "folder" | "model" | "thinking" | "mode" | "taint" | "nudge", agentId: string, session: string, to?: string): void {
+	conversationChanged(change: "open" | "close" | "rename" | "remove" | "pin" | "zone" | "folder" | "model" | "thinking" | "mode" | "taint" | "nudge" | "title" | "title-suggestion", agentId: string, session: string, to?: string): void {
 		this.bus.publish("pine/conversation", { change, agent: agentId, session, ...(to ? { to } : {}) }, { persist: false, source: "pine" });
 	}
 
@@ -5450,7 +5583,7 @@ export class AgentManager {
 				fs.rmSync(path.join(root, name), { recursive: true, force: true });
 				removed = true;
 			}
-			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "todos", "todos-at", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss", "ensure"])) removed = true;
+			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "title", "todos", "todos-at", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss", "ensure"])) removed = true;
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
 			this.shares?.removeSession(agentId, key);
 		}
@@ -5776,7 +5909,7 @@ export class AgentManager {
 				map.delete(was);
 				if (had !== undefined) map.set(now, had);
 			}
-			for (const mark of ["taint", "keep", "allowed", "prefix", "note", "timedOut", "visited", "bookmarks", "todos", "todos-at", "design", "name", "refgrant"]) {
+			for (const mark of ["taint", "keep", "allowed", "prefix", "note", "timedOut", "visited", "bookmarks", "title", "todos", "todos-at", "design", "name", "refgrant"]) {
 				const had = this.kv.get(`${mark}:${agentId}:${a}${end}`);
 				this.kv.set(`${mark}:${agentId}:${a}${end}`, null);
 				if (had !== undefined && had !== null) this.kv.set(`${mark}:${agentId}:${b}${end}`, had);
@@ -6032,6 +6165,8 @@ export class AgentManager {
 		}
 		const name = this.nameOf(agentId, from);
 		if (name) this.nameSession(toAgent, to, name);
+		const title = this.kv.get<StoredTitle>(`title:${agentId}:${from}`);
+		if (title) this.kv.set(`title:${toAgent}:${to}`, title);
 		const pinned = this.pinned().includes(`${agentId}:${from}`);
 		const zoneId = this.zoneOf(agentId, from);
 		const archivedAt = this.archived()[`${agentId}:${from}`];
@@ -7496,6 +7631,21 @@ export class AgentManager {
 			// A list of steps left open by an earlier turn, as it stood when the owner wrote again: dropped at the end if the agent left it so.
 			stepsBefore = task.kind === "prompt" && live.trust === "owner" && !live.leaf && this.todos(live.perm).some((t) => t.status !== "done") ? JSON.stringify(this.todos(live.perm)) : undefined;
 			introducing = this.cfg.defaults.introduce && task.kind === "prompt" && live.trust === "owner" && !live.leaf && !task.meta.compact && !this.kv.get(introducedKey(agent.id));
+			const titleMode = this.cfg.defaults.chatTitles;
+			const canTitle =
+				titleMode !== "off" &&
+				task.kind === "prompt" &&
+				task.depth === 0 &&
+				live.trust === "owner" &&
+				!live.leaf &&
+				!live.ephemeral &&
+				!task.meta.compact &&
+				!task.meta.unattended &&
+				!task.meta.ambient &&
+				(live.key === "main" || AUTO_SESSION.test(live.key)) &&
+				!this.nameOf(agent.id, live.key);
+			const storedTitle = canTitle ? this.kv.get<StoredTitle>(`title:${agent.id}:${live.key}`) : undefined;
+			const wantTitle = canTitle && titleDue(this.tasks.ownerMessageCount(agent.id, live.key), storedTitle);
 			// For the owner's undo: where the conversation stands before this task, and what it may do there (src/undo.ts).
 			if (live.trust === "owner" && !live.ephemeral) {
 				const allowed = readAllowed(this.kv.get(`allowed:${live.perm}`));
@@ -7874,7 +8024,7 @@ export class AgentManager {
 					if (timedOutSec !== undefined) this.kv.set(timedOutName, null);
 					const timedOutNote = timedOutSec !== undefined ? [`Your previous turn was stopped after ${timedOutSec} s (the task inactivity limit). A step you were taking was cut off: take it again if it is still needed.`] : [];
 					// The owner's first message to this agent: it introduces itself in its answer, once (src/hatch.ts). Said in the same note.
-					const said = [...news, ...timedOutNote, ...(introducing ? [INTRODUCE] : [])];
+					const said = [...news, ...timedOutNote, ...(introducing ? [INTRODUCE] : []), ...(wantTitle ? [CHAT_TITLE_NOTE] : [])];
 					if (note.key !== live.noteKey) {
 						prompt = `${said.length ? note.text.replace(/\n<\/pine-note>$/, `\n${said.join("\n")}\n</pine-note>`) : note.text}\n\n${prompt}`;
 						if (short(live.trust) && !live.ephemeral) this.kv.set(noteName, note.key);
@@ -7933,10 +8083,12 @@ export class AgentManager {
 			else if (last.stopReason === "error" || last.stopReason === "aborted") (status = "failed"), (error = last.errorMessage ?? last.stopReason);
 			else text = live.session.getLastAssistantText() ?? "";
 			let extractedSuggestion: string | undefined;
+			let extractedTitle: string | undefined;
 			if (status === "done" && !compacted) {
 				const split = splitReplySuggestion(text);
 				text = split.text;
 				extractedSuggestion = split.suggestion;
+				extractedTitle = split.title;
 			}
 			const acpNoticeOnly = this.isAcp(live) ? this.acp.takeNoticeOnly(piSessionId(live.session)) : undefined;
 			const settledBoard = task.meta.boardTask !== undefined && !this.boards.heldBy(task.id).some((item) => item.id === task.meta.boardTask);
@@ -7951,10 +8103,34 @@ export class AgentManager {
 			if (status === "done" && task.meta.ambient && silent(text)) {
 				text = "";
 				extractedSuggestion = undefined;
+				extractedTitle = undefined;
 			}
 			if (status === "done" && !compacted && this.cfg.defaults.replySuggestions && task.kind === "prompt" && live.trust === "owner" && !live.leaf && !live.ephemeral && !task.meta.unattended) {
 				const nextReply = (!silent(text) ? extractedSuggestion : undefined) ?? fallbackReplySuggestion({ asked: task.meta.asked });
 				if (nextReply) task.meta.suggestedReply = nextReply;
+			}
+			if (status === "done" && !compacted && !silent(text) && canTitle && !this.nameOf(agent.id, live.key)) {
+				const nowCount = this.tasks.ownerMessageCount(agent.id, live.key);
+				const modeNow = this.cfg.defaults.chatTitles;
+				if (nowCount > 0 && modeNow !== "off") {
+					const avoid = storedTitle?.avoid?.length ? { avoid: storedTitle.avoid } : {};
+					if (extractedTitle && (wantTitle || (!storedTitle?.text && !storedTitle?.pending))) {
+						if (modeNow === "auto") {
+							this.kv.set(`title:${agent.id}:${live.key}`, { text: extractedTitle, of: nowCount, ...avoid } satisfies StoredTitle);
+							this.conversationChanged("title", agent.id, live.key);
+						} else {
+							const currentVisible = storedTitle?.text || this.tasks.sessionTopicOf(agent.id, live.key) || "";
+							if (extractedTitle.toLowerCase() !== currentVisible.trim().toLowerCase()) {
+								this.kv.set(`title:${agent.id}:${live.key}`, { text: storedTitle?.text ?? "", of: nowCount, pending: extractedTitle, ...avoid } satisfies StoredTitle);
+								this.conversationChanged("title-suggestion", agent.id, live.key, extractedTitle);
+							} else {
+								this.kv.set(`title:${agent.id}:${live.key}`, { text: storedTitle?.text ?? "", of: nowCount, ...avoid } satisfies StoredTitle);
+							}
+						}
+					} else if (wantTitle && (storedTitle || nowCount >= 2)) {
+						this.kv.set(`title:${agent.id}:${live.key}`, { text: storedTitle?.text ?? "", of: nowCount, ...(storedTitle?.pending ? { pending: storedTitle.pending } : {}), ...avoid } satisfies StoredTitle);
+					}
+				}
 			}
 		} catch (e) {
 			status = ctx.cancelled ? "cancelled" : "failed";

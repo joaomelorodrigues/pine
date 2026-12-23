@@ -3,7 +3,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { silent } from "./silent.ts";
 import type { AskedQuestion, PineEvent, PublishOptions, Task, TaskStatus, Trust } from "./types.ts";
-import { errText, matchesAny, promptTopic, topicMatches, type Logger } from "./util.ts";
+import { attachedFiles } from "./attached.ts";
+import { errText, matchesAny, promptTopic, stripPromptSuffixes, topicMatches, type Logger } from "./util.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS events (
@@ -439,9 +440,14 @@ export interface KeptQuestion extends Omit<AskedQuestion, "when"> {
 	decided?: number;
 }
 
-function sessionTopic(prompt: string, meta: Task["meta"] | undefined): string | undefined {
+/** A message as the owner wrote it, without what pine put around it. */
+function ownText(prompt: string, meta: Task["meta"] | undefined): string {
 	const body = meta?.body;
-	return promptTopic(typeof body === "string" && (!meta?.quotes?.length || body.trim()) ? body : prompt);
+	return typeof body === "string" && (!meta?.quotes?.length || body.trim()) ? body : prompt;
+}
+
+function sessionTopic(prompt: string, meta: Task["meta"] | undefined): string | undefined {
+	return promptTopic(ownText(prompt, meta)) ?? promptTopic(prompt);
 }
 
 export class TaskStore {
@@ -575,6 +581,24 @@ export class TaskStore {
 			const topic = r.prompt == null ? undefined : sessionTopic(r.prompt, parse(r.meta));
 			return { session: r.session, tasks: r.tasks, last: r.last, ...(topic ? { topic } : {}) };
 		});
+	}
+
+	/** Count of top-level owner prompts in a conversation (used to pace auto-title updates). */
+	ownerMessageCount(agent: string, session: string): number {
+		const row = this.db
+			.prepare("SELECT COUNT(*) AS n FROM tasks WHERE agent = ? AND session = ? AND kind = 'prompt' AND depth = 0 AND COALESCE(json_extract(meta, '$.compact'), 0) != 1")
+			.get(agent, session) as { n?: number } | undefined;
+		return Number(row?.n ?? 0);
+	}
+
+	/** Owner-written prompts in a conversation (oldest first) with attached file names; excludes model/tool output. */
+	ownerMessages(agent: string, session: string): string[] {
+		const rows = this.db
+			.prepare("SELECT prompt, meta FROM tasks WHERE agent = ? AND session = ? AND kind = 'prompt' AND depth = 0 AND COALESCE(json_extract(meta, '$.compact'), 0) != 1 ORDER BY id ASC")
+			.all(agent, session) as Array<{ prompt: string; meta: string | null }>;
+		return rows
+			.map((r) => [stripPromptSuffixes(ownText(r.prompt, parse(r.meta))).trim(), ...attachedFiles(r.prompt).map((f) => `[file: ${f}]`)].filter(Boolean).join("\n"))
+			.filter(Boolean);
 	}
 
 	/** First owner prompt topic for a single session (indexed lookup). */

@@ -307,6 +307,7 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 		...(!store.remote && dir ? [{ id: "reveal", label: showIn }] : []),
 		...(hasCopySection ? [{ id: "sep-manage", label: "", separator: true }] : []),
 		{ id: "rename", label: "Rename…" },
+		...(c.tasks && !c.session.endsWith("~u") && !c.session.startsWith("_t") ? [{ id: "regenerate-title", label: "Regenerate Title" }] : []),
 		...(agent ? [{ id: "zone", label: "Move to Zone", items: zoneEntries(zoneId, c.pinned, archived) }] : []),
 		...(agent && !c.session.endsWith("~u") && otherAgents(agent).length ? [{ id: "to-agent", label: "Move to Agent", items: otherAgents(agent) }] : []),
 		...(store.selectable(c.session) ? [{ id: "select", label: "Select" }] : []),
@@ -347,6 +348,7 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 		const to = await s.pick({ title: `Rename ${s.titleOf(agent, c.session)}`, items: [], free: true, placeholder: "New name" });
 		if (to?.trim()) await s.rename(agent, c.session, to.trim());
 	}
+	if (picked === "regenerate-title") await s.regenerateConversationTitle(agent, c.session);
 	if (picked === "archive") await s.archiveMany([{ agent, session: c.session }], !s.isArchived(agent, c.session));
 	if (picked === "remove") {
 		const sure = await s.pick({ title: `Remove the conversation ${s.titleOf(agent, c.session)} with ${agent}?`, items: [{ value: "yes", label: "Remove permanently", about: "This deletes the messages, the permissions you gave the agent here, the conversation's subscriptions, and anything set up only for this conversation.", tone: "bad" }, { value: "no", label: "Cancel" }] });

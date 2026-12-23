@@ -316,7 +316,7 @@ export function stripForSpeech(raw: string): string {
 	const s = punctuateConsecutiveListItems(
 		trimmed
 			// Strip pine's control directives.
-			.replace(/<pine-next>[\s\S]*?<\/pine-next>/gi, " ")
+			.replace(/<pine-(next|title)>[\s\S]*?<\/pine-\1>/gi, " ")
 			// Strip complete fenced code blocks.
 			.replace(/```[\s\S]*?```/g, " ")
 			// Images: drop completely (paths/URLs are noise aloud).
@@ -619,21 +619,21 @@ export function approvalAlertSpeech(language?: string): string {
 
 /**
  * Stateful incremental chunker fed with live `delta` text from an assistant turn.
- * Tracks fenced code blocks (` ``` `) and `<pine-next>` tags across arbitrary token boundaries so
- * code blocks and control directives are never spoken aloud.
+ * Tracks fenced code blocks (` ``` `) and `<pine-next>`/`<pine-title>` tags across arbitrary
+ * token boundaries so code blocks and control directives are never spoken aloud.
  */
 export class SpeechChunker {
 	private inCodeFence = false;
-	private inPineNext = false;
-	private pineNextBuf = "";
+	private inPineTag: "" | "next" | "title" = "";
+	private pineTagBuf = "";
 	private lineStart = true;
 	private pendingFence = "";
 	private spoken = "";
 
 	reset(): void {
 		this.inCodeFence = false;
-		this.inPineNext = false;
-		this.pineNextBuf = "";
+		this.inPineTag = "";
+		this.pineTagBuf = "";
 		this.lineStart = true;
 		this.pendingFence = "";
 		this.spoken = "";
@@ -649,7 +649,7 @@ export class SpeechChunker {
 	/** Flush any remaining buffered text when the assistant message ends. */
 	flush(): string[] {
 		if (this.pendingFence) {
-			if (!this.inCodeFence && !this.inPineNext) this.spoken += this.pendingFence;
+			if (!this.inCodeFence && !this.inPineTag) this.spoken += this.pendingFence;
 			this.pendingFence = "";
 		}
 		const out = this.drain(true);
@@ -678,38 +678,43 @@ export class SpeechChunker {
 					continue;
 				}
 				if (this.pendingFence.length > 0) {
-					if (!this.inCodeFence && !this.inPineNext) this.spoken += this.pendingFence;
+					if (!this.inCodeFence && !this.inPineTag) this.spoken += this.pendingFence;
 					this.pendingFence = "";
 				}
 			}
 
 			if (ch === "\n") {
 				this.lineStart = true;
-				if (!this.inCodeFence && !this.inPineNext) this.spoken += "\n";
+				if (!this.inCodeFence && !this.inPineTag) this.spoken += "\n";
 				i++;
 				continue;
 			}
 
 			if (this.lineStart && (ch === " " || ch === "\t")) {
-				if (!this.inCodeFence && !this.inPineNext) this.spoken += ch;
+				if (!this.inCodeFence && !this.inPineTag) this.spoken += ch;
 				i++;
 				continue;
 			}
 
 			this.lineStart = false;
 			if (!this.inCodeFence) {
-				if (this.inPineNext) {
-					this.pineNextBuf = (this.pineNextBuf + ch).slice(-16);
-					if (/<\/pine-next>$/i.test(this.pineNextBuf)) {
-						this.pineNextBuf = "";
-						this.inPineNext = false;
+				if (this.inPineTag) {
+					this.pineTagBuf = (this.pineTagBuf + ch).slice(-16);
+					const closeRe = this.inPineTag === "next" ? /<\/pine-next>$/i : /<\/pine-title>$/i;
+					if (closeRe.test(this.pineTagBuf)) {
+						this.pineTagBuf = "";
+						this.inPineTag = "";
 					}
 				} else {
 					this.spoken += ch;
 					if (/<pine-next>$/i.test(this.spoken)) {
 						this.spoken = this.spoken.slice(0, -"<pine-next>".length);
-						this.pineNextBuf = "";
-						this.inPineNext = true;
+						this.pineTagBuf = "";
+						this.inPineTag = "next";
+					} else if (/<pine-title>$/i.test(this.spoken)) {
+						this.spoken = this.spoken.slice(0, -"<pine-title>".length);
+						this.pineTagBuf = "";
+						this.inPineTag = "title";
 					}
 				}
 			}
@@ -720,10 +725,10 @@ export class SpeechChunker {
 	private drain(final: boolean): string[] {
 		const emitted: string[] = [];
 
-		// Never flush a half-typed `<pine-next>` directive before final flush.
+		// Never flush a half-typed `<pine-next>` or `<pine-title>` directive before final flush.
 		let hold = "";
-		if (!final && !this.inPineNext) {
-			const partialTag = /<p(?:i(?:n(?:e(?:-(?:n(?:e(?:x(?:t)?)?)?)?)?)?)?)?$/i.exec(this.spoken);
+		if (!final && !this.inPineTag) {
+			const partialTag = /<p(?:i(?:n(?:e(?:-(?:n(?:e(?:x(?:t)?)?)?|t(?:i(?:t(?:l(?:e)?)?)?)?))?)?)?)?$/i.exec(this.spoken);
 			if (partialTag) {
 				hold = partialTag[0];
 				this.spoken = this.spoken.slice(0, -hold.length);
