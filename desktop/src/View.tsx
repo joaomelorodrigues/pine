@@ -713,7 +713,7 @@ function AgentDetailLive({ id, now, pick }: { id: string; now: number; pick: (s:
 		<>
 			<div className="flex items-center gap-2">
 				<AgentAvatar agent={{ id, color: colorOf(id), initials: store.agent(id)?.initials, shape: store.agent(id)?.shape, main: store.agent(id)?.main }} size="sm" />
-				<span className="min-w-0 text-sm font-medium">{id}</span>
+				<span className="min-w-0 text-sm font-medium">{agentName(id)}</span>
 				{a.main ? <Badge variant="secondary">main</Badge> : null}
 				<ModeBadge mode={a.mode} />
 				<span className="min-w-0 flex-1" />
