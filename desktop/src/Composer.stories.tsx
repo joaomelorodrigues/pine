@@ -67,10 +67,10 @@ export const Written: Story = {
 	decorators: [(Story) => <div className="flex min-h-[calc(100dvh-2rem)] flex-col justify-end"><Story /></div>],
 };
 
-/** Parts of the conversation quoted from its selection toolbar, as badges above the input beside a file. */
 /** A folder and a file that were dropped on it: named in the text, with their paths above it. */
 export const Paths: Story = { args: { draft: 'Look at @"/Users/me/Documents/Brand assets 2026/" and edit @"/Users/me/Projects/website/src/pages/a-rather-long-folder-name/index.tsx" to match.\nLeave the rest.', files: true } };
 
+/** Parts of the conversation quoted from its selection toolbar, as badges above the input beside a file. */
 export const Quoted: Story = { args: { draft: "Why is that one still open?", quotes: true, files: true } };
 
 /** Referenced conversations above the input, like attachments. */
