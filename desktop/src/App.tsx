@@ -1385,7 +1385,7 @@ function HistoryNav({ noDrag, className }: { noDrag?: boolean; className?: strin
 			itemToStringLabel={(item) => navEntryLabel(item.entry)}
 			isItemEqualToValue={(a, b) => a.index === b.index}
 		>
-			<ButtonGroup data-slot="history-nav" aria-label="Navigation" className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]", className)}>
+			<div role="group" data-slot="history-nav" aria-label="Navigation" className={cn("flex shrink-0", noDrag && "[-webkit-app-region:no-drag]", className)}>
 				<HoverTooltip disabled={open}>
 					<TooltipTrigger
 						render={
@@ -1424,7 +1424,7 @@ function HistoryNav({ noDrag, className }: { noDrag?: boolean; className?: strin
 					</TooltipTrigger>
 					<TooltipContent side="bottom">Forward<Kbd>{navShortcut("forward", s.platform)}</Kbd></TooltipContent>
 				</HoverTooltip>
-			</ButtonGroup>
+			</div>
 			<ComboboxContent
 				data-history-menu={menu === 1 ? "forward" : "back"}
 				align="start"

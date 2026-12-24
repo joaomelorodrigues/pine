@@ -6,7 +6,6 @@
 import { ChevronLeftIcon, ChevronRightIcon, CrosshairIcon, EyeIcon, MapPinIcon, PlusIcon, RotateCwIcon, ShieldIcon, XIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ButtonGroup } from "@/components/ui/button-group";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -419,7 +418,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 				</div>
 			) : null}
 			<div className="flex flex-none items-center gap-0.5 border-b border-line-soft px-2 py-1.5">
-				<ButtonGroup>
+				<div role="group" className="flex">
 					<HoverTooltip>
 						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="back" aria-label="Back" disabled={!open} onClick={() => act({ do: "back" })} />}><ChevronLeftIcon /></TooltipTrigger>
 						<TooltipContent>Back</TooltipContent>
@@ -432,7 +431,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Reload the page" disabled={!open} onClick={() => act({ do: "reload" })} />}><RotateCwIcon /></TooltipTrigger>
 						<TooltipContent>Reload the page</TooltipContent>
 					</HoverTooltip>
-				</ButtonGroup>
+				</div>
 				<InputGroup className="min-w-0 flex-1">
 					<InputGroupInput
 						aria-label="Address"
