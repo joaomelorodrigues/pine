@@ -9,7 +9,7 @@ import path from "node:path";
 import { askProblem, type AskQuestions } from "./ask.ts";
 import { whereIs } from "./decisions.ts";
 import { removeTrashAgent, renameTrashAgent } from "./cleanup.ts";
-import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, AVATAR_SHAPES, CLEANUP_KEYS, cleanupOf, DEFAULT_MODE, RUN_LIMITS, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, TOOL_CALLS, trashDir, trashMetaFile, UNATTENDED_APPROVALS, unsandboxed } from "./config.ts";
+import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, AVATAR_SHAPES, CLEANUP_KEYS, cleanupOf, DEFAULT_MODE, RUN_LIMITS, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, PHONE_ALERTS, TOOL_CALLS, trashDir, trashMetaFile, UNATTENDED_APPROVALS, unsandboxed } from "./config.ts";
 import { renameEnv, secretName, unsetEnv } from "./env-file.ts";
 import { introducedKey } from "./hatch.ts";
 import { DEFAULT_THEME, listThemes } from "./themes.ts";
@@ -1407,6 +1407,14 @@ export const SETTINGS: Record<string, Setting> = {
 		about: "How much tool activity you see while an agent is working (in the Pine app, terminal, and web client). Once the turn finishes, all tool calls fold into one summary line.\ncompact: shows only the single summary line.\nstandard: shows the summary line plus the last six tool calls.\nextended: shows the summary line plus every tool call.",
 		kind: { one: TOOL_CALLS },
 		now: (c) => c.ui.toolCalls,
+		live: true,
+	},
+	"ui.phoneAlerts": {
+		title: "Phone notifications",
+		about: "What Pine sends to your phones as notifications.\nall: also finished answers and the progress of running work.\nimportant: only permission requests, questions, and errors.",
+		kind: { one: PHONE_ALERTS },
+		labels: { all: "Everything", important: "Only what needs you" },
+		now: (c) => c.ui.phoneAlerts,
 		live: true,
 	},
 	"providers.hidden": {
