@@ -95,6 +95,12 @@ export function approvalHeadline(req: Pick<Approval, "tool" | "summary" | "detai
 	return d.headline;
 }
 
+/** A request in one line, for where its card is not open: the agent's own sentence and whose it is, or else what is asked. */
+export function approvalLine(req: Pick<Approval, "agent" | "tool" | "summary" | "details">): string {
+	const { said } = resolveApprovalDetails(req);
+	return (said ? `${req.agent}: ${said}` : approvalHeadline(req)).replace(/\s+/g, " ").trim();
+}
+
 /** The heading of an open request. An agent's own sentence stands under it, and here it is said whose it is. */
 export function approvalAsk(req: Pick<Approval, "agent" | "tool" | "summary" | "details">): string {
 	const d = resolveApprovalDetails(req);

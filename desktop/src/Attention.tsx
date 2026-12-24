@@ -35,7 +35,7 @@ import { useAnimatedPresence } from "@/hooks/use-animated-presence";
 import type { Approval, KeptQuestion } from "./api.ts";
 import { useTabStrip } from "@/hooks/use-tab-strip";
 import { ApprovalBody, labelParts } from "./ApprovalDialog.tsx";
-import { approvalHeadline } from "./approval-view.ts";
+import { approvalLine } from "./approval-view.ts";
 import {
 	type AttentionFilter,
 	type AttentionItem,
@@ -59,7 +59,7 @@ function expiresText(expires?: number): string | undefined {
 
 /** Single-line preview for collapsed drawer rows and the trigger hover overview. */
 function itemPreview(item: AttentionItem): string {
-	if (item.req) return oneLine(approvalHeadline(item.req));
+	if (item.req) return approvalLine(item.req);
 	return oneLine(item.turn?.questions[0]?.question ?? "Waiting for your answer");
 }
 
