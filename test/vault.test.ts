@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { grantLogin, loginCall, loginFits, offerLoginKey, takeLogin, withoutSecrets } from "../src/browser-login.ts";
+import { grantLogin, loginCall, loginFits, loginRefusal, offerLoginKey, takeLogin, withoutSecrets } from "../src/browser-login.ts";
 import { newerBw, newestBw, Vault, type VaultProvider } from "../src/vault.ts";
 import { toolAllowed } from "../mcp/browser.ts";
 import { harness, mockMsg } from "./support/harness.ts";
@@ -35,6 +35,14 @@ test("vault: a login fits its own host and what is below it, with the same schem
 	assert.ok(!fits("https://example.com", "https://a.example.com/", 1), "the host alone");
 	assert.ok(fits("https://example.com/a", "https://example.com/a/b", 2) && !fits("https://example.com/a", "https://example.com/b", 2));
 	assert.ok(!fits("https://example.com", "https://example.com/", 5) && !fits(".*", "https://example.com/", 4));
+});
+
+test("vault: nothing is filled in once the page moved on, or where the field lies in a frame of another site", () => {
+	const origin = "https://example.com";
+	const why = (page: string, ...frames: string[]) => loginRefusal(origin, page, frames, "password field");
+	assert.equal(why(`${origin}/a`, `${origin}/b`, "about:srcdoc", `${origin}/a`), undefined);
+	assert.ok(why("https://evil.example/", `${origin}/b`) && why("http://example.com/", "http://example.com/"));
+	assert.ok(why(`${origin}/a`, "https://evil.example/f", `${origin}/a`) && why(`${origin}/a`, "data:text/html,x", `${origin}/a`));
 });
 
 test("vault: a login is left sealed, for one browser, one call and one use", (t) => {

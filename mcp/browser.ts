@@ -10,8 +10,7 @@
 //     them when the agent opens a local address, and writes the yes into `localFile`.
 //   - Tools that would run code on this machine or read local files are removed from the tool
 //     list and refused if called anyway.
-//   - The browser's file access is confined to a scratch folder. A page gets a file of the agent's only by
-//     browser_upload: the daemon asks the owner and leaves the copies they said yes to in `uploadDir`.
+//   - The browser's file access is confined to a scratch folder.
 //
 //   - The browser has no window unless `headed` is set. In the owner's own conversations the agent
 //     can put it on the owner's screen and take it off again (browser_show, browser_hide): the
@@ -45,7 +44,6 @@ import os from "node:os";
 import path from "node:path";
 import { onLines, options } from "./lib.ts";
 import { type LoginGrant, loginCall, offerLoginKey, takeLogin, withoutSecrets } from "../src/browser-login.ts";
-import { takeUpload, uploadCall } from "../src/browser-upload.ts";
 import { BROWSER_INPUT, browserPlan, browserShortcut, type BrowserPlan } from "./browser-input.ts";
 import { hostMatches, hostPort, isLocalName, isMetadataHost, isPrivateAddress, localTarget, normalizeHost } from "../src/net.ts";
 
@@ -90,8 +88,6 @@ interface BrowserOptions {
 	chromeFile?: string;
 	/** Set by pine with chromeFile: this conversation's browser is the owner's own whenever that one is there. */
 	chrome?: boolean;
-	/** Set by pine, not by the owner: where the daemon leaves the files the owner allowed for an upload. Only an owner's conversation has one. */
-	uploadDir?: string | null;
 	/** Set by pine with chromeFile: the tabs opened in the owner's own browser stay when the conversation rests (`defaults.closeBrowserTabs` off). */
 	keepTabs?: boolean;
 	/** Set by pine, not by the owner: where the daemon leaves a login of the owner's vault, sealed for this server. Only where a vault is connected. */
@@ -110,8 +106,6 @@ interface BrowserOptions {
 
 /** Never offered: they execute code in this process or hand local files to a page. */
 export const ALWAYS_BLOCKED = ["browser_run_code_unsafe", "browser_file_upload", "browser_drop", "browser_install", "browser_storage_state", "browser_set_storage_state"];
-/** How Playwright says that a page waits for a file: a section of its own in the answer. */
-const FILE_CHOOSER = /^### Modal state\r?\n(?:- \[File chooser\].*(?:\r?\n|$))+/m;
 /**
  * This server asks Playwright for its "storage" tools to carry a login from a hidden browser to a
  * visible one. To an agent they are offered only where the owner asked for them (`caps`).
@@ -132,20 +126,6 @@ export const WINDOW_TOOLS = [
 		inputSchema: { type: "object", properties: {} },
 	},
 ];
-/** pine's own: a file of the agent's into a page, which the daemon asks the owner about. */
-export const UPLOAD_TOOL = {
-	name: "browser_upload",
-	description:
-		"Give files to the page: finds the file field behind an upload button and puts them in. Do not click the button yourself. Your owner is asked which files go to which site. Files must lie in your workspace or the opened folder.",
-	inputSchema: {
-		type: "object",
-		properties: {
-			target: { type: "string", description: "Reference of the upload button or file field, from the page text" },
-			paths: { type: "array", items: { type: "string" }, description: "Paths of the files" },
-		},
-		required: ["target", "paths"],
-	},
-};
 /** pine's own: a login of the owner's vault into the page, which the agent never sees. */
 export const LOGIN_TOOL = {
 	name: "browser_login",
@@ -191,10 +171,9 @@ export const CORE_TOOLS = [
 	"browser_mouse_move_xy", "browser_mouse_click_xy", "browser_mouse_drag_xy", "browser_mouse_down", "browser_mouse_up", "browser_mouse_wheel", "browser_input",
 ];
 
-export function toolAllowed(name: string, o: Pick<BrowserOptions, "tools" | "block" | "window" | "caps" | "chromeFile" | "uploadDir" | "loginDir">): boolean {
+export function toolAllowed(name: string, o: Pick<BrowserOptions, "tools" | "block" | "window" | "caps" | "chromeFile" | "loginDir">): boolean {
 	if (ALWAYS_BLOCKED.includes(name) || (o.block ?? []).includes(name)) return false;
 	if (isWindowTool(name)) return o.window === true;
-	if (name === UPLOAD_TOOL.name) return o.window === true && typeof o.uploadDir === "string";
 	// Not beside a tool that runs the agent's code in the page: that could read the field, or listen to it.
 	if (name === LOGIN_TOOL.name) return o.window === true && typeof o.loginDir === "string" && !toolAllowed("browser_evaluate", o);
 	if (isChromeTool(name)) return o.window === true && typeof o.chromeFile === "string";
@@ -881,7 +860,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	/** The client's first message, said again to a browser that is started later. */
 	let hello: any;
 	const retired = new WeakSet<ChildProcess>();
-	const own = new Map<string, { child: ChildProcess; clearing: boolean; resolve: (msg: any) => void }>();
+	const own = new Map<string, { child: ChildProcess; resolve: (msg: any) => void }>();
 	let ownIds = 0;
 	/** The tabs as the agent last saw them, while the browser has a window. */
 	let seen: Tabs | undefined;
@@ -925,11 +904,9 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			target.kill();
 		} catch {}
 	};
-	const filterTools = (raw: any[]) => [...raw.filter((t) => t.name !== BROWSER_INPUT.name), BROWSER_INPUT, UPLOAD_TOOL, LOGIN_TOOL, ...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o));
+	const filterTools = (raw: any[]) => [...raw.filter((t) => t.name !== BROWSER_INPUT.name), BROWSER_INPUT, LOGIN_TOOL, ...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o));
 	// Never forward a caller's code or filename to Playwright's script runner. Only the
 	// checked plan crosses the private IPC channel, once, for the current guarded call.
-	/** The upload under way: what the owner allowed for it, handed to Playwright's process once. */
-	let uploading: { call: any; id: number; grant: NonNullable<ReturnType<typeof takeUpload>> } | undefined;
 	/** The login under way, handed to Playwright's process once; and every password that went into this browser, which no answer repeats. */
 	let signing: { call: any; id: number; grant?: LoginGrant; origin: string; username: string } | undefined;
 	const secrets = new Set<string>();
@@ -954,10 +931,6 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	const start = (): ChildProcess => {
 		const c = io.launch(headed, hosted);
 		c.on("message", (msg: any) => {
-			if (child === c && c.connected && uploading && uploading.call === inFlight && msg?.upload === uploading.id) {
-				const { origin, files } = uploading.grant;
-				return void c.send({ upload: uploading.id, plan: { target: uploadCall(uploading.call.params.arguments).target, origin, files } }, () => {});
-			}
 			if (child === c && c.connected && signing?.grant && signing.call === inFlight && msg?.login === signing.id) {
 				const { login: _, ...refs } = loginCall(signing.call.params.arguments);
 				c.send({ login: signing.id, plan: { ...refs, grant: signing.grant } }, () => {});
@@ -1032,7 +1005,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	};
 
 	/** A request of this server's own; the answer does not go to the client. */
-	const ask = (method: string, params: unknown, ms = 30_000, clearing = false) =>
+	const ask = (method: string, params: unknown, ms = 30_000) =>
 		new Promise<any>((resolve) => {
 			const target = child;
 			if (!target?.stdin || target.stdin.destroyed || !target.stdin.writable) {
@@ -1040,7 +1013,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			}
 			const id = `pine-${++ownIds}`;
 			const timer = setTimeout(() => own.get(id)?.resolve({ error: { message: "the browser did not answer" } }), ms);
-			own.set(id, { child: target, clearing, resolve: (msg) => (clearTimeout(timer), own.delete(id), resolve(msg)) });
+			own.set(id, { child: target, resolve: (msg) => (clearTimeout(timer), own.delete(id), resolve(msg)) });
 			write({ jsonrpc: "2.0", id, method, params });
 		});
 	const textOf = (msg: any) => (msg.result?.content ?? []).filter((p: any) => p.type === "text").map((p: any) => String(p.text)).join("\n") || String(msg.error?.message ?? "");
@@ -1049,37 +1022,9 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		return { ok: !msg.error && !msg.result?.isError, text: inlineFiles(textOf(msg), io.scratch) };
 	};
 
-	/**
-	 * A page asked for a file. Until that is answered Playwright refuses every other call on the tab, and the
-	 * one tool that answers it is withheld from agents (ALWAYS_BLOCKED). So this server says no by itself:
-	 * without paths the tool cancels and reads no file.
-	 */
-	let fileAsked = false;
-	let cancelling: Promise<void> | undefined;
-	const cancelChooser = () =>
-		(cancelling ??= (async () => {
-			// A page may ask more than once; one that never stops is left alone.
-			for (let i = 0; i < 5; i++) {
-				const msg = await ask("tools/call", { name: "browser_file_upload", arguments: {} }, 5000, true);
-				if (msg.error || msg.result?.isError) return;
-				fileAsked = true;
-				if (!FILE_CHOOSER.test(textOf(msg))) return;
-			}
-		})().finally(() => (cancelling = undefined)));
-
 	const forward = (msg: any) => {
 		if (msg.params?.name === "browser_press_key" && typeof msg.params.arguments?.key === "string") {
 			msg.params.arguments.key = browserShortcut(msg.params.arguments.key);
-		}
-		if (msg.params?.name === UPLOAD_TOOL.name) {
-			try {
-				const grant = takeUpload(o.uploadDir!, uploadCall(msg.params.arguments));
-				if (!grant) throw new Error("Your owner has not allowed this upload. Call browser_upload again.");
-				uploading = { call: msg, id: ++ownIds, grant };
-				return write({ jsonrpc: "2.0", id: msg.id, method: "tools/call", params: { name: "browser_run_code_unsafe", arguments: { code: `async page => page.pineUpload(${uploading.id})`, _meta: { json: true } } } });
-			} catch (e) {
-				return answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: (e as Error).message }], isError: true } }, msg);
-			}
 		}
 		if (msg.params?.name === LOGIN_TOOL.name) {
 			try {
@@ -1177,10 +1122,6 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }], isError: true } }, msg);
 		}
 	};
-	const endUpload = () => {
-		uploading?.grant.done();
-		uploading = undefined;
-	};
 	/**
 	 * In the owner's own browser, an agent that has no page yet (or closed its own) starts in a tab of its own:
 	 * Playwright would take a tab that is there, and the page the owner handed over in it would be lost.
@@ -1192,8 +1133,6 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		if (seen) seen = await tabsNow(10_000);
 	};
 	const next = () => {
-		// However an upload ended, its copies go.
-		if (uploading?.call !== inFlight) endUpload();
 		if (inFlight !== undefined || !waiting.length) return;
 		// A picture is taken beside the calls (view.frame). One that may end the page or the browser waits for it:
 		// a picture taken after the browser closed would open it again.
@@ -1349,27 +1288,11 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		} catch {
 			return;
 		}
-		if (from === child && FILE_CHOOSER.test(textOf(msg)) && !own.get(msg.id)?.clearing) return void cancelChooser().then(() => take(from, msg));
-		take(from, msg);
-	};
-	const take = (from: ChildProcess, msg: any) => {
 		const mine = typeof msg.id === "string" ? own.get(msg.id) : undefined;
 		if (from !== child) return; // the last words of a browser that was replaced
 		const current = inFlight !== undefined && msg.id !== undefined && msg.id === inFlight.id ? inFlight : undefined;
 		// Only accept Playwright's structured ### Page header, never raw page output from console/find tools.
 		const toolName = current?.params?.name;
-		if (current && !mine && toolName === UPLOAD_TOOL.name && uploading?.call === current) {
-			const { files, origin } = uploading!.grant;
-			let text = `Gave ${files.map((f) => f.name).join(", ")} to ${origin}. Look at the page (browser_snapshot): it may still be uploading, or need a button to send it.`;
-			let failed = false;
-			try {
-				const response = JSON.parse(textOf(msg));
-				if (msg.result?.isError || response.error) ((failed = true), (text = String(response.error || "The upload failed.")));
-			} catch {
-				((failed = true), (text = textOf(msg) || "Playwright didn't confirm the upload. Look at the page before retrying."));
-			}
-			msg = { jsonrpc: "2.0", id: current.id, result: { content: [{ type: "text", text }], ...(failed ? { isError: true } : {}) } };
-		}
 		if (current && !mine && toolName === LOGIN_TOOL.name && signing?.call === current) {
 			const { origin, username } = signing!;
 			const both = Boolean(current.params.arguments?.password);
@@ -1442,16 +1365,6 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			});
 		}
 		if (current?.notice && Array.isArray(msg.result?.content)) msg.result.content.unshift({ type: "text", text: current.notice });
-		if (current && fileAsked && Array.isArray(msg.result?.content)) {
-			fileAsked = false;
-			const refused = msg.result.isError && textOf(msg).includes("does not handle the modal state");
-			// Playwright names a tool here that the agent does not have.
-			for (const part of msg.result.content) if (part.type === "text" && typeof part.text === "string") part.text = part.text.replace(FILE_CHOOSER, "");
-			msg.result.content.push({
-				type: "text",
-				text: `pine: the page asked for a file. ${o.uploadDir ? "The file chooser was closed. To give it a file, call browser_upload with that button as target." : "You cannot upload files, so the file chooser was closed."} ${refused ? "This step was not done: do it again." : "Look at the page again (browser_snapshot) and go on."} If the file is needed, tell your owner.`,
-			});
-		}
 		if (!current) return io.send(clean(msg));
 		// What the tabs are after the agent's own call is what it has seen. (A closed browser is not asked: asking would open it again.)
 		// Without a window the agent has now seen what the owner's hand left: nothing is compared again until it moves.

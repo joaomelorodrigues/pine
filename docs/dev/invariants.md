@@ -483,12 +483,6 @@ auto-allow without blocking or prompting. Once allowed,
 `AgentManager.allowLocal` writes the host and port into pine's home, where the guard reads it
 and no agent can write. Nothing a page reaches by itself is asked about, a run started from
 outside (`~u`) cannot ask, and a name that needs a lookup cannot be allowed.
-A page gets a file only through `browser_upload` (`src/browser-upload.ts`; `browser_file_upload` stays in
-`ALWAYS_BLOCKED`). The gate reads the files as the agent, from its workspace or the opened folder only, and asks
-with the files and the site unless a `browser:upload` rule allows that site; a file that may hold keys is asked
-about even then. The bytes the owner saw go into pine's home as copies for that one call, and
-`mcp/browser-player.ts` hands them over only while the page and every frame around the field are still of
-that site. Runs from outside and sub-agents have no `uploadDir`, so no such tool.
 A login of the owner's vault gets into a page only through `browser_login` (`src/vault.ts`, `src/browser-login.ts`).
 Connecting, unlocking and locking are control-API-only, and the master password goes to `bw` on a pipe, never in an
 argument, an environment or a file. pine runs only the `bw` it downloaded itself, by a version and checksum in `src/vault.ts` (or, when

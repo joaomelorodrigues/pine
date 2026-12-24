@@ -1,16 +1,13 @@
 // Playwright --init-page hook. This runs on the Node Page object, never in the web page.
 // The only argument from the fixed MCP call is Pine's serial number. Input and cancellation
 // travel on the private child-process channel, not in JavaScript or a page-visible binding.
-import fs from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import type { CDPSession, ElementHandle, FileChooser, Frame, Page } from "playwright-core";
-import type { LoginGrant } from "../src/browser-login.ts";
-import { uploadRefusal } from "../src/browser-upload.ts";
+import type { CDPSession, ElementHandle, Frame, Page } from "playwright-core";
+import { type LoginGrant, loginRefusal } from "../src/browser-login.ts";
 import { type BrowserPlan, touchPath, validateViewport } from "./browser-input.ts";
 import type { Checkpoint, InputEvent, Point } from "./computer-input.ts";
 
 type Request = { id: number; plan?: BrowserPlan; hosted?: boolean };
-type Upload = { upload: number; plan?: { target: string; origin: string; files: Array<{ name: string; file: string }> } };
 type Login = { login: number; plan?: { username?: string; password?: string; submit?: string; grant: LoginGrant } };
 type Button = "left" | "middle" | "right";
 type Finger = Point & { id: number };
@@ -32,22 +29,6 @@ export default function init({ page }: { page: Page }) {
 			clearTimeout(timer);
 			if (!plan) throw new Error("Browser input cancelled.");
 			return await play(page, plan, !!hosted, stop);
-		} finally {
-			clearTimeout(timer);
-			process.off("message", receive);
-		}
-	} });
-	Object.defineProperty(page, "pineUpload", { configurable: true, value: async (id: number) => {
-		const { promise, resolve } = Promise.withResolvers<Upload>();
-		const receive = (msg: Upload) => msg?.upload === id && resolve(msg);
-		const timer = setTimeout(() => receive({ upload: id }), 5000);
-		process.on("message", receive);
-		try {
-			process.send!({ upload: id });
-			const { plan } = await promise;
-			if (!plan) throw new Error("The upload was cancelled.");
-			await upload(page, plan);
-			return "done";
 		} finally {
 			clearTimeout(timer);
 			process.off("message", receive);
@@ -104,7 +85,7 @@ async function login(page: Page, plan: NonNullable<Login["plan"]>): Promise<stri
 	const check = async ({ kind, field }: (typeof fields)[number]) => {
 		const frames: string[] = [];
 		for (let f = await field.ownerFrame(); f; f = f.parentFrame()) frames.push(f.url());
-		const why = frames.length ? uploadRefusal(origin, page.url(), frames, `${kind} field`) : `the ${kind} field is gone`;
+		const why = frames.length ? loginRefusal(origin, page.url(), frames, `${kind} field`) : `the ${kind} field is gone`;
 		if (why) throw new Refused(why);
 		if (!(await field.evaluate(takes, kind))) throw new Refused(kind === "password" ? "that is not a password field" : "that is not a field for a username");
 		if (!(await field.isVisible())) throw new Refused(`the ${kind} field cannot be seen`);
@@ -147,35 +128,6 @@ async function login(page: Page, plan: NonNullable<Login["plan"]>): Promise<stri
 	} finally {
 		await secret?.evaluate(put, "").catch(() => {});
 	}
-}
-
-/** Gives a page the files the owner said yes to, through a file field or the button that asks for one. */
-async function upload(page: Page, plan: NonNullable<Upload["plan"]>) {
-	const at = page.locator(`aria-ref=${plan.target}`);
-	let field = (await at.elementHandle({ timeout: 5000 })) as ElementHandle<Element>;
-	let chooser: FileChooser | undefined;
-	if (!(await field.evaluate((e) => e.tagName === "INPUT" && (e as HTMLInputElement).type === "file"))) {
-		const { promise: asked, resolve } = Promise.withResolvers<FileChooser>();
-		// Playwright's own server would take the chooser for one that waits for an answer, and give up on this call.
-		const others = (page as any).listeners("filechooser") as Array<(c: FileChooser) => void>;
-		page.on("filechooser", resolve);
-		for (const l of others) page.off("filechooser", l);
-		try {
-			await at.click({ timeout: 5000 });
-			chooser = await Promise.race([asked, delay(8000, undefined, { ref: false })]);
-		} finally {
-			for (const l of others) page.on("filechooser", l);
-			page.off("filechooser", resolve);
-		}
-		if (!chooser) throw new Error("A click on that did not ask for a file. Give the page's upload button or file field.");
-		field = chooser.element() as ElementHandle<Element>;
-	}
-	const files = await Promise.all(plan.files.map(async (f) => ({ name: f.name, mimeType: "", buffer: await fs.readFile(f.file) })));
-	const frames: string[] = [];
-	for (let f = await field.ownerFrame(); f; f = f.parentFrame()) frames.push(f.url());
-	const why = frames.length ? uploadRefusal(plan.origin, page.url(), frames) : "the file field is gone";
-	if (why) throw new Error(`Nothing was uploaded: ${why}. Look at the page again before you retry.`);
-	await field.setInputFiles(files, { timeout: 30_000 });
 }
 
 // A hosted tab already has a debugger. The two hosts deliberately refuse browser-wide

@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { uploadSite } from "./browser-upload.ts";
 import { isLoopbackHost } from "./net.ts";
 
 /**
@@ -43,6 +42,29 @@ export function loginCall(args: any): LoginCall {
 	return call;
 }
 
+/** The site of a page: its origin, and how a permission rule names it. A page without encryption is a site of its own. */
+export function siteOf(url: unknown): { origin: string; key: string } | undefined {
+	try {
+		const u = new URL(String(url));
+		if (u.protocol !== "https:" && u.protocol !== "http:") return undefined;
+		return { origin: u.origin, key: u.protocol === "https:" ? u.host : u.origin };
+	} catch {
+		return undefined;
+	}
+}
+
+/** Why nothing may go into a field: the page, or a frame the field lies in, is not the site the owner saw. `frames` from the field outwards. */
+export function loginRefusal(origin: string, page: string, frames: string[], field: string): string | undefined {
+	if (siteOf(page)?.origin !== origin) return `the page is no longer on ${origin}`;
+	for (const url of frames) {
+		// A frame without an address of its own (about:blank, srcdoc) belongs to the one around it.
+		if (url === "" || url.startsWith("about:")) continue;
+		const site = siteOf(url);
+		if (site?.origin !== origin) return `the ${field} belongs to another site (${site?.origin ?? "unknown"}) inside the page`;
+	}
+	return undefined;
+}
+
 export interface VaultUri {
 	uri: string;
 	/** Bitwarden's way to match: 0 domain, 1 host, 2 starts with, 3 exact, 4 regular expression, 5 never. Not set: its default, the domain. */
@@ -54,7 +76,7 @@ export interface VaultUri {
  * and the saved host or one below it, never a sibling. Without encryption only a page of this computer.
  */
 export function loginFits(uris: VaultUri[], page: string): boolean {
-	const at = uploadSite(page) && new URL(page);
+	const at = siteOf(page) && new URL(page);
 	if (!at || (at.protocol !== "https:" && !isLoopbackHost(at.hostname))) return false;
 	return uris.some(({ uri, match }) => {
 		if (match === 4 || match === 5) return false;

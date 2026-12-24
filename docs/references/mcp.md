@@ -169,9 +169,7 @@ The 23 core tools (`tools: "core"`): `browser_navigate`, `browser_navigate_back`
 | `browser` | `chromium` | Installed channel such as `chrome` or `msedge` |
 | `executablePath`, `viewport`, `caps`, `extraArgs` | none | Forwarded to Playwright MCP (`"caps": "storage"` with `"tools": "all"` enables cookie/storage tools) |
 
-The guard proxy blocks loopback, private, and link-local addresses (unless owner-approved), blocks `file:`, serializes parallel calls, and launches Chromium with QUIC, non-proxied WebRTC UDP, browser DNS resolution/prefetch, and pings disabled. Always blocked: `browser_run_code_unsafe`, `browser_file_upload`, `browser_drop`, `browser_install`, `browser_storage_state`, `browser_set_storage_state`. When a page opens a file chooser, pine cancels it and tells the agent, so the tab stays usable.
-
-`mcp__browser__browser_upload(target, paths)` gives files to a page. Owner conversations only (never sub-agents or outside runs). `target` is the upload button or file field; do not click it first. Files must lie in the agent's workspace or the opened folder (at most 10, 45 MB together). You are asked with the files and the site; **Always allow** saves a `browser:upload` rule for that agent and site. Hidden files and files that look like keys or passwords are asked about every time. A file field inside a frame of another site is refused.
+The guard proxy blocks loopback, private, and link-local addresses (unless owner-approved), blocks `file:`, serializes parallel calls, and launches Chromium with QUIC, non-proxied WebRTC UDP, browser DNS resolution/prefetch, and pings disabled. Always blocked: `browser_run_code_unsafe`, `browser_file_upload`, `browser_drop`, `browser_install`, `browser_storage_state`, `browser_set_storage_state`.
 
 ### Password vault: signing in without seeing the password
 
