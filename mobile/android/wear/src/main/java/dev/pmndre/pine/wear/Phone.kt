@@ -3,6 +3,10 @@
 package dev.pmndre.pine.wear
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.Wearable
@@ -84,6 +88,16 @@ data class Chat(val session: String, val title: String, val busy: Boolean)
 
 /** A chat; one without a `session` is not begun yet. */
 data class Talk(val session: String?, val title: String, val busy: Boolean, val messages: List<Message>)
+
+/** What the owner calls the app; `bare`: the logo alone says it. */
+class Brand(val name: String, val logo: ImageBitmap?, val bare: Boolean)
+
+suspend fun Pine.brand(): Brand = ask("brand").let { a ->
+	val logo = a.text("logo")?.let { url ->
+		runCatching { Base64.decode(url.substringAfter(','), Base64.DEFAULT).let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }.getOrNull()
+	}
+	Brand(a.optString("name"), logo, logo != null && a.optBoolean("bare"))
+}
 
 suspend fun Pine.home(): Home = ask("home").let { a ->
 	Home(

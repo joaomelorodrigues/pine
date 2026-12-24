@@ -8,10 +8,13 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -28,7 +31,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,12 +86,25 @@ private val Colors = ColorScheme(
 @Composable
 fun App(pine: Pine) = MaterialTheme(colorScheme = Colors) {
 	val nav = rememberSwipeDismissableNavController()
+	// Asked until it is known, and then no more: it hardly changes. Until then it is pine's own.
+	var brand by remember { mutableStateOf<Brand?>(null) }
+	LaunchedEffect(Unit) {
+		while (true) {
+			try {
+				brand = pine.brand()
+				break
+			} catch (e: Trouble) {
+				brand = Brand("Pine", null, false)
+				delay(10_000)
+			}
+		}
+	}
 	// The request or question that was opened: kept as it was read, so that a yes is to what was shown.
 	var open by remember { mutableStateOf<Ask?>(null) }
 	AppScaffold {
 		SwipeDismissableNavHost(nav, startDestination = "home") {
 			composable("home") {
-				HomeScreen(pine, { open = it; nav.navigate("ask") }, { nav.navigate("chat/${Uri.encode(it)}") })
+				HomeScreen(pine, brand, { open = it; nav.navigate("ask") }, { nav.navigate("chat/${Uri.encode(it)}") })
 			}
 			composable("ask") {
 				val ask = open
@@ -142,18 +161,17 @@ private fun ScalingLazyListScope.trouble(text: String?) {
 }
 
 @Composable
-private fun HomeScreen(pine: Pine, onAsk: (Ask) -> Unit, onAgent: (String) -> Unit) {
+private fun HomeScreen(pine: Pine, brand: Brand?, onAsk: (Ask) -> Unit, onAgent: (String) -> Unit) {
 	val home = live(Unit, { 10_000 }) { pine.home() }
 	val now = home.value ?: return Waiting(home)
 	Page {
-		item { ListHeader { Text(if (now.asks.isEmpty()) "Agents" else "Needs you") } }
+		item { ListHeader { BrandMark(brand) } }
 		trouble(home.trouble)
 		items(now.asks, key = { it.key }) { ask ->
-			TitleCard(onClick = { onAsk(ask) }, title = { Text(ask.agent, color = MaterialTheme.colorScheme.primary) }) {
+			TitleCard(onClick = { onAsk(ask) }, title = { Text("${ask.agent} needs you", color = MaterialTheme.colorScheme.primary) }) {
 				Text(ask.said ?: ask.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
 			}
 		}
-		if (now.asks.isNotEmpty()) item { ListHeader { Text("Agents") } }
 		items(now.agents, key = { it.id }) { agent ->
 			FilledTonalButton(
 				onClick = { onAgent(agent.id) },
@@ -162,6 +180,27 @@ private fun HomeScreen(pine: Pine, onAsk: (Ask) -> Unit, onAgent: (String) -> Un
 				secondaryLabel = if (agent.busy) { { Text("Working") } } else null,
 			) { Text(agent.id, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 		}
+	}
+}
+
+/** pine's mark (desktop/src/components/logo.tsx), for who has no logo of their own. */
+@Composable
+private fun PineMark(modifier: Modifier) {
+	val color = MaterialTheme.colorScheme.onSurface
+	Canvas(modifier) {
+		val arm = size.width * 240 / 520
+		drawRect(color, size = Size(size.width, arm))
+		drawRect(color, Offset(size.width - arm, 0f), Size(arm, size.height))
+	}
+}
+
+@Composable
+private fun BrandMark(brand: Brand?) {
+	if (brand == null) return
+	Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+		if (brand.logo != null) Image(brand.logo, brand.name, Modifier.size(if (brand.bare) 32.dp else 24.dp), contentScale = ContentScale.Fit)
+		else PineMark(Modifier.size(14.dp))
+		if (!brand.bare) Text(brand.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
 	}
 }
 

@@ -69,6 +69,7 @@ private struct Failure: View {
 
 struct HomeScreen: View {
 	let pine: any Pine
+	@State private var brand: Brand?
 
 	var body: some View {
 		NavigationStack {
@@ -76,18 +77,18 @@ struct HomeScreen: View {
 				List {
 					Failure(text: trouble)
 					if !home.asks.isEmpty {
-						Section("Needs you") {
+						Section {
 							ForEach(home.asks, id: \.self) { ask in
 								NavigationLink(value: ask) {
 									VStack(alignment: .leading, spacing: 2) {
-										Text(ask.agent).font(.caption).foregroundStyle(.tint)
+										Text("\(ask.agent) needs you").font(.caption).foregroundStyle(.tint)
 										Text(ask.said ?? ask.text).lineLimit(3)
 									}
 								}
 							}
 						}
 					}
-					Section("Agents") {
+					Section {
 						ForEach(home.agents) { agent in
 							NavigationLink(value: agent) {
 								HStack {
@@ -101,8 +102,18 @@ struct HomeScreen: View {
 						}
 					}
 				}
-				.navigationTitle("Pine")
+				.navigationTitle { BrandMark(brand: brand) }
 				.navigationBarTitleDisplayMode(.inline)
+			}
+			// Asked until it is known, and then no more: it hardly changes. Until then it is pine's own.
+			.task {
+				var known = false
+				while !known, !Task.isCancelled {
+					if let own = try? await pine.ask("brand") as Brand { (brand, known) = (own, true) } else {
+						brand = brand ?? Brand()
+						try? await Task.sleep(for: .seconds(10))
+					}
+				}
 			}
 			.navigationDestination(for: Agent.self) { ChatScreen(pine: pine, agent: $0.id) }
 			.navigationDestination(for: Ask.self) { AskScreen(pine: pine, ask: $0) }
@@ -164,6 +175,36 @@ private struct ChatScreen: View {
 		let talk: Talk = try await pine.ask("chat", fields)
 		session = talk.session
 		return talk
+	}
+}
+
+/** pine's mark (desktop/src/components/logo.tsx), for who has no logo of their own. */
+private struct PineMark: Shape {
+	func path(in box: CGRect) -> Path {
+		let arm = box.width * 240 / 520
+		return Path { p in
+			p.addRect(CGRect(x: box.minX, y: box.minY, width: box.width, height: arm))
+			p.addRect(CGRect(x: box.maxX - arm, y: box.minY + arm, width: arm, height: box.height - arm))
+		}
+	}
+}
+
+private struct BrandMark: View {
+	let brand: Brand?
+
+	var body: some View {
+		if let brand {
+			HStack(spacing: 4) {
+				if let picture = brand.picture {
+					Image(uiImage: picture).resizable().scaledToFit().frame(width: 18, height: 18)
+				} else {
+					PineMark().fill(.tint).frame(width: 10, height: 10)
+				}
+				if !brand.bare { Text(brand.name).foregroundStyle(.tint) }
+			}
+			.accessibilityElement()
+			.accessibilityLabel(brand.name)
+		}
 	}
 }
 

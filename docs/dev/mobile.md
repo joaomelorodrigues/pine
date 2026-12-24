@@ -71,7 +71,7 @@ Keychain refuses an app that is not signed at all.
 ## The watch apps
 
 Both are clients of the phone's app, never of the daemon. The watch sends one JSON request (`op`:
-`home`, `chats`, `chat`, `send`, `decide`, `answer`), and `WatchDesk` in both cores (`Watch.kt`,
+`home`, `brand`, `chats`, `chat`, `send`, `decide`, `answer`), and `WatchDesk` in both cores (`Watch.kt`,
 `Watch.swift`) is the closed list of what that may become; `cases/watch.json` holds the two equal.
 
 | Part | Wear OS | Apple Watch |

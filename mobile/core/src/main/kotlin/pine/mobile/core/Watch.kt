@@ -14,6 +14,8 @@ private const val TEXT = 2_000
 private const val CHAT = 16_000
 /** The longest message or answer the watch may send. */
 private const val SAID = 4_000
+/** The largest logo sent, as its `data:` URL: Wear OS takes 100 KB a message (the Apple Watch 64, Watch.swift). */
+private const val LOGO = 95_000
 private const val CHATS = 20
 private const val MESSAGES = 12
 
@@ -28,6 +30,7 @@ class WatchDesk(
 	fun answer(ask: JSONObject): JSONObject = try {
 		when (ask.opt("op")) {
 			"home" -> home()
+			"brand" -> brand()
 			"chats" -> chats(word(ask, "agent"))
 			"chat" -> chat(word(ask, "agent"), if (ask.has("session")) session(ask) else null)
 			"send" -> send(word(ask, "agent"), if (ask.has("session")) session(ask) else null, said(ask, "text"))
@@ -52,6 +55,13 @@ class WatchDesk(
 		val approvals = objects(get("/approvals")).mapNotNull(::approval)
 		val questions = objects(get("/questions?status=open&limit=20")).mapNotNull(::question)
 		return JSONObject().put("agents", JSONArray(agents)).put("asks", JSONArray(approvals + questions))
+	}
+
+	/** What the owner calls the app and its logo (Settings > General > Appearance > Branding). */
+	private fun brand(): JSONObject {
+		val brand = (get("/ui/brand") as? JSONObject)?.optJSONObject("brand") ?: JSONObject()
+		val logo = brand.text("logo")?.takeIf { it.length <= LOGO }
+		return JSONObject().put("name", brand.text("name") ?: "Pine").put("bare", logo != null && brand.text("show") == "logo").also { out -> logo?.let { out.put("logo", it) } }
 	}
 
 	private fun approval(a: JSONObject): JSONObject? {

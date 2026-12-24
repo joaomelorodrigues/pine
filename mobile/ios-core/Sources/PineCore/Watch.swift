@@ -9,6 +9,8 @@ private let TEXT = 2_000
 private let CHAT = 16_000
 /** The longest message or answer the watch may send. */
 private let SAID = 4_000
+/** The largest logo sent, as its `data:` URL: the Apple Watch takes 64 KB a message (Wear OS 100, Watch.kt). */
+private let LOGO = 60_000
 private let CHATS = 20
 private let MESSAGES = 12
 private let OUTSIDE = "~u"
@@ -39,6 +41,7 @@ public struct WatchDesk: Sendable {
 			var out: [String: Any]
 			switch ask["op"] as? String {
 			case "home": out = try await home()
+			case "brand": out = try await brand()
 			case "chats": out = try await chats(word(ask, "agent"))
 			case "chat": out = try await chat(word(ask, "agent"), ask["session"] == nil ? nil : session(ask))
 			case "send": out = try await send(word(ask, "agent"), ask["session"] == nil ? nil : session(ask), said(ask, "text"))
@@ -72,6 +75,15 @@ public struct WatchDesk: Sendable {
 		let approvals = objects(try await get("/approvals")).compactMap(approval)
 		let questions = objects(try await get("/questions?status=open&limit=20")).compactMap(question)
 		return ["agents": agents, "asks": approvals + questions]
+	}
+
+	/** What the owner calls the app and its logo (Settings > General > Appearance > Branding). */
+	private func brand() async throws -> [String: Any] {
+		let brand = (try await get("/ui/brand") as? [String: Any])?["brand"] as? [String: Any] ?? [:]
+		let logo = text(brand, "logo").flatMap { $0.utf8.count <= LOGO ? $0 : nil }
+		var out: [String: Any] = ["name": text(brand, "name") ?? "Pine", "bare": logo != nil && text(brand, "show") == "logo"]
+		if let logo { out["logo"] = logo }
+		return out
 	}
 
 	private func approval(_ a: [String: Any]) -> [String: Any]? {

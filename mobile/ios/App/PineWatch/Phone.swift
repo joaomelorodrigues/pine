@@ -1,6 +1,7 @@
 // The way to pine: a request to Pine on the iPhone over WatchConnectivity, answered by its
 // WatchLink.swift. The watch keeps nothing and knows no key, token or address.
 import Foundation
+import UIKit
 import WatchConnectivity
 
 /** What went wrong, in words for the owner. */
@@ -8,6 +9,16 @@ struct Trouble: LocalizedError {
 	let message: String
 	init(_ message: String) { self.message = message }
 	var errorDescription: String? { message }
+}
+
+/** What the owner calls the app; `bare`: the logo alone says it. */
+struct Brand: Decodable {
+	var name = "Pine"
+	var bare = false
+	/** A small picture, as a `data:` URL. */
+	var logo: String?
+
+	var picture: UIImage? { (logo?.split(separator: ",").last).flatMap { Data(base64Encoded: String($0)) }.flatMap(UIImage.init) }
 }
 
 struct Agent: Decodable, Identifiable, Hashable {
