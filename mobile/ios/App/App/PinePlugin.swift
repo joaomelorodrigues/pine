@@ -64,7 +64,9 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		let device = DeviceKey(store)
 		deviceKey = device
 		let remote = Remote(key: device, known: KnownHosts(store))
-		pines = Pines(remote: remote, shelf: DefaultsShelf(), page: PageOut(self))
+		let pines = Pines(remote: remote, shelf: DefaultsShelf(), page: PageOut(self))
+		self.pines = pines
+		Task { @MainActor in WatchLink.shared.use(pines) }
 		PinePushManager.shared.onToken = { [weak self] token in
 			self?.notifyListeners("pushToken", data: ["token": token])
 		}
@@ -947,7 +949,7 @@ private final class PageOut: Page, @unchecked Sendable {
 }
 
 /** The machines, the one in use and the page's preferences: the app's own defaults, not secret. */
-private struct DefaultsShelf: Shelf {
+struct DefaultsShelf: Shelf {
 	private static let prefix = "pine."
 
 	func get(_ name: String) -> String? { UserDefaults.standard.string(forKey: Self.prefix + name) }

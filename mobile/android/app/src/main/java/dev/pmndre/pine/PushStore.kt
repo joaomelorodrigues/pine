@@ -56,15 +56,20 @@ object PushStore {
 		return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply { init(spec) }.generateKey()
 	}
 
-	private fun vault(context: Context): SealedVault {
+	/** The shelf the app itself uses (PinePlugin.kt): its machines, the one in use, and the sealed keys. */
+	fun shelf(context: Context): Shelf {
 		val prefs = context.applicationContext.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
-		val shelf = object : Shelf {
+		return object : Shelf {
 			override fun get(name: String): String? = prefs.getString(name, null)
 			override fun set(name: String, value: String?) {
 				prefs.edit().apply { if (value == null) remove(name) else putString(name, value) }.commit()
 			}
 		}
-		return SealedVault(::keystoreKey, shelf)
+	}
+
+	fun vault(context: Context): SealedVault {
+		ensureBouncyCastle()
+		return SealedVault(::keystoreKey, shelf(context))
 	}
 
 	fun deviceKey(context: Context): DeviceKey {

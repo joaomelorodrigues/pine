@@ -43,6 +43,14 @@
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
 		9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9582B6822FE993A50072D4E8 /* SceneDelegate.swift */; };
+		A0B6C0DE0000000000000111 /* Phone.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000101 /* Phone.swift */; };
+		A0B6C0DE0000000000000112 /* PineWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000102 /* PineWatchApp.swift */; };
+		A0B6C0DE0000000000000113 /* Screens.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000103 /* Screens.swift */; };
+		A0B6C0DE0000000000000130 /* Face.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000131 /* Face.swift */; };
+		A0B6C0DE0000000000000114 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000104 /* Assets.xcassets */; };
+		A0B6C0DE0000000000000116 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000106 /* PrivacyInfo.xcprivacy */; };
+		A0B6C0DE0000000000000117 /* WatchLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000107 /* WatchLink.swift */; };
+		A0B6C0DE0000000000000120 /* PineWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000121 /* PineWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -74,6 +82,13 @@
 			remoteGlobalIDString = A0B6C0DE000000000000008B;
 			remoteInfo = PineLiveActivity;
 		};
+		A0B6C0DE0000000000000122 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A0B6C0DE0000000000000123;
+			remoteInfo = PineWatch;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -88,6 +103,17 @@
 				A0B6C0DE0000000000000089 /* PineLiveActivity.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A0B6C0DE0000000000000124 /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				A0B6C0DE0000000000000120 /* PineWatch.app in Embed Watch Content */,
+			);
+			name = "Embed Watch Content";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -135,6 +161,15 @@
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
 		9582B6822FE993A50072D4E8 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
+		A0B6C0DE0000000000000101 /* Phone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Phone.swift; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000102 /* PineWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PineWatchApp.swift; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000103 /* Screens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screens.swift; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000131 /* Face.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Face.swift; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000104 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000105 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000106 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000107 /* WatchLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchLink.swift; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000121 /* PineWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PineWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -176,6 +211,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A0B6C0DE0000000000000125 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -188,6 +230,7 @@
 				A0B6C0DE000000000000004B /* PineShare */,
 				A0B6C0DE0000000000000078 /* PineNotifyService */,
 				A0B6C0DE000000000000008A /* PineLiveActivity */,
+				A0B6C0DE0000000000000128 /* PineWatch */,
 				A0B6C0DE0000000000000020 /* AppTests */,
 				504EC3051FED79650016851F /* Products */,
 			);
@@ -200,6 +243,7 @@
 				A0B6C0DE0000000000000049 /* PineShare.appex */,
 				A0B6C0DE0000000000000076 /* PineNotifyService.appex */,
 				A0B6C0DE0000000000000088 /* PineLiveActivity.appex */,
+				A0B6C0DE0000000000000121 /* PineWatch.app */,
 				A0B6C0DE0000000000000005 /* AppTests.xctest */,
 			);
 			name = Products;
@@ -211,6 +255,7 @@
 				9582B6822FE993A50072D4E8 /* SceneDelegate.swift */,
 				A0B6C0DE0000000000000001 /* PinePlugin.swift */,
 				A0B6C0DE0000000000000060 /* PinePushManager.swift */,
+				A0B6C0DE0000000000000107 /* WatchLink.swift */,
 				A0B6C0DE0000000000000002 /* PineViewController.swift */,
 				A0B6C0DE0000000000000003 /* MediaScheme.swift */,
 				A0B6C0DE0000000000000040 /* IncomingShare.swift */,
@@ -283,6 +328,20 @@
 			path = PineLiveActivity;
 			sourceTree = "<group>";
 		};
+		A0B6C0DE0000000000000128 /* PineWatch */ = {
+			isa = PBXGroup;
+			children = (
+				A0B6C0DE0000000000000101 /* Phone.swift */,
+				A0B6C0DE0000000000000102 /* PineWatchApp.swift */,
+				A0B6C0DE0000000000000103 /* Screens.swift */,
+				A0B6C0DE0000000000000131 /* Face.swift */,
+				A0B6C0DE0000000000000104 /* Assets.xcassets */,
+				A0B6C0DE0000000000000105 /* Info.plist */,
+				A0B6C0DE0000000000000106 /* PrivacyInfo.xcprivacy */,
+			);
+			path = PineWatch;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -294,6 +353,7 @@
 				504EC3011FED79650016851F /* Frameworks */,
 				504EC3021FED79650016851F /* Resources */,
 				A0B6C0DE0000000000000050 /* Embed Foundation Extensions */,
+				A0B6C0DE0000000000000124 /* Embed Watch Content */,
 			);
 			buildRules = (
 			);
@@ -301,6 +361,7 @@
 				A0B6C0DE0000000000000052 /* PBXTargetDependency */,
 				A0B6C0DE000000000000007E /* PBXTargetDependency */,
 				A0B6C0DE0000000000000090 /* PBXTargetDependency */,
+				A0B6C0DE000000000000012A /* PBXTargetDependency */,
 			);
 			name = App;
 			packageProductDependencies = (
@@ -381,6 +442,23 @@
 			productReference = A0B6C0DE0000000000000088 /* PineLiveActivity.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		A0B6C0DE0000000000000123 /* PineWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A0B6C0DE0000000000000129 /* Build configuration list for PBXNativeTarget "PineWatch" */;
+			buildPhases = (
+				A0B6C0DE0000000000000127 /* Sources */,
+				A0B6C0DE0000000000000125 /* Frameworks */,
+				A0B6C0DE0000000000000126 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PineWatch;
+			productName = PineWatch;
+			productReference = A0B6C0DE0000000000000121 /* PineWatch.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -411,6 +489,10 @@
 						CreatedOnToolsVersion = 27.0;
 						ProvisioningStyle = Automatic;
 					};
+					A0B6C0DE0000000000000123 = {
+						CreatedOnToolsVersion = 27.0;
+						ProvisioningStyle = Automatic;
+					};
 				};
 			};
 			buildConfigurationList = 504EC2FF1FED79650016851F /* Build configuration list for PBXProject "App" */;
@@ -436,6 +518,7 @@
 				A0B6C0DE0000000000000079 /* PineNotifyService */,
 				A0B6C0DE000000000000008B /* PineLiveActivity */,
 				A0B6C0DE0000000000000017 /* AppTests */,
+				A0B6C0DE0000000000000123 /* PineWatch */,
 			);
 		};
 /* End PBXProject section */
@@ -486,6 +569,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A0B6C0DE0000000000000126 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A0B6C0DE0000000000000114 /* Assets.xcassets in Resources */,
+				A0B6C0DE0000000000000116 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -493,6 +585,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A0B6C0DE0000000000000117 /* WatchLink.swift in Sources */,
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */,
 				A0B6C0DE000000000000000B /* PinePlugin.swift in Sources */,
@@ -544,6 +637,17 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A0B6C0DE0000000000000127 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A0B6C0DE0000000000000111 /* Phone.swift in Sources */,
+				A0B6C0DE0000000000000112 /* PineWatchApp.swift in Sources */,
+				A0B6C0DE0000000000000113 /* Screens.swift in Sources */,
+				A0B6C0DE0000000000000130 /* Face.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -566,6 +670,11 @@
 			isa = PBXTargetDependency;
 			target = A0B6C0DE000000000000008B /* PineLiveActivity */;
 			targetProxy = A0B6C0DE000000000000008F /* PBXContainerItemProxy */;
+		};
+		A0B6C0DE000000000000012A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A0B6C0DE0000000000000123 /* PineWatch */;
+			targetProxy = A0B6C0DE0000000000000122 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -932,6 +1041,54 @@
 			};
 			name = Release;
 		};
+		A0B6C0DE000000000000012B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = PineWatch/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PINE_BUNDLE_ID).watchkitapp";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Debug;
+		};
+		A0B6C0DE000000000000012C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = PineWatch/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PINE_BUNDLE_ID).watchkitapp";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -985,6 +1142,15 @@
 			buildConfigurations = (
 				A0B6C0DE0000000000000091 /* Debug */,
 				A0B6C0DE0000000000000092 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A0B6C0DE0000000000000129 /* Build configuration list for PBXNativeTarget "PineWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A0B6C0DE000000000000012B /* Debug */,
+				A0B6C0DE000000000000012C /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
