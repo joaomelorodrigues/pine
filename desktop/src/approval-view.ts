@@ -89,11 +89,17 @@ export function resolveApprovalDetails(req: Pick<Approval, "tool" | "summary" | 
 	return { headline, ...(facts.length ? { facts } : {}), ...(more ? { more } : {}) };
 }
 
-/** Short single-line headline for closed batch rows, collapsed chat traces, and notifications. */
+/** What is asked, without the agent's own words: the command itself for bash. */
 export function approvalHeadline(req: Pick<Approval, "tool" | "summary" | "details">): string {
 	const d = resolveApprovalDetails(req);
 	if (req.tool === "bash" && d.code) return d.code.replace(/\s+/g, " ").trim();
 	return d.headline;
+}
+
+/** A request in one line, for where its card is not open: the agent's own sentence and whose it is, or else what is asked. */
+export function approvalLine(req: Pick<Approval, "agent" | "tool" | "summary" | "details">): string {
+	const { said } = resolveApprovalDetails(req);
+	return (said ? `${agentName(req.agent)}: ${said}` : approvalHeadline(req)).replace(/\s+/g, " ").trim();
 }
 
 /** The heading of an open request. An agent's own sentence stands under it, and here it is said whose it is. */

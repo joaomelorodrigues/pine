@@ -24,7 +24,7 @@ import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbP
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Printed } from "@/components/printed";
-import { approvalHeadline } from "./approval-view.ts";
+import { approvalHeadline, approvalLine } from "./approval-view.ts";
 import { ComposerDock } from "./ComposerDock.tsx";
 import { ComposerDockShell } from "@/components/composer-dock-shell";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -87,10 +87,9 @@ const TONE_ICON: Record<Tone, LucideIcon> = { muted: InfoIcon, warn: TriangleAle
 
 type RunStatus = "run" | "ok" | "fail" | "done" | "failed" | "cancelled";
 
-// Wrap decisions and explanations. Tool calls keep TraceTitle's single-line ellipsis.
+// Wrap explanations. Tool calls and settled approvals keep TraceTitle's single-line ellipsis.
 const TRACE_SUBJECT = "whitespace-normal wrap-anywhere";
 const TRACE_DETAIL = "col-start-2 row-start-2 min-w-0 wrap-anywhere text-muted-foreground";
-const TRACE_GRID = "grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-y-0.5";
 
 /** What Trace calls the state of a line: running, failed, or nothing to say. */
 const traceStatus = (status: RunStatus) => (status === "run" ? "running" : status === "fail" || status === "failed" ? "error" : undefined);
@@ -1009,47 +1008,24 @@ export function Entry({ entry, agent }: { entry: TranscriptEntry; agent: string 
 }
 
 /**
- * An approval or sign-in choice in the conversation transcript. While open, interactive approval/secret/choice
- * controls live in the bottom inline composer rail (`ComposerDock`), so the transcript shows only a calm
- * 1-line trace (or nothing for `isPick`). Once settled, it renders the settled `Trace` / `QuestionTrace`.
+ * An approval or sign-in choice in the conversation transcript, once it is settled: one line. While it is open its
+ * card above the composer (`ComposerDock`) says all of it, so the transcript has nothing.
  */
 function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 	const { req, state } = item;
+	if (state === "open") return null;
 	const question = isPick(req);
-	const typed = Boolean(req.inputs?.length);
-	if (question && (state === "allowed" || state === "denied")) return <QuestionTrace data-item="approval" data-state={state} question={req.summary} answer={item.answer} answered={state === "allowed"} by={item.by} />;
-	if (state !== "open") {
-		const head = state === "gone" ? "No longer open" : state === "allowed" ? "Allowed" : "Denied";
-		const about = state === "gone" ? "pine restarted, or the question timed out" : [item.by ? `(${item.by})` : "", item.always && req.remember ? `${req.remember} will not ask again in this conversation` : ""].filter(Boolean).join(" · ");
-		const headline = approvalHeadline(req);
-		const what = [head, question ? "" : req.tool, oneLine(headline)].filter(Boolean).join(" · ");
-		return (
-			<Trace data-item="approval" data-state={state}>
-				<TraceLine className="grid grid-cols-[1rem_minmax(0,1fr)] gap-y-0.5">
-					<TraceIcon>{state === "allowed" ? <CheckIcon /> : <XIcon />}</TraceIcon>
-					<TraceTitle className={cn(TRACE_SUBJECT, "select-text")} title={headline}>
-						{what}
-					</TraceTitle>
-					{about ? <TraceDescription className={cn(TRACE_DETAIL, "select-text")}>{about}</TraceDescription> : null}
-				</TraceLine>
-			</Trace>
-		);
-	}
-	if (question) return null;
-	const headline = approvalHeadline(req);
-	const what = [typed ? "Waiting for secret" : "Waiting for approval", req.tool, oneLine(headline)].filter(Boolean).join(" · ");
+	if (question && state !== "gone") return <QuestionTrace data-item="approval" data-state={state} question={req.summary} answer={item.answer} answered={state === "allowed"} by={item.by} />;
+	const head = state === "gone" ? "No longer open" : state === "allowed" ? "Allowed" : "Denied";
+	const about = state === "gone" ? "pine restarted, or the question timed out" : [item.by ? `(${item.by})` : "", item.always && req.remember ? `${req.remember} will not ask again in this conversation` : ""].filter(Boolean).join(" · ");
 	return (
 		<Trace data-item="approval" data-state={state}>
-			<TraceLine className={TRACE_GRID}>
-				<TraceIcon className="text-warn">
-					<TriangleAlertIcon />
-				</TraceIcon>
-				<TraceTitle className={cn(TRACE_SUBJECT, "select-text")} title={headline}>
-					{what}
+			<TraceLine className="grid grid-cols-[1rem_minmax(0,1fr)] gap-y-0.5">
+				<TraceIcon>{state === "allowed" ? <CheckIcon /> : <XIcon />}</TraceIcon>
+				<TraceTitle className="select-text" title={approvalHeadline(req)}>
+					{[head, question ? "" : req.tool, approvalLine(req)].filter(Boolean).join(" · ")}
 				</TraceTitle>
-				<Button variant="ghost" size="xs" data-action="review" onClick={() => store.ask(req.id)}>
-					Review
-				</Button>
+				{about ? <TraceDescription className={cn(TRACE_DETAIL, "select-text")}>{about}</TraceDescription> : null}
 			</TraceLine>
 		</Trace>
 	);
@@ -1774,7 +1750,7 @@ const ZERO_VERSION = () => 0;
  */
 const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, stickyAnchor, openQuestions, answer, answerV, absorbed, isRoom, seenReceipt, silentGroup, silentGroupSig }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; stickyAnchor?: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string }) {
 	const streamV = useSyncExternalStore(live ? tab.streamModel.subscribe : NOOP_SUBSCRIBE, live ? tab.streamModel.version : ZERO_VERSION);
-	if (item.t === "approval" && item.state === "open" && isPick(item.req)) return null;
+	if (item.t === "approval" && item.state === "open") return null;
 	return (
 		<ChatScrollItem messageId={String(item.id)} data-last-user-anchor={stickyAnchor ? "" : undefined}>
 			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} isRoom={isRoom} seenReceipt={seenReceipt} silentGroup={silentGroup} silentGroupSig={silentGroup ? `${silentGroupSig ?? silentGroup.sig}:${live ? streamV : 0}` : undefined} />

@@ -102,7 +102,7 @@ export const ToolCalls: Story = {
 	},
 };
 
-/** What the agent asks: an approval open, then an approval and a sign-in's choice as they were answered. */
+/** What the agent asks: an open approval, which only its card above the composer shows, then an approval and a sign-in's choice as they were answered. */
 export const Ask: Story = { args: { items: asks } };
 
 /** The questions a turn asked, in the conversation: one line each while their card is open above the composer, in full while folded (or card off in Settings), and one line again once answered (followed by the owner's message). */
