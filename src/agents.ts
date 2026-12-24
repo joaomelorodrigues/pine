@@ -328,7 +328,7 @@ export function cleanUiBrand(raw: unknown): UiBrand {
 }
 
 /** What lies behind an agent's conversations in the Pine app: one of the app's own backgrounds by name, or the owner's picture. */
-export type UiBackground = { preset: string } | { /** Names the picture's bytes, which are asked for on their own. */ picture: string; /** How much of the theme's background covers it, in percent. */ dim: number };
+export type UiBackground = { preset: string; /** For one that can be dimmed, once the owner did. */ dim?: number } | { /** Names the picture's bytes, which are asked for on their own. */ picture: string; /** How much of the theme's background covers it, in percent. */ dim: number };
 
 /** The picture of an agent's background as it is stored: a raster picture as a `data:` URL (no SVG, which can carry more than a picture). */
 const BACKGROUND_PICTURE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
@@ -4583,7 +4583,7 @@ export class AgentManager {
 		return { picture: this.kv.get<string | null>(`background-picture:${agent}`) ?? null };
 	}
 
-	/** Saves an agent's background (nothing in it: none) and notifies connected UIs so other devices follow. `dim` alone keeps the picture. */
+	/** Saves an agent's background (nothing in it: none) and notifies connected UIs so other devices follow. `dim` alone keeps the background. */
 	saveUiBackground(agent: string, raw: { preset?: unknown; picture?: unknown; dim?: unknown }): { background: UiBackground | null } {
 		if (!this.cfg.agents[agent]) throw new Error(`unknown agent "${agent}"`);
 		const now = this.kv.get<UiBackground | null>(`background:${agent}`);
@@ -4594,9 +4594,9 @@ export class AgentManager {
 			next = { picture: createHash("sha256").update(raw.picture).digest("hex").slice(0, 16), dim: dim ?? 50 };
 		} else if (raw.preset !== undefined) {
 			if (typeof raw.preset !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(raw.preset)) throw new Error("preset is the name of one of the app's backgrounds, in lowercase letters");
-			next = { preset: raw.preset };
+			next = { preset: raw.preset, ...(dim !== undefined ? { dim } : {}) };
 		} else if (dim !== undefined) {
-			if (!now || !("picture" in now)) throw new Error("dim is for a picture, and this agent has none");
+			if (!now) throw new Error("dim is for a background, and this agent has none");
 			next = { ...now, dim };
 		}
 		// The bytes go with the background they belong to: nothing is left behind when another is chosen.

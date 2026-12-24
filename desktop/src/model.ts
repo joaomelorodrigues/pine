@@ -3138,10 +3138,10 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Shows a picture dimmed while the slider moves; `setBackground` saves it. */
+	/** Shows a picture or a scene dimmed while the slider moves; `setBackground` saves it. */
 	previewBackgroundDim(agent: string, dim: number): void {
 		const now = this.chatBackgrounds[agent];
-		if (!now || !("picture" in now)) return;
+		if (!now) return;
 		this.chatBackgrounds = { ...this.chatBackgrounds, [agent]: { ...now, dim } };
 		this.touch();
 	}

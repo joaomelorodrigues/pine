@@ -4,9 +4,10 @@
 // any theme and need no files.
 import type { CSSProperties } from "react";
 import { FACES } from "@/components/agent-face";
+import { SCENES } from "./scenes.ts";
 import { isHex } from "./theme.ts";
 
-export type Background = { preset: string } | { /** Names the picture's bytes. */ picture: string; /** How much of the theme's background covers it, in percent. */ dim: number };
+export type Background = { preset: string; /** For a scene. */ dim?: number } | { /** Names the picture's bytes. */ picture: string; /** How much of the theme's background covers it, in percent. */ dim: number };
 
 export const MAX_DIM = 90;
 const MAX_PICTURE = 900_000;
@@ -53,6 +54,12 @@ export const PRESETS: ReadonlyArray<{ id: string; name: string; /** Thin and sma
 	{ id: "dots", name: "Dots", fine: true, layers: [{ backgroundImage: `radial-gradient(${ink(14)} 1.2px, transparent 1.6px)`, backgroundSize: "22px 22px" }] },
 	{ id: "grid", name: "Grid", fine: true, layers: [{ backgroundImage: `linear-gradient(${ink(6)} 1px, transparent 1px), linear-gradient(90deg, ${ink(6)} 1px, transparent 1px)`, backgroundSize: "28px 28px" }] },
 ];
+
+/** How much a scene is dimmed until the owner says otherwise, in percent. */
+export const SCENE_DIM = 20;
+export const isScene = (id: string): boolean => SCENES.some((s) => s.id === id);
+/** How much a background is dimmed; nothing for one that has no such thing. */
+export const dimOf = (b: Background | undefined): number | undefined => (!b ? undefined : "picture" in b ? b.dim : isScene(b.preset) ? (b.dim ?? SCENE_DIM) : undefined);
 
 /** The color a background is tinted with: the agent's, or the theme's for one that has none or a grey. */
 export function tintOf(color: string | undefined): string {

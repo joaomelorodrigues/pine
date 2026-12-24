@@ -185,7 +185,8 @@ for you across connected machines.
   WebKit/iOS). Scrolling up locks position and shows a jump-to-bottom button.
 - **Chat background**: **Chat background…** in a chat's **···** menu or an agent's menu, or **Settings > Agents >
   [agent] > Overview**. Pick one of Pine's (Forest, Hills, Waves, Stars, Aurora, Dusk, Dots, Grid), drawn in the
-  theme's and the agent's colors, or a picture of your own, with **Dim** for how much it fades. One for each agent,
+  theme's and the agent's colors, one of its 12 **Scenes** (flat landscapes such as Northern lights, Balloons and Sailing),
+  or a picture of your own. **Dim** sets how much a scene or a picture fades. One for each agent,
   the same on every app connected to this pine. The picture is made smaller and kept with pine's data; it goes when
   another background is chosen or the agent is removed.
 - **Date and time**: **Settings > General > Appearance > Date and time on messages** (`ui.messageTimes`, off by

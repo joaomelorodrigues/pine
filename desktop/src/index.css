@@ -1808,8 +1808,8 @@ button.group\/tile:enabled:active > [data-slot="card"],
 	background-color: color-mix(in srgb, var(--input) 30%, var(--bg));
 }
 
-/* Text outside a bubble has no surface of its own: on the owner's picture, whatever it shows, it gets one. */
-[data-slot="conversation"][data-background="picture"] :is([data-slot="trace"], [data-slot="marker"], [data-slot="message-header"], [data-slot="message-footer"], [data-slot="composer-footer-bar"], [data-slot="message-content"] + [data-part="actions"], [data-slot="bubble"] + [data-part="actions"]) {
+/* Text outside a bubble has no surface of its own: on a scene or the owner's picture, whatever it shows, it gets one. */
+[data-slot="conversation"][data-background="picture"] :is([data-slot="trace"], [data-slot="marker"], [data-slot="message-header"], [data-slot="message-footer"], [data-slot="composer-footer-bar"], [data-part="actions"]) {
 	--surface-of-text: color-mix(in srgb, var(--bg) 78%, transparent);
 	background-color: var(--surface-of-text);
 	border-radius: var(--radius-sm);

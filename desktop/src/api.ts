@@ -1813,7 +1813,7 @@ export interface BrowserState {
 	visited?: string[];
 }
 
-/** What the owner chose behind an agent's conversations: nothing in it for none, `dim` alone to keep the picture. */
+/** What the owner chose behind an agent's conversations: nothing in it for none, `dim` alone to keep the background. */
 export type BackgroundChange = { preset?: string; picture?: string; dim?: number };
 
 export const media = {
