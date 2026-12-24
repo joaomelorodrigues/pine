@@ -57,7 +57,16 @@ export interface Now {
 const ENDED = ["done", "failed", "cancelled"];
 const ended = (w: ViewWork) => ENDED.includes(w.doing);
 
+/** What the owner calls each agent, by its id, as the last state said it. */
+const called = new Map<string, string>();
+const nameOf = (id: string) => called.get(id) ?? id;
+const callThem = (agents: ViewAgent[]) => {
+	called.clear();
+	for (const a of agents) if (a.name) called.set(a.id, a.name);
+};
+
 export function nowOf(s: ViewState): Now {
+	callThem(s.agents);
 	const running = s.work.filter((w) => !ended(w)).sort((a, b) => a.started - b.started);
 	const working = new Map<string, ViewWork[]>();
 	for (const job of running) {
@@ -167,7 +176,7 @@ export function toolSay(tool: string | undefined, mcp?: string): { sign: Sign; t
 
 /** What a piece of work is doing, for its bubble: no words of its own, only what the state says. */
 export function sayOf(w: ViewWork, s: Now, now: number): Say {
-	const note = w.from.k === "agent" && !w.copy ? `for ${w.from.id}` : w.round ? `goal, round ${w.round}` : w.held && w.mode ? `limited to ${w.mode} mode` : undefined;
+	const note = w.from.k === "agent" && !w.copy ? `for ${nameOf(w.from.id)}` : w.round ? `goal, round ${w.round}` : w.held && w.mode ? `limited to ${w.mode} mode` : undefined;
 	// The board its sub-agents work through counts like a list of steps: a pip for each task, lit when it is done.
 	const board = !w.copy && w.conversation !== undefined ? s.boards.find((b) => b.scope === "conversation" && b.agent === w.agent && b.conversation === w.conversation && b.open + b.taken + b.blocked > 0) : undefined;
 	const tasks = board ? board.open + board.taken + board.done + board.failed + board.blocked : 0;
@@ -179,7 +188,7 @@ export function sayOf(w: ViewWork, s: Now, now: number): Say {
 	if (w.doing === "waiting") {
 		const on = w.waitingOn.map((id) => s.work.get(id)).filter((x): x is ViewWork => Boolean(x && !ended(x)));
 		const copies = on.filter((x) => x.copy).length;
-		const others = [...new Set(on.filter((x) => !x.copy).map((x) => x.agent))];
+		const others = [...new Set(on.filter((x) => !x.copy).map((x) => nameOf(x.agent)))];
 		const who = [...others, ...(copies ? [copies === 1 ? "a sub-agent" : `${copies} sub-agents`] : [])];
 		return { sign: "wait", text: who.length ? `waiting for ${who.join(", ")}`.slice(0, 38) : "waiting", color: HUE.wait, ...more };
 	}
@@ -4071,12 +4080,12 @@ export default defineView((host: ViewHost) => {
 				li.dataset.agent = a.id;
 				const mine = s.working.get(a.id) ?? [];
 				const has = [a.mcp.length ? `MCP servers: ${a.mcp.join(", ")}` : "", a.skills.length ? `skills: ${a.skills.join(", ")}` : "", a.schedules.length ? `schedules: ${a.schedules.join(", ")}` : "", a.conversations?.length > 1 ? `${a.conversations.length} conversations, ${a.conversations.filter((c) => c.branchOf !== undefined).length} of them branches` : "", ...s.boards.filter((b) => b.agent === a.id && b.open + b.taken + b.blocked > 0).map((b) => `a board with ${b.done} of ${b.open + b.taken + b.done + b.failed + b.blocked} tasks done${b.blocked ? `, ${b.blocked} waiting for your answer` : ""}`)].filter(Boolean).join("; ");
-				li.textContent = `${a.id}, ${a.mode} mode${a.main ? ", the main agent, under the roof" : ""}: ${mine.length ? `${mine.length} task${mine.length === 1 ? "" : "s"} running` : "idle"}${has ? `. ${has}` : ""}`;
+				li.textContent = `${nameOf(a.id)}, ${a.mode} mode${a.main ? ", the main agent, under the roof" : ""}: ${mine.length ? `${mine.length} task${mine.length === 1 ? "" : "s"} running` : "idle"}${has ? `. ${has}` : ""}`;
 				const ul = document.createElement("ul");
 				for (const w of mine) {
 					const item = document.createElement("li");
 					item.dataset.work = String(w.id);
-					item.textContent = `${w.copy ? "sub-agent, " : ""}from ${w.from.k === "agent" ? w.from.id : w.from.k === "source" ? w.from.name : w.from.k}, ${doingOf(w)}${w.steps ? `, step ${w.steps.done} of ${w.steps.total}` : ""}${w.branch ? ", in a branch" : ""}${w.worktree ? ", in a worktree" : ""}${w.held && w.mode ? `, limited to ${w.mode} mode` : ""}${w.outside ? ", read outside content" : ""}`;
+					item.textContent = `${w.copy ? "sub-agent, " : ""}from ${w.from.k === "agent" ? nameOf(w.from.id) : w.from.k === "source" ? w.from.name : w.from.k}, ${doingOf(w)}${w.steps ? `, step ${w.steps.done} of ${w.steps.total}` : ""}${w.branch ? ", in a branch" : ""}${w.worktree ? ", in a worktree" : ""}${w.held && w.mode ? `, limited to ${w.mode} mode` : ""}${w.outside ? ", read outside content" : ""}`;
 					ul.append(item);
 				}
 				li.append(ul);
@@ -4100,8 +4109,8 @@ export default defineView((host: ViewHost) => {
 		if (hover.k === "work") {
 			const w = s.work.get(hover.id);
 			if (!w) return [];
-			const more = [w.from.k === "agent" ? `for ${w.from.id}` : w.from.k === "source" ? `triggered by ${w.from.name}` : w.from.k === "clock" ? `triggered by ${w.from.name ?? "a schedule"}` : w.from.k === "you" ? "for you" : "", w.steps ? `step ${w.steps.done} of ${w.steps.total}` : "", w.round ? `goal, round ${w.round}` : "", w.branch ? "in a branch" : "", w.worktree ? "in a worktree" : "", w.held && w.mode ? `limited to ${w.mode} mode` : "", w.outside ? "read outside content" : "", `${Math.max(0, Math.round((now - w.started) / 1000))}s`, w.tools ? `${w.tools} tool call${w.tools === 1 ? "" : "s"}` : ""].filter(Boolean);
-			return [`${w.agent}${w.copy ? " (sub-agent)" : ""}: ${doingOf(w)}`, ...wrap(more.join(" · "), 190)];
+			const more = [w.from.k === "agent" ? `for ${nameOf(w.from.id)}` : w.from.k === "source" ? `triggered by ${w.from.name}` : w.from.k === "clock" ? `triggered by ${w.from.name ?? "a schedule"}` : w.from.k === "you" ? "for you" : "", w.steps ? `step ${w.steps.done} of ${w.steps.total}` : "", w.round ? `goal, round ${w.round}` : "", w.branch ? "in a branch" : "", w.worktree ? "in a worktree" : "", w.held && w.mode ? `limited to ${w.mode} mode` : "", w.outside ? "read outside content" : "", `${Math.max(0, Math.round((now - w.started) / 1000))}s`, w.tools ? `${w.tools} tool call${w.tools === 1 ? "" : "s"}` : ""].filter(Boolean);
+			return [`${nameOf(w.agent)}${w.copy ? " (sub-agent)" : ""}: ${doingOf(w)}`, ...wrap(more.join(" · "), 190)];
 		}
 		if (hover.k === "port") {
 			const p = s.input.get(hover.id);
@@ -4109,7 +4118,7 @@ export default defineView((host: ViewHost) => {
 			if (p.kind === "you") return ["you: your messages go up the tube,", "and the answers come back down"];
 			if (p.kind === "clock") {
 				const next = s.schedules.filter((x) => x.next !== undefined).slice(0, 3);
-				return [`${s.schedules.length} schedule${s.schedules.length === 1 ? "" : "s"}`, ...next.map((x) => `${x.name}${x.agent ? ` triggers ${x.agent}` : ""} ${untilText(x.next! - now)}`)];
+				return [`${s.schedules.length} schedule${s.schedules.length === 1 ? "" : "s"}`, ...next.map((x) => `${x.name}${x.agent ? ` triggers ${nameOf(x.agent)}` : ""} ${untilText(x.next! - now)}`)];
 			}
 			return [`${p.name}${p.type ? ` (${p.type})` : ""}: ${p.count} event${p.count === 1 ? "" : "s"}${p.failing ? " · not running" : ""}`, ...(p.agents?.length ? wrap(`triggers ${p.agents.join(", ")}`, 190) : [])];
 		}
@@ -4140,7 +4149,7 @@ export default defineView((host: ViewHost) => {
 			return wrap(`${c.length} conversation${c.length === 1 ? "" : "s"}${br ? `, ${br} branch${br === 1 ? "" : "es"}` : ""}${wt ? `, ${wt} in a worktree` : ""}${goal ? `, ${goal} with a goal` : ""}`, 190);
 		}
 		const mine = s.working.get(a.id)?.length ?? 0;
-		return [`${a.id} · ${a.mode} mode${a.main ? " · the main agent" : ""}`, mine ? `${mine} task${mine === 1 ? "" : "s"} running` : "idle", ...(a.sources.length ? wrap(`listens to ${a.sources.join(", ")}`, 190) : [])];
+		return [`${nameOf(a.id)} · ${a.mode} mode${a.main ? " · the main agent" : ""}`, mine ? `${mine} task${mine === 1 ? "" : "s"} running` : "idle", ...(a.sources.length ? wrap(`listens to ${a.sources.join(", ")}`, 190) : [])];
 	};
 
 	let id = 0;

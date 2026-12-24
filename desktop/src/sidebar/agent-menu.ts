@@ -1,10 +1,11 @@
 import { type MenuEntry } from "@/components/page-menu";
 import type { AgentInfo } from "../api.ts";
 import { store } from "../model.ts";
+import { agentName } from "../agent-names.ts";
 
 /** Asks for a folder and opens the unified lazy draft pre-filled with that folder and agent. */
 export async function pickFolder(agent?: string): Promise<void> {
-	const dir = await store.chooseFolder(agent ? `Choose a folder for a conversation with ${agent}` : "Choose a folder for a conversation");
+	const dir = await store.chooseFolder(agent ? `Choose a folder for a conversation with ${agentName(agent)}` : "Choose a folder for a conversation");
 	if (dir) await store.openDraft({ ...(agent ? { agent } : {}), folder: dir });
 }
 
@@ -14,14 +15,14 @@ export async function pickFolder(agent?: string): Promise<void> {
 export function agentItems(a: AgentInfo, inline = false): MenuEntry[] {
 	if (store.isPeerTarget(a.id)) {
 		return [
-			{ id: "new", label: inline ? "New conversation" : `New Conversation with ${a.id}` },
+			{ id: "new", label: inline ? "New conversation" : `New Conversation with ${agentName(a.id)}` },
 			{ id: "sep-own", label: "", separator: true },
 			{ id: "peers", label: "Manage in Pair…" },
 		];
 	}
 	const items: MenuEntry[] = [
-		{ id: "new", label: inline ? "New conversation" : `New Conversation with ${a.id}` },
-		{ id: "folder", label: inline ? "Open a folder…" : `Open a Folder with ${a.id}…` },
+		{ id: "new", label: inline ? "New conversation" : `New Conversation with ${agentName(a.id)}` },
+		{ id: "folder", label: inline ? "Open a folder…" : `Open a Folder with ${agentName(a.id)}…` },
 	];
 	if (a.subscriptions || a.schedules) {
 		const action = a.subscriptionsPaused ? "Resume" : "Pause";
@@ -40,7 +41,7 @@ export function agentItems(a: AgentInfo, inline = false): MenuEntry[] {
 		{ id: "notify", label: notify },
 		{ id: "settings", label: inline ? "Agent settings…" : "Agent Settings…" },
 	);
-	if (!a.main) items.push({ id: "sep-remove", label: "", separator: true }, { id: "remove", label: `Remove ${a.id}…`, danger: true });
+	if (!a.main) items.push({ id: "sep-remove", label: "", separator: true }, { id: "remove", label: `Remove ${agentName(a.id)}…`, danger: true });
 	return items;
 }
 

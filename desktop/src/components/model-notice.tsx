@@ -1,6 +1,7 @@
 import { TriangleAlertIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { agentName } from "../agent-names.ts";
 
 /**
  * What pine says wherever an agent cannot answer for want of a model that answers: on its card at the top of a
@@ -29,11 +30,11 @@ export function ModelNotice({ agent, model, problem, retry, onSetup, actionLabel
 				{model ? (
 					/\bwhich is hidden\.$/.test(problem) ? (
 						<>
-							<b>{agent}</b> uses a hidden provider: {problem} Unhide it in Settings › Models or choose another model.
+							<b>{agentName(agent)}</b> uses a hidden provider: {problem} Unhide it in Settings › Models or choose another model.
 						</>
 					) : (
 						<>
-							<b>{agent}</b> cannot answer: {problem} Sign in to the model's provider, install an agent CLI, add your own model server, or choose another model.
+							<b>{agentName(agent)}</b> cannot answer: {problem} Sign in to the model's provider, install an agent CLI, add your own model server, or choose another model.
 						</>
 					)
 				) : (

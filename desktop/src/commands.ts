@@ -4,6 +4,7 @@ import { api } from "./api.ts";
 import { isPick, store, type Tab } from "./model.ts";
 import { canShareText, shareConversation } from "./share.ts";
 import { ago, errText, MODES, oneLine, plural, REASONING, short } from "./text.ts";
+import { agentName } from "./agent-names.ts";
 
 export interface Command {
 	name: string;
@@ -43,7 +44,7 @@ export const COMMANDS: Command[] = [
 			if (!t) return;
 			if (args.trim()) return store.openTab(t.agent, args.trim());
 			const list = await api.sessions(t.agent).catch(() => []);
-			const session = await store.pick({ title: `Conversations with ${t.agent}`, items: list.map((s) => ({ value: s.session, label: `${s.pinned ? "★ " : ""}${store.titleOf(t.agent, s.session)}`, about: `${plural(s.tasks, "message")} · ${ago(s.last)}${s.folder ? ` · ${s.folder}` : ""}` })), current: t.session, placeholder: "Search conversations" });
+			const session = await store.pick({ title: `Conversations with ${agentName(t.agent)}`, items: list.map((s) => ({ value: s.session, label: `${s.pinned ? "★ " : ""}${store.titleOf(t.agent, s.session)}`, about: `${plural(s.tasks, "message")} · ${ago(s.last)}${s.folder ? ` · ${s.folder}` : ""}` })), current: t.session, placeholder: "Search conversations" });
 			if (session) await store.openTab(t.agent, session);
 		},
 	},
@@ -224,7 +225,7 @@ export const COMMANDS: Command[] = [
 			try {
 				if (scope === "global") await api.subscribeAll(source, { note });
 				else await api.subscribe(t.agent, source, { note, session: scope === "agent" ? "main" : t.session });
-				t.note(scope === "global" ? `All agents are subscribed to ${source}.` : `${scope === "agent" || t.session === "main" ? `${t.agent} is` : "This conversation is"} subscribed to ${source}${scope === "local" && t.session !== "main" ? "; the subscription ends when this tab is closed" : ""}.`);
+				t.note(scope === "global" ? `All agents are subscribed to ${source}.` : `${scope === "agent" || t.session === "main" ? `${agentName(t.agent)} is` : "This conversation is"} subscribed to ${source}${scope === "local" && t.session !== "main" ? "; the subscription ends when this tab is closed" : ""}.`);
 			} catch (e) {
 				t.note(`Not subscribed: ${errText(e)}`, "bad");
 			}
@@ -261,7 +262,7 @@ export const COMMANDS: Command[] = [
 			if (!t) return;
 			const list = await store.attempt(() => api.tasks(t.agent, 15));
 			if (!list) return;
-			const id = await store.pick({ title: `Recent tasks for ${t.agent}`, items: list.map((x) => ({ value: String(x.id), label: `#${x.id} ${x.status}`, about: `${x.kind} · ${x.session} · ${short(oneLine(x.meta?.label ?? x.prompt), 80)}` })), placeholder: "Search tasks" });
+			const id = await store.pick({ title: `Recent tasks for ${agentName(t.agent)}`, items: list.map((x) => ({ value: String(x.id), label: `#${x.id} ${x.status}`, about: `${x.kind} · ${x.session} · ${short(oneLine(x.meta?.label ?? x.prompt), 80)}` })), placeholder: "Search tasks" });
 			if (id) await store.openTask(Number(id));
 		},
 	},

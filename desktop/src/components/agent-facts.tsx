@@ -4,6 +4,7 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { Badge } from "@/components/ui/badge";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { MODES } from "../text.ts";
+import { agentName } from "../agent-names.ts";
 
 /** What of an agent the badges say. */
 export interface AgentFactsOf {
@@ -16,7 +17,7 @@ export interface AgentFactsOf {
 
 /** Whom an agent delegates to, in words: "*" is every agent but the main one, which is a choice of its own. */
 export const delegatesTo = (agent: Pick<AgentFactsOf, "main" | "delegates">, mainId?: string) =>
-	agent.delegates.includes("*") ? (agent.main ? "all other agents" : `all agents except ${mainId ?? "the main one"}`) : agent.delegates.join(", ");
+	agent.delegates.includes("*") ? (agent.main ? "all other agents" : `all agents except ${mainId ? agentName(mainId) : "the main one"}`) : agent.delegates.map(agentName).join(", ");
 
 /**
  * What an agent runs on and may do, as badges: its model, how long it reasons, its mode and what that
@@ -30,7 +31,7 @@ export function AgentFacts({ agent, mainId, pick }: { agent: AgentFactsOf; /** T
 	const wide = agent.mode === "auto" || agent.mode === "bypass";
 	const manyDelegates = !agent.delegates.includes("*") && agent.delegates.length > 4;
 	const delegatesLabel = manyDelegates ? `${agent.delegates.slice(0, 3).join(", ")} +${agent.delegates.length - 3}` : delegatesTo(agent, mainId);
-	const delegatesAbout = manyDelegates ? `Agents this agent can delegate to: ${agent.delegates.join(", ")}` : "Agents this agent can delegate to";
+	const delegatesAbout = manyDelegates ? `Agents this agent can delegate to: ${agent.delegates.map(agentName).join(", ")}` : "Agents this agent can delegate to";
 	const fact = (about: ReactNode, onPick: (() => void) | undefined, children: ReactNode) => (
 		<HoverTooltip>
 			<TooltipTrigger render={<Badge variant="outline" data-slot="agent-fact" className="max-w-full" render={onPick ? <button type="button" onClick={onPick} /> : undefined} />}>{children}</TooltipTrigger>

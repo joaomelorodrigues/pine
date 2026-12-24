@@ -44,17 +44,19 @@ class WatchDesk(
 
 	private fun home(): JSONObject {
 		val order = (get("/ui/sidebar") as? JSONObject)?.optJSONArray("agentOrder")?.let { a -> (0 until a.length()).map { a.opt(it) } } ?: emptyList()
+		val listed = objects(get("/agents"))
+		val names = listed.mapNotNull { a -> a.text("id")?.let { id -> a.text("name")?.let { id to it } } }.toMap()
 		val busy = objects(get("/tasks?status=running&limit=100")).map { it.optString("agent") }.toSet()
 		// The main agent first, then in the owner's order, as the app lists them.
-		val agents = objects(get("/agents")).sortedBy { a ->
+		val agents = listed.sortedBy { a ->
 			if (a.optBoolean("main", false)) -1 else order.indexOf(a.text("id")).let { if (it < 0) Int.MAX_VALUE else it }
 		}.mapNotNull { a ->
 			val id = a.text("id") ?: return@mapNotNull null
-			JSONObject().put("id", id).put("busy", id in busy).put("face", faceOf(id, a.optBoolean("main", false), a.text("shape"))).also { out -> a.text("color")?.let { out.put("color", it) } }
+			JSONObject().put("id", id).put("busy", id in busy).put("face", faceOf(id, a.optBoolean("main", false), a.text("shape"))).also { out -> a.text("color")?.let { out.put("color", it) }; names[id]?.let { out.put("name", it) } }
 		}
 		val approvals = objects(get("/approvals")).mapNotNull(::approval)
 		val questions = objects(get("/questions?status=open&limit=20")).mapNotNull(::question)
-		return JSONObject().put("agents", JSONArray(agents)).put("asks", JSONArray(approvals + questions))
+		return JSONObject().put("agents", JSONArray(agents)).put("asks", JSONArray((approvals + questions).onEach { ask -> names[ask.getString("agent")]?.let { ask.put("name", it) } }))
 	}
 
 	/** What the owner calls the app and its logo (Settings > General > Appearance > Branding). */

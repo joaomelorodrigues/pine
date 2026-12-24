@@ -21,6 +21,7 @@ import { StatusMark } from "@/components/status-mark";
 import { AgentsSkeleton, ChatRow, conversationItems, conversationPicked, Title } from "./rows.tsx";
 import { useReorder } from "./reorder.ts";
 import { SidebarSearchTrigger } from "./search.tsx";
+import { agentName } from "../agent-names.ts";
 
 /** What the plus of the list starts. */
 export function NewItems() {
@@ -80,14 +81,14 @@ async function menu(a: AgentInfo, closed: () => void): Promise<void> {
 	if (picked === "no-section") return s.moveToSection(a.id, undefined);
 	if (picked?.startsWith("section:")) return s.moveToSection(a.id, picked.slice("section:".length));
 	if (picked === "new-section") {
-		const name = await s.pick({ title: `New section with ${a.id}`, items: [], free: true, placeholder: "Section name" });
+		const name = await s.pick({ title: `New section with ${agentName(a.id)}`, items: [], free: true, placeholder: "Section name" });
 		if (name?.trim()) s.moveToSection(a.id, name.trim());
 		return;
 	}
 	// A pinned agent has no line to type a name in.
 	if (picked === "rename" && pin) {
-		const to = await s.pick({ title: `Rename ${a.id}`, items: [], free: true, placeholder: "New name" });
-		if (to?.trim()) await s.renameAgent(a.id, to.trim());
+		const to = await s.pick({ title: `Rename ${agentName(a.id)}`, items: [], free: true, placeholder: "New name" });
+		if (to?.trim()) await s.nameAgent(a.id, to);
 		return;
 	}
 	await agentPicked(a, picked);
@@ -171,7 +172,7 @@ function ChatsToggle({ a, className }: { a: AgentInfo; className?: string }) {
 			size="icon-xs"
 			data-action="chats"
 			aria-expanded={open}
-			aria-label={`Conversations of ${a.id}`}
+			aria-label={`Conversations of ${agentName(a.id)}`}
 			className={cn("absolute text-faint hover:text-foreground aria-expanded:bg-transparent max-md:rounded-full", className)}
 			onClick={() => store.toggleChats(a.id)}
 		>
@@ -183,7 +184,7 @@ function ChatsToggle({ a, className }: { a: AgentInfo; className?: string }) {
 /** Starts a conversation with an agent, beside its `ChatsToggle`. */
 function NewChat({ a, className }: { a: AgentInfo; className?: string }) {
 	return (
-		<Button variant="ghost" size="icon-xs" data-action="start-chat" title="New conversation" aria-label={`New conversation with ${a.id}`} className={cn("absolute text-faint hover:text-foreground max-md:rounded-full", className)} onClick={() => void store.openDraft({ agent: a.id })}>
+		<Button variant="ghost" size="icon-xs" data-action="start-chat" title="New conversation" aria-label={`New conversation with ${agentName(a.id)}`} className={cn("absolute text-faint hover:text-foreground max-md:rounded-full", className)} onClick={() => void store.openDraft({ agent: a.id })}>
 			<PlusIcon />
 		</Button>
 	);
@@ -256,13 +257,13 @@ function PinnedAgent({ a, row }: { a: AgentInfo; row: AgentInfo[] }) {
 			data-slot="agent-pin"
 			data-agent={a.id}
 			aria-current={on || undefined}
-			aria-label={says ? `${a.id}, ${says}` : a.id}
+			aria-label={says ? `${agentName(a.id)}, ${says}` : agentName(a.id)}
 			className={cn("h-auto w-20 flex-col gap-1.5 px-1 py-2 font-normal max-md:w-32 max-md:gap-2.5", on && "md:bg-sidebar-accent md:text-sidebar-accent-foreground", mark)}
 			onClick={open}
 			onContextMenu={onContextMenu}
 		>
 			<Face a={a} size="xl" last={latest?.last} />
-			<span className="w-full truncate px-4 text-xs max-md:px-8 max-md:text-base">{a.id}</span>
+			<span className="w-full truncate px-4 text-xs max-md:px-8 max-md:text-base">{agentName(a.id)}</span>
 		</Button>
 		<NewChat a={a} className="bottom-1.5 left-0 size-5 max-md:bottom-0 max-md:size-10" />
 		<ChatsToggle a={a} className="right-0 bottom-1.5 size-5 max-md:bottom-0 max-md:size-10" />
@@ -283,7 +284,7 @@ function AgentLine({ a, row }: { a: AgentInfo; row: AgentInfo[] }) {
 		return (
 			<SidebarMenuItem className="flex h-14 items-center gap-2.5 px-2">
 				<Face a={a} size="lg" />
-				<AgentNameInput id={a.id} className="h-8" onDone={(to) => (s.doneEditingAgent(), to && void s.renameAgent(a.id, to))} />
+				<AgentNameInput id={a.id} agents={s.agents} className="h-8" onDone={(name) => (s.doneEditingAgent(), name !== undefined && void s.nameAgent(a.id, name))} />
 			</SidebarMenuItem>
 		);
 	}
@@ -301,7 +302,7 @@ function AgentLine({ a, row }: { a: AgentInfo; row: AgentInfo[] }) {
 			>
 				<Face a={a} size="lg" last={latest?.last} />
 				<span className="flex min-w-0 flex-1 flex-col">
-					<span className="truncate font-medium text-foreground max-md:text-[17px] max-md:leading-6">{a.id}</span>
+					<span className="truncate font-medium text-foreground max-md:text-[17px] max-md:leading-6">{agentName(a.id)}</span>
 					<span className={cn("truncate text-xs font-normal text-muted-foreground max-md:text-[15px] max-md:leading-5", line.tone)}>{line.text}</span>
 				</span>
 			</SidebarMenuButton>
@@ -367,7 +368,7 @@ export function AgentListBody() {
 			{pinned.length ? <div className="flex flex-wrap justify-center gap-1 px-2 pb-1">{pinned.map((a) => <PinnedAgent key={a.id} a={a} row={pinned} />)}</div> : null}
 			{pinned.filter((a) => s.openChats.has(a.id)).map((a) => (
 				<SidebarGroup key={a.id} className="py-1">
-					{pinned.length > 1 ? <SidebarGroupLabel>{a.id}</SidebarGroupLabel> : null}
+					{pinned.length > 1 ? <SidebarGroupLabel>{agentName(a.id)}</SidebarGroupLabel> : null}
 					<SidebarMenu><SidebarMenuItem><AgentChats a={a} /></SidebarMenuItem></SidebarMenu>
 				</SidebarGroup>
 			))}
@@ -401,7 +402,7 @@ export function ConversationTitle({ item, front, noDrag }: { item: string; front
 			onContextMenu={(e) => (e.preventDefault(), c && void contextMenu(conversationItems(c, a.id)).then((picked) => conversationPicked(a.id, c, picked)))}
 		>
 			<AgentAvatar agent={a} size="xs" />
-			<span className="max-w-1/2 shrink-0 truncate">{a.id}</span>
+			<span className="max-w-1/2 shrink-0 truncate">{agentName(a.id)}</span>
 			<span className="min-w-0 truncate font-normal text-muted-foreground"><Title agent={a.id} session={tab.session} /></span>
 		</Button>
 	);

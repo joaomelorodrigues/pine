@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { calledOf } from "./agent-name.ts";
 import { type AgentConfig, AVATAR_SHAPES, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegateTargets, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownBoardEvent, ownListens, ownText, parsePeerTarget, PINE_ROOT, purposeOf, RESERVED_TOPICS, sessionDesignsDir, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
 import { checkNewAgent, createAgent } from "./agent-admin.ts";
 import { addRoute, AGENT_TOOLS, type AgentChange, applyAgentChange, applySetting, checkAgentChange, checkAgentId, checkRoute, checkSetting, CLEANUP_TITLES, cleanupValue, clearBrokenMainModel, dropRoute, namedBy, planModelAdd, planModelChange, planModelRemove, routesText, SETTINGS, settingsText, settleModel } from "./admin.ts";
@@ -700,7 +701,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 	const mayDelegate = isMain && live.trust === "owner" && !profile.leaf && agent.delegates.length > 0;
 	const hasRemoteDelegates = !profile.leaf && (manager.peers?.hasConfiguredRemoteDelegates(agent, live.trust) ?? false);
 	if (profile.delegates.length || mayDelegate || hasRemoteDelegates) {
-		const roster = profile.delegates.map((id) => `${id} (${purposeOf(cfg.agents[id]) || "no purpose given"})`).join("; ") || "none yet";
+		const roster = profile.delegates.map((id) => `${id}${calledOf(cfg.agents[id])} (${purposeOf(cfg.agents[id]) || "no purpose given"})`).join("; ") || "none yet";
 		tools.push(
 			defineTool({
 				name: "delegate",
@@ -3025,7 +3026,8 @@ ${found.description}`,
 					label: "Create agent",
 					description: `Create a new agent, when your owner asks for one: an agent with a separate job, workspace and instructions (for example a researcher, a home agent, a bookkeeper). Never for sub-agents, also "new sub-agents": those are copies of an agent for one task, started with subagent by the agent that is to have them, and nothing is created for them. Only you, the main agent, can do this. Your owner sees what you propose and confirms it. The agent exists at once, without a restart: your owner can open it in the terminal UI, and you can hand it work with delegate. Existing agents: ${Object.keys(cfg.agents).join(", ")}.`,
 					parameters: Type.Object({
-						id: Type.String({ description: "The agent's name: lowercase letters, digits, - and _ (for example research, home, books)" }),
+						id: Type.String({ description: "The agent's id: lowercase letters, digits, - and _ (for example research, home, books)" }),
+						name: Type.Optional(Type.String({ description: 'What it is called on screen where your owner gave a name that is no id, as they wrote it: "Pine Bot" with the id pine-bot' })),
 						instructions: Type.String({ description: "Who it is and how it works, written to the agent itself (\"You are ...\"): the agent's job, what it should and should not do, how it reports. This becomes the agent's instruction file. The first paragraph says in a sentence or two what the agent is for: other agents read that line when they decide whom to hand work to" }),
 						model: Type.Optional(Type.String({ description: "Model for it, as provider/model. Leave out to use pine's default" })),
 						tools: Type.Optional(Type.String({ description: `Built-in tools it gets, separated by commas. Default: all of ${AGENT_TOOLS.join(", ")}. Leave out bash, edit and write for an agent that should only read` })),
@@ -3040,9 +3042,9 @@ ${found.description}`,
 							if (!models.includes(p.model)) throw new Error(`there is no model "${p.model}". Models: ${models.slice(0, 40).join(", ")}`);
 						}
 						// What cannot work is said now, before the owner is asked anything.
-						const spec = { id: p.id, instructions: p.instructions, model: p.model, tools: wanted, color: p.color, notify: p.notify };
+						const spec = { id: p.id, name: p.name, instructions: p.instructions, model: p.model, tools: wanted, color: p.color, notify: p.notify };
 						const checked = checkNewAgent(cfg, spec);
-						const summary = `create the agent "${p.id}": ${checked.purpose}\nModel: ${p.model ?? `${cfg.defaults.model ?? "none yet"} (the default)`} · tools: ${checked.tools.join(", ")}${checked.color ? ` · color: ${checked.color}` : ""}${p.notify === false ? " · notifications: off" : ""}\nInstructions:\n${truncate(p.instructions.trim(), 1200)}`;
+						const summary = `create the agent "${p.id}"${checked.name ? `, shown as "${checked.name}"` : ""}: ${checked.purpose}\nModel: ${p.model ?? `${cfg.defaults.model ?? "none yet"} (the default)`} · tools: ${checked.tools.join(", ")}${checked.color ? ` · color: ${checked.color}` : ""}${p.notify === false ? " · notifications: off" : ""}\nInstructions:\n${truncate(p.instructions.trim(), 1200)}`;
 						const asked = await confirmIf(routineAsks(), "create_agent", summary, `this adds an agent to pine: a separate folder under agents/${p.id}, working inside a separate sandbox like all other agent${careful()}`, signal, (by) => `not created (${by}). Do not retry; tell your owner what you proposed.`);
 						const made = createAgent(cfg, spec);
 						manager.sources?.agentsChanged();
@@ -3286,7 +3288,7 @@ ${found.description}`,
 				const has = manager.holdings(a.id);
 				const reach = unsandboxed(levelOf(a)) ? "your owner's whole account + network, no sandbox" : `the agent's own folders, in the sandbox${a.sandbox.network ? " + network" : ""}`;
 				const opened = [...a.sandbox.read.map((p) => `${p} (read)`), ...a.sandbox.write.map((p) => `${p} (read and change)`)];
-				return `- ${a.id}${a.id === mainId ? " (the main agent: you)" : ""}: ${purposeOf(a) || "no purpose given"}
+				return `- ${a.id}${calledOf(a)}${a.id === mainId ? " (the main agent: you)" : ""}: ${purposeOf(a) || "no purpose given"}
     model ${a.model ?? `${cfg.defaults.model ?? "none yet"} (the default)`} · reasoning ${a.thinking} · mode ${a.mode} · reach ${reach} · built-in tools ${some(a.tools ?? AGENT_TOOLS)}${a.color ? ` · color ${a.color}` : ""}${a.initials ? ` · initials ${a.initials}` : ""}${a.shape ? ` · shape ${a.shape}` : ""}${a.scroll === "follow" ? " · scroll follow" : ""}${a.notify === false ? " · notifications off" : ""}
     conversations: ${some(has.conversations)} · event sources: ${some(has.sources)} · MCP servers: ${some(has.servers)} · schedules: ${some(has.schedules)} · skills: ${some(has.skills)} · ${has.files} file${has.files === 1 ? "" : "s"} in the agent's workspace${has.working ? " · working right now" : ""}${opened.length ? `\n    folders opened for it: ${opened.join(", ")}` : ""}`;
 			};
@@ -3311,9 +3313,10 @@ ${found.description}`,
 				defineTool({
 					name: "update_agent",
 					label: "Change agent",
-					description: `Change an agent's settings, when your owner asks for it: the agent's color, and the shape of or initials on its avatar in the Pine app, where its conversations scroll when your owner sends a message, whether UIs send notifications for it while unfocused, instructions (whose first paragraph says what the agent is for), model, how much it reasons, mode, built-in tools, whom it may hand work to, how far the agent's shell and file tools reach, folders outside the agent's workspace that it may use, which topics of your owner's own the agent's routes may listen to, and whether it waits for its sub-agents. Give only what changes; the rest stays. Your owner sees the change and confirms it, and it holds from the agent's next message on. What an agent has (event sources, MCP servers, schedules, skills) is not changed here: use those tools with "agent".`,
+					description: `Change an agent's settings, when your owner asks for it: the name shown for it, the agent's color, and the shape of or initials on its avatar in the Pine app, where its conversations scroll when your owner sends a message, whether UIs send notifications for it while unfocused, instructions (whose first paragraph says what the agent is for), model, how much it reasons, mode, built-in tools, whom it may hand work to, how far the agent's shell and file tools reach, folders outside the agent's workspace that it may use, which topics of your owner's own the agent's routes may listen to, and whether it waits for its sub-agents. Give only what changes; the rest stays. Your owner sees the change and confirms it, and it holds from the agent's next message on. What an agent has (event sources, MCP servers, schedules, skills) is not changed here: use those tools with "agent".`,
 					parameters: Type.Object({
 						id: Type.String({ description: `The agent. Agents: ${Object.keys(cfg.agents).join(", ")}` }),
+						name: Type.Optional(Type.String({ description: 'What the agent is called on screen, as your owner writes it, with capitals, spaces and accents: "Pine Bot". Its id, folder and conversations stay: this, and not rename_agent, is how you call an agent something else. You can name yourself. "none" shows the id again' })),
 						color: Type.Optional(Type.String({ description: 'The agent\'s color in the Pine app, as #rrggbb (for example #3366cc for blue). "none" takes it away' })),
 						initials: Type.Optional(Type.String({ description: 'What the agent\'s avatar shows in the Pine app instead of its first letter: one or two characters, such as initials, for example "AB". "none" takes it away' })),
 						shape: Type.Optional(Type.String({ description: `The shape of the agent's avatar in the Pine app, in place of initials: ${AVATAR_SHAPES.join(", ")}. "none" takes it away` })),
@@ -3342,7 +3345,7 @@ ${found.description}`,
 						notHere("changing an agent");
 						const target = cfg.agents[p.id];
 						if (!target) throw new Error(`there is no agent "${p.id}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
-						const change: AgentChange = { color: p.color, initials: p.initials, shape: p.shape, scroll: p.scroll, notify: p.notify, instructions: p.instructions, soul: p.soul, tooling: p.tooling, model: p.model, thinking: p.thinking, mode: p.mode, tools: listOf(p.tools), delegates: listOf(p.delegates), network: p.network, read: p.read, write: p.write, forget: p.forget, listen: p.listen === undefined ? undefined : p.listen.trim().toLowerCase() === "none" ? [] : listOf(p.listen), standardSkills: p.standardSkills, subagentWait: p.subagentWait, allowWhenTainted: p.allowWhenTainted === undefined ? undefined : p.allowWhenTainted.trim().toLowerCase() === "none" ? [] : listOf(p.allowWhenTainted), unattendedApproval: p.unattendedApproval };
+						const change: AgentChange = { name: p.name, color: p.color, initials: p.initials, shape: p.shape, scroll: p.scroll, notify: p.notify, instructions: p.instructions, soul: p.soul, tooling: p.tooling, model: p.model, thinking: p.thinking, mode: p.mode, tools: listOf(p.tools), delegates: listOf(p.delegates), network: p.network, read: p.read, write: p.write, forget: p.forget, listen: p.listen === undefined ? undefined : p.listen.trim().toLowerCase() === "none" ? [] : listOf(p.listen), standardSkills: p.standardSkills, subagentWait: p.subagentWait, allowWhenTainted: p.allowWhenTainted === undefined ? undefined : p.allowWhenTainted.trim().toLowerCase() === "none" ? [] : listOf(p.allowWhenTainted), unattendedApproval: p.unattendedApproval };
 						const checked = checkAgentChange(cfg, target, change, p.model && p.model !== "default" ? await manager.availableModels() : []);
 						const askUpdate = live.mode() !== "bypass" && (checked.mode === "bypass" || routineAsks());
 						const asked = await confirmIf(askUpdate, "update_agent", `change the agent "${target.id}"\n${checked.lines.join("\n")}`, `this changes an agent in pine's configuration${checked.warnings.length ? `. Note: ${checked.warnings.join("; ")}` : ""}`, signal, (by) => `not changed (${by}). Do not retry; tell your owner what you proposed.`);
@@ -3370,7 +3373,7 @@ ${found.description}`,
 						if (to === target.id) return ok(`The agent is called ${to} already.`);
 						// Its conversations end with the rename, this one too: it is done from outside.
 						if (target.id === agent.id) throw new Error(`you cannot rename yourself: your conversation would end in the middle of it. Tell your owner they rename you in the Pine app (Settings, Agents: click your name) or with: pine agent rename ${agent.id} ${to}`);
-						checkAgentId(cfg, to);
+						checkAgentId(cfg, to, target.id);
 						const has = manager.holdings(target.id);
 						if (has.working) throw new Error(`${target.id} is working; rename it when it is done`);
 						const named = [...cfg.routes.filter((x) => x.agent === target.id).map((x) => `the route ${x.name}`), ...namedBy(cfg, target.id).delegators.map((a) => `${a}'s list of whom it hands work to`)];

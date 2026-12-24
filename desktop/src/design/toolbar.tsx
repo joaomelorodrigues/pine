@@ -52,6 +52,7 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignWorkspaceInfo } from "../../../src/design.ts";
 import type { ToolMode } from "./types.ts";
+import { agentName } from "../agent-names.ts";
 
 export interface DesignToolbarProps {
 	agent: string;
@@ -259,7 +260,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 							) : null}
 							{sessionWorkspaces.length && agentWorkspaces.length ? <CommandSeparator /> : null}
 							{agentWorkspaces.length ? (
-								<CommandGroup heading={`Agent (${agent})`} data-group="agent">
+								<CommandGroup heading={`Agent (${agentName(agent)})`} data-group="agent">
 									{agentWorkspaces.map((w) => {
 										const checked = workspaceScope === "agent" && w.slug === workspace?.slug;
 										return (
@@ -366,7 +367,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 						<DropdownMenuSub>
 							<DropdownMenuSubTrigger className="whitespace-nowrap">
 								<PlusIcon />
-								New for {agent} (all sessions)
+								New for {agentName(agent)} (all sessions)
 							</DropdownMenuSubTrigger>
 							<DropdownMenuSubContent className="w-fit min-w-56">
 								<DropdownMenuGroup>
@@ -413,7 +414,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 									onClick={() => onMoveWorkspaceScope(workspaceScope === "session" ? "agent" : "session")}
 								>
 									<ArrowLeftRightIcon />
-									{workspaceScope === "session" ? `Move to ${agent} (all sessions)` : "Move to this session"}
+									{workspaceScope === "session" ? `Move to ${agentName(agent)} (all sessions)` : "Move to this session"}
 								</DropdownMenuItem>
 								<DropdownMenuSeparator />
 								<DropdownMenuItem className="whitespace-nowrap" onClick={onRefreshWorkspace}>

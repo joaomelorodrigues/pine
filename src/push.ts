@@ -762,12 +762,18 @@ export class PushService {
 		});
 	}
 
-	private agentVisuals(agentId: string): { agentInitials?: string; agentColor?: string } {
+	private agentVisuals(agentId: string): { agentName?: string; agentInitials?: string; agentColor?: string } {
 		const a = this.cfg.agents[agentId];
 		return {
+			...(a?.name ? { agentName: a.name } : {}),
 			...(a?.initials ? { agentInitials: a.initials } : {}),
 			...(a?.color ? { agentColor: a.color } : {}),
 		};
+	}
+
+	/** The agent as its owner reads it. */
+	private calledOf(agentId: string): string {
+		return this.cfg.agents[agentId]?.name ?? agentId;
 	}
 
 	private attentionBadge(): number {
@@ -789,7 +795,7 @@ export class PushService {
 		if (!this.agentNotifyEnabled(notifyAgent)) return;
 		const session = typeof req.session === "string" && req.session ? req.session : "main";
 		const sessionTitle = this.sessionTitleOf(req.agent, session, req.title);
-		const formatted = formatApprovalNotification(req, sessionTitle);
+		const formatted = formatApprovalNotification({ ...req, agent: this.calledOf(req.agent) }, sessionTitle);
 		const alertId = `approval:${req.id}`;
 		const payload: PushAlertPayload = {
 			v: 1,
@@ -834,7 +840,7 @@ export class PushService {
 			multiSelect: p.multiSelect === true,
 		};
 		const sessionTitle = this.sessionTitleOf(agent, session);
-		const formatted = formatQuestionNotification(agent, qInput, sessionTitle);
+		const formatted = formatQuestionNotification(this.calledOf(agent), qInput, sessionTitle);
 		const choices = questionQuickChoices(qInput);
 		const alertId = `question:${qId}`;
 		const payload: PushAlertPayload = {
@@ -1085,7 +1091,7 @@ export class PushService {
 		if (this.isDesktopFocused()) return;
 
 		const sessionTitle = this.sessionTitleOf(agentId, session);
-		const formatted = formatDoneNotification(agentId, status, rawText, typeof p.error === "string" ? p.error : undefined, sessionTitle);
+		const formatted = formatDoneNotification(this.calledOf(agentId), status, rawText, typeof p.error === "string" ? p.error : undefined, sessionTitle);
 		const taskId = typeof p.task === "number" ? p.task : this.now();
 		const alertId = `done:${agentId}:${session}:${taskId}`;
 		const payload: PushAlertPayload = {
@@ -1278,7 +1284,7 @@ export class PushService {
 			if (!promoted) return { tokensCleared: false, iosDispatched: false };
 			// iOS Live Activity: strictly minimal non-sensitive telemetry ONLY (promotable runs only).
 			const state = buildIosLiveActivityState({
-				agent: primary.agent,
+				agent: this.calledOf(primary.agent),
 				agentInitials: primaryVisuals.agentInitials,
 				accentHex: primaryVisuals.agentColor,
 				status: primary.status,
@@ -1292,7 +1298,7 @@ export class PushService {
 						? promotedRuns.slice(0, MAX_IOS_LIVE_RUNS).map((r) => {
 								const v = this.agentVisuals(r.agent);
 								return {
-									agent: r.agent,
+									agent: this.calledOf(r.agent),
 									agentInitials: v.agentInitials,
 									accentHex: v.agentColor,
 									status: r.status,
@@ -1349,7 +1355,7 @@ export class PushService {
 		}
 		const visuals = this.agentVisuals(lastRun.agent);
 		const state = buildIosLiveActivityState({
-			agent: lastRun.agent,
+			agent: this.calledOf(lastRun.agent),
 			agentInitials: visuals.agentInitials,
 			accentHex: visuals.agentColor,
 			status: endStatus,

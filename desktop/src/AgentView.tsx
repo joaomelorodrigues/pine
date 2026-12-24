@@ -27,6 +27,7 @@ import { agentTabOf } from "./settings-index.ts";
 import { childKind, oneLine, plural, tilde } from "./text.ts";
 import { goTo, LISTS, openThing, routeOf, routeSaid, whenShort } from "./things.ts";
 import { useLoad } from "./use-load.ts";
+import { agentName } from "./agent-names.ts";
 
 // One inset for the whole tab: every row, heading and line starts where a stock xs Item starts (px-2.5).
 const INSET = "px-2.5";
@@ -152,7 +153,7 @@ function AgentDetails({ tab }: { tab: Tab }) {
 		const done = await store.attempt(() => api.updateAgent(id, Object.fromEntries(unsaved.map((f) => [f.key, texts[f.key]]))));
 		setWriting(false);
 		if (!done) return;
-		store.flash(`Saved ${unsaved.map((f) => f.name).join(", ")}. ${id} reads the change from the next message on.${done.warnings.length ? ` Note: ${done.warnings.join("; ")}` : ""}`, done.warnings.length ? "warn" : "good", done.warnings.length ? 9000 : 3500);
+		store.flash(`Saved ${unsaved.map((f) => f.name).join(", ")}. ${agentName(id)} reads the change from the next message on.${done.warnings.length ? ` Note: ${done.warnings.join("; ")}` : ""}`, done.warnings.length ? "warn" : "good", done.warnings.length ? 9000 : 3500);
 		saved();
 		detail.reload();
 	};
@@ -169,7 +170,7 @@ function AgentDetails({ tab }: { tab: Tab }) {
 							<AgentAvatar agent={{ id, color: info.color, initials: info.initials, shape: info.shape, main: info.main }} size="lg" />
 						</ItemMedia>
 						<ItemContent className="min-w-0">
-							<ItemTitle>{id}</ItemTitle>
+							<ItemTitle>{agentName(id)}</ItemTitle>
 							<ItemDescription>{info.description || "no description"}</ItemDescription>
 						</ItemContent>
 						{isPeer ? null : (
@@ -187,13 +188,13 @@ function AgentDetails({ tab }: { tab: Tab }) {
 					<AgentSection title="At work">
 						<ItemGroup>
 							{tab.busy ? <AgentRow media={<Pulse />} title="this conversation" about={`${tab.thinking ? "thinking" : "working"}${tab.toolCalls ? ` · ${plural(tab.toolCalls, "tool call")}` : ""}`} /> : bg.length ? <AgentRow media={<Pulse />} title="this conversation" about={`${plural(bg.length, "background command")} running`} onOpen={() => void s.command("code-running")} /> : null}
-							{helpers.map(([task, c]) => <AgentRow key={task} media={c.running ? <Pulse /> : <CheckIcon />} title={c.agent} about={`${childKind(c.kind)} #${task}: ${c.label}`} onOpen={() => void s.openTask(task, true)} />)}
-							{elsewhere.map((session) => <AgentRow key={session} media={<Pulse />} title={session} about={`another conversation with ${id}`} onOpen={() => void s.openTab(id, session, true, true, undefined, false, true)} />)}
+							{helpers.map(([task, c]) => <AgentRow key={task} media={c.running ? <Pulse /> : <CheckIcon />} title={agentName(c.agent)} about={`${childKind(c.kind)} #${task}: ${c.label}`} onOpen={() => void s.openTask(task, true)} />)}
+							{elsewhere.map((session) => <AgentRow key={session} media={<Pulse />} title={session} about={`another conversation with ${agentName(id)}`} onOpen={() => void s.openTab(id, session, true, true, undefined, false, true)} />)}
 						</ItemGroup>
 					</AgentSection>
 				) : null}
 
-				<AgentSection title="Skills" manage={manage("skills")} {...state(skills)} empty={knows.length ? undefined : `No skills. Ask ${id} to “make a skill of this”.`}>
+				<AgentSection title="Skills" manage={manage("skills")} {...state(skills)} empty={knows.length ? undefined : `No skills. Ask ${agentName(id)} to “make a skill of this”.`}>
 					<ItemGroup>
 						{knows.map((x) => <AgentRow key={x.dir} media={<BookIcon />} title={x.name} about={x.description || undefined} tag={forWhom(x.scope === "global" ? "global" : id, x.session)} onOpen={() => openThing({ kind: "skill", skill: x })} />)}
 					</ItemGroup>
@@ -228,7 +229,7 @@ function AgentDetails({ tab }: { tab: Tab }) {
 					part="sources"
 					manage={manage("sources")}
 					{...state(sources)}
-					empty={listens.length ? undefined : `Nothing wakes ${id} yet. ${could > 0 ? `It could listen to ${plural(could, "source")}: ask it to watch one, or press Manage.` : "Ask it to watch something, such as “tell me when a file lands in ~/Scans”."}`}
+					empty={listens.length ? undefined : `Nothing wakes ${agentName(id)} yet. ${could > 0 ? `It could listen to ${plural(could, "source")}: ask it to watch one, or press Manage.` : "Ask it to watch something, such as “tell me when a file lands in ~/Scans”."}`}
 				>
 					<ItemGroup>
 						{listens.map((x) => (
@@ -245,7 +246,7 @@ function AgentDetails({ tab }: { tab: Tab }) {
 					</ItemGroup>
 				</AgentSection>
 
-				<AgentSection title="Schedules" part="schedules" manage={manage("schedules")} {...state(schedules)} empty={timed.length ? undefined : `Nothing is scheduled. Ask ${id}, for example “every morning at seven…”.`}>
+				<AgentSection title="Schedules" part="schedules" manage={manage("schedules")} {...state(schedules)} empty={timed.length ? undefined : `Nothing is scheduled. Ask ${agentName(id)}, for example “every morning at seven…”.`}>
 					<ItemGroup>
 						{timed.map((x) => <AgentRow key={`${x.scope}:${x.name}`} media={<ClockIcon />} title={x.name} about={`${whenShort(x)}${x.paused ? " · paused" : ""}${x.task ? ` · ${oneLine(x.task)}` : ""}`} tag={forWhom(x.scope, x.session)} onOpen={() => openThing({ kind: "schedule", schedule: x })} />)}
 					</ItemGroup>

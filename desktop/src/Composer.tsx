@@ -44,6 +44,8 @@ import { downsampleBars } from "./voice-speech.ts";
 import { enterInsertsNewline, errText, shortcut, size, submitsOnEnter } from "./text.ts";
 import { isUntrustedSession } from "../../src/references.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, slashTokenAt, suggestSkills } from "../../src/skill-suggest.ts";
+import { agentName } from "./agent-names.ts";
+import { agentNameKey } from "../../src/agent-name.ts";
 
 const PTT_HOLD_MS = 300;
 const REAL_MIC_BAR_PLATFORMS = new Set(["darwin", "android", "ios"]);
@@ -243,7 +245,7 @@ export async function dropFiles(tab: Tab, dt: DataTransfer): Promise<boolean> {
 	if (!folders.length && !files.length) return false;
 	for (const folder of folders) {
 		// A folder from the Finder is one of this computer's, which another machine's pine does not have.
-		if (store.remote) store.flash(`That folder is on this computer, but ${tab.agent} works on ${store.remote}. Choose a folder there instead.`, "warn", 7000);
+		if (store.remote) store.flash(`That folder is on this computer, but ${agentName(tab.agent)} works on ${store.remote}. Choose a folder there instead.`, "warn", 7000);
 		else {
 			const dir = bridge.pathOf(folder);
 			if (dir) await store.setFolder(tab, dir);
@@ -844,13 +846,13 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 				const localList = [...store.agents].sort((a, b) => {
 					if (a.id === tab.agent && b.id !== tab.agent) return 1;
 					if (b.id === tab.agent && a.id !== tab.agent) return -1;
-					return a.id.localeCompare(b.id);
+					return agentName(a.id).localeCompare(agentName(b.id));
 				});
 				for (const a of localList) {
-					if (q && !a.id.toLowerCase().includes(q) && !(a.description ?? "").toLowerCase().includes(q)) continue;
+					if (q && !a.id.toLowerCase().includes(q) && !agentNameKey(agentName(a.id)).includes(agentNameKey(q)) && !(a.description ?? "").toLowerCase().includes(q)) continue;
 					agentSuggestions.push({
 						value: `agent:local:${a.id}`,
-						label: a.id,
+						label: agentName(a.id),
 						about: a.id === tab.agent ? "this chat" : (plainAbout(a.description) || "local agent"),
 						group: "agent",
 						agentItem: { id: a.id, color: a.color, initials: a.initials, shape: a.shape, main: a.main },
@@ -860,7 +862,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			const convs: Suggestion[] = store.referenceCandidates(tab, query).slice(0, 8).map((c) => ({
 				value: `conv:${c.agent}:${c.session}`,
 				label: c.title,
-				about: c.untrusted ? "incognito · can't be shared" : c.agent,
+				about: c.untrusted ? "incognito · can't be shared" : agentName(c.agent),
 				group: "conversation",
 				disabled: c.untrusted,
 				ref: c.untrusted ? undefined : { agent: c.agent, session: c.session, title: c.title, last: c.last },
@@ -1596,16 +1598,16 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 											: tab.draftSetup?.loop === "swarm"
 												? "Describe the job for sub-agents to split, execute, and verify…"
 												: tab.draftSetup?.loop === "board-task"
-													? `First task for ${tab.agent}'s board…`
+													? `First task for ${agentName(tab.agent)}'s board…`
 													: tab.goal?.status === "active"
-														? `Message ${tab.agent} (pauses goal) · /btw asks without pausing`
+														? `Message ${agentName(tab.agent)} (pauses goal) · /btw asks without pausing`
 														: tab.busy
-															? phone ? `Say something to ${tab.agent}` : `Say something to ${tab.agent} · /btw for a side question`
+															? phone ? `Say something to ${agentName(tab.agent)}` : `Say something to ${agentName(tab.agent)} · /btw for a side question`
 															: !isPeer && tab.kind === "chat" && !tab.isDraft && store.hasChatGuests(tab.agent, tab.session)
 																? "Message room · @ to invite or address agents"
 																: phone
-																	? `Message ${tab.agent}`
-																	: `Message ${tab.agent} · / for commands · @ for agents, files and conversations`
+																	? `Message ${agentName(tab.agent)}`
+																	: `Message ${agentName(tab.agent)} · / for commands · @ for agents, files and conversations`
 								}
 								onChange={(e) => {
 									// A key that types ends the listening: what was heard stays, and nothing more is put into the input.

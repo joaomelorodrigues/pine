@@ -81,7 +81,7 @@ struct HomeScreen: View {
 							ForEach(home.asks, id: \.self) { ask in
 								NavigationLink(value: ask) {
 									VStack(alignment: .leading, spacing: 2) {
-										Text("\(ask.agent) needs you").font(.caption).foregroundStyle(.tint)
+										Text("\(ask.called) needs you").font(.caption).foregroundStyle(.tint)
 										Text(ask.said ?? ask.text).lineLimit(3)
 									}
 								}
@@ -94,7 +94,7 @@ struct HomeScreen: View {
 								HStack {
 									Face(face: agent.face, color: Color(hex: agent.color) ?? .pine).frame(width: 30)
 									VStack(alignment: .leading) {
-										Text(agent.id).lineLimit(1)
+										Text(agent.called).lineLimit(1)
 										if agent.busy { Text("Working").font(.caption2).foregroundStyle(.secondary) }
 									}
 								}
@@ -115,7 +115,7 @@ struct HomeScreen: View {
 					}
 				}
 			}
-			.navigationDestination(for: Agent.self) { ChatScreen(pine: pine, agent: $0.id) }
+			.navigationDestination(for: Agent.self) { ChatScreen(pine: pine, agent: $0.id, name: $0.called) }
 			.navigationDestination(for: Ask.self) { AskScreen(pine: pine, ask: $0) }
 		}
 	}
@@ -124,6 +124,7 @@ struct HomeScreen: View {
 private struct ChatScreen: View {
 	let pine: any Pine
 	let agent: String
+	let name: String
 	/** The chat stays the one that was opened, also when another of the agent's gets newer meanwhile. */
 	@State private var session: String?
 	@State private var fresh = false
@@ -155,7 +156,7 @@ private struct ChatScreen: View {
 					if let last { scroll.scrollTo(last, anchor: .top) }
 				}
 			}
-			.navigationTitle(talk.title.isEmpty ? agent : talk.title)
+			.navigationTitle(talk.title.isEmpty ? name : talk.title)
 		}
 		.id(picked)
 		.sheet(isPresented: $picking) {
@@ -314,7 +315,7 @@ private struct AskScreen: View {
 			}
 		}
 		.disabled(sending)
-		.navigationTitle(ask.agent)
+		.navigationTitle(ask.called)
 		.confirmationDialog("Allow this?", isPresented: $sure, titleVisibility: .visible) {
 			Button("Allow", role: .destructive) { tell("decide", ["allow": true]) }
 		} message: {

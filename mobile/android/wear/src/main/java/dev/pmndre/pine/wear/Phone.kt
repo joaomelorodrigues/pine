@@ -62,13 +62,15 @@ private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { waiti
 	}
 }
 
-data class Agent(val id: String, val face: String, val color: String?, val busy: Boolean)
+/** `name`: what the owner calls it, which is shown; the phone is asked by `id`. */
+data class Agent(val id: String, val name: String, val face: String, val color: String?, val busy: Boolean)
 
 data class Ask(
 	val approval: Boolean,
 	/** The id as the phone gave it, which is given back with the answer. */
 	val id: Any,
-	val agent: String,
+	/** What the owner calls the agent that asks. */
+	val name: String,
 	val text: String,
 	val said: String?,
 	val does: String?,
@@ -101,10 +103,10 @@ suspend fun Pine.brand(): Brand = ask("brand").let { a ->
 
 suspend fun Pine.home(): Home = ask("home").let { a ->
 	Home(
-		a.objects("agents").map { Agent(it.getString("id"), it.optString("face"), it.text("color"), it.optBoolean("busy")) },
+		a.objects("agents").map { Agent(it.getString("id"), it.text("name") ?: it.getString("id"), it.optString("face"), it.text("color"), it.optBoolean("busy")) },
 		a.objects("asks").map {
 			Ask(
-				it.optString("kind") == "approval", it.get("id"), it.optString("agent"), it.optString("text"), it.text("said"), it.text("does"), it.text("code"),
+				it.optString("kind") == "approval", it.get("id"), it.text("name") ?: it.optString("agent"), it.optString("text"), it.text("said"), it.text("does"), it.text("code"),
 				it.text("why"), it.optBoolean("critical"), it.optBoolean("phone"),
 				it.optJSONArray("options")?.let { o -> (0 until o.length()).map(o::getString) } ?: emptyList(), it.optBoolean("many"),
 			)

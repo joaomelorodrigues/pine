@@ -54,11 +54,11 @@ export const ColorPickerNone: Story = {
 /** The name made editable, as a click on it on the agent's page or Rename in the side bar does. */
 export const NameInput: Story = {
 	args: { agent: { id: "scout" }, onChange: fn(), onInitials: fn(), onShape: fn(), trigger: avatarButton("scout") },
-	render: () => <AgentNameInput id="scout" className="max-w-60" onDone={fn()} />,
+	render: () => <AgentNameInput id="scout" agents={[{ id: "scout" }]} className="max-w-60" onDone={fn()} />,
 };
 
 /** A name that cannot be an agent's id ("-" first) is marked, and leaving the field sends nothing. */
 export const NameInputInvalid: Story = {
 	args: { agent: { id: "scout" }, onChange: fn(), onInitials: fn(), onShape: fn(), trigger: avatarButton("scout") },
-	render: () => <AgentNameInput id="-scout" className="max-w-60" onDone={fn()} />,
+	render: () => <AgentNameInput id="<scout>" agents={[]} className="max-w-60" onDone={fn()} />,
 };

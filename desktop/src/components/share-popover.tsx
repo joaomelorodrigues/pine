@@ -18,6 +18,7 @@ import type { ConversationShareSummary, ShareRole } from "../api.ts";
 import { store, type Tab, useModel } from "../model.ts";
 import { anchorOf, canShareText, shareIcon, shareUrl } from "../share.ts";
 import { ago, plural, until } from "../text.ts";
+import { agentName } from "../agent-names.ts";
 
 function roleLabel(role: ShareRole): string {
 	return role === "chat" ? "Can chat" : "View only";
@@ -229,7 +230,7 @@ function ParticipantsBody({
 							<AvatarBadge className="bg-add ring-popover" aria-label="Online" />
 						</AgentAvatar>
 						<div className="min-w-0 flex-1">
-							<div className="truncate text-xs leading-4 font-medium text-foreground">{agent}</div>
+							<div className="truncate text-xs leading-4 font-medium text-foreground">{agentName(agent)}</div>
 							<div className="truncate text-[11px] leading-4 text-muted-foreground">Host agent</div>
 						</div>
 					</div>

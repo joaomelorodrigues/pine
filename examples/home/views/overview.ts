@@ -115,7 +115,7 @@ export function sentenceOf(w: ViewWork, s: ViewState): string {
 	if (w.doing === "waiting") {
 		const on = w.waitingOn.map((id) => s.work.find((x) => x.id === id)).filter((x): x is ViewWork => Boolean(x && !ended(x)));
 		const subs = on.filter((x) => x.copy).length;
-		const who = [...new Set(on.filter((x) => !x.copy).map((x) => x.agent)), ...(subs ? [plural(subs, "sub-agent")] : [])];
+		const who = [...new Set(on.filter((x) => !x.copy).map((x) => nameOf(x.agent))), ...(subs ? [plural(subs, "sub-agent")] : [])];
 		return who.length ? `Waiting for ${who.join(" and ")}` : "Waiting";
 	}
 	return "Thinking";
@@ -124,7 +124,7 @@ export function sentenceOf(w: ViewWork, s: ViewState): string {
 /** Why a piece of work runs, in a few words: who it is for, or what triggered it. */
 export function causeOf(w: ViewWork): string {
 	const f = w.from;
-	return f.k === "you" ? "for you" : f.k === "clock" ? `triggered by ${f.name ?? "a schedule"}` : f.k === "source" || f.k === "outside" ? `triggered by ${f.name}` : f.k === "agent" ? `delegated by ${f.id}` : "";
+	return f.k === "you" ? "for you" : f.k === "clock" ? `triggered by ${f.name ?? "a schedule"}` : f.k === "source" || f.k === "outside" ? `triggered by ${f.name}` : f.k === "agent" ? `delegated by ${nameOf(f.id)}` : "";
 }
 
 const span = (ms: number) => (ms < 1500 ? "now" : ms < 90_000 ? `${Math.round(ms / 1000)} s` : ms < 5_400_000 ? `${Math.round(ms / 60_000)} min` : ms < 129_600_000 ? `${Math.round(ms / 3_600_000)} h` : `${Math.round(ms / 86_400_000)} d`);
@@ -151,7 +151,15 @@ const roundOf = (w: Swarm) => `round ${w.round} of ${w.until}`;
 /** The boards of a state. (An app older than this view tells it none.) */
 const boardsOf = (s: ViewState): ViewBoard[] => s.boards ?? [];
 /** A board by what it is called: its name, or whose it is. A view is never told what stands on it. */
-export const boardTitle = (b: ViewBoard) => b.name ?? (b.agent ? `${b.agent}'s board` : "Board");
+/** What the owner calls each agent, by its id, as the last state said it. */
+const called = new Map<string, string>();
+const nameOf = (id: string) => called.get(id) ?? id;
+const callThem = (agents: ViewAgent[]) => {
+	called.clear();
+	for (const a of agents) if (a.name) called.set(a.id, a.name);
+};
+
+export const boardTitle = (b: ViewBoard) => b.name ?? (b.agent ? `${nameOf(b.agent)}'s board` : "Board");
 /** How a board stands, in a few words. */
 export function boardLine(b: ViewBoard): string {
 	const tasks = b.open + b.taken + b.done + b.failed + b.blocked;
@@ -377,7 +385,7 @@ function rowOf(t: ViewTask, s: ViewState, now: number): { text: string; flags: s
 	const time = t.since !== undefined ? span(Math.max(0, now - t.since)) : "";
 	const ago = time ? (time === "now" ? "just now" : `${time} ago`) : "";
 	const prog = t.progress ? taskProgressText(t.progress) : "";
-	const takenBase = w ? sentenceOf(w, s) : t.agent ? `${t.agent} · running` : "In progress";
+	const takenBase = w ? sentenceOf(w, s) : t.agent ? `${nameOf(t.agent)} · running` : "In progress";
 	const text =
 		t.state === "taken" ? [takenBase, prog, time && time !== "now" ? time : ""].filter(Boolean).join(" · ")
 		: t.state === "blocked" ? ["Waiting for an answer", prog, time && time !== "now" ? time : ""].filter(Boolean).join(" · ")
@@ -465,12 +473,12 @@ export function layoutOf(s: ViewState, now: number, width?: number): Layout {
 	if (sources.length) head(0, "Events");
 	for (const i of sources) {
 		const who = listenersOf(s, i);
-		put(0, { id: i.id, kind: "source", title: i.name, right: i.failing ? "down" : undefined, sub: i.failing ? "not connected" : who.length ? `triggers ${listOf(who, 2)}` : "no listeners", bad: i.failing }, SIZE.side);
+		put(0, { id: i.id, kind: "source", title: i.name, right: i.failing ? "down" : undefined, sub: i.failing ? "not connected" : who.length ? `triggers ${listOf(who.map(nameOf), 2)}` : "no listeners", bad: i.failing }, SIZE.side);
 	}
 	const scheds: ViewSchedule[] = [];
 	for (const x of [...s.schedules].sort((a, b) => (a.next ?? Infinity) - (b.next ?? Infinity) || a.name.localeCompare(b.name))) if (!scheds.some((k) => k.name === x.name)) scheds.push(x);
 	if (scheds.length) head(0, "Schedules");
-	for (const x of scheds) put(0, { id: `sched:${x.name}`, kind: "sched", title: x.name, right: x.next !== undefined && x.next > now - 1000 ? `in ${span(x.next - now)}` : undefined, sub: x.agent ? `triggers ${x.agent}` : "triggers all agents" }, SIZE.side);
+	for (const x of scheds) put(0, { id: `sched:${x.name}`, kind: "sched", title: x.name, right: x.next !== undefined && x.next > now - 1000 ? `in ${span(x.next - now)}` : undefined, sub: x.agent ? `triggers ${nameOf(x.agent)}` : "triggers all agents" }, SIZE.side);
 	const others = s.inputs.filter((i) => i.kind === "outside");
 	if (others.length) head(0, "Webhooks");
 	for (const i of others) put(0, { id: i.id, kind: "outside", title: i.name, sub: i.count ? plural(i.count, "event") : "webhook" }, SIZE.tool);
@@ -480,7 +488,7 @@ export function layoutOf(s: ViewState, now: number, width?: number): Layout {
 	// answer is on its way back, so that the page does not jump twice.
 	for (const a of standing(s, now)) {
 		const mine = s.work.filter((w) => w.agent === a.id && !ended(w));
-		put(1, { id: `agent:${a.id}`, kind: "agent", title: a.id, right: a.mode, agent: a, busy: mine.length > 0 || swarming(a), bad: mine.some((w) => w.asking) || swarmWaits(a) }, SIZE.agent);
+		put(1, { id: `agent:${a.id}`, kind: "agent", title: nameOf(a.id), right: a.mode, agent: a, busy: mine.length > 0 || swarming(a), bad: mine.some((w) => w.asking) || swarmWaits(a) }, SIZE.agent);
 	}
 
 	// On the right, first: the boards that have work on them, and those with a name, which are there to stay.
@@ -492,7 +500,7 @@ export function layoutOf(s: ViewState, now: number, width?: number): Layout {
 		const swarm = b.scope === "conversation" ? swarmOf(s.agents.find((a) => a.id === b.agent), b.conversation) : undefined;
 		// (Short, for a card this narrow: a question comes first as ever, then what the swarm does there.)
 		const led = !swarm || swarm.status === "done" || b.blocked ? undefined : `swarm · ${swarm.checking ? "checking" : b.taken ? `${b.taken} at work` : b.open ? `${b.open} to do` : swarm.status === "active" ? "done" : swarm.status === "limit" ? "at its limit" : swarm.status}`;
-		put(2, { id: `board:${b.id}`, kind: "board", title: b.name ?? b.agent ?? "Board", right: all ? `${b.done}/${all}` : undefined, sub: led ?? boardWords(b), board: b, busy: b.taken > 0, bad: b.blocked > 0 }, SIZE.board);
+		put(2, { id: `board:${b.id}`, kind: "board", title: b.name ?? (b.agent ? nameOf(b.agent) : "Board"), right: all ? `${b.done}/${all}` : undefined, sub: led ?? boardWords(b), board: b, busy: b.taken > 0, bad: b.blocked > 0 }, SIZE.board);
 	}
 	// Under them: the MCP servers and the skills, those that most agents have first.
 	const servers = ranked(s, (a) => a.mcp);
@@ -504,7 +512,7 @@ export function layoutOf(s: ViewState, now: number, width?: number): Layout {
 		for (const name of names) {
 			const using = usedBy(kind, name);
 			const who = has(kind, name);
-			put(2, { id: `${kind}:${name}`, kind, title: name, sub: using.length ? `in use by ${listOf(using, 2)}` : who.length === s.agents.length && who.length > 1 ? "all agents" : who.length > 2 ? plural(who.length, "agent") : who.join(", "), busy: using.length > 0 }, SIZE.tool);
+			put(2, { id: `${kind}:${name}`, kind, title: name, sub: using.length ? `in use by ${listOf(using.map(nameOf), 2)}` : who.length === s.agents.length && who.length > 1 ? "all agents" : who.length > 2 ? plural(who.length, "agent") : who.map(nameOf).join(", "), busy: using.length > 0 }, SIZE.tool);
 		}
 	}
 
@@ -690,20 +698,20 @@ export const hitTask = (hits: Hit[], p: { x: number; y: number } | undefined): H
 export function taskWords(t: ViewTask, b: ViewBoard): string {
 	const next = tasksOf(b).filter((x) => x.after.includes(t.id)).map((x) => x.id);
 	const state =
-		t.state === "taken" ? `in progress${t.agent ? `, a sub-agent of ${t.agent} has it` : ""}` : t.state === "waiting" ? `waiting for task ${t.after.join(" and ")}` : t.state === "blocked" ? "waiting for an answer" : t.state === "open" ? "to do" : t.state;
+		t.state === "taken" ? `in progress${t.agent ? `, a sub-agent of ${nameOf(t.agent)} has it` : ""}` : t.state === "waiting" ? `waiting for task ${t.after.join(" and ")}` : t.state === "blocked" ? "waiting for an answer" : t.state === "open" ? "to do" : t.state;
 	return `${state}${t.state !== "waiting" && t.after.length ? `, comes after task ${t.after.join(" and ")}` : ""}${next.length ? `, followed by task ${next.join(" and ")}` : ""}`;
 }
 
 /** What a box is, in a few pieces of a sentence: what the line on top says while the pointer is over it, or over `task` of it. */
 export function tipOf(b: Box | undefined, s: ViewState, now: number, task?: ViewTask): string[] {
 	if (!b) return [];
-	const who = (list: ViewAgent[]) => list.map((a) => a.id);
+	const who = (list: ViewAgent[]) => list.map((a) => nameOf(a.id));
 	if (b.agent) {
 		const a = b.agent;
 		const br = a.conversations.filter((c) => c.branchOf !== undefined).length;
 		const next = s.schedules.filter((x) => x.agent === a.id && x.next !== undefined && x.next > now).sort((p, q) => p.next! - q.next!)[0];
 		// What it is wired to, the lines on the page show; here is what they do not.
-		return [`${a.id}${a.main ? " (main agent)" : ""}`, `${a.mode} mode`, `${plural(a.conversations.length, "conversation")}${br ? `, ${plural(br, "branch", "branches")}` : ""}`, next ? `${next.name} in ${span(next.next! - now)}` : "", leadingOf(a) ? `${swarmWords(leadingOf(a)!).toLowerCase()}, ${roundOf(leadingOf(a)!)}` : "", "zoom in for more, double-click to open"].filter(Boolean);
+		return [`${nameOf(a.id)}${a.main ? " (main agent)" : ""}`, `${a.mode} mode`, `${plural(a.conversations.length, "conversation")}${br ? `, ${plural(br, "branch", "branches")}` : ""}`, next ? `${next.name} in ${span(next.next! - now)}` : "", leadingOf(a) ? `${swarmWords(leadingOf(a)!).toLowerCase()}, ${roundOf(leadingOf(a)!)}` : "", "zoom in for more, double-click to open"].filter(Boolean);
 	}
 	if (b.kind === "you") return ["You", "your messages start an agent's work, and its questions wait here"];
 	if (b.kind === "source" || b.kind === "outside") {
@@ -713,7 +721,7 @@ export function tipOf(b: Box | undefined, s: ViewState, now: number, task?: View
 	}
 	if (b.kind === "sched") {
 		const x = s.schedules.find((k) => `sched:${k.name}` === b.id);
-		return [`${b.title}: schedule`, x?.agent ? `triggers ${x.agent}` : "triggers all agents", x?.when ?? "", x?.next !== undefined && x.next > now ? `next in ${span(x.next - now)}` : ""].filter(Boolean);
+		return [`${b.title}: schedule`, x?.agent ? `triggers ${nameOf(x.agent)}` : "triggers all agents", x?.when ?? "", x?.next !== undefined && x.next > now ? `next in ${span(x.next - now)}` : ""].filter(Boolean);
 	}
 	if (b.kind === "board") {
 		const x = boardsOf(s).find((k) => `board:${k.id}` === b.id);
@@ -721,13 +729,13 @@ export function tipOf(b: Box | undefined, s: ViewState, now: number, task?: View
 		// Over one of its tiles: that task.
 		const tile = task;
 		if (tile) return [`Task ${tile.id} on ${boardTitle(x)}`, taskWords(tile, x), "click to read it"];
-		const whose = x.scope === "all" ? "board for all agents" : x.scope === "agent" ? `board of ${x.agent ?? "an agent"}` : `board of a conversation${x.agent ? ` of ${x.agent}` : ""}`;
+		const whose = x.scope === "all" ? "board for all agents" : x.scope === "agent" ? `board of ${x.agent ? nameOf(x.agent) : "an agent"}` : `board of a conversation${x.agent ? ` of ${nameOf(x.agent)}` : ""}`;
 		const waits = tasksOf(x).filter((t) => t.state === "waiting").length;
 		const states = [x.taken ? `${x.taken} in progress` : "", x.open ? `${x.open} to do${waits ? ` (${waits} after other tasks)` : ""}` : "", x.blocked ? `${plural(x.blocked, "task")} waiting for an answer` : "", x.failed ? `${x.failed} failed` : "", x.done ? `${x.done} done` : ""].filter(Boolean);
 		return [`${b.title}: ${whose}`, states.join(", ") || "no tasks", x.notes ? plural(x.notes, "note") : "", "click to read it, zoom in for each task"].filter(Boolean);
 	}
 	const has = s.agents.filter((a) => (b.kind === "mcp" ? a.mcp : a.skills).includes(b.title));
-	const using = [...new Set(s.work.filter((w) => !ended(w) && w.doing === "tool" && (b.kind === "mcp" ? w.mcp : w.skill) === b.title).map((w) => w.agent))];
+	const using = [...new Set(s.work.filter((w) => !ended(w) && w.doing === "tool" && (b.kind === "mcp" ? w.mcp : w.skill) === b.title).map((w) => nameOf(w.agent)))];
 	return [`${b.title}: ${b.kind === "mcp" ? "MCP server" : "skill"}`, `available to ${who(has).join(", ")}`, using.length ? `in use by ${using.join(", ")}` : ""].filter(Boolean);
 }
 // ---- the camera ------------------------------------------------------------------------------------------------------------
@@ -943,7 +951,7 @@ function agentContent(a: ViewAgent, s: ViewState, now: number, W: number, H: num
 		out.push({ k: "badge", x: right - bw, y: hy, w: bw, text: a.mode, tone: a.mode === "bypass" ? "bad" : "muted" });
 		right -= bw + 8;
 	}
-	out.push({ k: "text", x: nameX, y: hy, text: clip(m, F.name, a.id, right - nameX), font: F.name, tone: busy ? "text" : "muted" });
+	out.push({ k: "text", x: nameX, y: hy, text: clip(m, F.name, nameOf(a.id), right - nameX), font: F.name, tone: busy ? "text" : "muted" });
 	if (single) return out;
 
 	// A second column, where there is room for one, for what the agent has rather than what it does.
@@ -1058,7 +1066,7 @@ function agentContent(a: ViewAgent, s: ViewState, now: number, W: number, H: num
 				const tw = tail ? m(F.small, tail) + 8 : 0;
 				if (tail) out.push({ k: "text", x: L + colW, y: ry, text: tail, font: F.small, tone: "faint", align: "right" });
 				const id = taskOf(t.w);
-				const text = `${t.other ? t.w.agent : t.w.swarm === "check" ? "Check of the answer" : id !== undefined ? `Task ${id}` : "Sub-agent"} · ${sentenceOf(t.w, s).toLowerCase()}`;
+				const text = `${t.other ? nameOf(t.w.agent) : t.w.swarm === "check" ? "Check of the answer" : id !== undefined ? `Task ${id}` : "Sub-agent"} · ${sentenceOf(t.w, s).toLowerCase()}`;
 				out.push({ k: "text", x: L + 24 + dx, y: ry, text: clip(m, F.text, text, colW - 24 - dx - tw), font: F.text, tone: t.w.asking ? "warn" : "muted" });
 				y += 18;
 			});
@@ -1125,7 +1133,7 @@ function agentContent(a: ViewAgent, s: ViewState, now: number, W: number, H: num
 /** What a trigger or a tool says beyond its name and its second line, from close by. */
 function detailsOf(b: Box, s: ViewState, now: number): Array<{ text: string; tone: Tone }> {
 	const dim = (texts: Array<string | undefined | false>) => texts.filter((t): t is string => Boolean(t)).map((text) => ({ text, tone: "faint" as Tone }));
-	if (b.kind === "you") return [...s.work.filter((w) => !ended(w) && w.asking).map((w) => `${w.agent}${w.copy ? "'s sub-agent" : ""} needs your answer`), ...boardsOf(s).flatMap((x) => tasksOf(x).filter((t) => t.state === "blocked").map((t) => `Task ${t.id} on ${boardTitle(x)} waits`))].map((text) => ({ text, tone: "warn" as Tone }));
+	if (b.kind === "you") return [...s.work.filter((w) => !ended(w) && w.asking).map((w) => `${nameOf(w.agent)}${w.copy ? "'s sub-agent" : ""} needs your answer`), ...boardsOf(s).flatMap((x) => tasksOf(x).filter((t) => t.state === "blocked").map((t) => `Task ${t.id} on ${boardTitle(x)} waits`))].map((text) => ({ text, tone: "warn" as Tone }));
 	if (b.kind === "source" || b.kind === "outside") {
 		const i = s.inputs.find((x) => x.id === b.id);
 		if (!i) return [];
@@ -2126,7 +2134,7 @@ export default defineView((host: ViewHost) => {
 				const mine = s.work.filter((w) => w.agent === a.id && !ended(w));
 				const li = document.createElement("li");
 				li.dataset.agent = a.id;
-				li.textContent = `${a.id}, ${a.mode} mode${a.main ? ", the main agent" : ""}: ${mine.length ? mine.map((w) => `${w.copy ? "sub-agent " : ""}${sentenceOf(w, s).toLowerCase()}${causeOf(w) ? `, ${causeOf(w)}` : ""}`).join("; ") : "idle"}. ${[a.sources.length ? `Triggered by ${a.sources.join(", ")}` : "", a.schedules.length ? `schedules: ${a.schedules.join(", ")}` : "", a.mcp.length ? `MCP servers: ${a.mcp.join(", ")}` : "", a.skills.length ? `skills: ${a.skills.join(", ")}` : "", `${plural(a.conversations.length, "conversation")}, ${plural(a.conversations.filter((c) => c.branchOf !== undefined).length, "branch", "branches")}`].filter(Boolean).join("; ")}`;
+				li.textContent = `${nameOf(a.id)}, ${a.mode} mode${a.main ? ", the main agent" : ""}: ${mine.length ? mine.map((w) => `${w.copy ? "sub-agent " : ""}${sentenceOf(w, s).toLowerCase()}${causeOf(w) ? `, ${causeOf(w)}` : ""}`).join("; ") : "idle"}. ${[a.sources.length ? `Triggered by ${a.sources.join(", ")}` : "", a.schedules.length ? `schedules: ${a.schedules.join(", ")}` : "", a.mcp.length ? `MCP servers: ${a.mcp.join(", ")}` : "", a.skills.length ? `skills: ${a.skills.join(", ")}` : "", `${plural(a.conversations.length, "conversation")}, ${plural(a.conversations.filter((c) => c.branchOf !== undefined).length, "branch", "branches")}`].filter(Boolean).join("; ")}`;
 				return li;
 			}),
 			// The boards, as the page shows them: whose each is and how its tasks stand.
@@ -2139,6 +2147,7 @@ export default defineView((host: ViewHost) => {
 		);
 	};
 	const stopState = host.on("state", (s) => {
+		callThem(s.agents);
 		say(s);
 		wake();
 	});

@@ -12,14 +12,15 @@ import { Failed, FLUSH_LIST, Section, SettingsItem } from "./settings-parts.tsx"
 import { boardCountsSummary, workMenu } from "./sidebar/work.tsx";
 import { oneLine } from "./text.ts";
 import { useLoad } from "./use-load.ts";
+import { agentName } from "./agent-names.ts";
 
 type Kind = WorkItem["kind"];
 
 const KINDS: Array<{ kind: Kind; title: string; about: (agent: string) => string; icon: LucideIcon; add?: { label: string; run: (agent: string) => void } }> = [
-	{ kind: "board", title: "Boards", about: (a) => `Task lists ${a} works from, and the ones shared by all agents.`, icon: ClipboardListIcon, add: { label: "New task", run: (agent) => void store.openBoardTaskDraft({ agent }) } },
-	{ kind: "goal", title: "Goals", about: (a) => `What ${a} keeps working on until it is met.`, icon: TargetIcon, add: { label: "New goal", run: (agent) => void store.openGoalDraft({ agent }) } },
-	{ kind: "swarm", title: "Swarms", about: (a) => `Jobs ${a} splits between several copies of itself.`, icon: UsersIcon, add: { label: "New swarm", run: (agent) => void store.openSwarmDraft({ agent }) } },
-	{ kind: "todos", title: "Step lists", about: (a) => `The steps ${a} set itself in its conversations.`, icon: ListChecksIcon },
+	{ kind: "board", title: "Boards", about: (a) => `Task lists ${agentName(a)} works from, and the ones shared by all agents.`, icon: ClipboardListIcon, add: { label: "New task", run: (agent) => void store.openBoardTaskDraft({ agent }) } },
+	{ kind: "goal", title: "Goals", about: (a) => `What ${agentName(a)} keeps working on until it is met.`, icon: TargetIcon, add: { label: "New goal", run: (agent) => void store.openGoalDraft({ agent }) } },
+	{ kind: "swarm", title: "Swarms", about: (a) => `Jobs ${agentName(a)} splits between several copies of itself.`, icon: UsersIcon, add: { label: "New swarm", run: (agent) => void store.openSwarmDraft({ agent }) } },
+	{ kind: "todos", title: "Step lists", about: (a) => `The steps ${agentName(a)} set itself in its conversations.`, icon: ListChecksIcon },
 ];
 
 /** One item in words: what it is, how far it is, and what a click opens. */

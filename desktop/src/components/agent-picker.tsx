@@ -16,6 +16,7 @@ import { BotsIcon } from "@/components/bots-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { type Standing, type TileStatus, tileStatusOf } from "@/standing";
 import { macKeys, plural } from "@/text";
+import { agentName } from "../agent-names.ts";
 
 export type PickerAgent = { id: string; color?: string; main?: boolean; description?: string; model?: string; subscriptions?: number; schedules?: number; subscriptionsPaused?: boolean };
 export type PickerPeerAgent = { target: string; agent: string; peer: string; description?: string; online: boolean; trust: "owner" | "untrusted"; files: boolean };
@@ -65,9 +66,9 @@ export function AgentPicker({ agents, peerAgents, scope, standing, tileStatus, o
 	const tip =
 		tooltip ??
 		(picked.length === 1
-			? [picked[0].id, picked[0].description || picked[0].model].filter(Boolean).join(" · ")
+			? [agentName(picked[0].id), picked[0].description || picked[0].model].filter(Boolean).join(" · ")
 			: picked.length > 1
-				? `${plural(picked.length, "agent")}: ${picked.map((a) => a.id).join(", ")}`
+				? `${plural(picked.length, "agent")}: ${picked.map((a) => agentName(a.id)).join(", ")}`
 				: `All agents (${plural(agents.length, "agent")})`);
 	const paused = picked.length === 1 && picked[0].subscriptionsPaused;
 	const pausedLabel = paused
@@ -77,7 +78,7 @@ export function AgentPicker({ agents, peerAgents, scope, standing, tileStatus, o
 				? "Schedules paused"
 				: "Event subscriptions paused"
 		: undefined;
-	const ariaLabel = `Agents shown: ${picked.length ? picked.map((a) => a.id).join(", ") : "all agents"}. ${pausedLabel ? `${pausedLabel}. ` : ""}Pick others`;
+	const ariaLabel = `Agents shown: ${picked.length ? picked.map((a) => agentName(a.id)).join(", ") : "all agents"}. ${pausedLabel ? `${pausedLabel}. ` : ""}Pick others`;
 	const shownContent = <Shown picked={picked} />;
 	const defaultTrigger =
 		variant === "outline" ? (
@@ -204,7 +205,7 @@ function Shown({ picked }: { picked: PickerAgent[] }) {
 				<AgentAvatar agent={a} size="sm" className="@[72px]/picker:ml-1">
 					{a.subscriptionsPaused ? <PauseIcon aria-hidden className="absolute -right-0.5 bottom-0 size-3! rounded-full bg-warn-soft fill-current p-0.5 text-warn @[180px]/scope:hidden" /> : null}
 				</AgentAvatar>
-				<span data-slot="agent-name" className="hidden min-w-0 flex-1 truncate text-left font-medium @[72px]/picker:block">{a.id}</span>
+				<span data-slot="agent-name" className="hidden min-w-0 flex-1 truncate text-left font-medium @[72px]/picker:block">{agentName(a.id)}</span>
 			</>
 		);
 	}
@@ -283,7 +284,7 @@ function fittingAvatars(row: HTMLElement | null, label: HTMLElement | null, widt
  */
 function AgentRow({ agent, standing, status, online, picked, onPick, onToggle, onMenu, dataSlot = "agent-option", peerTarget }: { agent: PickerAgent; standing?: Standing; status?: TileStatus; online?: boolean; picked: boolean; onPick: () => void; onToggle?: () => void; onMenu?: (where?: MenuPoint) => void; dataSlot?: string; peerTarget?: string }) {
 	const [over, setOver] = useState(false);
-	const label = picked ? `Stop showing ${agent.id}` : `Show ${agent.id} too`;
+	const label = picked ? `Stop showing ${agentName(agent.id)}` : `Show ${agentName(agent.id)} too`;
 	const toggle = (e: MouseEvent) => (e.stopPropagation(), onToggle?.());
 	return (
 		<CommandItem
@@ -302,7 +303,7 @@ function AgentRow({ agent, standing, status, online, picked, onPick, onToggle, o
 			<AgentAvatar agent={agent} size="sm">
 				{status ? <TileBadges status={status} size="sm" ringClass="ring-popover" /> : null}
 			</AgentAvatar>
-			<span className="min-w-0 flex-1 truncate">{agent.id}</span>
+			<span className="min-w-0 flex-1 truncate">{agentName(agent.id)}</span>
 			{online !== undefined ? (
 				<span
 					aria-label={online ? "Online" : "Offline"}
@@ -313,7 +314,7 @@ function AgentRow({ agent, standing, status, online, picked, onPick, onToggle, o
 				<Button
 					variant="ghost"
 					size="icon-xs"
-					aria-label={`More for ${agent.id}`}
+					aria-label={`More for ${agentName(agent.id)}`}
 					aria-haspopup="menu"
 					className="hidden group-hover/command-item:inline-flex group-data-selected/command-item:inline-flex focus-visible:inline-flex pointer-coarse:inline-flex [@media(hover:none)]:inline-flex"
 					onPointerDown={(e) => e.preventDefault()}

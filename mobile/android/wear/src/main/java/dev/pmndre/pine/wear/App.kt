@@ -104,13 +104,13 @@ fun App(pine: Pine) = MaterialTheme(colorScheme = Colors) {
 	AppScaffold {
 		SwipeDismissableNavHost(nav, startDestination = "home") {
 			composable("home") {
-				HomeScreen(pine, brand, { open = it; nav.navigate("ask") }, { nav.navigate("chat/${Uri.encode(it)}") })
+				HomeScreen(pine, brand, { open = it; nav.navigate("ask") }, { nav.navigate("chat/${Uri.encode(it.id)}/${Uri.encode(it.name)}") })
 			}
 			composable("ask") {
 				val ask = open
 				if (ask == null) LaunchedEffect(Unit) { nav.popBackStack() } else AskScreen(pine, ask) { nav.popBackStack() }
 			}
-			composable("chat/{agent}") { at -> ChatScreen(pine, at.arguments?.getString("agent") ?: "") }
+			composable("chat/{agent}/{name}") { at -> ChatScreen(pine, at.arguments?.getString("agent") ?: "", at.arguments?.getString("name") ?: "") }
 		}
 	}
 }
@@ -161,24 +161,24 @@ private fun ScalingLazyListScope.trouble(text: String?) {
 }
 
 @Composable
-private fun HomeScreen(pine: Pine, brand: Brand?, onAsk: (Ask) -> Unit, onAgent: (String) -> Unit) {
+private fun HomeScreen(pine: Pine, brand: Brand?, onAsk: (Ask) -> Unit, onAgent: (Agent) -> Unit) {
 	val home = live(Unit, { 10_000 }) { pine.home() }
 	val now = home.value ?: return Waiting(home)
 	Page {
 		item { ListHeader { BrandMark(brand) } }
 		trouble(home.trouble)
 		items(now.asks, key = { it.key }) { ask ->
-			TitleCard(onClick = { onAsk(ask) }, title = { Text("${ask.agent} needs you", color = MaterialTheme.colorScheme.primary) }) {
+			TitleCard(onClick = { onAsk(ask) }, title = { Text("${ask.name} needs you", color = MaterialTheme.colorScheme.primary) }) {
 				Text(ask.said ?: ask.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
 			}
 		}
 		items(now.agents, key = { it.id }) { agent ->
 			FilledTonalButton(
-				onClick = { onAgent(agent.id) },
+				onClick = { onAgent(agent) },
 				modifier = Modifier.fillMaxWidth(),
 				icon = { Face(agent.face, colorOf(agent.color), Modifier.size(28.dp)) },
 				secondaryLabel = if (agent.busy) { { Text("Working") } } else null,
-			) { Text(agent.id, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+			) { Text(agent.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 		}
 	}
 }
@@ -209,11 +209,11 @@ private fun colorOf(color: String?): Color = color?.let { runCatching { Color(an
 
 /** An agent's chats, to open another one, or (null) a new one. */
 @Composable
-private fun ChatsScreen(pine: Pine, agent: String, open: (String?) -> Unit) {
+private fun ChatsScreen(pine: Pine, agent: String, name: String, open: (String?) -> Unit) {
 	val chats = live(agent, { 10_000 }) { pine.chats(agent) }
 	val now = chats.value ?: return Waiting(chats)
 	Page {
-		item { ListHeader { Text(agent, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+		item { ListHeader { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
 		trouble(chats.trouble)
 		item { Button(onClick = { open(null) }, modifier = Modifier.fillMaxWidth()) { Middle("New chat") } }
 		items(now, key = { it.session }) { chat ->
@@ -227,7 +227,7 @@ private fun ChatsScreen(pine: Pine, agent: String, open: (String?) -> Unit) {
 }
 
 @Composable
-private fun ChatScreen(pine: Pine, agent: String) {
+private fun ChatScreen(pine: Pine, agent: String, name: String) {
 	var picking by rememberSaveable { mutableStateOf(false) }
 	// How often a chat was picked: each starts anew, with nothing left of the one before.
 	var picked by rememberSaveable { mutableIntStateOf(0) }
@@ -236,7 +236,7 @@ private fun ChatScreen(pine: Pine, agent: String) {
 	var fresh by rememberSaveable { mutableStateOf(false) }
 	if (picking) {
 		BackHandler { picking = false }
-		return ChatsScreen(pine, agent) { session = it; fresh = it == null; picked++; picking = false }
+		return ChatsScreen(pine, agent, name) { session = it; fresh = it == null; picked++; picking = false }
 	}
 	val talk = live(picked to fresh, { if (it?.busy == true) 3_000 else 10_000 }) {
 		if (fresh) Talk(null, "New chat", false, emptyList()) else pine.chat(agent, session).also { session = it.session }
@@ -247,7 +247,7 @@ private fun ChatScreen(pine: Pine, agent: String) {
 	// The newest message is what the owner came for: the start of it, since it may be long.
 	LaunchedEffect(last) { if (last != null) state.scrollToItem(now.messages.size) }
 	Page(state) {
-		item { ListHeader { Text(now.title.ifEmpty { agent }, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+		item { ListHeader { Text(now.title.ifEmpty { name }, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
 		items(now.messages, key = { it.id }) { Bubble(it) }
 		if (now.busy) item { Text("Working…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
 		trouble(talk.trouble)
@@ -346,7 +346,7 @@ private fun AskScreen(pine: Pine, ask: Ask, done: () -> Unit) {
 	}
 	val quiet = MaterialTheme.colorScheme.onSurfaceVariant
 	Page {
-		item { ListHeader { Text(ask.agent, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+		item { ListHeader { Text(ask.name, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
 		// The agent's own words first, then what pine itself says of it.
 		ask.said?.let { item { Text(it, Modifier.fillMaxWidth()) } }
 		item { Text(ask.text, Modifier.fillMaxWidth(), color = if (ask.said == null) MaterialTheme.colorScheme.onSurface else quiet) }

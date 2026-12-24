@@ -18,6 +18,7 @@ import type { AgentInfo } from "./api.ts";
 import { orderShareAgents, type IncomingShare, type SharedFile } from "./bridge.ts";
 import { useNamedLine } from "./lists.tsx";
 import { baseName, size } from "./text.ts";
+import { agentName } from "./agent-names.ts";
 
 export interface ShareConversationOption {
 	agent: string;
@@ -180,7 +181,7 @@ export function ShareDialog({ share, agents, conversations, activeAgent, preview
 								{shownAgents.map((a) => (
 									<CommandItem key={a.id} value={`new:${a.id}`} disabled={busy} onSelect={() => onPick({ agent: a.id })}>
 										<AgentAvatar agent={agentAvatarOf(a.id, agentMap)} size="xs" />
-										<span className="max-w-3/5 flex-none truncate">{a.id}</span>
+										<span className="max-w-3/5 flex-none truncate">{agentName(a.id)}</span>
 										<span className="min-w-0 truncate text-xs text-muted-foreground">New conversation</span>
 									</CommandItem>
 								))}
@@ -193,7 +194,7 @@ export function ShareDialog({ share, agents, conversations, activeAgent, preview
 									<CommandItem key={`${c.agent}:${c.session}`} value={`conv:${c.agent}:${c.session}`} disabled={busy} onSelect={() => onPick({ agent: c.agent, session: c.session })}>
 										<AgentAvatar agent={agentAvatarOf(c.agent, agentMap)} size="xs" />
 										<span className="max-w-3/5 flex-none truncate">{c.title}</span>
-										<span className="min-w-0 truncate text-xs text-muted-foreground">{c.folder ? `${c.agent} · ${baseName(c.folder)}` : c.agent}</span>
+										<span className="min-w-0 truncate text-xs text-muted-foreground">{c.folder ? `${agentName(c.agent)} · ${baseName(c.folder)}` : agentName(c.agent)}</span>
 									</CommandItem>
 								))}
 							</CommandGroup>

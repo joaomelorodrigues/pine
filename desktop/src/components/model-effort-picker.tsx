@@ -20,6 +20,7 @@ import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { useNamedLine } from "../lists.tsx";
 import { REASONING_ABOUT } from "../model.ts";
 import { EFFORT_SHORT, groupPickerModels, type ProviderVisibility, resolveModelPick, resolveThinkingPick } from "../model-effort.ts";
+import { agentName } from "../agent-names.ts";
 
 export const FooterTipOffset = createContext<ComponentProps<typeof TooltipContent>["sideOffset"]>(4);
 
@@ -132,9 +133,9 @@ export function ModelEffortPicker({
 	const hasOverride = Boolean(modelOverride || thinkingOverride);
 
 	const tip = [
-		`Model: ${displayModel}${modelOverride ? ` (for this conversation; ${agent}'s default is ${defaultModel ?? "none"})` : ""}`,
+		`Model: ${displayModel}${modelOverride ? ` (for this conversation; ${agentName(agent)}'s default is ${defaultModel ?? "none"})` : ""}`,
 		...(modelProblem ? [modelProblem] : []),
-		`Reasoning: ${thinking}${thinkingOverride ? ` (for this conversation; ${agent}'s default is ${defaultThinking ?? "medium"})` : ""}`,
+		`Reasoning: ${thinking}${thinkingOverride ? ` (for this conversation; ${agentName(agent)}'s default is ${defaultThinking ?? "medium"})` : ""}`,
 	].join(" · ");
 
 	// On a touch screen, focus the popup rather than the search field so opening the picker does not
@@ -422,7 +423,7 @@ function ModelEffortBody({
 					<div className="p-1.5">
 						<Button type="button" variant="ghost" size="sm" className="w-full justify-start" data-action="reset-model-effort" onClick={reset}>
 							<RotateCcwIcon data-icon="inline-start" />
-							<span className="min-w-0 truncate">Reset to {agent}&apos;s default</span>
+							<span className="min-w-0 truncate">Reset to {agentName(agent)}&apos;s default</span>
 						</Button>
 					</div>
 				</>

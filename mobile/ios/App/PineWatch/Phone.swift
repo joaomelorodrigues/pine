@@ -23,9 +23,12 @@ struct Brand: Decodable {
 
 struct Agent: Decodable, Identifiable, Hashable {
 	let id: String
+	/** What the owner calls it, where that is not its id; the phone is asked by `id`. */
+	let name: String?
 	let face: String
 	let color: String?
 	let busy: Bool
+	var called: String { name ?? id }
 }
 
 struct Ask: Decodable, Hashable {
@@ -46,6 +49,7 @@ struct Ask: Decodable, Hashable {
 	let kind: String
 	let id: Id
 	let agent: String
+	let name: String?
 	let text: String
 	let said: String?
 	let does: String?
@@ -56,6 +60,8 @@ struct Ask: Decodable, Hashable {
 	let options: [String]?
 	let many: Bool?
 	var approval: Bool { kind == "approval" }
+	/** The agent that asks, as the owner calls it. */
+	var called: String { name ?? agent }
 }
 
 struct Home: Decodable {

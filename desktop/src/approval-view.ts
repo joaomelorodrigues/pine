@@ -2,6 +2,7 @@
 // optional command/code block, and a collapsible secondary block. Used by ApprovalDialog,
 // Conversation's inline ApprovalCard, and tests.
 import type { Approval, ApprovalDetails, ApprovalFact } from "./api.ts";
+import { agentName } from "./agent-names.ts";
 
 const SHORT_MAX = 140;
 
@@ -98,5 +99,5 @@ export function approvalHeadline(req: Pick<Approval, "tool" | "summary" | "detai
 /** The heading of an open request. An agent's own sentence stands under it, and here it is said whose it is. */
 export function approvalAsk(req: Pick<Approval, "agent" | "tool" | "summary" | "details">): string {
 	const d = resolveApprovalDetails(req);
-	return d.said ? `${req.agent} says it wants to:` : d.does ? d.headline : approvalHeadline(req);
+	return d.said ? `${agentName(req.agent)} says it wants to:` : d.does ? d.headline : approvalHeadline(req);
 }

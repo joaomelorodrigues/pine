@@ -20,6 +20,7 @@ import {
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
 import { loadedFor } from "./extensions.ts";
+import { calledOf } from "./agent-name.ts";
 import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { buildConsolidationPrompt, clampCompactionSummary, collectCompactionFiles, formatCompactionFiles, shouldConsolidateCompaction } from "./compaction.ts";
@@ -5747,7 +5748,7 @@ export class AgentManager {
 		if (!agent) throw new Error(`there is no agent "${from}"`);
 		const to = wanted.trim();
 		if (to === from) return { id: to, routes: [], addresses: [] };
-		checkAgentId(this.cfg, to);
+		checkAgentId(this.cfg, to, from);
 		const ours = (key: string) => key.startsWith(`${from}:`);
 		const open = [...this.tasks.byStatus("pending"), ...this.tasks.byStatus("running")];
 		if ([...this.running.values()].some((r) => r.task.agent === from) || open.some((t) => t.agent === from) || [...this.creating.keys(), ...this.closing.keys(), ...this.clearing.keys(), ...this.lanes.keys()].some(ours) || this.goals.judgingFor(from)) throw new Error(`${from} is working; rename it when it is done`);
@@ -12516,7 +12517,7 @@ export class AgentManager {
 	 * read the whole conversation again on every turn. What changes goes into contextNote().
 	 */
 	private contextBlock(agent: AgentConfig, profile: Profile, download: boolean, families = false, suggestReply = false): string {
-		const lines = ["<pine>", `You are the agent "${agent.id}"${agent.description ? ` (${agent.description})` : ""}.`];
+		const lines = ["<pine>", `You are the agent "${agent.id}"${agent.name ? `, whom your owner knows as "${agent.name}"` : ""}${agent.description ? ` (${agent.description})` : ""}.`];
 		const servers = Object.keys(profile.mcp);
 		if (servers.length && families) lines.push(`MCP servers: ${servers.map((n) => serverLine(n, profile.mcp[n], true)).join(", ")}.`);
 		else if (servers.length) lines.push(`MCP servers (tool prefixes): ${servers.map((n) => serverLine(n, profile.mcp[n], false)).join(", ")}.`);
@@ -12525,7 +12526,7 @@ export class AgentManager {
 		const far = servers.filter((n) => remoteHost(profile.mcp[n].url));
 		if (far.length) lines.push(`Remote MCP servers (${far.join(", ")}): file paths in their answers live on that server, not locally — ${download ? "fetch returned links with download; do not copy paths." : "do not try to read or copy those paths."}`);
 		if (profile.delegates.length && families) lines.push("Delegate matching tasks directly with delegate (available agents are listed in <pine-note>).");
-		else if (profile.delegates.length) lines.push(`Delegate matching tasks directly with delegate:\n${profile.delegates.map((id) => `- ${id}: ${purposeOf(this.cfg.agents[id]) || "(no purpose given)"}`).join("\n")}`);
+		else if (profile.delegates.length) lines.push(`Delegate matching tasks directly with delegate:\n${profile.delegates.map((id) => `- ${id}${calledOf(this.cfg.agents[id])}: ${purposeOf(this.cfg.agents[id]) || "(no purpose given)"}`).join("\n")}`);
 		lines.push(
 			"<pine-note> blocks come from the daemon (not the message author) and state current time, mode, reach, agents, shared state, and taint. The latest note wins; do not mention it.",
 			'Reply with exactly "NO_REPLY" if a message needs no answer.',
@@ -12594,7 +12595,7 @@ export class AgentManager {
 			const to = this.profileFor(agent, live.trust).delegates;
 			const remoteTo = live.leaf ? [] : (this.peers?.remoteAgentsFor(agent, live.trust) ?? []);
 			const rosterEntries = [
-				...[...to].sort().map((id) => `${id} (${(this.cfg.agents[id] ? purposeOf(this.cfg.agents[id]) : "") || "no purpose given"})`),
+				...[...to].sort().map((id) => `${id}${calledOf(this.cfg.agents[id])} (${(this.cfg.agents[id] ? purposeOf(this.cfg.agents[id]) : "") || "no purpose given"})`),
 				...remoteTo.map((r) => `${r.target} (${r.description || "remote agent"}${r.online ? "" : ", offline"})`),
 			];
 			if (rosterEntries.length) lines.push(`Agents you can hand tasks to: ${rosterEntries.join("; ")}`);

@@ -4,6 +4,7 @@ import { silent } from "../../src/silent.ts";
 import type { AskedQuestion, Conversation, GitBrief, GitPrBrief, PineEvent, Task, Todo } from "./api.ts";
 import type { ActiveSubtask, Tab } from "./model.ts";
 import { ago, baseName, childKind, isConversationTurn, oneLine, short } from "./text.ts";
+import { agentName } from "./agent-names.ts";
 
 /** Compact attachment chip shown above an owner bubble in a conversation preview. */
 export interface PreviewAttachment {
@@ -333,7 +334,7 @@ export function buildPreviewAttention({
 	}
 	for (const sub of subtasks) {
 		const label = sub.label || childKind(sub.kind);
-		const title = sub.agent !== sub.origin.agent ? `#${sub.task} · ${sub.agent} · ${label}` : `#${sub.task} · ${label}`;
+		const title = sub.agent !== sub.origin.agent ? `#${sub.task} · ${agentName(sub.agent)} · ${label}` : `#${sub.task} · ${label}`;
 		items.push({ id: `subtask:${sub.task}`, kind: "subtask", title, taskId: sub.task, started: sub.started });
 	}
 	return sortAttentionItems(items);

@@ -1,5 +1,6 @@
 // Small things said in many places: how a duration, a size, a speed and a path are written.
 import type { Stats, UndoResult } from "./api.ts";
+import { agentName } from "./agent-names.ts";
 
 export const short = (text: string, n: number) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
 export const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
@@ -196,7 +197,7 @@ export const isConversationTurn = (t: { depth?: number; kind?: string; session?:
 export const threadFrom = (from: { agent: string; session: string; label?: string } | undefined, targetAgent: string): string => {
 	if (!from) return "conversation";
 	const name = from.label || from.session;
-	return from.agent === targetAgent ? `from ${name}` : `from ${from.agent} (${name})`;
+	return from.agent === targetAgent ? `from ${name}` : `from ${agentName(from.agent)} (${name})`;
 };
 export const isGoalRound = (kind: unknown, label: unknown) => kind === "notify" && typeof label === "string" && (label.startsWith("goal: ") || label.startsWith("swarm: "));
 

@@ -36,13 +36,15 @@ final class NotificationService: UNNotificationServiceExtension {
 
 		let category = (payload["category"] as? String) ?? "done"
 		let agent = (payload["agent"] as? String) ?? "Pine"
+		// What the owner calls it is for the screen: a tap and an answer go by `agent`.
+		let agentName = (payload["agentName"] as? String) ?? agent
 		let session = (payload["session"] as? String) ?? ""
-		let title = (payload["title"] as? String) ?? agent
+		let title = (payload["title"] as? String) ?? agentName
 		let subtitle = (payload["subtitle"] as? String) ?? ""
 		var body = (payload["body"] as? String) ?? ""
 		let groupId = (payload["groupId"] as? String) ?? agent
 		let badge = (payload["badge"] as? Int) ?? 0
-		let initials = (payload["agentInitials"] as? String) ?? String(agent.prefix(2)).uppercased()
+		let initials = (payload["agentInitials"] as? String) ?? String(agentName.prefix(2)).uppercased()
 		let accentHex = (payload["agentColor"] as? String) ?? (payload["accentHex"] as? String) ?? "#2f9e66"
 		let actions = (payload["actions"] as? [[String: Any]]) ?? []
 		let choices = (payload["choices"] as? [String]) ?? []

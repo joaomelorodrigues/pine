@@ -12,9 +12,10 @@ import { canShareText, shareConversation } from "../share.ts";
 import { store } from "../model.ts";
 import { isUntrustedSession } from "../../../src/references.ts";
 import type { useReorder } from "./reorder.ts";
+import { agentName } from "../agent-names.ts";
 
 /** The agents a conversation can be handed to, as the entries of a menu's submenu: every agent but the one it is with (`but`). */
-const otherAgents = (but?: string): MenuEntry[] => store.agents.filter((a) => a.id !== but).map((a) => ({ id: `agent:${a.id}`, label: a.id }));
+const otherAgents = (but?: string): MenuEntry[] => store.agents.filter((a) => a.id !== but).map((a) => ({ id: `agent:${a.id}`, label: agentName(a.id) }));
 
 /** What a conversation's right click offers. */
 export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
@@ -90,7 +91,7 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 	}
 	if (picked === "archive") await s.archiveMany([{ agent, session: c.session }], !s.isArchived(agent, c.session));
 	if (picked === "remove") {
-		const sure = await s.pick({ title: `Remove the conversation ${s.titleOf(agent, c.session)} with ${agent}?`, items: [{ value: "yes", label: "Remove permanently", about: "This deletes the messages, the permissions you gave the agent here, the conversation's subscriptions, and anything set up only for this conversation.", tone: "bad" }, { value: "no", label: "Cancel" }] });
+		const sure = await s.pick({ title: `Remove the conversation ${s.titleOf(agent, c.session)} with ${agentName(agent)}?`, items: [{ value: "yes", label: "Remove permanently", about: "This deletes the messages, the permissions you gave the agent here, the conversation's subscriptions, and anything set up only for this conversation.", tone: "bad" }, { value: "no", label: "Cancel" }] });
 		if (sure === "yes") await s.removeConversation(agent, c.session);
 	}
 }
@@ -117,7 +118,7 @@ export function ChatRow({ agent, c, face, drag }: { agent: string; c: Conv; face
 				onClick={() => void s.openTab(agent, c.session, true, true, undefined, false, true)}
 				onContextMenu={(e) => (e.preventDefault(), void contextMenu(conversationItems(c, agent)).then((picked) => conversationPicked(agent, c, picked)))}
 			>
-				{face ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className="max-md:size-7!" aria-label={agent} /> : null}
+				{face ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className="max-md:size-7!" aria-label={agentName(agent)} /> : null}
 				{c.pinned ? <StarIcon aria-label="Pinned" className="size-3! fill-current stroke-none text-warn!" /> : null}
 				<span className="min-w-0 flex-1 truncate text-left"><Title agent={agent} session={c.session} /></span>
 				{standing ? <StatusMark standing={standing} /> : null}

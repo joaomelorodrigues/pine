@@ -3020,7 +3020,7 @@ export class PineTui {
 		const helpers = this.active.recentChildren.map((x) => ({ value: `task:${x.task}`, label: `↳ #${x.task} ${childKind(x.kind)}`, description: `${x.running ? "running" : "finished"} · ${x.agent} · ${short(x.label, 60)}` }));
 		// Asked anew each time: the main agent can create agents while pine runs.
 		this.agents = await this.client.agents().catch(() => this.agents);
-		const id = await this.pick("Agent", [...this.agents.map((a) => ({ value: a.id, label: a.id, description: a.description || a.model })), ...helpers], this.active.agent);
+		const id = await this.pick("Agent", [...this.agents.map((a) => ({ value: a.id, label: a.name ? `${a.name} (${a.id})` : a.id, description: a.description || a.model })), ...helpers], this.active.agent);
 		if (id?.startsWith("task:")) await this.openTask(Number(id.slice(5)));
 		else if (id) await this.openTab(id, "main");
 	}

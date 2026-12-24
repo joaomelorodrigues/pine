@@ -5,6 +5,7 @@
 //
 // Plain data and no React, no store: the tests build a world from events in Node.
 
+import { agentName } from "./agent-names.ts";
 /** Where a piece of work came from: the one thing every lens shows first. */
 export type From =
 	| { k: "you" } // the owner: a message in a conversation, or an event the owner published
@@ -209,9 +210,9 @@ export function fromText(from: From): string {
 		case "outside":
 			return from.name;
 		case "agent":
-			return from.id;
+			return agentName(from.id);
 		case "copy":
-			return `a sub-agent of ${from.id}`;
+			return `a sub-agent of ${agentName(from.id)}`;
 		case "pine":
 			return "pine";
 	}
@@ -561,7 +562,7 @@ export class World {
 					j.doing = "asking";
 				}
 				this.pulse(`agent:${p.agent}`, "you", "ask", at, p.task);
-				this.say(at, `${p.agent} asked you: ${label(text || String(p.tool ?? ""), 70)}`, { agent: p.agent, job: p.task, tone: "ask" });
+				this.say(at, `${agentName(p.agent)} asked you: ${label(text || String(p.tool ?? ""), 70)}`, { agent: p.agent, job: p.task, tone: "ask" });
 				return true;
 			}
 			if (e.topic === "approval/decided") {
@@ -569,7 +570,7 @@ export class World {
 					if (x.ask?.id !== p.id) continue;
 					x.ask = undefined;
 					if (x.doing === "asking") x.doing = x.waitingOn.length ? "waiting" : "thinking";
-					this.say(at, `you ${p.allow ? "allowed" : "refused"} ${x.agent}'s ${x.tool ?? "request"}`, { agent: x.agent, job: x.id, tone: p.allow ? "good" : "bad" });
+					this.say(at, `you ${p.allow ? "allowed" : "refused"} ${agentName(x.agent)}'s ${x.tool ?? "request"}`, { agent: x.agent, job: x.id, tone: p.allow ? "good" : "bad" });
 				}
 				return true;
 			}
@@ -659,15 +660,15 @@ export class World {
 			const to = `agent:${agent}`;
 			const kindOf: Pulse["kind"] = from.k === "agent" ? "hand" : from.k === "copy" ? "copy" : "event";
 			this.pulse(nodeOf(from, agent), to, kindOf, at, job.id);
-			if (from.k === "source" && e.cause !== undefined) this.say(at, `${from.name} triggered ${agent}`, { agent, job: job.id });
-			else if (from.k === "agent" && job.kind === "delegate") this.say(at, `${from.id} delegated a task to ${agent}: ${job.label}`, { agent, job: job.id });
-			else if (from.k === "agent" && job.kind === "thread") this.say(at, `${from.id} messaged ${agent}'s conversation: ${job.label}`, { agent, job: job.id });
-			else if (from.k === "copy" && job.kind === "thread") this.say(at, `${agent} messaged another conversation: ${job.label}`, { agent, job: job.id });
-			else if (from.k === "agent") this.say(at, `${from.id}'s answer reached ${agent}`, { agent, job: job.id, tone: "good" });
-			else if (from.k === "copy") this.say(at, `${agent} started a sub-agent: ${job.label}`, { agent, job: job.id });
-			else if (from.k === "you") this.say(at, `you asked ${agent}: ${job.label}`, { agent, job: job.id });
-			else if (from.k === "clock") this.say(at, `${from.name ? `the schedule ${from.name}` : "a schedule"} triggered ${agent}`, { agent, job: job.id });
-			else this.say(at, `${fromText(from)} triggered ${agent}`, { agent, job: job.id });
+			if (from.k === "source" && e.cause !== undefined) this.say(at, `${from.name} triggered ${agentName(agent)}`, { agent, job: job.id });
+			else if (from.k === "agent" && job.kind === "delegate") this.say(at, `${agentName(from.id)} delegated a task to ${agentName(agent)}: ${job.label}`, { agent, job: job.id });
+			else if (from.k === "agent" && job.kind === "thread") this.say(at, `${agentName(from.id)} messaged ${agentName(agent)}'s conversation: ${job.label}`, { agent, job: job.id });
+			else if (from.k === "copy" && job.kind === "thread") this.say(at, `${agentName(agent)} messaged another conversation: ${job.label}`, { agent, job: job.id });
+			else if (from.k === "agent") this.say(at, `${agentName(from.id)}'s answer reached ${agentName(agent)}`, { agent, job: job.id, tone: "good" });
+			else if (from.k === "copy") this.say(at, `${agentName(agent)} started a sub-agent: ${job.label}`, { agent, job: job.id });
+			else if (from.k === "you") this.say(at, `you asked ${agentName(agent)}: ${job.label}`, { agent, job: job.id });
+			else if (from.k === "clock") this.say(at, `${from.name ? `the schedule ${from.name}` : "a schedule"} triggered ${agentName(agent)}`, { agent, job: job.id });
+			else this.say(at, `${fromText(from)} triggered ${agentName(agent)}`, { agent, job: job.id });
 			return true;
 		}
 
@@ -712,7 +713,7 @@ export class World {
 				job.told = false;
 				if (job.questions === 1) {
 					this.pulse(`agent:${agent}`, "you", "ask", at, job.id);
-					this.say(at, `${agent} asks you something`, { agent, job: job.id, tone: "ask" });
+					this.say(at, `${agentName(agent)} asks you something`, { agent, job: job.id, tone: "ask" });
 				}
 			}
 			if (p.phase !== "start" && job.doing !== "asking") {
@@ -738,9 +739,9 @@ export class World {
 			// The answer goes back to where the work came from: the agent that waits, or the owner.
 			const back = parent ? `agent:${parent.agent}` : job.from.k === "you" || job.depth === 0 ? (job.from.k === "you" ? "you" : nodeOf(job.from, agent)) : `agent:${agent}`;
 			this.pulse(`agent:${agent}`, back, "answer", at, job.id);
-			if (job.doing === "failed") this.say(at, `${agent} could not finish: ${job.error ?? job.label}`, { agent, job: job.id, tone: "bad" });
-			else if (parent && parent.agent !== agent) this.say(at, `${agent} answered ${parent.agent}`, { agent, job: job.id, tone: "good" });
-			else if (job.depth === 0) this.say(at, `${agent} is done: ${job.label}`, { agent, job: job.id, tone: "good" });
+			if (job.doing === "failed") this.say(at, `${agentName(agent)} could not finish: ${job.error ?? job.label}`, { agent, job: job.id, tone: "bad" });
+			else if (parent && parent.agent !== agent) this.say(at, `${agentName(agent)} answered ${agentName(parent.agent)}`, { agent, job: job.id, tone: "good" });
+			else if (job.depth === 0) this.say(at, `${agentName(agent)} is done: ${job.label}`, { agent, job: job.id, tone: "good" });
 			return true;
 		}
 		return false;

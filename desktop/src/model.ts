@@ -44,6 +44,7 @@ import { conversationKey, type Entry, isEphemeral } from "./entries.ts";
 import { singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 import { composeQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
 import { type NavEntry, NavHistory, type NavHistoryItem } from "./nav-history.ts";
+import { agentName, namesFrom } from "./agent-names.ts";
 
 let questionDraftIds = 0;
 
@@ -1346,6 +1347,7 @@ export class Store extends Model {
 	private timers: number[] = [];
 
 	constructor() {
+		namesFrom(() => this.agents);
 		super();
 		// When the bridge already read AppState before the page mounted (the web and mobile install
 		// scripts), hydrate it synchronously so frame 1 draws the real screen instead of a skeleton.
@@ -1816,7 +1818,7 @@ export class Store extends Model {
 		if (!d) return false;
 		if (d.main) return this.flash("The main agent administers pine and cannot be removed."), false;
 		const how = await this.pick({
-			title: `Remove the agent ${id}?`,
+			title: `Remove the agent ${agentName(id)}?`,
 			items: [
 				{
 					value: "erase",
@@ -1829,10 +1831,11 @@ export class Store extends Model {
 			],
 		});
 		if (how !== "erase" && how !== "keep") return false;
+		const called = agentName(id);
 		const gone = await this.attempt(() => api.eraseAgent(id, how === "keep"));
 		if (!gone) return false;
-		if (gone.problem) this.flash(`${id} was removed, but the remaining configuration does not load: ${gone.problem}`, "bad", 12_000);
-		else this.flash(`Removed the agent ${id}.${gone.kept ? ` The agent's folder is kept at ${tilde(gone.kept)}.` : ""}`, "good");
+		if (gone.problem) this.flash(`${called} was removed, but the remaining configuration does not load: ${gone.problem}`, "bad", 12_000);
+		else this.flash(`Removed the agent ${called}.${gone.kept ? ` The agent's folder is kept at ${tilde(gone.kept)}.` : ""}`, "good");
 		this.agents = await this.askAgents().catch(() => this.agents);
 		this.tabs = this.tabs.filter((t) => t.agent !== id || t.kind === "events");
 		if (this.chatLast?.agent === id) this.chatLast = undefined;
@@ -1937,6 +1940,20 @@ export class Store extends Model {
 		}
 	}
 
+	/** What an agent is called on screen, set at once; empty shows its id again. Its id stays (`renameAgent` changes that). */
+	async nameAgent(id: string, name: string): Promise<void> {
+		if (!(await this.attempt(() => api.updateAgent(id, { name: name.trim() || "none" })))) return;
+		this.agents = await this.askAgents().catch(() => this.agents);
+		this.touch();
+	}
+
+	/** Ask for another id for an agent, in the form one is written in. */
+	async pickAgentId(id: string): Promise<void> {
+		const typed = await this.pick({ title: `Change the id of ${agentName(id)}`, items: [], free: true, placeholder: id });
+		const to = typed?.trim().toLowerCase().replace(/\s+/g, "-");
+		if (to && to !== id) await this.renameAgent(id, to);
+	}
+
 	/** An agent's color, set at once: a preset, any other `#rrggbb`, or "none". */
 	async colorAgent(id: string, color: string): Promise<void> {
 		if (!(await this.attempt(() => api.updateAgent(id, { color })))) return;
@@ -1961,7 +1978,7 @@ export class Store extends Model {
 		if (!(await this.attempt(() => api.updateAgent(id, { notify })))) return;
 		this.agents = await this.askAgents().catch(() => this.agents);
 		this.touch();
-		this.flash(notify ? `Notifications on for ${id}.` : `Notifications off for ${id}.`);
+		this.flash(notify ? `Notifications on for ${agentName(id)}.` : `Notifications off for ${agentName(id)}.`);
 	}
 
 	/** The update the app downloaded, installed: the app quits and comes back on the new version, with the pine it started. */
@@ -2428,10 +2445,10 @@ export class Store extends Model {
 		}
 		recent.sort((a, b) => b.last - a.last);
 		for (const r of recent.slice(0, 4)) {
-			targets.push({ id: `conv:${r.agent}:${r.session}`, label: r.label, subtitle: r.agent, agent: r.agent, session: r.session, rank: targets.length });
+			targets.push({ id: `conv:${r.agent}:${r.session}`, label: r.label, subtitle: agentName(r.agent), agent: r.agent, session: r.session, rank: targets.length });
 		}
 		for (const a of orderShareAgents(this.agents, this.agentInFront()).slice(0, 4)) {
-			targets.push({ id: `agent:${a.id}`, label: a.id, agent: a.id, rank: targets.length });
+			targets.push({ id: `agent:${a.id}`, label: agentName(a.id), agent: a.id, rank: targets.length });
 		}
 		const sig = JSON.stringify(targets);
 		if (sig === this.lastShareTargets) return;
@@ -4652,7 +4669,7 @@ export class Store extends Model {
 
 	/** The Settings tab's name: beside the list of agents, an agent's page is a page of its own. */
 	settingsLabel(): string {
-		return this.agentSettings() ? `${this.settingsAgent} settings` : "Settings";
+		return this.agentSettings() ? `${agentName(this.settingsAgent ?? "")} settings` : "Settings";
 	}
 
 	/** The agent whose page the Settings tab shows alone, without the pages of Settings around it. */
@@ -5189,7 +5206,7 @@ export class Store extends Model {
 		this.unread = { said };
 		if (!said) return;
 		const names = [...new Set(list.map((s) => s.file.split("/").at(-2) ?? s.file))];
-		const agents = [...new Set(list.map((s) => s.agent ?? "all agents"))];
+		const agents = [...new Set(list.map((s) => (s.agent ? agentName(s.agent) : "all agents")))];
 		const more = names.length > 3 ? ` and ${names.length - 3} more` : "";
 		this.unread.id = toast.add({
 			title: list.length === 1 ? "A skill could not be loaded" : `${list.length} skills could not be loaded`,
@@ -5273,7 +5290,7 @@ export class Store extends Model {
 	async useDefaultModel(agentId: string): Promise<boolean> {
 		if (!(await this.attempt(() => api.updateAgent(agentId, { model: "default" })))) return false;
 		await this.refreshAgents();
-		this.flash(`${agentId} now uses the default model.`, "good", 4000);
+		this.flash(`${agentName(agentId)} now uses the default model.`, "good", 4000);
 		return true;
 	}
 
@@ -6804,7 +6821,7 @@ export class Store extends Model {
 		// What it follows live starts once the transcript is in: an event during the fetch is in the transcript already.
 		tab.baseDepth = task.depth;
 		tab.roots.add(id);
-		const who = task.kind === "subagent" ? `sub-agent of ${task.agent}` : task.kind === "delegate" ? `${task.agent}, on a task from ${task.meta.chain?.at(-1) ?? "another agent"}` : task.kind === "thread" ? `${task.agent} (${task.session}), ${threadFrom(task.meta.from, task.agent)}` : task.agent;
+		const who = task.kind === "subagent" ? `sub-agent of ${agentName(task.agent)}` : task.kind === "delegate" ? `${agentName(task.agent)}, on a task from ${task.meta.chain?.at(-1) ?? "another agent"}` : task.kind === "thread" ? `${agentName(task.agent)} (${task.session}), ${threadFrom(task.meta.from, task.agent)}` : task.agent;
 		const live = task.status === "running" || task.status === "pending";
 		const spec = [model, thinking ? `reasoning ${thinking}` : ""].filter(Boolean).join(" · ");
 		tab.note(`${who} · task #${id}${task.parent !== undefined ? ` · started by task #${task.parent}` : ""} · ${task.status}`, "muted", { lines: [...(spec ? [{ text: spec }] : []), { text: "This tab shows the task's work and is read-only." }] });
@@ -7334,7 +7351,7 @@ export class Store extends Model {
 				if (tab.session !== "main") {
 					void api
 						.closeSession(tab.agent, tab.session)
-						.then((r) => r.unsubscribed.length && this.flash(`Closed ${tab.agent} · ${tab.session}: ${plural(r.unsubscribed.length, "subscription")} to ${r.unsubscribed.join(", ")} ended with it.`, "muted", 6000))
+						.then((r) => r.unsubscribed.length && this.flash(`Closed ${agentName(tab.agent)} · ${tab.session}: ${plural(r.unsubscribed.length, "subscription")} to ${r.unsubscribed.join(", ")} ended with it.`, "muted", 6000))
 						.catch(() => {});
 				}
 			}
@@ -7364,7 +7381,7 @@ export class Store extends Model {
 		tab.approvals.set(req.id, tab.add({ t: "approval", req, state: "open" }));
 		if (fresh) {
 			this.readAloudHooks?.onApproval(tab);
-			const n = formatApprovalNotification(req, this.notificationContext(tab));
+			const n = formatApprovalNotification({ ...req, agent: agentName(req.agent) }, this.notificationContext(tab));
 			this.attention(n.title, n.body, tab, n.options, req.agent);
 			// Reveal a folded rail when a fresh request arrives, without yanking focus off another item already expanded.
 			if (tab.dockFolded) {
@@ -7396,7 +7413,7 @@ export class Store extends Model {
 	async whichAgent(title: string, named?: string): Promise<string | undefined> {
 		if (named) return named;
 		if (this.agents.length <= 1) return this.agents[0]?.id;
-		return this.pick({ title, items: this.agents.map((x) => ({ value: x.id, label: x.id, about: x.description || x.model })), current: this.agentInFront() });
+		return this.pick({ title, items: this.agents.map((x) => ({ value: x.id, label: agentName(x.id), about: x.description || x.model })), current: this.agentInFront() });
 	}
 
 	/** Deduplicated list of known project folders across conversations and git status (excluding internal `.pine/worktrees/` paths). */
@@ -7809,7 +7826,7 @@ export class Store extends Model {
 			this.flash(next ? "This conversation will start in a worktree on your first message." : "This conversation will work directly in the folder.");
 			return;
 		}
-		const w = (read ?? (await this.loadPick(`Worktree of ${tab.agent} · ${tab.session}`, () => api.worktree(tab.agent, tab.session))))?.worktree;
+		const w = (read ?? (await this.loadPick(`Worktree of ${agentName(tab.agent)} · ${tab.session}`, () => api.worktree(tab.agent, tab.session))))?.worktree;
 		if (w === undefined) return;
 		if (!w) {
 			const make = await this.pick({ title: "Work in a worktree?", items: [{ value: "make", label: "Make a worktree of this folder", about: "A separate checkout of the repository on a branch pine/<name>. Files of other conversations are not touched, and you merge it back when the work is done." }, { value: "no", label: "Cancel" }] });
@@ -8872,7 +8889,7 @@ export class Store extends Model {
 
 	async reset(tab: Tab): Promise<void> {
 		if (tab.kind !== "chat") return;
-		const ok = await this.pick({ title: `Start the conversation ${this.titleOf(tab.agent, tab.session)} with ${tab.agent} over?`, items: [{ value: "yes", label: "Forget it and start fresh", about: "This deletes the messages, the permissions you gave the agent here, the goal and the conversation's own subscriptions.", tone: "bad" }, { value: "no", label: "Cancel" }] });
+		const ok = await this.pick({ title: `Start the conversation ${this.titleOf(tab.agent, tab.session)} with ${agentName(tab.agent)} over?`, items: [{ value: "yes", label: "Forget it and start fresh", about: "This deletes the messages, the permissions you gave the agent here, the goal and the conversation's own subscriptions.", tone: "bad" }, { value: "no", label: "Cancel" }] });
 		if (ok !== "yes") return;
 		if (!(await this.attempt(() => api.reset(tab.agent, tab.session)))) return;
 		this.freshen(tab);
@@ -8925,7 +8942,7 @@ export class Store extends Model {
 				if (r.folder) t.nudge = undefined;
 				t.codeTick++;
 			}
-		tab.note(r.folder ? `This conversation now works in ${tilde(r.folder)}. From your next message on, ${tab.agent}'s tools start there and can read and change the files in it.` : `This conversation works in ${tab.agent}'s own workspace again. The folder is closed to it from your next message on.`);
+		tab.note(r.folder ? `This conversation now works in ${tilde(r.folder)}. From your next message on, ${agentName(tab.agent)}'s tools start there and can read and change the files in it.` : `This conversation works in ${agentName(tab.agent)}'s own workspace again. The folder is closed to it from your next message on.`);
 		tab.touch();
 		this.touch();
 	}
@@ -8934,17 +8951,17 @@ export class Store extends Model {
 		if (tab.kind !== "chat") return;
 		const used = await api.folders(tab.agent).catch(() => [] as Array<{ session: string; folder: string }>);
 		const items = [
-			{ value: "none", label: "No folder", about: `${tab.agent}'s own workspace` },
+			{ value: "none", label: "No folder", about: `${agentName(tab.agent)}'s own workspace` },
 			...(tab.folder ? [{ value: tab.folder, label: tilde(tab.folder), about: "this conversation's folder" }] : []),
 			...(tab.folder && tab.repo && !tab.worktree && !tab.draftSetup?.worktree && !tab.session.endsWith("~u") ? [{ value: "worktree", label: "Move into a worktree", about: "A separate checkout of this repository on a branch pine/<name>" }] : []),
 		];
 		for (const u of used) if (!items.some((i) => i.value === u.folder) && items.length < 9) items.push({ value: u.folder, label: tilde(u.folder), about: `also open in ${u.session}` });
 		items.push({ value: "pick", label: "Choose a folder…", about: this.remote ? `any folder on ${this.remote}` : "any of your folders" });
-		const chosen = await this.pick({ title: `Folder for ${tab.agent} · ${tab.session}`, items, current: tab.folder ?? "none" });
+		const chosen = await this.pick({ title: `Folder for ${agentName(tab.agent)} · ${tab.session}`, items, current: tab.folder ?? "none" });
 		if (!chosen || chosen === (tab.folder ?? "none")) return;
 		if (chosen === "worktree") return this.makeWorktree(tab);
 		if (chosen !== "pick") return this.setFolder(tab, chosen === "none" ? null : chosen);
-		const picked = await this.chooseFolder(`Folder for ${tab.agent} · ${tab.session}`);
+		const picked = await this.chooseFolder(`Folder for ${agentName(tab.agent)} · ${tab.session}`);
 		if (picked) await this.setFolder(tab, picked);
 	}
 
@@ -8971,7 +8988,7 @@ export class Store extends Model {
 			tab.model = res.override;
 			tab.modelProblem = undefined;
 		}
-		if (!opts?.quiet) tab.note(res.override ? `This conversation now uses ${res.override}. Other conversations of ${tab.agent} keep their own models.` : `This conversation uses ${tab.agent}'s default model (${res.model ?? info.model}) again.`);
+		if (!opts?.quiet) tab.note(res.override ? `This conversation now uses ${res.override}. Other conversations of ${agentName(tab.agent)} keep their own models.` : `This conversation uses ${agentName(tab.agent)}'s default model (${res.model ?? info.model}) again.`);
 		tab.touch();
 		this.touch();
 		return true;
@@ -8980,17 +8997,17 @@ export class Store extends Model {
 	async pickModel(tab: Tab): Promise<void> {
 		const info = this.sidebarAgent(tab.agent);
 		if (!info) return;
-		const models = await this.loadPick(`Model for ${tab.agent} · ${tab.session}`, () => api.models(undefined, tab.peerName));
+		const models = await this.loadPick(`Model for ${agentName(tab.agent)} · ${tab.session}`, () => api.models(undefined, tab.peerName));
 		if (!models) return;
 		const current = this.modelOf(tab);
 		if (!models.length && !current) return void (tab.kind === "peer-chat" ? undefined : await this.connectModel());
 		const problem = this.modelProblemOf(tab);
 		const items = [
-			...(tab.model && info.model ? [{ value: "default", label: `${tab.agent}'s default`, about: info.model }] : []),
+			...(tab.model && info.model ? [{ value: "default", label: `${agentName(tab.agent)}'s default`, about: info.model }] : []),
 			...(current && !models.includes(current) ? [{ value: current, label: current, about: problem ?? "hidden or unavailable" }] : []),
-			...models.map((m) => ({ value: m, label: m, about: m === info.model ? `${tab.agent}'s default` : undefined })),
+			...models.map((m) => ({ value: m, label: m, about: m === info.model ? `${agentName(tab.agent)}'s default` : undefined })),
 		];
-		const model = await this.pick({ title: `Model for ${tab.agent} · ${tab.session}`, items, current, placeholder: "Search models" });
+		const model = await this.pick({ title: `Model for ${agentName(tab.agent)} · ${tab.session}`, items, current, placeholder: "Search models" });
 		if (!model) return;
 		const wanted = model === "default" ? null : model;
 		if (wanted !== null && wanted === current) return;
@@ -9002,10 +9019,10 @@ export class Store extends Model {
 		if (!info) return;
 		const current = this.thinkingOf(tab);
 		const items = [
-			...(tab.reasoning ? [{ value: "default", label: `${tab.agent}'s default`, about: info.thinking }] : []),
-			...Object.entries(REASONING_ABOUT).map(([value, a]) => ({ value, label: value, about: value === info.thinking ? `${a} (${tab.agent}'s default)` : a })),
+			...(tab.reasoning ? [{ value: "default", label: `${agentName(tab.agent)}'s default`, about: info.thinking }] : []),
+			...Object.entries(REASONING_ABOUT).map(([value, a]) => ({ value, label: value, about: value === info.thinking ? `${a} (${agentName(tab.agent)}'s default)` : a })),
 		];
-		const level = await this.pick({ title: `Reasoning for ${tab.agent} · ${tab.session}`, items, current });
+		const level = await this.pick({ title: `Reasoning for ${agentName(tab.agent)} · ${tab.session}`, items, current });
 		if (level) await this.setReasoning(tab, level === "default" ? null : level);
 	}
 
@@ -9032,7 +9049,7 @@ export class Store extends Model {
 			tab.reasoning = res.override;
 		}
 		const effective = res.thinking ?? res.level ?? info.thinking;
-		if (!opts?.quiet) tab.note(res.override ? `This conversation now reasons at "${res.override}". Other conversations of ${tab.agent} keep their own reasoning levels.` : `This conversation uses ${tab.agent}'s default reasoning (${effective}) again.`);
+		if (!opts?.quiet) tab.note(res.override ? `This conversation now reasons at "${res.override}". Other conversations of ${agentName(tab.agent)} keep their own reasoning levels.` : `This conversation uses ${agentName(tab.agent)}'s default reasoning (${effective}) again.`);
 		tab.touch();
 		this.touch();
 	}
@@ -9041,10 +9058,10 @@ export class Store extends Model {
 		const info = this.sidebarAgent(tab.agent);
 		if (!info) return;
 		const items = [
-			...(tab.mode ? [{ value: "default", label: `${tab.agent}'s default`, about: info.mode }] : []),
-			...MODES.map((m) => ({ value: m.value, label: m.label, about: m.value === info.mode ? `${m.about} (${tab.agent}'s default)` : m.about, tone: m.value === "bypass" ? ("bad" as const) : undefined })),
+			...(tab.mode ? [{ value: "default", label: `${agentName(tab.agent)}'s default`, about: info.mode }] : []),
+			...MODES.map((m) => ({ value: m.value, label: m.label, about: m.value === info.mode ? `${m.about} (${agentName(tab.agent)}'s default)` : m.about, tone: m.value === "bypass" ? ("bad" as const) : undefined })),
 		];
-		const mode = await this.pick({ title: `Mode for ${tab.agent} · ${tab.session}`, items, current: this.modeOf(tab) });
+		const mode = await this.pick({ title: `Mode for ${agentName(tab.agent)} · ${tab.session}`, items, current: this.modeOf(tab) });
 		if (mode) await this.setMode(tab, mode === "default" ? null : mode);
 	}
 
@@ -9083,8 +9100,8 @@ export class Store extends Model {
 		};
 		t.note(
 			res.override
-				? `This conversation is now in ${effective} mode${effective === "bypass" || effective === "plan" ? " (until pine restarts)" : ", saved across restarts"}. Other conversations of ${t.agent} keep their own modes.`
-				: `This conversation uses ${t.agent}'s default mode (${effective}) again.`,
+				? `This conversation is now in ${effective} mode${effective === "bypass" || effective === "plan" ? " (until pine restarts)" : ", saved across restarts"}. Other conversations of ${agentName(t.agent)} keep their own modes.`
+				: `This conversation uses ${agentName(t.agent)}'s default mode (${effective}) again.`,
 			effective === "bypass" ? "warn" : "muted",
 			{ lines: [{ text: more[effective] ?? "" }] },
 		);
@@ -9383,7 +9400,7 @@ export class Store extends Model {
 			const title = this.titleOf(agent, session);
 			const at = agent.indexOf("@");
 			await this.deletePeerChat(agent.slice(at + 1), agent.slice(0, at), session);
-			this.flash(`Removed ${agent}'s conversation ${title}.`, "muted", 4000);
+			this.flash(`Removed ${agentName(agent)}'s conversation ${title}.`, "muted", 4000);
 			return;
 		}
 		const title = this.titleOf(agent, session);
@@ -9395,7 +9412,7 @@ export class Store extends Model {
 		}
 		this.dropTabs(agent, session);
 		const with_ = [...(gone.sources.length ? [`${plural(gone.sources.length, "event source")} ${gone.sources.join(", ")}`] : gone.unsubscribed.length ? [`${plural(gone.unsubscribed.length, "subscription")} to ${gone.unsubscribed.join(", ")}`] : []), ...(gone.servers.length ? [`${plural(gone.servers.length, "MCP server")} ${gone.servers.join(", ")}`] : [])];
-		this.flash(`Removed ${agent}'s conversation ${title}${with_.length ? `, with ${with_.join(" and ")}` : ""}.`, "muted", with_.length ? 7000 : 4000);
+		this.flash(`Removed ${agentName(agent)}'s conversation ${title}${with_.length ? `, with ${with_.join(" and ")}` : ""}.`, "muted", with_.length ? 7000 : 4000);
 		void this.refreshConversations(agent);
 	}
 
@@ -9463,7 +9480,7 @@ export class Store extends Model {
 	/** A conversation as Markdown: what was said, and with `full` what the agent thought and called. */
 	async markdownFor(agent: string, session: string, full: boolean): Promise<string> {
 		const tasks = (await api.history(agent, session, 500)).filter((t) => isConversationTurn(t)).reverse();
-		const out = [`# ${agent} · ${session}`, "", `Exported from pine on ${new Date().toLocaleString("sv-SE")}.`];
+		const out = [`# ${agentName(agent)} · ${session}`, "", `Exported from pine on ${new Date().toLocaleString("sv-SE")}.`];
 		for (const t of tasks) {
 			if (t.meta?.compact) {
 				out.push("", "---", "", `*${t.result || "The earlier part of the conversation was summarised here."}*`);
@@ -9482,7 +9499,7 @@ export class Store extends Model {
 					else if (s.kind === "tool") out.push("", `- ${s.ok === false ? "✗" : "✓"} \`${s.tool}\`${s.subject ? ` ${oneLine(s.subject)}` : ""}${s.ok === false && s.result ? `: ${short(oneLine(s.result), 300)}` : ""}`);
 				}
 			}
-			out.push("", `## ${t.agent}`, "", t.status === "done" ? t.result?.trim() || "(no answer)" : `*${t.status}${t.error && t.error !== t.status ? `: ${t.error}` : ""}*`);
+			out.push("", `## ${agentName(t.agent)}`, "", t.status === "done" ? t.result?.trim() || "(no answer)" : `*${t.status}${t.error && t.error !== t.status ? `: ${t.error}` : ""}*`);
 		}
 		return `${out.join("\n")}\n`;
 	}
@@ -10087,9 +10104,9 @@ export class Store extends Model {
 		const key = `a:${req.id}`;
 		this.closeAttentionToast(key);
 		const prov = this.attentionProvenance(req.agent, req.session, req);
-		const agent = cleanText(prov.agent, 40) || "Pine";
+		const agent = cleanText(agentName(prov.avatarAgent), 40) || "Pine";
 		const kind = approvalKind(req);
-		const n = formatApprovalNotification(req);
+		const n = formatApprovalNotification({ ...req, agent: agentName(req.agent) });
 		const title = kind === "token" ? `${agent} · Secret needed` : kind === "choice" ? `${agent} · Choice needed` : n.title;
 		const ctx = prov.sessionTitle && prov.sessionTitle !== "main" ? prov.sessionTitle : prov.folderLabel;
 		const body = cleanText(ctx ? `${ctx} — ${n.body}` : n.body, 140);
@@ -10123,7 +10140,7 @@ export class Store extends Model {
 		const key = `q:${agent}:${session}:${task}`;
 		this.closeAttentionToast(key);
 		const prov = this.attentionProvenance(agent, session);
-		const n = formatQuestionNotification(agent, q);
+		const n = formatQuestionNotification(agentName(agent), q);
 		const ctx = prov.sessionTitle && prov.sessionTitle !== "main" ? prov.sessionTitle : prov.folderLabel;
 		const body = cleanText(ctx ? `${ctx} — ${n.body}` : n.body, 140);
 		const toastId = toast.add({
@@ -10624,7 +10641,7 @@ export class Store extends Model {
 			case "agent": {
 				if (this.loadingWorkspace) return;
 				this.agents = await this.askAgents().catch(() => this.agents);
-				const id = await this.pick({ title: "New conversation with", items: this.agents.map((x) => ({ value: x.id, label: x.id, about: x.description || x.model })), current: chat?.agent });
+				const id = await this.pick({ title: "New conversation with", items: this.agents.map((x) => ({ value: x.id, label: agentName(x.id), about: x.description || x.model })), current: chat?.agent });
 				if (id) await this.openDraft({ agent: id });
 				return;
 			}
@@ -10814,7 +10831,7 @@ export class Store extends Model {
 					if (!this.focused && this.agent(p.of ?? p.agent)?.notify !== false) {
 						const rawCtx = p.title || (p.session && p.session !== "main" ? this.titleOf(p.of ?? p.agent, p.session) : undefined);
 						const ctx = rawCtx && rawCtx !== "main" && rawCtx !== "new conversation" ? short(oneLine(rawCtx), 48) : undefined;
-						const n = formatApprovalNotification(p, ctx);
+						const n = formatApprovalNotification({ ...p, agent: agentName(p.agent) }, ctx);
 						void bridge.notify(n.title, n.body, `approval:${p.id}`, { groupId: `approval:${p.id}`, ...n.options });
 					}
 					this.badge();
@@ -10865,14 +10882,14 @@ export class Store extends Model {
 			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
 			const qText = { header: typeof p.header === "string" ? p.header : undefined, question: typeof p.question === "string" ? p.question : undefined };
 			if (tab) {
-				const n = formatQuestionNotification(String(p.agent), qText, this.notificationContext(tab));
+				const n = formatQuestionNotification(agentName(String(p.agent)), qText, this.notificationContext(tab));
 				this.attention(n.title, n.body, tab, n.options, String(p.agent));
 				this.dirty.add(tab);
 			} else {
 				if (!this.focused && this.agent(String(p.agent))?.notify !== false) {
 					const rawCtx = p.session && p.session !== "main" ? this.titleOf(String(p.agent), String(p.session)) : undefined;
 					const ctx = rawCtx && rawCtx !== "main" && rawCtx !== "new conversation" ? short(oneLine(rawCtx), 48) : undefined;
-					const n = formatQuestionNotification(String(p.agent), qText, ctx);
+					const n = formatQuestionNotification(agentName(String(p.agent)), qText, ctx);
 					void bridge.notify(n.title, n.body, `attention:q:${p.agent}:${p.session}:${p.task}`, n.options);
 				}
 				this.badge();
@@ -11428,7 +11445,7 @@ export class Store extends Model {
 					if (this.focused) {
 						toast.add({
 							title: `${jp.name} joined`,
-							description: `${p.agent} · ${title}`,
+							description: `${agentName(p.agent)} · ${title}`,
 							type: "info",
 							timeout: 5500,
 							actionProps: {
@@ -11439,7 +11456,7 @@ export class Store extends Model {
 					}
 				}
 				if (!this.focused && this.agent(p.agent)?.notify !== false) {
-					void bridge.notify(`${jp.name} joined`, `${p.agent} · ${title}`, key, { groupId: key });
+					void bridge.notify(`${jp.name} joined`, `${agentName(p.agent)} · ${title}`, key, { groupId: key });
 				}
 			}
 			return;
@@ -11561,7 +11578,7 @@ export class Store extends Model {
 					// An event woke the agent in a conversation nobody is looking at: say so where that agent is on screen.
 					const home = p.kind === "event" ? this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent) : undefined;
 					if (home && allow(home)) {
-						home.note(`An event woke ${p.agent} in the conversation ${p.session}.`, "warn", { action: { label: "Open", run: () => void this.openTab(p.agent, String(p.session)) } });
+						home.note(`An event woke ${agentName(p.agent)} in the conversation ${p.session}.`, "warn", { action: { label: "Open", run: () => void this.openTab(p.agent, String(p.session)) } });
 						this.dirty.add(home);
 					}
 				}
@@ -12231,7 +12248,7 @@ export class Store extends Model {
 				const rawAnswer = typeof p.text === "string" && p.text.trim() ? p.text : item?.text || (tab.said?.task === p.task ? tab.said?.item.text : "") || "";
 				const isSilent = p.status === "done" && (silent(rawAnswer) || (wasSilentStart && !rawAnswer.trim()));
 				if (p.kind !== "thread" && p.status !== "cancelled" && !tab.busy && !isSilent) {
-					const n = formatDoneNotification(tab.agent, String(p.status ?? ""), rawAnswer, typeof p.error === "string" ? p.error : undefined, this.notificationContext(tab));
+					const n = formatDoneNotification(agentName(tab.agent), String(p.status ?? ""), rawAnswer, typeof p.error === "string" ? p.error : undefined, this.notificationContext(tab));
 					this.attention(n.title, n.body, tab, n.options, tab.agent);
 				}
 				const compactItem = tab.items.findLast((it): it is Of<"compact"> => it.t === "compact" && it.task === p.task);

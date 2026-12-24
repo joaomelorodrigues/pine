@@ -16,6 +16,7 @@ import { useSettingsIndex } from "./Settings.tsx";
 import { goTo } from "./things.ts";
 import { LABELS, NAV_GROUPS, search } from "./settings-index.ts";
 import { Skeleton } from "@/components/ui/skeleton";
+import { agentName } from "./agent-names.ts";
 
 export function Palette() {
 	const s = store;
@@ -43,9 +44,9 @@ export function Palette() {
 	const all = useMemo(() => {
 		const chat = s.active?.kind === "chat";
 		const rows: Row[] = [];
-		for (const t of s.tabs) rows.push({ id: `t:${t.id}`, group: "Open tabs", label: t.kind === "chat" ? `${t.agent} · ${s.titleOf(t.agent, t.session)}` : t.kind === "task" ? `${t.agent} task #${t.task}` : t.kind === "settings" ? "Settings" : t.kind === "manual" ? "Manual" : t.kind === "files" ? "Files" : "Events", run: () => s.activate(t), conv: t.kind === "chat" ? { agent: t.agent, session: t.session } : undefined });
+		for (const t of s.tabs) rows.push({ id: `t:${t.id}`, group: "Open tabs", label: t.kind === "chat" ? `${agentName(t.agent)} · ${s.titleOf(t.agent, t.session)}` : t.kind === "task" ? `${agentName(t.agent)} task #${t.task}` : t.kind === "settings" ? "Settings" : t.kind === "manual" ? "Manual" : t.kind === "files" ? "Files" : "Events", run: () => s.activate(t), conv: t.kind === "chat" ? { agent: t.agent, session: t.session } : undefined });
 		const open = new Set(s.tabs.filter((t) => t.kind === "chat").map((t) => t.key));
-		for (const [agent, convs] of s.conversations) for (const c of convs) if (!open.has(`${agent}:${c.session}`)) rows.push({ id: `s:${agent}:${c.session}`, group: "Conversations", label: `${agent} · ${s.titleOf(agent, c.session)}`, time: ago(c.last), about: c.folder, run: () => void s.openTab(agent, c.session, true, true, undefined, false, true), conv: { agent, session: c.session } });
+		for (const [agent, convs] of s.conversations) for (const c of convs) if (!open.has(`${agent}:${c.session}`)) rows.push({ id: `s:${agent}:${c.session}`, group: "Conversations", label: `${agentName(agent)} · ${s.titleOf(agent, c.session)}`, time: ago(c.last), about: c.folder, run: () => void s.openTab(agent, c.session, true, true, undefined, false, true), conv: { agent, session: c.session } });
 		for (const w of worktreeGroups(s.allEntries())) rows.push({ id: `w:${w.path}`, group: "Worktrees", label: `${baseName(w.repo)} · ${w.branch}`, about: plural(w.entries.length, "conversation"), run: () => void s.openTab(w.entries[0].agent, w.entries[0].c.session, true, true, undefined, false, true) });
 		for (const c of COMMANDS) if ((!c.chat || chat) && (!c.available || c.available())) rows.push({ id: `c:${c.name}`, group: "Commands", label: c.title, about: c.about, keys: c.keys, run: () => void c.run("", s.active) });
 		if (chat && s.active) {
@@ -58,7 +59,7 @@ export function Palette() {
 		if (s.canGoBack) rows.push({ id: "c:nav-back", group: "Commands", label: "Go back", about: "Return to the previous tab or view", keys: navShortcut("back", s.platform), run: () => void s.goBack() });
 		if (s.canGoForward) rows.push({ id: "c:nav-forward", group: "Commands", label: "Go forward", about: "Step forward to the next tab or view", keys: navShortcut("forward", s.platform), run: () => void s.goForward() });
 		if (typeof bridge.newWindow === "function") rows.push({ id: "c:new-window", group: "Commands", label: "New window", about: "Open another Pine window", keys: "⌘N", run: () => void bridge.newWindow?.() });
-		for (const a of s.agents) rows.push({ id: `a:${a.id}`, group: "Agents", label: `New conversation with ${a.id}`, about: a.description, run: () => void s.newConversation(a.id) });
+		for (const a of s.agents) rows.push({ id: `a:${a.id}`, group: "Agents", label: `New conversation with ${agentName(a.id)}`, about: a.description, run: () => void s.newConversation(a.id) });
 		for (const id of NAV_GROUPS.flatMap((g) => g.sections)) rows.push({ id: `p:${id}`, group: "Settings", label: `Settings: ${LABELS[id]}`, run: () => void s.command(`settings:${id}`) });
 		// The machines whose pine the app can use (Settings > Pair + owner peers + running local daemons), except the one it uses.
 		const peerHosts = s.local
@@ -107,7 +108,7 @@ export function Palette() {
 		});
 		const settings: Row[] = search(index, q).slice(0, 8).map((e) => ({ id: `f:${e.id}`, group: "In Settings", label: e.title, about: e.path.join(" › "), run: () => goTo(e.place) }));
 		const read: Row[] = (manual.hits?.slice(0, 4) ?? []).map((h) => ({ id: `r:${h.id}`, group: "In the manual", label: h.title, about: h.where.split(" › ").slice(1).join(" › ") || undefined, run: () => s.openManual({ chapter: h.chapter, section: h.section, row: h.row ? h.title : undefined }) }));
-		const said: Row[] = [...remaining.values()].map((m) => ({ id: `m:${m.agent}:${m.session}`, group: "In conversations", label: `${m.agent} · ${s.titleOf(m.agent, m.session)}`, about: `${m.who}: ${m.snippet}`, time: ago(m.ts), run: () => void s.openFound(m.agent, m.session, term) }));
+		const said: Row[] = [...remaining.values()].map((m) => ({ id: `m:${m.agent}:${m.session}`, group: "In conversations", label: `${agentName(m.agent)} · ${s.titleOf(m.agent, m.session)}`, about: `${m.who}: ${m.snippet}`, time: ago(m.ts), run: () => void s.openFound(m.agent, m.session, term) }));
 		const notListed = (r: Row) => !r.conv || !matches.has(`${r.conv.agent}:${r.conv.session}`);
 		return [...byName, ...settings, ...read, ...said, ...described.filter(notListed), ...loose.filter(notListed)].slice(0, 80);
 	}, [term, all, matches, index, manual.hits]);
@@ -130,7 +131,7 @@ export function Palette() {
 						<CommandGroup key={`${n}:${g.name}`} heading={g.name}>
 							{g.rows.map((r) => (
 								<CommandItem key={r.id} value={r.id} onSelect={() => run(r)} className="[&>svg]:hidden">
-									<span className="min-w-0 truncate">{r.conv && !s.titleKnown(r.conv.agent, r.conv.session) ? <>{r.conv.agent} · <Skeleton className="inline-block h-3 w-24 align-middle" /></> : r.label}</span>
+									<span className="min-w-0 truncate">{r.conv && !s.titleKnown(r.conv.agent, r.conv.session) ? <>{agentName(r.conv.agent)} · <Skeleton className="inline-block h-3 w-24 align-middle" /></> : r.label}</span>
 									{r.about ? <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{r.about}</span> : null}
 									{r.time ? <span className="ml-auto shrink-0 text-xs whitespace-nowrap text-muted-foreground tabular-nums">{r.time}</span> : null}
 									{r.keys ? <CommandShortcut className="shrink-0 whitespace-nowrap">{shortcut(r.keys)}</CommandShortcut> : null}

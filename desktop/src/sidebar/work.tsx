@@ -6,6 +6,7 @@ import { boardLabel } from "../Board.tsx";
 import type { WorkItem } from "../entries.ts";
 import { store, WORK } from "../model.ts";
 import { plural } from "../text.ts";
+import { agentName } from "../agent-names.ts";
 
 type MenuPoint = { x: number; y: number };
 
@@ -75,7 +76,7 @@ async function menuForLoop(kind: "goal" | "swarm", item: GoalInfo | SwarmInfo, w
 		return;
 	}
 	if (picked === "clear") {
-		const sure = await s.pick({ title: `Clear ${kind} for ${item.agent}?`, items: [{ value: "yes", label: `Clear ${kind}`, tone: "bad" }, { value: "no", label: "Cancel" }] });
+		const sure = await s.pick({ title: `Clear ${kind} for ${agentName(item.agent)}?`, items: [{ value: "yes", label: `Clear ${kind}`, tone: "bad" }, { value: "no", label: "Cancel" }] });
 		if (sure === "yes" && (await s.attempt(() => act("clear")))) WORK.touch();
 	}
 }

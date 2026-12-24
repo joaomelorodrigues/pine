@@ -75,6 +75,7 @@ import { ago, childKind, cleanThought, clock, count, formatCompactionSummary, fo
 import { isHex, onColor } from "./theme.ts";
 import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
 import { isQuotePart, MAX_QUOTE_CHARS, sameSource } from "../../src/quotes.ts";
+import { agentName } from "./agent-names.ts";
 
 /** A note's tone is information (a warning, a failure), so it colors the note's icon. */
 const NOTE_TONE: Record<string, string | undefined> = { warn: "text-warn", bad: "text-destructive", good: "text-primary", accent: "text-primary" };
@@ -192,7 +193,7 @@ const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, 
 function Child({ part, peer }: { part: Extract<Part, { p: "child" }>; peer?: string }) {
 	const running = part.status === "run";
 	useTick(1000, running && Boolean(part.startedAt));
-	const title = `↳ ${part.agent} · ${childKind(part.kind)} #${part.task}${part.label ? `: ${part.label}` : ""}`;
+	const title = `↳ ${agentName(part.agent)} · ${childKind(part.kind)} #${part.task}${part.label ? `: ${part.label}` : ""}`;
 	const spec = [part.model, part.thinking ? `reasoning ${part.thinking}` : ""].filter(Boolean).join(" · ");
 	const tip = [title, spec].filter(Boolean).join("\n");
 	const meta = running
@@ -1138,7 +1139,7 @@ function Questions({ item, tab, open, answer, absorbed, last }: {
 			data-quote-part="questions"
 			questions={all}
 			numbers={numbers}
-			from={`${item.agent} asks`}
+			from={`${agentName(item.agent)} asks`}
 			picked={parsed?.picked}
 			typed={parsed?.typed}
 			exact={parsed?.exact}
@@ -1190,11 +1191,11 @@ function LiveQuestions({ item, tab }: { item: Extract<Item, { t: "questions" }>;
 	const state = !asking.length ? "closed" : store.shownQuestions(tab)?.task === item.task ? "open" : "folded";
 	const quote = { "data-quote-task": item.task, "data-quote-part": "questions" };
 	const lines = (questions: AskedQuestion[], state: string) => <AskedLines data-item="questions" data-state={state} {...quote} questions={questions} numbers={questionNumbers(item.asked, questions)} />;
-	if (state === "closed") return <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={all} numbers={questionNumbers(item.asked, all)} from={`${item.agent} asks`} />;
+	if (state === "closed") return <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={all} numbers={questionNumbers(item.asked, all)} from={`${agentName(item.agent)} asks`} />;
 	return (
 		<>
-			{answered.length > 0 && <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={answered} numbers={questionNumbers(item.asked, answered)} from={`${item.agent} asks`} />}
-			{state === "folded" ? <AskedInFull data-item="questions" data-state={state} {...quote} questions={asking} numbers={questionNumbers(item.asked, asking)} from={`${item.agent} asks`} /> : lines(asking, state)}
+			{answered.length > 0 && <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={answered} numbers={questionNumbers(item.asked, answered)} from={`${agentName(item.agent)} asks`} />}
+			{state === "folded" ? <AskedInFull data-item="questions" data-state={state} {...quote} questions={asking} numbers={questionNumbers(item.asked, asking)} from={`${agentName(item.agent)} asks`} /> : lines(asking, state)}
 		</>
 	);
 }
@@ -1499,7 +1500,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 										onClick={() => store.askAgentAboutGuest(tab, item.name, item.text)}
 									>
 										<ReplyIcon data-icon="inline-start" />
-										Ask {tab.agent}
+										Ask {agentName(tab.agent)}
 									</Button>
 								) : null}
 								<CopyMessageButton text={item.text} />
@@ -1821,7 +1822,7 @@ function Letter({ tab }: { tab: Tab }) {
 	const home = ready?.home;
 	return (
 		<WelcomeLetter
-			main={tab.agent}
+			main={agentName(tab.agent)}
 			home={home ? tilde(home) : "~/.pine"}
 			here={Boolean(home) && !store.remote}
 			settings={(section, find) => {
@@ -1923,15 +1924,15 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 								align="center"
 								tooltip="Switch agent before sending the first message"
 								trigger={
-									<Button variant="ghost" size="sm" data-control="agent" className="max-w-full" aria-label={`Agent: ${tab.agent}. Click to switch agent`}>
-										<span className="truncate">{tab.agent}</span>
+									<Button variant="ghost" size="sm" data-control="agent" className="max-w-full" aria-label={`Agent: ${agentName(tab.agent)}. Click to switch agent`}>
+										<span className="truncate">{agentName(tab.agent)}</span>
 										<ChevronDownIcon data-icon="inline-end" />
 									</Button>
 								}
 							/>
 						</h1>
 					) : (
-						<h1 data-slot="welcome-name">{tab.agent}</h1>
+						<h1 data-slot="welcome-name">{agentName(tab.agent)}</h1>
 					)}
 				</EmptyTitle>
 				{/* A long path is broken where the line ends, not pushed out of it. */}
@@ -2116,7 +2117,7 @@ export function StatusLine({ tab }: { tab: Tab }) {
 		}
 		if (swarm) return line(<UsersIcon />, `swarm · round ${swarm.round} of ${swarm.until} · ${swarm.checking ? "checking the answer" : "looking at the board"}`, <Button variant="outline" size="xs" data-action="pause" onClick={() => void store.setSwarm(tab, "pause")}>Pause</Button>, false, "swarm");
 		if (goal) return line(<TargetIcon />, `goal · round ${goal.round} of ${goal.until} · checking whether it is met`, <Button variant="outline" size="xs" data-action="pause" onClick={() => void store.setGoal(tab, "pause")}>Pause</Button>, false, "goal");
-		if (held) return line(<TriangleAlertIcon />, `${held.req.agent} has a question for you in another conversation.`, <Button variant="outline" size="xs" data-action="go" onClick={() => void store.goToAsk(held.req)}>Go there</Button>, true, "question-elsewhere");
+		if (held) return line(<TriangleAlertIcon />, `${agentName(held.req.agent)} has a question for you in another conversation.`, <Button variant="outline" size="xs" data-action="go" onClick={() => void store.goToAsk(held.req)}>Go there</Button>, true, "question-elsewhere");
 		if (helpers) return line(<Pulse className="size-1.5" />, `${plural(helpers, "sub-task")} running`, undefined, false, "subtasks");
 		if (bg.length) {
 			const secs = Math.max(0, Math.round((Date.now() - Math.min(...bg.map((b) => b.started))) / 1000));

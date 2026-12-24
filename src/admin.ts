@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { agentNameTaken, isAgentName, MAX_AGENT_NAME, tidyAgentName } from "./agent-name.ts";
 import { askProblem, type AskQuestions } from "./ask.ts";
 import { whereIs } from "./decisions.ts";
 import { removeTrashAgent, renameTrashAgent } from "./cleanup.ts";
@@ -41,6 +42,8 @@ export function checkAgentTools(tools: string[]): void {
 export interface AgentChange {
 	/** Its color in the Pine app, `#rrggbb`; "none" or empty takes it away. */
 	color?: string;
+	/** What it is called on screen in place of its id (`isAgentName`); "none" or empty takes it away. Its id stays. */
+	name?: string;
 	/** What its avatar shows in the Pine app in place of its initial: one or two characters, such as initials; "none" or empty takes it away. */
 	initials?: string;
 	/** The shape of its avatar in the Pine app (`AVATAR_SHAPES`); it wins over the initials. "none" or empty takes it away. */
@@ -118,6 +121,19 @@ export function checkInitials(given: unknown): string | undefined {
 	return text;
 }
 
+/**
+ * What an agent is to be called on screen, as a change gives it: tidied (`tidyAgentName`); "none" (in any case) or
+ * empty is no name (undefined). Throws on anything else, and on what another agent goes by, before the owner is asked.
+ */
+export function checkAgentName(cfg: PineConfig, id: string, given: unknown): string | undefined {
+	const text = typeof given === "string" ? tidyAgentName(given) : given;
+	if (text === "" || (typeof text === "string" && text.toLowerCase() === "none")) return undefined;
+	if (!isAgentName(text)) throw new Error(`a name is up to ${MAX_AGENT_NAME} characters on one line, with a letter, a digit or an emoji and without < > " or \`, for example "Pine Bot" (got ${JSON.stringify(given)}); "none" takes it away`);
+	const other = agentNameTaken(Object.values(cfg.agents), id, text);
+	if (other) throw new Error(`the agent ${other} already goes by "${text}"`);
+	return text;
+}
+
 const folder = (given: string) => {
 	const text = given.trim();
 	const full = text === "~" ? os.homedir() : text.startsWith("~/") ? path.join(os.homedir(), text.slice(2)) : text;
@@ -134,6 +150,11 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 	const warnings: string[] = [];
 	const steps: Array<(raw: any) => void> = [];
 	let mode: Mode | undefined;
+	if (change.name !== undefined) {
+		const name = checkAgentName(cfg, agent.id, change.name);
+		lines.push(name ? `name on screen: ${name} (the agent's id stays ${agent.id})` : `name on screen: none, so its id ${agent.id} is shown`);
+		steps.push((raw) => (name ? (raw.name = name) : delete raw.name));
+	}
 	if (change.color !== undefined) {
 		const color = checkColor(change.color);
 		lines.push(`color: ${color ?? "none"}`);
@@ -450,7 +471,7 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 	// Its own tooling can be empty: then only what holds for all agents holds for it.
 	const tooling = change.tooling?.trim();
 	if (tooling !== undefined) lines.push(tooling ? `the agent's own defaults and preferences for tools (the agent's TOOLS.md) replaced by:\n${tooling.length > 1200 ? `${tooling.slice(0, 1200)}...` : tooling}` : "the agent's own defaults and preferences for tools (the agent's TOOLS.md) taken back: the file is emptied");
-	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, initials, shape, scroll, notify, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget, listen, context, standardSkills, subagentWait, cleanup");
+	if (!lines.length) throw new Error("nothing to change: give at least one of description, name, color, initials, shape, scroll, notify, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget, listen, context, standardSkills, subagentWait, cleanup");
 	return { lines, warnings, mode, json: (raw) => steps.forEach((s) => s(raw)), instructions, soul, tooling };
 }
 
@@ -658,10 +679,12 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 	return { routes, kept: keep ? aside : undefined, workspaceLeft: outside ? agent.workspace : undefined, problem };
 }
 
-/** Whether an id can be given to an agent, a new one or one that is renamed. Throws with what would be right. */
-export function checkAgentId(cfg: PineConfig, id: string): void {
+/** Whether an id can be given to an agent, a new one or one that is renamed (`from`). Throws with what would be right. */
+export function checkAgentId(cfg: PineConfig, id: string, from?: string): void {
 	if (!/^[a-z][a-z0-9_-]{1,30}$/.test(id)) throw new Error(`"${id}" is not a usable agent id: lowercase letters, digits, - and _, starting with a letter, at least two characters`);
 	if (cfg.agents[id]) throw new Error(`an agent called ${id} exists already`);
+	const named = agentNameTaken(Object.values(cfg.agents).filter((a) => a.name), from, id);
+	if (named) throw new Error(`the agent ${named} already goes by "${cfg.agents[named].name}"`);
 	if (fs.existsSync(path.join(cfg.home, "agents", id))) throw new Error(`the folder agents/${id} exists already`);
 	if (fs.existsSync(path.join(cfg.home, "sandbox", id))) throw new Error(`the folder sandbox/${id} exists already`);
 }
@@ -702,7 +725,7 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	if (!agent) throw new Error(`there is no agent "${from}"`);
 	const to = wanted.trim();
 	if (to === from) throw new Error(`the agent is called ${from} already`);
-	checkAgentId(cfg, to);
+	checkAgentId(cfg, to, from);
 	const keepMain = mainAfterRename(cfg, from, to);
 	const before = agent.dir;
 	const after = path.join(cfg.home, "agents", to);

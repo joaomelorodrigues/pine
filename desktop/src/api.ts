@@ -215,6 +215,8 @@ export interface TranscriptEntry {
 
 export interface AgentInfo {
 	id: string;
+	/** What its owner calls it, where that is not its id. Shown through `agentName` (agent-names.ts). */
+	name?: string;
 	main: boolean;
 	/** What it is for: the first paragraph of its AGENTS.md (or, in an older home, `description` in its agent.json). */
 	description: string;
@@ -291,6 +293,7 @@ export interface Zone {
 
 import type { Brand } from "./brand.ts";
 import type { SidebarFavorite } from "../electron/window-layout.ts";
+import { agentName } from "./agent-names.ts";
 
 /** Durable owner sidebar preferences synced across devices via `/ui/sidebar`. */
 export interface UiSidebar {
@@ -1480,7 +1483,7 @@ export const api = {
 	viewCode: (id: string) => get<{ id: string; code: string } | { id: string; problem: string }>(`/views/${encodeURIComponent(id)}`),
 	agentDetail: (agent: string, brief = false) => get<AgentDetail>(`${a(agent)}/detail${brief ? "?brief=1" : ""}`),
 	// What it is for is the first paragraph of `instructions` (the daemon's `purposeOf`).
-	createAgent: (body: { id: string; instructions: string; model?: string; tools?: string[] }) => post<{ id: string; workspace: string }>("/agents", body),
+	createAgent: (body: { id: string; name?: string; instructions: string; model?: string; tools?: string[] }) => post<{ id: string; workspace: string }>("/agents", body),
 	updateAgent: (agent: string, change: Record<string, unknown>) => post<{ lines: string[]; warnings: string[] }>(`${a(agent)}/update`, change),
 	setSubscriptionsPaused: (agent: string, paused: boolean) => post<{ subscriptions: number; schedules?: number; subscriptionsPaused: boolean }>(`${a(agent)}/subscriptions`, { paused }),
 	// Another id for an agent: its own address, with the agent's name once more ("rename" is a conversation's).
