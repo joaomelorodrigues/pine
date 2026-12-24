@@ -6,7 +6,9 @@ android {
     compileSdk = rootProject.ext.compileSdkVersion
     ndkVersion = rootProject.ext.ndkVersion
     defaultConfig {
-        applicationId "dev.pmndre.pine"
+        // A build of one's own can stand beside the published app: another id and another name.
+        applicationId System.getenv("PINE_APP_ID") ?: "dev.pmndre.pine"
+        manifestPlaceholders = [appLabel: System.getenv("PINE_APP_NAME") ?: "@string/app_name"]
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         // The release job passes the release's version and its code (scripts/version-code.ts).
