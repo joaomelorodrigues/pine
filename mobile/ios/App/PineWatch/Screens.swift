@@ -1,4 +1,4 @@
-// The watch's screens: what needs the owner and the agents, an agent's chats, one chat, and one
+// The watch's three screens: what needs the owner and the agents, an agent's latest chat, and one
 // request or question. Each asks the iPhone anew while it is in front.
 import SwiftUI
 
@@ -89,54 +89,22 @@ struct HomeScreen: View {
 				}
 				.navigationTitle(home.computer.flatMap { $0.isEmpty ? nil : $0 } ?? "Pine")
 			}
-			.navigationDestination(for: Agent.self) { ChatsScreen(pine: pine, agent: $0.id) }
+			.navigationDestination(for: Agent.self) { ChatScreen(pine: pine, agent: $0.id) }
 			.navigationDestination(for: Ask.self) { AskScreen(pine: pine, ask: $0) }
-			.navigationDestination(for: Place.self) { ChatScreen(pine: pine, agent: $0.agent, session: $0.session) }
 		}
-	}
-}
-
-/** One chat, or a new one, which has no name until its first message is sent. */
-private struct Place: Hashable {
-	let agent: String
-	let session: String?
-}
-
-private struct ChatsScreen: View {
-	let pine: any Pine
-	let agent: String
-
-	var body: some View {
-		Live(key: agent, every: { _ in 15 }, read: { try await pine.ask("chats", ["agent": agent]) as Chats }) { list, trouble in
-			List {
-				Failure(text: trouble)
-				NavigationLink(value: Place(agent: agent, session: nil)) { Label("New chat", systemImage: "plus").foregroundStyle(.tint) }
-				ForEach(list.chats) { chat in
-					NavigationLink(value: Place(agent: agent, session: chat.session)) {
-						VStack(alignment: .leading, spacing: 2) {
-							Text(chat.title).lineLimit(2)
-							if chat.busy {
-								Text("Working").font(.caption2).foregroundStyle(.tint)
-							} else if chat.last > 0 {
-								Text(Date(timeIntervalSince1970: chat.last / 1000), format: .relative(presentation: .named)).font(.caption2).foregroundStyle(.secondary)
-							}
-						}
-					}
-				}
-			}
-		}
-		.navigationTitle(agent)
 	}
 }
 
 private struct ChatScreen: View {
 	let pine: any Pine
 	let agent: String
-	@State var session: String?
+	/** The chat stays the one that was opened, also when another of the agent's gets newer meanwhile. */
+	@State private var session: String?
+	@State private var fresh = false
 	@State private var sent = 0
 
 	var body: some View {
-		Live(key: "\(session ?? "") \(sent)", every: { $0?.busy == true ? 3 : 10 }, read: read) { talk, trouble in
+		Live(key: "\(fresh) \(sent)", every: { $0?.busy == true ? 3 : 10 }, read: read) { talk, trouble in
 			ScrollViewReader { scroll in
 				ScrollView {
 					LazyVStack(alignment: .leading, spacing: 8) {
@@ -145,10 +113,12 @@ private struct ChatScreen: View {
 						Failure(text: trouble)
 						Reply(label: talk.messages.isEmpty ? "Message" : "Reply") { text in
 							var fields: [String: Any] = ["agent": agent, "text": text]
-							if let session { fields["session"] = session }
+							if let to = talk.session { fields["session"] = to }
 							session = (try await pine.ask("send", fields) as Sent).session
+							fresh = false
 							sent += 1
 						}
+						if !talk.messages.isEmpty { Button("New chat") { fresh = true } }
 					}
 				}
 				// The newest message is what the owner came for: the start of it, since it may be long.
@@ -156,13 +126,17 @@ private struct ChatScreen: View {
 					if let last { scroll.scrollTo(last, anchor: .top) }
 				}
 			}
+			.navigationTitle(talk.title.isEmpty ? agent : talk.title)
 		}
-		.navigationTitle(agent)
 	}
 
 	private func read() async throws -> Talk {
-		guard let session else { return Talk(busy: false, messages: []) }
-		return try await pine.ask("chat", ["agent": agent, "session": session])
+		if fresh { return Talk(session: nil, title: "New chat", busy: false, messages: []) }
+		var fields = ["agent": agent]
+		if let session { fields["session"] = session }
+		let talk: Talk = try await pine.ask("chat", fields)
+		session = talk.session
+		return talk
 	}
 }
 

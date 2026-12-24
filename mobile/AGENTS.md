@@ -24,6 +24,7 @@ Run `npm install` in `mobile/` once (and in `desktop/` for `access-host.ts` test
 - `android/` — Capacitor app (`PinePlugin.kt`, `LibWebRtc.kt`, `androidTest/LibWebRtcTest.kt`).
 - `ios-core/` — Pure Swift core on `swift-nio-ssh` + libdatachannel (`Peer.swift`, `PeerRemote.swift`, `Pairing.swift`, `Paired.swift`, `SecretStore`).
 - `ios/` — Capacitor iOS app (`PinePlugin.swift`, `PineViewController.swift`, `MediaScheme.swift`, `SceneDelegate.swift`, `AppTests/`).
+- `android/wear/`, `ios/App/PineWatch/` — The watch apps; they ask the phone's app (`WatchService.kt`, `WatchLink.swift`), which allows only what `WatchDesk` in both cores lists.
 - `cases/` — Shared JSON test cases replayed by both cores (and `pair-links.json` by the page) + remote command checked by `test/mobile-remote.test.ts`.
 - `test/support/access-host.ts` — Runs the Pine app's access host under Node for core tests and smoke runs.
 - `scripts/` — `gradle.mjs`, `version-code.ts` (`iosVersion` / `playVersionCode`), `smoke.mjs`, `smoke-ios.mjs`, `ipa.ts`, `upload.ts`, `testflight.ts`, `play.ts`.

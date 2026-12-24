@@ -52,26 +52,26 @@ struct Home: Decodable {
 	let asks: [Ask]
 }
 
-struct Chat: Decodable, Identifiable, Hashable {
-	let session: String
-	let title: String
-	let last: Double
-	let busy: Bool
-	var id: String { session }
-}
-struct Chats: Decodable { let chats: [Chat] }
-
 struct Message: Decodable, Identifiable, Hashable {
 	let id: String
 	let who: String
 	let text: String
 }
+/** A chat; one without a `session` is not begun yet. */
 struct Talk: Decodable {
+	let session: String?
+	let title: String
 	let busy: Bool
 	let messages: [Message]
 }
 struct Sent: Decodable { let session: String }
 struct Done: Decodable {}
+
+/** Whether the phone could do it, and why not. */
+private struct Head: Decodable {
+	let ok: Bool
+	let error: String?
+}
 
 /** Asks the phone, and gives its answer; throws a `Trouble` when there is none. */
 @MainActor
@@ -84,7 +84,6 @@ extension Pine {
 
 	/** What the phone answered, as `T`; its refusal as a `Trouble`. */
 	func read<T: Decodable>(_ data: Data) throws -> T {
-		struct Head: Decodable { let ok: Bool; let error: String? }
 		guard let head = try? JSONDecoder().decode(Head.self, from: data) else { throw Trouble("Your iPhone did not answer.") }
 		if !head.ok { throw Trouble(head.error ?? "Your iPhone did not answer.") }
 		guard let value = try? JSONDecoder().decode(T.self, from: data) else { throw Trouble("Update Pine on your iPhone.") }

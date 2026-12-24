@@ -14,7 +14,6 @@ private const val TEXT = 2_000
 private const val CHAT = 16_000
 /** The longest message or answer the watch may send. */
 private const val SAID = 4_000
-private const val CHATS = 25
 private const val MESSAGES = 12
 
 /** `fresh` names a new chat. */
@@ -28,8 +27,7 @@ class WatchDesk(
 	fun answer(ask: JSONObject): JSONObject = try {
 		when (ask.opt("op")) {
 			"home" -> home()
-			"chats" -> chats(word(ask, "agent"))
-			"chat" -> chat(word(ask, "agent"), session(ask))
+			"chat" -> chat(word(ask, "agent"), if (ask.has("session")) session(ask) else null)
 			"send" -> send(word(ask, "agent"), if (ask.has("session")) session(ask) else null, said(ask, "text"))
 			"decide" -> decide(word(ask, "id"), ask.opt("allow") as? Boolean ?: throw Refused(UNKNOWN))
 			"answer" -> reply((ask.opt("id") as? Number)?.toLong() ?: throw Refused(UNKNOWN), said(ask, "text"))
@@ -88,19 +86,13 @@ class WatchDesk(
 			.put("many", q.optBoolean("multiSelect", false))
 	}
 
-	private fun chats(agent: String): JSONObject {
-		val list = objects(get("/agents/${part(agent)}/sessions"))
+	/** A chat's latest messages: the one named, else the agent's latest, else (`session` left out) none yet. */
+	private fun chat(agent: String, named: String?): JSONObject {
+		val chats = objects(get("/agents/${part(agent)}/sessions"))
 			.filter { c -> c.text("session").let { it != null && !it.endsWith(OUTSIDE) } && !c.has("archived") }
-			.sortedByDescending { it.optLong("last") }
-			.take(CHATS)
-			.map { c ->
-				val name = c.text("name") ?: c.text("topic") ?: if (c.text("session") == "main") "main" else "New chat"
-				JSONObject().put("session", c.getString("session")).put("title", clip(name, 80)).put("last", c.optLong("last")).put("busy", c.optBoolean("working", false))
-			}
-		return JSONObject().put("chats", JSONArray(list))
-	}
-
-	private fun chat(agent: String, session: String): JSONObject {
+		val at = if (named != null) chats.find { it.text("session") == named } else chats.maxByOrNull { it.optLong("last") }
+		val session = named ?: at?.text("session") ?: return JSONObject().put("title", "").put("busy", false).put("messages", JSONArray())
+		val found = JSONObject().put("session", session).put("title", clip(at?.text("name") ?: at?.text("topic") ?: "", 80))
 		// The newest first, as the daemon lists them: what no longer fits is the oldest.
 		var left = CHAT
 		var busy = false
@@ -120,7 +112,7 @@ class WatchDesk(
 			}
 			if (t.text("kind") == "prompt") add(id, "you", t.optJSONObject("meta")?.text("body") ?: t.text("prompt"))
 		}
-		return JSONObject().put("busy", busy).put("messages", JSONArray(out.reversed()))
+		return found.put("busy", busy).put("messages", JSONArray(out.reversed()))
 	}
 
 	private fun send(agent: String, session: String?, text: String): JSONObject {

@@ -29,9 +29,7 @@ android {
     buildTypes {
         release {
             if (keystore) signingConfig signingConfigs.release
-            minifyEnabled true
-            shrinkResources true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            minifyEnabled false
         }
     }
     compileOptions {

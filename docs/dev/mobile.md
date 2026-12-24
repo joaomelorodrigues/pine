@@ -68,6 +68,23 @@ simulator's key (Settings > Environments) to your `~/.ssh/authorized_keys`, and 
 the local network there. `ios:run` signs the build to run locally (no account needed): the
 Keychain refuses an app that is not signed at all.
 
+## The watch apps
+
+Both are clients of the phone's app, never of the daemon. The watch sends one JSON request (`op`:
+`home`, `chat`, `send`, `decide`, `answer`), and `WatchDesk` in both cores (`Watch.kt`,
+`Watch.swift`) is the closed list of what that may become; `cases/watch.json` holds the two equal.
+
+| Part | Wear OS | Apple Watch |
+|---|---|---|
+| App | `android/wear/` (Compose), an APK of its own | `ios/App/PineWatch/` (SwiftUI), embedded in the iPhone app |
+| Transport | Data Layer `sendRequest` to `/pine/ask`, the phone found by the capability `pine_phone` | `WCSession.sendMessageData` |
+| Phone side | `WatchService.kt` | `WatchLink.swift` |
+
+The phone side uses the open app's `Pines`, or opens one of its own while the app is closed and lets
+go of it after the last request. `npm run apk` and `apk:release` also build
+`android/wear/build/outputs/apk/`; `PINE_APP_ID` and the signing key must be the phone's. Building
+the iPhone app needs the watchOS platform in Xcode (`xcodebuild -downloadPlatform watchOS`).
+
 ## What the tests do not cover
 
 The direct connection's libraries are proven on the JVM and the Mac (the cores' suites), on the

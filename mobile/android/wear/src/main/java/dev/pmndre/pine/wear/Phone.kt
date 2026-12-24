@@ -79,9 +79,9 @@ data class Ask(
 }
 
 data class Home(val computer: String, val agents: List<Agent>, val asks: List<Ask>)
-data class Chat(val session: String, val title: String, val last: Long, val busy: Boolean)
 data class Message(val id: String, val who: String, val text: String)
-data class Talk(val busy: Boolean, val messages: List<Message>)
+/** A chat; one without a `session` is not begun yet. */
+data class Talk(val session: String?, val title: String, val busy: Boolean, val messages: List<Message>)
 
 suspend fun Pine.home(): Home = ask("home").let { a ->
 	Home(
@@ -97,11 +97,9 @@ suspend fun Pine.home(): Home = ask("home").let { a ->
 	)
 }
 
-suspend fun Pine.chats(agent: String): List<Chat> =
-	ask("chats", "agent" to agent).objects("chats").map { Chat(it.getString("session"), it.optString("title"), it.optLong("last"), it.optBoolean("busy")) }
-
-suspend fun Pine.chat(agent: String, session: String): Talk = ask("chat", "agent" to agent, "session" to session).let { a ->
-	Talk(a.optBoolean("busy"), a.objects("messages").map { Message(it.getString("id"), it.getString("who"), it.getString("text")) })
+/** The chat named, or the agent's latest. */
+suspend fun Pine.chat(agent: String, session: String?): Talk = ask("chat", "agent" to agent, "session" to session).let { a ->
+	Talk(a.text("session"), a.optString("title"), a.optBoolean("busy"), a.objects("messages").map { Message(it.getString("id"), it.getString("who"), it.getString("text")) })
 }
 
 private fun JSONObject.objects(key: String): List<JSONObject> = (optJSONArray(key) ?: JSONArray()).let { a -> (0 until a.length()).map(a::getJSONObject) }

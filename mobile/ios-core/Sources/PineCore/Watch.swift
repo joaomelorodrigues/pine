@@ -9,7 +9,6 @@ private let TEXT = 2_000
 private let CHAT = 16_000
 /** The longest message or answer the watch may send. */
 private let SAID = 4_000
-private let CHATS = 25
 private let MESSAGES = 12
 private let OUTSIDE = "~u"
 private let UNKNOWN = "The phone does not know this request. Update Pine on both."
@@ -39,8 +38,7 @@ public struct WatchDesk: Sendable {
 			var out: [String: Any]
 			switch ask["op"] as? String {
 			case "home": out = try await home()
-			case "chats": out = try await chats(word(ask, "agent"))
-			case "chat": out = try await chat(word(ask, "agent"), session(ask))
+			case "chat": out = try await chat(word(ask, "agent"), ask["session"] == nil ? nil : session(ask))
 			case "send": out = try await send(word(ask, "agent"), ask["session"] == nil ? nil : session(ask), said(ask, "text"))
 			case "decide":
 				guard let allow = truth(ask["allow"]) else { throw Refused(UNKNOWN) }
@@ -108,20 +106,15 @@ public struct WatchDesk: Sendable {
 		]
 	}
 
-	private func chats(_ agent: String) async throws -> [String: Any] {
-		let all = objects(try await get("/agents/\(part(agent))/sessions")).filter { c in
+	/** A chat's latest messages: the one named, else the agent's latest, else (`session` left out) none yet. */
+	private func chat(_ agent: String, _ named: String?) async throws -> [String: Any] {
+		let chats = objects(try await get("/agents/\(part(agent))/sessions")).filter { c in
 			guard let session = text(c, "session") else { return false }
 			return !session.hasSuffix(OUTSIDE) && c["archived"] == nil
 		}
-		let newest = all.enumerated().sorted { (whole($0.element["last"]) ?? 0, $1.offset) > (whole($1.element["last"]) ?? 0, $0.offset) }.prefix(CHATS)
-		return ["chats": newest.map { _, c -> [String: Any] in
-			let session = text(c, "session")!
-			let name = text(c, "name") ?? text(c, "topic") ?? (session == "main" ? "main" : "New chat")
-			return ["session": session, "title": clip(name, 80), "last": whole(c["last"]) ?? 0, "busy": truth(c["working"]) ?? false]
-		}]
-	}
-
-	private func chat(_ agent: String, _ session: String) async throws -> [String: Any] {
+		var at = chats.first { text($0, "session") == named }
+		if named == nil { for c in chats where at == nil || (whole(c["last"]) ?? 0) > (whole(at?["last"]) ?? 0) { at = c } }
+		guard let session = named ?? at.flatMap({ text($0, "session") }) else { return ["title": "", "busy": false, "messages": [Any]()] }
 		// The newest first, as the daemon lists them: what no longer fits is the oldest.
 		var left = CHAT
 		var busy = false
@@ -142,7 +135,8 @@ public struct WatchDesk: Sendable {
 			}
 			if text(t, "kind") == "prompt" { add(id, "you", text(t["meta"] as? [String: Any] ?? [:], "body") ?? text(t, "prompt")) }
 		}
-		return ["busy": busy, "messages": Array(out.reversed())]
+		let title = clip(at.flatMap { text($0, "name") ?? text($0, "topic") } ?? "", 80)
+		return ["session": session, "title": title, "busy": busy, "messages": Array(out.reversed())]
 	}
 
 	private func send(_ agent: String, _ session: String?, _ words: String) async throws -> [String: Any] {

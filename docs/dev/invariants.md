@@ -703,6 +703,13 @@ only after it signed the service's challenge with that key, and the Durable Obje
 its open sockets. The smoke proves pairing from end to end, and that the page's policy and its
 iframe's sandbox are unchanged on that path.
 
+The watch apps are clients of the phone's app, one step further out: a watch holds no key, no token
+and no address, and what it sends is never a call of the control API but one of the requests
+`WatchDesk` lists (`mobile/core`, `mobile/ios-core`; `mobile/cases/watch.json`, replayed by both).
+The phone decides, not the watch: a yes is for once, never `always` or `persist`; a yes to a
+request that needs something typed in, or that is longer than the watch shows, is refused; and a
+conversation of outsiders (`~u`) is neither read nor written to.
+
 ## Rule 11: Only the owner opens a folder for a conversation, and looking at one runs nothing
 
 `setFolder` in `src/agents.ts` is reached from the control API only; there is no tool for it.

@@ -1,18 +1,16 @@
-// The watch's screens: what needs the owner and the agents, an agent's chats, one chat, and one
+// The watch's three screens: what needs the owner and the agents, an agent's latest chat, and one
 // request or question. Each asks the phone anew while it is in front.
 package dev.pmndre.pine.wear
 
 import android.app.Activity
 import android.app.RemoteInput
 import android.net.Uri
-import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -38,7 +36,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.navigation.NavHostController
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.ScalingLazyListScope
 import androidx.wear.compose.foundation.lazy.ScalingLazyListState
@@ -81,24 +78,16 @@ fun App(pine: Pine) = MaterialTheme(colorScheme = Colors) {
 	AppScaffold {
 		SwipeDismissableNavHost(nav, startDestination = "home") {
 			composable("home") {
-				HomeScreen(pine, { open = it; nav.navigate("ask") }, { nav.navigate("chats/${Uri.encode(it)}") })
+				HomeScreen(pine, { open = it; nav.navigate("ask") }, { nav.navigate("chat/${Uri.encode(it)}") })
 			}
 			composable("ask") {
 				val ask = open
 				if (ask == null) LaunchedEffect(Unit) { nav.popBackStack() } else AskScreen(pine, ask) { nav.popBackStack() }
 			}
-			composable("chats/{agent}") { at ->
-				val agent = at.arguments?.getString("agent") ?: ""
-				ChatsScreen(pine, agent) { nav.toChat(agent, it) }
-			}
-			composable("chat/{agent}?session={session}") { at ->
-				ChatScreen(pine, at.arguments?.getString("agent") ?: "", at.arguments?.getString("session")?.ifEmpty { null })
-			}
+			composable("chat/{agent}") { at -> ChatScreen(pine, at.arguments?.getString("agent") ?: "") }
 		}
 	}
 }
-
-private fun NavHostController.toChat(agent: String, session: String?) = navigate("chat/${Uri.encode(agent)}?session=${Uri.encode(session ?: "")}")
 
 /** What the phone last answered, and what went wrong since. */
 private class Live<T>(val value: T?, val trouble: String?, val again: () -> Unit)
@@ -175,44 +164,31 @@ private fun Dot(color: String?) {
 }
 
 @Composable
-private fun ChatsScreen(pine: Pine, agent: String, onChat: (String?) -> Unit) {
-	val chats = live(agent, { 15_000 }) { pine.chats(agent) }
-	val list = chats.value ?: return Waiting(chats)
-	Page {
-		item { ListHeader { Text(agent, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
-		trouble(chats.trouble)
-		item { Button(onClick = { onChat(null) }, modifier = Modifier.fillMaxWidth()) { Text("New chat") } }
-		items(list, key = { it.session }) { chat ->
-			FilledTonalButton(
-				onClick = { onChat(chat.session) },
-				modifier = Modifier.fillMaxWidth(),
-				secondaryLabel = if (chat.busy) { { Text("Working") } } else if (chat.last > 0) { { Text(DateUtils.getRelativeTimeSpanString(chat.last).toString()) } } else null,
-			) { Text(chat.title, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-		}
+private fun ChatScreen(pine: Pine, agent: String) {
+	// The chat stays the one that was opened, also when another of the agent's gets newer meanwhile.
+	var session by rememberSaveable { mutableStateOf<String?>(null) }
+	var fresh by rememberSaveable { mutableStateOf(false) }
+	val talk = live(fresh, { if (it?.busy == true) 3_000 else 10_000 }) {
+		if (fresh) Talk(null, "New chat", false, emptyList()) else pine.chat(agent, session).also { session = it.session }
 	}
-}
-
-@Composable
-private fun ChatScreen(pine: Pine, agent: String, start: String?) {
-	// A new chat has no name until its first message is sent.
-	var session by rememberSaveable { mutableStateOf(start) }
-	val talk = live(session, { if (it?.busy == true) 3_000 else 10_000 }) { session?.let { pine.chat(agent, it) } ?: Talk(false, emptyList()) }
 	val now = talk.value ?: return Waiting(talk)
 	val state = rememberScalingLazyListState()
 	val last = now.messages.lastOrNull()?.id
 	// The newest message is what the owner came for: the start of it, since it may be long.
 	LaunchedEffect(last) { if (last != null) state.scrollToItem(now.messages.size) }
 	Page(state) {
-		item { ListHeader { Text(agent, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+		item { ListHeader { Text(now.title.ifEmpty { agent }, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
 		items(now.messages, key = { it.id }) { Bubble(it) }
 		if (now.busy) item { Text("Working…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
 		trouble(talk.trouble)
 		item {
 			Reply(if (now.messages.isEmpty()) "Message" else "Reply") { text ->
-				session = pine.ask("send", "agent" to agent, "session" to session, "text" to text).optString("session")
+				session = pine.ask("send", "agent" to agent, "session" to now.session, "text" to text).optString("session")
+				fresh = false
 				talk.again()
 			}
 		}
+		if (now.messages.isNotEmpty()) item { FilledTonalButton(onClick = { fresh = true }, modifier = Modifier.fillMaxWidth()) { Text("New chat") } }
 	}
 }
 
@@ -267,10 +243,7 @@ private fun Reply(label: String, send: suspend (String) -> Unit) {
 			},
 			modifier = Modifier.fillMaxWidth(),
 		) { Text(if (sending) "Sending…" else "Send") }
-		Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
-			FilledTonalButton(enabled = !sending, onClick = listen, modifier = Modifier.weight(1f)) { Text("Redo") }
-			FilledTonalButton(enabled = !sending, onClick = { draft = "" }, modifier = Modifier.weight(1f)) { Text("Clear") }
-		}
+		FilledTonalButton(enabled = !sending, onClick = { draft = "" }, modifier = Modifier.fillMaxWidth()) { Text("Clear") }
 	}
 }
 
