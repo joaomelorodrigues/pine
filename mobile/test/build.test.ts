@@ -20,7 +20,8 @@ function read(dir: string) {
 
 /** The class names a style sheet has rules for (`.flex`, `.md\:px-4`...). */
 function classes(css: string) {
-	return new Set([...css.matchAll(/\.(-?[A-Za-z_\\](?:\\.|[\w-])*)/g)].map((m) => m[1]));
+	// A file's name (`url(./inter.woff2)`) has a dot too.
+	return new Set([...css.replace(/url\([^)]*\)/g, "").matchAll(/\.(-?[A-Za-z_\\](?:\\.|[\w-])*)/g)].map((m) => m[1]));
 }
 
 let mobileBuild: Map<string, string>;
