@@ -180,6 +180,12 @@ for you across connected machines.
 - **Scroll fades & scrollbars**: Scrollable areas (sidebar, transcript, panel, hover cards)
   apply soft edge scroll fades and auto-hiding custom scrollbars (native overlay scrollbar on
   WebKit/iOS). Scrolling up locks position and shows a jump-to-bottom button.
+- **Chat background**: **Chat background…** in a chat's **···** menu or an agent's menu, or **Settings > Agents >
+  [agent] > Overview**. Pick one of Pine's (Forest, Hills, Waves, Stars, Aurora, Dusk, Dots, Grid), drawn in the
+  theme's and the agent's colors, one of its 12 **Scenes** (flat landscapes such as Northern lights, Balloons and Sailing),
+  or a picture of your own. **Dim** sets how much a scene or a picture fades. One for each agent,
+  the same on every app connected to this pine. The picture is made smaller and kept with pine's data; it goes when
+  another background is chosen or the agent is removed.
 - **Message actions**: Hover/focus messages for timestamp, **Read aloud** (one-shot playback of that
   message), **Go back to before this message** (undoes to draft; `⇧⌘Z` undoes last message),
   **Branch from here** (or into a worktree), and **Copy**. Tool calls collapse per turn

@@ -23,6 +23,7 @@ import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ChatBackground, useBackgroundKind } from "@/components/chat-background";
 import { Printed } from "@/components/printed";
 import { approvalHeadline } from "./approval-view.ts";
 import { ComposerDock } from "./ComposerDock.tsx";
@@ -2922,6 +2923,8 @@ export function Conversation({ tab }: { tab: Tab }) {
 		setShownCount(Infinity);
 		setJumpPromptId(firstPrompt.id);
 	} : undefined;
+	const kind = useBackgroundKind(tab.agent);
+	const backgroundKind = chat ? kind : undefined;
 	const promoteIfAction = (target: EventTarget | null) => {
 		if (!tab.preview || !(target instanceof Element)) return;
 		if (target.closest("[data-slot='message-scroller-button']")) return;
@@ -2933,8 +2936,9 @@ export function Conversation({ tab }: { tab: Tab }) {
 		<div
 			data-slot="conversation"
 			data-agent={tab.agent}
+			data-background={backgroundKind}
 			data-drop={fileDrop ? "file" : undefined}
-			className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm data-[drop=file]:ring-2 data-[drop=file]:ring-info/50 data-[drop=file]:ring-inset"
+			className="relative isolate flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm data-[drop=file]:ring-2 data-[drop=file]:ring-info/50 data-[drop=file]:ring-inset"
 			onPointerDownCapture={(e) => promoteIfAction(e.target)}
 			onClickCapture={(e) => promoteIfAction(e.target)}
 			onDragOver={chat ? (e) => {
@@ -2959,6 +2963,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 				});
 			} : undefined}
 		>
+			{chat ? <ChatBackground agent={tab.agent} /> : null}
 			<ConvHead tab={tab} firstPrompt={firstPrompt} onJumpToFirstPrompt={jumpToFirstPrompt} />
 			{selected && chat ? (
 				<SelectionToolbar rect={selected.rect}>

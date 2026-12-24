@@ -1,7 +1,7 @@
 // The window: the list of agents and conversations at the side, the tabs along the top, one
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
-import { SearchIcon, ChevronsDownUpIcon, AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, EllipsisIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PanelRightIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, XIcon } from "lucide-react";
+import { SearchIcon, ChevronsDownUpIcon, AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, EllipsisIcon, HourglassIcon, ImageIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PanelRightIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, XIcon } from "lucide-react";
 import { useMediaQuery, useResizeObserver } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
@@ -44,6 +44,7 @@ import { type NavEntry, type NavHistoryItem, navShortcut } from "./nav-history.t
 import { LABELS } from "./settings-index.ts";
 import { onPick } from "./lists.tsx";
 import { BrandLogo } from "@/components/brand";
+import { BackgroundDialog } from "@/components/chat-background";
 import { ConversationPreviewHoverHost } from "@/components/conversation-preview";
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -1212,6 +1213,7 @@ function WindowControls({ phone }: { phone?: boolean }) {
 						{phone && s.codeTab ? <DropdownMenuItem data-window-menu="panel" onClick={() => s.open("code")}><PanelRightIcon />Panel</DropdownMenuItem> : null}
 						{share}
 						{talk ? <ReadAloudItem tab={talk} /> : null}
+						{talk?.kind === "chat" && s.agent(talk.agent) && !s.isPeerTarget(talk.agent) ? <DropdownMenuItem data-window-menu="background" onClick={() => s.chooseBackground(talk.agent)}><ImageIcon />Chat background…</DropdownMenuItem> : null}
 					</DropdownMenuGroup>
 					{row && talk ? (
 						<>
@@ -2664,6 +2666,7 @@ function OwnerApp() {
 			{s.homeScreen ? <HomeScreenTip /> : null}
 			{s.pairAsk ? <PairConfirm key={s.pairAsk.link} link={s.pairAsk} device={s.device} onPair={() => void s.confirmPair()} onCancel={() => s.dropPair()} /> : null}
 			{ready && s.pendingShare ? <ShareTargetHost /> : null}
+			<BackgroundDialog />
 			{s.picker ? <PickDialog key={s.picker.title} p={s.picker} /> : null}
 			{s.publishing ? <PublishDialog /> : null}
 			{/* A new agent is met in its conversation: once made, that opens in a tab, wherever the dialog was opened from. */}

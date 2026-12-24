@@ -1,6 +1,7 @@
 // The control API, typed. Every call goes through the main process, which holds the token.
 import { bridge, MEDIA_BASE } from "./bridge.ts";
 import { MEDIA_THUMB_WIDTHS, mediaSrcSet as buildMediaSrcSet, mediaVariant as buildMediaVariant, type MediaThumbWidth } from "./lib/media-variant.ts";
+import type { Background } from "./backgrounds.ts";
 import type { ThemeEntry } from "./theme.ts";
 import type { SentQuote } from "../../src/quotes.ts";
 import type { SentReference } from "../../src/references.ts";
@@ -1340,6 +1341,9 @@ export const api = {
 	sidebar: () => get<{ sidebar: UiSidebar | null }>("/ui/sidebar"),
 	saveSidebar: (sidebar: UiSidebar) => post<{ sidebar: UiSidebar }>("/ui/sidebar", sidebar),
 	brand: () => get<{ brand: Brand }>("/ui/brand"),
+	backgrounds: () => get<{ backgrounds: Record<string, Background> }>("/ui/backgrounds"),
+	backgroundPicture: (agent: string) => get<{ picture: string | null }>(`/ui/backgrounds/${e(agent)}`),
+	saveBackground: (agent: string, change: BackgroundChange) => post<{ background: Background | null }>(`/ui/backgrounds/${e(agent)}`, change),
 	saveBrand: (brand: Brand) => post<{ brand: Brand }>("/ui/brand", brand),
 	events: (topic?: string, limit = 200) => get<PineEvent[]>(`/events${qs({ topic, limit })}`),
 	emit: (topic: string, payload: unknown) => post<{ id: number }>("/events", { topic, payload }),
@@ -1784,6 +1788,9 @@ export interface BrowserState {
 	/** The addresses the agent opened in this conversation, newest first. */
 	visited?: string[];
 }
+
+/** What the owner chose behind an agent's conversations: nothing in it for none, `dim` alone to keep the background. */
+export type BackgroundChange = { preset?: string; picture?: string; dim?: number };
 
 export const media = {
 	/** The page of a conversation's browser as a picture; `n` only makes each address a new one. */

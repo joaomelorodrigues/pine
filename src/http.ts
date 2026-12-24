@@ -472,6 +472,8 @@ export class HttpServer {
 				if (url.pathname === "/ui/tabs") return send(200, this.manager.uiTabs());
 				if (url.pathname === "/ui/sidebar") return send(200, this.manager.uiSidebar());
 				if (url.pathname === "/ui/brand") return send(200, this.manager.uiBrand());
+				if (url.pathname === "/ui/backgrounds") return send(200, this.manager.uiBackgrounds());
+				if (parts[0] === "ui" && parts[1] === "backgrounds" && parts.length === 3) return send(200, this.manager.uiBackgroundPicture(parts[2]));
 				if (url.pathname === "/ui/push/info") {
 					if (!this.push) throw new HttpError(404, "push unavailable");
 					return send(200, this.push.info());
@@ -1160,6 +1162,15 @@ export class HttpServer {
 			if (url.pathname === "/ui/sidebar") return send(200, this.manager.saveUiSidebar(body));
 			// The name and logo the owner gave the apps.
 			if (url.pathname === "/ui/brand") return send(200, this.manager.saveUiBrand(body));
+			// What lies behind an agent's conversations: one of the app's backgrounds, or the owner's picture.
+			if (parts[0] === "ui" && parts[1] === "backgrounds" && parts.length === 3) {
+				if (!this.cfg.agents[parts[2]]) throw new HttpError(404, "no such agent");
+				try {
+					return send(200, this.manager.saveUiBackground(parts[2], body));
+				} catch (e) {
+					throw new HttpError(400, errText(e));
+				}
+			}
 			// Mobile push notification registration, focus heartbeats, host binding, and E2E inline actions.
 			if (parts[0] === "ui" && parts[1] === "push" && parts.length === 3) {
 				if (!this.push) throw new HttpError(404, "push unavailable");
