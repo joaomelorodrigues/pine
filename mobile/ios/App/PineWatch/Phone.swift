@@ -12,6 +12,7 @@ struct Trouble: LocalizedError {
 
 struct Agent: Decodable, Identifiable, Hashable {
 	let id: String
+	let face: String
 	let color: String?
 	let busy: Bool
 }
@@ -56,6 +57,14 @@ struct Message: Decodable, Identifiable, Hashable {
 	let who: String
 	let text: String
 }
+struct Chat: Decodable, Identifiable {
+	let session: String
+	let title: String
+	let busy: Bool
+	var id: String { session }
+}
+struct Chats: Decodable { let chats: [Chat] }
+
 /** A chat; one without a `session` is not begun yet. */
 struct Talk: Decodable {
 	let session: String?

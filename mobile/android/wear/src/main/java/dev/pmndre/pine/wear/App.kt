@@ -1,10 +1,11 @@
-// The watch's three screens: what needs the owner and the agents, an agent's latest chat, and one
-// request or question. Each asks the phone anew while it is in front.
+// The watch's screens: what needs the owner and the agents, an agent's latest chat, its other chats,
+// and one request or question. Each asks the phone anew while it is in front.
 package dev.pmndre.pine.wear
 
 import android.app.Activity
 import android.app.RemoteInput
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -158,7 +158,7 @@ private fun HomeScreen(pine: Pine, onAsk: (Ask) -> Unit, onAgent: (String) -> Un
 			FilledTonalButton(
 				onClick = { onAgent(agent.id) },
 				modifier = Modifier.fillMaxWidth(),
-				icon = { Dot(agent.color) },
+				icon = { Face(agent.face, colorOf(agent.color), Modifier.size(28.dp)) },
 				secondaryLabel = if (agent.busy) { { Text("Working") } } else null,
 			) { Text(agent.id, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 		}
@@ -166,17 +166,40 @@ private fun HomeScreen(pine: Pine, onAsk: (Ask) -> Unit, onAgent: (String) -> Un
 }
 
 @Composable
-private fun Dot(color: String?) {
-	val own = color?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() }
-	Box(Modifier.size(14.dp).background(own ?: MaterialTheme.colorScheme.primary, CircleShape))
+private fun colorOf(color: String?): Color = color?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() } ?: MaterialTheme.colorScheme.primary
+
+/** An agent's chats, to open another one, or (null) a new one. */
+@Composable
+private fun ChatsScreen(pine: Pine, agent: String, open: (String?) -> Unit) {
+	val chats = live(agent, { 10_000 }) { pine.chats(agent) }
+	val now = chats.value ?: return Waiting(chats)
+	Page {
+		item { ListHeader { Text(agent, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+		trouble(chats.trouble)
+		item { Button(onClick = { open(null) }, modifier = Modifier.fillMaxWidth()) { Middle("New chat") } }
+		items(now, key = { it.session }) { chat ->
+			FilledTonalButton(
+				onClick = { open(chat.session) },
+				modifier = Modifier.fillMaxWidth(),
+				secondaryLabel = if (chat.busy) { { Text("Working") } } else null,
+			) { Text(chat.title.ifEmpty { "Untitled" }, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+		}
+	}
 }
 
 @Composable
 private fun ChatScreen(pine: Pine, agent: String) {
+	var picking by rememberSaveable { mutableStateOf(false) }
+	// How often a chat was picked: each starts anew, with nothing left of the one before.
+	var picked by rememberSaveable { mutableIntStateOf(0) }
 	// The chat stays the one that was opened, also when another of the agent's gets newer meanwhile.
 	var session by rememberSaveable { mutableStateOf<String?>(null) }
 	var fresh by rememberSaveable { mutableStateOf(false) }
-	val talk = live(fresh, { if (it?.busy == true) 3_000 else 10_000 }) {
+	if (picking) {
+		BackHandler { picking = false }
+		return ChatsScreen(pine, agent) { session = it; fresh = it == null; picked++; picking = false }
+	}
+	val talk = live(picked to fresh, { if (it?.busy == true) 3_000 else 10_000 }) {
 		if (fresh) Talk(null, "New chat", false, emptyList()) else pine.chat(agent, session).also { session = it.session }
 	}
 	val now = talk.value ?: return Waiting(talk)
@@ -196,7 +219,7 @@ private fun ChatScreen(pine: Pine, agent: String) {
 				talk.again()
 			}
 		}
-		if (now.messages.isNotEmpty()) item { FilledTonalButton(onClick = { fresh = true }, modifier = Modifier.fillMaxWidth()) { Middle("New chat") } }
+		item { FilledTonalButton(onClick = { picking = true }, modifier = Modifier.fillMaxWidth()) { Middle("Chats") } }
 	}
 }
 

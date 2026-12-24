@@ -9,6 +9,7 @@ private let TEXT = 2_000
 private let CHAT = 16_000
 /** The longest message or answer the watch may send. */
 private let SAID = 4_000
+private let CHATS = 20
 private let MESSAGES = 12
 private let OUTSIDE = "~u"
 private let UNKNOWN = "The phone does not know this request. Update Pine on both."
@@ -38,6 +39,7 @@ public struct WatchDesk: Sendable {
 			var out: [String: Any]
 			switch ask["op"] as? String {
 			case "home": out = try await home()
+			case "chats": out = try await chats(word(ask, "agent"))
 			case "chat": out = try await chat(word(ask, "agent"), ask["session"] == nil ? nil : session(ask))
 			case "send": out = try await send(word(ask, "agent"), ask["session"] == nil ? nil : session(ask), said(ask, "text"))
 			case "decide":
@@ -63,7 +65,7 @@ public struct WatchDesk: Sendable {
 		let ranked = objects(try await get("/agents")).enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
 		let agents = ranked.compactMap { _, a -> [String: Any]? in
 			guard let id = text(a, "id") else { return nil }
-			var out: [String: Any] = ["id": id, "busy": busy.contains(id)]
+			var out: [String: Any] = ["id": id, "busy": busy.contains(id), "face": faceOf(id, main: truth(a["main"]) ?? false, shape: text(a, "shape"))]
 			if let color = text(a, "color") { out["color"] = color }
 			return out
 		}
@@ -107,14 +109,28 @@ public struct WatchDesk: Sendable {
 		]
 	}
 
-	/** A chat's latest messages: the one named, else the agent's latest, else (`session` left out) none yet. */
-	private func chat(_ agent: String, _ named: String?) async throws -> [String: Any] {
-		let chats = objects(try await get("/agents/\(part(agent))/sessions")).filter { c in
+	/** An agent's chats, the newest first: never one of outsiders, or put away. */
+	private func chatsOf(_ agent: String) async throws -> [[String: Any]] {
+		let all = objects(try await get("/agents/\(part(agent))/sessions")).filter { c in
 			guard let session = text(c, "session") else { return false }
 			return !session.hasSuffix(OUTSIDE) && c["archived"] == nil
 		}
-		var at = chats.first { text($0, "session") == named }
-		if named == nil { for c in chats where at == nil || (whole(c["last"]) ?? 0) > (whole(at?["last"]) ?? 0) { at = c } }
+		func last(_ c: [String: Any]) -> Int { whole(c["last"]) ?? 0 }
+		return all.enumerated().sorted { (last($0.element), $1.offset) > (last($1.element), $0.offset) }.map(\.element)
+	}
+
+	private func titleOf(_ chat: [String: Any]?) -> String { clip(chat.flatMap { text($0, "name") ?? text($0, "topic") } ?? "", 80) }
+
+	private func chats(_ agent: String) async throws -> [String: Any] {
+		["chats": try await chatsOf(agent).prefix(CHATS).map { c -> [String: Any] in
+			["session": text(c, "session")!, "title": titleOf(c), "busy": truth(c["working"]) ?? false]
+		}]
+	}
+
+	/** A chat's latest messages: the one named, else the agent's latest, else (`session` left out) none yet. */
+	private func chat(_ agent: String, _ named: String?) async throws -> [String: Any] {
+		let chats = try await chatsOf(agent)
+		let at = named == nil ? chats.first : chats.first { text($0, "session") == named }
 		guard let session = named ?? at.flatMap({ text($0, "session") }) else { return ["title": "", "busy": false, "messages": [Any]()] }
 		// The newest first, as the daemon lists them: what no longer fits is the oldest.
 		var left = CHAT
@@ -129,15 +145,15 @@ public struct WatchDesk: Sendable {
 		for t in objects(try await get("/tasks?agent=\(part(agent))&session=\(part(session))&limit=\(MESSAGES)")) {
 			let id = whole(t["id"]) ?? 0
 			switch text(t, "status") {
-			case "done": add(id, "agent", text(t, "result"))
+			// A message that went into work under way has no answer of its own.
+			case "done": if (t["meta"] as? [String: Any])?["steered"] == nil { add(id, "agent", text(t, "result")) }
 			case "failed": add(id, "error", text(t, "error"))
 			case "pending", "running": busy = true
 			default: break
 			}
 			if text(t, "kind") == "prompt" { add(id, "you", text(t["meta"] as? [String: Any] ?? [:], "body") ?? text(t, "prompt")) }
 		}
-		let title = clip(at.flatMap { text($0, "name") ?? text($0, "topic") } ?? "", 80)
-		return ["session": session, "title": title, "busy": busy, "messages": Array(out.reversed())]
+		return ["session": session, "title": titleOf(at), "busy": busy, "messages": Array(out.reversed())]
 	}
 
 	private func send(_ agent: String, _ session: String?, _ words: String) async throws -> [String: Any] {
@@ -212,6 +228,16 @@ private func part(_ text: String) -> String {
 	return text.addingPercentEncoding(withAllowedCharacters: plain) ?? ""
 }
 
+private let FACES = ["pine", "acorn", "mushroom", "leaf", "owl", "sprout", "log", "stone", "mountain", "cabin"]
+
+/** The shape of an agent's avatar: `faceOf` of desktop/src/components/agent-face.tsx. */
+private func faceOf(_ id: String, main: Bool, shape: String?) -> String {
+	if let shape, FACES.contains(shape) { return shape }
+	if main { return FACES[0] }
+	let n = id.unicodeScalars.reduce(UInt32(0)) { $0 &* 31 &+ $1.value }
+	return FACES[1 + Int(n % UInt32(FACES.count - 1))]
+}
+
 private func clip(_ text: String, _ max: Int = TEXT) -> String {
 	if text.unicodeScalars.count <= max { return text }
 	var cut = String(String.UnicodeScalarView(text.unicodeScalars.prefix(max)))
@@ -229,7 +255,15 @@ private let MARKS: [(String, String)] = [
 	("\\n{3,}", "\n\n"),
 ]
 
+/** A row of a table as its cells in a line, none for the rule under its head; any other line as it is. */
+private func row(_ line: String) -> String? {
+	let t = line.trimmingCharacters(in: .whitespaces)
+	if t.count < 3 || !t.hasPrefix("|") || !t.hasSuffix("|") { return line }
+	if t.allSatisfy({ "|-: ".contains($0) }) { return nil }
+	return t.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " · ")
+}
+
 /** Markdown as plain text: a watch has no room for its marks. */
 func plainText(_ text: String) -> String {
-	MARKS.reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1, options: .regularExpression) }.trimmingCharacters(in: .whitespacesAndNewlines)
+	MARKS.reduce(text.components(separatedBy: "\n").compactMap(row).joined(separator: "\n")) { $0.replacingOccurrences(of: $1.0, with: $1.1, options: .regularExpression) }.trimmingCharacters(in: .whitespacesAndNewlines)
 }

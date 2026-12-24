@@ -124,7 +124,7 @@ Pine on a Wear OS watch (Wear OS 3 or later) or an Apple Watch (watchOS 10 or la
 | On the watch | What it does |
 |---|---|
 | Needs you | Permission requests and questions. A request shows what the agent says, what Pine sees and the command; answer **Allow** or **Deny** (a dangerous one asks twice). **Always allow** is only on the phone and the computer, as is a yes to a request that needs something typed in or is too long for the watch |
-| Agents | Tap one to open its latest chat, as plain text, with **Reply** and **New chat**. Older chats are on the phone and the computer |
+| Agents | Tap one to open its latest chat, as plain text, with **Reply**. **Chats** below it lists that agent's other chats, newest first, and starts a new one |
 | Message, Reply | Speak or type with the watch's own input. The words are shown first and go out when you tap **Send** |
 
 - **The phone has to be near** (or reachable by the watch) and to reach your computer. Its app may be closed; the first answer then takes a few seconds.

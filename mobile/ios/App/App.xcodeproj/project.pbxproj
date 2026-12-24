@@ -46,6 +46,7 @@
 		A0B6C0DE0000000000000111 /* Phone.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000101 /* Phone.swift */; };
 		A0B6C0DE0000000000000112 /* PineWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000102 /* PineWatchApp.swift */; };
 		A0B6C0DE0000000000000113 /* Screens.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000103 /* Screens.swift */; };
+		A0B6C0DE0000000000000130 /* Face.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000131 /* Face.swift */; };
 		A0B6C0DE0000000000000114 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000104 /* Assets.xcassets */; };
 		A0B6C0DE0000000000000116 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000106 /* PrivacyInfo.xcprivacy */; };
 		A0B6C0DE0000000000000117 /* WatchLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000107 /* WatchLink.swift */; };
@@ -163,6 +164,7 @@
 		A0B6C0DE0000000000000101 /* Phone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Phone.swift; sourceTree = "<group>"; };
 		A0B6C0DE0000000000000102 /* PineWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PineWatchApp.swift; sourceTree = "<group>"; };
 		A0B6C0DE0000000000000103 /* Screens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screens.swift; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000131 /* Face.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Face.swift; sourceTree = "<group>"; };
 		A0B6C0DE0000000000000104 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A0B6C0DE0000000000000105 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A0B6C0DE0000000000000106 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
@@ -332,6 +334,7 @@
 				A0B6C0DE0000000000000101 /* Phone.swift */,
 				A0B6C0DE0000000000000102 /* PineWatchApp.swift */,
 				A0B6C0DE0000000000000103 /* Screens.swift */,
+				A0B6C0DE0000000000000131 /* Face.swift */,
 				A0B6C0DE0000000000000104 /* Assets.xcassets */,
 				A0B6C0DE0000000000000105 /* Info.plist */,
 				A0B6C0DE0000000000000106 /* PrivacyInfo.xcprivacy */,
@@ -641,6 +644,7 @@
 				A0B6C0DE0000000000000111 /* Phone.swift in Sources */,
 				A0B6C0DE0000000000000112 /* PineWatchApp.swift in Sources */,
 				A0B6C0DE0000000000000113 /* Screens.swift in Sources */,
+				A0B6C0DE0000000000000130 /* Face.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

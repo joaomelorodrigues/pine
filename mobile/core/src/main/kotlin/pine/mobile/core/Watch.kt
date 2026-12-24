@@ -14,6 +14,7 @@ private const val TEXT = 2_000
 private const val CHAT = 16_000
 /** The longest message or answer the watch may send. */
 private const val SAID = 4_000
+private const val CHATS = 20
 private const val MESSAGES = 12
 
 /** `fresh` names a new chat. */
@@ -27,6 +28,7 @@ class WatchDesk(
 	fun answer(ask: JSONObject): JSONObject = try {
 		when (ask.opt("op")) {
 			"home" -> home()
+			"chats" -> chats(word(ask, "agent"))
 			"chat" -> chat(word(ask, "agent"), if (ask.has("session")) session(ask) else null)
 			"send" -> send(word(ask, "agent"), if (ask.has("session")) session(ask) else null, said(ask, "text"))
 			"decide" -> decide(word(ask, "id"), ask.opt("allow") as? Boolean ?: throw Refused(UNKNOWN))
@@ -45,7 +47,7 @@ class WatchDesk(
 			if (a.optBoolean("main", false)) -1 else order.indexOf(a.text("id")).let { if (it < 0) Int.MAX_VALUE else it }
 		}.mapNotNull { a ->
 			val id = a.text("id") ?: return@mapNotNull null
-			JSONObject().put("id", id).put("busy", id in busy).also { out -> a.text("color")?.let { out.put("color", it) } }
+			JSONObject().put("id", id).put("busy", id in busy).put("face", faceOf(id, a.optBoolean("main", false), a.text("shape"))).also { out -> a.text("color")?.let { out.put("color", it) } }
 		}
 		val approvals = objects(get("/approvals")).mapNotNull(::approval)
 		val questions = objects(get("/questions?status=open&limit=20")).mapNotNull(::question)
@@ -89,13 +91,23 @@ class WatchDesk(
 			.put("many", q.optBoolean("multiSelect", false))
 	}
 
+	/** An agent's chats, the newest first: never one of outsiders, or put away. */
+	private fun chatsOf(agent: String): List<JSONObject> = objects(get("/agents/${part(agent)}/sessions"))
+		.filter { c -> c.text("session").let { it != null && !it.endsWith(OUTSIDE) } && !c.has("archived") }
+		.sortedByDescending { it.optLong("last") }
+
+	private fun titleOf(chat: JSONObject?): String = clip(chat?.text("name") ?: chat?.text("topic") ?: "", 80)
+
+	private fun chats(agent: String): JSONObject = JSONObject().put("chats", JSONArray(chatsOf(agent).take(CHATS).map { c ->
+		JSONObject().put("session", c.getString("session")).put("title", titleOf(c)).put("busy", c.optBoolean("working", false))
+	}))
+
 	/** A chat's latest messages: the one named, else the agent's latest, else (`session` left out) none yet. */
 	private fun chat(agent: String, named: String?): JSONObject {
-		val chats = objects(get("/agents/${part(agent)}/sessions"))
-			.filter { c -> c.text("session").let { it != null && !it.endsWith(OUTSIDE) } && !c.has("archived") }
-		val at = if (named != null) chats.find { it.text("session") == named } else chats.maxByOrNull { it.optLong("last") }
+		val chats = chatsOf(agent)
+		val at = if (named != null) chats.find { it.text("session") == named } else chats.firstOrNull()
 		val session = named ?: at?.text("session") ?: return JSONObject().put("title", "").put("busy", false).put("messages", JSONArray())
-		val found = JSONObject().put("session", session).put("title", clip(at?.text("name") ?: at?.text("topic") ?: "", 80))
+		val found = JSONObject().put("session", session).put("title", titleOf(at))
 		// The newest first, as the daemon lists them: what no longer fits is the oldest.
 		var left = CHAT
 		var busy = false
@@ -109,7 +121,8 @@ class WatchDesk(
 		for (t in objects(get("/tasks?agent=${part(agent)}&session=${part(session)}&limit=$MESSAGES"))) {
 			val id = t.optLong("id")
 			when (t.text("status")) {
-				"done" -> add(id, "agent", t.text("result"))
+				// A message that went into work under way has no answer of its own.
+				"done" -> if (t.optJSONObject("meta")?.has("steered") != true) add(id, "agent", t.text("result"))
 				"failed" -> add(id, "error", t.text("error"))
 				"pending", "running" -> busy = true
 			}
@@ -177,6 +190,16 @@ private fun JSONObject.text(key: String): String? = (opt(key) as? String)?.takeI
 /** One part of a path or a query, with every character that is not a letter, a digit, `-`, `.` or `_` written as `%XX`. */
 private fun part(text: String): String = URLEncoder.encode(text, "UTF-8").replace("+", "%20").replace("*", "%2A")
 
+private val FACES = listOf("pine", "acorn", "mushroom", "leaf", "owl", "sprout", "log", "stone", "mountain", "cabin")
+
+/** The shape of an agent's avatar: `faceOf` of desktop/src/components/agent-face.tsx. */
+private fun faceOf(id: String, main: Boolean, shape: String?): String {
+	if (shape in FACES) return shape!!
+	if (main) return FACES[0]
+	val n = id.codePoints().toArray().fold(0u) { n, c -> n * 31u + c.toUInt() }
+	return FACES[1 + (n % (FACES.size - 1).toUInt()).toInt()]
+}
+
 private fun size(text: String): Int = text.codePointCount(0, text.length)
 
 private fun clip(text: String, max: Int = TEXT): String = if (size(text) <= max) text else text.substring(0, text.offsetByCodePoints(0, max)).trimEnd() + "…"
@@ -191,5 +214,13 @@ private val MARKS = listOf(
 	Regex("\\n{3,}") to "\n\n",
 )
 
+/** A row of a table as its cells in a line, none for the rule under its head; any other line as it is. */
+private fun row(line: String): String? {
+	val t = line.trim()
+	if (t.length < 3 || !t.startsWith("|") || !t.endsWith("|")) return line
+	if (t.all { it in "|-: " }) return null
+	return t.split("|").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" · ")
+}
+
 /** Markdown as plain text: a watch has no room for its marks. */
-internal fun plainText(text: String): String = MARKS.fold(text) { s, (find, put) -> find.replace(s, put) }.trim()
+internal fun plainText(text: String): String = MARKS.fold(text.split("\n").mapNotNull(::row).joinToString("\n")) { s, (find, put) -> find.replace(s, put) }.trim()

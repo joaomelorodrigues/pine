@@ -58,7 +58,7 @@ private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { waiti
 	}
 }
 
-data class Agent(val id: String, val color: String?, val busy: Boolean)
+data class Agent(val id: String, val face: String, val color: String?, val busy: Boolean)
 
 data class Ask(
 	val approval: Boolean,
@@ -80,12 +80,14 @@ data class Ask(
 
 data class Home(val agents: List<Agent>, val asks: List<Ask>)
 data class Message(val id: String, val who: String, val text: String)
+data class Chat(val session: String, val title: String, val busy: Boolean)
+
 /** A chat; one without a `session` is not begun yet. */
 data class Talk(val session: String?, val title: String, val busy: Boolean, val messages: List<Message>)
 
 suspend fun Pine.home(): Home = ask("home").let { a ->
 	Home(
-		a.objects("agents").map { Agent(it.getString("id"), it.text("color"), it.optBoolean("busy")) },
+		a.objects("agents").map { Agent(it.getString("id"), it.optString("face"), it.text("color"), it.optBoolean("busy")) },
 		a.objects("asks").map {
 			Ask(
 				it.optString("kind") == "approval", it.get("id"), it.optString("agent"), it.optString("text"), it.text("said"), it.text("does"), it.text("code"),
@@ -95,6 +97,9 @@ suspend fun Pine.home(): Home = ask("home").let { a ->
 		},
 	)
 }
+
+suspend fun Pine.chats(agent: String): List<Chat> =
+	ask("chats", "agent" to agent).objects("chats").map { Chat(it.getString("session"), it.optString("title"), it.optBoolean("busy")) }
 
 /** The chat named, or the agent's latest. */
 suspend fun Pine.chat(agent: String, session: String?): Talk = ask("chat", "agent" to agent, "session" to session).let { a ->

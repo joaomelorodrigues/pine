@@ -1,5 +1,5 @@
-// The watch's three screens: what needs the owner and the agents, an agent's latest chat, and one
-// request or question. Each asks the iPhone anew while it is in front.
+// The watch's screens: what needs the owner and the agents, an agent's latest chat, its other chats,
+// and one request or question. Each asks the iPhone anew while it is in front.
 import SwiftUI
 
 /** What the phone last answered, and what went wrong since; asked again after `every` seconds while in front. */
@@ -91,7 +91,7 @@ struct HomeScreen: View {
 						ForEach(home.agents) { agent in
 							NavigationLink(value: agent) {
 								HStack {
-									Circle().fill(Color(hex: agent.color) ?? .pine).frame(width: 10, height: 10)
+									Face(face: agent.face, color: Color(hex: agent.color) ?? .pine).frame(width: 30)
 									VStack(alignment: .leading) {
 										Text(agent.id).lineLimit(1)
 										if agent.busy { Text("Working").font(.caption2).foregroundStyle(.secondary) }
@@ -116,6 +116,9 @@ private struct ChatScreen: View {
 	/** The chat stays the one that was opened, also when another of the agent's gets newer meanwhile. */
 	@State private var session: String?
 	@State private var fresh = false
+	@State private var picking = false
+	/** How often a chat was picked: each starts anew, with nothing left of the one before. */
+	@State private var picked = 0
 	@State private var sent = 0
 
 	var body: some View {
@@ -133,7 +136,7 @@ private struct ChatScreen: View {
 							fresh = false
 							sent += 1
 						}
-						if !talk.messages.isEmpty { Button { fresh = true } label: { Wide("New chat") }.tint(.gray).foregroundStyle(.white) }
+						Button { picking = true } label: { Wide("Chats") }.tint(.gray).foregroundStyle(.white)
 					}
 				}
 				// The newest message is what the owner came for: the start of it, since it may be long.
@@ -142,6 +145,15 @@ private struct ChatScreen: View {
 				}
 			}
 			.navigationTitle(talk.title.isEmpty ? agent : talk.title)
+		}
+		.id(picked)
+		.sheet(isPresented: $picking) {
+			ChatsScreen(pine: pine, agent: agent) {
+				session = $0
+				fresh = $0 == nil
+				picked += 1
+				picking = false
+			}
 		}
 	}
 
@@ -152,6 +164,30 @@ private struct ChatScreen: View {
 		let talk: Talk = try await pine.ask("chat", fields)
 		session = talk.session
 		return talk
+	}
+}
+
+/** An agent's chats, to open another one, or (nil) a new one. */
+private struct ChatsScreen: View {
+	let pine: any Pine
+	let agent: String
+	let open: (String?) -> Void
+
+	var body: some View {
+		Live(key: agent, read: { try await pine.ask("chats", ["agent": agent]) as Chats }) { list, trouble in
+			List {
+				Failure(text: trouble)
+				Button { open(nil) } label: { Label("New chat", systemImage: "plus") }.foregroundStyle(.tint)
+				ForEach(list.chats) { chat in
+					Button { open(chat.session) } label: {
+						VStack(alignment: .leading) {
+							Text(chat.title.isEmpty ? "Untitled" : chat.title).lineLimit(2)
+							if chat.busy { Text("Working").font(.caption2).foregroundStyle(.secondary) }
+						}
+					}
+				}
+			}
+		}
 	}
 }
 
