@@ -294,7 +294,7 @@ is hard to read on a solid button, use the colour on its border instead. Stop, D
 and Delete keep their red text and soft background.
 
 Use the shared styles, not raw theme swatches. `theme.ts` derives `--primary-ink`, `--danger-ink`,
-`--hunk-ink` and `--on-warn` for their actual fills. `index.css` supplies `--control-hover`,
+`--destructive-foreground`, `--hunk-ink` and `--on-warn` for their actual fills. `index.css` supplies `--control-hover`,
 `--control-open`, `--control-press` and `--control-edge`. Don't change the editor palette or
 hard-code light and dark colours to fix one button.
 

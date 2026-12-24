@@ -229,8 +229,8 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 				mobile ? "bg-muted/60" : "bg-transparent",
 			)}
 		>
-			<ScrollArea className="-mt-1 min-h-0 w-full flex-1 *:data-[slot=scroll-area-scrollbar]:hidden">
-				<div className="flex w-full flex-col items-center gap-2 pt-2 pb-1">
+			<ScrollArea className="-mt-1.5 min-h-0 w-full flex-1 *:data-[slot=scroll-area-scrollbar]:hidden">
+				<div className="flex w-full flex-col items-center gap-3.5 pt-2.5 pb-1">
 					{items.map((fav, index) => {
 						const active = activeId === fav.id;
 						const status = s.favoriteBadge(fav);
@@ -304,7 +304,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 						);
 					})}
 
-					{items.length > 0 ? <Separator className="my-0.5 w-5!" /> : null}
+					{items.length > 0 ? <Separator className="w-5!" /> : null}
 					<AddFavoritePopover pinned={items} />
 				</div>
 			</ScrollArea>
