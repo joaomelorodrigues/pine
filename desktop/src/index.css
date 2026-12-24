@@ -1757,3 +1757,9 @@ button.group\/tile:enabled:active > [data-slot="card"],
 	6% { transform: translateY(-9%) scale(0.98, 1.03); }
 	12% { transform: scale(1.04, 0.96); }
 }
+
+/* A phone's screen is the tab in front, from edge to edge: the frame a pane has beside others goes. */
+[data-slot="phone-page"] [data-slot="room"] > * {
+	border-width: 0;
+	border-radius: 0;
+}

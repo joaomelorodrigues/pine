@@ -13,13 +13,25 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import type { AgentInfo, Conversation } from "../api.ts";
 import { PREVIEWS, store, useModel } from "../model.ts";
-import { type TileStatus, tileStatusSummary } from "../standing.ts";
+import { mostStanding, type TileStatus, tileStatusSummary } from "../standing.ts";
 import { stripMarkdown } from "../text.ts";
 import { agentItems, agentPicked } from "./agent-menu.ts";
 import { AddMenu } from "./add-menu.tsx";
+import { StatusMark } from "@/components/status-mark";
 import { AgentsSkeleton, ChatRow, conversationItems, conversationPicked, Title } from "./rows.tsx";
 import { useReorder } from "./reorder.ts";
 import { SidebarSearchTrigger } from "./search.tsx";
+
+/** What the plus of the list starts. */
+export function NewItems() {
+	const s = store;
+	return (
+		<>
+			<DropdownMenuItem onClick={() => void s.newConversation()}><MessageSquarePlusIcon />New conversation</DropdownMenuItem>
+			<DropdownMenuItem onClick={() => ((s.newAgent = true), s.touch())}><UserPlusIcon />New agent…</DropdownMenuItem>
+		</>
+	);
+}
 
 /** Beside the window's buttons, over the agent list: search and what can be started, nothing that picks an agent. */
 export function AgentListTools() {
@@ -36,8 +48,7 @@ export function AgentListTools() {
 				</HoverTooltip>
 				<SidebarSearchTrigger />
 				<AddMenu label="New" disabled={s.waitingForDaemon}>
-					<DropdownMenuItem onClick={() => void s.newConversation()}><MessageSquarePlusIcon />New conversation</DropdownMenuItem>
-					<DropdownMenuItem onClick={() => ((s.newAgent = true), s.touch())}><UserPlusIcon />New agent…</DropdownMenuItem>
+					<NewItems />
 				</AddMenu>
 			</SidebarMenuItem>
 		</SidebarMenu>
@@ -94,7 +105,6 @@ function lastLine(a: AgentInfo, c: Conversation | undefined): { text: string; to
 function useAgentLine(a: AgentInfo) {
 	const s = useModel(store);
 	useModel(PREVIEWS);
-	const { setOpenMobile } = useSidebar();
 	const latest = s.agentConversations(a.id)[0];
 	const peer = s.isPeerTarget(a.id);
 	useEffect(() => {
@@ -114,7 +124,6 @@ function useAgentLine(a: AgentInfo) {
 		on: front !== undefined && (front.kind === "settings" ? s.agentSettings()?.id === a.id : (front.kind === "chat" || front.kind === "peer-chat") && front.agent === a.id),
 		status: s.agentTileStatus(a.id),
 		open: () => {
-			setOpenMobile(false);
 			void s.openAgent(a.id);
 		},
 	};
@@ -135,7 +144,7 @@ function Face({ a, size, ring, last }: { a: AgentInfo; size: "lg" | "xl"; ring?:
 	const edit = s.editingAgent?.id === a.id && s.editingAgent.what === "color";
 	return (
 		<span className="group/tile relative flex shrink-0">
-			<AgentAvatar agent={a} size="lg" alive mood={moodOf(status, last)} className={size === "xl" ? "size-14 rounded-xl text-xl after:rounded-xl *:rounded-xl *:text-xl" : undefined} />
+			<AgentAvatar agent={a} size="lg" alive mood={moodOf(status, last)} className={size === "xl" ? "size-14 rounded-xl text-xl after:rounded-xl *:rounded-xl *:text-xl max-md:size-20! max-md:rounded-2xl max-md:text-3xl max-md:after:rounded-2xl max-md:*:rounded-2xl max-md:*:text-3xl" : "max-md:size-12! max-md:rounded-xl max-md:text-lg max-md:after:rounded-xl max-md:*:rounded-xl max-md:*:text-lg"} />
 			<TileBadges status={status} ringClass={ring} />
 			{edit ? (
 				<span onClick={(e) => e.stopPropagation()}><AgentAvatarPicker
@@ -171,11 +180,10 @@ function ChatsToggle({ a, className }: { a: AgentInfo; className?: string }) {
 	);
 }
 
-/** Starts a conversation with an agent, beside its `ChatsToggle`. */
+/** Starts a conversation with an agent, beside its `ChatsToggle`. On a phone it is the first row under the agent (`AgentChats`), where it can be hit. */
 function NewChat({ a, className }: { a: AgentInfo; className?: string }) {
-	const { setOpenMobile } = useSidebar();
 	return (
-		<Button variant="ghost" size="icon-xs" data-action="start-chat" title="New conversation" aria-label={`New conversation with ${a.id}`} className={cn("absolute text-faint hover:text-foreground", className)} onClick={() => (setOpenMobile(false), void store.openDraft({ agent: a.id }))}>
+		<Button variant="ghost" size="icon-xs" data-action="start-chat" title="New conversation" aria-label={`New conversation with ${a.id}`} className={cn("absolute text-faint hover:text-foreground max-md:hidden", className)} onClick={() => void store.openDraft({ agent: a.id })}>
 			<PlusIcon />
 		</Button>
 	);
@@ -196,11 +204,14 @@ function AgentChats({ a }: { a: AgentInfo }) {
 	const movable = (c: Conversation) => <MovableChat key={c.session} a={a} c={c} row={sorted.filter((x) => x.pinned === c.pinned)} />;
 	const action = (label: ReactNode, icon: ReactNode, onClick: () => void, slot: string) => (
 		<SidebarMenuSubItem>
-			<SidebarMenuSubButton render={<button type="button" />} data-action={slot} className="w-full text-faint [&>svg]:text-faint" onClick={onClick}>{icon}<span className="truncate">{label}</span></SidebarMenuSubButton>
+			<SidebarMenuSubButton render={<button type="button" />} data-action={slot} className="w-full text-faint max-md:h-11 max-md:text-base [&>svg]:text-faint" onClick={onClick}>{icon}<span className="truncate">{label}</span></SidebarMenuSubButton>
 		</SidebarMenuSubItem>
 	);
 	return (
-		<SidebarMenuSub data-slot="agent-chats" className="mr-1 ml-7 pr-0">
+		<SidebarMenuSub data-slot="agent-chats" className="mr-1 ml-7 pr-0 max-md:ml-8">
+			<SidebarMenuSubItem className="md:hidden">
+				<SidebarMenuSubButton render={<button type="button" />} data-action="start-chat" className="h-11 w-full text-base text-muted-foreground" onClick={() => void s.openDraft({ agent: a.id })}><PlusIcon />New conversation</SidebarMenuSubButton>
+			</SidebarMenuSubItem>
 			{(all ? sorted : sorted.slice(0, CHATS_SHOWN)).map(movable)}
 			{!all && sorted.length > CHATS_SHOWN ? action(`Show ${sorted.length - CHATS_SHOWN} more`, <ChevronDownIcon />, () => setAll(true), "more-chats") : null}
 			{archived.length ? action(`Archived (${archived.length})`, <ArchiveIcon />, () => setOld(!old), "archived") : null}
@@ -249,15 +260,15 @@ function PinnedAgent({ a, row }: { a: AgentInfo; row: AgentInfo[] }) {
 			data-agent={a.id}
 			aria-current={on || undefined}
 			aria-label={says ? `${a.id}, ${says}` : a.id}
-			className={cn("h-auto w-20 flex-col gap-1.5 px-1 py-2 font-normal", on && "bg-sidebar-accent text-sidebar-accent-foreground", mark)}
+			className={cn("h-auto w-20 flex-col gap-1.5 px-1 py-2 font-normal max-md:w-32 max-md:gap-2.5", on && "md:bg-sidebar-accent md:text-sidebar-accent-foreground", mark)}
 			onClick={open}
 			onContextMenu={onContextMenu}
 		>
 			<Face a={a} size="xl" last={latest?.last} />
-			<span className="w-full truncate px-4 text-xs">{a.id}</span>
+			<span className="w-full truncate px-4 text-xs max-md:px-8 max-md:text-base">{a.id}</span>
 		</Button>
 		<NewChat a={a} className="bottom-1.5 left-0 size-5" />
-		<ChatsToggle a={a} className="right-0 bottom-1.5 size-5" />
+		<ChatsToggle a={a} className="right-0 bottom-1.5 size-5 max-md:bottom-0 max-md:size-10" />
 		</div>
 	);
 }
@@ -287,18 +298,18 @@ function AgentLine({ a, row }: { a: AgentInfo; row: AgentInfo[] }) {
 				data-agent={a.id}
 				isActive={on && !(chats && s.active?.kind === "chat")}
 				aria-description={says || undefined}
-				className={cn("h-14 gap-2.5 pr-14", mark)}
+				className={cn("h-14 gap-2.5 pr-14 max-md:h-18.5 max-md:gap-3.5 max-md:px-3 max-md:pr-14 max-md:data-active:bg-transparent", mark)}
 				onClick={open}
 				onContextMenu={onContextMenu}
 			>
 				<Face a={a} size="lg" last={latest?.last} />
 				<span className="flex min-w-0 flex-1 flex-col">
-					<span className="truncate font-medium text-foreground">{a.id}</span>
-					<span className={cn("truncate text-xs font-normal text-muted-foreground", line.tone)}>{line.text}</span>
+					<span className="truncate font-medium text-foreground max-md:text-[17px] max-md:leading-6">{a.id}</span>
+					<span className={cn("truncate text-xs font-normal text-muted-foreground max-md:text-[15px] max-md:leading-5", line.tone)}>{line.text}</span>
 				</span>
 			</SidebarMenuButton>
 			<NewChat a={a} className="top-4 right-7" />
-			<ChatsToggle a={a} className="top-4 right-1" />
+			<ChatsToggle a={a} className="top-4 right-1 max-md:top-3.75 max-md:size-11" />
 			</div>
 			{chats ? <AgentChats a={a} /> : null}
 		</SidebarMenuItem>
@@ -308,8 +319,11 @@ function AgentLine({ a, row }: { a: AgentInfo; row: AgentInfo[] }) {
 function Section({ name, agents }: { name?: string; agents: AgentInfo[] }) {
 	const s = store;
 	if (!agents.length) return null;
+	const folded = name !== undefined && s.sectionFolded(name);
+	// Folded, it says for its agents what one of them calls for.
+	const calls = folded ? mostStanding(agents.map((a) => s.standing(a.id))) : undefined;
 	const sectionMenu = async () => {
-		if (!name) return;
+		if (!name || !s.agentSections.some((x) => x.name === name)) return;
 		const picked = await contextMenu([
 			{ id: "rename", label: "Rename…" },
 			{ id: "remove", label: "Remove section" },
@@ -322,8 +336,22 @@ function Section({ name, agents }: { name?: string; agents: AgentInfo[] }) {
 	};
 	return (
 		<SidebarGroup className="py-1">
-			{name ? <SidebarGroupLabel onContextMenu={(e) => (e.preventDefault(), void sectionMenu())}>{name}</SidebarGroupLabel> : null}
-			<SidebarMenu className="gap-0.5">{agents.map((a) => <AgentLine key={a.id} a={a} row={agents} />)}</SidebarMenu>
+			{name ? (
+				<SidebarGroupLabel
+					render={<button type="button" />}
+					data-slot="agent-section"
+					aria-expanded={!folded}
+					className="gap-1.5 hover:text-foreground max-md:h-11 max-md:px-3 max-md:text-base"
+					onClick={() => s.foldSection(name)}
+					onContextMenu={(e) => (e.preventDefault(), void sectionMenu())}
+				>
+					<span className="truncate">{name}</span>
+					<ChevronRightIcon className={cn("size-3.5! text-faint transition-transform duration-150 motion-reduce:transition-none", !folded && "rotate-90")} />
+					{folded ? <span className="font-normal text-faint tabular-nums">{agents.length}</span> : null}
+					{calls ? <StatusMark standing={calls} /> : null}
+				</SidebarGroupLabel>
+			) : null}
+			{folded ? null : <SidebarMenu className="gap-0.5">{agents.map((a) => <AgentLine key={a.id} a={a} row={agents} />)}</SidebarMenu>}
 		</SidebarGroup>
 	);
 }
@@ -356,7 +384,7 @@ export function AgentListBody() {
 /** The conversation in front, in the title bar: its agent and title. A click shows the agent's conversations in the side bar. */
 export function ConversationTitle({ item, front, noDrag }: { item: string; front: boolean; noDrag?: boolean }) {
 	const s = useModel(store);
-	const { isMobile, open, setOpen, setOpenMobile } = useSidebar();
+	const { isMobile, open, setOpen } = useSidebar();
 	const tab = s.tabOf(item);
 	const a = tab && s.sidebarAgent(tab.agent);
 	if (!tab || !a) return null;
@@ -370,8 +398,8 @@ export function ConversationTitle({ item, front, noDrag }: { item: string; front
 			className={cn("min-w-0 shrink rounded-full px-2.5", !front && "opacity-60", noDrag && "[-webkit-app-region:no-drag]")}
 			onClick={() => {
 				if (!front) return s.front(item);
-				if (isMobile) setOpenMobile(true);
-				else if (!open) setOpen(true);
+				if (isMobile) return s.showList(true, a.id);
+				if (!open) setOpen(true);
 				s.toggleChats(a.id, true);
 			}}
 			onContextMenu={(e) => (e.preventDefault(), c && void contextMenu(conversationItems(c, a.id)).then((picked) => conversationPicked(a.id, c, picked)))}

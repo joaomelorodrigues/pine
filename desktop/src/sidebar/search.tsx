@@ -1,6 +1,7 @@
 import { SearchIcon, XIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { cn } from "cn";
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -51,7 +52,7 @@ export function SidebarSearchTrigger() {
  * Inline search field shown below the sidebar toolbar whenever search is opened or a query is active,
  * keeping the current term editable and removable via its close (`×`) button.
  */
-export function SidebarSearchField() {
+export function SidebarSearchField({ phone }: { /** At the foot of a phone's list, where it always stands. */ phone?: boolean }) {
 	const s = useModel(store);
 	const input = useRef<HTMLInputElement>(null);
 	const waiting = s.waitingForDaemon;
@@ -84,7 +85,7 @@ export function SidebarSearchField() {
 	const closeLabel = s.searchQuery ? "Clear and close search" : "Close search";
 
 	return (
-		<InputGroup data-slot="search-header" className="min-w-0">
+		<InputGroup data-slot="search-header" className={cn("min-w-0", phone && "h-12 rounded-full border-transparent bg-secondary pl-1.5 dark:bg-secondary")}>
 			<InputGroupAddon>
 				<SearchIcon />
 			</InputGroupAddon>
@@ -100,7 +101,7 @@ export function SidebarSearchField() {
 				onChange={(e) => s.setSearchQuery(e.target.value)}
 				onKeyDown={onKeyDown}
 			/>
-			{!waiting ? (
+			{!waiting && (!phone || s.searchQuery) ? (
 				<InputGroupAddon align="inline-end">
 					<HoverTooltip>
 						<TooltipTrigger

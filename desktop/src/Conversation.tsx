@@ -55,6 +55,7 @@ import { shouldShowStickyUserTurn, type StickyUserStatus, StickyUserTurn } from 
 import { SelectionToolbar, SelectionToolbarButton, useTextSelection } from "@/components/selection-toolbar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { type AgentDetail, type AskedQuestion, media, peerOf, type TranscriptEntry } from "./api.ts";
 import { bridge, type VoiceModelsState, type WakeWordState } from "./bridge.ts";
@@ -789,7 +790,12 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 	const more = useRef<HTMLButtonElement>(null);
 	const speaking = snap.speakingSource === "bubble" && snap.speakingBubbleId === bubbleId;
 	const reading = !speaking && isBubbleReadGlobally(snap, tab, { task, text });
+	// A phone has no room for three buttons beside a bubble: reply and react are in the menu there.
+	const phone = useIsMobile();
+	const on = useReaction(tab, react?.task ?? -1, react?.part ?? "answer");
 	const items: MenuEntry[] = [
+		...(phone && onReply ? [{ id: "reply", label: "Reply" }] : []),
+		...(phone && react ? [{ id: "react", label: "React", items: REACTIONS.map((e) => ({ id: `react:${e}`, label: e, checked: e === on })) }] : []),
 		{ id: "copy", label: "Copy" },
 		...(onQuote ? [{ id: "quote", label: "Quote" }] : []),
 		...(supportsSpeech(store.platform) ? [{ id: "speak", label: speaking ? "Stop reading" : "Read aloud", enabled: !reading }] : []),
@@ -798,6 +804,8 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 		...(onUndo ? [{ id: "sep", label: "", separator: true }, { id: "undo", label: "Undo from here…", danger: true }] : []),
 	];
 	const pick = (id: string) => {
+		if (id === "reply") onReply?.();
+		if (id.startsWith("react:") && react) void store.react(tab, react.task, react.part, id.slice("react:".length));
 		if (id === "copy") void navigator.clipboard.writeText(text).then(() => store.flash("Copied the message.", "good"), () => store.flash("Could not copy the message.", "warn"));
 		if (id === "quote") onQuote?.();
 		if (id === "speak") readAloud.toggleBubble(tab, bubbleId, text);
@@ -807,13 +815,13 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 	};
 	return (
 		<div data-part="actions" className="mb-1.5 flex shrink-0 self-end text-muted-foreground opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 group-data-[align=end]/message:flex-row-reverse has-data-popup-open:opacity-100 has-aria-expanded:opacity-100 [@media(hover:none)]:opacity-100">
-			{onReply ? (
+			{onReply && !phone ? (
 				<HoverTooltip>
 					<TooltipTrigger render={<Button variant="ghost" size="icon-sm" data-action="reply" aria-label="Reply to the message" onClick={onReply} />}><ReplyIcon /></TooltipTrigger>
 					<TooltipContent>Reply</TooltipContent>
 				</HoverTooltip>
 			) : null}
-			{react ? <ReactButton tab={tab} {...react} /> : null}
+			{react && !phone ? <ReactButton tab={tab} {...react} /> : null}
 			<DropdownMenu>
 				<HoverTooltip>
 					<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={more} variant="ghost" size="icon-sm" data-action="more" aria-label="More for the message" />} />}><EllipsisIcon /></TooltipTrigger>
@@ -1597,7 +1605,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 							<div className="border-l-2 border-info/55 pl-3.5">{bodyNode}</div>
 						) : (
 							<div className="flex w-full min-w-0 gap-1">
-								<Bubble variant="secondary" className={tools ? "max-w-[calc(100%-5.5rem)] has-data-[slot=bubble-reactions]:mb-3" : "max-w-[92%]"}>
+								<Bubble variant="secondary" className={tools ? "max-w-[calc(100%-5.5rem)] max-md:max-w-[calc(100%-2.75rem)] has-data-[slot=bubble-reactions]:mb-3" : "max-w-[92%]"}>
 									<BubbleContent className="rounded-2xl px-3.5 py-2.5">{bodyNode}</BubbleContent>
 									{tools && tab.kind === "chat" ? <ReactionMark tab={tab} task={item.task} part="answer" /> : null}
 								</Bubble>

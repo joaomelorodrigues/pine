@@ -441,6 +441,9 @@ const localDock = (): unknown => {
  *  the side panel (CodePanel.tsx) and the view are sheets over it, one at a time. */
 export const ROOM = "(min-width: 64rem)";
 
+/** A window as narrow as a phone's: the list of agents and the tab in front are a screen each. The width of stock's `useIsMobile`. */
+const onPhone = () => window.innerWidth < 768;
+
 const MEDIA_KIND = (name: string): "image" | "video" | "audio" | undefined => (/\.(png|jpe?g|gif|webp)$/i.test(name) ? "image" : /\.(mp4|mov|webm|m4v)$/i.test(name) ? "video" : /\.(wav|mp3|m4a|ogg|flac|aiff?)$/i.test(name) ? "audio" : undefined);
 export const mediaKind = MEDIA_KIND;
 
@@ -1124,6 +1127,34 @@ export class Store extends Model {
 	sidebar = localStorage.getItem("pine.sidebar") !== "hidden";
 	/** The owner's sections in the list of agents, in order; an agent is in one at most. */
 	agentSections: AgentSection[] = readAgentSections(localStorage.getItem("pine.agentSections"));
+	/** In a window as narrow as a phone's: whether the list of agents is on screen, and not the tab in front. An app opened there starts on it. */
+	private atList = onPhone();
+	get onList(): boolean {
+		return this.atList && onPhone();
+	}
+
+	/** Shows the list of agents, or goes back to the tab in front. With `agent`, its conversations are open there. */
+	showList(list = true, agent?: string): void {
+		if (agent) this.openChats.add(agent);
+		this.atList = list || !this.active;
+		// Looked at again: what came meanwhile is read.
+		if (!this.atList && this.active) this.seen(this.active);
+		this.touch();
+	}
+
+	/** Whether the owner has a tab before them: the one in front, unless the list of agents is on screen in its place. */
+	private looksAt(tab: Tab): boolean {
+		return this.active === tab && !this.onList;
+	}
+
+	/** How many conversations, but for the one in front, have something for the owner: a question or an approval, an error, a new answer. */
+	callingElsewhere(): number {
+		const front = this.active && `${this.active.agent}:${this.active.session}`;
+		let n = 0;
+		for (const [key, standing] of this.standingMaps().bySession) if (key !== front && (standing === "waits" || standing === "failed" || standing === "unread")) n++;
+		return n;
+	}
+
 	/** What the app calls itself and the logo it wears; empty is pine's own. */
 	brand: Brand = keptBrand();
 	/** The owner's pins, first in the list of agents (`undefined` until changed: the main agent then). */
@@ -4409,6 +4440,17 @@ export class Store extends Model {
 		return this.searchQuery.trim().length > 0;
 	}
 
+	/** Whether a section of the list of agents is folded to its name. Kept, unlike which agents show their conversations. */
+	sectionFolded(name: string): boolean {
+		return this.folded.has(`agents:${name}`);
+	}
+	foldSection(name: string): void {
+		const key = `agents:${name}`;
+		if (!this.folded.delete(key)) this.folded.add(key);
+		this.keepSidebar();
+		this.touch();
+	}
+
 	/** The conversations that fit the search, by title or by what was said in them, the newest first. */
 	searchHits(): Entry[] {
 		const q = this.searchQuery.trim().toLowerCase();
@@ -4600,7 +4642,7 @@ export class Store extends Model {
 	async openAgent(id: string): Promise<void> {
 		const at = this.calling(id);
 		const front = this.active;
-		if (!at && front && (front.kind === "chat" || front.kind === "peer-chat") && front.agent === id) return;
+		if (!at && front && (front.kind === "chat" || front.kind === "peer-chat") && front.agent === id) return this.onList ? this.showList(false) : undefined;
 		await this.openTab(at?.agent ?? id, at?.session ?? this.agentConversations(id)[0]?.session ?? "main", true, true, undefined, false, true);
 	}
 
@@ -4638,6 +4680,7 @@ export class Store extends Model {
 	renameSection(name: string, to: string | undefined): void {
 		const from = this.agentSections.find((x) => x.name === name);
 		if (!from || name === to) return;
+		if (this.folded.delete(`agents:${name}`) && to) this.folded.add(`agents:${to}`);
 		if (!to) return this.saveAgentSections(this.agentSections.filter((x) => x !== from));
 		const into = this.agentSections.find((x) => x.name === to);
 		if (!into) return this.saveAgentSections(this.agentSections.map((x) => (x === from ? { ...x, name: to } : x)));
@@ -5449,6 +5492,8 @@ export class Store extends Model {
 		if (!tab) return;
 		if (tab !== this.active) this.designFullscreen = false;
 		this.active = tab;
+		// Something asked for a tab: on a phone it takes the list's place. What a start brings back stays behind it.
+		if (this.opened) this.atList = false;
 		const seen = this.recentTabs.indexOf(tab);
 		if (seen >= 0) this.recentTabs.splice(seen, 1);
 		this.recentTabs.push(tab);
@@ -5984,7 +6029,7 @@ export class Store extends Model {
 		const g = dock.findGroup(this.dock, id);
 		if (!g) return;
 		const tab = this.tabOf(g.front);
-		if (tab && tab !== this.active) return this.activate(tab);
+		if (tab && (tab !== this.active || this.onList)) return this.activate(tab);
 		if (this.focus !== id) ((this.focus = id), this.touch());
 	}
 
@@ -6460,7 +6505,7 @@ export class Store extends Model {
 				sync = applied;
 				refilled = true;
 			}
-			if (tab !== this.active && !hasRunning) {
+			if (!this.looksAt(tab) && !hasRunning) {
 				const finished = history.filter((t) => (t.status === "failed" || (t.status === "done" && !(typeof t.result === "string" && silent(t.result)))) && (!prevRoots.has(t.id) || prevRunning.has(t.id)));
 				if (finished.length) {
 					tab.unread = true;
@@ -7248,6 +7293,12 @@ export class Store extends Model {
 	}
 
 	private restoreAfterClose(holder: ReturnType<typeof dock.groupHolding>, wasActive: boolean, front?: Tab, updateBadge = false): void {
+		this.frontAfterClose(holder, wasActive, front, updateBadge);
+		// On a phone the way on from what was closed is the list, not a tab that happens to be open behind it.
+		if (wasActive) this.atList = true;
+	}
+
+	private frontAfterClose(holder: ReturnType<typeof dock.groupHolding>, wasActive: boolean, front?: Tab, updateBadge = false): void {
 		if (front && this.tabs.includes(front) && this.active !== front) this.activate(front);
 		else if (wasActive) {
 			const prev = this.rewindToOpenNav();
@@ -7414,7 +7465,7 @@ export class Store extends Model {
 			};
 			const reusable = (this.active && matches(this.active) ? this.active : undefined) ?? this.tabs.find(matches);
 			if (reusable) {
-				if (this.active !== reusable) this.activate(reusable);
+				if (this.active !== reusable || this.onList) this.activate(reusable);
 				this.ask_("focus-input");
 				return reusable;
 			}
@@ -8237,7 +8288,7 @@ export class Store extends Model {
 		target: { workspace?: string; scope?: DesignScope; file?: string; kind?: DesignTouch["kind"]; nodeId?: string; selector?: string; lines?: { start: number; end: number }; source?: "canvas" | "browser" },
 	): void {
 		if (tab.kind !== "chat") return;
-		if (tab !== this.active) this.activate(tab);
+		if (tab !== this.active || this.onList) this.activate(tab);
 		if (target.source === "browser") {
 			this.setCodeView("browser");
 			this.open("code");
@@ -9955,7 +10006,7 @@ export class Store extends Model {
 	/** Whether a tab is currently drawn on screen (front of the active sheet or any visible split pane). */
 	private isTabVisible(tab: Tab | undefined): boolean {
 		if (!tab) return false;
-		if (this.sheets) return this.active === tab;
+		if (this.sheets) return this.looksAt(tab);
 		return dock.groupsOf(this.dock).some((g) => g.front === tab.item);
 	}
 
@@ -10448,7 +10499,7 @@ export class Store extends Model {
 	showBookmark(key: string, bookmark: Bookmark): void {
 		const tab = this.tabs.find((t) => t.kind === "chat" && t.key === key);
 		this.pendingBookmark = { key, bookmark };
-		if (tab && tab !== this.active) this.activate(tab);
+		if (tab && (tab !== this.active || this.onList)) this.activate(tab);
 		this.ask_("show-bookmark");
 	}
 
@@ -10457,7 +10508,7 @@ export class Store extends Model {
 	showQuote(key: string, source: QuoteSource): void {
 		const tab = this.tabs.find((t) => t.kind === "chat" && t.key === key);
 		this.pendingQuote = { key, source };
-		if (tab && tab !== this.active) this.activate(tab);
+		if (tab && (tab !== this.active || this.onList)) this.activate(tab);
 		this.ask_("show-quote");
 	}
 
@@ -11002,7 +11053,7 @@ export class Store extends Model {
 				}
 				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
 				if (open) {
-					if (this.active !== open && (p.event.kind === "done" || p.event.kind === "guest_message" || p.event.kind === "room_message")) {
+					if (!this.looksAt(open) && (p.event.kind === "done" || p.event.kind === "guest_message" || p.event.kind === "room_message")) {
 						open.unread = true;
 					}
 					this.dirty.add(open);
@@ -11081,7 +11132,7 @@ export class Store extends Model {
 						if (reply && !open.peerCanceled && (!reply.id || !open.peerMessageIds.has(reply.id))) {
 							if (reply.id) open.peerMessageIds.add(reply.id);
 							this.deliverPeerReply(open, reply);
-							if (this.active !== open && p.status === "done") open.unread = true;
+							if (!this.looksAt(open) && p.status === "done") open.unread = true;
 						} else {
 							open.said = undefined;
 							open.roots.clear();
@@ -11278,7 +11329,7 @@ export class Store extends Model {
 					at,
 					...(guestImages.length ? { images: guestImages } : {}),
 				});
-				if (tab !== this.active) tab.unread = true;
+				if (!this.looksAt(tab)) tab.unread = true;
 				this.dirty.add(tab).add(this);
 			}
 			const title = this.titleOf(p.agent, p.session);
@@ -11366,7 +11417,7 @@ export class Store extends Model {
 				if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session || !allow(tab)) continue;
 				if (tab.items.some((it) => it.t === "join" && it.task === p.task)) continue;
 				tab.add({ t: "join", task: Number(p.task), participant: jp, at });
-				if (jp.kind === "guest" && tab !== this.active) tab.unread = true;
+				if (jp.kind === "guest" && !this.looksAt(tab)) tab.unread = true;
 				this.dirty.add(tab);
 			}
 			if (jp.kind === "guest") {
@@ -11684,7 +11735,7 @@ export class Store extends Model {
 				tab.add({ t: "swarm", swarm: p as SwarmInfo });
 			}
 			if (active) tab.unread = false;
-			else if (tab !== this.active && p.event !== "cleared") tab.unread = true;
+			else if (!this.looksAt(tab) && p.event !== "cleared") tab.unread = true;
 			this.dirty.add(tab).add(this);
 		}
 		if (active || p.event !== "cleared") this.dirty.add(this);
@@ -11703,7 +11754,7 @@ export class Store extends Model {
 			tab.goal = p.event === "cleared" ? undefined : (p as GoalInfo);
 			tab.add({ t: "goal", goal: p as GoalInfo });
 			if (active) tab.unread = false;
-			else if (tab !== this.active && p.event !== "cleared") tab.unread = true;
+			else if (!this.looksAt(tab) && p.event !== "cleared") tab.unread = true;
 			this.dirty.add(tab).add(this);
 		}
 		if (active || p.event !== "cleared") this.dirty.add(this);
@@ -12257,7 +12308,7 @@ export class Store extends Model {
 				if (tab.kind === "task") tab.add({ t: "divider", text: taskSummary(p.status, p.stats) });
 				else void this.refreshTaints();
 				const loopActive = tab.goal?.status === "active" || tab.swarm?.status === "active";
-				if (!replay && tab !== this.active && !tab.busy && !loopActive && p.status !== "cancelled" && !isSilent) {
+				if (!replay && !this.looksAt(tab) && !tab.busy && !loopActive && p.status !== "cancelled" && !isSilent) {
 					tab.unread = true;
 				}
 				tab.codeTick++;

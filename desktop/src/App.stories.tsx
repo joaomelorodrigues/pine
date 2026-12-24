@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, fn, waitFor, within } from "storybook/test";
 import { useEffect } from "react";
-import { SidebarFooter, SidebarMenu, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
+import { SidebarFooter, SidebarMenu, SidebarProvider } from "@/components/ui/sidebar";
 import type { AgentInfo, Conversation } from "./api.ts";
 import { App, Machines, Sidebar, TitleBar } from "./App.tsx";
 import { store, Tab } from "./model.ts";
@@ -300,13 +300,6 @@ const HOUR = 3_600_000;
 const said = (session: string, hoursAgo: number, more: Partial<Conversation> = {}): Conversation => ({ session, tasks: 4, last: Date.now() - hoursAgo * HOUR, pinned: false, open: false, ...more });
 const tree = (name: string, repo: string) => ({ branch: `pine/${name}`, base: "main", path: `${repo}/.pine/worktrees/${name}`, repo });
 
-/** In a phone-wide window the side bar is a sheet, closed until it is asked for: opened here, so that the snapshot shows it. */
-function Opened() {
-	const { isMobile, setOpenMobile } = useSidebar();
-	useEffect(() => void (isMobile && setOpenMobile(true)), [isMobile, setOpenMobile]);
-	return null;
-}
-
 /** The side bar with its list of agents, each with its conversations. */
 function Side({ conversations }: { conversations: Record<string, Conversation[]> }) {
 	store.local = true;
@@ -325,7 +318,6 @@ function Side({ conversations }: { conversations: Record<string, Conversation[]>
 	store.said = [];
 	return (
 		<SidebarProvider className="h-140 min-h-0 w-72 rounded-lg border bg-sidebar">
-			<Opened />
 			<Sidebar />
 		</SidebarProvider>
 	);

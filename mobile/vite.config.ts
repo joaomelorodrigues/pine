@@ -30,6 +30,7 @@ const page = path.resolve(here, "../desktop");
 // A dialog with a list to pick from (the model picker) opens a third of the way down, which puts its
 // list under the keyboard once the owner taps into its field: it rises as far as the keyboard needs,
 // never above the status bar, and its list shortens where even that is not enough.
+// The bar at the foot of a phone's list keeps clear of the home indicator itself.
 // Android needs none of it: there Capacitor pads the WebView by the system bars.
 const safeArea = `
 #root {
@@ -37,6 +38,9 @@ const safeArea = `
 }
 #root:has([data-slot="room"], > div > [data-slot="scroll-area"]) {
 	padding-bottom: 0;
+}
+[data-slot="phone-bar"] {
+	padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 [data-slot="room"] {
 	padding-bottom: calc(0.375rem - min(0.375rem, env(safe-area-inset-bottom)));
