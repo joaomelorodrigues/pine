@@ -17,7 +17,7 @@ Releases live at <https://github.com/pmndre/pine/releases/latest>.
 
 | Screen | What it holds |
 |---|---|
-| List of agents | Where the app opens. On top Pine's menu (its logo: Events, Files, Vault, Settings, Manual, machines), **Attention** and `+`; at the foot, within reach of a thumb, **Expand all chats** and the search. An arrow shows an agent's conversations, with **New conversation** first. A section's name folds it and then counts its agents. Hold an agent or a conversation for its menu |
+| List of agents | Where the app opens. On top Pine's menu (its logo: Events, Files, Vault, Settings, Manual, machines), **Attention** and `+`; at the foot, within reach of a thumb, **Expand all chats** and the search. The `+` beside an agent starts a conversation with it, and the arrow shows those it has. A section's name folds it and then counts its agents. Hold an agent or a conversation for its menu |
 | Chat | The arrow (or Android's back button) goes back to the list; its number counts the other conversations with something for you. The name in the middle opens that agent's conversations in the list. `…` is the chat's menu, with the **Panel**. `+` beside the message opens a row to attach files and to change folder, model and mode. `…` beside a message has reply, react, copy, quote and the rest |
 
 ## The phone's key
