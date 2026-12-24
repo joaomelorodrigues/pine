@@ -313,12 +313,6 @@ export interface UiSidebar {
 	chatOrder?: Record<string, string[]>;
 }
 
-/** Where phone notifications go besides pine's own way: a topic on an ntfy server, and whether a token is kept for it. */
-export interface Ntfy {
-	address?: string;
-	token: boolean;
-}
-
 /** A conversation's worktree and where it stands against what it was made from. */
 export interface WorktreeInfo {
 	branch: string;
@@ -1537,11 +1531,6 @@ export const api = {
 	search: () => get<WebSearch>("/search"),
 	searchKey: (engine: "brave" | "keenable", key: string) => post<WebSearch>("/search/key", { engine, key }),
 	searchKeyRemove: (engine: "brave" | "keenable") => post<WebSearch>("/search/key/remove", { engine }),
-	/** The owner's ntfy server for phone notifications. A pine older than that has none. */
-	ntfy: () => get<Ntfy>("/phone/ntfy").catch(() => undefined),
-	setNtfy: (address: string, token?: string) => post<Ntfy>("/phone/ntfy", { address, ...(token !== undefined ? { token } : {}) }),
-	testNtfy: () => post<Ntfy>("/phone/ntfy/test", {}),
-	removeNtfy: () => post<Ntfy>("/phone/ntfy/remove", {}),
 	typesafeSignIn: (key: string) => post<{ signedIn: boolean }>("/decisions/typesafe", { key }),
 	typesafeSignOut: () => post<{ signedIn: boolean }>("/decisions/typesafe/remove", {}),
 	login: (provider: string, type?: "api_key" | "oauth") => post<{ id: string }>("/models/login", { provider, type }),

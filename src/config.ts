@@ -6,7 +6,6 @@ import { type AskConfig, askProblem } from "./ask.ts";
 import { resolveMeetService } from "./peer-pairing.ts";
 import { loadPermissions, type PermissionRule } from "./permissions.ts";
 import type { ReplyTarget } from "./types.ts";
-import { ntfyProblem } from "./ntfy-address.ts";
 import { expandHome, matchesAny, parseDuration, patternWithin, resolvePath, safeName, validateWhen, type LogLevel } from "./util.ts";
 
 /** One MCP server, in the shape of an `mcpServers` entry of pi's mcp.json, plus `agents` for global servers. */
@@ -625,7 +624,7 @@ export interface PineConfig {
 	peers: { enabled: boolean; visible: boolean; service: string };
 	/** How pine's UIs look: `theme` names a file in <home>/themes (src/themes.ts). Not set: pmndre. `view` names a
 	 *  view in <home>/views for the Pine app's panel (src/views.ts), or "off"; not set: the first view there is. */
-	ui: { theme?: string; view?: string; toolCalls: ToolCalls; phoneAlerts: PhoneAlerts; /** The topic on an ntfy server that phone notifications go to as well (src/ntfy.ts). */ ntfy?: string };
+	ui: { theme?: string; view?: string; toolCalls: ToolCalls; phoneAlerts: PhoneAlerts };
 	/** Model provider display preferences: `hidden` lists provider ids kept out of pickers and model lists, even when signed in. */
 	providers: { hidden: string[] };
 	/** Values that must never leave the daemon in events or messages. */
@@ -634,8 +633,6 @@ export interface PineConfig {
 	search: { brave?: string; keenable?: string };
 	/** GitHub personal access token for PR and CI status (src/github.ts), from .env only. */
 	githubToken?: string;
-	/** The access token of the owner's ntfy server, from .env (src/ntfy.ts). */
-	ntfyToken?: string;
 	/** Decision models by name (src/decisions.ts): what a route's `ask.model` can name besides a chat model. */
 	decisions: Record<string, DecisionModel>;
 	mcp: Record<string, McpServerConfig>;
@@ -1140,12 +1137,11 @@ export function loadConfig(home = defaultHome()): PineConfig {
 			visible: raw.peers?.visible !== false,
 			service: resolveMeetService(raw.peers?.service, process.env.PINE_PEER_SERVICE),
 		},
-		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard", phoneAlerts: PHONE_ALERTS.includes(raw.ui?.phoneAlerts) ? raw.ui.phoneAlerts : "all", ...(ntfyProblem(raw.ui?.ntfy) ? {} : { ntfy: raw.ui.ntfy }) },
+		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard", phoneAlerts: PHONE_ALERTS.includes(raw.ui?.phoneAlerts) ? raw.ui.phoneAlerts : "all" },
 		providers: { hidden: hiddenProviders(raw.providers, problems) },
 		secrets: Object.values(fileEnv).filter((v) => v.length >= 8),
 		search: { ...(fileEnv.BRAVE_API_KEY ? { brave: fileEnv.BRAVE_API_KEY } : {}), ...(fileEnv.KEENABLE_API_KEY ? { keenable: fileEnv.KEENABLE_API_KEY } : {}) },
 		...(fileEnv.GITHUB_TOKEN ? { githubToken: fileEnv.GITHUB_TOKEN } : {}),
-		...(fileEnv.NTFY_TOKEN ? { ntfyToken: fileEnv.NTFY_TOKEN } : {}),
 		decisions: loadDecisions(raw.decisions, raw.sources, env, problems),
 		mcp: loadMcp(raw.mcp, "pine.json", problems),
 		sources: loadSources(raw.sources, home, "pine.json: sources", problems, Object.keys(sourceTypes)),
@@ -1165,7 +1161,6 @@ export function loadConfig(home = defaultHome()): PineConfig {
 	}
 	if (raw.ui?.theme !== undefined && !(typeof raw.ui.theme === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(raw.ui.theme))) problems.push('pine.json: ui.theme names a theme by the file name in the themes folder, without .json, for example "pmndre"');
 	if (raw.ui?.view !== undefined && !(typeof raw.ui.view === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(raw.ui.view))) problems.push('pine.json: ui.view names a view by the file name in the views folder, without .ts, for example "house", or is "off"');
-	if (raw.ui?.ntfy !== undefined && ntfyProblem(raw.ui.ntfy)) problems.push(`pine.json: ui.ntfy: ${ntfyProblem(raw.ui.ntfy)}`);
 	if (raw.ui?.phoneAlerts !== undefined && !PHONE_ALERTS.includes(raw.ui.phoneAlerts)) problems.push(`pine.json: ui.phoneAlerts is one of ${PHONE_ALERTS.join(", ")}`);
 	if (raw.ui?.toolCalls !== undefined && !TOOL_CALLS.includes(raw.ui.toolCalls)) problems.push(`pine.json: ui.toolCalls is one of ${TOOL_CALLS.join(", ")}`);
 	if (raw.security?.unattendedApproval !== undefined && !UNATTENDED_APPROVALS.includes(raw.security.unattendedApproval)) problems.push(`pine.json: security.unattendedApproval is one of ${UNATTENDED_APPROVALS.join(", ")}`);

@@ -21,7 +21,6 @@ Core facts:
 |---|---|
 | [How pine works](references/overview.md) | Events, tasks, agents, conversations, trust |
 | [Install and run](references/operations.md) | Requirements, install, first start, models, updating, service, Docker, troubleshooting |
-| [Running everything yourself](references/self-hosting.md) | Phone notifications through your own ntfy server, and a phone over VPN and SSH, with no outside service |
 
 ### Where you talk to pine
 

@@ -52,7 +52,6 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["node_modules worktreeinclude", /^coding($|#)/],
 		["remove_worktree", /^(coding|setup)($|#)/],
 		["desktop app", /^desktop($|#)/],
-		["self host phone notifications without google", /^self-hosting($|#)/],
 		["system tray icon linux windows", /^desktop($|#)/],
 		["design flyer artboard annotate", /^design($|#)/],
 		["design export pdf png", /^design($|#)/],

@@ -24,7 +24,7 @@ import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "cn";
 import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, api, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type Ntfy, type ModelServer, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
+import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, api, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
 import { bridge, type PushStatus, type VoiceModelInfo, type VoiceModelsState, type WakeWordPhrase, type WakeWordState, type WindowMaterial } from "./bridge.ts";
 import { MAX_OPACITY, materialsFor, MIN_OPACITY } from "../electron/window-appearance.ts";
 import { useInterval } from "usehooks-ts";
@@ -574,7 +574,6 @@ function General() {
 						</Field>
 					)}
 					{phoneAlerts ? <SettingRow s={phoneAlerts} reload={settings.reload} /> : null}
-					<NtfyField />
 				</SettingsRows>
 			</Section>
 
@@ -4776,94 +4775,6 @@ function WindowOpacityField() {
 				</div>
 			</Control>
 		</Field>
-	);
-}
-
-/** Phone notifications through the owner's own ntfy server, without Google and without pine's service. */
-function NtfyField() {
-	const state = useLoad(() => api.ntfy());
-	const [open, setOpen] = useState(false);
-	const [busy, setBusy] = useState(false);
-	const [said, setSaid] = useState<{ ok: boolean; text: string }>();
-	if (!state.data) return null;
-	const { address } = state.data;
-	const run = async (what: () => Promise<unknown>, text?: string) => {
-		setBusy(true);
-		setSaid(undefined);
-		try {
-			await what();
-			if (text) setSaid({ ok: true, text });
-			state.reload();
-		} catch (e) {
-			setSaid({ ok: false, text: errText(e) });
-		}
-		setBusy(false);
-	};
-	return (
-		<Field orientation="responsive" data-find="ntfy" data-invalid={said && !said.ok ? true : undefined}>
-			<FieldContent className="min-w-0">
-				<FieldTitle>
-					Your own notification server
-					<AboutPopover label="Your own notification server" text="Sends phone notifications to a server you run with ntfy, a free app, and shows them on your phone in the ntfy app. Nothing goes through Google or Pine's service." />
-					{address ? <Badge className="h-4">on</Badge> : null}
-				</FieldTitle>
-				{address ? <FieldDescription className="font-mono wrap-anywhere">{address}</FieldDescription> : null}
-				{said ? said.ok ? <FieldDescription>{said.text}</FieldDescription> : <FieldError>{said.text[0].toUpperCase() + said.text.slice(1)}</FieldError> : null}
-			</FieldContent>
-			<Control>
-				{address ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void run(() => api.removeNtfy())}>Remove</Button> : null}
-				{address ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void run(() => api.testNtfy(), "Test sent.")}>Send test</Button> : null}
-				<Dialog open={open} onOpenChange={setOpen}>
-					<DialogTrigger render={<Button variant="outline" size="sm" data-action="ntfy" />}>{address ? "Change…" : "Connect…"}</DialogTrigger>
-					<DialogContent className="sm:max-w-xl"><NtfyForm now={state.data} done={() => (setOpen(false), setSaid({ ok: true, text: "Connected. A first notification is on its way to your phone." }), state.reload())} /></DialogContent>
-				</Dialog>
-			</Control>
-		</Field>
-	);
-}
-
-function NtfyForm({ now, done }: { now: Ntfy; done: () => void }) {
-	const [address, setAddress] = useState(now.address ?? "");
-	const [token, setToken] = useState("");
-	const [busy, setBusy] = useState(false);
-	const [refused, setRefused] = useState("");
-	const field = useId();
-	const save = async () => {
-		if (!address.trim() || busy) return;
-		setBusy(true);
-		try {
-			// Left empty, the token there is stays, as long as the server is the same one.
-			await api.setNtfy(address.trim(), token.trim() || undefined);
-			done();
-		} catch (e) {
-			setRefused(errText(e));
-		}
-		setBusy(false);
-	};
-	const onKeyDown = (e: React.KeyboardEvent) => void (e.key === "Enter" && void save());
-	return (
-		<>
-			<DialogHeader>
-				<DialogTitle>Your own notification server</DialogTitle>
-				<DialogDescription>The address of a topic on your ntfy server. Subscribe to the same one in the ntfy app on your phone.</DialogDescription>
-			</DialogHeader>
-			<DialogFields>
-				<Field data-invalid={refused ? true : undefined}>
-					<FieldLabel htmlFor={`${field}-address`}>Topic address</FieldLabel>
-					<Input id={`${field}-address`} autoFocus className="font-mono" placeholder="http://192.168.1.5:8093/pine-alerts" autoComplete="off" autoCapitalize="off" spellCheck={false} aria-invalid={refused ? true : undefined} value={address} onChange={(e) => (setAddress(e.target.value), setRefused(""))} onKeyDown={onKeyDown} />
-					{refused ? <FieldError>{refused[0].toUpperCase() + refused.slice(1)}</FieldError> : null}
-				</Field>
-				<Field>
-					<FieldLabel htmlFor={`${field}-token`}>Access token</FieldLabel>
-					<Input id={`${field}-token`} className="font-mono" type="password" placeholder={now.token ? "Unchanged" : "tk_…"} autoComplete="off" value={token} onChange={(e) => (setToken(e.target.value), setRefused(""))} onKeyDown={onKeyDown} />
-					<FieldDescription>Needed when your server asks for a login, which it should.</FieldDescription>
-				</Field>
-			</DialogFields>
-			<DialogFooter>
-				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-				<Button disabled={!address.trim() || busy} onClick={() => void save()}>{busy ? <><Pulse label="Checking" data-icon="inline-start" />Checking…</> : "Connect"}</Button>
-			</DialogFooter>
-		</>
 	);
 }
 

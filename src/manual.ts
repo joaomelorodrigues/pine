@@ -37,8 +37,6 @@ const SYNONYMS: string[][] = [
 	// Another vendor's agent program as the model (docs/references/acp.md): what somebody says who has not read "ACP".
 	["acp", "antigravity", "agy", "opencode", "harness", "harnesses", "vendor"],
 	["lens", "grouping", "perspective"],
-	// A phone told and reached without a service of somebody else's (docs/references/self-hosting.md).
-	["ntfy", "gotify", "unifiedpush", "selfhost", "self-hosted"],
 	// What pine removes by itself, and what takes room: what somebody says who has not read "cleanup".
 	["cleanup", "clean", "tidy", "garbage", "junk", "waste", "leftover", "purge", "prune", "sweep", "retention", "expire", "clutter", "delete", "deleting"],
 	["unused", "idle", "stale", "untouched", "forgotten", "abandoned"],

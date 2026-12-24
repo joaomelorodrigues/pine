@@ -58,7 +58,6 @@ Only pine reads `.env`; values stay out of `process.env` so agent shells and MCP
 | `BRAVE_API_KEY` | Brave search key (`pine login brave`, Settings > MCP servers > Web search, or `sign_in brave`). `.env` only; live. |
 | `KEENABLE_API_KEY` | Keenable search key (`pine login keenable`, Settings > MCP servers > Web search, or `sign_in keenable`). `.env` only; live. |
 | `GITHUB_TOKEN` | GitHub PAT for PR and CI status in opened repos (Settings or `POST /git/github/key`). `.env` only; when unset, falls back to `gh auth token --hostname github.com` in daemon memory (never written to disk or child shells). |
-| `NTFY_TOKEN` | Access token of your ntfy server, set with its address in Settings ([self-hosting.md](self-hosting.md)). `.env` only |
 
 ## pine.json
 
@@ -149,7 +148,6 @@ Legacy aliases read when the matching `cleanup.*` key is unset: `limits.conversa
 | `ui.theme` | `pmndre` | Pine app theme: filename in `themes/` without `.json` (max 2 MB; [desktop.md](desktop.md)). |
 | `ui.view` | `overview` | Pine app panel view: filename in `views/` without `.ts` or `.js` (`.ts` wins over `.js`, max 1 MB), or `"off"` to hide the panel. Falls back to first valid view if `overview` is absent ([views.md](views.md)). |
 | `ui.phoneAlerts` | `all` | What phones get as notifications: `all`, or `important` (only permission requests, questions and errors, without finished answers and live progress). An agent with notifications muted sends none ([mobile.md](mobile.md#push-notifications)) |
-| `ui.ntfy` | none | Topic address on an ntfy server that phone notifications go to as well, like `http://10.8.0.1:8093/pine-alerts` ([self-hosting.md](self-hosting.md#phone-notifications-through-ntfy)). Set it in the app, which tries it first |
 | `ui.toolCalls` | `standard` | Live tool-call display in TUI, Pine app, and web client: `compact` (summary only), `standard` (summary + last 6), `extended` (summary + all). Folds to one line after the turn ([tui.md](tui.md)). |
 | `providers.hidden` | `[]` | Provider ids (for example `["openrouter"]`) kept out of model pickers, `/model`, `pine model list`, and the `models` tool, even when signed in or set via an environment variable. Survives sign-out and re-sign-in; in-use models stay visible and flagged via `modelProblem`. |
 

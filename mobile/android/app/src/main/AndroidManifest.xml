@@ -40,15 +40,6 @@
                 <data android:scheme="https" android:host="pine-main.drcmda.workers.dev" android:path="/" />
             </intent-filter>
 
-            <!-- A notification of the owner's own server (ntfy, src/ntfy.ts), tapped: opens the conversation it
-                 is about, as a tap on pine's own notification does. It only says where to go. -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="pine" android:host="chat" />
-            </intent-filter>
-
             <!-- Content shared from other apps (text, links, screenshots, images, files): staged by the
                  plugin and handed to the page's destination picker, never sent automatically. -->
             <intent-filter>
