@@ -369,7 +369,7 @@ export function PairDialog({
 								</FieldDescription>
 							</Field>
 						</DialogFields>
-						<DialogFooter>
+						<DialogFooter className="shrink-0">
 							<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
 							<Button disabled={busy || !target.trim()} onClick={() => void connectTarget()}>
 								{busy ? <Spinner data-icon="inline-start" /> : null}
@@ -397,7 +397,7 @@ export function PairDialog({
 										</p>
 									</div>
 								</DialogFields>
-								<DialogFooter>
+								<DialogFooter className="shrink-0">
 									<Button variant="outline" onClick={() => onOpenChange(false)}>Done</Button>
 									<Button onClick={() => void copyInvite()}>
 										<CopyIcon data-icon="inline-start" />
@@ -424,7 +424,7 @@ export function PairDialog({
 										</FieldDescription>
 									</Field>
 								</DialogFields>
-								<DialogFooter>
+								<DialogFooter className="shrink-0">
 									<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
 									<Button disabled={busy || !inviteName.trim()} onClick={() => void generateInvite()}>
 										Create invite

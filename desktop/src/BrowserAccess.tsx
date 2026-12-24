@@ -259,17 +259,19 @@ export function AccessTurnOnDialog({
 	}, [open]);
 	return (
 		<AlertDialog open={open} onOpenChange={onOpenChange}>
-			<AlertDialogContent>
+			<AlertDialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden">
 				<div data-slot="access-turn-on" className="contents">
-					<AlertDialogHeader>
-						<AlertDialogTitle>Turn on browser access?</AlertDialogTitle>
-						<AlertDialogDescription>This {computer} will stay ready at the connection service so your paired browsers and phones can connect while Pine is open.</AlertDialogDescription>
-					</AlertDialogHeader>
-					<Field orientation="horizontal">
-						<Checkbox id={`${field}-login-first`} checked={login} onCheckedChange={setLogin} />
-						<FieldLabel htmlFor={`${field}-login-first`}>Open Pine at login</FieldLabel>
-					</Field>
-					<AlertDialogFooter>
+					<div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+						<AlertDialogHeader>
+							<AlertDialogTitle>Turn on browser access?</AlertDialogTitle>
+							<AlertDialogDescription>This {computer} will stay ready at the connection service so your paired browsers and phones can connect while Pine is open.</AlertDialogDescription>
+						</AlertDialogHeader>
+						<Field orientation="horizontal">
+							<Checkbox id={`${field}-login-first`} checked={login} onCheckedChange={setLogin} />
+							<FieldLabel htmlFor={`${field}-login-first`}>Open Pine at login</FieldLabel>
+						</Field>
+					</div>
+					<AlertDialogFooter className="shrink-0">
 						<AlertDialogCancel>Cancel</AlertDialogCancel>
 						<AlertDialogPrimitive.Close render={<AlertDialogAction data-action="confirm" />} onClick={() => onConfirm(login)}>Turn on</AlertDialogPrimitive.Close>
 					</AlertDialogFooter>

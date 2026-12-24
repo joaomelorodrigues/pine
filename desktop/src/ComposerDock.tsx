@@ -12,6 +12,7 @@ import { ComposerDockShell } from "@/components/composer-dock-shell";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import {
 	COMPOSER_QUESTION_CARD_SCROLL,
+	DockedCardScroll,
 	FoldedQuestionBar,
 	QuestionCard,
 	QuestionsCard,
@@ -20,7 +21,7 @@ import {
 import { ScrollContent } from "@/components/scroll-content";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
@@ -36,7 +37,7 @@ import { oneLine, plural } from "./text.ts";
 const MAX_VISIBLE_ROWS = 3;
 
 /** Scroll cap for an expanded choice or questionnaire inside a multi-item Accordion Rail row. */
-const RAIL_QUESTION_SCROLL = "flex max-h-[min(22rem,36dvh)] min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-y";
+const RAIL_QUESTION_SCROLL = "flex max-h-[min(18rem,30dvh)] min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-y";
 
 /** The fold chevron button in the top-right corner of a single docked card. */
 export function FoldButton({ label, onClick }: { label: string; onClick: () => void }) {
@@ -259,38 +260,34 @@ export function ComposerRailView({
 			const q = only.questions;
 			const start = q.draft && q.draft.item >= 0 && q.draft.item < q.asked.length ? q.draft.item : 0;
 			return (
-				<Card size="sm" data-slot="composer-question" className="shrink-0">
-					<ScrollArea className={COMPOSER_QUESTION_CARD_SCROLL}>
-						<ScrollContent>
-							<CardContent>
-								<QuestionsCard
-									key={`${q.task}:${q.draft?.nonce ?? 0}`}
-									questions={q.asked}
-									numbers={q.numbers}
-									from={`${q.agent} asks`}
-									outside={q.outside}
-									autoFocus={
-										isActive &&
-										(q.draft?.focusCard !== undefined ? q.draft.focusCard : keyboardFree()) &&
-										Boolean(q.asked[start]?.options?.length || q.asked.length > 1)
-									}
-									initialPicked={q.draft?.picked}
-									initialTyped={q.draft?.typed}
-									initialItem={q.draft?.item}
-									fold={
-										hideFold ? undefined : (
-											<FoldButton
-												label={`Hide ${q.agent}'s ${q.asked.length > 1 ? "questions" : "question"}`}
-												onClick={() => onFold(true)}
-											/>
-										)
-									}
-									onDraftChange={(picked, typed, step) => onDraftChange?.(q.task, picked, typed, step)}
-									onSend={(text) => onSendQuestions?.(text)}
-								/>
-							</CardContent>
-						</ScrollContent>
-					</ScrollArea>
+				<Card size="sm" data-slot="composer-question" className="min-h-0 shrink gap-0 py-0">
+					<DockedCardScroll.Provider value={COMPOSER_QUESTION_CARD_SCROLL}>
+						<QuestionsCard
+							key={`${q.task}:${q.draft?.nonce ?? 0}`}
+							questions={q.asked}
+							numbers={q.numbers}
+							from={`${q.agent} asks`}
+							outside={q.outside}
+							autoFocus={
+								isActive &&
+								(q.draft?.focusCard !== undefined ? q.draft.focusCard : keyboardFree()) &&
+								Boolean(q.asked[start]?.options?.length || q.asked.length > 1)
+							}
+							initialPicked={q.draft?.picked}
+							initialTyped={q.draft?.typed}
+							initialItem={q.draft?.item}
+							fold={
+								hideFold ? undefined : (
+									<FoldButton
+										label={`Hide ${q.agent}'s ${q.asked.length > 1 ? "questions" : "question"}`}
+										onClick={() => onFold(true)}
+									/>
+								)
+							}
+							onDraftChange={(picked, typed, step) => onDraftChange?.(q.task, picked, typed, step)}
+							onSend={(text) => onSendQuestions?.(text)}
+						/>
+					</DockedCardScroll.Provider>
 				</Card>
 			);
 		}
@@ -298,23 +295,19 @@ export function ComposerRailView({
 			const req = only.req;
 			const options = (req.choices ?? []).map((label) => ({ label }));
 			return (
-				<Card size="sm" data-slot="composer-question" className="shrink-0">
-					<ScrollArea className={COMPOSER_QUESTION_CARD_SCROLL}>
-						<ScrollContent>
-							<CardContent>
-								<QuestionCard
-									key={req.id}
-									question={req.summary}
-									from={`${req.agent} asks`}
-									options={options}
-									autoFocus={isActive && keyboardFree() && options.length > 0}
-									fold={hideFold ? undefined : <FoldButton label={`Hide ${req.agent}'s question`} onClick={() => onFold(true)} />}
-									onAnswer={(picked) => onAnswerChoice?.(req, picked)}
-									onNoAnswer={() => onDecide?.(req.id, false)}
-								/>
-							</CardContent>
-						</ScrollContent>
-					</ScrollArea>
+				<Card size="sm" data-slot="composer-question" className="min-h-0 shrink gap-0 py-0">
+					<DockedCardScroll.Provider value={COMPOSER_QUESTION_CARD_SCROLL}>
+						<QuestionCard
+							key={req.id}
+							question={req.summary}
+							from={`${req.agent} asks`}
+							options={options}
+							autoFocus={isActive && keyboardFree() && options.length > 0}
+							fold={hideFold ? undefined : <FoldButton label={`Hide ${req.agent}'s question`} onClick={() => onFold(true)} />}
+							onAnswer={(picked) => onAnswerChoice?.(req, picked)}
+							onNoAnswer={() => onDecide?.(req.id, false)}
+						/>
+					</DockedCardScroll.Provider>
 				</Card>
 			);
 		}
@@ -322,8 +315,8 @@ export function ComposerRailView({
 			const req = only.req;
 			const isToken = only.kind === "token";
 			return (
-				<Card size="sm" data-slot="composer-approval" data-tool={req.tool} className="shrink-0 gap-0 py-0 select-text">
-					<div className="flex items-center gap-2 px-3 py-2">
+				<Card size="sm" data-slot="composer-approval" data-tool={req.tool} className="min-h-0 shrink gap-0 py-0 select-text">
+					<div className="flex shrink-0 items-center gap-2 px-3 py-2">
 						{isToken ? (
 							<KeyRoundIcon className="size-3.5 shrink-0 text-destructive" />
 						) : (
@@ -339,7 +332,7 @@ export function ComposerRailView({
 							<FoldButton label={isToken ? "Hide secret input" : "Hide approval"} onClick={() => onFold(true)} />
 						)}
 					</div>
-					<Separator />
+					<Separator className="shrink-0" />
 					<ApprovalInlineContent key={req.id} req={req} autoFocus={isActive} onDecide={onDecide} />
 				</Card>
 			);
@@ -356,7 +349,7 @@ export function ComposerRailView({
 	const hiddenCount = items.length - visible.length;
 
 	return (
-		<Card size="sm" data-slot="composer-rail" className="max-h-[clamp(17rem,100dvh-22rem,36rem)] shrink-0 gap-0 py-0 select-text">
+		<Card size="sm" data-slot="composer-rail" className="max-h-[clamp(10rem,100dvh-16rem,36rem)] min-h-0 shrink gap-0 py-0 select-text">
 			<div className="flex shrink-0 items-center justify-between gap-2 border-b bg-muted/40 px-3 py-1.5">
 				<div className="flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">
 					<TriangleAlertIcon className="size-3.5 shrink-0 text-warn" />
@@ -373,7 +366,7 @@ export function ComposerRailView({
 				)}
 			</div>
 
-			<ScrollArea className="flex min-h-0 flex-col">
+			<ScrollArea className="flex min-h-0 flex-1 flex-col">
 				<ScrollContent ref={list} role="list" className="divide-y">{visible.map((entry) => {
 					const isOpen = expandedId === entry.id;
 					const isQ = entry.kind === "questions" && entry.questions;
@@ -450,45 +443,37 @@ export function ComposerRailView({
 								<>
 									<Separator />
 									{isQ && q ? (
-										<ScrollArea className={RAIL_QUESTION_SCROLL}>
-											<ScrollContent>
-												<CardContent className="py-3">
-													<QuestionsCard
-														key={`${q.task}:${q.draft?.nonce ?? 0}`}
-														questions={q.asked}
-														numbers={q.numbers}
-														from={`${q.agent} asks`}
-														outside={q.outside}
-														autoFocus={
-															isActive &&
-															(q.draft?.focusCard !== undefined ? q.draft.focusCard : keyboardFree()) &&
-															Boolean(q.asked[q.draft?.item ?? 0]?.options?.length || q.asked.length > 1)
-														}
-														initialPicked={q.draft?.picked}
-														initialTyped={q.draft?.typed}
-														initialItem={q.draft?.item}
-														onDraftChange={(picked, typed, step) => onDraftChange?.(q.task, picked, typed, step)}
-														onSend={(text) => onSendQuestions?.(text)}
-													/>
-												</CardContent>
-											</ScrollContent>
-										</ScrollArea>
+										<DockedCardScroll.Provider value={RAIL_QUESTION_SCROLL}>
+											<QuestionsCard
+												key={`${q.task}:${q.draft?.nonce ?? 0}`}
+												questions={q.asked}
+												numbers={q.numbers}
+												from={`${q.agent} asks`}
+												outside={q.outside}
+												autoFocus={
+													isActive &&
+													(q.draft?.focusCard !== undefined ? q.draft.focusCard : keyboardFree()) &&
+													Boolean(q.asked[q.draft?.item ?? 0]?.options?.length || q.asked.length > 1)
+												}
+												initialPicked={q.draft?.picked}
+												initialTyped={q.draft?.typed}
+												initialItem={q.draft?.item}
+												onDraftChange={(picked, typed, step) => onDraftChange?.(q.task, picked, typed, step)}
+												onSend={(text) => onSendQuestions?.(text)}
+											/>
+										</DockedCardScroll.Provider>
 									) : isChoice && req ? (
-										<ScrollArea className={RAIL_QUESTION_SCROLL}>
-											<ScrollContent>
-												<CardContent className="py-3">
-													<QuestionCard
-														key={req.id}
-														question={req.summary}
-														from={`${req.agent} asks`}
-														options={(req.choices ?? []).map((l) => ({ label: l }))}
-														autoFocus={isActive && keyboardFree() && Boolean(req.choices?.length)}
-														onAnswer={(picked) => onAnswerChoice?.(req, picked)}
-														onNoAnswer={() => onDecide?.(req.id, false)}
-													/>
-												</CardContent>
-											</ScrollContent>
-										</ScrollArea>
+										<DockedCardScroll.Provider value={RAIL_QUESTION_SCROLL}>
+											<QuestionCard
+												key={req.id}
+												question={req.summary}
+												from={`${req.agent} asks`}
+												options={(req.choices ?? []).map((l) => ({ label: l }))}
+												autoFocus={isActive && keyboardFree() && Boolean(req.choices?.length)}
+												onAnswer={(picked) => onAnswerChoice?.(req, picked)}
+												onNoAnswer={() => onDecide?.(req.id, false)}
+											/>
+										</DockedCardScroll.Provider>
 									) : req ? (
 										<ApprovalInlineContent key={req.id} req={req} autoFocus={isActive} onDecide={onDecide} />
 									) : null}
@@ -665,10 +650,12 @@ export function ComposerDock({ tab, scroller }: { tab: Tab; scroller?: RefObject
 	}
 
 	const meta = dockShellMeta(entries);
+	const itemKey = entries.map((e) => e.id).join(",");
 	return (
 		<ComposerDockShell
 			scroller={scroller}
 			resetKey={tab.key}
+			itemKey={itemKey}
 			label={meta.label}
 			summary={meta.summary}
 			toggleLabel={meta.toggleLabel}

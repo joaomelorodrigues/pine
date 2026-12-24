@@ -67,14 +67,14 @@ function TestServiceWarning({ address }: { address: string }) {
 export function AddDeviceDialog({ opened, stale, now, testService, onClose, onCancel, onNew, onCopy }: { opened?: Opened; stale: boolean; now: number; testService?: string; onClose: () => void; onCancel: () => void; onNew: () => void; onCopy: () => void }) {
 	return (
 		<Dialog open={Boolean(opened)} onOpenChange={(open) => !open && onClose()}>
-			<DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-y-auto sm:max-w-sm">
+			<DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-sm">
 				<div data-slot="pairing-dialog" className="contents">
-					<DialogHeader>
+					<DialogHeader className="shrink-0">
 						<DialogTitle>Add a device</DialogTitle>
 						<DialogDescription>{stale ? "This code no longer works. It was already used, or the two minutes ran out." : "Scan the code with the device's camera, or send yourself the link and open it in the device's browser."}</DialogDescription>
 					</DialogHeader>
 					{opened && !stale ? (
-						<ScrollArea className="flex min-h-56 flex-col">
+						<ScrollArea className="flex min-h-24 flex-1 flex-col">
 							<ScrollContent className="flex flex-col gap-4">
 								{testService ? <TestServiceWarning address={testService} /> : null}
 								<QrCode value={opened.link} label="QR code for the pairing link" className="mx-auto w-full max-w-56 rounded-lg" />

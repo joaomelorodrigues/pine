@@ -2103,11 +2103,11 @@ function Help({ close }: { close: () => void }) {
 	];
 	return (
 		<Dialog open onOpenChange={(open) => open || close()}>
-			<DialogContent showCloseButton={false} className="sm:max-w-2xl">
-				<DialogHeader>
+			<DialogContent showCloseButton={false} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-2xl">
+				<DialogHeader className="shrink-0">
 					<DialogTitle>Keys and commands</DialogTitle>
 				</DialogHeader>
-				<ScrollArea className="-mx-4 max-h-[50vh] min-w-0 wrap-break-word flex min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+				<ScrollArea className="-mx-4 flex min-h-0 min-w-0 flex-1 flex-col wrap-break-word *:data-[slot=scroll-area-viewport]:scroll-fade">
 					<ScrollContent>
 						<dl className="flex flex-col gap-1.5 px-4 text-xs select-text">
 							{keys.map(([k, about]) => (
@@ -2125,7 +2125,7 @@ function Help({ close }: { close: () => void }) {
 						</dl>
 					</ScrollContent>
 				</ScrollArea>
-				<DialogFooter>
+				<DialogFooter className="shrink-0">
 					<Button variant="outline" onClick={close}>Close</Button>
 				</DialogFooter>
 			</DialogContent>
@@ -2170,14 +2170,16 @@ function UpdateAsk() {
 	}[u.phase];
 	return (
 		<Dialog open onOpenChange={(open) => open || close()}>
-			<DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto wrap-anywhere sm:max-w-lg" data-dialog="update" data-update={u.phase} data-version={u.version}>
-				<DialogHeader>
-					<DialogTitle>{title}</DialogTitle>
-					{u.phase === "link" && u.reason ? <DialogDescription className="select-text">{u.reason}</DialogDescription> : null}
-					<DialogDescription className="select-text">{text} Your pine home, with your agents, conversations and settings, stays as it is.</DialogDescription>
-				</DialogHeader>
-				{u.phase === "link" ? <p className="cursor-auto font-mono text-xs text-muted-foreground select-text">{u.url}</p> : null}
-				<DialogFooter>
+			<DialogContent showCloseButton={false} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden wrap-anywhere sm:max-w-lg" data-dialog="update" data-update={u.phase} data-version={u.version}>
+				<div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+					<DialogHeader>
+						<DialogTitle>{title}</DialogTitle>
+						{u.phase === "link" && u.reason ? <DialogDescription className="select-text">{u.reason}</DialogDescription> : null}
+						<DialogDescription className="select-text">{text} Your pine home, with your agents, conversations and settings, stays as it is.</DialogDescription>
+					</DialogHeader>
+					{u.phase === "link" ? <p className="cursor-auto font-mono text-xs text-muted-foreground select-text">{u.url}</p> : null}
+				</div>
+				<DialogFooter className="shrink-0">
 					<Button variant="outline" data-action="close" onClick={close}>{u.phase === "link" || u.phase === "ready" ? "Not now" : "Close"}</Button>
 					{u.phase === "link" ? <Button data-action="release-page" onClick={() => (void bridge.open(u.url), close())}><ExternalLinkIcon data-icon="inline-start" />Open the release page</Button> : null}
 					{u.phase === "ready" ? <Button data-action="restart" onClick={() => void s.restartToUpdate()}><RotateCwIcon data-icon="inline-start" />Restart to update</Button> : null}
@@ -2197,12 +2199,14 @@ function HomeScreenTip() {
 	const close = () => ((s.homeScreen = false), s.touch());
 	return (
 		<Dialog open onOpenChange={(open) => open || close()}>
-			<DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto wrap-anywhere sm:max-w-lg" data-slot="home-screen-tip">
-				<DialogHeader>
-					<DialogTitle>Add Pine to your home screen</DialogTitle>
-					<DialogDescription className="select-text">In your browser's menu, choose Add to Home screen. Pine then opens like an app and connects to {s.service.host ? s.nameOf(s.service.host) : "your computer"} automatically. It keeps this browser's key, so you do not have to pair again.</DialogDescription>
-				</DialogHeader>
-				<DialogFooter>
+			<DialogContent showCloseButton={false} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden wrap-anywhere sm:max-w-lg" data-slot="home-screen-tip">
+				<div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+					<DialogHeader>
+						<DialogTitle>Add Pine to your home screen</DialogTitle>
+						<DialogDescription className="select-text">In your browser's menu, choose Add to Home screen. Pine then opens like an app and connects to {s.service.host ? s.nameOf(s.service.host) : "your computer"} automatically. It keeps this browser's key, so you do not have to pair again.</DialogDescription>
+					</DialogHeader>
+				</div>
+				<DialogFooter className="shrink-0">
 					<Button onClick={close}>Got it</Button>
 				</DialogFooter>
 			</DialogContent>
@@ -2222,12 +2226,14 @@ function StartNotice({ notice }: { notice: Notice }) {
 	const later = () => void s.noticeLater(notice.id);
 	return (
 		<Dialog open onOpenChange={(open) => open || busy || later()}>
-			<DialogContent showCloseButton={false} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-y-auto wrap-anywhere sm:max-w-xl" data-dialog="notice" data-notice={notice.id} data-kind={notice.kind}>
-				<DialogHeader className="shrink-0">
-					<DialogTitle>{notice.title}</DialogTitle>
-					<DialogDescription className="select-text">{notice.text}</DialogDescription>
-				</DialogHeader>
-				{busy && s.initLines.length ? <Printed sm className="min-h-16" text={s.initLines.slice(-12).join("\n")} /> : null}
+			<DialogContent showCloseButton={false} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden wrap-anywhere sm:max-w-xl" data-dialog="notice" data-notice={notice.id} data-kind={notice.kind}>
+				<div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+					<DialogHeader>
+						<DialogTitle>{notice.title}</DialogTitle>
+						<DialogDescription className="select-text">{notice.text}</DialogDescription>
+					</DialogHeader>
+					{busy && s.initLines.length ? <Printed sm className="min-h-16" text={s.initLines.slice(-12).join("\n")} /> : null}
+				</div>
 				<DialogFooter className="shrink-0">
 					<Button variant="outline" data-action="later" disabled={busy} onClick={later}>{notice.kind === "news" ? "Got it" : "Not now"}</Button>
 					{notice.action ? (

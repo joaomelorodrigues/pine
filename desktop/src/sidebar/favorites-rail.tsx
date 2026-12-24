@@ -24,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { Separator } from "@/components/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -692,14 +693,16 @@ function EditFavoriteDialog({ favorite, onClose }: { favorite: SidebarFavorite; 
 
 	return (
 		<Dialog open onOpenChange={(open) => open || onClose()}>
-			<DialogContent className={favorite.kind === "view" ? "sm:max-w-lg" : "sm:max-w-sm"}>
-				<DialogHeader>
+			<DialogContent className={cn("flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden", favorite.kind === "view" ? "sm:max-w-lg" : "sm:max-w-sm")}>
+				<DialogHeader className="shrink-0">
 					<DialogTitle>{favorite.kind === "folder" ? "Edit folder shortcut" : "Edit view shortcut"}</DialogTitle>
 					<DialogDescription>
 						{favorite.kind === "folder" ? tilde(favorite.folder) : "Customize how this view appears in the favorites rail."}
 					</DialogDescription>
 				</DialogHeader>
-				<FieldGroup className="gap-3">
+				<ScrollArea className="-mx-4 flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+					<ScrollContent>
+						<FieldGroup className="gap-3 px-4">
 					<Field>
 						<FieldLabel htmlFor="edit-fav-label">Label</FieldLabel>
 						<Input
@@ -771,8 +774,10 @@ function EditFavoriteDialog({ favorite, onClose }: { favorite: SidebarFavorite; 
 							onSubmit={save}
 						/>
 					)}
-				</FieldGroup>
-				<DialogFooter>
+						</FieldGroup>
+					</ScrollContent>
+				</ScrollArea>
+				<DialogFooter className="shrink-0">
 					<Button variant="outline" onClick={onClose}>Cancel</Button>
 					<Button disabled={!valid} onClick={save}>Save</Button>
 				</DialogFooter>
