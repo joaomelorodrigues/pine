@@ -19,6 +19,7 @@ import { login, logout, type Prompter } from "./login.ts";
 import { findServer, piMcp, serverStates } from "./mcp-config.ts";
 import { isKeyed, KEYED, searchState, signInSearch, signOutSearch } from "./search.ts";
 import { githubState, signInGitHub, signOutGitHub } from "./github.ts";
+import { clearNtfy, ntfyState, ntfyTest, setNtfy } from "./ntfy.ts";
 import { addDecision, checkDecision, removeDecision, signInTypesafe, signOutTypesafe, TYPESAFE, typesafeSignedIn, usersOf, whereIs } from "./decisions.ts";
 import { addModelServer, checkServerName, listModelServers, lookAround, lookAt, modelKeys, modelRuntime, modelServerUsers, pingDiskModels, refreshModelServer, removeModelServer, serverKey, serverUrl, setDefaultLimits } from "./models.ts";
 import type { Router } from "./router.ts";
@@ -423,6 +424,7 @@ export class OwnerApi {
 		if (at === "mcp/states") return serverStates(cfg);
 		if (at === "search") return searchState(cfg);
 		if (at === "git/github") return await githubState(cfg);
+		if (at === "phone/ntfy") return ntfyState(cfg);
 		if (parts[0] === "models" && parts[1] === "login" && parts.length === 3) {
 			const view = this.logins.view(parts[2]);
 			if (!view) throw new Refusal(404, "there is no such sign-in (it ended a while ago, or pine was restarted). Start it again");
@@ -768,6 +770,17 @@ export class OwnerApi {
 				manager.triggerRemoteRefresh();
 			}
 			return await githubState(cfg);
+		}
+		// The owner's own server for phone notifications (src/ntfy.ts). By their hand alone: it is told what the agents do.
+		if (at === "phone/ntfy" || at === "phone/ntfy/remove" || at === "phone/ntfy/test") {
+			if (at === "phone/ntfy/remove") clearNtfy(cfg);
+			else if (at === "phone/ntfy/test") await conflict(ntfyTest(cfg));
+			else {
+				const token = typeof body.token === "string" ? body.token.trim() : undefined;
+				if (token) manager.sources?.keepOut([token]);
+				await conflict(setNtfy(cfg, String(body.address ?? ""), token));
+			}
+			return ntfyState(cfg);
 		}
 		if (at === "decisions/typesafe/remove") {
 			signOutTypesafe(cfg);
