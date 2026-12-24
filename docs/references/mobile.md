@@ -1,6 +1,6 @@
 # The phone app
 
-**Pine** for Android (8+, API 26+) and iOS/iPadOS (17+, arm64) brings the Pine desktop interface ([desktop.md](desktop.md)) to phones and tablets in light or dark mode. No daemon runs on the phone: the native app talks to pine's control API on another machine over SSH, or over a direct peer-to-peer WebRTC tunnel carrying SSH when paired with the Pine desktop app.
+**Pine** for Android (8+, API 26+) and iOS/iPadOS (17+, arm64) brings the Pine desktop interface ([desktop.md](desktop.md)) to phones and tablets in light or dark mode, in the system's font on an iPhone and in Inter, its closest free match, on Android. No daemon runs on the phone: the native app talks to pine's control API on another machine over SSH, or over a direct peer-to-peer WebRTC tunnel carrying SSH when paired with the Pine desktop app.
 
 ## Getting it
 
