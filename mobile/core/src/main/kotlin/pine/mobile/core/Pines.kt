@@ -349,16 +349,23 @@ class Pines(
 	 * answers, else what is wrong, in words for the owner.
 	 */
 	fun reach(ms: Long): String? {
-		if (!synchronized(lock) { begun }) ready() else check()
+		if (!synchronized(lock) { begun }) ready()
 		val end = System.nanoTime() + ms * 1_000_000
+		var checked = false
 		while (true) {
+			// Asked, not read from the state: that stays "ready" while a lost link is made again quietly.
+			daemon()?.let { if (it.isOpen && answers(it)) return null }
 			val now = synchronized(lock) { JSONObject(state.toString()) }
-			when (now.optString("status")) {
-				"ready" -> return null
-				"error" -> if (!now.optBoolean("passing", false)) return if (hosts.isEmpty()) "Open Pine on your phone and pair it with your computer." else if (use == null) "Open Pine on your phone and choose a computer." else now.optString("message")
+			val status = now.optString("status")
+			if (status == "error" && (checked || use == null) && !now.optBoolean("passing", false)) {
+				return if (hosts.isEmpty()) "Open Pine on your phone and pair it with your computer." else if (use == null) "Open Pine on your phone and choose a computer." else now.optString("message")
 			}
 			if (System.nanoTime() > end) return "Your computer cannot be reached. Check that it is on and that Pine runs there."
-			Thread.sleep(100)
+			if (status != "starting") {
+				check()
+				checked = true
+			}
+			Thread.sleep(200)
 		}
 	}
 

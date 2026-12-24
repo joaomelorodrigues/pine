@@ -331,18 +331,24 @@ public final class Pines: @unchecked Sendable {
 	 * answers, else what is wrong, in words for the owner.
 	 */
 	public func reach(within: Duration) async -> String? {
-		if lock.withLock({ begun }) { await check() } else { ready() }
+		if !lock.withLock({ begun }) { ready() }
 		let end = ContinuousClock.now + within
+		var checked = false
 		while true {
+			// Asked, not read from the state: that stays "ready" while a lost link is made again quietly.
+			if let service = daemon(), service.isOpen, await answers(service) { return nil }
 			let (status, passing, message) = lock.withLock { (current["status"] as? String, current["passing"] as? Bool ?? false, current["message"] as? String) }
-			if status == "ready" { return nil }
-			if status == "error", !passing {
+			if status == "error", checked || inUse == nil, !passing {
 				if hosts.isEmpty { return "Open Pine on your iPhone and pair it with your computer." }
 				if inUse == nil { return "Open Pine on your iPhone and choose a computer." }
 				return message ?? "Your computer cannot be reached."
 			}
 			if ContinuousClock.now > end { return "Your computer cannot be reached. Check that it is on and that Pine runs there." }
-			try? await Task.sleep(for: .milliseconds(100))
+			if status != "starting" {
+				await check()
+				checked = true
+			}
+			try? await Task.sleep(for: .milliseconds(200))
 		}
 	}
 
