@@ -581,7 +581,7 @@ export function StickyUserTurn({
 						ref={bubbleRef}
 						data-slot="sticky-user-bubble"
 						onClick={handleBubbleClick}
-						className={cn("relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-transparent text-read leading-relaxed", "bg-primary text-primary-foreground [--muted-foreground:color-mix(in_srgb,var(--primary-foreground)_75%,transparent)] [&_a]:text-primary-foreground [&_a]:underline")}
+						className={cn("relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-transparent text-read leading-relaxed", "on-primary bg-primary")}
 					>
 						{isPlainTextOnly ? (
 							<ScrollArea data-sticky-scroll={canExpand ? "" : undefined} className={EXPANDED_SCROLL_CLASS}>

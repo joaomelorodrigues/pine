@@ -622,8 +622,8 @@ function OwnerBubble({ agent, ...props }: { agent?: string } & ComponentProps<ty
 	return <Bubble align="end" style={useAgentPrimary(agent)} {...props} />;
 }
 
-/** On the brand color what is muted or linked keeps to the ink on it. */
-export const ON_PRIMARY = "rounded-2xl px-3.5 [--foreground:var(--primary-foreground)] [--muted-foreground:color-mix(in_srgb,var(--primary-foreground)_75%,transparent)] [--border:color-mix(in_srgb,var(--primary-foreground)_30%,transparent)] [&_a]:text-primary-foreground [&_a]:underline";
+/** The owner's bubble: all that is in it keeps to the color it is filled with (`.on-primary`, index.css). */
+export const ON_PRIMARY = "on-primary rounded-2xl px-3.5";
 
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
 export function OwnerTurn({ text, tools, mark, from, files, images, references, onOpenReference, designChips, onOpenDesignChip, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { text?: string; /** Beside the bubble (`MessageTools`). */ tools?: ReactNode; /** On the bubble (`ReactionMark`). */ mark?: ReactNode; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; designChips?: SentDesignChip[]; onOpenDesignChip?: (chip: SentDesignChip) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
