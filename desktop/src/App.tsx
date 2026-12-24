@@ -393,7 +393,7 @@ export function Sidebar() {
 					data-state={railPresence.shown ? "open" : "closed"}
 					inert={!railOpen ? true : undefined}
 					style={{ width: railPresence.shown ? FAVORITES_RAIL_WIDTH : 0 }}
-					className="flex min-h-0 flex-none overflow-hidden"
+					className="flex min-h-0 flex-none overflow-x-clip"
 					onTransitionEnd={railPresence.onTransitionEnd}
 				>
 					{railPresence.mounted ? (
@@ -1921,7 +1921,7 @@ function DockArea({
 					data-state={mobileRail.shown ? "open" : "closed"}
 					inert={!showRail ? true : undefined}
 					style={{ width: mobileRail.shown ? FAVORITES_RAIL_WIDTH : 0 }}
-					className="absolute top-12 bottom-0 left-0 flex overflow-hidden"
+					className="absolute top-12 bottom-0 left-0 flex overflow-x-clip"
 					onTransitionEnd={mobileRail.onTransitionEnd}
 				>
 					{mobileRail.mounted ? (
@@ -2354,7 +2354,7 @@ function DesktopWorkspaceLayout() {
 						data-state={railPresence.shown ? "open" : "closed"}
 						inert={!rail ? true : undefined}
 						style={{ width: railPresence.shown ? FAVORITES_RAIL_WIDTH : 0 }}
-						className="flex min-h-0 flex-none overflow-hidden"
+						className="flex min-h-0 flex-none overflow-x-clip"
 						onTransitionEnd={railPresence.onTransitionEnd}
 					>
 						{railPresence.mounted ? (

@@ -1,10 +1,10 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect } from "storybook/test";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarHeader, SidebarProvider } from "@/components/ui/sidebar";
 import type { AgentInfo } from "../api.ts";
 import { store } from "../model.ts";
 import type { SidebarFavorite } from "../../electron/window-layout.ts";
-import { FavoritesRail } from "./favorites-rail.tsx";
+import { FAVORITES_RAIL_WIDTH, FavoritesRail } from "./favorites-rail.tsx";
 
 const AGENTS: AgentInfo[] = [
 	{ id: "main", main: true, description: "Primary assistant", workspace: "/home/agents/main", model: "claude-sonnet", mode: "auto", thinking: "medium", delegates: [] },
@@ -36,6 +36,7 @@ const meta = {
 			["md:s1", new Set([3])],
 		]);
 		store.ended = new Map([
+			["main:u1", "unread"],
 			["dev:f1", "failed"],
 			["dev:f2", "failed"],
 			["md:f1", "failed"],
@@ -49,9 +50,22 @@ const meta = {
 	},
 	render: (args) => (
 		<SidebarProvider className="min-h-0 w-auto">
-			<div className="flex h-80 overflow-hidden rounded-lg border border-sidebar-border bg-sidebar pt-4 text-sm">
-				<FavoritesRail {...args} />
-				<div className="w-40 bg-sidebar" />
+			<div className="flex h-80 flex-col overflow-hidden rounded-lg border border-sidebar-border bg-sidebar text-sm">
+				<div className="flex h-12 flex-none items-center gap-2 pl-4">
+					<span className="size-3 rounded-full bg-destructive/75" />
+					<span className="size-3 rounded-full bg-warn/75" />
+					<span className="size-3 rounded-full bg-primary/75" />
+				</div>
+				<div className="flex min-h-0 flex-1">
+					<div style={{ width: FAVORITES_RAIL_WIDTH }} className="flex min-h-0 flex-none overflow-x-clip">
+						<FavoritesRail {...args} />
+					</div>
+					<div className="flex min-h-0 w-44 flex-col">
+						<SidebarHeader className="pt-0">
+							<div data-slot="mock-toolbar" className="h-8 rounded-lg border border-border bg-secondary/60" />
+						</SidebarHeader>
+					</div>
+				</div>
 			</div>
 		</SidebarProvider>
 	),
@@ -60,11 +74,15 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Adjacent tiles with both bottom-right working dots and top-right multi-failure (`×2`/`×3`) badges stay separated without overlapping, and failed badge text remains readable on active and inactive tiles. */
+/** Adjacent tiles with working dots and multi-failure (`×2`/`×3`) badges stay separated without overlapping, the first tile aligns flush with the 32px sidebar toolbar, and its top badge is unclipped. */
 export const BadgesAndSpacing: Story = {
 	play: async ({ canvasElement }) => {
 		const tiles = [...canvasElement.querySelectorAll<HTMLElement>("[data-slot=favorite-tile]")];
 		await expect(tiles).toHaveLength(4);
+		const toolbar = canvasElement.querySelector<HTMLElement>("[data-slot=mock-toolbar]")!.getBoundingClientRect();
+		const tile0 = tiles[0].querySelector<HTMLElement>("button")!.getBoundingClientRect();
+		await expect(Math.abs(tile0.top - toolbar.top)).toBeLessThanOrEqual(0.5);
+		await expect(Math.abs(tile0.bottom - toolbar.bottom)).toBeLessThanOrEqual(0.5);
 		const work0 = tiles[0].querySelector<HTMLElement>("[data-slot=tile-work]")!.getBoundingClientRect();
 		const attn1 = tiles[1].querySelector<HTMLElement>("[data-slot=tile-attention]")!.getBoundingClientRect();
 		const work1 = tiles[1].querySelector<HTMLElement>("[data-slot=tile-work]")!.getBoundingClientRect();

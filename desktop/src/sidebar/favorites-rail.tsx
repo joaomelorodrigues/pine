@@ -224,13 +224,13 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 			data-slot="favorites-rail"
 			aria-label="Favorites rail"
 			className={cn(
-				"flex w-[52px] flex-none flex-col items-center border-r pb-2 transition-colors duration-200 select-none",
+				"flex min-h-0 w-[52px] flex-none flex-col items-center border-r pb-2 transition-colors duration-200 select-none",
 				standalone ? "border-transparent" : "border-line-soft/80",
 				mobile ? "bg-muted/60" : "bg-transparent",
 			)}
 		>
-			<ScrollArea className="-mt-1.5 min-h-0 w-full flex-1 *:data-[slot=scroll-area-scrollbar]:hidden">
-				<div className="flex w-full flex-col items-center gap-3.5 pt-2.5 pb-1">
+			<ScrollArea className="-mt-2 min-h-0 w-full flex-1 *:data-[slot=scroll-area-scrollbar]:hidden">
+				<div className="flex w-full flex-col items-center gap-3.5 pt-2 pb-1">
 					{items.map((fav, index) => {
 						const active = activeId === fav.id;
 						const status = s.favoriteBadge(fav);
