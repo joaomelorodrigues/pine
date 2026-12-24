@@ -29,7 +29,7 @@ function PeerQuestionToasts() {
 	const { toasts } = useToastManager();
 	return (
 		<ToastPortal>
-			{/* Match DevicePairing (ADR 0005): pinned below the title bar, non-swipeable, never collides with bottom notices. */}
+			{/* Match DevicePairing (ADR 0005): pinned below the title bar, non-swipeable, in front of the passing notices (index.css). */}
 			<ToastViewport data-slot="peer-pairing-questions" className="top-12 bottom-auto">
 				{toasts.map((t) => (
 					<Toast

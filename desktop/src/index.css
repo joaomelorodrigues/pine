@@ -387,6 +387,10 @@ html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
 [data-slot="toast-viewport"] {
 	z-index: 51;
 }
+/* A device asking to connect stands at the same place, and in front of a passing notice. */
+:is([data-slot="pairing-questions"], [data-slot="peer-pairing-questions"]) {
+	z-index: 52;
+}
 :is([data-slot="toast-title"], [data-slot="toast-description"]) {
 	overflow-wrap: anywhere;
 }

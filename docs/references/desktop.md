@@ -234,7 +234,7 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 - **Attention drawer, background toasts, and OS notifications**: Waiting permissions, secret
   requests, and questionnaires from any conversation collect in the **Attention** drawer (top-bar
   bell or `⇧⌘N` / `Ctrl+Shift+N`), with bulk allow/deny for safe permissions. While you're looking
-  at a different session and the Attention drawer is closed, a brief corner toast also appears with
+  at a different session and the Attention drawer is closed, a brief toast also appears at the top right with
   a **Review** button that jumps straight to that conversation (opening its tab if closed) with the
   item expanded; nothing pops up for a conversation already visible on screen. Native OS
   notifications fire when Pine is unfocused.
