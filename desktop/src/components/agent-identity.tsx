@@ -6,6 +6,8 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { AGENT_COLORS, isHex } from "../theme.ts";
+import { agentName } from "../agent-names.ts";
+import { agentNameTaken, isAgentName, tidyAgentName } from "../../../src/agent-name.ts";
 import { AgentAvatar } from "./agent-avatar.tsx";
 
 /** What an agent id may be: the daemon checks the same (`checkAgentId` in src/admin.ts). */
@@ -40,10 +42,10 @@ export function AgentAvatarPicker({ agent, onChange, onInitials, trigger, native
 			</PopoverTrigger>
 			<PopoverContent align="start" className="w-auto max-w-(--available-width)" data-slot="agent-avatar-picker">
 				<PopoverHeader>
-					<PopoverTitle className="wrap-anywhere">Avatar of {agent.id}</PopoverTitle>
+					<PopoverTitle className="wrap-anywhere">Avatar of {agentName(agent.id)}</PopoverTitle>
 					<PopoverDescription>How the agent's avatar looks throughout the app.</PopoverDescription>
 				</PopoverHeader>
-				<ToggleGroup aria-label={`Color of ${agent.id}`} variant="outline" size="sm" className="max-w-full flex-wrap" value={[choice]} onValueChange={(v) => v[0] && v[0] !== "other" && onChange(v[0])}>
+				<ToggleGroup aria-label={`Color of ${agentName(agent.id)}`} variant="outline" size="sm" className="max-w-full flex-wrap" value={[choice]} onValueChange={(v) => v[0] && v[0] !== "other" && onChange(v[0])}>
 					<ToggleGroupItem value="none" data-color="none">None</ToggleGroupItem>
 					{AGENT_COLORS.map((c) => (
 						<ToggleGroupItem key={c.hex} className="relative" value={c.hex} data-color={c.hex} aria-label={c.name} title={c.name}>
@@ -97,31 +99,35 @@ function AgentInitialsField({ id, agent, onInitials }: { id: string; agent: { id
 }
 
 /**
- * An agent's name made editable where it is shown. Enter or leaving the field renames it, Escape keeps
- * the name. What is typed is written as an id is (lower case, "-" for a space), and one that cannot be an
- * id is marked and not sent.
+ * An agent's name made editable where it is shown. Enter or leaving the field names it, Escape keeps the name. An
+ * empty field takes the name away, so that its id is shown again. What cannot be a name, or is what another agent
+ * goes by, is marked and not sent. Its id is not changed here.
  */
-export function AgentNameInput({ id, onDone, className }: { id: string; onDone: (to?: string) => void; className?: string }) {
-	const [value, setValue] = useState(id);
+export function AgentNameInput({ id, agents, onDone, className }: { id: string; agents: ReadonlyArray<{ id: string; name?: string }>; onDone: (name?: string) => void; className?: string }) {
+	const was = agentName(id);
+	const [value, setValue] = useState(was);
 	// Enter ends it, and so does the blur that may follow: it is answered once.
 	const ended = useRef(false);
-	const valid = AGENT_ID.test(value);
+	const name = tidyAgentName(value);
+	const valid = !name || name === id || (isAgentName(name) && !agentNameTaken(agents, id, name));
 	const finish = (keep: boolean) => {
 		if (ended.current) return;
 		ended.current = true;
-		onDone(keep && valid && value !== id ? value : undefined);
+		onDone(keep && valid && name !== was ? (name === id ? "" : name) : undefined);
 	};
 	return (
 		<Input
 			autoFocus
 			data-field="rename"
-			aria-label={`New name for ${id}`}
+			aria-label={`New name for ${was}`}
 			aria-invalid={!valid || undefined}
 			className={className}
+			placeholder={id}
 			value={value}
 			onFocus={(e) => e.currentTarget.select()}
-			onChange={(e) => setValue(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
+			onChange={(e) => setValue(e.target.value)}
 			onKeyDown={(e) => {
+				if (e.nativeEvent.isComposing) return;
 				if (e.key === "Enter") (e.preventDefault(), finish(true));
 				if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), finish(false));
 			}}

@@ -122,7 +122,7 @@ Agents (the main agent does the same when you ask it: create_agent, update_agent
   pine agent list                 the agents: what each is for, the model, the reach, what it has
   pine agent add <id> [--description "what it is for"] [--instructions "who it is and how it works"]
        [--instructions-file <file>] [--model provider/model] [--tools read,bash,...] [--notify | --no-notify]
-  pine agent update <id> [--instructions ... | --instructions-file <file>] [--color #rrggbb|none] [--initials AB|none] [--scroll top|follow] [--notify | --no-notify]
+  pine agent update <id> [--name "Pine Bot"|none] [--instructions ... | --instructions-file <file>] [--color #rrggbb|none] [--initials AB|none] [--scroll top|follow] [--notify | --no-notify]
        [--soul ... | --soul-file <file>] [--tooling ... | --tooling-file <file>]
        [--model provider/model|default] [--thinking off|low|...|max]
        [--mode auto|safe|manual|bypass|plan|default] [--tools read,bash,...] [--delegates id,id|*]
@@ -241,7 +241,7 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 		case "list": {
 			for (const a of [cfg.agents[main], ...Object.values(cfg.agents).filter((x) => x.id !== main)]) {
 				const has = holdingsOf(cfg, a.id);
-				out(`${a.id}${a.id === main ? " (main)" : ""}: ${purposeOf(a) || "no purpose given"}\n    model ${a.model ?? `${cfg.defaults.model ?? "none"} (the default)`} · reasoning ${a.thinking} · mode ${a.mode} · reach ${unsandboxed(levelOf(a)) ? "your account + network (no sandbox)" : `the agent's own folders (sandbox)${a.sandbox.network ? " + network" : ""}`}\n    conversations: ${some(has.conversations)} · sources: ${some(has.sources)} · MCP servers: ${some(has.servers)} · schedules: ${some(has.schedules)} · skills: ${some(has.skills)}${has.routes.length ? ` · routes: ${has.routes.join(", ")}` : ""} · ${has.files} file${has.files === 1 ? "" : "s"} in ${a.workspace}`);
+				out(`${a.id}${a.name ? ` "${a.name}"` : ""}${a.id === main ? " (main)" : ""}: ${purposeOf(a) || "no purpose given"}\n    model ${a.model ?? `${cfg.defaults.model ?? "none"} (the default)`} · reasoning ${a.thinking} · mode ${a.mode} · reach ${unsandboxed(levelOf(a)) ? "your account + network (no sandbox)" : `the agent's own folders (sandbox)${a.sandbox.network ? " + network" : ""}`}\n    conversations: ${some(has.conversations)} · sources: ${some(has.sources)} · MCP servers: ${some(has.servers)} · schedules: ${some(has.schedules)} · skills: ${some(has.skills)}${has.routes.length ? ` · routes: ${has.routes.join(", ")}` : ""} · ${has.files} file${has.files === 1 ? "" : "s"} in ${a.workspace}`);
 			}
 			return;
 		}
@@ -255,7 +255,7 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 			const tools = typeof flags.tools === "string" ? flags.tools.split(",").map((t) => t.trim()).filter(Boolean) : undefined;
 			if (flags.notify !== undefined && flags["no-notify"] !== undefined) throw new Error("give --notify or --no-notify, not both");
 			const notify = flags.notify === true ? true : flags["no-notify"] === true ? false : undefined;
-			const spec = { id, instructions, model: typeof flags.model === "string" ? flags.model : undefined, tools, ...(notify !== undefined ? { notify } : {}) };
+			const spec = { id, ...(typeof flags.name === "string" ? { name: flags.name } : {}), instructions, model: typeof flags.model === "string" ? flags.model : undefined, tools, ...(notify !== undefined ? { notify } : {}) };
 			checkNewAgent(cfg, spec);
 			const api = await daemon();
 			const workspace = api ? ((await api.post("/agents", spec)) as any).workspace : createAgent(cfg, spec).workspace;
@@ -273,7 +273,7 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 				}
 				throw new Error(`--cleanup takes JSON with what changes, for example --cleanup '{"conversationDays": 3, "folders": {"audio": 2}}'`);
 			};
-			const usage = 'usage: pine agent update <id> [--color #rrggbb|none] [--initials AB|none] [--scroll top|follow|default] [--notify | --no-notify] [--instructions "..." | --instructions-file <file>] [--soul "..." | --soul-file <file>] [--tooling "..." | --tooling-file <file>] [--model provider/model|default] [--thinking off|minimal|low|medium|high|xhigh|max] [--mode auto|safe|manual|bypass|plan|default] [--tools read,bash,...] [--delegates id,id|*] [--network | --no-network] [--read /path,/path] [--write /path] [--forget /path] [--listen topic,topic|none] [--allow-when-tainted pat,pat|none] [--unattended-approval deny|ask|default] [--standard-skills on|off|default] [--subagent-wait agent|always|never|default] [--cleanup \'{...}\']';
+			const usage = 'usage: pine agent update <id> [--name "Pine Bot"|none] [--color #rrggbb|none] [--initials AB|none] [--scroll top|follow|default] [--notify | --no-notify] [--instructions "..." | --instructions-file <file>] [--soul "..." | --soul-file <file>] [--tooling "..." | --tooling-file <file>] [--model provider/model|default] [--thinking off|minimal|low|medium|high|xhigh|max] [--mode auto|safe|manual|bypass|plan|default] [--tools read,bash,...] [--delegates id,id|*] [--network | --no-network] [--read /path,/path] [--write /path] [--forget /path] [--listen topic,topic|none] [--allow-when-tainted pat,pat|none] [--unattended-approval deny|ask|default] [--standard-skills on|off|default] [--subagent-wait agent|always|never|default] [--cleanup \'{...}\']';
 			if (!id) throw new Error(usage);
 			const agent = cfg.agents[id];
 			if (!agent) throw new Error(`there is no agent "${id}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
@@ -282,6 +282,7 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 			const fromFile = typeof flags["instructions-file"] === "string" ? fs.readFileSync(expandHome(flags["instructions-file"]), "utf8") : undefined;
 			if (flags.description !== undefined) throw new Error("what an agent is for is the first paragraph of the agent's instructions (AGENTS.md in the agent's workspace): change it with --instructions or --instructions-file");
 			const change = {
+				name: str(flags.name),
 				color: str(flags.color),
 				initials: str(flags.initials),
 				scroll: str(flags.scroll),

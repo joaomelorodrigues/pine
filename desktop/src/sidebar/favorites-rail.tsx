@@ -40,6 +40,7 @@ import { hasTileStatus, StatusVisibilityBeacon } from "../status-visibility.tsx"
 import { AGENT_COLORS, isHex, onColor } from "../theme.ts";
 import { tilde } from "../text.ts";
 import { usePointerReorderStack } from "./drag.ts";
+import { agentName } from "../agent-names.ts";
 
 /** Fixed width of the favorites icon rail in CSS pixels (matches `w-[52px]`). */
 export const FAVORITES_RAIL_WIDTH = 52;
@@ -165,7 +166,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 		e.preventDefault();
 		const menu: MenuEntry[] = [];
 		if (fav.kind === "agent") {
-			menu.push({ id: "new", label: `New conversation with ${fav.agent}` });
+			menu.push({ id: "new", label: `New conversation with ${agentName(fav.agent)}` });
 			menu.push({ id: "sep-a", label: "", separator: true });
 		} else if (fav.kind === "view") {
 			menu.push({ id: "edit", label: "Edit label, icon & color…" });
@@ -207,7 +208,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 	const tooltipOf = (fav: SidebarFavorite): { title: string; detail?: string } => {
 		if (fav.kind === "agent") {
 			const agent = s.sidebarAgent(fav.agent);
-			return { title: fav.label || fav.agent, detail: agent?.description || "Agent" };
+			return { title: fav.label || agentName(fav.agent), detail: agent?.description || "Agent" };
 		}
 		if (fav.kind === "folder") {
 			return { title: fav.label || s.projectName(fav.folder), detail: tilde(fav.folder) };
@@ -484,7 +485,7 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 												}}
 											>
 												<AgentAvatar agent={a} size="xs" />
-												<span className="min-w-0 flex-1 truncate">{a.id}</span>
+												<span className="min-w-0 flex-1 truncate">{agentName(a.id)}</span>
 												<PinIcon className="size-3 shrink-0 text-muted-foreground" />
 											</button>
 										))}

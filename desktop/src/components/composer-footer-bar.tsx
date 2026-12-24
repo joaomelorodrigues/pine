@@ -22,6 +22,7 @@ import { SHOW_IN } from "../FileActions.tsx";
 import { type DraftLoop, store, type Tab, useModel, useSignal } from "../model.ts";
 import { baseName, MODES, tilde } from "../text.ts";
 import { type WorktreeAction, worktreeActions, worktreeSafeToDiscard, worktreeSummary } from "../worktree-actions.ts";
+import { agentName } from "../agent-names.ts";
 
 const BRANCH_LIST_CLASS = cn(SCROLL_LIST_CLASS, "flex min-h-0 flex-col");
 
@@ -52,7 +53,7 @@ export function DraftLoopStripView({
 			? "Works across rounds until a judge confirms the goal is met"
 			: loop === "swarm"
 				? "Splits the job across sub-agents on a board and verifies the result"
-				: `Posts the first task on ${agent}'s main board and opens it`;
+				: `Posts the first task on ${agentName(agent)}'s main board and opens it`;
 	return (
 		<div className="@container/loop">
 			<Alert
@@ -130,7 +131,7 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 					<ClipboardListIcon />
 				</ItemMedia>
 				<ItemContent className="min-w-0">
-					<ItemDescription className="line-clamp-none wrap-anywhere">{`Posts to ${tab.agent}'s main board · switch agent above or pick Goal / Swarm`}</ItemDescription>
+					<ItemDescription className="line-clamp-none wrap-anywhere">{`Posts to ${agentName(tab.agent)}'s main board · switch agent above or pick Goal / Swarm`}</ItemDescription>
 				</ItemContent>
 			</Item>
 		);
@@ -247,7 +248,7 @@ function ModePicker({ tab }: { tab: Tab }) {
 				collapseClass="@max-md/footer:hidden"
 				label={`${label}${paused ? " (paused)" : ""}`}
 				aria-label={`Mode: ${mode}${paused ? " (paused)" : ""}, how much this agent does without asking`}
-				tip={`Mode: ${label}${paused ? " (paused)" : ""}${tab.mode ? ` (for this conversation; ${tab.agent}'s default is ${defaultMode})` : ""}, how much this agent does without asking`}
+				tip={`Mode: ${label}${paused ? " (paused)" : ""}${tab.mode ? ` (for this conversation; ${agentName(tab.agent)}'s default is ${defaultMode})` : ""}, how much this agent does without asking`}
 			/>
 			<DropdownMenuContent side="top" align="end" className="w-76">
 				<DropdownMenuGroup>
@@ -292,7 +293,7 @@ function ModePicker({ tab }: { tab: Tab }) {
 						<DropdownMenuGroup>
 							<DropdownMenuItem data-action="reset-mode" onClick={() => void s.setMode(tab, null)}>
 								<RotateCcwIcon />
-								Reset to {tab.agent}&apos;s default
+								Reset to {agentName(tab.agent)}&apos;s default
 							</DropdownMenuItem>
 						</DropdownMenuGroup>
 					</>
@@ -319,14 +320,14 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 	const browse = async () => {
 		const picked = s.remote
 			? await s.pick({ title: `Folder on ${s.remote}`, items: [], free: true, placeholder: folder || `/path/on/${s.remote}` })
-			: await s.chooseFolder(`Folder for ${tab.agent}`);
+			: await s.chooseFolder(`Folder for ${agentName(tab.agent)}`);
 		if (picked?.trim()) void s.setFolder(tab, picked.trim());
 	};
 
 	if (isPeer) {
 		const label = `${tab.peerName ?? "peer"} workspace`;
 		return (
-			<FooterTooltip menuOpen={false} tip={`Runs in ${tab.agent}'s workspace on ${tab.peerName ?? "peer"} (remote)`}>
+			<FooterTooltip menuOpen={false} tip={`Runs in ${agentName(tab.agent)}'s workspace on ${tab.peerName ?? "peer"} (remote)`}>
 				<TooltipTrigger
 					render={
 						<Button
@@ -357,7 +358,7 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 				collapseClass="@max-sm/footer:hidden"
 				label={folder ? baseName(folder) : "Agent workspace"}
 				aria-label={folder ? `Folder: ${folder}` : "Folder: Agent workspace"}
-				tip={folder ? `Works in ${tilde(folder)}` : `${tab.agent}'s own workspace (optional — click to attach a folder)`}
+				tip={folder ? `Works in ${tilde(folder)}` : `${agentName(tab.agent)}'s own workspace (optional — click to attach a folder)`}
 			/>
 			<DropdownMenuContent side="top" align="start" className="w-72">
 				<DropdownMenuGroup>

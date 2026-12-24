@@ -69,9 +69,9 @@ object PineNotifier {
 		val sessionLabel = displaySessionLabel(run.sessionTitle, run.session, includeMain = sameAgent)
 		return when {
 			sameAgent && sessionLabel.isNotBlank() -> sessionLabel
-			sameAgent -> run.agent
-			sessionLabel.isNotBlank() -> "${run.agent} · $sessionLabel"
-			else -> run.agent
+			sameAgent -> run.name
+			sessionLabel.isNotBlank() -> "${run.name} · $sessionLabel"
+			else -> run.name
 		}
 	}
 
@@ -123,7 +123,9 @@ object PineNotifier {
 		val alertId = payload.optString("id", "pine:${System.currentTimeMillis()}")
 		val groupId = payload.optString("groupId", "pine:main")
 		val agent = payload.optString("agent", "Pine").ifBlank { "Pine" }
-		val agentInitials = payload.optString("agentInitials", "").ifBlank { initialsOf(agent) }
+		// What the owner calls it is for the screen: a tap and an answer go by `agent`.
+		val agentName = payload.optString("agentName", "").ifBlank { agent }
+		val agentInitials = payload.optString("agentInitials", "").ifBlank { initialsOf(agentName) }
 		val accentColor = parseAccentColor(payload.optString("agentColor", ""), agent)
 		val session = payload.optString("session", "main")
 		val sessionTitle = payload.optString("sessionTitle", "")
@@ -150,8 +152,8 @@ object PineNotifier {
 		)
 		val headerTitle = when {
 			category == "test" -> title.ifBlank { "Pine" }
-			sessionLabel.isNotBlank() -> "$agent · $sessionLabel"
-			else -> agent
+			sessionLabel.isNotBlank() -> "$agentName · $sessionLabel"
+			else -> agentName
 		}
 
 		val night = isNightMode(context)
@@ -342,6 +344,7 @@ object PineNotifier {
 					notifId = notifId,
 					machineId = machineId,
 					agent = agent,
+					agentName = agentName,
 					session = session,
 					questionId = questionId,
 					label = if (choiceCount > 0) "Other…" else "Reply",
@@ -356,6 +359,7 @@ object PineNotifier {
 					notifId = notifId,
 					machineId = machineId,
 					agent = agent,
+					agentName = agentName,
 					session = session,
 					questionId = null,
 					label = "Reply",
@@ -416,6 +420,7 @@ object PineNotifier {
 
 	private data class LiveRunEntry(
 		val agent: String,
+		val name: String,
 		val agentInitials: String,
 		val agentColor: String,
 		val session: String,
@@ -434,10 +439,12 @@ object PineNotifier {
 		for (i in 0 until array.length()) {
 			val item = array.optJSONObject(i) ?: continue
 			val runAgent = item.optString("agent", "Pine").ifBlank { "Pine" }
+			val runName = item.optString("agentName", "").ifBlank { runAgent }
 			out.add(
 				LiveRunEntry(
 					agent = runAgent,
-					agentInitials = item.optString("agentInitials", "").ifBlank { initialsOf(runAgent) },
+					name = runName,
+					agentInitials = item.optString("agentInitials", "").ifBlank { initialsOf(runName) },
 					agentColor = item.optString("agentColor", ""),
 					session = item.optString("session", "main"),
 					sessionTitle = item.optString("sessionTitle", ""),
@@ -481,7 +488,9 @@ object PineNotifier {
 		if (!PushStore.liveActivitiesEnabled(context)) return
 
 		val agent = payload.optString("agent", "Pine").ifBlank { "Pine" }
-		val agentInitials = payload.optString("agentInitials", "").ifBlank { initialsOf(agent) }
+		// What the owner calls it is for the screen: a tap and an answer go by `agent`.
+		val agentName = payload.optString("agentName", "").ifBlank { agent }
+		val agentInitials = payload.optString("agentInitials", "").ifBlank { initialsOf(agentName) }
 		val session = payload.optString("session", "main")
 		val sessionTitle = payload.optString("sessionTitle", "")
 		val machineId = payload.optString("machineId", "")
@@ -502,6 +511,7 @@ object PineNotifier {
 			!promoted && quietCount > 0 -> listOf(
 				LiveRunEntry(
 					agent = agent,
+					name = agentName,
 					agentInitials = agentInitials,
 					agentColor = payload.optString("agentColor", ""),
 					session = session,
@@ -556,9 +566,9 @@ object PineNotifier {
 			val anyQuestion = status == "question" || runs.any { it.status == "question" }
 			val sameAgent = runs.isNotEmpty() && runs.all { it.agent == runs[0].agent }
 			val title = when {
-				sameAgent -> runs[0].agent
+				sameAgent -> runs[0].name
 				runs.isNotEmpty() -> {
-					val distinctAgents = runs.map { it.agent }.distinct()
+					val distinctAgents = runs.map { it.name }.distinct()
 					if (distinctAgents.size <= 3) distinctAgents.joinToString(" + ") else "Pine"
 				}
 				else -> "Pine"
@@ -625,14 +635,14 @@ object PineNotifier {
 			status == "approval" -> "Approve"
 			status == "question" -> "Question"
 			step >= 0 && total > 0 -> "$step/$total"
-			else -> agent.take(7)
+			else -> agentName.take(7)
 		}
 		val avatarBmp = buildAvatarBitmap(context, agentInitials, accentColor)
 
 		val notification = if (Build.VERSION.SDK_INT >= 36) {
 			buildApi36LiveUpdate(
 				context = context,
-				title = agent,
+				title = agentName,
 				subText = subText,
 				text = text,
 				shortChip = shortChip,
@@ -649,7 +659,7 @@ object PineNotifier {
 				.setSmallIcon(R.drawable.ic_stat_pine)
 				.setColor(accentColor)
 				.setLargeIcon(avatarBmp)
-				.setContentTitle(agent)
+				.setContentTitle(agentName)
 				.apply { if (subText.isNotBlank()) setSubText(subText) }
 				.setContentText(text)
 				.setOngoing(true)
@@ -696,7 +706,7 @@ object PineNotifier {
 			)
 			val dupAgent = entries.count { it.agent == run.agent } > 1
 			val runSessionLabel = displaySessionLabel(run.sessionTitle, run.session, includeMain = grouped && dupAgent)
-			val childTitle = if (runSessionLabel.isNotBlank()) "${run.agent} · $runSessionLabel" else run.agent
+			val childTitle = if (runSessionLabel.isNotBlank()) "${run.name} · $runSessionLabel" else run.name
 			val child = NotificationCompat.Builder(context, CHANNEL_LIVE)
 				.setSmallIcon(R.drawable.ic_stat_pine)
 				.setColor(runColor)
@@ -724,9 +734,9 @@ object PineNotifier {
 			val summaryId = stableId(summaryTag)
 			keepTags.add(summaryTag)
 			val summaryTitle = when {
-				sameAgent -> entries[0].agent
+				sameAgent -> entries[0].name
 				else -> {
-					val distinctAgents = entries.map { it.agent }.distinct()
+					val distinctAgents = entries.map { it.name }.distinct()
 					if (distinctAgents.size <= 3) distinctAgents.joinToString(" + ") else "Pine"
 				}
 			}
@@ -937,12 +947,13 @@ object PineNotifier {
 		notifId: Int,
 		machineId: String,
 		agent: String,
+		agentName: String,
 		session: String,
 		questionId: Int?,
 		label: String,
 	): NotificationCompat.Action {
 		val remoteInput = RemoteInput.Builder(KEY_QUICK_REPLY)
-			.setLabel(if (questionId != null) "Answer $agent…" else "Reply to $agent…")
+			.setLabel(if (questionId != null) "Answer $agentName…" else "Reply to $agentName…")
 			.build()
 		val intent = Intent(context, PineNotifyActionReceiver::class.java).apply {
 			action = if (questionId != null) PineNotifyActionReceiver.ACTION_QUESTION else PineNotifyActionReceiver.ACTION_REPLY

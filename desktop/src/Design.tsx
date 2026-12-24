@@ -91,6 +91,7 @@ import {
 	writeStoredPx,
 	ZOOM_BOUNDS,
 } from "./design/types.ts";
+import { agentName } from "./agent-names.ts";
 
 interface FrameConnection {
 	port: MessagePort;
@@ -2637,7 +2638,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			await refreshWorkspaces();
 			await store.openDesign(tab, res.workspace.slug, activeFileRef.current ?? res.workspace.frames[0]?.file, toScope);
 			store.flash(
-				toScope === "agent" ? `Moved "${res.workspace.name}" to ${agent} (all sessions)` : `Moved "${res.workspace.name}" to this session`,
+				toScope === "agent" ? `Moved "${res.workspace.name}" to ${agentName(agent)} (all sessions)` : `Moved "${res.workspace.name}" to this session`,
 				"good",
 				2400,
 			);
@@ -3026,7 +3027,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 						<UploadIcon className="size-6 text-primary" />
 						<p className="text-sm font-medium">Drop HTML or image files</p>
 						<p className="text-xs text-muted-foreground">
-							{workspace ? `Adds to "${workspace.name}"` : `Copies into ${agent}'s designs`}
+							{workspace ? `Adds to "${workspace.name}"` : `Copies into ${agentName(agent)}'s designs`}
 						</p>
 					</div>
 				</div>
@@ -3151,7 +3152,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 											) : null}
 											{agentWs.length ? (
 												<div className="flex flex-col gap-1.5">
-													<span className="text-center text-xs text-muted-foreground">Agent ({agent})</span>
+													<span className="text-center text-xs text-muted-foreground">Agent ({agentName(agent)})</span>
 													<div className="flex flex-wrap justify-center gap-1.5">
 														{agentWs.slice(0, 8).map((w) => (
 															<Button

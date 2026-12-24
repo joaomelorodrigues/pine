@@ -25,16 +25,17 @@ import { api, type BoardBrief, type BoardItem, type BoardProgress, type BoardVie
 import { store, type Tab, useModel } from "./model.ts";
 import { plural } from "./text.ts";
 import { useLoad } from "./use-load.ts";
+import { agentName } from "./agent-names.ts";
 
 const SUB = "flex min-h-9 flex-none flex-col justify-center gap-2 border-b border-line-soft px-2.5 py-1.5 text-sm text-muted-foreground";
 const PROGRESS_STYLE = "**:data-[slot=progress-track]:bg-foreground/15 **:data-[slot=progress-indicator]:rounded-full";
 
 /** A board as the owner calls it. */
-export const boardLabel = (b: BoardBrief) => (b.scope === "global" ? `${b.name} · all agents` : b.scope === "agent" ? `${b.name} · all of ${b.agent}'s conversations` : b.name || "This conversation");
+export const boardLabel = (b: BoardBrief) => (b.scope === "global" ? `${b.name} · all agents` : b.scope === "agent" ? `${b.name} · all of ${agentName(b.agent)}'s conversations` : b.name || "This conversation");
 
 /** Where a task stands, in a few words. */
 export function taskLine(t: BoardItem): string {
-	if (t.state === "taken") return t.sub ? `A sub-agent of ${t.holder ?? "the agent"} is working on it` : `${t.holder ?? "An agent"} is working on it`;
+	if (t.state === "taken") return t.sub ? `A sub-agent of ${t.holder ? agentName(t.holder) : "the agent"} is working on it` : `${t.holder ? agentName(t.holder) : "An agent"} is working on it`;
 	if (t.state === "open") return t.waits.length ? `Waiting for ${t.waits.map((w) => `#${w}`).join(", ")}` : "Open";
 	return t.state === "done" ? "Done" : t.state === "failed" ? "Failed" : "Waiting for an answer";
 }

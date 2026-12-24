@@ -26,6 +26,7 @@ import { SIDEBAR_LAYOUTS } from "./header.tsx";
 import { ProjectLine } from "./projects.tsx";
 import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, REVEAL_ACTION, ROW_ACTION, ROW_SLOT, rowsPick, UNDER_ACTIONS, WideSlot, ZoneAppearance, ZoneId, ZoneLayout } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
+import { agentName } from "../agent-names.ts";
 
 /**
  * What the Agents lens starts from its toolbar: a new conversation draft. With one agent shown it is with that agent;
@@ -39,7 +40,7 @@ export function AllNew() {
 			includePeers
 			render={<SidebarMenuButton data-lens-action="conversation" disabled={s.loadingWorkspace} className="w-8 flex-none" aria-label="New conversation" />}
 			label="New conversation with"
-			tooltip={(agent) => (agent ? `New conversation with ${agent}` : "New conversation: pick the agent")}
+			tooltip={(agent) => (agent ? `New conversation with ${agentName(agent)}` : "New conversation: pick the agent")}
 			kbd={shortcut("⌘T")}
 			onPick={(agent) => void s.openDraft({ agent })}
 		>
@@ -103,7 +104,7 @@ export function AllBody() {
 						)
 					}
 				>
-					{searching ? `No conversations match “${q}”.` : filtered ? "None matches the filters." : sole ? `What you say to ${sole.id} shows here, the newest first.` : "What you say to an agent shows here, the newest first."}
+					{searching ? `No conversations match “${q}”.` : filtered ? "None matches the filters." : sole ? `What you say to ${agentName(sole.id)} shows here, the newest first.` : "What you say to an agent shows here, the newest first."}
 				</LensEmpty>
 			) : (
 				<>
@@ -876,7 +877,7 @@ function NewZoneDropSlot() {
 function AgentEntryRows({ agent, entries }: { agent: string; entries: Entry[] }) {
 	const rows = threaded(entries.map((e) => e.c));
 	return (
-		<Listbox aria-label={`Conversations with ${agent}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
+		<Listbox aria-label={`Conversations with ${agentName(agent)}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
 			{rows.map(({ c, depth }, i) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} last={isLastAtDepth(rows, i)} hasChild={(rows[i + 1]?.depth ?? 0) > depth} />)}
 		</Listbox>
 	);
@@ -987,7 +988,7 @@ function ConversationNodes({ nodes, depth, ctx = {}, inZone = false }: { nodes: 
 				if (node.kind === "agent") {
 					return (
 						<LensSection key={node.key} nested={nested} inZone={zoneRoot} name={node.key} agent={node.agent} folder={ctx.folder} label={<AgentLabel id={node.agent} status={s.entriesTileStatus(node.entries)} />} standing={s.entriesStanding(node.entries)} statusSessions={node.entries.map((e) => e.c.session)}>
-							{bodyOf(node, `Conversations with ${node.agent}`, { ...ctx, agent: node.agent })}
+							{bodyOf(node, `Conversations with ${agentName(node.agent)}`, { ...ctx, agent: node.agent })}
 						</LensSection>
 					);
 				}

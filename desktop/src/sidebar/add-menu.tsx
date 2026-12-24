@@ -11,6 +11,7 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import type { MenuEntry } from "@/components/page-menu";
 import type { AgentInfo } from "../api.ts";
 import { store } from "../model.ts";
+import { agentName } from "../agent-names.ts";
 
 /** Remote peer agents in the side bar's scope (picked ones, or every paired peer's remote agents for All agents). */
 const scopedPeerAgents = (): AgentInfo[] => {
@@ -38,7 +39,7 @@ export function AgentItems({ agents = store.agentsActivityFirst(), onPick }: { a
 			{agents.map((a) => (
 				<DropdownMenuItem key={a.id} data-agent={a.id} onClick={() => onPick(a.id)}>
 					<AgentAvatar agent={a} size="xs" />
-					<span className="min-w-0 flex-1 truncate">{a.id}</span>
+					<span className="min-w-0 flex-1 truncate">{agentName(a.id)}</span>
 				</DropdownMenuItem>
 			))}
 		</>
@@ -53,7 +54,7 @@ function PeerAgentItems({ agents, onPick }: { agents: AgentInfo[]; onPick: (agen
 				return (
 					<DropdownMenuItem key={a.id} data-agent={a.id} onClick={() => onPick(a.id)}>
 						<AgentAvatar agent={a} size="xs" />
-						<span className="min-w-0 flex-1 truncate">{a.id}</span>
+						<span className="min-w-0 flex-1 truncate">{agentName(a.id)}</span>
 						{entry ? (
 							<span
 								aria-label={entry.online ? "Online" : "Offline"}
@@ -68,7 +69,7 @@ function PeerAgentItems({ agents, onPick }: { agents: AgentInfo[]; onPick: (agen
 }
 
 /** The same agents as the entries of a submenu of a right click's menu (`MenuEntry.items`), their ids under `prefix`. */
-export const agentEntries = (prefix: string): MenuEntry[] => store.agentsActivityFirst().map((a) => ({ id: `${prefix}${a.id}`, label: a.id }));
+export const agentEntries = (prefix: string): MenuEntry[] => store.agentsActivityFirst().map((a) => ({ id: `${prefix}${a.id}`, label: agentName(a.id) }));
 
 /**
  * A button that starts something with an agent (`render`: a side-bar button or a line's action, `children` its

@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { plural } from "../text.ts";
+import { agentName } from "../agent-names.ts";
 
 /**
  * Compact pill beside an agent's name when it has active event subscriptions or schedules: shows a
@@ -31,7 +32,7 @@ export function SubscriptionPill({
 	if (count > 0) parts.push(plural(count, "event subscription"));
 	if (schedules > 0) parts.push(plural(schedules, "schedule"));
 	const what = parts.join(" and ") || plural(count, "event subscription");
-	const label = paused ? `Resume ${agent}'s ${what}` : `Pause ${agent}'s ${what}`;
+	const label = paused ? `Resume ${agentName(agent)}'s ${what}` : `Pause ${agentName(agent)}'s ${what}`;
 	return (
 		<HoverTooltip>
 			<TooltipTrigger

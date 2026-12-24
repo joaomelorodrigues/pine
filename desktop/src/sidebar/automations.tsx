@@ -14,6 +14,7 @@ import { useLoad } from "../use-load.ts";
 import { AddButton, AddMenu, oneAgent } from "./add-menu.tsx";
 import { ConversationsSkeleton, EntryRows, LensEmpty, LensRow, type MenuPoint } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
+import { agentName } from "../agent-names.ts";
 
 const SOURCE_ICON: Record<string, LucideIcon> = {
 	telegram: SendIcon,
@@ -285,7 +286,7 @@ function AutomationsBodyLoaded() {
 						)
 					}
 				>
-					{searching ? `No automations match “${q}”.` : filtered ? "No source has an error right now." : sole ? `${sole.id} has no sources, schedules or routes yet.` : "None of the picked agents has sources, schedules or routes yet."}
+					{searching ? `No automations match “${q}”.` : filtered ? "No source has an error right now." : sole ? `${agentName(sole.id)} has no sources, schedules or routes yet.` : "None of the picked agents has sources, schedules or routes yet."}
 				</LensEmpty>
 			)}
 			{sections.map((section) => renderSection(section))}

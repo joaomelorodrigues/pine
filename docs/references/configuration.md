@@ -177,6 +177,7 @@ Every key is optional (`{}` is valid). Dotted keys are nested objects. Edit via 
 | Key | Default | Meaning |
 |---|---|---|
 | `description` | `""` | Fallback summary shown to other agents when `workspace/AGENTS.md` has no non-heading opening paragraph. |
+| `name` | none | What the agent is called on screen in place of its id: one line of up to 40 characters with a letter, digit or emoji; no control or invisible characters, `<`, `>`, `"` or backticks. Folders, addresses, routes and commands keep the id. |
 | `color` | none | Pine app avatar color (`#rrggbb`, stored lowercase). |
 | `initials` | none | Pine app avatar text replacing the initial: 1–2 graphemes (letters, digits, or emoji; no whitespace/control chars; max 32 code units), kept as written. |
 | `scroll` | `top` | Pine app message scroll: `top` (moves sent message to top) or `follow` (pins to bottom). |

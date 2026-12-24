@@ -23,6 +23,7 @@ import { AgentLineActions, FoldLine } from "./section.tsx";
 import { agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
 import { DROP_TARGET, useDrop } from "./drag.ts";
 import { agentRail, conversationItems, conversationPicked, ConversationRow, ConversationsSkeleton, isLastAtDepth, PAIR_ROOM, rowSlot, rowsPick, SubtaskRow, treeRail, useSidebarLayout, WideSlot, ZoneId } from "./rows.tsx";
+import { agentName } from "../agent-names.ts";
 
 /** An agent's ephemeral sessions (`_t...`), always placed last underneath its other conversations. */
 export function EphemeralGroup({ agent, rows, sectionKey }: { agent: string; rows: Threaded[]; sectionKey?: string }) {
@@ -52,7 +53,7 @@ export function EphemeralGroup({ agent, rows, sectionKey }: { agent: string; row
 			</SidebarMenu>
 			<CollapsibleContent className={(wide ? agentRail : treeRail)(layout, true)}>
 				<WideSlot value={false}>
-					<Listbox aria-label={`Ephemeral conversations with ${agent}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
+					<Listbox aria-label={`Ephemeral conversations with ${agentName(agent)}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
 						{rows.map(({ c, depth }, i) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} last={isLastAtDepth(rows, i)} hasChild={(rows[i + 1]?.depth ?? 0) > depth} />)}
 					</Listbox>
 				</WideSlot>
@@ -77,14 +78,14 @@ function Conversations({ a }: { a: AgentInfo }) {
 		<>
 			{head.length ? (
 				<div data-slot="own-conversation" {...ownDrop} className={DROP_TARGET}>
-					<Listbox aria-label={`${a.id}'s own conversation`} className="outline-none" {...LISTBOX} {...pick} render={<SidebarMenu />}>
+					<Listbox aria-label={`${agentName(a.id)}'s own conversation`} className="outline-none" {...LISTBOX} {...pick} render={<SidebarMenu />}>
 						{head.map(({ c, depth }, i) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} last={isLastAtDepth(head, i)} hasChild={(head[i + 1]?.depth ?? 0) > depth} />)}
 					</Listbox>
 				</div>
 			) : null}
 			{rest.length ? (
 				<div data-slot="loose-conversations" {...looseDrop} className={DROP_TARGET}>
-					<Listbox aria-label={`Conversations with ${a.id}`} className="outline-none" {...LISTBOX} {...pick} render={<SidebarMenu />}>
+					<Listbox aria-label={`Conversations with ${agentName(a.id)}`} className="outline-none" {...LISTBOX} {...pick} render={<SidebarMenu />}>
 						{rest.map(({ c, depth }, i) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} last={isLastAtDepth(rest, i)} hasChild={(rest[i + 1]?.depth ?? 0) > depth} />)}
 					</Listbox>
 				</div>
@@ -160,7 +161,7 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 	) : null;
 	const label = (
 		<span data-slot="agent-label" className="flex min-w-0 flex-1 items-center gap-1.5">
-			<span data-slot="agent-name" className="min-w-0 flex-initial truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground">{a.id}</span>
+			<span data-slot="agent-name" className="min-w-0 flex-initial truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground">{agentName(a.id)}</span>
 			{liveMark}
 			{!only && !searching ? (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />) : null}
 			{what ? <span className="min-w-0 flex-1 truncate text-xs text-sidebar-section/70">{what}</span> : null}
@@ -173,7 +174,7 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 				{editing === "rename" ? (
 					<div className="flex h-8 items-center gap-2 px-2">
 						<AgentAvatar agent={a} size="sm" />
-						<AgentNameInput id={a.id} className="h-7" onDone={(to) => (s.doneEditingAgent(), to && void s.renameAgent(a.id, to))} />
+						<AgentNameInput id={a.id} agents={s.agents} className="h-7" onDone={(name) => (s.doneEditingAgent(), name !== undefined && void s.nameAgent(a.id, name))} />
 					</div>
 				) : (
 					<>
@@ -207,7 +208,7 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 										onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}
 									>
 										<AgentAvatar agent={a} size="sm">{avatarBadges}</AgentAvatar>
-										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{a.id}</span>
+										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{agentName(a.id)}</span>
 										{liveMark}
 									</button>
 								) : (
@@ -217,12 +218,12 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 												type="button"
 												data-slot="agent-line"
 												className="flex min-w-0 shrink items-center gap-1.5 outline-hidden after:absolute after:inset-0 after:content-[''] [&_svg]:size-4 [&_svg]:shrink-0"
-												title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}${liveTitle}`}
+												title={`${agentName(a.id)}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}${liveTitle}`}
 											/>
 										}
 									>
 										<AgentAvatar agent={a} size="sm" className="mr-0.5">{avatarBadges}</AgentAvatar>
-										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{a.id}</span>
+										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{agentName(a.id)}</span>
 										{liveMark}
 										{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
 									</CollapsibleTrigger>
@@ -238,7 +239,7 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 								{only.tasks ? <span data-slot="row-time" className="flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}
 							</SidebarMenuButton>
 						) : (
-							<CollapsibleTrigger render={<SidebarMenuButton data-slot="agent-line" className={cn("group/tile overflow-visible", PAIR_ROOM)} title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}${liveTitle}`} />}>
+							<CollapsibleTrigger render={<SidebarMenuButton data-slot="agent-line" className={cn("group/tile overflow-visible", PAIR_ROOM)} title={`${agentName(a.id)}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}${liveTitle}`} />}>
 								<AgentAvatar agent={a} size="sm">{avatarBadges}</AgentAvatar>
 								{label}
 							</CollapsibleTrigger>
@@ -256,7 +257,7 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 				{line}
 				{subs.length ? (
 					<div className={agentRail(layout, true, true)}>
-						<Listbox aria-label={`Running sub-tasks of ${a.id}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
+						<Listbox aria-label={`Running sub-tasks of ${agentName(a.id)}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
 							{subs.map((sub) => <SubtaskRow key={sub.task} sub={sub} />)}
 						</Listbox>
 					</div>

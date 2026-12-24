@@ -31,6 +31,7 @@ import { approvalHeadline, resolveApprovalDetails } from "./approval-view.ts";
 import { type ComposerDockItem, type Tab, store, useModel } from "./model.ts";
 import { questionAnswerSummary, questionNumbers } from "./questions.ts";
 import { oneLine, plural } from "./text.ts";
+import { agentName } from "./agent-names.ts";
 
 /** Maximum rows shown at once in a multi-item Accordion Rail before folding extras behind "+N more waiting". */
 const MAX_VISIBLE_ROWS = 3;
@@ -192,7 +193,7 @@ export function ComposerRailView({
 			const q = items[0].questions;
 			return (
 				<FoldedQuestionBar
-					from={`${q.agent} asks`}
+					from={`${agentName(q.agent)} asks`}
 					questions={q.asked}
 					onExpand={() => onFold(false)}
 				/>
@@ -202,7 +203,7 @@ export function ComposerRailView({
 			const req = items[0].req;
 			return (
 				<FoldedQuestionBar
-					from={`${req.agent} asks`}
+					from={`${agentName(req.agent)} asks`}
 					questions={[{ question: req.summary, options: (req.choices ?? []).map((label) => ({ label })) }]}
 					onExpand={() => onFold(false)}
 				/>
@@ -267,7 +268,7 @@ export function ComposerRailView({
 									key={`${q.task}:${q.draft?.nonce ?? 0}`}
 									questions={q.asked}
 									numbers={q.numbers}
-									from={`${q.agent} asks`}
+									from={`${agentName(q.agent)} asks`}
 									outside={q.outside}
 									autoFocus={
 										isActive &&
@@ -280,7 +281,7 @@ export function ComposerRailView({
 									fold={
 										hideFold ? undefined : (
 											<FoldButton
-												label={`Hide ${q.agent}'s ${q.asked.length > 1 ? "questions" : "question"}`}
+												label={`Hide ${agentName(q.agent)}'s ${q.asked.length > 1 ? "questions" : "question"}`}
 												onClick={() => onFold(true)}
 											/>
 										)
@@ -305,10 +306,10 @@ export function ComposerRailView({
 								<QuestionCard
 									key={req.id}
 									question={req.summary}
-									from={`${req.agent} asks`}
+									from={`${agentName(req.agent)} asks`}
 									options={options}
 									autoFocus={isActive && keyboardFree() && options.length > 0}
-									fold={hideFold ? undefined : <FoldButton label={`Hide ${req.agent}'s question`} onClick={() => onFold(true)} />}
+									fold={hideFold ? undefined : <FoldButton label={`Hide ${agentName(req.agent)}'s question`} onClick={() => onFold(true)} />}
 									onAnswer={(picked) => onAnswerChoice?.(req, picked)}
 									onNoAnswer={() => onDecide?.(req.id, false)}
 								/>
@@ -457,7 +458,7 @@ export function ComposerRailView({
 														key={`${q.task}:${q.draft?.nonce ?? 0}`}
 														questions={q.asked}
 														numbers={q.numbers}
-														from={`${q.agent} asks`}
+														from={`${agentName(q.agent)} asks`}
 														outside={q.outside}
 														autoFocus={
 															isActive &&
@@ -480,7 +481,7 @@ export function ComposerRailView({
 													<QuestionCard
 														key={req.id}
 														question={req.summary}
-														from={`${req.agent} asks`}
+														from={`${agentName(req.agent)} asks`}
 														options={(req.choices ?? []).map((l) => ({ label: l }))}
 														autoFocus={isActive && keyboardFree() && Boolean(req.choices?.length)}
 														onAnswer={(picked) => onAnswerChoice?.(req, picked)}
@@ -543,20 +544,20 @@ function dockShellMeta(items: ReadonlyArray<RailEntry>): {
 			asked.length > 1
 				? `${idx + 1}/${asked.length}${active?.header ? ` · ${active.header}` : ""}`
 				: active?.header;
-		title = active ? oneLine(active.question) : `${agent} asks`;
-		label = asked.length > 1 ? `${agent} asks · ${idx + 1}/${asked.length}` : `${agent} asks`;
+		title = active ? oneLine(active.question) : `${agentName(agent)} asks`;
+		label = asked.length > 1 ? `${agentName(agent)} asks · ${idx + 1}/${asked.length}` : `${agentName(agent)} asks`;
 		toggleLabel = {
-			collapse: `Hide ${agent}'s ${asked.length > 1 ? "questions" : "question"}`,
-			expand: `Show ${agent}'s ${asked.length > 1 ? "questions" : "question"}`,
+			collapse: `Hide ${agentName(agent)}'s ${asked.length > 1 ? "questions" : "question"}`,
+			expand: `Show ${agentName(agent)}'s ${asked.length > 1 ? "questions" : "question"}`,
 		};
 	} else if (items.length === 1 && first?.kind === "choice" && first.req) {
 		icon = <MessageCircleQuestionIcon className="size-3.5 shrink-0 text-primary" />;
 		badge = "choice";
 		title = oneLine(first.req.summary);
-		label = `${first.req.agent} asks`;
+		label = `${agentName(first.req.agent)} asks`;
 		toggleLabel = {
-			collapse: `Hide ${first.req.agent}'s question`,
-			expand: `Show ${first.req.agent}'s question`,
+			collapse: `Hide ${agentName(first.req.agent)}'s question`,
+			expand: `Show ${agentName(first.req.agent)}'s question`,
 		};
 	} else if (items.length === 1 && first?.req) {
 		const isToken = first.kind === "token";
@@ -567,7 +568,7 @@ function dockShellMeta(items: ReadonlyArray<RailEntry>): {
 		);
 		badge = first.req.tool;
 		title = approvalRowLabel(first.req);
-		label = isToken ? `${first.req.agent} · secret` : `${first.req.agent} · approval`;
+		label = isToken ? `${agentName(first.req.agent)} · secret` : `${agentName(first.req.agent)} · approval`;
 		toggleLabel = isToken
 			? { collapse: "Hide secret input", expand: "Show secret input" }
 			: { collapse: "Hide approval", expand: "Show approval" };

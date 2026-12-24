@@ -36,6 +36,7 @@ import { AGENT_COLORS } from "./theme.ts";
 import { type Holdings, happeningsOf, knownTarget, talkHappenings, viewStateOf } from "./view-state.ts";
 import { colorFor, ENDED, type From, fromText, type Job, World } from "./view-world.ts";
 import { count, shortcut } from "./text.ts";
+import { agentName } from "./agent-names.ts";
 
 
 const NARROW_TO_WIDE = ["manual", "plan", "safe", "auto", "bypass"];
@@ -314,7 +315,7 @@ function Marks({ j }: { j: Job }) {
 					<TooltipTrigger render={<span className="flex-none text-warn" />}>
 						<ShieldIcon className="size-3 shrink-0" aria-label={`limited to ${mode} mode`} />
 					</TooltipTrigger>
-					<TooltipContent>Limited to {mode} mode because the task was delegated from work in that mode. By default, {j.agent} works in {own}</TooltipContent>
+					<TooltipContent>Limited to {mode} mode because the task was delegated from work in that mode. By default, {agentName(j.agent)} works in {own}</TooltipContent>
 				</HoverTooltip>
 			) : null}
 			{outside ? (
@@ -595,7 +596,7 @@ function NeedsYou({ pick }: { pick: (s: Sel) => void }) {
 						<ItemTitle className="w-full min-w-0">
 							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, main: store.agent(j.agent)?.main }} size="xs" />
 							<button type="button" className="truncate text-start" onClick={() => pick({ k: "job", id: j.id })}>
-								<b>{j.agent}</b> asks you: {j.ask!.summary}
+								<b>{agentName(j.agent)}</b> asks you: {j.ask!.summary}
 							</button>
 						</ItemTitle>
 					</ItemContent>
@@ -610,7 +611,7 @@ function NeedsYou({ pick }: { pick: (s: Sel) => void }) {
 						<ItemTitle className="w-full min-w-0">
 							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, main: store.agent(j.agent)?.main }} size="xs" />
 							<button type="button" className="truncate text-start" onClick={() => pick({ k: "job", id: j.id })}>
-								<b>{j.agent}</b> asks you {j.questions === 1 ? "a question" : `${j.questions} questions`}
+								<b>{agentName(j.agent)}</b> asks you {j.questions === 1 ? "a question" : `${j.questions} questions`}
 							</button>
 						</ItemTitle>
 					</ItemContent>
@@ -706,7 +707,7 @@ function AgentDetailLive({ id, now, pick }: { id: string; now: number; pick: (s:
 		<>
 			<div className="flex items-center gap-2">
 				<AgentAvatar agent={{ id, color: colorOf(id), initials: store.agent(id)?.initials, main: store.agent(id)?.main }} size="sm" />
-				<span className="min-w-0 text-sm font-medium">{id}</span>
+				<span className="min-w-0 text-sm font-medium">{agentName(id)}</span>
 				{a.main ? <Badge variant="secondary">main</Badge> : null}
 				<ModeBadge mode={a.mode} />
 				<span className="min-w-0 flex-1" />
@@ -859,14 +860,14 @@ function JobDetail({ j, now, pick }: { j: Job; now: number; pick: (s: Sel) => vo
 			</div>
 			<dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 select-text">
 				<dt className="text-muted-foreground">Agent</dt>
-				<dd><button type="button" className="hover:underline" onClick={() => pick({ k: "agent", id: j.agent })}>{j.agent}</button>{j.kind === "subagent" ? ", a sub-agent" : ""}</dd>
+				<dd><button type="button" className="hover:underline" onClick={() => pick({ k: "agent", id: j.agent })}>{agentName(j.agent)}</button>{j.kind === "subagent" ? ", a sub-agent" : ""}</dd>
 				<dt className="text-muted-foreground">Came from</dt>
-				<dd className="flex items-start gap-1.5"><span className="flex h-5 shrink-0 items-center"><FromIcon from={j.from} /></span><span className="min-w-0">{fromText(j.from)}{parent ? <> · <button type="button" className="hover:underline" onClick={() => pick({ k: "job", id: parent.id })}>{parent.agent}'s work</button></> : null}</span></dd>
+				<dd className="flex items-start gap-1.5"><span className="flex h-5 shrink-0 items-center"><FromIcon from={j.from} /></span><span className="min-w-0">{fromText(j.from)}{parent ? <> · <button type="button" className="hover:underline" onClick={() => pick({ k: "job", id: parent.id })}>{agentName(parent.agent)}'s work</button></> : null}</span></dd>
 				<dt className="text-muted-foreground">Now</dt>
 				<dd className={cn("flex items-start gap-1.5", j.doing === "asking" && "text-warn")}><span className="flex h-5 shrink-0 items-center"><DoingIcon j={j} /></span><span className="min-w-0">{doingText(j, w)}{j.subject ? <> <span className="text-muted-foreground">{j.subject}</span></> : null}</span></dd>
 				{j.ask ? <><dt className="text-muted-foreground">Question for you</dt><dd className="flex flex-wrap items-start gap-2"><span className="min-w-0 flex-1 basis-32">{j.ask.summary}</span><Button size="xs" onClick={() => store.ask(j.ask!.id)}>Answer</Button></dd></> : null}
 				<dt className="text-muted-foreground">Mode</dt>
-				<dd>{mode ?? own ?? "?"}{mode && own && mode !== own && stricter(mode, own) ? ` (limited: ${j.agent} works in ${own} by default)` : ""}</dd>
+				<dd>{mode ?? own ?? "?"}{mode && own && mode !== own && stricter(mode, own) ? ` (limited: ${agentName(j.agent)} works in ${own} by default)` : ""}</dd>
 				{j.model || j.thinking ? (
 					<>
 						<dt className="text-muted-foreground">Model</dt>

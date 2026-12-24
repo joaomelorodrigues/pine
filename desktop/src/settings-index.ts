@@ -8,6 +8,7 @@
 import type { AgentInfo, Extension, McpServer, ModelServer, Provider, Route, Schedule, Setting, Skill, SourceInfo } from "./api.ts";
 import { providerName, providerWords } from "./providers.ts";
 import { fuzzy } from "./text.ts";
+import { agentName } from "./agent-names.ts";
 
 /** Where a found thing is: a page of Settings, an optional sub-tab, an agent's page, and the element in it. */
 export interface Place {
@@ -194,6 +195,7 @@ export const AGENT_PLACES: Array<{ id: string; tab: string; path: string; title:
 	{ id: "notify", tab: "overview", path: "Overview", title: "Notifications", about: "Send a desktop notification when this agent finishes, stops, or needs your input while Pine is in the background.", words: "notify mute silence alert banner sound quiet autonomous" },
 	{ id: "conversations", tab: "overview", path: "Overview", title: "Conversations and workspace", about: "View this agent's chats and open its workspace folder.", words: "workspace folder files chats" },
 	{ id: "designs", tab: "overview", path: "Overview", title: "Designs", about: "View or clear this agent's saved design workspaces.", words: "designs artboard canvas clear folder" },
+	{ id: "id", tab: "overview", path: "Overview", title: "Agent id", about: "The name of this agent's folder, addresses and commands.", words: "rename id folder command" },
 	{ id: "remove", tab: "overview", path: "Overview", title: "Remove this agent", about: "Delete this agent along with its chats, skills, sources, schedules, and routes.", words: "delete", main: false },
 	{ id: "instructions", tab: "instructions", path: "Instructions", title: "Instructions", about: "Edit the instruction and memory files this agent reads before replying.", words: "AGENTS.md SOUL.md TOOLS.md MEMORY.md prompt files" },
 	{ id: "network", tab: "permissions", path: "Permissions", title: "Network for shell commands", about: "Let shell commands reach the internet in safe or manual mode.", words: "internet offline" },
@@ -227,7 +229,7 @@ export interface Lists {
 	machines?: Array<{ host: string; name: string }>;
 }
 
-const where = (scope: string, session?: string) => (scope === "global" ? "all agents" : session ? `${scope}, one conversation` : scope);
+const where = (scope: string, session?: string) => (scope === "global" ? "all agents" : session ? `${agentName(scope)}, one conversation` : agentName(scope));
 
 /** Every entry for this state: the places that are there, then what pine has. */
 export function entries(shown: Shown, lists: Lists): Entry[] {
@@ -259,7 +261,7 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 		});
 	}
 	for (const a of lists.agents ?? []) {
-		add({ id: `agent:${a.id}`, title: a.id, path: [LABELS.agents], about: a.description || undefined, words: `agent ${a.main ? "main administers" : ""}`, place: { section: "agents", agent: a.id } });
+		add({ id: `agent:${a.id}`, title: agentName(a.id), path: [LABELS.agents], about: a.description || undefined, words: `agent ${a.id} ${a.main ? "main administers" : ""}`, place: { section: "agents", agent: a.id } });
 		for (const f of AGENT_PLACES) {
 			if (f.main !== false || !a.main) {
 				add({

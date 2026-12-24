@@ -28,6 +28,7 @@ import { endDrag, startDrag } from "./drag.ts";
 import { isUntrustedSession } from "../../../src/references.ts";
 import { GitCounts, gitTitle, hasGitCounts } from "./git.tsx";
 import { nest } from "./rails.ts";
+import { agentName } from "../agent-names.ts";
 
 export { AGENT_RAIL, AGENT_RAIL_CURVED, AGENT_RAIL_CURVED_SM, agentRail, isLastAtDepth, nest, TREE_RAIL, TREE_RAIL_CURVED, treeRail } from "./rails.ts";
 
@@ -174,7 +175,7 @@ async function zonePicked(items: Array<{ agent: string; session: string }>, pick
 }
 
 /** The agents a conversation can be handed to, as the entries of a menu's submenu: every agent but the one it is with (`but`). */
-const otherAgents = (but?: string): MenuEntry[] => store.agents.filter((a) => a.id !== but).map((a) => ({ id: `agent:${a.id}`, label: a.id }));
+const otherAgents = (but?: string): MenuEntry[] => store.agents.filter((a) => a.id !== but).map((a) => ({ id: `agent:${a.id}`, label: agentName(a.id) }));
 
 /**
  * What the right click (and More) of a row offers while it is one of several selected: the row's own menu in the same
@@ -350,7 +351,7 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 	}
 	if (picked === "archive") await s.archiveMany([{ agent, session: c.session }], !s.isArchived(agent, c.session));
 	if (picked === "remove") {
-		const sure = await s.pick({ title: `Remove the conversation ${s.titleOf(agent, c.session)} with ${agent}?`, items: [{ value: "yes", label: "Remove permanently", about: "This deletes the messages, the permissions you gave the agent here, the conversation's subscriptions, and anything set up only for this conversation.", tone: "bad" }, { value: "no", label: "Cancel" }] });
+		const sure = await s.pick({ title: `Remove the conversation ${s.titleOf(agent, c.session)} with ${agentName(agent)}?`, items: [{ value: "yes", label: "Remove permanently", about: "This deletes the messages, the permissions you gave the agent here, the conversation's subscriptions, and anything set up only for this conversation.", tone: "bad" }, { value: "no", label: "Cancel" }] });
 		if (sure === "yes") await s.removeConversation(agent, c.session);
 	}
 }
@@ -402,9 +403,9 @@ export function SubtaskRow({ sub, depth = 0, last = true, layout }: { sub: Activ
 	const elapsed = useElapsed(sub.started);
 	const other = sub.agent !== sub.origin.agent;
 	const label = sub.label || `${childKind(sub.kind)} #${sub.task}`;
-	const title = other ? `${sub.agent} · ${label}` : label;
+	const title = other ? `${agentName(sub.agent)} · ${label}` : label;
 	const spec = [sub.model, sub.thinking ? `reasoning ${sub.thinking}` : ""].filter(Boolean).join(" · ");
-	const tip = [`${sub.agent} · ${childKind(sub.kind)} #${sub.task}${sub.label ? `: ${sub.label}` : ""}`, spec].filter(Boolean).join("\n");
+	const tip = [`${agentName(sub.agent)} · ${childKind(sub.kind)} #${sub.task}${sub.label ? `: ${sub.label}` : ""}`, spec].filter(Boolean).join("\n");
 	return (
 		<SidebarMenuItem role="none" className={nest(depth, effectiveLayout, last, true, wide)} data-subtask={sub.task} data-origin-agent={sub.origin.agent} data-origin-session={sub.origin.session}>
 			<SidebarMenuButton
@@ -601,9 +602,9 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				onDragEnd={endDrag}
 			>
 				{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
-				<SidebarMenuButton isActive={on} aria-description={gitSummary || undefined} data-preview-trigger="sidebar" data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={canHover && s.hoverPreviews ? undefined : `${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
+				<SidebarMenuButton isActive={on} aria-description={gitSummary || undefined} data-preview-trigger="sidebar" data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={canHover && s.hoverPreviews ? undefined : `${agentName(agent)} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
 					{mark}
-					{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className="hidden max-md:flex [@media(hover:none)]:flex" aria-label={agent} /> : null}
+					{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className="hidden max-md:flex [@media(hover:none)]:flex" aria-label={agentName(agent)} /> : null}
 					<span className="@container/details flex min-w-0 flex-1 items-center gap-2">
 						<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", mutedRow && "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground")}><Title agent={agent} session={c.session} /></span>
 						{shareLive > 0 ? (
@@ -670,7 +671,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				{time || showAgent ? (
 					<SidebarMenuBadge className="gap-2">
 						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !elapsed && !queued && mutedRow && "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
-						{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
+						{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agentName(agent)} /> : null}
 					</SidebarMenuBadge>
 				) : null}
 				{/* The row's menu as a button: a stop of its own after the row (Tab from the list), shown with the pointer or the keyboard on the row; its keys are not the list's. */}

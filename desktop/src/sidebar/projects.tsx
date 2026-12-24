@@ -17,6 +17,7 @@ import { endDrag, startDrag } from "./drag.ts";
 import { FolderGitChip, gitTitle } from "./git.tsx";
 import { agentRail, EntryRows, PAIR_ROOM, ROW_ACTION, RowMore, rowSlot, treeRail, useSidebarLayout, WideSlot, ZoneAppearance, ZoneId } from "./rows.tsx";
 import { FoldLine, LensSection } from "./section.tsx";
+import { agentName } from "../agent-names.ts";
 
 /**
  * A folder in the list by folder, drawn as an agent's line is in the list by agent: the line folds what is under it
@@ -144,7 +145,7 @@ export function ProjectLine({ project, sectionKey, agent, children }: { project:
 						agent={agent}
 						render={<SidebarMenuAction className={ROW_ACTION} data-project-action="new" aria-label={`New conversation in ${name}`} />}
 						label={`New conversation in ${name} with`}
-						tooltip={(who) => (who ? `New conversation in ${name}, with ${who}` : `New conversation in ${name}: pick the agent`)}
+						tooltip={(who) => (who ? `New conversation in ${name}, with ${agentName(who)}` : `New conversation in ${name}: pick the agent`)}
 						onPick={(who) => void start(who)}
 					>
 						<PlusIcon />

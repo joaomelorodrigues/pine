@@ -14,6 +14,7 @@ import { useLoad } from "../use-load.ts";
 import { AddButton, AddMenu } from "./add-menu.tsx";
 import { ConversationsSkeleton, LensEmpty, LensRow, type MenuPoint } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
+import { agentName } from "../agent-names.ts";
 
 /** Last loaded work snapshot per host, so switching lenses back renders immediately while refreshing. */
 let cached: { host: string; data: WorkLists } | undefined;
@@ -155,7 +156,7 @@ function WorkBodyLoaded() {
 			return;
 		}
 		if (picked === "clear") {
-			const sure = await s.pick({ title: `Clear ${kind} for ${item.agent}?`, items: [{ value: "yes", label: `Clear ${kind}`, tone: "bad" }, { value: "no", label: "Cancel" }] });
+			const sure = await s.pick({ title: `Clear ${kind} for ${agentName(item.agent)}?`, items: [{ value: "yes", label: `Clear ${kind}`, tone: "bad" }, { value: "no", label: "Cancel" }] });
 			if (sure === "yes" && (await s.attempt(() => act("clear")))) WORK.touch();
 		}
 	};
@@ -194,7 +195,7 @@ function WorkBodyLoaded() {
 			const current = t.items.find((i) => i.status === "in_progress") ?? t.items.find((i) => i.status === "pending");
 			const title = s.titleOf(t.agent, t.session);
 			const stepText = current ? oneLine(current.text) : "all done";
-			const sub = showOwner ? `${t.agent} · ${stepText}` : stepText;
+			const sub = showOwner ? `${agentName(t.agent)} · ${stepText}` : stepText;
 			return (
 				<LensRow
 					key={workKey(w)}
@@ -203,7 +204,7 @@ function WorkBodyLoaded() {
 					title={title}
 					sub={sub}
 					icon={ListChecksIcon}
-					about={`${t.agent} · ${title}\n${todosPreview(t)}`}
+					about={`${agentName(t.agent)} · ${title}\n${todosPreview(t)}`}
 					trail={`${done}/${t.items.length}`}
 					standing={standing}
 					onOpen={() => void s.openTab(t.agent, t.session, true, true, undefined, false, true)}
@@ -300,7 +301,7 @@ function WorkBodyLoaded() {
 						)
 					}
 				>
-					{searching ? `No work matches “${q}”.` : filtered ? (view.filters.includes("needs") ? "Nothing needs your attention right now." : "No active work right now.") : sole ? `${sole.id} has no boards, step lists, goals or swarms yet.` : "None of the picked agents has boards, step lists, goals or swarms yet."}
+					{searching ? `No work matches “${q}”.` : filtered ? (view.filters.includes("needs") ? "Nothing needs your attention right now." : "No active work right now.") : sole ? `${agentName(sole.id)} has no boards, step lists, goals or swarms yet.` : "None of the picked agents has boards, step lists, goals or swarms yet."}
 				</LensEmpty>
 			)}
 			{sections.map((section) => renderSection(section))}

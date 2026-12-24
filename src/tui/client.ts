@@ -109,6 +109,8 @@ export interface GoalInfo {
 
 export interface AgentInfo {
 	id: string;
+	/** What it is called on screen, where that is not its id. */
+	name?: string;
 	main: boolean;
 	description: string;
 	workspace: string;

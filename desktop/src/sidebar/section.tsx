@@ -15,6 +15,7 @@ import { store } from "../model.ts";
 import { useStatusIndicator } from "../status-visibility.tsx";
 import { agentMenu } from "./agent-menu.ts";
 import { type MenuPoint, PAIR_ROOM, ROW_ACTION, RowMore, WideSlot, ZoneId } from "./rows.tsx";
+import { agentName } from "../agent-names.ts";
 
 /** Search (or an empty group) drops the fold button without changing saved folds. The heading keeps its actions, not a dead trigger. */
 export function FoldLine({ className, children, title, foldable = true, ...props }: Pick<ComponentProps<"div">, "className" | "children" | "title"> & { foldable?: boolean }) {
@@ -26,12 +27,12 @@ export function FoldLine({ className, children, title, foldable = true, ...props
 }
 
 export function AgentLineActions({ id, folder, onMenu }: { id: string; folder?: string; onMenu: (where: MenuPoint) => void }) {
-	const label = `New conversation with ${id}`;
+	const label = `New conversation with ${agentName(id)}`;
 	const zoneId = useContext(ZoneId);
 	const draftZone = zoneId && zoneId !== "archive" ? zoneId : undefined;
 	return (
 		<>
-			<RowMore paired data-agent-action="more" title={id} onMenu={onMenu} />
+			<RowMore paired data-agent-action="more" title={agentName(id)} onMenu={onMenu} />
 			<HoverTooltip>
 				<TooltipTrigger render={<SidebarMenuAction className={ROW_ACTION} data-agent-action="new" aria-label={label} onClick={() => void store.openDraft({ agent: id, folder, ...(draftZone ? { zone: draftZone } : {}) })} />}><PlusIcon /></TooltipTrigger>
 				<TooltipContent>{label}</TooltipContent>
@@ -121,7 +122,7 @@ export function AgentLabel({ id, status }: { id: string; status?: TileStatus }) 
 			<AgentAvatar agent={store.sidebarAgent(id) ?? { id }} size="xs">
 				{status ? <TileBadges status={status} size="xs" ringClass="ring-sidebar" /> : null}
 			</AgentAvatar>
-			<span className="truncate">{id}</span>
+			<span className="truncate">{agentName(id)}</span>
 			{live ? <RadioIcon data-slot="agent-live" aria-label="Live shared conversation" className="size-3! shrink-0 text-info" /> : null}
 		</>
 	);

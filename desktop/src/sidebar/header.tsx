@@ -154,7 +154,7 @@ function LensToolbar() {
 					{edited && renaming ? (
 						<div className="flex h-8 min-w-0 flex-1 items-center gap-1.5">
 							<AgentAvatar agent={edited} size="sm" />
-							<AgentNameInput id={edited.id} className="h-8" onDone={(to) => ((focusPickerUntil = Date.now() + 3000), s.doneEditingAgent(), to && void s.renameAgent(edited.id, to))} />
+							<AgentNameInput id={edited.id} agents={s.agents} className="h-8" onDone={(name) => ((focusPickerUntil = Date.now() + 3000), s.doneEditingAgent(), name !== undefined && void s.nameAgent(edited.id, name))} />
 						</div>
 					) : (
 						<ButtonGroup className="w-full min-w-20 flex-1">

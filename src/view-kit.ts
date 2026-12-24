@@ -16,6 +16,8 @@
 
 /** An agent, as a view knows it. */
 export interface ViewAgent {
+	/** What its owner calls it, to write beside it: its id where they gave it no other name. */
+	name: string;
 	id: string;
 	/** The agent the owner talks to first, which runs pine. */
 	main: boolean;

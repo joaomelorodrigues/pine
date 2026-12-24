@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parseEnv } from "node:util";
+import { isAgentName, MAX_AGENT_NAME } from "./agent-name.ts";
 import { type AskConfig, askProblem } from "./ask.ts";
 import { resolveMeetService } from "./peer-pairing.ts";
 import { loadPermissions, type PermissionRule } from "./permissions.ts";
@@ -436,6 +437,8 @@ export const UNATTENDED_APPROVALS: UnattendedApproval[] = ["deny", "ask"];
 
 export interface AgentConfig {
 	id: string;
+	/** What its owner calls it (`isAgentName`), shown in place of its id. Nothing is found by it. Display only. */
+	name?: string;
 	/** pi agent dir of this agent: AGENTS.md, skills/, extensions/, settings.json, sessions/. */
 	dir: string;
 	description: string;
@@ -762,6 +765,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 	if (sub.tools !== undefined && !stringList(sub.tools)) problems.push(`${where}: use a list of tool names for subagents.tools`);
 	const state = raw.state ?? {};
 	if (raw.color !== undefined && !isColor(raw.color)) problems.push(`${where}: color must be written #rrggbb, for example #e0805a (got ${JSON.stringify(raw.color)})`);
+	if (raw.name !== undefined && !isAgentName(raw.name)) problems.push(`${where}: name is what the agent is called on screen, up to ${MAX_AGENT_NAME} characters on one line, for example "Pine Bot" (got ${JSON.stringify(raw.name)})`);
 	if (raw.initials !== undefined && !isInitials(raw.initials)) problems.push(`${where}: initials are one or two characters, for example "AB" or "7" (got ${JSON.stringify(raw.initials)})`);
 	if (raw.scroll !== undefined && !isScroll(raw.scroll)) problems.push(`${where}: scroll is one of ${SCROLLS.join(", ")} (got ${JSON.stringify(raw.scroll)})`);
 	if (raw.notify !== undefined && typeof raw.notify !== "boolean") problems.push(`${where}: notify must be true or false (got ${JSON.stringify(raw.notify)})`);
@@ -770,6 +774,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 	return {
 		id,
 		dir,
+		name: isAgentName(raw.name) ? raw.name : undefined,
 		description: raw.description ?? "",
 		// Always a key, also without a color: a change that takes it away is taken over with Object.assign.
 		color: isColor(raw.color) ? raw.color.toLowerCase() : undefined,

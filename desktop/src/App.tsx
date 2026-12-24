@@ -72,6 +72,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
 import { SideSheet } from "@/components/side-sheet";
 import { Printed } from "@/components/printed";
+import { agentName } from "./agent-names.ts";
 
 // Pieces of the frame drawn the same in several places.
 const DOT = "size-2 flex-none rounded-full";
@@ -831,7 +832,7 @@ function PaneLabel({ which }: { which: Beside }) {
 	const s = useModel(store);
 	const tab = s.codeTab;
 	if (which === "view") return <>View{s.view ? ` · ${s.view}` : null}</>;
-	return <>Code panel{tab ? <> · {!s.hasTitle(tab.agent, tab.session) ? tab.agent : <>{tab.agent} · <Title agent={tab.agent} session={tab.session} /></>}</> : null}</>;
+	return <>Code panel{tab ? <> · {!s.hasTitle(tab.agent, tab.session) ? agentName(tab.agent) : <>{agentName(tab.agent)} · <Title agent={tab.agent} session={tab.session} /></>}</> : null}</>;
 }
 
 /** Continuous Read Aloud audio state for a chat tab (local window or matching sibling window). */
@@ -913,7 +914,7 @@ function TabFace({ item, trackVisibility = false }: { item: string; trackVisibil
 				) : null}
 			</span>
 			<span data-slot="tab-name" className={cn("flex-1 truncate", tab?.preview && "italic")}>
-				{pane ? <PaneLabel which={pane} /> : tab!.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab!.liveShareId ?? tab!.session); return rs ? `${rs.hostName} · ${rs.title}` : tab!.agent; })() : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "files" ? "Files" : tab!.kind === "task" ? <>{tab!.agent} #{tab!.task}</> : !s.hasTitle(tab!.agent, tab!.session) ? tab!.agent : <>{tab!.agent} · <Title agent={tab!.agent} session={tab!.session} /></>}
+				{pane ? <PaneLabel which={pane} /> : tab!.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab!.liveShareId ?? tab!.session); return rs ? `${rs.hostName} · ${rs.title}` : agentName(tab!.agent); })() : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "files" ? "Files" : tab!.kind === "task" ? <>{agentName(tab!.agent)} #{tab!.task}</> : !s.hasTitle(tab!.agent, tab!.session) ? agentName(tab!.agent) : <>{agentName(tab!.agent)} · <Title agent={tab!.agent} session={tab!.session} /></>}
 			</span>
 			{isLiveChat ? <RadioIcon data-slot="tab-live" aria-label="Live shared conversation" className="size-3! shrink-0 text-info" /> : null}
 		</>
@@ -1015,7 +1016,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 					onClick={() => s.front(item)}
 					onDoubleClick={() => tab && s.keepTab(tab)}
 					onAuxClick={(e) => e.button === 1 && close()}
-					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
+					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${agentName(tab.agent)} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
 				>
 					<TabFace item={item} trackVisibility />
 					{kept ? <StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" /> : null}
@@ -1125,10 +1126,10 @@ function navEntryLabel(entry: NavEntry): string {
 		}
 		case "task": {
 			const tab = s.tabs.find((t) => t.kind === "task" && t.task === entry.task);
-			return tab ? `${tab.agent} #${entry.task}` : `Task #${entry.task}`;
+			return tab ? `${agentName(tab.agent)} #${entry.task}` : `Task #${entry.task}`;
 		}
 		case "chat":
-			return !s.hasTitle(entry.agent, entry.session) ? entry.agent : `${entry.agent} · ${s.titleOf(entry.agent, entry.session)}`;
+			return !s.hasTitle(entry.agent, entry.session) ? agentName(entry.agent) : `${agentName(entry.agent)} · ${s.titleOf(entry.agent, entry.session)}`;
 	}
 }
 
@@ -1195,7 +1196,7 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 						entry.agent
 					) : (
 						<>
-							{entry.agent} · <Title agent={entry.agent} session={entry.session} />
+							{agentName(entry.agent)} · <Title agent={entry.agent} session={entry.session} />
 						</>
 					)
 				) : (
@@ -1328,7 +1329,7 @@ function NewConversationButton({ group, disabled, noDrag }: { group?: string; di
 	const s = store;
 	const front = group ? s.tabOf(dock.findGroup(s.dock, group)?.front) : s.active;
 	const agent = s.soleAgent()?.id ?? (front && (front.kind === "chat" || front.kind === "task") && s.agent(front.agent) ? front.agent : undefined);
-	const say = agent ? `New conversation with ${agent}` : "New conversation";
+	const say = agent ? `New conversation with ${agentName(agent)}` : "New conversation";
 	return <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" disabled={disabled} className={cn("shrink-0 text-muted-foreground", noDrag && "[-webkit-app-region:no-drag]")} onClick={() => (group && s.focusGroup(group), void s.newConversation())} aria-label={say} />}><PlusIcon /></TooltipTrigger><TooltipContent side="bottom">{say}<Kbd>{shortcut("⌘T")}</Kbd></TooltipContent></HoverTooltip>;
 }
 
@@ -1343,13 +1344,13 @@ function tabLabel(item: string): string {
 	if (tab.kind === "manual") return "Manual";
 	if (tab.kind === "files") return "Files";
 	if (tab.kind === "settings") return "Settings";
-	if (tab.kind === "task") return `${tab.agent} #${tab.task}`;
+	if (tab.kind === "task") return `${agentName(tab.agent)} #${tab.task}`;
 	if (tab.kind === "live-share") {
 		const rs = s.remoteShareOf(tab.liveShareId ?? tab.session);
-		return rs ? `${rs.hostName} · ${rs.title}` : tab.agent;
+		return rs ? `${rs.hostName} · ${rs.title}` : agentName(tab.agent);
 	}
-	if (tab.kind === "peer-chat") return `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}`;
-	return !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}`;
+	if (tab.kind === "peer-chat") return `${agentName(tab.agent)} · ${s.titleOf(tab.agent, tab.session)}`;
+	return !s.hasTitle(tab.agent, tab.session) ? agentName(tab.agent) : `${agentName(tab.agent)} · ${s.titleOf(tab.agent, tab.session)}`;
 }
 
 /**
@@ -2602,7 +2603,7 @@ function OwnerApp() {
 	const ready = (s.service.status === "ready" || s.reconnectingInPlace) && s.agents.length > 0 && s.opened;
 	const showWorkspace = ready || s.connecting;
 	const tab = s.active;
-	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "task" ? `${tab.agent} #${tab.task}` : tab.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab.liveShareId ?? tab.session); return rs ? `${rs.hostName} · ${rs.title}` : tab.agent; })() : tab.kind === "peer-chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}` : !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;
+	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "task" ? `${agentName(tab.agent)} #${tab.task}` : tab.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab.liveShareId ?? tab.session); return rs ? `${rs.hostName} · ${rs.title}` : agentName(tab.agent); })() : tab.kind === "peer-chat" ? `${agentName(tab.agent)} · ${s.titleOf(tab.agent, tab.session)}` : !s.hasTitle(tab.agent, tab.session) ? agentName(tab.agent) : `${agentName(tab.agent)} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;
 	const envLabel = s.remote ?? (isLocalHome(s.service.host) ? (s.service.status === "ready" ? s.service.label : s.nameOf(s.service.host!)) : undefined);
 	const windowTitle = [tabLabel, envLabel, "Pine"].filter(Boolean).join(" — ");
 	useEffect(() => {

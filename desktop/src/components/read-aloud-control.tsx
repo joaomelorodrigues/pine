@@ -12,6 +12,7 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { store, type Tab } from "../model.ts";
 import { readAloud, supportsSpeech } from "../read-aloud.ts";
+import { agentName } from "../agent-names.ts";
 
 /** Live 6-bar meter bound to the Read Aloud meter store so parent rows never re-render at 10 Hz. */
 export function ReadAloudInlineBars({ loading = false, stopOnHover = true, className }: { loading?: boolean; stopOnHover?: boolean; className?: string }) {
@@ -61,7 +62,7 @@ export function ReadAloudComposerButton({
 
 	if (elsewhere) {
 		const statusLabel = elsewhere.speaking ? "Speaking" : "Armed";
-		const ariaLabel = `Read aloud ${elsewhere.speaking ? "speaking" : "armed"} in ${elsewhere.agent}${elsewhere.title ? ` · ${elsewhere.title}` : ""} — jump to conversation`;
+		const ariaLabel = `Read aloud ${elsewhere.speaking ? "speaking" : "armed"} in ${agentName(elsewhere.agent)}${elsewhere.title ? ` · ${elsewhere.title}` : ""} — jump to conversation`;
 		const indicator = (sizeClass?: string) =>
 			elsewhere.speaking ? (
 				elsewhere.crossWindow ? (
@@ -90,7 +91,7 @@ export function ReadAloudComposerButton({
 					}
 				>
 					{indicator()}
-					<span className="max-w-24 truncate font-medium text-foreground @max-sm/bar:hidden">{elsewhere.agent}</span>
+					<span className="max-w-24 truncate font-medium text-foreground @max-sm/bar:hidden">{agentName(elsewhere.agent)}</span>
 					<ArrowUpRightIcon data-icon="inline-end" className="text-muted-foreground @max-sm/bar:hidden" />
 				</HoverCardTrigger>
 				<HoverCardContent side="top" align="end" className="flex w-72 flex-col gap-2.5">
@@ -98,7 +99,7 @@ export function ReadAloudComposerButton({
 						<AgentAvatar agent={store.sidebarAgent(elsewhere.agent) ?? { id: elsewhere.agent }} size="sm" className="mt-0.5 shrink-0" />
 						<div className="min-w-0 flex-1">
 							<div className="flex flex-wrap items-center gap-1.5">
-								<span className="truncate text-xs font-medium text-foreground">{elsewhere.agent}</span>
+								<span className="truncate text-xs font-medium text-foreground">{agentName(elsewhere.agent)}</span>
 								<Badge variant="secondary" className="h-4 gap-1 px-1.5 text-[11px]">
 									{indicator("size-2.5")}
 									{statusLabel}

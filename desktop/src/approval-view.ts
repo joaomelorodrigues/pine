@@ -2,6 +2,7 @@
 // optional command/code block, and a collapsible secondary block. Used by ApprovalDialog,
 // Conversation's inline ApprovalCard, and tests.
 import type { Approval, ApprovalDetails, ApprovalFact } from "./api.ts";
+import { agentName } from "./agent-names.ts";
 
 const SHORT_MAX = 140;
 

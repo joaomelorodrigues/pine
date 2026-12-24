@@ -20,6 +20,7 @@ import { store } from "./model.ts";
 import { Failed, Section } from "./settings-parts.tsx";
 import { ago, baseName, plural, tilde } from "./text.ts";
 import { useLoad } from "./use-load.ts";
+import { agentName } from "./agent-names.ts";
 
 function expiryText(expires?: number): string {
 	if (expires === undefined) return "deletes at next tidy";
@@ -155,10 +156,10 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 		setActing(false);
 		if (!done) return;
 		if (done.kind === "session") {
-			store.flash(`Restored session ${done.restored} for ${item.agent}.`, "good", 4000);
+			store.flash(`Restored session ${done.restored} for ${agentName(item.agent)}.`, "good", 4000);
 			void store.openTab(item.agent, done.restored);
 		} else {
-			store.flash(`Put ${done.restored} back into ${item.agent}'s workspace.`, "good", 4000);
+			store.flash(`Put ${done.restored} back into ${agentName(item.agent)}'s workspace.`, "good", 4000);
 		}
 		setTick((n) => n + 1);
 		onChanged();
@@ -182,7 +183,7 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 		if (!done) return;
 		store.flash(
 			targetAgent
-				? `Deleted ${done.removed} trashed ${done.removed === 1 ? "item" : "items"} for ${targetAgent} (${sizeText(done.freed)}).`
+				? `Deleted ${done.removed} trashed ${done.removed === 1 ? "item" : "items"} for ${agentName(targetAgent)} (${sizeText(done.freed)}).`
 				: `Deleted all ${done.removed} trashed ${done.removed === 1 ? "item" : "items"} (${sizeText(done.freed)}).`,
 			"good",
 			4000,
@@ -277,7 +278,7 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 													<span className="truncate text-xs font-medium">{item.kind === "session" ? item.original : item.path}</span>
 													{item.label ? <span className="truncate text-[11px] text-muted-foreground">{item.label}</span> : null}
 													<span className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-														<Badge variant="secondary" className="h-4 px-1.5 text-[10px]">{item.agent}</Badge>
+														<Badge variant="secondary" className="h-4 px-1.5 text-[10px]">{agentName(item.agent)}</Badge>
 														{item.kind === "session" ? <Badge variant="outline" className="h-4 px-1.5 text-[10px]">Session</Badge> : null}
 														<span className="tabular-nums">{sizeText(item.bytes)}</span>
 														{item.folder && item.kind !== "session" ? <span>· {item.files} {item.files === 1 ? "file" : "files"}</span> : null}

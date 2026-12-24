@@ -44,6 +44,7 @@ import {
 } from "./attention.ts";
 import { store, useModel } from "./model.ts";
 import { oneLine, shortcut } from "./text.ts";
+import { agentName } from "./agent-names.ts";
 
 /** How long after a new permission arrives before bulk Allow unlocks so an in-flight click cannot approve it. */
 const SETTLE_MS = 500;
@@ -98,7 +99,7 @@ function ProvenanceLine({
 	push(
 		<>
 			<AgentAvatar agent={{ id: item.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, main: agentInfo?.main }} size="xs" />
-			<span className="min-w-0 font-medium wrap-anywhere text-foreground">{item.agent}</span>
+			<span className="min-w-0 font-medium wrap-anywhere text-foreground">{agentName(item.agent)}</span>
 		</>,
 		"agent",
 	);
@@ -122,7 +123,7 @@ function ProvenanceLine({
 					data-action="jump-session"
 					data-action-row
 					className="inline-flex min-w-0 items-center gap-0.5 text-left text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-					title={`Open ${item.avatarAgent} · ${item.sessionTitle}`}
+					title={`Open ${agentName(item.avatarAgent)} · ${item.sessionTitle}`}
 					onClick={(e) => {
 						e.stopPropagation();
 						onJump();
@@ -497,7 +498,7 @@ export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
 												agent={{ id: entry.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, main: agentInfo?.main }}
 												size="xs"
 											/>
-											<span className="truncate font-medium text-foreground">{entry.agent}</span>
+											<span className="truncate font-medium text-foreground">{agentName(entry.agent)}</span>
 											{contextHint ? <span className="truncate text-muted-foreground">· {contextHint}</span> : null}
 											<span className="ml-auto shrink-0 text-muted-foreground tabular-nums">{entry.count}</span>
 										</div>
@@ -553,7 +554,7 @@ function DrawerRow({
 								render={
 									<span className="inline-flex shrink-0">
 										<Checkbox
-											aria-label={`Select ${req.tool} from ${item.agent}`}
+											aria-label={`Select ${req.tool} from ${agentName(item.agent)}`}
 											checked={checked}
 											onCheckedChange={(v) => onToggleCheck(req.id, v === true)}
 										/>

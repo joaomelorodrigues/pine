@@ -69,6 +69,8 @@ import { providerAbout, providerName, providerWords, SUBSCRIPTIONS } from "./pro
 import { CLEANUP_FIELDS, type CleanupKey, foldersChange, foldersText, numberChange, protectChange, sizeText, TIDY, tidySummary } from "./cleanup-fields.ts";
 import { TrashSection } from "./TrashSection.tsx";
 import { NearbyComputers, PairLinkField } from "./Pairing.tsx";
+import { agentName } from "./agent-names.ts";
+import { agentIdFrom, agentNameTaken, isAgentName, MAX_AGENT_NAME, tidyAgentName } from "../../src/agent-name.ts";
 
 const SECTION_ICONS: Record<string, LucideIcon> = {
 	general: SlidersHorizontalIcon,
@@ -181,7 +183,7 @@ function AboutPopover({ text, label }: { text?: string; label: string }) {
 }
 
 /** Who something can be for, as the items of a Select: all agents ("") or one. */
-const whom = (agents: Array<{ id: string }>) => [{ value: "", label: "all agents" }, ...agents.map((a) => ({ value: a.id, label: a.id }))];
+const whom = (agents: Array<{ id: string }>) => [{ value: "", label: "all agents" }, ...agents.map((a) => ({ value: a.id, label: agentName(a.id) }))];
 
 
 // ---- what belongs to whom ---------------------------------------------------------------------------------
@@ -227,7 +229,7 @@ function AgentsOwn({ own, find, about }: { own: Array<[string, string, string?]>
 							render={<button type="button" />}
 							onClick={() => goTo({ section: "agents", agent, tab: "capabilities", find: `[data-find="agent-${part ?? find}"]` })}
 							media={<AgentAvatar agent={store.agent(agent) ?? { id: agent }} size="sm" />}
-							title={agent}
+							title={agentName(agent)}
 							description={what}
 							actions={<ChevronRightIcon className="size-4 text-muted-foreground" />}
 						/>
@@ -824,7 +826,7 @@ function SavedPermissionsSection() {
 							<SelectTrigger className="w-32" aria-label="Rule scope"><SelectValue /></SelectTrigger>
 							<SelectContent>
 								<SelectItem value="global">All agents</SelectItem>
-								{agentIds.map((id) => <SelectItem key={id} value={id}>{id}</SelectItem>)}
+								{agentIds.map((id) => <SelectItem key={id} value={id}>{agentName(id)}</SelectItem>)}
 							</SelectContent>
 						</Select>
 						<Select value={effect} onValueChange={(v) => v && setEffect(v as PermissionRule["effect"])}>
@@ -947,21 +949,21 @@ const TOOL_ABOUT: Record<string, string> = {
 
 /**
  * An agent's avatar and name at the top of its page, each the place where it is changed: the avatar
- * opens its color and initials, the name turns into a field that renames it. Both are saved at once, apart from
+ * opens its color and initials, the name turns into a field for what it is called. Both are saved at once, apart from
  * the page's other changes.
  */
 function AgentHeading({ id, color, initials }: { id: string; color?: string; initials?: string }) {
 	const [editing, setEditing] = useState(false);
 	return (
 		<span className="flex items-center gap-2">
-			<AgentAvatarPicker agent={{ id, color, initials, main: store.agent(id)?.main }} onChange={(c) => void store.colorAgent(id, c)} onInitials={(i) => void store.initialsAgent(id, i)} trigger={<Button variant="ghost" size="icon" className="rounded-lg" data-action="agent-color" aria-label={`Avatar of ${id}`} title="Change the agent's avatar" />}>
+			<AgentAvatarPicker agent={{ id, color, initials, main: store.agent(id)?.main }} onChange={(c) => void store.colorAgent(id, c)} onInitials={(i) => void store.initialsAgent(id, i)} trigger={<Button variant="ghost" size="icon" className="rounded-lg" data-action="agent-color" aria-label={`Avatar of ${agentName(id)}`} title="Change the agent's avatar" />}>
 				<AgentAvatar agent={{ id, color, initials, main: store.agent(id)?.main }} />
 			</AgentAvatarPicker>
 			{editing ? (
-				<AgentNameInput id={id} className="max-w-60" onDone={(to) => (setEditing(false), to && void store.renameAgent(id, to))} />
+				<AgentNameInput id={id} agents={store.agents} className="max-w-60" onDone={(name) => (setEditing(false), name !== undefined && void store.nameAgent(id, name))} />
 			) : (
 				<Button variant="ghost" className="-mx-1 h-auto px-1" title="Rename it" onClick={() => setEditing(true)}>
-					<span className="text-xl font-semibold tracking-tight">{id}</span>
+					<span className="text-xl font-semibold tracking-tight">{agentName(id)}</span>
 				</Button>
 			)}
 		</span>
@@ -1040,7 +1042,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 		return (
 			<Page
 				back={{ label: "Agents", onClick: back }}
-				title={<span className="flex min-h-8 items-center gap-2">{agent ? <AgentAvatar agent={agent} /> : null}{id}</span>}
+				title={<span className="flex min-h-8 items-center gap-2">{agent ? <AgentAvatar agent={agent} /> : null}{agentName(id)}</span>}
 				lead={agent && agentLead(agent)}
 				actions={!detail.error && <Skeleton className="h-8 w-42" />}
 			>
@@ -1059,7 +1061,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 		const done = await store.attempt(() => api.updateAgent(id, body));
 		setWriting(false);
 		if (!done) return;
-		store.flash(`Updated ${id}. The change applies from the next message on.${done.warnings.length ? ` Note: ${done.warnings.join("; ")}` : ""}`, done.warnings.length ? "warn" : "good", done.warnings.length ? 9000 : 3500);
+		store.flash(`Updated ${agentName(id)}. The change applies from the next message on.${done.warnings.length ? ` Note: ${done.warnings.join("; ")}` : ""}`, done.warnings.length ? "warn" : "good", done.warnings.length ? 9000 : 3500);
 		if ("standardSkills" in change) changed();
 		savedChanges();
 		savedFiles();
@@ -1071,7 +1073,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 		if (await store.removeAgent(id)) back();
 	};
 	const addFolder = async (kind: "read" | "write") => {
-		const dir = await store.chooseFolder(kind === "write" ? `Choose a folder ${id} may read and change` : `Choose a folder ${id} may read`);
+		const dir = await store.chooseFolder(kind === "write" ? `Choose a folder ${agentName(id)} may read and change` : `Choose a folder ${agentName(id)} may read`);
 		if (dir) setChange((now) => ({ ...now, [kind]: [...((now[kind] as string[]) ?? []), dir] }));
 	};
 	const others = store.agents.filter((a) => a.id !== id).map((a) => a.id);
@@ -1315,6 +1317,18 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 							/>
 						</SettingsRows>
 					</Section>
+					<Section data-find="agent-id">
+						<Field orientation="responsive">
+							<FieldContent className="min-w-0">
+								<FieldTitle>Agent id</FieldTitle>
+								<FieldDescription>The name of its folder, its addresses and its commands. To change only what it is called, click its name at the top.</FieldDescription>
+							</FieldContent>
+							<Control>
+								<code className="truncate font-mono text-xs select-text">{d.id}</code>
+								<Button variant="outline" data-action="agent-id" onClick={() => void store.pickAgentId(d.id)}>Change…</Button>
+							</Control>
+						</Field>
+					</Section>
 					{d.main ? null : (
 						<Section data-find="agent-remove">
 							<Field orientation="responsive">
@@ -1362,7 +1376,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 											// "*" is every agent but the main one: the main agent stays a choice of its own.
 											...others.map((o) => {
 												const covered = all && !store.agent(o)?.main;
-												return { value: o, label: o, checked: covered || delegates.includes(o), disabled: covered };
+												return { value: o, label: agentName(o), checked: covered || delegates.includes(o), disabled: covered };
 											}),
 										]}
 										onToggle={(v, on) => put("delegates", v === "*" ? (on ? ["*"] : []) : toggle(delegates, v, on))}
@@ -1533,16 +1547,21 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 export function NewAgent({ close, made }: { close: () => void; made: (id: string) => void }) {
 	useModel(LISTS);
 	const models = useLoad(() => api.models(), [LISTS.v]);
-	const [f, setF] = useState({ id: "", instructions: "", model: "" });
+	const [f, setF] = useState({ name: "", instructions: "", model: "" });
+	// Its id comes from the name: a name in capitals or with spaces is shown as it is written.
+	const called = tidyAgentName(f.name);
+	const id = agentIdFrom(called);
+	const taken = agentNameTaken(store.agents, undefined, called) ?? (id ? agentNameTaken(store.agents, undefined, id) : undefined);
+	const wrong = !called ? undefined : !isAgentName(called) ? `Use up to ${MAX_AGENT_NAME} characters, without < > " or \`.` : !id ? "Use at least two plain letters (a to z): the agent's folder is named after them." : taken ? `${agentName(taken)} already goes by that name.` : undefined;
 	const name = useRef<HTMLInputElement>(null);
 	const field = useId();
 	const modelItems = modelChoices(models.data);
 	const create = async () => {
-		const done = await store.attempt(() => api.createAgent({ id: f.id.trim(), instructions: f.instructions.trim(), model: f.model || undefined }));
+		const done = await store.attempt(() => api.createAgent({ id, ...(called !== id ? { name: called } : {}), instructions: f.instructions.trim(), model: f.model || undefined }));
 		if (!done) return;
 		store.agents = await store.askAgents().catch(() => store.agents);
 		void store.refreshConversations();
-		store.flash(`Created the agent ${done.id}.`, "good");
+		store.flash(`Created the agent ${agentName(done.id)}.`, "good");
 		made(done.id);
 	};
 	return (
@@ -1554,14 +1573,14 @@ export function NewAgent({ close, made }: { close: () => void; made: (id: string
 				<ScrollArea className="-mx-4 flex max-h-[50vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 					<ScrollContent>
 						<FieldGroup className="px-4 select-text">
-							<Field>
+							<Field data-invalid={wrong ? true : undefined}>
 								<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
-								<Input id={`${field}-name`} ref={name} className="font-mono" value={f.id} onChange={(e) => setF({ ...f, id: e.target.value.toLowerCase() })} />
-								<FieldDescription>Use lowercase letters, numbers, dashes (-), or underscores (_), like research, home, or books.</FieldDescription>
+								<Input id={`${field}-name`} ref={name} aria-invalid={wrong ? true : undefined} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
+								{wrong ? <FieldError>{wrong}</FieldError> : <FieldDescription>{called && called !== id ? <>Its id, for its folder and commands, will be <code className="font-mono">{id}</code>.</> : "What you call it, like Research, Home, or Household Books."}</FieldDescription>}
 							</Field>
 							<Field>
 								<FieldLabel htmlFor={`${field}-instructions`}>Instructions</FieldLabel>
-								<Textarea id={`${field}-instructions`} className="min-h-24 max-h-64" value={f.instructions} onChange={(e) => setF({ ...f, instructions: e.target.value })} placeholder={`You are ${f.id || "books"}. You keep the household's accounts.\n\nHow you work: …`} />
+								<Textarea id={`${field}-instructions`} className="min-h-24 max-h-64" value={f.instructions} onChange={(e) => setF({ ...f, instructions: e.target.value })} placeholder={`You are ${called || "Books"}. You keep the household's accounts.\n\nHow you work: …`} />
 								<FieldDescription>Describe what this agent does and how it should work. Pine saves this as the agent's AGENTS.md file, which the agent can update later. Other agents read the first paragraph to know when to hand tasks to it.</FieldDescription>
 							</Field>
 							<Field>
@@ -1573,7 +1592,7 @@ export function NewAgent({ close, made }: { close: () => void; made: (id: string
 						</FieldGroup>
 					</ScrollContent>
 				</ScrollArea>
-				<DialogFooter><Button variant="outline" onClick={close}>Cancel</Button><Button disabled={!f.id.trim() || !f.instructions.trim()} data-action="submit" data-create="" onClick={() => void create()}>Create agent</Button></DialogFooter>
+				<DialogFooter><Button variant="outline" onClick={close}>Cancel</Button><Button disabled={!called || Boolean(wrong) || !f.instructions.trim()} data-action="submit" data-create="" onClick={() => void create()}>Create agent</Button></DialogFooter>
 			</DialogContent>
 		</Dialog>
 	);
@@ -1618,7 +1637,7 @@ function Agents() {
 										onClick={() => setOpen(a.id)}
 										media={<AgentAvatar agent={a} />}
 										title={<>
-											{a.id}
+											{agentName(a.id)}
 											{/* Said as on the agent's card: what makes it the main agent, not a word the owner has to look up. */}
 											{a.main ? <Badge variant="secondary">administers pine</Badge> : null}
 											{/* A mode is a fact, gray like the mode everywhere else; only bypass, where nothing asks, is marked. */}
@@ -1804,7 +1823,7 @@ function StoragePage() {
 											<SettingsItem
 												variant="default"
 												data-storage-agent={a.id}
-												title={<>{a.id}<Badge variant="secondary">{sizeText(total(a))}</Badge></>}
+												title={<>{agentName(a.id)}<Badge variant="secondary">{sizeText(total(a))}</Badge></>}
 												description={said ? `${said[0].toUpperCase()}${said.slice(1)}` : "Nothing stored yet."}
 												actions={
 													can.length ? (
@@ -1930,7 +1949,7 @@ function StoragePage() {
 			<ConfirmDialog
 				open={Boolean(clearing)}
 				onOpenChange={(now) => now || setClearing(undefined)}
-				title={`Clear ${clearing?.what.label.toLowerCase()} for ${clearing?.agent}?`}
+				title={`Clear ${clearing?.what.label.toLowerCase()} for ${agentName(clearing?.agent ?? "")}?`}
 				description={clearing?.what.about}
 				confirmLabel="Clear"
 				onConfirm={clear}
@@ -2493,7 +2512,7 @@ function Models() {
 								{servers.data.map((x, i) => (
 									<Fragment key={x.name}>
 										{i > 0 ? <ItemSeparator className="my-0" /> : null}
-										<ModelServerCard server={x} inUse={s.agents.filter((a) => (a.model ?? fallback.data ?? "").startsWith(`${x.name}/`)).map((a) => a.id)} fallback={fallback.data} hidden={Boolean(providers.data?.find((p) => p.id === x.name)?.hidden)} reload={reload} />
+										<ModelServerCard server={x} inUse={s.agents.filter((a) => (a.model ?? fallback.data ?? "").startsWith(`${x.name}/`)).map((a) => agentName(a.id))} fallback={fallback.data} hidden={Boolean(providers.data?.find((p) => p.id === x.name)?.hidden)} reload={reload} />
 									</Fragment>
 								))}
 							</ItemGroup>
@@ -3033,7 +3052,7 @@ function NewMcpServer({ agent, made }: { agent?: string; made: () => void }) {
 		const server = f.kind === "remote" ? { url: f.target.trim() } : { command: argv[0], args: argv.slice(1) };
 		const done = await store.attempt(() => api.addMcp(f.name.trim(), { ...server, ...(f.description.trim() ? { description: f.description.trim() } : {}), ...(f.taints ? { taints: true } : {}) }, f.agent || undefined));
 		if (!done) return;
-		store.flash(`Added ${f.name} for ${f.agent || "all agents"}.${f.kind === "remote" ? " If the server needs a sign-in, press Sign in on that row." : ""}`, "good", 6000);
+		store.flash(`Added ${f.name} for ${f.agent ? agentName(f.agent) : "all agents"}.${f.kind === "remote" ? " If the server needs a sign-in, press Sign in on that row." : ""}`, "good", 6000);
 		LISTS.touch();
 		made();
 	};
@@ -3107,7 +3126,7 @@ function McpList({ agent }: { agent?: string }) {
 		<Section
 			title="MCP servers"
 			data-find={agent ? "agent-mcp" : "mcp-servers"}
-			about={agent ? `Extra tool servers (MCP) that only ${agent} can use.` : "Extra tool servers (MCP) that every agent can use."}
+			about={agent ? `Extra tool servers (MCP) that only ${agentName(agent)} can use.` : "Extra tool servers (MCP) that every agent can use."}
 			flush
 			actions={
 				<Dialog actionsRef={adding}>
@@ -3332,7 +3351,7 @@ function SkillDialog({ draft, close, lockAgent }: { draft: SkillDraft; close: ()
 			<DialogContent showCloseButton={false} className="sm:max-w-3xl">
 				<DialogHeader>
 					<DialogTitle>{was ? was.name : "New skill"}</DialogTitle>
-					<DialogDescription>{managed ? "A saved checklist for a specific task. The agent always sees the “When to use it” summary and opens the full steps only when needed." : was?.fromExtension ? `This skill comes from the extension “${was.fromExtension}”. Update or remove that extension under Extensions to change it.` : was?.own ? `This skill lives in ${was.agent}'s own skill folder at ${tilde(was.dir)}, where ${was.agent} can edit it itself.` : was?.scope === "local" ? `This skill only exists in ${was.agent}'s chat “${was.session}”. Ask the agent in that chat if you want to change it.` : was?.standard ? `This skill comes from ~/.agents/skills at ${tilde(was.dir)} (read-only in Pine). Edit its files directly there, or disable standard skills under Settings › Skills.` : "This skill comes from a folder you added in pine.json. Edit the files directly in that folder."}</DialogDescription>
+					<DialogDescription>{managed ? "A saved checklist for a specific task. The agent always sees the “When to use it” summary and opens the full steps only when needed." : was?.fromExtension ? `This skill comes from the extension “${was.fromExtension}”. Update or remove that extension under Extensions to change it.` : was?.own ? `This skill lives in ${agentName(was.agent ?? "")}'s own skill folder at ${tilde(was.dir)}, where ${was.agent} can edit it itself.` : was?.scope === "local" ? `This skill only exists in ${agentName(was.agent ?? "")}'s chat “${was.session}”. Ask the agent in that chat if you want to change it.` : was?.standard ? `This skill comes from ~/.agents/skills at ${tilde(was.dir)} (read-only in Pine). Edit its files directly there, or disable standard skills under Settings › Skills.` : "This skill comes from a folder you added in pine.json. Edit the files directly in that folder."}</DialogDescription>
 				</DialogHeader>
 				<ScrollArea className="-mx-4 flex max-h-[65vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 					<ScrollContent>
@@ -3346,7 +3365,7 @@ function SkillDialog({ draft, close, lockAgent }: { draft: SkillDraft; close: ()
 								{was || lockAgent ? (
 									<Field>
 										<FieldLabel htmlFor={`${field}-for`}>For</FieldLabel>
-										<Input id={`${field}-for`} disabled value={edit.agent ? (was?.session ? `${edit.agent}, in “${was.session}”` : edit.agent) : was?.agents?.length ? was.agents.join(", ") : "all agents"} />
+										<Input id={`${field}-for`} disabled value={edit.agent ? (was?.session ? `${agentName(edit.agent)}, in “${was.session}”` : agentName(edit.agent)) : was?.agents?.length ? was.agents.map(agentName).join(", ") : "all agents"} />
 									</Field>
 								) : (
 									<ForField id={`${field}-for`} items={whom(s.agents)} value={edit.agent} onChange={(agent) => setEdit({ ...edit, agent })} />
@@ -3379,7 +3398,7 @@ function SkillFolderDialog({ agent, workspace, close }: { agent: string; workspa
 	const add = async () => {
 		const done = await store.attempt(() => api.addSkillFolder(agent, folder.trim()));
 		if (!done) return;
-		store.flash(`${tilde(done.dir)} is a skill folder of ${agent} now, with ${plural(done.skills.length, "skill")}.`, "good");
+		store.flash(`${tilde(done.dir)} is a skill folder of ${agentName(agent)} now, with ${plural(done.skills.length, "skill")}.`, "good");
 		changed();
 		close();
 	};
@@ -3388,18 +3407,18 @@ function SkillFolderDialog({ agent, workspace, close }: { agent: string; workspa
 			<DialogContent showCloseButton={false}>
 				<DialogHeader>
 					<DialogTitle>Add a skill folder</DialogTitle>
-					<DialogDescription>Pick a folder inside {agent}'s workspace where {agent} can write and update its own skills. Any subfolder containing a SKILL.md file counts as a skill.</DialogDescription>
+					<DialogDescription>Pick a folder inside {agentName(agent)}'s workspace where {agentName(agent)} can write and update its own skills. Any subfolder containing a SKILL.md file counts as a skill.</DialogDescription>
 				</DialogHeader>
 				<DialogFields>
 					<Field>
 						<FieldLabel htmlFor={`${field}-folder`}>Folder</FieldLabel>
 						<Input id={`${field}-folder`} className="font-mono" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="skills" onKeyDown={(e) => e.key === "Enter" && folder.trim() && void add()} />
-						<FieldDescription>{workspace ? `Must already exist inside ${tilde(workspace)}.` : `Must already exist inside ${agent}'s workspace.`}</FieldDescription>
+						<FieldDescription>{workspace ? `Must already exist inside ${tilde(workspace)}.` : `Must already exist inside ${agentName(agent)}'s workspace.`}</FieldDescription>
 					</Field>
 					<Alert>
 						<InfoIcon />
-						<AlertTitle>{agent} changes these skills without asking you</AlertTitle>
-						<AlertDescription>Handy for notes and skills that grow over time. After {agent} reads outside content (like a web page), Pine asks for your OK before letting it edit these files in Safe and Manual modes, though not in Auto or Bypass modes. If you want a skill the agent can't change itself, use "New skill" instead.</AlertDescription>
+						<AlertTitle>{agentName(agent)} changes these skills without asking you</AlertTitle>
+						<AlertDescription>Handy for notes and skills that grow over time. After {agentName(agent)} reads outside content (like a web page), Pine asks for your OK before letting it edit these files in Safe and Manual modes, though not in Auto or Bypass modes. If you want a skill the agent can't change itself, use "New skill" instead.</AlertDescription>
 					</Alert>
 				</DialogFields>
 				<DialogFooter>
@@ -3432,7 +3451,7 @@ function SkillList({ agent, workspace }: { agent?: string; workspace?: string })
 		<Section
 			title={agent ? "Skills" : "For all agents"}
 			data-find={agent ? "agent-skills" : undefined}
-			about={agent ? `Saved checklists that only ${agent} uses.` : "Saved checklists that every agent can use."}
+			about={agent ? `Saved checklists that only ${agentName(agent)} uses.` : "Saved checklists that every agent can use."}
 			flush
 			actions={<>
 					{agent ? <Button variant="outline" size="sm" className={SECTION_ACTION} data-action="add-skill-folder" onClick={() => setAdding(true)}><FolderIcon data-icon="inline-start" />Add skill folder</Button> : null}
@@ -3455,7 +3474,7 @@ function SkillList({ agent, workspace }: { agent?: string; workspace?: string })
 												<span className="font-mono">{f.folder}</span>
 												<Badge variant="secondary">skill folder</Badge>
 											</>}
-										description={`${f.skills.length ? plural(f.skills.length, "skill") : "No skills yet"} · ${agent} edits these itself in ${tilde(f.dir)}.`}
+										description={`${f.skills.length ? plural(f.skills.length, "skill") : "No skills yet"} · ${agentName(agent ?? "")} edits these itself in ${tilde(f.dir)}.`}
 										actions={f.listed ? <RemoveButton what={`${f.folder} as a skill folder (its files stay)`} onRemove={() => removeFolder(f.dir)} /> : null}
 									/>
 								</Fragment>
@@ -3474,7 +3493,7 @@ function SkillList({ agent, workspace }: { agent?: string; workspace?: string })
 										{x.name}
 										<OnlyIn session={x.session} />
 										{x.managed ? null : <Badge variant="secondary">{x.own ? "in a skill folder" : x.fromExtension ? `from ${x.fromExtension}` : x.standard ? "~/.agents/skills" : "in your own folder"}</Badge>}
-										{x.scope === "global" && x.agents?.length ? <Badge variant="secondary">{x.agents.join(", ")}</Badge> : null}
+										{x.scope === "global" && x.agents?.length ? <Badge variant="secondary">{x.agents.map(agentName).join(", ")}</Badge> : null}
 									</>}
 								description={short(x.description, 220)}
 								actions={<ChevronRightIcon className="size-4 text-muted-foreground" />}
@@ -3583,7 +3602,7 @@ function InstallExtensionDialog({ agent, source, close }: { agent?: string; sour
 							)}
 							<Alert>
 								<TriangleAlertIcon />
-								<AlertDescription>Extensions are real programs. They run inside Pine with your full computer permissions (outside the sandbox) in every chat for {edit.agent || "all agents"}. Only install extensions you trust.</AlertDescription>
+								<AlertDescription>Extensions are real programs. They run inside Pine with your full computer permissions (outside the sandbox) in every chat for {edit.agent ? agentName(edit.agent) : "all agents"}. Only install extensions you trust.</AlertDescription>
 							</Alert>
 						</>
 					) : null}
@@ -3645,7 +3664,7 @@ function ExtensionDialog({ x, close }: { x: Extension; close: () => void }) {
 							{x.problem ? <Alert variant="destructive"><TriangleAlertIcon /><AlertDescription>{x.problem}</AlertDescription></Alert> : null}
 							<ItemGroup>
 								<SettingsItem title="Version" description={x.version ?? "Not specified"} />
-								<SettingsItem title="For" description={x.agent ?? "all agents"} />
+								<SettingsItem title="For" description={x.agent ? agentName(x.agent) : "all agents"} />
 								<SettingsItem title="From" description={cameFrom(x)} />
 								{x.kind === "npm" || x.kind === "git" ? <SettingsItem title="Source" description={<code>{x.source}</code>} /> : null}
 								<SettingsItem title="Brings" description={brings(x)} />
@@ -3682,7 +3701,7 @@ function ExtensionList({ agent }: { agent?: string }) {
 		<Section
 			title={agent ? "Extensions" : "For all agents"}
 			data-find={agent ? "agent-extensions" : undefined}
-			about={agent ? `Extensions loaded only for ${agent}.` : "Extensions loaded for every agent."}
+			about={agent ? `Extensions loaded only for ${agentName(agent)}.` : "Extensions loaded for every agent."}
 			flush
 			actions={<Button data-create="" size="sm" className={SECTION_ACTION} onClick={() => openThing({ kind: "extension", agent })}><PlusIcon data-icon="inline-start" />Install extension</Button>}
 		>
@@ -3863,7 +3882,7 @@ function NewSource({ types, agent, defaultAgent, made }: { types: SourceType[]; 
 				<ScrollContent className="flex flex-col gap-3 px-4 select-text">
 					{plan ? (
 						<>
-							<div><b>{f.name}</b> ({f.type}) for {f.agent || "all agents"} will:</div>
+							<div><b>{f.name}</b> ({f.type}) for {f.agent ? agentName(f.agent) : "all agents"} will:</div>
 							<ul className="list-disc pl-5">{plan.does.map((d, i) => <li key={i}>{d}</li>)}</ul>
 							{plan.owner ? (
 								<Alert>
@@ -3885,7 +3904,7 @@ function NewSource({ types, agent, defaultAgent, made }: { types: SourceType[]; 
 								<Field>
 									<FieldLabel htmlFor={`${field}-note`}>Wake an agent right away</FieldLabel>
 									<Input id={`${field}-note`} placeholder="for example: file the scan and tell me what it is" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} />
-									<FieldDescription>{`Tell the agent what to do when something arrives. If you fill this in, ${f.agent || "all agents"} will start listening right away. Leave it blank if you want to connect listeners later.`}</FieldDescription>
+									<FieldDescription>{`Tell the agent what to do when something arrives. If you fill this in, ${f.agent ? agentName(f.agent) : "all agents"} will start listening right away. Leave it blank if you want to connect listeners later.`}</FieldDescription>
 								</Field>
 							</FieldGroup>
 						</>
@@ -3943,13 +3962,13 @@ function Sources({ agent }: { agent?: string }) {
 	const list = sources.data?.filter((x) => (agent ? x.scope === agent || (x.scope === "global" && (mine(x) || x.subscribers.includes("all agents"))) : x.scope === "global"));
 	const shared = sources.data?.filter((x) => agent && x.scope === "global" && !mine(x) && !x.subscribers.includes("all agents")) ?? [];
 	const subscribe = async (name: string) => {
-		const who = agent ?? (await store.pick({ title: `Who listens to ${name}?`, items: [{ value: "*", label: "All agents", about: "each in its main conversation" }, ...s.agents.map((a) => ({ value: a.id, label: a.id, about: "in its main conversation" }))] }));
+		const who = agent ?? (await store.pick({ title: `Who listens to ${name}?`, items: [{ value: "*", label: "All agents", about: "each in its main conversation" }, ...s.agents.map((a) => ({ value: a.id, label: agentName(a.id), about: "in its main conversation" }))] }));
 		if (!who) return;
 		const note = await store.pick({ title: "What should happen when it reports something?", items: [{ value: "-", label: "Nothing in particular", about: "the agent decides from the event" }], free: true, placeholder: "A note sent with each event" });
 		if (note === undefined) return;
 		const details = note === "-" ? {} : { note };
 		const done = await store.attempt(() => (who === "*" ? api.subscribeAll(name, details) : api.subscribe(who, name, details)));
-		if (done) (store.flash(`${who === "*" ? "All agents now listen" : `${who} now listens`} to ${name}.`, "good"), changed());
+		if (done) (store.flash(`${who === "*" ? "All agents now listen" : `${agentName(who)} now listens`} to ${name}.`, "good"), changed());
 	};
 	const unsubscribe = async (name: string, who: string) => {
 		const sub = subscriber(who);
@@ -3961,7 +3980,7 @@ function Sources({ agent }: { agent?: string }) {
 		<Section
 			title="Sources"
 			data-find={agent ? "agent-sources" : "sources"}
-			about={agent ? `Connections that wake ${agent} up when something happens.` : "Watch folders, web pages, chats, emails, or devices and let your agents know when something happens."}
+			about={agent ? `Connections that wake ${agentName(agent)} up when something happens.` : "Watch folders, web pages, chats, emails, or devices and let your agents know when something happens."}
 			flush
 			actions={<>
 				{agent && shared.length ? (
@@ -4087,7 +4106,7 @@ export function ScheduleForm({ schedule: was, agent, defaultAgent, made }: { sch
 	const [busy, setBusy] = useState(false);
 	const field = useId();
 	const fixed = !!was || !!agent;
-	const forItems = [{ value: "", label: "All agents, each in its main conversation" }, ...s.agents.map((a) => ({ value: a.id, label: was?.session && was.session !== "main" && was.scope === a.id ? `${a.id}, in “${was.session}”` : `${a.id}, in its main conversation` }))];
+	const forItems = [{ value: "", label: "All agents, each in its main conversation" }, ...s.agents.map((a) => ({ value: a.id, label: was?.session && was.session !== "main" && was.scope === a.id ? `${agentName(a.id)}, in “${was.session}”` : `${agentName(a.id)}, in its main conversation` }))];
 	const save = async () => {
 		setBusy(true);
 		const session = was?.session && was.session !== "main" ? was.session : undefined;
@@ -4136,7 +4155,7 @@ export function ScheduleForm({ schedule: was, agent, defaultAgent, made }: { sch
 								<Field>
 									<FieldLabel htmlFor={`${field}-for`}>Wake</FieldLabel>
 									<Choose id={`${field}-for`} items={forItems} value={f.agent} onChange={(agent) => setF({ ...f, agent })} disabled={fixed} />
-									{fixed ? null : <FieldDescription>{f.agent ? `This schedule will show up on ${f.agent}'s page.` : "Every agent gets this task, which is rarely what you want. Pick a single agent for most schedules."}</FieldDescription>}
+									{fixed ? null : <FieldDescription>{f.agent ? `This schedule will show up on ${agentName(f.agent)}'s page.` : "Every agent gets this task, which is rarely what you want. Pick a single agent for most schedules."}</FieldDescription>}
 								</Field>
 								<Field>
 									<FieldLabel htmlFor={`${field}-task`}>Task</FieldLabel>
@@ -4176,7 +4195,7 @@ export function Schedules({ agent }: { agent?: string }) {
 		<Section
 			title="Schedules"
 			data-find={agent ? "agent-schedules" : "schedules"}
-			about={agent ? `Tasks ${agent} runs automatically on a timer or when Pine starts.` : "Scheduled tasks sent to every agent at once. Schedules for a single agent live on that agent's page."}
+			about={agent ? `Tasks ${agentName(agent)} runs automatically on a timer or when Pine starts.` : "Scheduled tasks sent to every agent at once. Schedules for a single agent live on that agent's page."}
 			flush
 			actions={<Button variant="outline" size="sm" className={SECTION_ACTION} data-action="new-schedule" onClick={() => openThing({ kind: "schedule", agent })}><PlusIcon data-icon="inline-start" />New schedule</Button>}
 		>
@@ -4252,7 +4271,7 @@ export function RouteForm({ route: was, agent, defaultAgent, made, does: first =
 	const decider = decisions.data?.models.find((d) => d.name === f.decide_by);
 	const decideName = f.decide_name.trim() || "answer";
 	const decideReady = decider && f.decide_question.trim() && (f.decide_type === "yesno" || f.decide_choices.split("\n").filter((l) => l.trim()).length >= 2) && f.publish_topic.trim();
-	const agentItems = s.agents.map((a) => ({ value: a.id, label: a.id }));
+	const agentItems = s.agents.map((a) => ({ value: a.id, label: agentName(a.id) }));
 	const modelItems = modelChoices(models.data);
 	const does = ROUTE_DOES[f.does];
 	const pace = ROUTE_PACE[f.pace];
@@ -4495,7 +4514,7 @@ export function Routes({ agent }: { agent?: string }) {
 		<Section
 			title="Routes"
 			data-find={agent ? "agent-routes" : "routes"}
-			about={agent ? `Automatic rules that react to events for ${agent}.` : "Automatic rules that react to events right away, often without even waking an agent. Most setups don't need any."}
+			about={agent ? `Automatic rules that react to events for ${agentName(agent)}.` : "Automatic rules that react to events right away, often without even waking an agent. Most setups don't need any."}
 			flush
 			actions={<Button variant="outline" size="sm" className={SECTION_ACTION} data-action="new-route" onClick={() => openThing({ kind: "route", agent })}><PlusIcon data-icon="inline-start" />New route</Button>}
 		>

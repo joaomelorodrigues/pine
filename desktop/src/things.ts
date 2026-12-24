@@ -6,6 +6,7 @@ import type { AskQuestion, Route, Schedule, Skill, SourceInfo, Extension } from 
 import { LISTS, Model, store } from "./model.ts";
 import type { Place } from "./settings-index.ts";
 import { short } from "./text.ts";
+import { agentName } from "./agent-names.ts";
 
 /** A route, a schedule or a skill to open in its dialog: one there is, or a new one (for `agent`, or for all agents; `defaultAgent` pre-fills without locking). */
 export type Thing =
@@ -59,15 +60,15 @@ export function routeSaid(r: Route): { when: string; then: string } {
 		r.set ? `set ${Object.entries(r.set).map(([k, v]) => `${k} to ${JSON.stringify(v)}`).join(" and ")}` : "",
 		r.call ? `ask ${r.call.model ?? "the default model"} once: “${short(r.call.prompt, 80)}”` : "",
 		r.ask ? `decide with ${r.ask.model ?? "the default model"}, ${decideSaid(r.ask.questions)}` : "",
-		r.run ? `run “${short(r.run.command, 80)}”${r.run.agent ? ` as ${r.run.agent}` : ""}` : "",
+		r.run ? `run “${short(r.run.command, 80)}”${r.run.agent ? ` as ${agentName(r.run.agent)}` : ""}` : "",
 		r.publish ? (r.ask && r.publish.payload === undefined ? `publish the answers as ${r.publish.topic}` : r.call && r.publish.payload === undefined ? `publish the answer as ${r.publish.topic}` : `publish ${r.publish.topic}${r.publish.payload !== undefined ? ` with ${short(JSON.stringify(r.publish.payload), 60)}` : ""}`) : "",
-		r.agent ? `wake ${r.agent} ${conversationOf(r.session)}${r.prompt ? `: “${short(r.prompt, 100)}”` : ", with the event"}` : "",
+		r.agent ? `wake ${agentName(r.agent)} ${conversationOf(r.session)}${r.prompt ? `: “${short(r.prompt, 100)}”` : ", with the event"}` : "",
 	].filter(Boolean).join(", then ");
 	return { when, then };
 }
 
 // Whom a schedule wakes, in the words of the form that makes one.
-export const wakes = (scope: string, session?: string) => (scope === "global" ? "all agents, each in its main conversation" : `${scope} ${conversationOf(session)}`);
+export const wakes = (scope: string, session?: string) => (scope === "global" ? "all agents, each in its main conversation" : `${agentName(scope)} ${conversationOf(session)}`);
 
 /**
  * What a route saved again from the form keeps of what the form does not show, as text like every field the

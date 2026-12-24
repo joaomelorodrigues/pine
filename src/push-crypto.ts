@@ -28,6 +28,8 @@ export interface PushAlertPayload {
 	/** Conversation grouping key ("<agent>:<session>"). */
 	groupId: string;
 	agent: string;
+	/** What the owner calls it, where that is not its id: for the screen alone, an answer goes to `agent`. */
+	agentName?: string;
 	agentInitials?: string;
 	agentColor?: string;
 	session: string;
@@ -67,6 +69,8 @@ export interface PushDismissPayload {
 /** Compact summary of one active run inside an E2E-encrypted Android consolidated Live Update. */
 export interface PushLiveRunItem {
 	agent: string;
+	/** What the owner calls it, where that is not its id: for the screen alone, an answer goes to `agent`. */
+	agentName?: string;
 	agentInitials?: string;
 	agentColor?: string;
 	session: string;
@@ -87,6 +91,8 @@ export interface PushLivePayload {
 	id: string;
 	groupId: string;
 	agent: string;
+	/** What the owner calls it, where that is not its id: for the screen alone, an answer goes to `agent`. */
+	agentName?: string;
 	agentInitials?: string;
 	agentColor?: string;
 	session: string;
