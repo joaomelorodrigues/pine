@@ -407,6 +407,13 @@ function buildAssets() {
 			}),
 		);
 	}
+	// The watches: the same adaptive icon on Wear OS, the same full-bleed tile on the Apple Watch (it masks it round).
+	const wearRes = "mobile/android/wear/src/main/res";
+	put(`${wearRes}/mipmap-xxhdpi/ic_launcher_foreground.png`, renderMarkLayer({ size: 324, markRatio: 44 / 108, color: [0, 0, 0] }));
+	put(`${wearRes}/values/ic_launcher_background.xml`, renderAndroidBackgroundXml());
+	put(`${wearRes}/drawable/ic_launcher_monochrome.xml`, renderAndroidMonochromeXml());
+	put("mobile/ios/App/PineWatch/Assets.xcassets/AppIcon.appiconset/AppIcon.png", renderTile({ size: 1024, shape: "square", markRatio: 464 / 824 }));
+
 	put(`${androidRes}/values/ic_launcher_background.xml`, renderAndroidBackgroundXml());
 	put(`${androidRes}/drawable/ic_launcher_monochrome.xml`, renderAndroidMonochromeXml());
 	put(`${androidRes}/drawable/ic_stat_pine.xml`, renderAndroidStatXml());

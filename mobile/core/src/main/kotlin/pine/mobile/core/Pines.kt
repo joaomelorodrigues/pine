@@ -343,6 +343,25 @@ class Pines(
 		connect(host, again, quiet = wasReady || wasPassing)
 	}
 
+	/**
+	 * For a request of the watch, which may come before the page has started or while the app is in the
+	 * back: connects where that is needed and waits for it, at most `ms`. Null once the pine in use
+	 * answers, else what is wrong, in words for the owner.
+	 */
+	fun reach(ms: Long): String? {
+		if (!synchronized(lock) { begun }) ready() else check()
+		val end = System.nanoTime() + ms * 1_000_000
+		while (true) {
+			val now = synchronized(lock) { JSONObject(state.toString()) }
+			when (now.optString("status")) {
+				"ready" -> return null
+				"error" -> if (!now.optBoolean("passing", false)) return if (hosts.isEmpty()) "Open Pine on your phone and pair it with your computer." else if (use == null) "Open Pine on your phone and choose a computer." else now.optString("message")
+			}
+			if (System.nanoTime() > end) return "Your computer cannot be reached. Check that it is on and that Pine runs there."
+			Thread.sleep(100)
+		}
+	}
+
 	private fun start(host: String?) {
 		val (mine, open) = synchronized(lock) { ++round to pairing.also { pairing = null } }
 		// Whatever is started now ends a pairing under way, which keeps nothing.

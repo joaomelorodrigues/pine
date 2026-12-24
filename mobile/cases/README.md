@@ -45,4 +45,5 @@ Where the platforms differ: the page's origin is `https://localhost` on Android 
 | `machine-ids.json` | A paired computer's machine id as the host key fingerprint it stands for |
 | `device-names.json` | The name the phone gives itself when it pairs |
 | `paired-machines.json` | A paired computer (`paired:<machine id>`) beside `user@host` in the list |
+| `watch.json` | What the watch may ask of the phone, the calls that makes and the answer (`WatchDesk`) |
 | `remote-command.txt` | The command run on the other machine: `remoteCommand()` of `src/remote.ts`, character for character, without a line break at the end (`test/mobile-remote.test.ts` holds it equal). Both cores read this file. |

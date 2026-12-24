@@ -1,0 +1,54 @@
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+apply plugin: 'org.jetbrains.kotlin.plugin.compose'
+
+android {
+    namespace = "dev.pmndre.pine.wear"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        // The phone's id, and below its key: Google Play services lets the two talk only when both are the same.
+        applicationId System.getenv("PINE_APP_ID") ?: "dev.pmndre.pine"
+        manifestPlaceholders = [appLabel: System.getenv("PINE_APP_NAME") ?: "@string/app_name"]
+        // 30 (Wear OS 3).
+        minSdkVersion 30
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode Integer.parseInt(System.getenv("PINE_VERSION_CODE") ?: "1")
+        versionName System.getenv("PINE_VERSION") ?: "0.0.0-dev"
+    }
+    def keystore = System.getenv("ANDROID_KEYSTORE_FILE")
+    if (keystore) {
+        signingConfigs {
+            release {
+                storeFile file(keystore)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (keystore) signingConfig signingConfigs.release
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildFeatures { compose = true }
+}
+
+kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }
+
+dependencies {
+    implementation 'androidx.wear.compose:compose-material3:1.5.6'
+    implementation 'androidx.wear.compose:compose-foundation:1.5.6'
+    implementation 'androidx.wear.compose:compose-navigation:1.5.6'
+    implementation "androidx.activity:activity-compose:$androidxActivityVersion"
+    // The watch's own keyboard and dictation.
+    implementation 'androidx.wear:wear-input:1.2.0'
+    implementation 'com.google.android.gms:play-services-wearable:20.0.1'
+}

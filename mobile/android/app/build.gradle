@@ -143,6 +143,8 @@ dependencies {
     // Minimal Firebase Cloud Messaging only (no Analytics, no Crashlytics; auto-init disabled in manifest
     // and google-services plugin applied only when google-services.json is present).
     implementation 'com.google.firebase:firebase-messaging:24.1.2'
+    // Requests of the watch's app (WatchService.kt), over Google Play services' Data Layer.
+    implementation 'com.google.android.gms:play-services-wearable:20.0.1'
     // OkHttp for fast background POST /push/action from inline notification buttons & Quick Reply.
     implementation 'com.squareup.okhttp3:okhttp:5.3.2'
     // The WebRTC library under a paired computer's data channel (LibWebRtc.kt, handed to the core):

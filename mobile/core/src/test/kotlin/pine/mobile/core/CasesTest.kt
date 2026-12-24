@@ -22,6 +22,7 @@ class CasesTest {
 		"machine-ids" to "PairedTest",
 		"device-names" to "PairedTest",
 		"paired-machines" to "PairedTest",
+		"watch" to "WatchTest",
 	)
 
 	@Test

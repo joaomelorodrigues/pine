@@ -1,4 +1,6 @@
 include ':app'
+// The Wear OS app: it reaches pine through the phone's app alone (app's WatchService.kt).
+include ':wear'
 
 // The native plugin's core (pine.mobile.core: SSH, calls, events, media), built from its own project
 // and tested there on the JVM (cd ../core && ./gradlew test): the app uses it as it is, not a copy.
