@@ -14,6 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { AgentManager } from "./agents.ts";
 import type { PineConfig } from "./config.ts";
+import { ntfySend, ntfyTakeBack } from "./ntfy.ts";
 import {
 	cleanText,
 	formatApprovalNotification,
@@ -739,6 +740,28 @@ export class PushService {
 		return this.cfg.ui?.phoneAlerts === "important";
 	}
 
+	/** Whether anything is there to tell: a phone with the app, or the owner's ntfy server. */
+	private reaches(): boolean {
+		return this.devices.size > 0 || Boolean(this.cfg.ui?.ntfy);
+	}
+
+	private ntfyQueue: Promise<void> = Promise.resolve();
+	/** One at a time and in order, so that a notification is never taken back before it is there. A server that is away for a moment is asked once more. */
+	private toNtfy(say: () => Promise<void>): void {
+		if (!this.cfg.ui?.ntfy) return;
+		this.ntfyQueue = this.ntfyQueue.then(async () => {
+			for (const wait of [0, 3000]) {
+				if (wait) await new Promise((r) => setTimeout(r, wait).unref?.());
+				if (this.stopped) return;
+				try {
+					return await say();
+				} catch (e) {
+					if (wait) this.log.warn(`ntfy: ${errText(e)}`);
+				}
+			}
+		});
+	}
+
 	private agentVisuals(agentId: string): { agentInitials?: string; agentColor?: string } {
 		const a = this.cfg.agents[agentId];
 		return {
@@ -793,7 +816,7 @@ export class PushService {
 
 		// Update active live run status if one is tracked for this conversation.
 		this.updateLiveRunStatus(`${req.agent}:${session}`, "approval", formatted.body);
-		if (!this.devices.size) return;
+		if (!this.reaches()) return;
 
 		this.scheduleOrSendAlert(alertId, payload, "high", () => this.approvals.pending().some((r) => r.id === req.id));
 	}
@@ -836,7 +859,7 @@ export class PushService {
 		};
 
 		this.updateLiveRunStatus(`${agent}:${session}`, "question", formatted.body);
-		if (!this.devices.size) return;
+		if (!this.reaches()) return;
 
 		this.scheduleOrSendAlert(alertId, payload, "high", () =>
 			this.agents.openQuestions(agent, session).some((turn) => turn.asked.some((q) => q.id === qId)),
@@ -877,6 +900,7 @@ export class PushService {
 		for (const dev of this.devices.values()) {
 			void this.deliverSealed(dev, dismiss, "dismiss", "normal", `dismiss:${alertId}`);
 		}
+		this.toNtfy(() => ntfyTakeBack(this.cfg, alertId));
 	}
 
 	private onAgentStarted(agentId: string, p: Record<string, unknown>): void {
@@ -1052,7 +1076,7 @@ export class PushService {
 		}
 
 		// Standard done/error alert rules (matching Desktop model.ts).
-		if (!this.devices.size) return;
+		if (!this.reaches()) return;
 		if (!this.agentNotifyEnabled(agentId)) return;
 		if (p.kind === "thread" || status === "cancelled") return;
 		const rawText = typeof p.text === "string" ? p.text : "";
@@ -1436,6 +1460,7 @@ export class PushService {
 		for (const dev of this.devices.values()) {
 			void this.deliverSealed(dev, payload, "alert", priority, alertId);
 		}
+		this.toNtfy(() => ntfySend(this.cfg, payload));
 	}
 
 	private async deliverSealed(

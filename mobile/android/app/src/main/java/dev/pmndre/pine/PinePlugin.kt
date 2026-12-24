@@ -937,9 +937,22 @@ class PinePlugin : Plugin() {
 		call.resolve()
 	}
 
+	/** `pine://chat?agent=…&session=…`: a notification another app showed for pine (ntfy), tapped. */
+	private fun chatLink(intent: Intent): JSObject? {
+		val uri = intent.data ?: return null
+		if (intent.action != Intent.ACTION_VIEW || uri.scheme != "pine" || uri.host != "chat") return null
+		fun part(name: String) = runCatching { uri.getQueryParameter(name) }.getOrNull()?.takeIf { it.isNotBlank() && it.length <= 200 }
+		val agent = part("agent") ?: return null
+		return JSObject().put("agent", agent).apply {
+			part("session")?.let { put("session", it) }
+			part("machine")?.let { put("machineId", it) }
+		}
+	}
+
 	private fun captureNotificationTap(intent: Intent): Boolean {
-		if (!intent.getBooleanExtra(PineNotifier.EXTRA_TAP, false)) return false
-		val payload = JSObject().apply {
+		val link = chatLink(intent)
+		if (link == null && !intent.getBooleanExtra(PineNotifier.EXTRA_TAP, false)) return false
+		val payload = link ?: JSObject().apply {
 			intent.getStringExtra(PineNotifier.EXTRA_MACHINE_ID)?.takeIf { it.isNotBlank() }?.let { put("machineId", it) }
 			intent.getStringExtra(PineNotifier.EXTRA_AGENT)?.takeIf { it.isNotBlank() }?.let { put("agent", it) }
 			intent.getStringExtra(PineNotifier.EXTRA_SESSION)?.takeIf { it.isNotBlank() }?.let { put("session", it) }
