@@ -101,3 +101,11 @@ export function approvalHeadline(req: Pick<Approval, "tool" | "summary" | "detai
 	if (req.tool === "bash" && d.code) return d.code.replace(/\s+/g, " ").trim();
 	return d.headline;
 }
+
+/** All that was asked, for a settled request that is opened: the command as it was written, or what was asked with its facts. */
+export function approvalWhole(req: Pick<Approval, "tool" | "summary" | "details">): string {
+	const d = resolveApprovalDetails(req);
+	const rest = [...(d.facts ?? []).map((f) => `${f.label}: ${f.value}`), ...(d.more ? [d.more.text] : [])];
+	// Shown where terminal colors are drawn: an escape in a command is seen, never obeyed.
+	return (d.code ?? [d.headline, ...rest].join("\n")).replace(/\x1b/g, "␛");
+}

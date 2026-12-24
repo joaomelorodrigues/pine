@@ -23,7 +23,7 @@ import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbP
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Printed } from "@/components/printed";
-import { approvalHeadline } from "./approval-view.ts";
+import { approvalHeadline, approvalWhole } from "./approval-view.ts";
 import { ComposerDock } from "./ComposerDock.tsx";
 import { ComposerDockShell } from "@/components/composer-dock-shell";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -87,7 +87,6 @@ type RunStatus = "run" | "ok" | "fail" | "done" | "failed" | "cancelled";
 
 // Wrap explanations. Tool calls and settled approvals keep TraceTitle's single-line ellipsis.
 const TRACE_SUBJECT = "whitespace-normal wrap-anywhere";
-const TRACE_DETAIL = "col-start-2 row-start-2 min-w-0 wrap-anywhere text-muted-foreground";
 
 /** What Trace calls the state of a line: running, failed, or nothing to say. */
 const traceStatus = (status: RunStatus) => (status === "run" ? "running" : status === "fail" || status === "failed" ? "error" : undefined);
@@ -880,8 +879,8 @@ export function Entry({ entry, agent }: { entry: TranscriptEntry; agent: string 
 }
 
 /**
- * An approval or sign-in choice in the conversation transcript, once it is settled: one line. While it is open its
- * card above the composer (`ComposerDock`) says all of it, so the transcript has nothing.
+ * An approval or sign-in choice in the conversation transcript, once it is settled: one line, which opens on all that
+ * was asked. While it is open its card above the composer (`ComposerDock`) says it, so the transcript has nothing.
  */
 function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 	const { req, state } = item;
@@ -890,16 +889,20 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 	if (question && state !== "gone") return <QuestionTrace data-item="approval" data-state={state} question={req.summary} answer={item.answer} answered={state === "allowed"} by={item.by} />;
 	const head = state === "gone" ? "No longer open" : state === "allowed" ? "Allowed" : "Denied";
 	const about = state === "gone" ? "pine restarted, or the question timed out" : [item.by ? `(${item.by})` : "", item.always && req.remember ? `${req.remember} will not ask again in this conversation` : ""].filter(Boolean).join(" · ");
-	const headline = approvalHeadline(req);
 	return (
 		<Trace data-item="approval" data-state={state}>
-			<TraceLine className="grid grid-cols-[1rem_minmax(0,1fr)] gap-y-0.5">
-				<TraceIcon>{state === "allowed" ? <CheckIcon /> : <XIcon />}</TraceIcon>
-				<TraceTitle className="select-text" title={headline}>
-					{[head, question ? "" : req.tool, oneLine(headline)].filter(Boolean).join(" · ")}
-				</TraceTitle>
-				{about ? <TraceDescription className={cn(TRACE_DETAIL, "select-text")}>{about}</TraceDescription> : null}
-			</TraceLine>
+			<TraceCollapsible>
+				<TraceCollapsibleTrigger>
+					<TraceLine>
+						<TraceIcon>{state === "allowed" ? <CheckIcon /> : <XIcon />}</TraceIcon>
+						<TraceTitle title={approvalHeadline(req)}>{[head, question ? "" : req.tool, oneLine(approvalHeadline(req))].filter(Boolean).join(" · ")}</TraceTitle>
+					</TraceLine>
+				</TraceCollapsibleTrigger>
+				{about ? <TraceDescription className="ps-6 text-sm wrap-anywhere text-muted-foreground select-text">{about}</TraceDescription> : null}
+				<TraceCollapsibleContent>
+					<Printed sm text={approvalWhole(req)} />
+				</TraceCollapsibleContent>
+			</TraceCollapsible>
 		</Trace>
 	);
 }
