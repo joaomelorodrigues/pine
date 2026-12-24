@@ -156,7 +156,7 @@ function ChatsToggle({ a, className }: { a: AgentInfo; className?: string }) {
 	return (
 		<Button
 			variant="ghost"
-			size="icon-xs"
+			size="icon-sm"
 			data-action="chats"
 			aria-expanded={open}
 			aria-label={`Conversations of ${a.id}`}
@@ -171,7 +171,7 @@ function ChatsToggle({ a, className }: { a: AgentInfo; className?: string }) {
 /** Starts a conversation with an agent, beside its `ChatsToggle`. */
 function NewChat({ a, className }: { a: AgentInfo; className?: string }) {
 	return (
-		<Button variant="ghost" size="icon-xs" data-action="start-chat" title="New conversation" aria-label={`New conversation with ${a.id}`} className={cn("absolute text-faint hover:text-foreground max-md:rounded-full", className)} onClick={() => void store.openDraft({ agent: a.id })}>
+		<Button variant="ghost" size="icon-sm" data-action="start-chat" title="New conversation" aria-label={`New conversation with ${a.id}`} className={cn("absolute text-faint hover:text-foreground max-md:rounded-full", className)} onClick={() => void store.openDraft({ agent: a.id })}>
 			<PlusIcon />
 		</Button>
 	);
@@ -245,15 +245,15 @@ function PinnedAgent({ a, row }: { a: AgentInfo; row: AgentInfo[] }) {
 			data-agent={a.id}
 			aria-current={on || undefined}
 			aria-label={says ? `${a.id}, ${says}` : a.id}
-			className={cn("h-auto w-20 flex-col gap-1.5 px-1 py-2 font-normal max-md:w-32 max-md:gap-2.5", on && "md:bg-sidebar-accent md:text-sidebar-accent-foreground", mark)}
+			className={cn("h-auto w-20 flex-col gap-1.5 px-1 pt-2 pb-9 font-normal max-md:w-32 max-md:gap-2.5 max-md:pb-11", on && "md:bg-sidebar-accent md:text-sidebar-accent-foreground", mark)}
 			onClick={open}
 			onContextMenu={onContextMenu}
 		>
 			<Face a={a} size="xl" />
-			<span className="w-full truncate px-4 text-xs max-md:px-8 max-md:text-base">{a.id}</span>
+			<span className="w-full truncate text-xs max-md:text-base">{a.id}</span>
 		</Button>
-		<NewChat a={a} className="bottom-1.5 left-0 size-5 max-md:bottom-0 max-md:size-10" />
-		<ChatsToggle a={a} className="right-0 bottom-1.5 size-5 max-md:bottom-0 max-md:size-10" />
+		<NewChat a={a} className="right-1/2 bottom-1 max-md:bottom-0.5 max-md:size-10" />
+		<ChatsToggle a={a} className="bottom-1 left-1/2 max-md:bottom-0.5 max-md:size-10" />
 		</div>
 	);
 }
@@ -283,7 +283,7 @@ function AgentLine({ a, row }: { a: AgentInfo; row: AgentInfo[] }) {
 				data-agent={a.id}
 				isActive={on && !(chats && s.active?.kind === "chat")}
 				aria-description={says || undefined}
-				className={cn("h-14 gap-2.5 pr-14 max-md:h-18.5 max-md:gap-3.5 max-md:px-3 max-md:pr-22 max-md:data-active:bg-transparent", mark)}
+				className={cn("h-14 gap-2.5 pr-16 max-md:h-18.5 max-md:gap-3.5 max-md:px-3 max-md:pr-22 max-md:data-active:bg-transparent", mark)}
 				onClick={open}
 				onContextMenu={onContextMenu}
 			>
@@ -293,8 +293,8 @@ function AgentLine({ a, row }: { a: AgentInfo; row: AgentInfo[] }) {
 					<span className={cn("truncate text-xs font-normal text-muted-foreground max-md:text-[15px] max-md:leading-5", line.tone)}>{line.text}</span>
 				</span>
 			</SidebarMenuButton>
-			<NewChat a={a} className="top-4 right-7 max-md:top-4.25 max-md:right-11 max-md:size-10" />
-			<ChatsToggle a={a} className="top-4 right-1 max-md:top-4.25 max-md:size-10" />
+			<NewChat a={a} className="top-3.5 right-8 max-md:top-4.25 max-md:right-11 max-md:size-10" />
+			<ChatsToggle a={a} className="top-3.5 right-1 max-md:top-4.25 max-md:size-10" />
 			</div>
 			{chats ? <AgentChats a={a} /> : null}
 		</SidebarMenuItem>
