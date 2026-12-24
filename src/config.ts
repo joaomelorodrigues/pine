@@ -624,7 +624,7 @@ export interface PineConfig {
 	peers: { enabled: boolean; visible: boolean; service: string };
 	/** How pine's UIs look: `theme` names a file in <home>/themes (src/themes.ts). Not set: pmndre. `view` names a
 	 *  view in <home>/views for the Pine app's panel (src/views.ts), or "off"; not set: the first view there is. */
-	ui: { theme?: string; view?: string; toolCalls: ToolCalls; phoneAlerts: PhoneAlerts };
+	ui: { theme?: string; view?: string; toolCalls: ToolCalls; phoneAlerts: PhoneAlerts; /** The date and time under every message of a conversation. */ messageTimes: boolean };
 	/** Model provider display preferences: `hidden` lists provider ids kept out of pickers and model lists, even when signed in. */
 	providers: { hidden: string[] };
 	/** Values that must never leave the daemon in events or messages. */
@@ -1137,7 +1137,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 			visible: raw.peers?.visible !== false,
 			service: resolveMeetService(raw.peers?.service, process.env.PINE_PEER_SERVICE),
 		},
-		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard", phoneAlerts: PHONE_ALERTS.includes(raw.ui?.phoneAlerts) ? raw.ui.phoneAlerts : "all" },
+		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard", phoneAlerts: PHONE_ALERTS.includes(raw.ui?.phoneAlerts) ? raw.ui.phoneAlerts : "all", messageTimes: raw.ui?.messageTimes === true },
 		providers: { hidden: hiddenProviders(raw.providers, problems) },
 		secrets: Object.values(fileEnv).filter((v) => v.length >= 8),
 		search: { ...(fileEnv.BRAVE_API_KEY ? { brave: fileEnv.BRAVE_API_KEY } : {}), ...(fileEnv.KEENABLE_API_KEY ? { keenable: fileEnv.KEENABLE_API_KEY } : {}) },
@@ -1162,6 +1162,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 	if (raw.ui?.theme !== undefined && !(typeof raw.ui.theme === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(raw.ui.theme))) problems.push('pine.json: ui.theme names a theme by the file name in the themes folder, without .json, for example "pmndre"');
 	if (raw.ui?.view !== undefined && !(typeof raw.ui.view === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(raw.ui.view))) problems.push('pine.json: ui.view names a view by the file name in the views folder, without .ts, for example "house", or is "off"');
 	if (raw.ui?.phoneAlerts !== undefined && !PHONE_ALERTS.includes(raw.ui.phoneAlerts)) problems.push(`pine.json: ui.phoneAlerts is one of ${PHONE_ALERTS.join(", ")}`);
+	if (raw.ui?.messageTimes !== undefined && typeof raw.ui.messageTimes !== "boolean") problems.push("pine.json: ui.messageTimes is true or false");
 	if (raw.ui?.toolCalls !== undefined && !TOOL_CALLS.includes(raw.ui.toolCalls)) problems.push(`pine.json: ui.toolCalls is one of ${TOOL_CALLS.join(", ")}`);
 	if (raw.security?.unattendedApproval !== undefined && !UNATTENDED_APPROVALS.includes(raw.security.unattendedApproval)) problems.push(`pine.json: security.unattendedApproval is one of ${UNATTENDED_APPROVALS.join(", ")}`);
 	if (d.mode !== undefined && !MODES.includes(d.mode)) problems.push(`pine.json: defaults.mode must be one of ${MODES.join(", ")}`);

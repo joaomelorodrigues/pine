@@ -29,6 +29,7 @@ const settings: Setting[] = [
 	{ key: "defaults.model", title: "Model", about: "The model an agent runs on when its agent.json names none.", kind: "model", now: "anthropic/claude-sonnet", live: true },
 	{ key: "defaults.mode", title: "Mode", about: "How much an agent asks, and how far it reaches.\nsafe and manual work in the sandbox; auto and bypass without one.", kind: { one: ["manual", "safe", "auto", "bypass"] }, now: "safe", live: true },
 	{ key: "defaults.thinking", title: "Reasoning", about: "How long the model thinks before answering.", kind: { one: ["off", "minimal", "low", "medium", "high", "xhigh"] }, now: "medium", live: true },
+	{ key: "ui.messageTimes", title: "Date and time on messages", about: "When on, the Pine app shows the date and time under every message in a conversation.", kind: "boolean", now: "false", live: true },
 	{ key: "ui.toolCalls", title: "Tool calls in conversations", about: "How tool calls are shown while an agent works.", kind: { one: ["compact", "standard", "extended"] }, now: "standard", live: true },
 	{ key: "defaults.replySuggestions", title: "Ghost reply suggestions", about: "When on (the default), agents suggest a short follow-up reply at the end of their answer with no extra turn, shown as Tab-acceptable ghost text in the composer.", kind: "boolean", now: "true", live: true },
 	{ key: "defaults.search", title: "Web search", about: "Agents use this search engine by default. They can pick a different one for a single search.", kind: { one: ["brave", "keenable", "duckduckgo"] }, now: "keenable", live: true },

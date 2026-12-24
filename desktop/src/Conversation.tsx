@@ -623,8 +623,25 @@ function OwnerBubble({ agent, ...props }: { agent?: string } & ComponentProps<ty
 /** The owner's bubble: all that is in it keeps to the color it is filled with (`.on-primary`, index.css). */
 export const ON_PRIMARY = "on-primary rounded-2xl px-3.5";
 
+/** Whether every message shows its date and time (`ui.messageTimes`). A row is drawn again only when its message changes, so what shows it listens for itself. */
+const useMessageTimes = (): boolean => useSyncExternalStore(store.subscribe, () => store.messageTimes);
+
+/** When a message was sent or an answer arrived: the date and the time where the owner wants them on every message, else how long ago. */
+function When({ at }: { at: number }) {
+	const full = useMessageTimes();
+	// How long ago, said again each minute: "just now" must not stay so (shares one timer across all messages).
+	useTick(60_000, !full);
+	return <time data-slot="message-time" dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()} className="font-normal tabular-nums">{full ? new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : ago(at)}</time>;
+}
+
+/** The line under a message with its date and time, where the owner wants it on every message. */
+function MessageTime({ at, className }: { at?: number; className?: string }) {
+	return useMessageTimes() && at ? <MessageFooter className={className}><When at={at} /></MessageFooter> : null;
+}
+
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
-export function OwnerTurn({ text, tools, mark, from, files, images, references, onOpenReference, designChips, onOpenDesignChip, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { text?: string; /** Beside the bubble (`MessageTools`). */ tools?: ReactNode; /** On the bubble (`ReactionMark`). */ mark?: ReactNode; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; designChips?: SentDesignChip[]; onOpenDesignChip?: (chip: SentDesignChip) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
+export function OwnerTurn({ at, text, tools, mark, from, files, images, references, onOpenReference, designChips, onOpenDesignChip, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { /** When it was sent: under the bubble, where the owner wants it on every message. */ at?: number; text?: string; /** Beside the bubble (`MessageTools`). */ tools?: ReactNode; /** On the bubble (`ReactionMark`). */ mark?: ReactNode; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; designChips?: SentDesignChip[]; onOpenDesignChip?: (chip: SentDesignChip) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
+	const time = useMessageTimes() && at ? <When at={at} /> : null;
 	if (skeleton)
 		return (
 			<Message align="end" data-item="user-skeleton">
@@ -638,7 +655,7 @@ export function OwnerTurn({ text, tools, mark, from, files, images, references, 
 			<MessageContent>
 				{from ? <MessageHeader>{from}</MessageHeader> : null}
 				<OwnerTurnDetails text={text} tools={tools} mark={mark} files={files} images={images} references={references} onOpenReference={onOpenReference} designChips={designChips} onOpenDesignChip={onOpenDesignChip} quotes={quotes} onQuote={onQuote} where={where} />
-				{footer ? <MessageFooter>{footer}</MessageFooter> : null}
+				{footer || time ? <MessageFooter className="gap-2">{footer}{time}</MessageFooter> : null}
 				{actions ? (
 					<MessageFooter data-part="actions" className="gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 [@media(hover:none)]:opacity-100">
 						{actions}
@@ -853,12 +870,12 @@ async function undoFrom(tab: Tab, task: number, answer: boolean): Promise<void> 
  * message, which the shortcut takes back.
  */
 export function OwnerActions({ at, text, last, tab, bubbleId, onRewind, onBranch }: { at?: number; text?: string; last?: boolean; tab?: Tab; bubbleId?: string; onRewind?: () => void; onBranch?: () => void }) {
-	// How long ago, said again each minute: "just now" must not stay so (shares one timer across all messages).
-	useTick(60_000, Boolean(at));
+	// Where every message shows its time, it stands under the message already.
+	const shown = useMessageTimes();
 	// As stock's Message footer: a value in font-normal beside ghost icon buttons, the footer's gap-2 between them.
 	return (
 		<>
-			{at ? <time dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()} className="font-normal">{ago(at)}</time> : null}
+			{at && !shown ? <When at={at} /> : null}
 			{/* The buttons together, tighter than the time is to them: no gap of their own. */}
 			<div className="flex">
 				{onRewind ? (
@@ -890,7 +907,7 @@ export function OwnerActions({ at, text, last, tab, bubbleId, onRewind, onBranch
  * reply box, and when it arrived. Mirrors `OwnerActions` on the start side.
  */
 export function AnswerActions({ at, text, tab, bubbleId, task, onQuote, onReply }: { at?: number; text?: string; tab?: Tab; bubbleId?: string; task?: number; onQuote?: () => void; onReply?: () => void }) {
-	useTick(60_000, Boolean(at));
+	const shown = useMessageTimes();
 	const actions = useRef<HTMLDivElement>(null);
 	const hasText = Boolean(text?.trim());
 	if (!hasText && !at) return null;
@@ -919,7 +936,7 @@ export function AnswerActions({ at, text, tab, bubbleId, task, onQuote, onReply 
 					) : null}
 				</div>
 			) : null}
-			{at ? <time dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()} className="font-normal">{ago(at)}</time> : null}
+			{at && !shown ? <When at={at} /> : null}
 		</>
 	);
 }
@@ -1139,6 +1156,7 @@ function Questions({ item, tab, open, answer, absorbed, last }: {
 			}}
 		>
 			{card}
+			<MessageTime at={answer.at} className="justify-end" />
 			{showFooter ? (
 				<MessageFooter data-part="actions" className="justify-end gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 [@media(hover:none)]:opacity-100">
 					{answer.from ? <span className="font-normal">via {answer.from}</span> : null}
@@ -1440,7 +1458,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					</span>
 				) : undefined;
 			const mark = userTools && task !== undefined ? <ReactionMark tab={tab} task={task} part="prompt" /> : undefined;
-			return <OwnerTurn text={item.text} tools={userTools} mark={mark} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session, true, true, undefined, false, true)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined || item.roomOnly ? undefined : () => void branchMenu(tab, task)} footer={item.roomOnly ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><UsersIcon className="size-3" />Guests only</span> : steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : receiptNode} actions={userActions} />;
+			return <OwnerTurn at={item.at} text={item.text} tools={userTools} mark={mark} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session, true, true, undefined, false, true)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined || item.roomOnly ? undefined : () => void branchMenu(tab, task)} footer={item.roomOnly ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><UsersIcon className="size-3" />Guests only</span> : steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : receiptNode} actions={userActions} />;
 		}
 		case "guest": {
 			const chat = tab.kind === "chat";
@@ -1453,7 +1471,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 							<RoomHumanAvatar name={item.name} />
 							<span className="font-medium text-foreground">{item.name}</span>
 							<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Guest</Badge>
-							{item.at ? <span className="text-xs text-muted-foreground">{ago(item.at)}</span> : null}
+							{item.at ? <span className="text-xs text-muted-foreground"><When at={item.at} /></span> : null}
 						</MessageHeader>
 						{hasText ? (
 							<Bubble align="start" variant="outline">
@@ -1627,6 +1645,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 								})}
 							</AttachmentGroup>
 						) : null}
+						{item.live ? null : <MessageTime at={item.at} />}
 						{hasActions && !tools ? (
 							<MessageFooter data-part="actions" className="gap-2 px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 [@media(hover:none)]:opacity-100">
 								<AnswerActions

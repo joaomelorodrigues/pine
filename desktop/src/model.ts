@@ -955,6 +955,8 @@ export class Store extends Model {
 	theme = "pmndre";
 	/** How a running turn's tool calls show (`ui.toolCalls`, `workShown`). */
 	toolCalls: ToolCallsMode = "standard";
+	/** Whether every message shows its date and time (`ui.messageTimes`). */
+	messageTimes = false;
 	/** Whether ghost follow-up reply suggestions are enabled (`defaults.replySuggestions`). */
 	replySuggestions = true;
 	/** Whether agents browse in the owner's own browser (`defaults.browser`): links of an answer open there too. */
@@ -3115,8 +3117,10 @@ export class Store extends Model {
 		const replyNow = list.find((s) => s.key === "defaults.replySuggestions")?.now;
 		const replySuggestions = replyNow !== "false";
 		const ownBrowser = list.find((s) => s.key === "defaults.browser")?.now === "chrome";
-		if (mode === this.toolCalls && replySuggestions === this.replySuggestions && ownBrowser === this.ownBrowser) return;
+		const messageTimes = list.find((s) => s.key === "ui.messageTimes")?.now === "true";
+		if (mode === this.toolCalls && messageTimes === this.messageTimes && replySuggestions === this.replySuggestions && ownBrowser === this.ownBrowser) return;
 		this.toolCalls = mode;
+		this.messageTimes = messageTimes;
 		this.ownBrowser = ownBrowser;
 		this.replySuggestions = replySuggestions;
 		this.touch();
@@ -11029,7 +11033,7 @@ export class Store extends Model {
 		}
 		if (e.topic === "pine/git-remote") return void this.refreshGit();
 		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.refreshSkills());
-		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "defaults.replySuggestions" || p.key === "defaults.browser" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
+		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "ui.messageTimes" || p.key === "defaults.replySuggestions" || p.key === "defaults.browser" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
 		if (e.topic === "pine/agents") return void this.refreshAgents();
 		if (e.topic === "pine/sidebar") return void this.refreshSidebar();
 		if (e.topic === "pine/brand") return void this.refreshBrand();

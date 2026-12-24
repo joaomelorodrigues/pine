@@ -1435,6 +1435,13 @@ export const SETTINGS: Record<string, Setting> = {
 		now: (c) => c.ui.toolCalls,
 		live: true,
 	},
+	"ui.messageTimes": {
+		title: "Date and time on messages",
+		about: "When on, the Pine app shows the date and time under every message in a conversation. When off (the default), they are in the message's menu.",
+		kind: "boolean",
+		now: (c) => String(c.ui.messageTimes),
+		live: true,
+	},
 	"ui.phoneAlerts": {
 		title: "Phone notifications",
 		about: "What Pine sends to your phones as notifications.\nall: also finished answers and the progress of running work.\nimportant: only permission requests, questions, and errors.",

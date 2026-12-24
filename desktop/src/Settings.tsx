@@ -467,6 +467,7 @@ function General() {
 	const field = useId();
 	const notes = overview.data ? [...overview.data.warnings, ...overview.data.modelNotes] : [];
 	const toolCalls = settings.data?.find((x) => x.key === "ui.toolCalls");
+	const messageTimes = settings.data?.find((x) => x.key === "ui.messageTimes");
 	const phoneAlerts = settings.data?.find((x) => x.key === "ui.phoneAlerts");
 	const chatTitles = settings.data?.find((x) => x.key === "defaults.chatTitles");
 	const titleModel = settings.data?.find((x) => x.key === "defaults.titleModel");
@@ -517,6 +518,7 @@ function General() {
 
 			<Section title="Conversations">
 				<SettingsRows>
+					{messageTimes ? <SettingRow s={messageTimes} reload={settings.reload} /> : null}
 					{toolCalls ? <SettingRow s={toolCalls} reload={settings.reload} /> : null}
 					{replySuggestions ? <SettingRow s={replySuggestions} reload={settings.reload} hint="Press Tab to accept a suggestion." /> : null}
 					{chatTitles ? <SettingRow s={chatTitles} reload={settings.reload} /> : null}

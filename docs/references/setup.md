@@ -123,6 +123,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `security.approvalTimeout` | Approval timeout (e.g. `5m`) before auto-denying *(restart)* |
 | `ui.theme` | Pine app theme name from `themes/` |
 | `ui.view` | Pine app side-panel view name from `views/`, or `off` |
+| `ui.messageTimes` | Date and time under every message in the Pine app: `true` or `false` |
 | `ui.phoneAlerts` | Phone notifications: `all`, or `important` (only permission requests, questions and errors) |
 | `ui.toolCalls` | Live tool-call display: `compact`, `standard`, or `extended` |
 | `providers.hidden` | Comma-separated provider ids kept out of model pickers, `/model`, `pine model list`, and `models` (or `none`) |

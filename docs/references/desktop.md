@@ -183,6 +183,8 @@ for you across connected machines.
 - **Scroll fades & scrollbars**: Scrollable areas (sidebar, transcript, panel, hover cards)
   apply soft edge scroll fades and auto-hiding custom scrollbars (native overlay scrollbar on
   WebKit/iOS). Scrolling up locks position and shows a jump-to-bottom button.
+- **Date and time**: **Settings > General > Appearance > Date and time on messages** (`ui.messageTimes`, off by
+  default) shows them under every message, on every app connected to this pine.
 - **Message actions**: Hover/focus messages for timestamp, **Read aloud** (one-shot playback of that
   message), **Go back to before this message** (undoes to draft; `⇧⌘Z` undoes last message),
   **Branch from here** (or into a worktree), and **Copy**. Tool calls collapse per turn
