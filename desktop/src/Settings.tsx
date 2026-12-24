@@ -463,6 +463,7 @@ function General() {
 	const field = useId();
 	const notes = overview.data ? [...overview.data.warnings, ...overview.data.modelNotes] : [];
 	const toolCalls = settings.data?.find((x) => x.key === "ui.toolCalls");
+	const phoneAlerts = settings.data?.find((x) => x.key === "ui.phoneAlerts");
 	const replySuggestions = settings.data?.find((x) => x.key === "defaults.replySuggestions");
 	const quickDefaults = settings.data ? GENERAL_DEFAULT_KEYS.map((k) => settings.data!.find((x) => x.key === k)).filter((x): x is Setting => Boolean(x)) : undefined;
 	const modelList = models.data ?? (models.error ? [] : undefined);
@@ -564,6 +565,7 @@ function General() {
 							<Switch id={`${field}-notify`} checked={s.prefs.notify} onCheckedChange={(notify) => void setPref({ notify })} />
 						</Field>
 					)}
+					{phoneAlerts ? <SettingRow s={phoneAlerts} reload={settings.reload} /> : null}
 				</SettingsRows>
 			</Section>
 

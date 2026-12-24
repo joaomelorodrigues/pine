@@ -486,6 +486,7 @@ export class PushService {
 		// Push already-active runs when a device registers, rotates its token, or re-enables live updates.
 		const shouldSeedLive =
 			!this.stopped &&
+			!this.onlyImportant() &&
 			rec.liveActivities !== false &&
 			(!prev ||
 				prev.liveActivities === false ||
@@ -731,6 +732,11 @@ export class PushService {
 	private agentNotifyEnabled(agentId: string): boolean {
 		const a = this.cfg.agents[agentId];
 		return a ? a.notify !== false : true;
+	}
+
+	/** Whether the owner wants phones told only of what waits for them or went wrong (`ui.phoneAlerts`). */
+	private onlyImportant(): boolean {
+		return this.cfg.ui?.phoneAlerts === "important";
 	}
 
 	private agentVisuals(agentId: string): { agentInitials?: string; agentColor?: string } {
@@ -1050,7 +1056,7 @@ export class PushService {
 		if (!this.agentNotifyEnabled(agentId)) return;
 		if (p.kind === "thread" || status === "cancelled") return;
 		const rawText = typeof p.text === "string" ? p.text : "";
-		if (status === "done" && silent(rawText)) return;
+		if (status === "done" && (this.onlyImportant() || silent(rawText))) return;
 		// Smart suppression: silence `done` / `error` pushes while Desktop is focused.
 		if (this.isDesktopFocused()) return;
 
@@ -1116,7 +1122,8 @@ export class PushService {
 	}
 
 	private dispatchLiveSnapshot(immediate: boolean): void {
-		if (this.stopped) return;
+		// Progress is nothing the owner has to act on. A card that is up already goes when its work ends.
+		if (this.stopped || this.onlyImportant()) return;
 		const readyRuns = [...this.activeRuns.values()].filter((r) => r.ready);
 		if (!readyRuns.length) return;
 
