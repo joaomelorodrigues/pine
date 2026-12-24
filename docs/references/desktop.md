@@ -148,7 +148,7 @@ filters persist per window separately for All agents and each single agent):
   Worktree, Rename…, **Color…** (tints the folder section), Pin/Unpin.
 - **Rename in place & auto-titles**: Double-click a conversation row to edit its name where it
   stands; `Enter` or clicking away confirms, `Esc` keeps the old name. Under `defaults.chatTitles`
-  (`ask` by default), agents propose a short title at the end of due answers (no extra model turn)
+  (`ask` by default), agents propose a short title once, at the end of the first answer (no extra model turn)
   in a confirmation toast with **Apply**, **Keep**, **Regenerate**, and a **Don't ask again**
   checkbox (`auto`). Right-click any conversation for **Regenerate Title** to ask for a fresh
   title on demand.

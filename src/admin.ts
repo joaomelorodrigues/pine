@@ -1298,7 +1298,7 @@ export const SETTINGS: Record<string, Setting> = {
 	"defaults.replySuggestions": { title: "Ghost reply suggestions", about: "When on (the default), agents suggest a short follow-up reply at the end of their answer with no extra turn, shown as Tab-acceptable ghost text in the composer.", kind: "boolean", now: (c) => String(c.defaults.replySuggestions), live: true },
 	"defaults.chatTitles": {
 		title: "Auto-title conversations",
-		about: "How agents name unnamed conversations at the end of due turns (no extra turn).\nask: show a toast to apply, regenerate, or keep the current title (default).\nauto: apply titles automatically without asking.\noff: keep your first message as the title.",
+		about: "How agents name an unnamed conversation, once, at the end of the first answer (no extra turn). A title then stays until you change it.\nask: show a toast to apply, regenerate, or keep the current title (default).\nauto: apply titles automatically without asking.\noff: keep your first message as the title.",
 		kind: { one: CHAT_TITLES },
 		now: (c) => c.defaults.chatTitles,
 		live: true,

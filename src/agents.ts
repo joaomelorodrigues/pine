@@ -8114,7 +8114,7 @@ export class AgentManager {
 				const modeNow = this.cfg.defaults.chatTitles;
 				if (nowCount > 0 && modeNow !== "off") {
 					const avoid = storedTitle?.avoid?.length ? { avoid: storedTitle.avoid } : {};
-					if (extractedTitle && (wantTitle || (!storedTitle?.text && !storedTitle?.pending))) {
+					if (extractedTitle && wantTitle) {
 						if (modeNow === "auto") {
 							this.kv.set(`title:${agent.id}:${live.key}`, { text: extractedTitle, of: nowCount, ...avoid } satisfies StoredTitle);
 							this.conversationChanged("title", agent.id, live.key);

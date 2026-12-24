@@ -55,11 +55,12 @@ export function buildRegenerateTitlePrompt(messages: readonly string[], avoid: r
 }
 
 /**
- * Whether an auto-title is due: on the first message (with one retry on the second if nothing was
- * written yet), at the third message, whenever the count doubles, or after `/undo` drops below `of`.
+ * Whether an auto-title is due: on the first message, with one retry on the second if nothing was
+ * written yet. Once a title was written, proposed or dismissed, none is asked for again: a
+ * conversation keeps the name its owner knows it by until they rename it or regenerate the title.
  */
 export const titleDue = (messages: number, was?: StoredTitle): boolean =>
-	messages > 0 && (!was || (!was.text && !was.pending && messages < 2) || (messages >= 3 && messages >= was.of * 2) || messages < was.of);
+	messages > 0 && (!was || (!was.text && !was.pending && !was.avoid?.length && messages < 2));
 
 interface FenceState {
 	char: "`" | "~" | "";
