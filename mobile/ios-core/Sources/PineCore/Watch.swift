@@ -58,17 +58,18 @@ public struct WatchDesk: Sendable {
 	private func home() async throws -> [String: Any] {
 		let order = ((try await get("/ui/sidebar") as? [String: Any])?["agentOrder"] as? [Any] ?? []).map { $0 as? String }
 		let busy = Set(objects(try await get("/tasks?status=running&limit=100")).compactMap { text($0, "agent") })
-		let agents = objects(try await get("/agents")).compactMap { a -> [String: Any]? in
+		// The main agent first, then in the owner's order, as the app lists them.
+		func rank(_ a: [String: Any]) -> Int { truth(a["main"]) == true ? -1 : order.firstIndex(of: text(a, "id")) ?? Int.max }
+		let ranked = objects(try await get("/agents")).enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
+		let agents = ranked.compactMap { _, a -> [String: Any]? in
 			guard let id = text(a, "id") else { return nil }
 			var out: [String: Any] = ["id": id, "busy": busy.contains(id)]
 			if let color = text(a, "color") { out["color"] = color }
 			return out
 		}
-		let ranked = agents.enumerated().map { at, a in (order.firstIndex(of: a["id"] as? String) ?? Int.max, at, a) }
-			.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2)
 		let approvals = objects(try await get("/approvals")).compactMap(approval)
 		let questions = objects(try await get("/questions?status=open&limit=20")).compactMap(question)
-		return ["agents": ranked, "asks": approvals + questions]
+		return ["agents": agents, "asks": approvals + questions]
 	}
 
 	private func approval(_ a: [String: Any]) -> [String: Any]? {

@@ -40,10 +40,13 @@ class WatchDesk(
 	private fun home(): JSONObject {
 		val order = (get("/ui/sidebar") as? JSONObject)?.optJSONArray("agentOrder")?.let { a -> (0 until a.length()).map { a.opt(it) } } ?: emptyList()
 		val busy = objects(get("/tasks?status=running&limit=100")).map { it.optString("agent") }.toSet()
-		val agents = objects(get("/agents")).mapNotNull { a ->
+		// The main agent first, then in the owner's order, as the app lists them.
+		val agents = objects(get("/agents")).sortedBy { a ->
+			if (a.optBoolean("main", false)) -1 else order.indexOf(a.text("id")).let { if (it < 0) Int.MAX_VALUE else it }
+		}.mapNotNull { a ->
 			val id = a.text("id") ?: return@mapNotNull null
 			JSONObject().put("id", id).put("busy", id in busy).also { out -> a.text("color")?.let { out.put("color", it) } }
-		}.sortedBy { a -> order.indexOf(a.getString("id")).let { if (it < 0) Int.MAX_VALUE else it } }
+		}
 		val approvals = objects(get("/approvals")).mapNotNull(::approval)
 		val questions = objects(get("/questions?status=open&limit=20")).mapNotNull(::question)
 		return JSONObject().put("agents", JSONArray(agents)).put("asks", JSONArray(approvals + questions))
