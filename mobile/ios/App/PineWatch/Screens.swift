@@ -53,6 +53,13 @@ private struct Wide: View {
 	var body: some View { Text(text).frame(maxWidth: .infinity) }
 }
 
+/** Text to read, off the round corners of the screen. */
+private struct Words: View {
+	let text: String
+	init(_ text: String) { self.text = text }
+	var body: some View { Text(text).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6) }
+}
+
 private struct Failure: View {
 	let text: String?
 	var body: some View {
@@ -115,7 +122,7 @@ private struct ChatScreen: View {
 		Live(key: "\(fresh) \(sent)", every: { $0?.busy == true ? 3 : 10 }, read: read) { talk, trouble in
 			ScrollViewReader { scroll in
 				ScrollView {
-					LazyVStack(alignment: .leading, spacing: 8) {
+					LazyVStack(spacing: 8) {
 						ForEach(talk.messages) { Bubble(message: $0).id($0.id) }
 						if talk.busy { Text("Working…").font(.footnote).foregroundStyle(.secondary) }
 						Failure(text: trouble)
@@ -126,7 +133,7 @@ private struct ChatScreen: View {
 							fresh = false
 							sent += 1
 						}
-						if !talk.messages.isEmpty { Button { fresh = true } label: { Wide("New chat") }.tint(.gray) }
+						if !talk.messages.isEmpty { Button { fresh = true } label: { Wide("New chat") }.tint(.gray).foregroundStyle(.white) }
 					}
 				}
 				// The newest message is what the owner came for: the start of it, since it may be long.
@@ -176,12 +183,12 @@ private struct Reply: View {
 		VStack(spacing: 6) {
 			if draft.isEmpty {
 				TextFieldLink(prompt: Text(label)) { Label(label, systemImage: "mic").frame(maxWidth: .infinity) } onSubmit: { draft = $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-					.buttonStyle(.borderedProminent)
+					.buttonStyle(.borderedProminent).foregroundStyle(.black)
 			} else {
-				Text(draft).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+				Words(draft).font(.footnote)
 				Failure(text: trouble)
-				Button(action: go) { Wide(sending ? "Sending…" : "Send") }.buttonStyle(.borderedProminent)
-				Button { draft = ""; trouble = nil } label: { Wide("Clear") }.tint(.gray)
+				Button(action: go) { Wide(sending ? "Sending…" : "Send") }.buttonStyle(.borderedProminent).foregroundStyle(.black)
+				Button { draft = ""; trouble = nil } label: { Wide("Clear") }.tint(.gray).foregroundStyle(.white)
 			}
 		}
 		.disabled(sending)
@@ -214,17 +221,17 @@ private struct AskScreen: View {
 
 	var body: some View {
 		ScrollView {
-			VStack(alignment: .leading, spacing: 8) {
+			VStack(spacing: 8) {
 				// The agent's own words first, then what pine itself says of it.
-				if let said = ask.said { Text(said) }
-				Text(ask.text).foregroundStyle(ask.said == nil ? .primary : .secondary)
-				if let does = ask.does { Text(does).foregroundStyle(.secondary) }
+				if let said = ask.said { Words(said) }
+				Words(ask.text).foregroundStyle(ask.said == nil ? .primary : .secondary)
+				if let does = ask.does { Words(does).foregroundStyle(.secondary) }
 				if let code = ask.code {
 					Text(code).font(.system(.caption2, design: .monospaced)).padding(8)
 						.frame(maxWidth: .infinity, alignment: .leading)
 						.background(Color.gray.opacity(0.22), in: .rect(cornerRadius: 10))
 				}
-				if let why = ask.why, !why.isEmpty { Text(why).font(.footnote).foregroundStyle(ask.critical == true ? .red : .secondary) }
+				if let why = ask.why, !why.isEmpty { Words(why).font(.footnote).foregroundStyle(ask.critical == true ? .red : .secondary) }
 				if ask.approval { decision } else { answers }
 				Failure(text: trouble)
 			}
@@ -240,11 +247,11 @@ private struct AskScreen: View {
 
 	@ViewBuilder private var decision: some View {
 		if ask.phone == true {
-			Text("Answer this one on your phone or computer.").foregroundStyle(.tint)
+			Words("Answer this one on your phone or computer.").foregroundStyle(.tint)
 		} else {
-			Button { if ask.critical == true { sure = true } else { tell("decide", ["allow": true]) } } label: { Wide("Allow") }.buttonStyle(.borderedProminent)
+			Button { if ask.critical == true { sure = true } else { tell("decide", ["allow": true]) } } label: { Wide("Allow") }.buttonStyle(.borderedProminent).foregroundStyle(.black)
 		}
-		Button { tell("decide", ["allow": false]) } label: { Wide("Deny") }.tint(.gray)
+		Button { tell("decide", ["allow": false]) } label: { Wide("Deny") }.tint(.gray).foregroundStyle(.white)
 	}
 
 	@ViewBuilder private var answers: some View {
@@ -257,7 +264,7 @@ private struct AskScreen: View {
 			}
 		}
 		if ask.many == true {
-			Button { tell("answer", ["text": options.filter(picked.contains).joined(separator: ", ")]) } label: { Wide("Send") }.buttonStyle(.borderedProminent).disabled(picked.isEmpty)
+			Button { tell("answer", ["text": options.filter(picked.contains).joined(separator: ", ")]) } label: { Wide("Send") }.buttonStyle(.borderedProminent).foregroundStyle(.black).disabled(picked.isEmpty)
 		}
 		Reply(label: options.isEmpty ? "Answer" : "Something else") { text in
 			let _: Done = try await pine.ask("answer", ["id": ask.id.plain, "text": text])
