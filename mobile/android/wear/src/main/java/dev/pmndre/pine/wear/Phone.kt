@@ -78,14 +78,13 @@ data class Ask(
 	val key get() = "$approval:$id"
 }
 
-data class Home(val computer: String, val agents: List<Agent>, val asks: List<Ask>)
+data class Home(val agents: List<Agent>, val asks: List<Ask>)
 data class Message(val id: String, val who: String, val text: String)
 /** A chat; one without a `session` is not begun yet. */
 data class Talk(val session: String?, val title: String, val busy: Boolean, val messages: List<Message>)
 
 suspend fun Pine.home(): Home = ask("home").let { a ->
 	Home(
-		a.optString("computer"),
 		a.objects("agents").map { Agent(it.getString("id"), it.text("color"), it.optBoolean("busy")) },
 		a.objects("asks").map {
 			Ask(

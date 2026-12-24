@@ -46,6 +46,13 @@ private struct Live<Value, Content: View>: View {
 	}
 }
 
+/** A button's words, across the whole screen: easy to hit. */
+private struct Wide: View {
+	let text: String
+	init(_ text: String) { self.text = text }
+	var body: some View { Text(text).frame(maxWidth: .infinity) }
+}
+
 private struct Failure: View {
 	let text: String?
 	var body: some View {
@@ -87,7 +94,8 @@ struct HomeScreen: View {
 						}
 					}
 				}
-				.navigationTitle(home.computer.flatMap { $0.isEmpty ? nil : $0 } ?? "Pine")
+				.navigationTitle("Pine")
+				.navigationBarTitleDisplayMode(.inline)
 			}
 			.navigationDestination(for: Agent.self) { ChatScreen(pine: pine, agent: $0.id) }
 			.navigationDestination(for: Ask.self) { AskScreen(pine: pine, ask: $0) }
@@ -118,7 +126,7 @@ private struct ChatScreen: View {
 							fresh = false
 							sent += 1
 						}
-						if !talk.messages.isEmpty { Button("New chat") { fresh = true } }
+						if !talk.messages.isEmpty { Button { fresh = true } label: { Wide("New chat") }.tint(.gray) }
 					}
 				}
 				// The newest message is what the owner came for: the start of it, since it may be long.
@@ -168,11 +176,12 @@ private struct Reply: View {
 		VStack(spacing: 6) {
 			if draft.isEmpty {
 				TextFieldLink(prompt: Text(label)) { Label(label, systemImage: "mic").frame(maxWidth: .infinity) } onSubmit: { draft = $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+					.buttonStyle(.borderedProminent)
 			} else {
 				Text(draft).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
 				Failure(text: trouble)
-				Button(sending ? "Sending…" : "Send", action: go).buttonStyle(.borderedProminent)
-				Button("Clear") { draft = ""; trouble = nil }
+				Button(action: go) { Wide(sending ? "Sending…" : "Send") }.buttonStyle(.borderedProminent)
+				Button { draft = ""; trouble = nil } label: { Wide("Clear") }.tint(.gray)
 			}
 		}
 		.disabled(sending)
@@ -233,9 +242,9 @@ private struct AskScreen: View {
 		if ask.phone == true {
 			Text("Answer this one on your phone or computer.").foregroundStyle(.tint)
 		} else {
-			Button("Allow") { if ask.critical == true { sure = true } else { tell("decide", ["allow": true]) } }.buttonStyle(.borderedProminent)
+			Button { if ask.critical == true { sure = true } else { tell("decide", ["allow": true]) } } label: { Wide("Allow") }.buttonStyle(.borderedProminent)
 		}
-		Button("Deny") { tell("decide", ["allow": false]) }
+		Button { tell("decide", ["allow": false]) } label: { Wide("Deny") }.tint(.gray)
 	}
 
 	@ViewBuilder private var answers: some View {
@@ -244,11 +253,11 @@ private struct AskScreen: View {
 			if ask.many == true {
 				Toggle(option, isOn: Binding(get: { picked.contains(option) }, set: { if $0 { picked.insert(option) } else { picked.remove(option) } }))
 			} else {
-				Button(option) { tell("answer", ["text": option]) }
+				Button { tell("answer", ["text": option]) } label: { Wide(option) }
 			}
 		}
 		if ask.many == true {
-			Button("Send") { tell("answer", ["text": options.filter(picked.contains).joined(separator: ", ")]) }.buttonStyle(.borderedProminent).disabled(picked.isEmpty)
+			Button { tell("answer", ["text": options.filter(picked.contains).joined(separator: ", ")]) } label: { Wide("Send") }.buttonStyle(.borderedProminent).disabled(picked.isEmpty)
 		}
 		Reply(label: options.isEmpty ? "Answer" : "Something else") { text in
 			let _: Done = try await pine.ask("answer", ["id": ask.id.plain, "text": text])

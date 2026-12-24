@@ -66,7 +66,6 @@ object WatchLink {
 		try {
 			pines.reach(REACH_MS)?.let { return WatchDesk.refusal(it) }
 			return WatchDesk { method, url, body -> pines.call(method, url, body) }.answer(ask)
-				.put("computer", pines.use?.let { pines.names[it] ?: it.substringAfter('@') } ?: "")
 		} finally {
 			// The app in the back stays as it was: a lost link waits for its return.
 			if (theirs && !PinePlugin.inFront) pines.pause()

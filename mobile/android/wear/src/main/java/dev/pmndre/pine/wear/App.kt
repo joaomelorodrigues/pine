@@ -139,13 +139,14 @@ private fun HomeScreen(pine: Pine, onAsk: (Ask) -> Unit, onAgent: (String) -> Un
 	val home = live(Unit, { 10_000 }) { pine.home() }
 	val now = home.value ?: return Waiting(home)
 	Page {
-		item { ListHeader { Text(now.computer.ifEmpty { "Pine" }, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+		item { ListHeader { Text(if (now.asks.isEmpty()) "Agents" else "Needs you") } }
 		trouble(home.trouble)
 		items(now.asks, key = { it.key }) { ask ->
 			TitleCard(onClick = { onAsk(ask) }, title = { Text(ask.agent, color = MaterialTheme.colorScheme.primary) }) {
 				Text(ask.said ?: ask.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
 			}
 		}
+		if (now.asks.isNotEmpty()) item { ListHeader { Text("Agents") } }
 		items(now.agents, key = { it.id }) { agent ->
 			FilledTonalButton(
 				onClick = { onAgent(agent.id) },

@@ -47,7 +47,6 @@ struct Ask: Decodable, Hashable {
 }
 
 struct Home: Decodable {
-	let computer: String?
 	let agents: [Agent]
 	let asks: [Ask]
 }
@@ -94,7 +93,6 @@ extension Pine {
 @MainActor
 final class Phone: NSObject, Pine {
 	private let session = WCSession.default
-	private var waiting: [CheckedContinuation<Void, Never>] = []
 
 	override init() {
 		super.init()
@@ -103,31 +101,40 @@ final class Phone: NSObject, Pine {
 	}
 
 	func ask<T: Decodable>(_ op: String, _ fields: [String: Any]) async throws -> T {
-		await ready()
+		// The session is up a moment after the app starts.
+		for _ in 0..<50 where session.activationState != .activated { try await Task.sleep(for: .milliseconds(100)) }
+		if session.activationState != .activated { throw Trouble("Your iPhone is not connected.") }
 		if !session.isCompanionAppInstalled { throw Trouble("Install Pine on your iPhone.") }
 		if !session.isReachable { throw Trouble("Your iPhone is not connected.") }
 		let request = try JSONSerialization.data(withJSONObject: fields.merging(["op": op]) { $1 })
 		let session = session
-		let answer: Data = try await withCheckedThrowingContinuation { done in
-			session.sendMessageData(request, replyHandler: { done.resume(returning: $0) }, errorHandler: { _ in done.resume(throwing: Trouble("Your iPhone did not answer.")) })
+		let answer: Data = try await withCheckedThrowingContinuation { waiting in
+			let once = Once(waiting)
+			session.sendMessageData(request, replyHandler: { once.end(.success($0)) }, errorHandler: { _ in once.end(.failure(Trouble("Your iPhone did not answer."))) })
+			Task {
+				try? await Task.sleep(for: .seconds(30))
+				once.end(.failure(Trouble("Your iPhone did not answer in time.")))
+			}
 		}
 		return try read(answer)
 	}
+}
 
-	/** The session is up a moment after the app starts. */
-	private func ready() async {
-		if session.activationState == .activated { return }
-		await withCheckedContinuation { waiting.append($0) }
-	}
+/** An answer that is waited for: the first end counts, any later one does nothing. */
+private final class Once: @unchecked Sendable {
+	private let lock = NSLock()
+	private var waiting: CheckedContinuation<Data, Error>?
 
-	fileprivate func activated() {
-		waiting.forEach { $0.resume() }
-		waiting = []
+	init(_ waiting: CheckedContinuation<Data, Error>) { self.waiting = waiting }
+
+	func end(_ result: Result<Data, Error>) {
+		lock.withLock {
+			waiting?.resume(with: result)
+			waiting = nil
+		}
 	}
 }
 
 extension Phone: WCSessionDelegate {
-	nonisolated func session(_: WCSession, activationDidCompleteWith _: WCSessionActivationState, error _: Error?) {
-		Task { @MainActor in self.activated() }
-	}
+	nonisolated func session(_: WCSession, activationDidCompleteWith _: WCSessionActivationState, error _: Error?) {}
 }

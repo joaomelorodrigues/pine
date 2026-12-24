@@ -52,9 +52,7 @@ final class WatchLink: NSObject {
 			UIApplication.shared.endBackgroundTask(awake)
 		}
 		if let trouble = await pines.reach(within: Self.reach) { return WatchDesk.refusal(trouble) }
-		var out = await WatchDesk { method, url, body in await pines.call(method: method, url: url, body: body) }.answer(ask)
-		out["computer"] = pines.inUse.map { pines.names[$0] ?? String($0.split(separator: "@").last ?? "") } ?? ""
-		return out
+		return await WatchDesk { method, url, body in await pines.call(method: method, url: url, body: body) }.answer(ask)
 	}
 
 	private func open() -> Pines {
