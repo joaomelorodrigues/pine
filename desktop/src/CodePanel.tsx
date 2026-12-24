@@ -1047,7 +1047,7 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
 	return (
 		<ScrollArea className={cn("flex min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x", bar && "[-webkit-app-region:initial]")}>
-		<ScrollContent className={cn("min-w-fit", !bar && "pb-1.5")}>
+		<ScrollContent className={cn("min-w-fit", !bar && "pb-1.5 max-md:pb-0")}>
 		{/* Since base and Last turn are ranges of Changes, chosen inside that view: one tab for all three. */}
 		<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => store.setCodeView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
 			{/* Stock keeps the line's mark under each tab in either variant, unseen in this one: it reached out of the row and gave it a scrollbar. */}

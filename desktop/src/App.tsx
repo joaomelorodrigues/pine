@@ -1,7 +1,7 @@
 // The window: the list of agents and conversations at the side, the tabs along the top, one
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
-import { ChevronsDownUpIcon, AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, EllipsisIcon, HourglassIcon, KeyRoundIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PanelRightIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, XIcon } from "lucide-react";
+import { SearchIcon, ChevronsDownUpIcon, AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, EllipsisIcon, HourglassIcon, KeyRoundIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PanelRightIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, XIcon } from "lucide-react";
 import { useMediaQuery, useResizeObserver } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
@@ -350,23 +350,14 @@ function SidebarColumnContent({ phone }: { phone?: boolean }) {
 	);
 	return (
 		<div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-			{!phone && s.searchVisible() ? <SidebarHeader className="pt-0"><SidebarSearchField /></SidebarHeader> : null}
+			{s.searchVisible() ? <SidebarHeader className={cn("pt-0", phone && "px-3")}><SidebarSearchField phone={phone} /></SidebarHeader> : null}
 			<SidebarContent ref={sideScroll}>
 				<ScrollArea className="max-md:*:data-[slot=scroll-area-scrollbar]:hidden flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
-					<ScrollContent className={cn(phone && "pb-24")}><Body /></ScrollContent>
+					<ScrollContent><Body /></ScrollContent>
 				</ScrollArea>
 			</SidebarContent>
 			{phone ? (
-				// Over the list, which goes on under it: within reach of a thumb.
-				<div data-slot="phone-bar" className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-2 bg-linear-to-t from-background via-background/90 to-transparent px-3 pt-8 pb-3 *:pointer-events-auto">
-					{update || older ? <SidebarMenu>{notes}</SidebarMenu> : null}
-					<div className="flex items-center gap-2">
-						<Button variant="secondary" className="size-12 shrink-0 rounded-full" data-action="all-chats" aria-label={s.openChats.size ? "Collapse all chats" : "Expand all chats"} onClick={() => s.toggleAllChats()}>
-							{s.openChats.size ? <ChevronsDownUpIcon /> : <ChevronsUpDownIcon />}
-						</Button>
-						<SidebarSearchField phone />
-					</div>
-				</div>
+				update || older ? <SidebarFooter className="gap-0"><SidebarMenu>{notes}</SidebarMenu></SidebarFooter> : null
 			) : (
 				<SidebarFooter className="gap-0">
 					<SidebarMenu>
@@ -396,7 +387,7 @@ export function Sidebar() {
 const ROUND = "h-11 min-w-11 shrink-0 rounded-full [-webkit-app-region:no-drag]";
 const PHONE_BAR = `relative z-10 flex h-16 flex-none items-center gap-2 [-webkit-app-region:drag] ${PHONE_INSET}`;
 
-/** The list of agents as a phone's first screen: pine's own menu and what can be started on top, the search at the foot. */
+/** The list of agents as a phone's first screen: pine's own menu, the search and what can be started on top. */
 export function PhoneHome() {
 	const s = useModel(store);
 	return (
@@ -404,6 +395,12 @@ export function PhoneHome() {
 			<header data-slot="phone-header" className={PHONE_BAR}>
 				<MachineButton phone />
 				<span className="min-w-0 flex-1" />
+				<Button variant="secondary" className={ROUND} data-action="all-chats" aria-label={s.openChats.size ? "Collapse all chats" : "Expand all chats"} disabled={s.waitingForDaemon} onClick={() => s.toggleAllChats()}>
+					{s.openChats.size ? <ChevronsDownUpIcon /> : <ChevronsUpDownIcon />}
+				</Button>
+				<Button variant="secondary" className={ROUND} data-slot="search-trigger" aria-label={s.searchVisible() ? "Close search" : "Search conversations"} aria-expanded={s.searchVisible()} disabled={s.waitingForDaemon} onClick={() => (s.searchVisible() ? s.closeSearch() : s.openSearch())}>
+					<SearchIcon />
+				</Button>
 				<AttentionButton phone />
 				<DropdownMenu>
 					<DropdownMenuTrigger render={<Button variant="secondary" className={ROUND} data-actions="add" aria-label="New" disabled={s.waitingForDaemon} />}><PlusIcon /></DropdownMenuTrigger>
