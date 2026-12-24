@@ -94,7 +94,7 @@ export function ReadAloudComposerButton({
 						<InputGroupButton
 							variant="secondary"
 							size="sm"
-							className="h-8 max-w-36 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground @max-sm/bar:size-7 @max-sm/bar:px-0"
+							className="h-8 max-w-36 gap-1.5 rounded-full px-2 text-xs text-muted-foreground hover:text-foreground @max-sm/bar:size-7 @max-sm/bar:px-0"
 							data-action="read-aloud"
 							data-state={elsewhere.speaking ? "elsewhere-speaking" : "elsewhere-armed"}
 							aria-label={ariaLabel}
@@ -156,7 +156,7 @@ export function ReadAloudComposerButton({
 					<InputGroupButton
 						size="icon-sm"
 						variant={on ? "secondary" : "ghost"}
-						className={cn("@max-sm/bar:size-7", speaking && "group/audio")}
+						className={cn("rounded-full max-md:size-9 md:@max-sm/bar:size-7", speaking && "group/audio")}
 						data-action="read-aloud"
 						data-state={speaking ? "speaking" : on ? "armed" : "off"}
 						aria-pressed={on}

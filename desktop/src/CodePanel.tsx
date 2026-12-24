@@ -1111,7 +1111,7 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 					<CodeTabs tab={tab} />
 					<span className="min-w-0 flex-1" />
 					{/* In a group the panel's own tab closes it; a sheet has no tab. */}
-					{sheet ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" className={SHEET_CLOSE} onClick={() => store.close("code")} aria-label="Close the panel"><XIcon /></Button>} /><TooltipContent>Close the panel</TooltipContent></HoverTooltip> : null}
+					{sheet ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-sm" className={SHEET_CLOSE} onClick={() => store.close("code")} aria-label="Close the panel"><XIcon /></Button>} /><TooltipContent>Close the panel</TooltipContent></HoverTooltip> : null}
 				</>
 			)}
 		>

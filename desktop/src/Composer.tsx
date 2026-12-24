@@ -1803,7 +1803,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 								</HoverTooltip>
 							) : null}
 							<HoverTooltip>
-								<TooltipTrigger render={<InputGroupButton size="icon-sm" className={cn("max-md:size-9 md:@max-sm/bar:size-7 aria-disabled:opacity-50", !tray && "max-md:hidden")} onClick={stash} aria-disabled={!tab.drafted || undefined} aria-label="Stash the message to bring it back later" />}><ArchiveIcon /></TooltipTrigger>
+								<TooltipTrigger render={<InputGroupButton size="icon-sm" className={cn("rounded-full max-md:size-9 md:@max-sm/bar:size-7 aria-disabled:opacity-50", !tray && "max-md:hidden")} onClick={stash} aria-disabled={!tab.drafted || undefined} aria-label="Stash the message to bring it back later" />}><ArchiveIcon /></TooltipTrigger>
 								<TooltipContent side="bottom" sideOffset={toolOffset}>
 									Stash the message to bring it back later
 									<Kbd>{shortcut("⇧⌘S")}</Kbd>

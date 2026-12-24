@@ -2,7 +2,7 @@ import { SearchIcon, XIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { cn } from "cn";
-import { SidebarMenuButton } from "@/components/ui/sidebar";
+import { Button } from "@/components/ui/button";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { store, useModel } from "../model.ts";
@@ -30,12 +30,12 @@ export function SidebarSearchTrigger() {
 		<HoverTooltip>
 			<TooltipTrigger
 				render={
-					<SidebarMenuButton
+					<Button
+						variant="ghost"
+						size="icon-sm"
 						data-slot="search-trigger"
-						isActive={visible}
 						aria-expanded={visible}
 						disabled={waiting}
-						className="w-8 flex-none"
 						aria-label={active ? `${LABEL}: ${s.searchQuery}` : visible ? "Close search" : LABEL}
 						onClick={onClick}
 					/>

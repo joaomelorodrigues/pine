@@ -172,7 +172,7 @@ function ChatsToggle({ a, className }: { a: AgentInfo; className?: string }) {
 			data-action="chats"
 			aria-expanded={open}
 			aria-label={`Conversations of ${a.id}`}
-			className={cn("absolute text-faint hover:text-foreground aria-expanded:bg-transparent", className)}
+			className={cn("absolute text-faint hover:text-foreground aria-expanded:bg-transparent max-md:rounded-full", className)}
 			onClick={() => store.toggleChats(a.id)}
 		>
 			<ChevronRightIcon className={cn("transition-transform duration-150 motion-reduce:transition-none", open && "rotate-90")} />
@@ -183,7 +183,7 @@ function ChatsToggle({ a, className }: { a: AgentInfo; className?: string }) {
 /** Starts a conversation with an agent, beside its `ChatsToggle`. */
 function NewChat({ a, className }: { a: AgentInfo; className?: string }) {
 	return (
-		<Button variant="ghost" size="icon-xs" data-action="start-chat" title="New conversation" aria-label={`New conversation with ${a.id}`} className={cn("absolute text-faint hover:text-foreground", className)} onClick={() => void store.openDraft({ agent: a.id })}>
+		<Button variant="ghost" size="icon-xs" data-action="start-chat" title="New conversation" aria-label={`New conversation with ${a.id}`} className={cn("absolute text-faint hover:text-foreground max-md:rounded-full", className)} onClick={() => void store.openDraft({ agent: a.id })}>
 			<PlusIcon />
 		</Button>
 	);

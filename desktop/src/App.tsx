@@ -709,7 +709,7 @@ function MachineButton({ phone }: { phone?: boolean }) {
 			<DropdownMenuTrigger
 				render={
 					phone ? (
-						<Button ref={button} variant="secondary" {...said} className={cn(ROUND, "max-w-56 px-3", tone)} />
+						<Button ref={button} variant="secondary" {...said} className={cn(ROUND, "max-w-56", fine && !place ? "px-0" : "px-3", tone)} />
 					) : (
 						<SidebarMenuButton ref={button} {...said} className={cn("@container/machine", tone)} />
 					)
@@ -1392,7 +1392,7 @@ function HistoryNav({ noDrag, className }: { noDrag?: boolean; className?: strin
 							<Button
 								ref={backRef}
 								variant="ghost"
-								size="icon-xs"
+								size="icon-sm"
 								data-action="nav-back"
 								aria-label="Back"
 								disabled={!s.canGoBack}
@@ -1411,7 +1411,7 @@ function HistoryNav({ noDrag, className }: { noDrag?: boolean; className?: strin
 							<Button
 								ref={forwardRef}
 								variant="ghost"
-								size="icon-xs"
+								size="icon-sm"
 								data-action="nav-forward"
 								aria-label="Forward"
 								disabled={!s.canGoForward}
@@ -1598,7 +1598,7 @@ function CodeBar({ group, noDrag }: { group?: string; noDrag?: boolean }) {
 			<CodeTabs tab={s.codeTab} bar />
 			{group ? null : (
 				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" className={SHEET_CLOSE} aria-label="Close the panel" onClick={close} />}><XIcon /></TooltipTrigger>
+					<TooltipTrigger render={<Button variant="ghost" size="icon-sm" className={SHEET_CLOSE} aria-label="Close the panel" onClick={close} />}><XIcon /></TooltipTrigger>
 					<TooltipContent side="bottom">Close the panel</TooltipContent>
 				</HoverTooltip>
 			)}
@@ -1992,7 +1992,7 @@ function DockArea({
 	}));
 	const dragging = !sheets && (s.dragging !== undefined || s.tabDragIn);
 	const leadPadding = !narrow
-		? (columnShown ? "0px" : "calc(var(--spacing-window-buttons) + 5.25rem - 6px)")
+		? (columnShown ? "0px" : "calc(var(--spacing-window-buttons) + 5.75rem - 6px)")
 		: undefined;
 	/** Where a group's body lies: under its bar. */
 	const bodyOf = (id: string): dock.Rect | undefined => {
@@ -2401,7 +2401,7 @@ function DesktopWorkspaceLayout() {
 							data-slot="sidebar-header-content"
 							data-state={columnPresence.shown ? "open" : "closed"}
 							inert={!column ? true : undefined}
-							className="ml-[calc(var(--spacing-window-buttons)+5.25rem)] flex h-full min-w-0 flex-1 items-center pt-2.5 pb-1.5 [-webkit-app-region:drag]"
+							className="ml-[calc(var(--spacing-window-buttons)+5.75rem)] flex h-full min-w-0 flex-1 items-center pt-2.5 pb-1.5 [-webkit-app-region:drag]"
 						>
 							<AgentListTools />
 						</div>

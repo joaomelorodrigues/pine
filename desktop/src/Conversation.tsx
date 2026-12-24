@@ -824,7 +824,7 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 			{react && !phone ? <ReactButton tab={tab} {...react} /> : null}
 			<DropdownMenu>
 				<HoverTooltip>
-					<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={more} variant="ghost" size="icon-sm" data-action="more" aria-label="More for the message" />} />}><EllipsisIcon /></TooltipTrigger>
+					<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={more} variant="ghost" size="icon-sm" className="max-md:rounded-full" data-action="more" aria-label="More for the message" />} />}><EllipsisIcon /></TooltipTrigger>
 					<TooltipContent>More</TooltipContent>
 				</HoverTooltip>
 				<DropdownMenuContent align="center" className="w-auto min-w-44">

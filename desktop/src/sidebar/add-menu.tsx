@@ -1,7 +1,7 @@
 import { PlusIcon } from "lucide-react";
 import { type ReactNode } from "react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup,    DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { SidebarMenuButton } from "@/components/ui/sidebar";
+import { Button } from "@/components/ui/button";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
 
@@ -10,7 +10,7 @@ export function AddMenu({ label, disabled, children }: { label: string; disabled
 	return (
 		<DropdownMenu>
 			<HoverTooltip>
-				<TooltipTrigger render={<DropdownMenuTrigger render={<SidebarMenuButton data-actions="add" disabled={disabled} className="w-8 flex-none" aria-label={label} />} />}>
+				<TooltipTrigger render={<DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" data-actions="add" disabled={disabled} aria-label={label} />} />}>
 					<PlusIcon />
 				</TooltipTrigger>
 				<TooltipContent side="bottom">{label}</TooltipContent>

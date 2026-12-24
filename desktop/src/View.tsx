@@ -372,7 +372,7 @@ export function ViewAside() {
 					<RadarIcon className="size-3.5 shrink-0 text-muted-foreground" />
 					<ViewSelect id={id} />
 					<span className="min-w-0 flex-1" />
-					{sheet ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" className={SHEET_CLOSE} onClick={() => store.close("view")} aria-label="Close the view"><XIcon /></Button>} /><TooltipContent>Close the view<Kbd>{shortcut("⇧⌘O")}</Kbd></TooltipContent></HoverTooltip> : null}
+					{sheet ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-sm" className={SHEET_CLOSE} onClick={() => store.close("view")} aria-label="Close the view"><XIcon /></Button>} /><TooltipContent>Close the view<Kbd>{shortcut("⇧⌘O")}</Kbd></TooltipContent></HoverTooltip> : null}
 				</>
 			}
 		>
