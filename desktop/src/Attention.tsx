@@ -654,7 +654,7 @@ export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = 
 			sheet={sheet}
 			open={s.attentionOpen}
 			bar={bar}
-			barClassName={!sheet ? cn("[-webkit-app-region:drag]", s.platform !== "darwin" && "pr-window-controls") : undefined}
+			barClassName={!sheet ? cn("h-12 [-webkit-app-region:drag]", s.platform !== "darwin" && "pr-window-controls") : undefined}
 			onClose={() => s.closeAttention()}
 		>
 			{showFilterBar ? (

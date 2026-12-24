@@ -1598,7 +1598,7 @@ function CodeBar({ group, noDrag }: { group?: string; noDrag?: boolean }) {
 			<CodeTabs tab={s.codeTab} bar />
 			{group ? null : (
 				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" className={cn("text-muted-foreground", SHEET_CLOSE)} aria-label="Close the panel" onClick={close} />}><XIcon /></TooltipTrigger>
+					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" className={SHEET_CLOSE} aria-label="Close the panel" onClick={close} />}><XIcon /></TooltipTrigger>
 					<TooltipContent side="bottom">Close the panel</TooltipContent>
 				</HoverTooltip>
 			)}

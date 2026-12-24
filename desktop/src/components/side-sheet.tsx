@@ -8,8 +8,8 @@ export const ESCAPE_KEEPERS = ".cm-editor, input, textarea, [contenteditable], [
 /** The sides of a bar across a phone's screen: 12, or past the window's own buttons where the app runs in a window that narrow. */
 export const PHONE_INSET = "max-md:pl-[max(var(--spacing-window-buttons),--spacing(3))] max-md:pr-[max(var(--spacing-window-controls),--spacing(3))]";
 
-/** The Close of a sheet's bar. On a phone, where the sheet is the whole screen, it is a round button in the place of the one it was opened from. */
-export const SHEET_CLOSE = "shrink-0 [-webkit-app-region:no-drag] max-md:size-11 max-md:rounded-full max-md:bg-secondary max-md:[&_svg]:size-5!";
+/** The Close of a sheet's bar: round, on a surface of its own. On a phone, where the sheet is the whole screen, it is as large as the button it was opened from, and in its place. */
+export const SHEET_CLOSE = "size-8 shrink-0 rounded-full bg-secondary text-foreground hover:bg-accent [-webkit-app-region:no-drag] max-md:size-11 [&_svg]:size-4! max-md:[&_svg]:size-5!";
 
 /**
  * A pane of the window (the side panel, the view): a bar on top and a body under it. Where the window has room it is
@@ -36,6 +36,7 @@ export function SideSheet({ slot, title, sheet, open = true, bar, barClassName, 
 			    The sheet always reaches the controls on the right on Windows and Linux. */}
 			{bar === undefined ? null : <div className={cn(
 				"flex h-10 flex-none items-center gap-1.5 border-b border-line-soft px-2",
+				sheet && "h-12",
 				barClassName,
 				sheet && (document.documentElement.dataset.platform === "darwin"
 					? "sm:pl-[max(var(--bar-edge,--spacing(2)),env(titlebar-area-x,0px)+var(--container-xl)-100vw)]"
