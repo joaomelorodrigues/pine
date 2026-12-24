@@ -411,7 +411,7 @@ const SHORT: Record<string, string> = {
 	delegate: 'Hand a self-contained task to another agent (not sub-agents: use subagent). Pass needed files via "files" and ask for returned files via give_files. Preserve the owner\'s wording and board task ids. For several agents, call delegate for each of them in the same message.',
 	subagent: 'Run independent sub-tasks in parallel using copies of yourself (empty context, self-contained tasks; list paths first, one piece per task — never one task for the whole job). Optional "model" (provider/model) and "worktree" (isolated git checkout; remove with remove_worktree).',
 	todo: "Maintain a short step list for multi-step tasks; send the full list each update (pending, in_progress, done) or empty to clear.",
-	question: "Ask your owner one blocking question (2–6 options with recommended first, optional multiSelect). End your turn to wait for their reply. Not for permissions.",
+	question: "Ask your owner a clarifying or decision question with clickable options (2–6 options with recommended first, optional multiSelect) instead of plain text; call once per question in the same turn. End your turn to wait for their reply. Not for permissions.",
 	design: 'Manage Design pane artboards (scope: "session" default, or "agent" for reusable assets). Actions: open, status, list, export (pdf/png), move, handoff, clear_pins, close.',
 	open_file: "Open a workspace file in pine's side-panel viewer (Markdown renders formatted); call after writing a plan, spec, or report.",
 	manual: 'Search pine\'s manual ("search": short plain words; "read": part ids in full). Search first, then read matching parts.',
@@ -463,6 +463,11 @@ function leanSchema(s: any, texts: "all" | "first" | "none", depth = 0): any {
 		delete rest.oneOf;
 		if (real.length && consts.every((c) => typeof c === "string")) return leanSchema({ ...rest, type: "string", enum: consts }, texts, depth);
 		if (real.length === 1) return leanSchema({ ...rest, ...real[0] }, texts, depth);
+		// An object-or-shorthand union (such as `question.options`: `{ label, description } | string`) collapses to the
+		// structured object branch so strict schema adapters (Gemini/ACP) keep `properties` instead of dropping to `{}`.
+		const objects = real.filter((v) => v?.type === "object" && v?.properties);
+		const primitives = real.filter((v) => typeof v?.type === "string" && ["string", "number", "integer", "boolean"].includes(v.type));
+		if (objects.length === 1 && objects.length + primitives.length === real.length) return leanSchema({ ...rest, ...objects[0] }, texts, depth);
 	}
 	const out: any = {};
 	for (const [k, v] of Object.entries(s)) {
@@ -891,6 +896,7 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 	const byName = new Map([...fams.values()].map((f) => [f.name, f]));
 	const names = new Set(byName.keys());
 	let known: Tool[] = [];
+	let standalone: Tool[] = [];
 
 	/** An argument as the family declares it: its type and choices, and a few words where they are needed. */
 	const argOf = (f: Family, t: Tool, k: string, v: any): any => {
@@ -996,10 +1002,12 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 		const declared = loadout.declared as Tool[];
 		f.members = [];
 		known = [];
+		standalone = [];
 		for (const t of declared) {
 			if (names.has(t.name)) continue;
 			const family = familyOf(t);
 			if (family) known.push(t);
+			else if (t.name !== FIND_TOOLS) standalone.push(t);
 			if (family === f) f.members.push(t);
 		}
 		f.guide = f.prefix && !f.kind && f.members.length ? guideOf(loadout.getNamespace?.(f.members[0].name)?.instructions) : undefined;
@@ -1102,6 +1110,7 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 				const fam = [...fams.values()].find((f) => f.name === n || f.id === n || f.id === `server:${n}`);
 				// (a family by its name, by pine's word for the group, or by the server's name)
 				const hits = fam ? fam.members : known.filter((t) => t.name === n || plain(t.name).endsWith(plain(n)));
+				if (!hits.length) hits.push(...standalone.filter((t) => t.name === n));
 				if (!hits.length) missing.push(n);
 				for (const t of hits) {
 					const f = familyOf(t);

@@ -1,5 +1,5 @@
 import { Listbox } from "@ui-sdk/react/listbox";
-import { type ReactNode, useContext } from "react";
+import { type ReactNode, useContext, useRef } from "react";
 import { ChevronDownIcon, ChevronRightIcon, RadioIcon } from "lucide-react";
 import { cn } from "cn";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -12,6 +12,7 @@ import { contextMenu } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
 import { SubscriptionPill } from "@/components/subscription-pill";
 import { tileStatusOf } from "@/standing";
+import { hasTileStatus, useStatusIndicator } from "../status-visibility.tsx";
 import type { AgentInfo } from "../api.ts";
 import { sectionStanding, type Threaded } from "../lenses.ts";
 import { LISTBOX } from "../lists.tsx";
@@ -123,6 +124,13 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 	const avatarBadges = <TileBadges status={status} size="sm" ringClass="ring-sidebar" />;
 	const isPeer = s.isPeerTarget(a.id);
 	const editing = !isPeer && s.editingAgent?.id === a.id ? s.editingAgent.what : undefined;
+	const headerRef = useRef<HTMLLIElement>(null);
+	useStatusIndicator(headerRef, {
+		agent: a.id,
+		full: !only && !sessions,
+		sessions: only ? [only.session] : sessions,
+		enabled: editing !== "rename" && hasTileStatus(status),
+	});
 	const drop = useDrop(a.id);
 	const what = a.description || a.model;
 	const count = sessions ? sessions.length : isPeer ? s.peerChats.filter((c) => c.target === a.id).length : (s.conversations.get(a.id) ?? []).length;
@@ -160,7 +168,7 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 	);
 	const line = (
 		<SidebarMenu>
-			<SidebarMenuItem {...(inZone ? {} : drop)} className={inZone ? undefined : DROP_TARGET} onContextMenu={(e) => (e.preventDefault(), void menu())}>
+			<SidebarMenuItem ref={headerRef} {...(inZone ? {} : drop)} className={inZone ? undefined : DROP_TARGET} onContextMenu={(e) => (e.preventDefault(), void menu())}>
 				{!isPeer ? <AgentAvatarPicker agent={a} open={editing === "color"} onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => void s.colorAgent(a.id, c)} onInitials={(i) => void s.initialsAgent(a.id, i)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} /> : null}
 				{editing === "rename" ? (
 					<div className="flex h-8 items-center gap-2 px-2">

@@ -36,6 +36,7 @@ import { LENS_LABEL, projectKey } from "../lenses.ts";
 import { store, useModel } from "../model.ts";
 import { SECTION_COLORS } from "../section-colors.ts";
 import { tileStatusSummary } from "../standing.ts";
+import { hasTileStatus, StatusVisibilityBeacon } from "../status-visibility.tsx";
 import { AGENT_COLORS, isHex, onColor } from "../theme.ts";
 import { tilde } from "../text.ts";
 import { usePointerReorderStack } from "./drag.ts";
@@ -259,6 +260,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 									reorder.isDragging && "z-20",
 								)}
 							>
+								{fav.kind === "agent" ? <StatusVisibilityBeacon agent={fav.agent} full enabled={hasTileStatus(status)} /> : null}
 								{active && !reorder.isDragging ? <span className="pointer-events-none absolute left-0 h-5 w-[3px] rounded-r-full bg-selection-mark" /> : null}
 								<HoverTooltip disabled={reorder.stackDragging}>
 									<TooltipTrigger

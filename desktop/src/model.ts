@@ -5204,6 +5204,28 @@ export class Store extends Model {
 		return out;
 	}
 
+	/** Sessions currently giving `agent` an active standing, plus whether an approval waits on another agent's tab. */
+	agentActiveSessions(agent: string, m = this.sideState()): { sessions: string[]; hasCrossTabWait: boolean } {
+		const { bySession } = this.standingMaps(m);
+		const prefix = `${agent}:`;
+		const sessions: string[] = [];
+		for (const key of bySession.keys()) {
+			if (key.startsWith(prefix)) sessions.push(key.slice(prefix.length));
+		}
+		let hasCrossTabWait = false;
+		for (const t of this.tabs) {
+			if (t.kind !== "chat" || t.agent === agent) continue;
+			for (const item of t.approvals.values()) {
+				if (item.req.agent === agent) {
+					hasCrossTabWait = true;
+					break;
+				}
+			}
+			if (hasCrossTabWait) break;
+		}
+		return { sessions, hasCrossTabWait };
+	}
+
 	/**
 	 * The agents that call for something, the weightiest first (`waits` `!`, `failed`, `unread`, `working`, `queued`):
 	 * what the integrated top-bar activity stack lists.

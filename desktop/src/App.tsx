@@ -49,6 +49,7 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ActivityRow, TileBadges } from "@/components/activity-row";
 import { EMPTY_TILE_STATUS, type TileStatus } from "@/standing";
+import { hasTileStatus, StatusSurfaceActive, useOffscreenCalling, useStatusIndicator } from "./status-visibility.tsx";
 import { WhatsNew } from "@/components/whats-new";
 import { LensHeader, SidebarActivity } from "./sidebar/header.tsx";
 import { FAVORITES_RAIL_WIDTH, FavoritesRail } from "./sidebar/favorites-rail.tsx";
@@ -364,14 +365,15 @@ function SidebarColumnContent() {
 
 export function Sidebar() {
 	const s = useModel(store);
-	const { isMobile } = useSidebar();
-	const calling = s.activity();
+	const { isMobile, openMobile } = useSidebar();
+	const calling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
 	const header = useRef<HTMLDivElement>(null);
 	// On a Mac the sheet has a free edge on the right. In a column, activity sits beside the header controls.
 	const hintRight = isMobile && s.platform === "darwin" && calling.length > 0;
 	const activity = <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} hintRight={hintRight} noDrag={!isMobile} />;
 	const railOpen = s.favoritesRail;
 	const railPresence = useAnimatedPresence(railOpen, 220);
+	const sheetActive = !isMobile || openMobile;
 	return (
 		<SidebarRoot
 			collapsible={isMobile ? "offcanvas" : "none"}
@@ -400,11 +402,15 @@ export function Sidebar() {
 							data-state={railPresence.shown ? "open" : "closed"}
 							className="flex min-h-0 w-[52px] flex-none"
 						>
-							<FavoritesRail mobile={isMobile} />
+							<StatusSurfaceActive value={sheetActive && railOpen}>
+								<FavoritesRail mobile={isMobile} />
+							</StatusSurfaceActive>
 						</div>
 					) : null}
 				</div>
-				<SidebarColumnContent />
+				<StatusSurfaceActive value={sheetActive}>
+					<SidebarColumnContent />
+				</StatusSurfaceActive>
 			</div>
 		</SidebarRoot>
 	);
@@ -842,14 +848,14 @@ function tabAudioState(tab: { kind: string; agent: string; session: string } | u
  * What a tab shows of itself: its icon (chat tabs always keep the agent avatar with unified two-corner `TileBadges`,
  * swapping only for active voice bars) and its name. Drawn on the tab and on its line in the tab list.
  */
-function TabFace({ item }: { item: string }) {
+function TabFace({ item, trackVisibility = false }: { item: string; trackVisibility?: boolean }) {
 	const s = store;
 	const tab = s.tabOf(item);
 	useModel(tab ?? s);
 	const speech = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
+	const iconRef = useRef<HTMLSpanElement>(null);
 	const pane = paneOf(item);
-	if (!tab && !pane) return null;
-	const audio = tabAudioState(tab, speech);
+	const audio = tab ? tabAudioState(tab, speech) : undefined;
 	const isChat = tab?.kind === "chat" || tab?.kind === "peer-chat";
 	const isLiveChat = Boolean(tab?.kind === "chat" && !tab.isDraft && s.sessionLiveCount(tab.agent, tab.session) > 0);
 	const chatStatus: TileStatus | undefined = isChat && tab
@@ -862,9 +868,16 @@ function TabFace({ item }: { item: string }) {
 				queued: !s.isWorking(tab) && tab.isQueued ? 1 : 0,
 			}
 		: undefined;
+	useStatusIndicator(iconRef, {
+		agent: isChat && tab ? tab.agent : "",
+		sessions: isChat && tab ? [tab.session] : undefined,
+		enabled: Boolean(trackVisibility && isChat && tab && !audio && hasTileStatus(chatStatus)),
+		observeClosest: "[role=tab]",
+	});
+	if (!tab && !pane) return null;
 	return (
 		<>
-			<span data-slot="tab-icon" className="grid size-5 flex-none place-items-center">
+			<span ref={iconRef} data-slot="tab-icon" className="grid size-5 flex-none place-items-center">
 				{!tab ? (
 					pane === "code" ? <CodeXmlIcon /> : <RadarIcon />
 				) : audio === "speaking" ? (
@@ -1004,7 +1017,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 					onAuxClick={(e) => e.button === 1 && close()}
 					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
 				>
-					<TabFace item={item} />
+					<TabFace item={item} trackVisibility />
 					{kept ? <StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" /> : null}
 					{/* No stop of its own: a row of tabs is one stop, and ⌘W closes the tab in front. */}
 					<Button variant="ghost" size="icon-xs" tabIndex={-1} data-action="close" aria-label={pane ? `Close the ${pane === "code" ? "code panel" : "view"}` : "Close this tab"} className={cn(canHover && "invisible group-hover/tab:visible group-focus-visible/tab:visible group-aria-selected/tab:visible")} onClick={(e) => (e.stopPropagation(), close())}><XIcon className="size-3" /></Button>
@@ -1458,7 +1471,7 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 	const topLeft = sides.top && sides.left;
 	const lead = topLeft && !column;
 	const tail = sides.top && sides.right;
-	const calling = s.activity();
+	const calling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
 	const leadPresence = useAnimatedPresence(lead, 220, "grid-template-columns");
 	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
 	// The tab list's button and the new conversation's go together, side by side without the bar's gap, on a row that
@@ -1532,7 +1545,7 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 	useMediaQuery(ROOM);
 	const { isMobile } = useSidebar();
 	const column = columnShown !== undefined ? columnShown : (s.sidebar && !isMobile);
-	const calling = s.activity();
+	const calling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
 	const leadPresence = useAnimatedPresence(!column, 220, "grid-template-columns");
 	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
 	// This row runs to the window's edge, the pane's frame below stops `pr-1.5` short of it: the last control ends on that
@@ -1917,7 +1930,9 @@ function DockArea({
 							data-state={mobileRail.shown ? "open" : "closed"}
 							className="flex min-h-0 w-[52px] flex-none"
 						>
-							<FavoritesRail standalone onActivate={() => isMobile && setOpenMobile(true)} />
+							<StatusSurfaceActive value={showRail}>
+								<FavoritesRail standalone onActivate={() => isMobile && setOpenMobile(true)} />
+							</StatusSurfaceActive>
 						</div>
 					) : null}
 				</div>
@@ -2246,7 +2261,7 @@ function saveSideWidth(px: number) {
  */
 function DesktopWorkspaceLayout() {
 	const s = useModel(store);
-	const calling = s.activity();
+	const calling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
 	const shellRef = useRef<HTMLDivElement>(null);
 	const [shellWidth, setShellWidth] = useState(0);
 	useLayoutEffect(() => {
@@ -2348,7 +2363,9 @@ function DesktopWorkspaceLayout() {
 								data-state={railPresence.shown ? "open" : "closed"}
 								className="flex min-h-0 w-[52px] flex-none"
 							>
-								<FavoritesRail standalone={!column} />
+								<StatusSurfaceActive value={rail}>
+									<FavoritesRail standalone={!column} />
+								</StatusSurfaceActive>
 							</div>
 						) : null}
 					</div>
@@ -2369,7 +2386,9 @@ function DesktopWorkspaceLayout() {
 								style={{ width: sideWidth }}
 								className="flex min-h-0 flex-none flex-col"
 							>
-								<SidebarColumnContent />
+								<StatusSurfaceActive value={column}>
+									<SidebarColumnContent />
+								</StatusSurfaceActive>
 							</div>
 						) : null}
 					</div>

@@ -20,6 +20,7 @@ import { canShareText, shareConversation } from "../share.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
 import { type ActiveSubtask, type LoadedWorktree, store } from "../model.ts";
 import type { Standing } from "../standing.ts";
+import { useStatusIndicator } from "../status-visibility.tsx";
 import { childKind, ephemeralTooltip, macKeys, plural, queuePlace, shortAgo, shortElapsed, until } from "../text.ts";
 import { parseWorktreeAction, worktreeMenuEntries } from "../worktree-actions.ts";
 import { useTick } from "../use-load.ts";
@@ -520,6 +521,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const ephemeral = isEphemeral(c);
 	const kept = c.archived !== undefined ? (c.expires ? `archived · removed ${until(c.expires)}` : "archived") : c.pinned ? "pinned" : ephemeral ? "ephemeral session" : c.open ? "open in a tab" : c.expires ? `removed ${until(c.expires)}` : "kept";
 	const standing = s.standing(agent, [c.session]);
+	useStatusIndicator(item, { agent, sessions: [c.session], enabled: Boolean(standing) });
 	const on = Boolean(tab && tab === s.active);
 	const mutedRow = (ephemeral || inArchive) && !on;
 	const iconTone = mutedRow ? "text-faint/45 group-hover/menu-button:text-faint" : "text-faint";

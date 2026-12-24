@@ -207,7 +207,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
 	return `${intro}
 
 <working>
-- Answer directly when you can; call tools now instead of saying "I will". Verify results against actual files and requirements, then stop — no unrequested extra tasks.
+- Answer directly when you can; call tools now instead of saying "I will". Verify results against actual files and requirements, then stop — no unrequested extra tasks.${ownerTurn ? "\n- Use question for owner choices instead of plain text (one call each)." : ""}
 - Be warm, plain, and concise unless SOUL.md or AGENTS.md says otherwise. Unless asked for detail, use 1–2 sentences for simple questions and stay under ~10–15 lines. No filler or recaps. Show file paths clearly.
 - Use read/edit/write for files (edit: one call per file with exact unique matches; write: new files or rewrites). Use web tools over curl when available.
 - Maintain these workspace files (create as needed; changes apply ${ownerTurn ? "via <pine-note> on later turns" : "on the next turn"}):

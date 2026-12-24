@@ -19,6 +19,9 @@ export type CallingAgent = { agent: { id: string; color?: string; main?: boolean
 // Reserve the popover insets, header and gap before capping the scrolling grid.
 const ACTIVITY_LIST_CLASS = cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-[min(18rem,var(--available-height)-3.5rem)]");
 
+/** Subtle entrance when an agent scrolls out of sight and pops into the top-bar status strip. */
+const ACTIVITY_ENTER = "animate-in fade-in-0 zoom-in-95 duration-150 motion-reduce:animate-none";
+
 /** Stack order so earlier (higher-priority) avatars and their status badges stay unobstructed above later ones. */
 const STACK_Z = ["z-40", "z-30", "z-20", "z-10"] as const;
 
@@ -271,7 +274,7 @@ export function ActivityRow({
 							data-activity-layout="unstacked"
 							data-standing={standing}
 							aria-label={label}
-							className={cn("group/tile shrink-0", dragClass, className)}
+							className={cn("group/tile shrink-0", ACTIVITY_ENTER, dragClass, className)}
 							onClick={() => onOpen(agent.id)}
 						/>
 					}
@@ -314,6 +317,7 @@ export function ActivityRow({
 												aria-label={label}
 												className={cn(
 													"group/tile relative rounded-[6px] outline-none transition-transform hover:z-50 hover:scale-105 focus-visible:z-50 focus-visible:ring-1 focus-visible:ring-ring",
+													ACTIVITY_ENTER,
 													STACK_Z[i] ?? "z-10",
 												)}
 												onClick={() => onOpen(agent.id)}
@@ -343,7 +347,7 @@ export function ActivityRow({
 												data-activity={agent.id}
 												data-standing={standing}
 												aria-label={label}
-												className="group/tile rounded-[6px] outline-none transition-transform hover:scale-105 focus-visible:ring-1 focus-visible:ring-ring"
+												className={cn("group/tile rounded-[6px] outline-none transition-transform hover:scale-105 focus-visible:ring-1 focus-visible:ring-ring", ACTIVITY_ENTER)}
 												onClick={() => onOpen(agent.id)}
 											/>
 										}
@@ -380,7 +384,7 @@ export function ActivityRow({
 									data-activity-more={left}
 									data-standing={sorted[0].standing}
 									aria-label={`${summary}. Open activity`}
-									className={cn("group/tile h-8 shrink-0 px-1", dragClass, className)}
+									className={cn("group/tile h-8 shrink-0 px-1", ACTIVITY_ENTER, dragClass, className)}
 								/>
 							}
 						/>
