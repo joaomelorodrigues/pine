@@ -51,6 +51,7 @@ import { ScrollContent } from "@/components/scroll-content";
 import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Table, TableBody, TableCaption, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { fileIconOf } from "@/components/file-icon";
 import { Pulse } from "@/components/pulse";
 import { type Heard, Sound } from "@/components/sound";
 import { cn } from "@/lib/utils";
@@ -60,7 +61,7 @@ import { bridge } from "./bridge.ts";
 import { mediaKind, store, useSignal } from "./model.ts";
 import { SHELLS } from "./runnable.ts";
 import { canShareText, shareUrl } from "./share.ts";
-import { baseName, errText, localAddress, short, splitLinksAndMentions } from "./text.ts";
+import { baseName, errText, isFolderPath, localAddress, short, splitLinksAndMentions } from "./text.ts";
 import { contextMenu } from "@/components/page-menu";
 import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
 
@@ -234,6 +235,17 @@ function Link({ href, children, node }: React.ComponentProps<"a"> & ExtraProps) 
 	);
 }
 
+/** A file or folder named in a sent message: its own name, with the whole path as the hint. */
+function PathChip({ path }: { path: string }) {
+	const Icon = fileIconOf(baseName(path), isFolderPath(path));
+	return (
+		<span data-slot="path-chip" title={path} className="inline-flex max-w-full items-center gap-1 rounded-sm bg-foreground/10 px-1 align-bottom font-medium">
+			<Icon className="size-3.5 shrink-0" aria-hidden="true" />
+			<span className="truncate">{baseName(path)}</span>
+		</span>
+	);
+}
+
 /**
  * Plain text with `http(s)://` web addresses made clickable and `@handle` mentions highlighted,
  * without parsing Markdown. Used for human chat messages so pasted code, `#` comments and `>`
@@ -241,7 +253,7 @@ function Link({ href, children, node }: React.ComponentProps<"a"> & ExtraProps) 
  */
 export function LinkedText({ text, where }: { text: string; where?: Where }) {
 	const segments = useMemo(() => splitLinksAndMentions(text), [text]);
-	if (segments.length === 1 && !segments[0].href && !segments[0].mention) return <>{text}</>;
+	if (segments.length === 1 && !segments[0].href && !segments[0].mention && !segments[0].path) return <>{text}</>;
 	return (
 		<>
 			{segments.map((seg, i) =>
@@ -249,6 +261,8 @@ export function LinkedText({ text, where }: { text: string; where?: Where }) {
 					<a key={i} data-href={seg.href} title={seg.href} className={LINK_CLASS} {...linkHandlers(seg.href, where)}>
 						{seg.text}
 					</a>
+				) : seg.path ? (
+					<PathChip key={i} path={seg.path} />
 				) : seg.mention ? (
 					<span key={i} data-mention="" className="font-medium text-info">
 						{seg.text}

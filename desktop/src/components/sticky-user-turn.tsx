@@ -8,7 +8,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { mediaSrcSet } from "../api.ts";
 import { LinkedText, type Where } from "../markdown.tsx";
 import type { OwnerImage, SentQuote, SentReference } from "../model.ts";
-import { plural } from "../text.ts";
+import { pathNames, plural } from "../text.ts";
 
 export type StickyUserStatus = "queued" | "steered" | "read";
 
@@ -157,7 +157,7 @@ export function StickyUserTurn({
 	const collapseNowRef = useRef<(() => void) | null>(null);
 
 	const safeText = text ?? "";
-	const summary = summarizeStickyTurn({ text: safeText, images, files, references, quotes });
+	const summary = summarizeStickyTurn({ text: pathNames(safeText), images, files, references, quotes });
 	const imagesList = images ?? [];
 	const filesList = files ?? [];
 	const refsList = references ?? [];
