@@ -15,7 +15,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { DiffBlock } from "@/components/diff-block";
 import { Printed } from "@/components/printed";
-import { SideSheet } from "@/components/side-sheet";
+import { SHEET_CLOSE, SideSheet } from "@/components/side-sheet";
 import { agentBasePath, api, type Change, type GitBrief, type GitPrBrief, media, mediaSrcSet } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
 import { useFileTabStrip } from "./AgentFiles.tsx";
@@ -1111,7 +1111,7 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 					<CodeTabs tab={tab} />
 					<span className="min-w-0 flex-1" />
 					{/* In a group the panel's own tab closes it; a sheet has no tab. */}
-					{sheet ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => store.close("code")} aria-label="Close the panel"><XIcon /></Button>} /><TooltipContent>Close the panel</TooltipContent></HoverTooltip> : null}
+					{sheet ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" className={SHEET_CLOSE} onClick={() => store.close("code")} aria-label="Close the panel"><XIcon /></Button>} /><TooltipContent>Close the panel</TooltipContent></HoverTooltip> : null}
 				</>
 			)}
 		>

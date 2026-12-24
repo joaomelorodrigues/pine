@@ -72,7 +72,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { Pulse } from "@/components/pulse";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
-import { SideSheet } from "@/components/side-sheet";
+import { PHONE_INSET, SHEET_CLOSE, SideSheet } from "@/components/side-sheet";
 import { Printed } from "@/components/printed";
 
 // Pieces of the frame drawn the same in several places.
@@ -394,7 +394,7 @@ export function Sidebar() {
 
 /** A round button of a phone's bars: 44 across, on a surface of its own. */
 const ROUND = "h-11 min-w-11 shrink-0 rounded-full [-webkit-app-region:no-drag]";
-const PHONE_BAR = "relative z-10 flex h-16 flex-none items-center gap-2 pr-window-controls pl-window-buttons [-webkit-app-region:drag] max-md:px-3";
+const PHONE_BAR = `relative z-10 flex h-16 flex-none items-center gap-2 [-webkit-app-region:drag] ${PHONE_INSET}`;
 
 /** The list of agents as a phone's first screen: pine's own menu and what can be started on top, the search at the foot. */
 export function PhoneHome() {
@@ -1601,7 +1601,7 @@ function CodeBar({ group, noDrag }: { group?: string; noDrag?: boolean }) {
 			<CodeTabs tab={s.codeTab} bar />
 			{group ? null : (
 				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" aria-label="Close the panel" onClick={close} />}><XIcon /></TooltipTrigger>
+					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" className={cn("text-muted-foreground", SHEET_CLOSE)} aria-label="Close the panel" onClick={close} />}><XIcon /></TooltipTrigger>
 					<TooltipContent side="bottom">Close the panel</TooltipContent>
 				</HoverTooltip>
 			)}
