@@ -167,6 +167,7 @@ class PinePlugin : Plugin() {
 			override fun events(batch: List<Any>) = notifyListeners("events", JSObject().put("events", JSONArray(batch)))
 			override fun connection(up: Boolean) = notifyListeners("connection", JSObject().put("connected", up))
 		})
+		WatchLink.use(pines)
 		browser = NearbyBrowser(context) { list -> notifyListeners("nearby", JSObject().put("computers", list.getJSONArray("computers"))) }
 		// When Wi-Fi, cellular, or VPN returns while the app is open, check/reconnect at once instead of waiting out backoff.
 		val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -1024,6 +1025,7 @@ class PinePlugin : Plugin() {
 	override fun handleOnResume() {
 		if (!::pines.isInitialized) return
 		resumed = true
+		inFront = true
 		val mine = ++focusRound
 		if (looking) browser.start()
 		if (::wakeWord.isInitialized) {
@@ -1042,6 +1044,7 @@ class PinePlugin : Plugin() {
 	override fun handleOnPause() {
 		// Looking for computers costs the network's multicast and the battery: never while in the back.
 		resumed = false
+		inFront = false
 		focusRound++
 		if (::voice.isInitialized) voice.cancelFromLifecycle()
 		if (::speech.isInitialized) speech.stopFromLifecycle()
@@ -1053,6 +1056,7 @@ class PinePlugin : Plugin() {
 
 	override fun handleOnDestroy() {
 		activeInstance = null
+		WatchLink.use(null)
 		resumed = false
 		focusRound++
 		if (::voice.isInitialized) voice.cancelFromLifecycle()
@@ -1122,6 +1126,11 @@ class PinePlugin : Plugin() {
 	companion object {
 		@Volatile
 		private var activeInstance: WeakReference<PinePlugin>? = null
+
+		/** Whether the owner has the app in front of them (WatchLink). */
+		@Volatile
+		var inFront = false
+			private set
 
 		@JvmStatic
 		fun onPushTokenRefreshed(token: String) {

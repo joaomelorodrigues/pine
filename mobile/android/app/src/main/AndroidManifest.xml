@@ -113,6 +113,17 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <!-- Requests of Pine on the owner's watch. Google Play services hands over only what comes from an
+             app with this app's id and signature, and WearableListenerService takes calls from nobody else. -->
+        <service
+            android:name=".WatchService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.REQUEST_RECEIVED" />
+                <data android:scheme="wear" android:host="*" android:path="/pine/ask" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".PineNotifyActionReceiver"
             android:exported="false" />

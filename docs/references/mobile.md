@@ -109,6 +109,21 @@ Pine delivers end-to-end encrypted system notifications to Android (FCM HTTP v1)
 | Smart suppression | Finished/error alerts are silenced while Pine Desktop is focused; approvals and questions wait 8 seconds before pushing to mobile. Resolving an alert on Desktop, TUI, or Telegram sends a silent `dismiss` push to clear the phone banner |
 | Live progress | **iOS Live Activities** (Lock Screen & Dynamic Island) and **Android 16 Live Updates** (`Notification.ProgressStyle` for 1 promotable run, styled `Notification.BigTextStyle` for 2+ promotable runs) consolidate promotable owner runs (`todo`, `goal`, `swarm`, `approval`, `question`) into **at most one promoted live card per host** (including runs already active when a phone registers). Plain working turns (> 5 s without steps or attention) stay excluded from promoted slots and never duplicate promoted runs (shown separately in a quiet collapsible `Silent` group on Android, one clickable child per session; omitted on iOS until `done`). Because Apple delivers Live Activity pushes directly to SpringBoard without passing through the Notification Service Extension, iOS Live Activities carry only minimal non-sensitive telemetry (agent name, initials, step count, timer — never prompts, commands, or answers) |
 
+## On the watch
+
+Pine on a Wear OS watch (Wear OS 3 or later) or an Apple Watch (watchOS 10 or later) reaches your pine through Pine on the phone it is paired with. Pair the phone first; the watch needs no setup of its own.
+
+| On the watch | What it does |
+|---|---|
+| Needs you | Permission requests and questions. A request shows what the agent says, what Pine sees and the command; answer **Allow** or **Deny** (a dangerous one asks twice). **Always allow** is only on the phone and the computer, as is a yes to a request that needs something typed in or is too long for the watch |
+| Agents | Tap one to open its latest chat, as plain text, with **Reply**. **Chats** below it lists that agent's other chats, newest first, and starts a new one |
+| Message, Reply | Speak or type with the watch's own input. The words are shown first, on a screen of their own, and go out when you tap **Send**. Go back without sending and they wait behind **Draft** |
+
+- **The phone has to be near** (or reachable by the watch) and to reach your computer. Its app may be closed; the first answer then takes a few seconds.
+- **Notifications** on the watch are the phone's own, shown there by the system.
+- **Wear OS** has an APK of its own, installed on the watch, from the same build as the phone's app (same app id and signing key, or the two cannot talk). The **Apple Watch** app comes inside the iPhone app.
+- **Security:** no key, token or address is on the watch. It can ask the phone only for the things above.
+
 ## Mobile input and limits
 
 - **Enter key:** In multiline inputs on iOS and Android, `Enter` inserts a **new line** instead of sending. Tap **Send** (or press `Cmd+Enter` on iOS/iPadOS with a hardware keyboard; `Ctrl+Enter` on Android). Hardware keyboard shortcuts use `⌘` on iOS/iPadOS and `Ctrl` on Android.

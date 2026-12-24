@@ -20,6 +20,7 @@ struct CasesTests {
 		"machine-ids": "PairedTests",
 		"device-names": "PairedTests",
 		"paired-machines": "PairedTests",
+		"watch": "WatchTests",
 	]
 
 	@Test("every case file is replayed")

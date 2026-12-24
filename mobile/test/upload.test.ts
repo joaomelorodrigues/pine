@@ -140,7 +140,7 @@ test("the project names no team and keeps the project's bundle id: only the sign
 	const bases = [...project.matchAll(/PINE_BUNDLE_ID = ([^;]+);/g)].map((m) => m[1]);
 	assert.deepEqual([...new Set(bases)], ["dev.pmndre.pine"]);
 	const ids = [...project.matchAll(/PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);/g)].map((m) => m[1]);
-	assert.deepEqual([...new Set(ids)].sort(), ['"$(PINE_BUNDLE_ID)"', '"$(PINE_BUNDLE_ID).live"', '"$(PINE_BUNDLE_ID).notify"', '"$(PINE_BUNDLE_ID).share"', '"$(PINE_BUNDLE_ID).tests"']);
+	assert.deepEqual([...new Set(ids)].sort(), ['"$(PINE_BUNDLE_ID)"', '"$(PINE_BUNDLE_ID).live"', '"$(PINE_BUNDLE_ID).notify"', '"$(PINE_BUNDLE_ID).share"', '"$(PINE_BUNDLE_ID).tests"', '"$(PINE_BUNDLE_ID).watchkitapp"']);
 });
 
 test("the export options are a property list xcodebuild reads", { skip: process.platform !== "darwin" && "plutil is macOS's" }, () => {
