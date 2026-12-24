@@ -2,6 +2,8 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport } from "@/components/chat-scroll";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Message, MessageContent, MessageFooter } from "@/components/ui/message";
+import { onColor } from "../theme.ts";
+import { QuoteChip } from "./quote-chip";
 import { StickyUserTurn } from "./sticky-user-turn";
 
 const SVG_SHOT =
@@ -63,6 +65,38 @@ export const AttachmentsAndStatus: Story = {
 				onJump={NOOP}
 			/>
 		</Frame>
+	),
+};
+
+/** On an agent's own color, light, dark or in between: what is in the bubble keeps to that color. */
+export const OnAgentColors: Story = {
+	render: () => (
+		<div className="flex flex-col gap-3">
+			{["#ffffff", "#141414", "#5a9be0", "#d6b44a", "#e5484d"].map((color) => {
+				const style = { "--primary": color, "--primary-foreground": onColor(color) } as React.CSSProperties;
+				return (
+					<div key={color} className="flex flex-col gap-2">
+						<Frame>
+							<StickyUserTurn
+								alwaysVisible
+								style={style}
+								status="read"
+								text="The watch app does not need everything the phone has."
+								files={["notes.md"]}
+								references={[{ agent: "dev", session: "design-tokens", title: "Design tokens audit" }]}
+								quotes={[{ text: "Every UI is only a client." }]}
+								onJump={NOOP}
+							/>
+						</Frame>
+						<Bubble align="end" style={style}>
+							<BubbleContent className="on-primary rounded-2xl px-3.5">
+								<QuoteChip text="Does it work on iOS too?" reply="Yes, but later." />
+							</BubbleContent>
+						</Bubble>
+					</div>
+				);
+			})}
+		</div>
 	),
 };
 

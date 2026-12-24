@@ -283,8 +283,8 @@ html[data-translucent="true"] [data-slot="message-scroller-button"] {
 	background-color: var(--popover);
 }
 
-/* Keep overlapping avatars, their +N counter, and the floating sticky user bubble opaque over content behind them when --muted is thinned. */
-html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky-user-bubble"]) {
+/* Keep overlapping avatars and their +N counter opaque over content behind them when --muted is thinned. */
+html[data-translucent="true"] [data-slot="avatar-group"] {
 	--muted: var(--sunk);
 }
 
@@ -823,6 +823,31 @@ html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
 .group\/badge[data-variant="outline"]:not([data-slot="subscription-pill"]) {
 	border-color: var(--line-soft);
 	color: var(--muted-foreground);
+}
+/* On a fill of the brand or of an agent's color (the owner's bubble, and that bubble at the top), whatever
+   is inside takes its surfaces and inks from that fill, not from the theme: a chip, a badge, a line. */
+.on-primary {
+	--foreground: var(--primary-foreground);
+	--card-foreground: var(--primary-foreground);
+	--secondary-foreground: var(--primary-foreground);
+	--accent-foreground: var(--primary-foreground);
+	--info: var(--primary-foreground);
+	--muted-foreground: color-mix(in srgb, var(--primary-foreground) 85%, transparent);
+	--border: color-mix(in srgb, var(--primary-foreground) 30%, transparent);
+	--background: color-mix(in srgb, var(--primary) 92%, var(--primary-foreground));
+	--card: var(--background);
+	--muted: color-mix(in srgb, var(--primary) 84%, var(--primary-foreground));
+	--secondary: var(--muted);
+	--accent: var(--muted);
+	color: var(--primary-foreground);
+}
+.on-primary a {
+	color: var(--primary-foreground);
+	text-decoration-line: underline;
+}
+.on-primary [data-slot="attachment-media"] {
+	background-color: var(--muted);
+	color: var(--foreground);
 }
 .group\/badge[data-variant="outline"] b {
 	color: var(--foreground);
