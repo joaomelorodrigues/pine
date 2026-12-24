@@ -6615,6 +6615,17 @@ export class Store extends Model {
 			.map((e) => ({ agent: e.agent, session: e.c.session, pinned: e.c.pinned, zone: this.zoneOf(e.agent, e.c.session, memo), archived: this.isArchived(e.agent, e.c.session) }));
 	}
 
+	/**
+	 * What a drag of a folder takes along: every movable conversation in `entries` (excluding `~u` / stricter-mode
+	 * threads, but keeping branches so none are left behind when pinning, zoning, or archiving the folder).
+	 */
+	draggedEntries(entries: readonly Entry[]): Array<{ agent: string; session: string; pinned: boolean; zone?: string; archived: boolean }> {
+		const memo = this.sideState();
+		return entries
+			.filter((e) => !e.c.session.includes("~"))
+			.map((e) => ({ agent: e.agent, session: e.c.session, pinned: e.c.pinned, zone: this.zoneOf(e.agent, e.c.session, memo), archived: this.isArchived(e.agent, e.c.session) }));
+	}
+
 	/** Removes the selected conversations for good, after one yes for all of them. */
 	async removeSelected(): Promise<void> {
 		const entries = this.selectedEntries();

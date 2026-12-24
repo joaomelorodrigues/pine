@@ -41,7 +41,7 @@ import type { DesignWorkspaceInfo } from "../../src/design.ts";
 import { questionLabel } from "./questions.ts";
 import { readAloud, supportsSpeech } from "./read-aloud.ts";
 import { downsampleBars } from "./voice-speech.ts";
-import { heldDrag, takeDrag } from "./sidebar/drag.ts";
+import { heldDrag, isFolderDrag, takeDrag } from "./sidebar/drag.ts";
 import { enterInsertsNewline, errText, shortcut, size, submitsOnEnter } from "./text.ts";
 import { isUntrustedSession } from "../../src/references.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, slashTokenAt, suggestSkills } from "../../src/skill-suggest.ts";
@@ -1211,6 +1211,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 	const draggedReferences = (): Array<{ agent: string; session: string }> => {
 		const held = heldDrag();
 		if (held?.length) {
+			if (isFolderDrag()) return [];
 			return held.filter((h) => !isUntrustedSession(h.session) && !(h.agent === tab.agent && h.session === tab.session));
 		}
 		if (store.dragging) {
@@ -1223,6 +1224,11 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 	};
 
 	const onDrop = async (e: React.DragEvent) => {
+		if (isFolderDrag()) {
+			takeDrag();
+			setOver(false);
+			return;
+		}
 		const held = takeDrag();
 		if (held?.length) {
 			e.preventDefault();

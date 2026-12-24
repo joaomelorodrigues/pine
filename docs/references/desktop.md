@@ -165,7 +165,10 @@ filters persist per window separately for All agents and each single agent):
   (revealed as a translucent empty Archive drop well with a green check icon while dragging, then kept subdued
   gray with a green check icon and auto-cleaned after `cleanup.archiveDays`), any custom zone, or the ephemeral `+ New zone`
   slot (creates an auto-named zone immediately, renameable inline on double-click or from its menu;
-  set a custom zone's color and single-emoji icon via **Style…**).
+  set a custom zone's color and single-emoji icon via **Style…**). You can also drag a folder header
+  to move its visible conversations into Pinned, Archive, any custom zone, `+ New zone` (named after
+  the folder when that name is free), or back out to the main list. Folder drags ignore agent headers
+  and the composer.
   Zones follow **Global defaults** out of the box (mirroring the sidebar's grouping, sort, filters,
   rails, and alignment) and adhere to sidebar search. Open any zone's `⋯` menu (or right-click its
   header) for per-zone **Group by**, **Sort by**, **Show**, **Layout**, and **Global defaults**

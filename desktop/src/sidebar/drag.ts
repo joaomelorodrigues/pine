@@ -12,8 +12,17 @@ export interface Held {
 	fromZone?: "pinned" | "custom" | "archive";
 }
 
+/** Optional source descriptor when the drag represents a whole folder rather than individual conversation rows. */
+export interface DragSource {
+	kind: "folder";
+	folder: string;
+	name: string;
+}
+
 /** The conversations being dragged in the side bar: one, or the selection. One window, one drag: nothing of it rides on the event, which other pages could read. */
 let dragging: Held[] | undefined;
+/** Origin metadata for the active sidebar drag (set for folder drags; undefined for conversation row drags). */
+let dragSource: DragSource | undefined;
 /** Innermost drop target currently hovered during a drag so nested targets (e.g. an AgentSection inside the main list) never highlight simultaneously. */
 let activeTarget: symbol | undefined;
 
@@ -53,11 +62,15 @@ export function useAnyZoneDragActive(): boolean {
 /** Conversations currently held in an in-window sidebar drag (read-only view). */
 export const heldDrag = (): readonly Held[] | undefined => dragging;
 
+/** True while the active sidebar drag started from a folder header rather than individual conversation rows. */
+export const isFolderDrag = (): boolean => dragSource?.kind === "folder";
+
 /** Consume the held sidebar drag on drop outside the sidebar (e.g. onto the composer). */
 export function takeDrag(): Held[] | undefined {
 	const held = dragging;
 	if (!held) return undefined;
 	dragging = undefined;
+	dragSource = undefined;
 	activeTarget = undefined;
 	emitDrag();
 	store.clearSelection();
@@ -69,13 +82,14 @@ export function takeDrag(): Held[] | undefined {
  * `of`, the group they are dragged as: "Taxes · 3 conversations"). With nothing to hold (a group that is empty), no
  * drag starts.
  */
-export function startDrag(e: ReactDragEvent, held: Held[], title: string, of?: string, fromZone?: "pinned" | "custom" | "archive"): void {
+export function startDrag(e: ReactDragEvent, held: Held[], title: string, of?: string, fromZone?: "pinned" | "custom" | "archive", source?: DragSource): void {
 	if (!held.length) return e.preventDefault();
 	dragging = fromZone ? held.map((h) => ({ ...h, fromZone })) : held;
+	dragSource = source;
 	activeTarget = undefined;
 	emitDrag();
 	const said = of ? `${of} · ${plural(held.length, "conversation")}` : held.length > 1 ? plural(held.length, "conversation") : title;
-	e.dataTransfer.effectAllowed = "copyMove";
+	e.dataTransfer.effectAllowed = source ? "move" : "copyMove";
 	e.dataTransfer.setData("text/plain", said);
 	if (held.length < 2 && !of) return;
 	const ghost = document.createElement("div");
@@ -87,8 +101,9 @@ export function startDrag(e: ReactDragEvent, held: Held[], title: string, of?: s
 }
 
 export function endDrag(): void {
-	if (!dragging && !activeTarget) return;
+	if (!dragging && !dragSource && !activeTarget) return;
 	dragging = undefined;
+	dragSource = undefined;
 	activeTarget = undefined;
 	emitDrag();
 }
@@ -385,12 +400,12 @@ export function useZoneReorderStack(ids: readonly string[]): (id: string, opts?:
 export const DROP_TARGET = "rounded-md data-[drop]:bg-sidebar-accent data-[drop]:ring-2 data-[drop]:ring-sidebar-ring data-[drop]:ring-inset";
 
 /** A place a drag can be dropped on: `fits` says whether what is held can go there, `drop` puts it there. */
-function useTarget(fits: (held: Held[]) => boolean, drop: (held: Held[]) => void) {
+function useTarget(fits: (held: Held[], source: DragSource | undefined) => boolean, drop: (held: Held[], source: DragSource | undefined) => void) {
 	const idRef = useRef<symbol | undefined>(undefined);
 	if (!idRef.current) idRef.current = Symbol("drop-target");
 	const id = idRef.current;
 	const over = useSyncExternalStore(subscribeDrag, () => Boolean(dragging && activeTarget === id), () => false);
-	const ok = () => Boolean(dragging && fits(dragging));
+	const ok = () => Boolean(dragging && fits(dragging, dragSource));
 	return {
 		"data-drop": over ? "" : undefined,
 		onDragOver: (e: ReactDragEvent) => {
@@ -409,35 +424,42 @@ function useTarget(fits: (held: Held[]) => boolean, drop: (held: Held[]) => void
 			e.preventDefault();
 			e.stopPropagation();
 			const held = dragging!;
+			const source = dragSource;
 			dragging = undefined;
+			dragSource = undefined;
 			activeTarget = undefined;
 			emitDrag();
-			drop(held);
+			drop(held, source);
 			// Dropped, the selection has done what it was made for.
 			store.clearSelection();
 		},
 	};
 }
 
+/** Whether a held conversation is being dragged out of a custom zone, Archive, or Pinned and can return to the main list. */
+const leavingZone = (h: Held) => Boolean((h.fromZone === "custom" && h.zone) || h.archived || (h.fromZone === "pinned" && h.pinned));
+
 /**
  * An agent section drop target: another agent's conversations dropped here are handed to this agent (after the
  * owner's yes: `Store.moveToAgent`), and this agent's own zoned, archived, or Pinned-dragged conversations dropped
- * here return to its main list.
+ * here return to its main list. Folder drags are ignored so dropping a folder out of a zone over an agent-grouped
+ * main list bubbles to `useMainListDrop` instead of reassigning agent ownership.
  */
 export function useDrop(agent: string) {
 	const here = (h: Held) => h.agent === agent;
 	const peerTarget = store.isPeerTarget(agent);
 	return useTarget(
-		(held) => {
+		(held, source) => {
+			if (source?.kind === "folder") return false;
 			if (peerTarget) {
 				// A remote peer agent section only accepts dropping its own zoned, archived, or pinned conversations back.
-				return held.every((h) => here(h)) && held.some((h) => Boolean(h.zone || h.archived || (h.fromZone === "pinned" && h.pinned)));
+				return held.every((h) => here(h)) && held.some(leavingZone);
 			}
 			if (held.some((h) => store.isPeerTarget(h.agent))) return false;
-			return held.some((h) => !here(h) || Boolean(h.zone || h.archived || (h.fromZone === "pinned" && h.pinned)));
+			return held.some((h) => !here(h) || leavingZone(h));
 		},
 		(held) => {
-			const zoned = held.filter((h) => here(h) && h.zone).map(({ agent: a, session }) => ({ agent: a, session }));
+			const zoned = held.filter((h) => here(h) && h.fromZone === "custom" && h.zone).map(({ agent: a, session }) => ({ agent: a, session }));
 			const archived = held.filter((h) => here(h) && h.archived).map(({ agent: a, session }) => ({ agent: a, session }));
 			const unpin = held.filter((h) => here(h) && h.fromZone === "pinned" && h.pinned).map(({ agent: a, session }) => ({ agent: a, session }));
 			if (zoned.length) void store.moveManyToZone(zoned, null);
@@ -456,9 +478,9 @@ export function useDrop(agent: string) {
  */
 export function useMainListDrop() {
 	return useTarget(
-		(held) => held.some((h) => Boolean(h.zone || h.archived || (h.fromZone === "pinned" && h.pinned))),
+		(held) => held.some(leavingZone),
 		(held) => {
-			const zoned = held.filter((h) => h.zone).map(({ agent, session }) => ({ agent, session }));
+			const zoned = held.filter((h) => h.fromZone === "custom" && h.zone).map(({ agent, session }) => ({ agent, session }));
 			const archived = held.filter((h) => h.archived).map(({ agent, session }) => ({ agent, session }));
 			const unpin = held.filter((h) => h.fromZone === "pinned" && h.pinned).map(({ agent, session }) => ({ agent, session }));
 			if (zoned.length) void store.moveManyToZone(zoned, null);
@@ -492,11 +514,25 @@ export function useZoneDrop(zoneId: string) {
 	);
 }
 
-/** The ephemeral "+ New zone" drop slot creates a new auto-named zone immediately with whatever was dropped onto it. */
+/** Pick a valid, unused zone name from a dragged folder's display name, falling back to daemon auto-naming (`Zone N`). */
+function folderZoneName(name: string | undefined): string | undefined {
+	const clean = name?.trim().replace(/\s+/g, " ").slice(0, 40).trim() ?? "";
+	if (!clean || /\p{Cc}/u.test(clean)) return undefined;
+	const low = clean.toLowerCase();
+	if (low === "pinned" || low === "archive") return undefined;
+	if (store.zones.some((z) => z.name.toLowerCase() === low)) return undefined;
+	return clean;
+}
+
+/** The ephemeral "+ New zone" drop slot creates a new zone immediately with whatever was dropped onto it (named after the folder when dragging a folder and that name is free, else auto-named `Zone N`). */
 export function useNewZoneDrop() {
 	return useTarget(
 		(held) => held.length > 0,
-		(held) => void store.createZoneWith(held.map(({ agent, session }) => ({ agent, session }))),
+		(held, source) =>
+			void store.createZoneWith(
+				held.map(({ agent, session }) => ({ agent, session })),
+				source?.kind === "folder" ? folderZoneName(source.name) : undefined,
+			),
 	);
 }
 

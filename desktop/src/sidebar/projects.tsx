@@ -13,8 +13,9 @@ import { store } from "../model.ts";
 import { sectionTintStyle } from "../section-colors.ts";
 import { baseName, plural, tilde } from "../text.ts";
 import { agentEntries, oneAgent, StartWith } from "./add-menu.tsx";
+import { endDrag, startDrag } from "./drag.ts";
 import { FolderGitChip, gitTitle } from "./git.tsx";
-import { agentRail, EntryRows, PAIR_ROOM, ROW_ACTION, RowMore, rowSlot, treeRail, useSidebarLayout, WideSlot, ZoneId } from "./rows.tsx";
+import { agentRail, EntryRows, PAIR_ROOM, ROW_ACTION, RowMore, rowSlot, treeRail, useSidebarLayout, WideSlot, ZoneAppearance, ZoneId } from "./rows.tsx";
 import { FoldLine, LensSection } from "./section.tsx";
 
 /**
@@ -44,6 +45,8 @@ export function ProjectLine({ project, sectionKey, agent, children }: { project:
 	const git = s.folderGit(project.folder);
 	const gitSummary = git ? gitTitle(git, "folder") : "";
 	const zoneId = useContext(ZoneId);
+	const zoneKind = useContext(ZoneAppearance);
+	const movable = project.entries.some((e) => !e.c.session.includes("~"));
 	const showAgent = !agent && s.rowShowsAgent("all", zoneId);
 	// Keep the Git rail aligned with mixed-agent rows when the two actions already fit.
 	const pad = showAgent
@@ -102,7 +105,17 @@ export function ProjectLine({ project, sectionKey, agent, children }: { project:
 			}
 		>
 			<SidebarMenu>
-				<SidebarMenuItem className="@container/row" onContextMenu={(e) => (e.preventDefault(), void menu())}>
+				<SidebarMenuItem
+					className="@container/row"
+					onContextMenu={(e) => (e.preventDefault(), void menu())}
+					draggable={movable}
+					onDragStart={movable ? (e) => {
+						if (!e.currentTarget.contains(e.target as Node)) return;
+						if (e.target instanceof Element && e.target.closest("[data-project-action]")) return e.preventDefault();
+						startDrag(e, s.draggedEntries(project.entries), name, name, zoneKind || undefined, { kind: "folder", folder: project.folder, name });
+					} : undefined}
+					onDragEnd={endDrag}
+				>
 					<SectionColorPicker label={name} color={color} open={coloring} onOpenChange={setColoring} onChange={(next) => s.setSectionColor(pinKey, next)} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} />
 					{/* Room for its buttons with the pointer or the keyboard on the line, aligned to the conversation rows' right rail. */}
 					<FoldLine data-slot="project-line" className={pad} title={`${project.folder}: ${plural(project.count, "conversation")}${gitSummary ? ` · ${gitSummary}` : ""}`}>
