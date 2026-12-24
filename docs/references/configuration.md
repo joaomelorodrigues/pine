@@ -78,7 +78,7 @@ Most `defaults.*`, `limits.*`, `cleanup.*`, `security.*`, and `ui.*` settings ch
 | `defaults.checker` | unset | Swarm answer-checker model (`provider/model-id`); unset uses the agent's model. `/swarm` fails if missing ([boards.md](boards.md)). |
 | `defaults.introduce` | `true` | Each agent introduces itself once in its first reply to you ([agents.md](agents.md)). |
 | `defaults.replySuggestions` | `true` | Agents append a short predicted follow-up reply (`<pine-next>`) at the end of owner-facing answers (no extra model turn), shown as Tab-acceptable ghost text in the composer. |
-| `defaults.chatTitles` | `true` | A conversation without a name gets a short title that sums it up, in place of the first message. Its own model writes it from the owner's messages only, after the first and third one and then each time their number has doubled. |
+| `defaults.chatTitles` | `true` | A conversation without a name gets a short title that sums it up, in place of the first message. Its own model writes it from the owner's first message, once: the title then stays. |
 | `defaults.titleModel` | the conversation's own | Model that writes those titles, as `provider/id`. A small or local one is enough. |
 | `defaults.browser` | `pine` | `"chrome"` uses your Chrome, Brave, or Edge with pine's extension in owner conversations ([mcp.md](mcp.md)). |
 | `defaults.closeBrowserTabs` | `true` | Tabs agents opened in your own browser are closed when they are done, or 2 hours after the conversation went idle ([mcp.md](mcp.md)). |

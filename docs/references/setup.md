@@ -92,7 +92,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `defaults.checker` | Model for `/swarm` answer checker (unset: agent's own) |
 | `defaults.introduce` | Boolean; agents introduce themselves on first reply |
 | `defaults.replySuggestions` | Boolean; show agent-suggested follow-up replies as Tab-acceptable ghost text in the composer (default `true`) |
-| `defaults.chatTitles` | Boolean; name chats by what they are about instead of by the first message (default `true`; a small extra model request now and then) |
+| `defaults.chatTitles` | Boolean; name chats by what they are about instead of by the first message (default `true`; one small extra model request per chat; the title then stays) |
 | `defaults.titleModel` | Model that writes chat titles, as `provider/id`, or `default` for the chat's own |
 | `defaults.browser` | `pine` (isolated built-in) or `chrome` (owner's Chrome/Brave/Edge via extension) *(warns)* ([mcp.md](mcp.md)) |
 | `defaults.closeBrowserTabs` | Boolean; close the tabs agents opened in the owner's own browser once they are done (default `true`) ([mcp.md](mcp.md)) |

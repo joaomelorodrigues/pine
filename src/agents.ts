@@ -3508,6 +3508,11 @@ export class AgentManager {
 		const key = sessionKey(session);
 		const res = to !== undefined ? await undoTo(this.undoHost(), agentId, key, to) : await undoMessage(this.undoHost(), agentId, key);
 		this.kv.set(`timedOut:${agentId}:${key}`, null);
+		// Nothing is left that the title could be about: the next first message gets one of its own.
+		if (this.kv.get(`title:${agentId}:${key}`) && !this.tasks.ownerMessages(agentId, key).length) {
+			this.kv.set(`title:${agentId}:${key}`, null);
+			this.conversationChanged("title", agentId, key);
+		}
 		return res;
 	}
 
