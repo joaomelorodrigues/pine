@@ -23,7 +23,7 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Pulse } from "@/components/pulse";
-import { SideSheet } from "@/components/side-sheet";
+import { SHEET_CLOSE, SideSheet } from "@/components/side-sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import type { ViewHappening, ViewTarget } from "../../src/view-kit.ts";
@@ -366,7 +366,7 @@ export function ViewAside() {
 					<RadarIcon className="size-3.5 shrink-0 text-muted-foreground" />
 					<ViewSelect id={id} />
 					<span className="min-w-0 flex-1" />
-					{sheet ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => store.close("view")} aria-label="Close the view"><XIcon /></Button>} /><TooltipContent>Close the view<Kbd>{shortcut("⇧⌘O")}</Kbd></TooltipContent></HoverTooltip> : null}
+					{sheet ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-sm" className={SHEET_CLOSE} onClick={() => store.close("view")} aria-label="Close the view"><XIcon /></Button>} /><TooltipContent>Close the view<Kbd>{shortcut("⇧⌘O")}</Kbd></TooltipContent></HoverTooltip> : null}
 				</>
 			}
 		>

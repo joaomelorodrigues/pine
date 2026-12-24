@@ -1,7 +1,7 @@
 // The window: the list of agents and conversations at the side, the tabs along the top, one
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
-import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, EllipsisIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PanelRightIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, XIcon } from "lucide-react";
+import { SearchIcon, ChevronsDownUpIcon, AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, EllipsisIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PanelRightIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, XIcon } from "lucide-react";
 import { useMediaQuery, useResizeObserver } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
@@ -52,7 +52,7 @@ import { TileBadges } from "@/components/tile-badges";
 import { EMPTY_TILE_STATUS, type TileStatus } from "@/standing";
 import { WhatsNew } from "@/components/whats-new";
 import { SearchResults, SidebarSearchField } from "./sidebar/search.tsx";
-import { AgentListBody, AgentListTools, ConversationTitle } from "./sidebar/agent-list.tsx";
+import { AgentListBody, AgentListTools, ConversationTitle, NewItems } from "./sidebar/agent-list.tsx";
 import { WorkItems } from "./sidebar/work.tsx";
 import { AutomationItems } from "./sidebar/automations.tsx";
 import { conversationItems, conversationPicked, Title } from "./sidebar/rows.tsx";
@@ -72,7 +72,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { Pulse } from "@/components/pulse";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
-import { SideSheet } from "@/components/side-sheet";
+import { PHONE_INSET, SHEET_CLOSE, SideSheet } from "@/components/side-sheet";
 import { Printed } from "@/components/printed";
 
 // Pieces of the frame drawn the same in several places.
@@ -273,8 +273,8 @@ export function Gate() {
 
 // ---- the side ----------------------------------------------------------------------------------------
 
-/** Scrollable sidebar list column shared by the wide animated desktop shell, the mobile sheet, and Storybook. */
-function SidebarColumnContent() {
+/** The list, scrolling, with what stands around it: in the side bar's column of a wide window and, as `phone`, on a screen of its own. */
+function SidebarColumnContent({ phone }: { phone?: boolean }) {
 	const s = useModel(store);
 	const update = s.updatePhase;
 	const older = s.service.status === "ready" && s.service.olderThan ? s.service : undefined;
@@ -338,44 +338,131 @@ function SidebarColumnContent() {
 			view.removeEventListener("keydown", markInteracted);
 		};
 	}, [s.opened, s.agents.length, s.conversations.size]);
+	const notes = (
+		<>
+			{update ? <SidebarMenuItem><UpdateButton update={update} /></SidebarMenuItem> : null}
+			{older ? (
+				<SidebarMenuItem data-notice="older-pine">
+					<HoverTooltip><TooltipTrigger render={<SidebarMenuButton onClick={() => s.openSettings("general")} />}><TriangleAlertIcon /><span className="min-w-0 flex-1 truncate">An older pine is running</span></TooltipTrigger><TooltipContent>{`This app is attached to pine ${older.version}, which is older than the pine it ships with (${older.olderThan}). Restart pine on the newer version. Settings › General explains how.`}</TooltipContent></HoverTooltip>
+				</SidebarMenuItem>
+			) : null}
+		</>
+	);
 	return (
-		<div className="flex min-h-0 min-w-0 flex-1 flex-col">
-			{s.searchVisible() ? <SidebarHeader className="pt-0"><SidebarSearchField /></SidebarHeader> : null}
+		<div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+			{s.searchVisible() ? <SidebarHeader className={cn("pt-0", phone && "px-3")}><SidebarSearchField phone={phone} /></SidebarHeader> : null}
 			<SidebarContent ref={sideScroll}>
-				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
+				<ScrollArea className="max-md:*:data-[slot=scroll-area-scrollbar]:hidden flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
 					<ScrollContent><Body /></ScrollContent>
 				</ScrollArea>
 			</SidebarContent>
-			<SidebarFooter className="gap-0">
-				<SidebarMenu>
-					{update ? <SidebarMenuItem><UpdateButton update={update} /></SidebarMenuItem> : null}
-					{older ? (
-						<SidebarMenuItem data-notice="older-pine">
-							<HoverTooltip><TooltipTrigger render={<SidebarMenuButton onClick={() => s.openSettings("general")} />}><TriangleAlertIcon /><span className="min-w-0 flex-1 truncate">An older pine is running</span></TooltipTrigger><TooltipContent>{`This app is attached to pine ${older.version}, which is older than the pine it ships with (${older.olderThan}). Restart pine on the newer version. Settings › General explains how.`}</TooltipContent></HoverTooltip>
-						</SidebarMenuItem>
-					) : null}
-					<Machines />
-				</SidebarMenu>
-			</SidebarFooter>
+			{phone ? (
+				update || older ? <SidebarFooter className="gap-0"><SidebarMenu>{notes}</SidebarMenu></SidebarFooter> : null
+			) : (
+				<SidebarFooter className="gap-0">
+					<SidebarMenu>
+						{notes}
+						<Machines />
+					</SidebarMenu>
+				</SidebarFooter>
+			)}
 		</div>
 	);
 }
 
 export function Sidebar() {
-	const s = useModel(store);
-	const { isMobile } = useSidebar();
 	return (
-		<SidebarRoot
-			collapsible={isMobile ? "offcanvas" : "none"}
-			className="w-full min-w-0 bg-transparent text-sm"
-		>
-			<SidebarHeader className={cn("h-12 flex-none flex-row items-center gap-1 pt-2.5 pr-2 pb-1.5 pl-window-buttons", !isMobile && "[-webkit-app-region:drag]")}>
-				<SidebarToggle className={cn(!isMobile && "[-webkit-app-region:no-drag]")} tooltipSide="bottom" tooltipAlign="start" />
-				{!isMobile && <HistoryNav noDrag />}
+		<SidebarRoot collapsible="none" className="w-full min-w-0 bg-transparent text-sm">
+			<SidebarHeader className="h-12 flex-none flex-row items-center gap-1 pt-2.5 pr-2 pb-1.5 pl-window-buttons [-webkit-app-region:drag]">
+				<SidebarToggle className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" />
+				<HistoryNav noDrag />
 				<AgentListTools />
 			</SidebarHeader>
 			<SidebarColumnContent />
 		</SidebarRoot>
+	);
+}
+
+/** A round button of a phone's bars: 44 across, on a surface of its own. */
+const ROUND = "h-11 min-w-11 shrink-0 rounded-full [-webkit-app-region:no-drag]";
+const PHONE_BAR = `relative z-10 flex h-16 flex-none items-center gap-2 [-webkit-app-region:drag] ${PHONE_INSET}`;
+
+/** The list of agents as a phone's first screen: pine's own menu, the search and what can be started on top. */
+export function PhoneHome() {
+	const s = useModel(store);
+	return (
+		<>
+			<header data-slot="phone-header" className={PHONE_BAR}>
+				<MachineButton phone />
+				<span className="min-w-0 flex-1" />
+				<Button variant="secondary" className={ROUND} data-action="all-chats" aria-label={s.openChats.size ? "Collapse all chats" : "Expand all chats"} disabled={s.waitingForDaemon} onClick={() => s.toggleAllChats()}>
+					{s.openChats.size ? <ChevronsDownUpIcon /> : <ChevronsUpDownIcon />}
+				</Button>
+				<Button variant="secondary" className={ROUND} data-slot="search-trigger" aria-label={s.searchVisible() ? "Close search" : "Search conversations"} aria-expanded={s.searchVisible()} disabled={s.waitingForDaemon} onClick={() => (s.searchVisible() ? s.closeSearch() : s.openSearch())}>
+					<SearchIcon />
+				</Button>
+				<AttentionButton phone />
+				<DropdownMenu>
+					<DropdownMenuTrigger render={<Button variant="secondary" className={ROUND} data-actions="add" aria-label="New" disabled={s.waitingForDaemon} />}><PlusIcon /></DropdownMenuTrigger>
+					<DropdownMenuContent align="end" className="w-fit min-w-56"><DropdownMenuGroup><NewItems /></DropdownMenuGroup></DropdownMenuContent>
+				</DropdownMenu>
+			</header>
+			<SidebarColumnContent phone />
+		</>
+	);
+}
+
+/** Over the tab in front on a phone: the way back to the list with what waits there, whose conversation it is, and its menu. */
+function PhoneBar() {
+	const s = useModel(store);
+	const tab = s.active;
+	const agent = tab?.kind === "chat" || tab?.kind === "peer-chat" ? s.sidebarAgent(tab.agent) : undefined;
+	const waits = s.callingElsewhere();
+	const back = waits ? `Back to the agents, ${waits} ${waits === 1 ? "needs" : "need"} a look` : "Back to the agents";
+	return (
+		<header data-slot="title-bar" className={PHONE_BAR}>
+			<Button variant="secondary" className={cn(ROUND, waits ? "gap-1.5 pr-2.5 pl-2" : "px-0")} data-action="show-list" aria-label={back} onClick={() => s.showList()}>
+				<ChevronLeftIcon className="size-5" />
+				{waits ? <Badge className="h-6 min-w-6 rounded-full px-1.5 tabular-nums">{waits > 99 ? "99+" : waits}</Badge> : null}
+			</Button>
+			<div className="flex min-w-0 flex-1 items-center justify-center gap-2">
+				{agent && tab ? (
+					<div data-slot="conversation-title" className="flex h-11 min-w-0 shrink items-center gap-2.5 rounded-full bg-secondary pr-4 pl-2 font-medium text-secondary-foreground">
+						<AgentAvatar agent={agent} size="default" className="size-7" />
+						<span className="flex min-w-0 flex-col items-start leading-tight">
+							<span className="max-w-full truncate text-sm">{agent.id}</span>
+							<span className="max-w-full truncate text-xs font-normal text-muted-foreground"><Title agent={tab.agent} session={tab.session} /></span>
+						</span>
+					</div>
+				) : tab ? (
+					<span data-slot="page-title" className="min-w-0 truncate text-base font-medium">{tabLabel(tab.item)}</span>
+				) : null}
+				<ConnectionStatusButton />
+				{s.connecting ? <ConnectingPill /> : null}
+			</div>
+			<WindowControls phone />
+		</header>
+	);
+}
+
+/**
+ * A window as narrow as a phone's: the list of agents is one screen and the tab in front the next, which slides over
+ * it. Both stay drawn, so that going back and forth keeps where each was; the one behind takes no focus and no clicks.
+ */
+function PhoneLayout() {
+	const s = useModel(store);
+	const list = s.onList;
+	useSignal("sidebar", () => s.showList(!s.onList));
+	const slide = "absolute inset-0 flex transition-[translate,visibility] duration-250 ease-out motion-reduce:transition-none";
+	return (
+		<div data-slot="phone" className="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
+			<div data-slot="phone-list" inert={!list} className={cn(slide, "flex-col", !list && "invisible -translate-x-1/4")}>
+				<PhoneHome />
+			</div>
+			<div id="main" data-slot="phone-page" inert={list} className={cn(slide, "bg-background", list && "invisible translate-x-full")}>
+				<DockArea column={false} narrow />
+			</div>
+		</div>
 	);
 }
 
@@ -511,7 +598,7 @@ function MachineMenuContent({ side, align, close, pine }: { side: "top" | "botto
 }
 
 /** What waits for the owner, from every agent, beside the panel's button: a count while there is something, and the way to it. */
-function AttentionButton() {
+function AttentionButton({ phone }: { phone?: boolean }) {
 	const s = useModel(store);
 	const needs = s.attentionItems().length;
 	const label = needs ? `Attention, ${needs} waiting for you` : "Attention";
@@ -520,10 +607,10 @@ function AttentionButton() {
 			<TooltipTrigger
 				render={
 					<Button
-						variant="ghost"
+						variant={phone ? "secondary" : "ghost"}
 						size={needs ? "sm" : "icon-sm"}
 						data-slot="attention-button"
-						className={cn("shrink-0 [-webkit-app-region:no-drag]", needs && "px-1.5", s.attentionOpen && "bg-muted text-foreground")}
+						className={cn("shrink-0 [-webkit-app-region:no-drag]", needs && "px-1.5", phone && cn(ROUND, needs && "pr-2.5 pl-3"), s.attentionOpen && "bg-muted text-foreground")}
 						disabled={s.waitingForDaemon}
 						aria-pressed={s.attentionOpen}
 						aria-label={label}
@@ -547,7 +634,7 @@ function AttentionButton() {
  * Connected, it wears the app's logo and name (`store.brand`: the owner's own, or neither), with the
  * machine beside them where it is another one. Anything that is wrong is shown in full instead.
  */
-function MachineButton() {
+function MachineButton({ phone }: { phone?: boolean }) {
 	const s = useModel(store);
 	const [open, setOpen] = useState(false);
 	const button = useRef<HTMLButtonElement>(null);
@@ -603,6 +690,14 @@ function MachineButton() {
 								: "already running when the app started"
 				}`
 			: notice?.detail ?? "";
+	const said = {
+		"data-slot": "service-status",
+		"data-phase": notice?.phase,
+		"data-origin": state.status !== "ready" ? undefined : state.host && !localHome ? "remote" : state.started ? "started" : "attached",
+		title: [text, about].filter(Boolean).join("\n"),
+		"aria-label": `Pine menu, ${text}`,
+	};
+	const tone = notice && (notice.phase === "offline" ? "bg-destructive/10 text-foreground hover:bg-destructive/15" : "bg-warn-soft text-foreground hover:bg-warn-soft");
 	return (
 		<DropdownMenu
 			open={open}
@@ -613,39 +708,32 @@ function MachineButton() {
 		>
 			<DropdownMenuTrigger
 				render={
-					<SidebarMenuButton
-						ref={button}
-						data-slot="service-status"
-						data-phase={notice?.phase}
-						data-origin={state.status !== "ready" ? undefined : state.host && !localHome ? "remote" : state.started ? "started" : "attached"}
-						title={[text, about].filter(Boolean).join("\n")}
-						aria-label={`Pine menu, ${text}`}
-						className={cn(
-							"@container/machine",
-							notice && (notice.phase === "offline" ? "bg-destructive/10 text-foreground hover:bg-destructive/15" : "bg-warn-soft text-foreground hover:bg-warn-soft"),
-						)}
-					/>
+					phone ? (
+						<Button ref={button} variant="secondary" {...said} className={cn(ROUND, "max-w-56", fine && !place ? "px-0" : "px-3", tone)} />
+					) : (
+						<SidebarMenuButton ref={button} {...said} className={cn("@container/machine", tone)} />
+					)
 				}
 			>
 				{/* Connected, the app's own logo and name; anything that is wrong takes their place, with an icon of its own (Spinner / UnplugIcon). */}
 				{!fine ? (
 					isOffline ? <UnplugIcon aria-hidden="true" className="text-destructive" /> : <Spinner aria-hidden="true" className="text-warn" />
-				) : show === "none" ? null : (
+				) : show === "none" ? (phone ? <MenuIcon /> : null) : (
 					<BrandLogo className="size-5!" />
 				)}
-				<span className="min-w-0 flex-1 truncate">
+				{phone && fine && !place ? null : <span className="min-w-0 flex-1 truncate">
 					{fine ? (
 						<>
-							{show === "both" ? <span data-slot="brand-name" className="font-medium">{name}</span> : null}
+							{show === "both" && !phone ? <span data-slot="brand-name" className="font-medium">{name}</span> : null}
 							{place ? <span className="text-muted-foreground"> {place}</span> : null}
 						</>
 					) : (
 						text
 					)}
-				</span>
-				{notice ? null : <MenuIcon className="text-faint" />}
+				</span>}
+				{notice || phone ? null : <MenuIcon className="text-faint" />}
 			</DropdownMenuTrigger>
-			<MachineMenuContent side="top" align="start" close={() => setOpen(false)} pine={<PineItems button={button} />} />
+			<MachineMenuContent side={phone ? "bottom" : "top"} align="start" close={() => setOpen(false)} pine={<PineItems button={button} />} />
 		</DropdownMenu>
 	);
 }
@@ -1083,7 +1171,7 @@ function PanelButton() {
  * The menu at the right of the title bar. Beside the list of agents it is the chat's: sharing it, and what its row in
  * a list offers, with Attention's and the panel's own buttons before it; what is pine's is in the menu at the foot of the side bar (`MachineButton`).
  */
-function WindowControls() {
+function WindowControls({ phone }: { phone?: boolean }) {
 	const s = useModel(store);
 	const trigger = useRef<HTMLButtonElement>(null);
 	const waiting = s.waitingForDaemon;
@@ -1100,8 +1188,9 @@ function WindowControls() {
 			Share chat…
 		</DropdownMenuItem>
 	);
-	const buttons = <><AttentionButton />{s.codeTab ? <PanelButton /> : null}</>;
-	if (!talk) return buttons;
+	// On a phone Attention is on the list, and the panel an entry of this menu: the bar keeps the conversation's name.
+	const buttons = phone ? null : <><AttentionButton />{s.codeTab ? <PanelButton /> : null}</>;
+	if (!talk) return phone ? <span className="size-11 shrink-0" /> : buttons;
 	return (
 		<div className="relative flex shrink-0">
 			{buttons}
@@ -1113,13 +1202,17 @@ function WindowControls() {
 				}}
 			>
 				<HoverTooltip>
-					<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={trigger} variant="ghost" size="icon-sm" className="shrink-0 [-webkit-app-region:no-drag]" data-slot="window-menu" aria-label={label} />} />}>
+					<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={trigger} variant={phone ? "secondary" : "ghost"} size="icon-sm" className={cn("shrink-0 [-webkit-app-region:no-drag]", phone && ROUND)} data-slot="window-menu" aria-label={label} />} />}>
 						<EllipsisIcon />
 					</TooltipTrigger>
 					<TooltipContent side="bottom">{label}</TooltipContent>
 				</HoverTooltip>
 				<DropdownMenuContent align="end" className="w-fit min-w-52">
-					<DropdownMenuGroup>{share}{talk ? <ReadAloudItem tab={talk} /> : null}</DropdownMenuGroup>
+					<DropdownMenuGroup>
+						{phone && s.codeTab ? <DropdownMenuItem data-window-menu="panel" onClick={() => s.open("code")}><PanelRightIcon />Panel</DropdownMenuItem> : null}
+						{share}
+						{talk ? <ReadAloudItem tab={talk} /> : null}
+					</DropdownMenuGroup>
 					{row && talk ? (
 						<>
 							<DropdownMenuSeparator />
@@ -1288,14 +1381,14 @@ function HistoryNav({ noDrag, className }: { noDrag?: boolean; className?: strin
 			itemToStringLabel={(item) => navEntryLabel(item.entry)}
 			isItemEqualToValue={(a, b) => a.index === b.index}
 		>
-			<ButtonGroup data-slot="history-nav" aria-label="Navigation" className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]", className)}>
+			<div role="group" data-slot="history-nav" aria-label="Navigation" className={cn("flex shrink-0", noDrag && "[-webkit-app-region:no-drag]", className)}>
 				<HoverTooltip disabled={open}>
 					<TooltipTrigger
 						render={
 							<Button
 								ref={backRef}
 								variant="ghost"
-								size="icon-xs"
+								size="icon-sm"
 								data-action="nav-back"
 								aria-label="Back"
 								disabled={!s.canGoBack}
@@ -1314,7 +1407,7 @@ function HistoryNav({ noDrag, className }: { noDrag?: boolean; className?: strin
 							<Button
 								ref={forwardRef}
 								variant="ghost"
-								size="icon-xs"
+								size="icon-sm"
 								data-action="nav-forward"
 								aria-label="Forward"
 								disabled={!s.canGoForward}
@@ -1327,7 +1420,7 @@ function HistoryNav({ noDrag, className }: { noDrag?: boolean; className?: strin
 					</TooltipTrigger>
 					<TooltipContent side="bottom">Forward<Kbd>{navShortcut("forward", s.platform)}</Kbd></TooltipContent>
 				</HoverTooltip>
-			</ButtonGroup>
+			</div>
 			<ComboboxContent
 				data-history-menu={menu === 1 ? "forward" : "back"}
 				align="start"
@@ -1501,7 +1594,7 @@ function CodeBar({ group, noDrag }: { group?: string; noDrag?: boolean }) {
 			<CodeTabs tab={s.codeTab} bar />
 			{group ? null : (
 				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" aria-label="Close the panel" onClick={close} />}><XIcon /></TooltipTrigger>
+					<TooltipTrigger render={<Button variant="ghost" size="icon-sm" className={SHEET_CLOSE} aria-label="Close the panel" onClick={close} />}><XIcon /></TooltipTrigger>
 					<TooltipContent side="bottom">Close the panel</TooltipContent>
 				</HoverTooltip>
 			)}
@@ -1578,7 +1671,7 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 	);
 }
 
-/** A narrow window's one row: the side bar's button, every tab of the window, and the window's controls. */
+/** One row for every tab, where the window has a side bar and no room for groups: the side bar's button, the tabs, and the window's controls. */
 export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing }: { ref?: React.Ref<HTMLElement>; pinnedChrome?: boolean; columnShown?: boolean; leadPadding?: string; resizing?: boolean }) {
 	const s = useModel(store);
 	// Drawn again when the window crosses the width where the panes become sheets: what the icons say depends on it.
@@ -1895,7 +1988,7 @@ function DockArea({
 	}));
 	const dragging = !sheets && (s.dragging !== undefined || s.tabDragIn);
 	const leadPadding = !narrow
-		? (columnShown ? "0px" : "calc(var(--spacing-window-buttons) + 5.25rem - 6px)")
+		? (columnShown ? "0px" : "calc(var(--spacing-window-buttons) + 5.75rem - 6px)")
 		: undefined;
 	/** Where a group's body lies: under its bar. */
 	const bodyOf = (id: string): dock.Rect | undefined => {
@@ -1925,7 +2018,7 @@ function DockArea({
 			className={sheets ? "relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative min-h-0 min-w-0 flex-1 overflow-hidden"}
 		>
 			{sheets ? (
-				<TitleBar ref={measureBar} pinnedChrome={!narrow} columnShown={columnShown} leadPadding={leadPadding} resizing={resizing} />
+				narrow ? <PhoneBar /> : <TitleBar ref={measureBar} pinnedChrome columnShown={columnShown} leadPadding={leadPadding} resizing={resizing} />
 			) : at ? (
 				byId.map((g) => {
 					const r = at.groups.get(g.id)!;
@@ -1949,15 +2042,13 @@ function DockArea({
 					data-edges={b.g && at ? (["top", "left", "right", "bottom"] as const).filter((e) => at.sides.get(b.g!.id)?.[e]).join(" ") : undefined}
 					data-focus={(b.g && s.focus === b.g.id) || undefined}
 					// Clipped in dock mode: in a window too small for every group's least, a group's content is cut at its edge and never drawn over its neighbour.
-					className={sheets ? "flex min-h-0 flex-1 pr-1.5 pb-1.5" : "absolute flex overflow-hidden"}
+					className={sheets ? cn("flex min-h-0 flex-1", !narrow && "pr-1.5 pb-1.5") : "absolute flex overflow-hidden"}
 					style={
 						loneGroup
 							? { left: leftInset, right: GAP, top: barHeight(true), bottom: GAP }
 							: b.rect
 								? { left: b.rect.x, top: b.rect.y, width: b.rect.width, height: b.rect.height }
-								: narrow
-									? { paddingLeft: GAP }
-									: undefined
+								: undefined
 					}
 					// A click into a group brings its tab to the front of the window. Not a focus: a conversation that comes
 					// into view focuses its input by itself, which would take the window from the tab just moved.
@@ -1992,18 +2083,6 @@ function DockArea({
 			<AttentionDrawer sheet={overlay} />
 		</div>
 	);
-}
-
-/** What the side bar's stock parts are told, whichever way the window is laid out. */
-function SidebarSignals() {
-	const s = useModel(store);
-	const { isMobile, openMobile, setOpenMobile } = useSidebar();
-	// The menu's Toggle Sidebar (⌘B).
-	useSignal("sidebar", () => (isMobile ? setOpenMobile(!openMobile) : s.toggleSidebar()));
-	// The sheet of a narrow window is put away once another tab comes to the front (from the sheet, the palette,
-	// a menu), and when the window gets wide. A click on the conversation already in front puts it away too (ConversationRow).
-	useEffect(() => setOpenMobile(false), [s.active?.id, isMobile, setOpenMobile]);
-	return null;
 }
 
 function NoTab() {
@@ -2243,6 +2322,8 @@ function saveSideWidth(px: number) {
  */
 function DesktopWorkspaceLayout() {
 	const s = useModel(store);
+	// The menu's Toggle Sidebar (⌘B).
+	useSignal("sidebar", () => s.toggleSidebar());
 	const shellRef = useRef<HTMLDivElement>(null);
 	const [shellWidth, setShellWidth] = useState(0);
 	useLayoutEffect(() => {
@@ -2316,7 +2397,7 @@ function DesktopWorkspaceLayout() {
 							data-slot="sidebar-header-content"
 							data-state={columnPresence.shown ? "open" : "closed"}
 							inert={!column ? true : undefined}
-							className="ml-[calc(var(--spacing-window-buttons)+5.25rem)] flex h-full min-w-0 flex-1 items-center pt-2.5 pb-1.5 [-webkit-app-region:drag]"
+							className="ml-[calc(var(--spacing-window-buttons)+5.75rem)] flex h-full min-w-0 flex-1 items-center pt-2.5 pb-1.5 [-webkit-app-region:drag]"
 						>
 							<AgentListTools />
 						</div>
@@ -2387,7 +2468,6 @@ function DesktopWorkspaceLayout() {
 			) : null}
 
 			<div id="main" className="flex min-h-0 min-w-0 flex-1">
-				<SidebarSignals />
 				<DockArea
 					column={column}
 					narrow={false}
@@ -2558,8 +2638,8 @@ function OwnerApp() {
 	useEffect(() => {
 		document.title = windowTitle;
 	}, [windowTitle]);
-	// Narrower than stock's breakpoint (Tailwind's `md`), the side bar lies over the page instead of beside it, as stock's
-	// own sheet. (The panel beside a conversation does the same below `lg`: CodePanel.tsx.)
+	// Narrower than stock's breakpoint (Tailwind's `md`) there is no side bar: the list is a screen of its own
+	// (`PhoneLayout`). (The panel beside a conversation does the same below `lg`: CodePanel.tsx.)
 	const narrow = useIsMobile();
 	// The window itself: one continuous surface behind the sidebar, top tab bar, and panel gutters.
 	// When a backdrop material is active it uses --sidebar (frosted glass); otherwise solid --muted.
@@ -2569,17 +2649,11 @@ function OwnerApp() {
 				<Gate />
 			) : (
 				// The stock provider follows the model: its own ⌘B, where the page gets the key before the menu,
-				// shows and hides the side bar. Its height is the window\'s (h-full),
+				// shows and hides the side bar. Its height is the window's (h-full),
 				// not the stock min-h-svh: on a phone the page ends above the home indicator and the keyboard, short of the screen.
 				<SidebarProvider className="min-h-0" open={s.sidebar} onOpenChange={() => s.toggleSidebar()}>
 					{narrow ? (
-						<>
-							<Sidebar />
-							<div id="main" className="flex min-h-0 min-w-0 flex-1">
-								<SidebarSignals />
-								<DockArea column={false} narrow />
-							</div>
-						</>
+						<PhoneLayout />
 					) : (
 						<DesktopWorkspaceLayout />
 					)}

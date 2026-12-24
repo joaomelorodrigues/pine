@@ -120,7 +120,7 @@ for you across connected machines.
   and swarms. Drag an agent or a
   conversation to change its place (or `Alt`+`↑`/`↓` on it): an agent among the pinned ones, in a section,
   or among the rest; a conversation among its agent's. New conversations come on top; **Newest chats
-  first** in the agent's menu drops the order. Pins and the order sync across devices via `/ui/sidebar`;
+  first** in the agent's menu drops the order. A click on a section's name folds it. Pins and the order sync across devices via `/ui/sidebar`;
   sections are kept per device.
 - **Search** (`🔍`): finds conversations of every agent by title or by what was said, the newest first.
 - **Pine's menu** (`☰`, at the foot of the sidebar): **View** (`⇧⌘O`), **Events**, **Files**,
@@ -153,7 +153,8 @@ for you across connected machines.
   open tabs (Conversations, Settings, Files, Events, Manual), split groups, active panel view,
   and scroll positions.
 - **Narrow viewports**: Shrinks down to 360 px. Below 1024 px, tabs use one row and Code/View open
-  as right sheets; below 768 px, the sidebar becomes a left sheet (`⌘B`); below 640 px, sheets take
+  as right sheets; below 768 px,
+  as on a phone, the list of agents and the chat are a screen each (see [mobile.md](mobile.md#screens)); below 640 px, sheets take
   full width; below ~720 px, Settings navigation moves to a top bar. Zoom with `⌘+`, `⌘-`, `⌘0`.
 - **Search**: `⌘K` (command palette) searches the last 1,000 tasks across agents, tabs, projects,
   worktrees, agents, settings, commands, and manual sections (`↩`/`⇧↩` step through matches).

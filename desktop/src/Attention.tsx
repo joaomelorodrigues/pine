@@ -29,7 +29,7 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { ScrollContent } from "@/components/scroll-content";
-import { SideSheet } from "@/components/side-sheet";
+import { SHEET_CLOSE, SideSheet } from "@/components/side-sheet";
 import { useAnimatedPresence } from "@/hooks/use-animated-presence";
 import type { Approval, KeptQuestion } from "./api.ts";
 import { useTabStrip } from "@/hooks/use-tab-strip";
@@ -643,8 +643,8 @@ export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = 
 					render={
 						<Button
 							variant="ghost"
-							size="icon-xs"
-							className="[-webkit-app-region:no-drag]"
+							size="icon-sm"
+							className={SHEET_CLOSE}
 							aria-label="Close Attention"
 							onClick={() => s.closeAttention()}
 						/>

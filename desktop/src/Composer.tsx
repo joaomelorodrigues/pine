@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PaperclipIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -30,6 +30,7 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ComposerCardSlot } from "@/components/question-card";
 import { useMediaQuery } from "usehooks-ts";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
@@ -395,6 +396,9 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 	const recall = useRef(-1);
 	// Dictating: what is heard is put after what was typed, and is text in the input and nothing
 	// more. It is never sent by itself.
+	// On a phone the row under the draft (folder, model, mode, context) is a tray that the plus opens.
+	const phone = useIsMobile();
+	const [tray, setTray] = useState(false);
 	const [voice, setVoice] = useState<"off" | "starting" | "listening">("off");
 	const [voiceNote, setVoiceNote] = useState("");
 	const [canUndoVoice, setCanUndoVoice] = useState(false);
@@ -1329,7 +1333,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					</ScrollArea>
 				) : null}
 				<SharedRoomPresenceBar tab={tab} draft={text} />
-				<InputGroup ref={anchor} className={cn("overflow-hidden md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", "rounded-3xl", dropState && "ring-2 ring-info/70")}>
+				<InputGroup ref={anchor} className={cn("overflow-hidden rounded-3xl md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read max-md:has-[>[data-align=block-end]]:flex-row max-md:flex-wrap max-md:items-end", dropState && "ring-2 ring-info/70")}>
 					{voice !== "off" ? (
 						<DictationStrip
 							phase={voice}
@@ -1562,7 +1566,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					>
 						{/* Both layers size the same cell. When replying, share the space left after the
 						    transcript, chips and controls, up to each editor's ordinary cap. */}
-						<div ref={draftGrid} className={cn("relative grid w-full grid-cols-1 [--draft-max:12rem]", replying && "[--draft-max:clamp(4rem,50dvh-12rem,12rem)]")}>
+						<div ref={draftGrid} className={cn("relative grid w-full grid-cols-1 [--draft-max:12rem] max-md:order-2 max-md:w-auto max-md:min-w-0 max-md:flex-1", replying && "[--draft-max:clamp(4rem,50dvh-12rem,12rem)]")}>
 							{ghost ? (
 								<div
 									data-slot="composer-ghost"
@@ -1577,7 +1581,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 							) : null}
 							<ComboboxPrimitive.Input
 								ref={area as unknown as React.Ref<HTMLInputElement>}
-								render={<InputGroupTextarea rows={1} enterKeyHint={newlineByDefault ? "enter" : undefined} className="relative col-start-1 row-start-1 max-h-(--draft-max) p-3 leading-snug" />}
+								render={<InputGroupTextarea rows={1} enterKeyHint={newlineByDefault ? "enter" : undefined} className="relative col-start-1 row-start-1 max-h-(--draft-max) p-3 leading-snug max-md:min-h-12" />}
 								data-above={card?.secret ? "secret" : card?.type ? "typed" : undefined}
 								placeholder={
 									ghost?.source === "reply" && !text
@@ -1593,10 +1597,12 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 													: tab.goal?.status === "active"
 														? `Message ${tab.agent} (pauses goal) · /btw asks without pausing`
 														: tab.busy
-															? `Say something to ${tab.agent} · /btw for a side question`
+															? phone ? `Say something to ${tab.agent}` : `Say something to ${tab.agent} · /btw for a side question`
 															: !isPeer && tab.kind === "chat" && !tab.isDraft && store.hasChatGuests(tab.agent, tab.session)
 																? "Message room · @ to invite or address agents"
-																: `Message ${tab.agent} · / for commands · @ for agents, files and conversations`
+																: phone
+																	? `Message ${tab.agent}`
+																	: `Message ${tab.agent} · / for commands · @ for agents, files and conversations`
 								}
 								onChange={(e) => {
 									// A key that types ends the listening: what was heard stays, and nothing more is put into the input.
@@ -1705,21 +1711,23 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 							</ComboboxList>
 						</ComboboxContent>
 					</Combobox>
-					<InputGroupAddon align="block-end" className="min-w-0 justify-between gap-2 @max-sm/bar:gap-1.5 @max-sm/bar:px-2">
-						<div className="flex min-w-0 flex-1 items-center gap-1 @max-sm/bar:gap-0.5">
+					{/* On a phone one line: what is added at its start, the draft, and sending at its end. The rest is in the tray under it. */}
+					<InputGroupAddon align="block-end" className="min-w-0 justify-between gap-2 max-md:contents @max-sm/bar:gap-1.5 @max-sm/bar:px-2">
+						<div className="flex min-w-0 flex-1 items-center gap-1 max-md:order-1 max-md:flex-none max-md:p-1.5 max-md:pr-0 @max-sm/bar:gap-0.5">
 							<HoverTooltip>
 								<TooltipTrigger
 									render={
 										<InputGroupButton
 											size="icon-sm"
 											variant="outline"
-											className="rounded-full @max-sm/bar:size-7"
-											onClick={() => picker.current?.click()}
-											aria-label="Attach files (or drop them here)"
+											className="rounded-full max-md:size-9 md:@max-sm/bar:size-7"
+											onClick={() => (phone ? setTray(!tray) : picker.current?.click())}
+											aria-expanded={phone ? tray : undefined}
+											aria-label={phone ? "Attach files, and what this chat works with" : "Attach files (or drop them here)"}
 										/>
 									}
 								>
-									<PlusIcon />
+									<PlusIcon className={cn("transition-transform motion-reduce:transition-none", phone && tray && "rotate-45")} />
 								</TooltipTrigger>
 								{/* Keep the hint between the controls, clear of both the draft and the footer. */}
 								<TooltipContent side="right" sideOffset={() => trustMark.current ? trustMark.current.offsetWidth + 12 : 4}>
@@ -1744,7 +1752,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 										</TooltipTrigger>
 										<TooltipContent {...trustHint("badge")}>The agent read outside content ({tainted}) here, so it asks before sending anything out.</TooltipContent>
 									</HoverTooltip>
-									{!untrusted ? (
+									{!untrusted && (!phone || tray) ? (
 										<HoverTooltip>
 											<TooltipTrigger
 												render={
@@ -1767,7 +1775,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 								</div>
 							) : null}
 						</div>
-						<div className="flex shrink-0 items-center gap-1">
+						<div className="flex shrink-0 items-center gap-1 max-md:order-3 max-md:p-1.5 max-md:pl-0">
 							{ghost?.accept ? (
 								<HoverTooltip>
 									<TooltipTrigger
@@ -1792,7 +1800,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 								</HoverTooltip>
 							) : null}
 							<HoverTooltip>
-								<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7 aria-disabled:opacity-50" onClick={stash} aria-disabled={!tab.drafted || undefined} aria-label="Stash the message to bring it back later" />}><ArchiveIcon /></TooltipTrigger>
+								<TooltipTrigger render={<InputGroupButton size="icon-sm" className={cn("rounded-full max-md:size-9 md:@max-sm/bar:size-7 aria-disabled:opacity-50", !tray && "max-md:hidden")} onClick={stash} aria-disabled={!tab.drafted || undefined} aria-label="Stash the message to bring it back later" />}><ArchiveIcon /></TooltipTrigger>
 								<TooltipContent side="bottom" sideOffset={toolOffset}>
 									Stash the message to bring it back later
 									<Kbd>{shortcut("⇧⌘S")}</Kbd>
@@ -1805,7 +1813,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 										render={
 											<InputGroupButton
 												size="icon-sm"
-												className={cn("@max-sm/bar:size-7 touch-none select-none", voice !== "off" && "group/audio")}
+												className={cn("rounded-full max-md:size-9 md:@max-sm/bar:size-7 touch-none select-none", voice !== "off" && "group/audio")}
 												variant={voice !== "off" ? "secondary" : "ghost"}
 												aria-pressed={voice !== "off"}
 												data-action="dictate"
@@ -1829,13 +1837,13 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 							) : null}
 							{(tab.busy || tab.isQueued) && !hasMessage ? (
 								<HoverTooltip>
-									<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="destructive" className="rounded-full @max-sm/bar:size-7" onClick={() => void store.stop(tab)} data-action="stop" aria-label={tab.busy ? "Stop" : "Cancel queued"} />}><SquareIcon /></TooltipTrigger>
+									<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="destructive" className="rounded-full max-md:size-9 md:@max-sm/bar:size-7" onClick={() => void store.stop(tab)} data-action="stop" aria-label={tab.busy ? "Stop" : "Cancel queued"} />}><SquareIcon /></TooltipTrigger>
 									<TooltipContent side="bottom" sideOffset={toolOffset}>
 										{tab.busy ? "Stop" : "Cancel queued"}
 										<Kbd>esc</Kbd>
 									</TooltipContent>
 								</HoverTooltip>
-							) : (
+							) : phone && !hasMessage && !tab.starting && supportsSpeech(store.platform) ? null : (
 								<HoverTooltip>
 									{/* Said as disabled, not disabled: a disabled button inside an InputGroup dims the whole
 									    composer (`has-disabled:`). With nothing to send, `send` does nothing. */}
@@ -1844,7 +1852,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 											<InputGroupButton
 												size="icon-sm"
 												variant="default"
-												className="rounded-full @max-sm/bar:size-7 aria-disabled:opacity-50"
+												className="rounded-full max-md:size-9 md:@max-sm/bar:size-7 aria-disabled:opacity-50"
 												onClick={() => void send("steer")}
 												data-action="send"
 												aria-disabled={tab.starting || !hasMessage || sendPaused || undefined}
@@ -1873,7 +1881,13 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 				</InputGroup>
 			</div>
 			<FooterTipOffset.Provider value={({ side }) => side === "top" && anchor.current ? anchor.current.offsetHeight + 8 : 4}>
-				<ComposerFooterBar tab={tab} />
+				{/* A new chat shows it from the start: where it works is chosen before the first message. */}
+				{!phone || tray || tab.draftSetup ? (
+					<div data-slot="composer-tray" className="flex min-w-0 items-center gap-1 max-md:mt-1 max-md:h-10 max-md:[&_[data-slot=button]]:h-9">
+						{phone ? <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={() => picker.current?.click()}><PaperclipIcon />Attach</Button> : null}
+						<ComposerFooterBar tab={tab} />
+					</div>
+				) : null}
 			</FooterTipOffset.Provider>
 			<input ref={picker} type="file" multiple hidden onChange={(e) => (void attach(tab, [...(e.target.files ?? [])]), (e.target.value = ""))} />
 			{lightboxSlides.length > 0 ? (

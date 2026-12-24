@@ -1,7 +1,8 @@
 import { SearchIcon, XIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
-import { SidebarMenuButton } from "@/components/ui/sidebar";
+import { cn } from "cn";
+import { Button } from "@/components/ui/button";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { store, useModel } from "../model.ts";
@@ -29,12 +30,12 @@ export function SidebarSearchTrigger() {
 		<HoverTooltip>
 			<TooltipTrigger
 				render={
-					<SidebarMenuButton
+					<Button
+						variant="ghost"
+						size="icon-sm"
 						data-slot="search-trigger"
-						isActive={visible}
 						aria-expanded={visible}
 						disabled={waiting}
-						className="w-8 flex-none"
 						aria-label={active ? `${LABEL}: ${s.searchQuery}` : visible ? "Close search" : LABEL}
 						onClick={onClick}
 					/>
@@ -51,7 +52,7 @@ export function SidebarSearchTrigger() {
  * Inline search field shown below the sidebar toolbar whenever search is opened or a query is active,
  * keeping the current term editable and removable via its close (`×`) button.
  */
-export function SidebarSearchField() {
+export function SidebarSearchField({ phone }: { /** On a phone, as large as the buttons over it. */ phone?: boolean }) {
 	const s = useModel(store);
 	const input = useRef<HTMLInputElement>(null);
 	const waiting = s.waitingForDaemon;
@@ -84,7 +85,7 @@ export function SidebarSearchField() {
 	const closeLabel = s.searchQuery ? "Clear and close search" : "Close search";
 
 	return (
-		<InputGroup data-slot="search-header" className="min-w-0">
+		<InputGroup data-slot="search-header" className={cn("min-w-0", phone && "h-11 rounded-full border-transparent bg-secondary px-1.5 dark:bg-secondary")}>
 			<InputGroupAddon>
 				<SearchIcon />
 			</InputGroupAddon>
@@ -106,7 +107,8 @@ export function SidebarSearchField() {
 						<TooltipTrigger
 							render={
 								<InputGroupButton
-									size="icon-xs"
+									size={phone ? "icon-sm" : "icon-xs"}
+									className={cn(phone && "rounded-full")}
 									data-slot="search-close"
 									aria-label={closeLabel}
 									onClick={close}

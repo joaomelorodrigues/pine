@@ -55,6 +55,7 @@ import { shouldShowStickyUserTurn, type StickyUserStatus, StickyUserTurn } from 
 import { SelectionToolbar, SelectionToolbarButton, useTextSelection } from "@/components/selection-toolbar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { type AgentDetail, type AskedQuestion, media, peerOf, type TranscriptEntry } from "./api.ts";
 import { bridge, type VoiceModelsState, type WakeWordState } from "./bridge.ts";
@@ -749,7 +750,10 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 	const more = useRef<HTMLButtonElement>(null);
 	const speaking = snap.speakingSource === "bubble" && snap.speakingBubbleId === bubbleId;
 	const reading = !speaking && isBubbleReadGlobally(snap, tab, { task, text });
+	// A phone has no room for two buttons beside a bubble: reply is in the menu there.
+	const phone = useIsMobile();
 	const items: MenuEntry[] = [
+		...(phone && onReply ? [{ id: "reply", label: "Reply" }] : []),
 		{ id: "copy", label: "Copy" },
 		...(onQuote ? [{ id: "quote", label: "Quote" }] : []),
 		...(supportsSpeech(store.platform) ? [{ id: "speak", label: speaking ? "Stop reading" : "Read aloud", enabled: !reading }] : []),
@@ -758,6 +762,7 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 		...(onUndo ? [{ id: "sep", label: "", separator: true }, { id: "undo", label: "Undo from here…", danger: true }] : []),
 	];
 	const pick = (id: string) => {
+		if (id === "reply") onReply?.();
 		if (id === "copy") void navigator.clipboard.writeText(text).then(() => store.flash("Copied the message.", "good"), () => store.flash("Could not copy the message.", "warn"));
 		if (id === "quote") onQuote?.();
 		if (id === "speak") readAloud.toggleBubble(tab, bubbleId, text);
@@ -767,7 +772,7 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 	};
 	return (
 		<div data-part="actions" className="mb-1.5 flex shrink-0 self-end text-muted-foreground opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 group-data-[align=end]/message:flex-row-reverse has-data-popup-open:opacity-100 [@media(hover:none)]:opacity-100">
-			{onReply ? (
+			{onReply && !phone ? (
 				<HoverTooltip>
 					<TooltipTrigger render={<Button variant="ghost" size="icon-sm" data-action="reply" aria-label="Reply to the message" onClick={onReply} />}><ReplyIcon /></TooltipTrigger>
 					<TooltipContent>Reply</TooltipContent>
@@ -775,7 +780,7 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 			) : null}
 			<DropdownMenu>
 				<HoverTooltip>
-					<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={more} variant="ghost" size="icon-sm" data-action="more" aria-label="More for the message" />} />}><EllipsisIcon /></TooltipTrigger>
+					<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={more} variant="ghost" size="icon-sm" className="max-md:rounded-full" data-action="more" aria-label="More for the message" />} />}><EllipsisIcon /></TooltipTrigger>
 					<TooltipContent>More</TooltipContent>
 				</HoverTooltip>
 				<DropdownMenuContent align="center" className="w-auto min-w-44">
@@ -1553,7 +1558,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 							<div className="border-l-2 border-info/55 pl-3.5">{bodyNode}</div>
 						) : (
 							<div className="flex w-full min-w-0 gap-1">
-								<Bubble variant="secondary" className={tools ? "max-w-[calc(100%-3.75rem)]" : "max-w-[92%]"}>
+								<Bubble variant="secondary" className={tools ? "max-w-[calc(100%-3.75rem)] max-md:max-w-[calc(100%-2.75rem)]" : "max-w-[92%]"}>
 									<BubbleContent className="rounded-2xl px-3.5 py-2.5">{bodyNode}</BubbleContent>
 								</Bubble>
 								{tools}

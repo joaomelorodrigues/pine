@@ -226,13 +226,20 @@ const PMNDRE_BG = "#1b1e28";
 /** What is open over the page: a sheet, a dialog, a menu (Base UI's popups, mounted only while open; a listbox is not one: the side bar's list of agents is always there). */
 const OPEN = '[role="dialog"], [role="alertdialog"], [role="menu"]';
 
+/** The page's own way back to the list of agents (`PhoneBar`), while a tab is on screen: behind the list it is inert. */
+const TO_LIST = '[data-action="show-list"]:not([inert] *)';
+
 /**
  * Android's back button (iOS has none): what is open over the page is closed as Escape closes it on the desktop,
- * and with nothing open the app is left, as Android's own apps do.
+ * a conversation gives way to the list of agents it was opened from, and from there the app is left, as Android's own
+ * apps do.
  */
 function back(leave: () => void): void {
 	const doc = typeof document === "undefined" ? undefined : document;
-	if (!doc?.querySelector(OPEN)) return leave();
+	if (!doc?.querySelector(OPEN)) {
+		const list = doc?.querySelector<HTMLElement>(TO_LIST);
+		return list ? list.click() : leave();
+	}
 	(doc.activeElement ?? doc.body)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
 }
 

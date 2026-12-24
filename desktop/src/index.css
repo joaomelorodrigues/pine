@@ -1724,3 +1724,15 @@ button.group\/tile:enabled:active > [data-slot="card"],
 		transition: none;
 	}
 }
+
+/* A phone's screen is the tab in front, from edge to edge: the frame a pane has beside others goes. */
+[data-slot="phone-page"] [data-slot="room"] > * {
+	border-width: 0;
+	border-radius: 0;
+}
+
+/* A button that is only an icon is round, wherever it stands: stock gives each size corners of its own. Buttons joined
+   into one (`ButtonGroup`) keep the group's shape. */
+.group\/button:is(.size-5, .size-6, .size-7, .size-8, .size-9, .size-10, .size-11):not([data-slot="button-group"] > *) {
+	border-radius: calc(infinity * 1px);
+}
