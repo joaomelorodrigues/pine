@@ -137,7 +137,7 @@ private struct ChatScreen: View {
 		Live(key: "\(fresh) \(sent)", every: { $0?.busy == true ? 3 : 10 }, read: read) { talk, trouble in
 			ScrollViewReader { scroll in
 				ScrollView {
-					LazyVStack(spacing: 8) {
+					VStack(spacing: 8) {
 						ForEach(talk.messages) { Bubble(message: $0).id($0.id) }
 						if talk.busy { Text("Working…").font(.footnote).foregroundStyle(.secondary) }
 						Failure(text: trouble)
@@ -249,27 +249,48 @@ private struct Bubble: View {
 	}
 }
 
-/** Words of the owner's, spoken or typed with the watch's own input, and sent only once they were seen. */
+/**
+ * Words of the owner's, spoken or typed with the watch's own input, and sent only once they were seen, on a
+ * screen of their own. Left without sending, they wait behind the button.
+ */
 private struct Reply: View {
 	let label: String
 	let send: (String) async throws -> Void
+	/** Once they are sent and their screen is gone. */
+	var done: () -> Void = {}
 	@State private var draft = ""
+	@State private var reading = false
 	@State private var trouble: String?
 	@State private var sending = false
 
 	var body: some View {
-		VStack(spacing: 6) {
+		Group {
 			if draft.isEmpty {
-				TextFieldLink(prompt: Text(label)) { Label(label, systemImage: "mic").frame(maxWidth: .infinity) } onSubmit: { draft = $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-					.buttonStyle(.borderedProminent).foregroundStyle(.black)
+				write { Label(label, systemImage: "mic").frame(maxWidth: .infinity) }
 			} else {
-				Words(draft).font(.footnote)
-				Failure(text: trouble)
-				Button(action: go) { Wide(sending ? "Sending…" : "Send") }.buttonStyle(.borderedProminent).foregroundStyle(.black)
-				Button { draft = ""; trouble = nil } label: { Wide("Clear") }.tint(.gray).foregroundStyle(.white)
+				Button { reading = true } label: { Wide("Draft") }
 			}
 		}
-		.disabled(sending)
+		.buttonStyle(.borderedProminent).foregroundStyle(.black)
+		.sheet(isPresented: $reading) {
+			ScrollView {
+				VStack(spacing: 10) {
+					Text(draft).font(.title3).multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.horizontal, 6)
+					Failure(text: trouble)
+					Button(action: go) { Wide(sending ? "Sending…" : "Send") }.buttonStyle(.borderedProminent).foregroundStyle(.black)
+					write { Wide("Write again") }.tint(.gray).foregroundStyle(.white)
+				}
+			}
+			.disabled(sending)
+		}
+	}
+
+	private func write(@ViewBuilder _ button: () -> some View) -> some View {
+		TextFieldLink(prompt: Text(label), label: button) { words in
+			let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
+			if words.isEmpty { return }
+			(draft, trouble, reading) = (words, nil, true)
+		}
 	}
 
 	private func go() {
@@ -278,7 +299,9 @@ private struct Reply: View {
 		Task {
 			do {
 				try await send(draft)
+				reading = false
 				draft = ""
+				done()
 			} catch {
 				trouble = error.localizedDescription
 			}
@@ -346,6 +369,7 @@ private struct AskScreen: View {
 		}
 		Reply(label: options.isEmpty ? "Answer" : "Something else") { text in
 			let _: Done = try await pine.ask("answer", ["id": ask.id.plain, "text": text])
+		} done: {
 			dismiss()
 		}
 	}

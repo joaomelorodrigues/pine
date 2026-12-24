@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,6 +33,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -47,13 +50,20 @@ import androidx.wear.compose.foundation.lazy.ScalingLazyListScope
 import androidx.wear.compose.foundation.lazy.ScalingLazyListState
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
+import androidx.wear.compose.foundation.requestFocusOnHierarchyActive
+import androidx.wear.compose.foundation.rotary.RotaryScrollableDefaults
+import androidx.wear.compose.foundation.rotary.rotaryScrollable
 import androidx.wear.compose.material3.AlertDialog
 import androidx.wear.compose.material3.AlertDialogDefaults
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.material3.Button
+import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.CheckboxButton
 import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.ColorScheme
+import androidx.wear.compose.material3.CompactButton
+import androidx.wear.compose.material3.Dialog
+import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
@@ -246,19 +256,20 @@ private fun ChatScreen(pine: Pine, agent: String, name: String) {
 	val last = now.messages.lastOrNull()?.id
 	// The newest message is what the owner came for: the start of it, since it may be long.
 	LaunchedEffect(last) { if (last != null) state.scrollToItem(now.messages.size) }
-	Page(state) {
-		item { ListHeader { Text(now.title.ifEmpty { name }, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
-		items(now.messages, key = { it.id }) { Bubble(it) }
-		if (now.busy) item { Text("Working…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
-		trouble(talk.trouble)
-		item {
-			Reply(if (now.messages.isEmpty()) "Message" else "Reply") { text ->
-				session = pine.ask("send", "agent" to agent, "session" to now.session, "text" to text).optString("session")
-				fresh = false
-				talk.again()
-			}
+	val send: suspend (String) -> Unit = { text ->
+		session = pine.ask("send", "agent" to agent, "session" to now.session, "text" to text).optString("session")
+		fresh = false
+		talk.again()
+	}
+	Writing(if (now.messages.isEmpty()) "Message" else "Reply", send) { button ->
+		Page(state) {
+			item { ListHeader { Text(now.title.ifEmpty { name }, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+			items(now.messages, key = { it.id }) { Bubble(it) }
+			if (now.busy) item { Text("Working…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+			trouble(talk.trouble)
+			item { button() }
+			item { FilledTonalButton(onClick = { picking = true }, modifier = Modifier.fillMaxWidth()) { Middle("Chats") } }
 		}
-		item { FilledTonalButton(onClick = { picking = true }, modifier = Modifier.fillMaxWidth()) { Middle("Chats") } }
 	}
 }
 
@@ -280,44 +291,71 @@ private fun Bubble(message: Message) {
 @Composable
 private fun Middle(text: String) = Text(text, Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
 
-/** Words of the owner's, spoken or typed with the watch's own input, and sent only once they were seen. */
+/**
+ * Words of the owner's, spoken or typed with the watch's own input, and sent only once they were seen, on a
+ * screen of their own. `content` places the button that starts it; it stands around the list and not in it, which
+ * would drop the words when the button scrolls away. Left without sending, they wait behind the button.
+ */
 @Composable
-private fun Reply(label: String, send: suspend (String) -> Unit) {
+private fun Writing(label: String, send: suspend (String) -> Unit, content: @Composable (button: @Composable () -> Unit) -> Unit) {
 	var draft by rememberSaveable { mutableStateOf("") }
+	var reading by rememberSaveable { mutableStateOf(false) }
 	var trouble by remember { mutableStateOf<String?>(null) }
 	var sending by remember { mutableStateOf(false) }
 	val scope = rememberCoroutineScope()
 	val input = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
 		if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
-		RemoteInput.getResultsFromIntent(result.data)?.getCharSequence(WORDS)?.toString()?.trim()?.let { if (it.isNotEmpty()) draft = it }
+		val words = RemoteInput.getResultsFromIntent(result.data)?.getCharSequence(WORDS)?.toString()?.trim()
+		if (!words.isNullOrEmpty()) {
+			draft = words
+			reading = true
+		}
 	}
 	val listen = {
 		trouble = null
 		input.launch(RemoteInputIntentHelper.createActionRemoteInputIntent().also { RemoteInputIntentHelper.putRemoteInputsExtra(it, listOf(RemoteInput.Builder(WORDS).setLabel(label).build())) })
 	}
-	Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
-		if (draft.isEmpty()) return@Column Button(onClick = listen, modifier = Modifier.fillMaxWidth()) { Middle(label) }
-		Text(draft, style = MaterialTheme.typography.bodyMedium)
-		trouble?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-		Button(
-			enabled = !sending,
-			onClick = {
-				sending = true
-				scope.launch {
-					try {
-						send(draft)
-						draft = ""
+	content { Button(onClick = { if (draft.isEmpty()) listen() else reading = true }, modifier = Modifier.fillMaxWidth()) { Middle(if (draft.isEmpty()) label else "Draft") } }
+	Dialog(visible = reading, onDismissRequest = { reading = false }) {
+		val state = rememberLazyListState()
+		// For the watch's crown or bezel.
+		val focus = remember { FocusRequester() }
+		ScreenScaffold(
+			state,
+			edgeButton = {
+				EdgeButton(
+					enabled = !sending,
+					onClick = {
+						sending = true
 						trouble = null
-					} catch (e: Trouble) {
-						trouble = e.message
-					} finally {
-						sending = false
-					}
-				}
+						scope.launch {
+							try {
+								send(draft)
+								reading = false
+								draft = ""
+							} catch (e: Trouble) {
+								trouble = e.message
+							} finally {
+								sending = false
+							}
+						}
+					},
+				) { Text(if (sending) "Sending…" else "Send") }
 			},
-			modifier = Modifier.fillMaxWidth(),
-		) { Middle(if (sending) "Sending…" else "Send") }
-		FilledTonalButton(enabled = !sending, onClick = { draft = "" }, modifier = Modifier.fillMaxWidth()) { Middle("Clear") }
+		) { padding ->
+			LazyColumn(
+				Modifier.fillMaxSize().requestFocusOnHierarchyActive().rotaryScrollable(RotaryScrollableDefaults.behavior(state), focus).padding(horizontal = 12.dp),
+				state,
+				contentPadding = padding,
+				verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+				horizontalAlignment = Alignment.CenterHorizontally,
+			) {
+				item { Text(draft, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyLarge) }
+				trouble?.let { item { Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall) } }
+				item { CompactButton(enabled = !sending, onClick = listen, colors = ButtonDefaults.filledTonalButtonColors()) { Text("Write again") } }
+			}
+
+		}
 	}
 }
 
@@ -345,42 +383,43 @@ private fun AskScreen(pine: Pine, ask: Ask, done: () -> Unit) {
 		}
 	}
 	val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-	Page {
-		item { ListHeader { Text(ask.name, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
-		// The agent's own words first, then what pine itself says of it.
-		ask.said?.let { item { Text(it, Modifier.fillMaxWidth()) } }
-		item { Text(ask.text, Modifier.fillMaxWidth(), color = if (ask.said == null) MaterialTheme.colorScheme.onSurface else quiet) }
-		ask.does?.let { item { Text(it, Modifier.fillMaxWidth(), color = quiet) } }
-		ask.code?.let { code ->
-			item {
-				Text(
-					code,
-					Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(12.dp)).padding(10.dp),
-					style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-				)
-			}
-		}
-		ask.why?.let { item { Text(it, Modifier.fillMaxWidth(), color = if (ask.critical) MaterialTheme.colorScheme.error else quiet, style = MaterialTheme.typography.bodySmall) } }
-		if (ask.approval) {
-			if (ask.phone) item { Text("Answer this one on your phone or computer.", Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.primary) }
-			else item { Button(enabled = !sending, onClick = { if (ask.critical) sure = true else tell("decide", "allow" to true) }, modifier = Modifier.fillMaxWidth()) { Middle("Allow") } }
-			item { FilledTonalButton(enabled = !sending, onClick = { tell("decide", "allow" to false) }, modifier = Modifier.fillMaxWidth()) { Middle("Deny") } }
-		} else {
-			items(ask.options) { option ->
-				if (ask.many) CheckboxButton(option in picked, { picked = if (it) picked + option else picked - option }, Modifier.fillMaxWidth()) { Text(option) }
-				else FilledTonalButton(enabled = !sending, onClick = { tell("answer", "text" to option) }, modifier = Modifier.fillMaxWidth()) { Middle(option) }
-			}
-			if (ask.many) item {
-				Button(enabled = !sending && picked.isNotEmpty(), onClick = { tell("answer", "text" to ask.options.filter { it in picked }.joinToString(", ")) }, modifier = Modifier.fillMaxWidth()) { Middle("Send") }
-			}
-			item {
-				Reply(if (ask.options.isEmpty()) "Answer" else "Something else") { text ->
-					pine.ask("answer", "id" to ask.id, "text" to text)
-					done()
+	val answer: suspend (String) -> Unit = { text ->
+		pine.ask("answer", "id" to ask.id, "text" to text)
+		done()
+	}
+	Writing(if (ask.options.isEmpty()) "Answer" else "Something else", answer) { button ->
+		Page {
+			item { ListHeader { Text(ask.name, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+			// The agent's own words first, then what pine itself says of it.
+			ask.said?.let { item { Text(it, Modifier.fillMaxWidth()) } }
+			item { Text(ask.text, Modifier.fillMaxWidth(), color = if (ask.said == null) MaterialTheme.colorScheme.onSurface else quiet) }
+			ask.does?.let { item { Text(it, Modifier.fillMaxWidth(), color = quiet) } }
+			ask.code?.let { code ->
+				item {
+					Text(
+						code,
+						Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(12.dp)).padding(10.dp),
+						style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+					)
 				}
 			}
+			ask.why?.let { item { Text(it, Modifier.fillMaxWidth(), color = if (ask.critical) MaterialTheme.colorScheme.error else quiet, style = MaterialTheme.typography.bodySmall) } }
+			if (ask.approval) {
+				if (ask.phone) item { Text("Answer this one on your phone or computer.", Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.primary) }
+				else item { Button(enabled = !sending, onClick = { if (ask.critical) sure = true else tell("decide", "allow" to true) }, modifier = Modifier.fillMaxWidth()) { Middle("Allow") } }
+				item { FilledTonalButton(enabled = !sending, onClick = { tell("decide", "allow" to false) }, modifier = Modifier.fillMaxWidth()) { Middle("Deny") } }
+			} else {
+				items(ask.options) { option ->
+					if (ask.many) CheckboxButton(option in picked, { picked = if (it) picked + option else picked - option }, Modifier.fillMaxWidth()) { Text(option) }
+					else FilledTonalButton(enabled = !sending, onClick = { tell("answer", "text" to option) }, modifier = Modifier.fillMaxWidth()) { Middle(option) }
+				}
+				if (ask.many) item {
+					Button(enabled = !sending && picked.isNotEmpty(), onClick = { tell("answer", "text" to ask.options.filter { it in picked }.joinToString(", ")) }, modifier = Modifier.fillMaxWidth()) { Middle("Send") }
+				}
+				item { button() }
+			}
+			trouble(trouble)
 		}
-		trouble(trouble)
 	}
 	AlertDialog(
 		visible = sure,

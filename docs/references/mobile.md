@@ -127,7 +127,7 @@ Pine on a Wear OS watch (Wear OS 3 or later) or an Apple Watch (watchOS 10 or la
 | At the top | Your own name and logo for the app, where you set them (**Settings > General > Appearance > Branding**) |
 | *Agent* needs you | Permission requests and questions. A request shows what the agent says, what Pine sees and the command; answer **Allow** or **Deny** (a dangerous one asks twice). **Always allow** is only on the phone and the computer, as is a yes to a request that needs something typed in or is too long for the watch |
 | Agents | Tap one to open its latest chat, as plain text, with **Reply**. **Chats** below it lists that agent's other chats, newest first, and starts a new one |
-| Message, Reply | Speak or type with the watch's own input. The words are shown first and go out when you tap **Send** |
+| Message, Reply | Speak or type with the watch's own input. The words are shown first, on a screen of their own, and go out when you tap **Send**. Go back without sending and they wait behind **Draft** |
 
 - **The phone has to be near** (or reachable by the watch) and to reach your computer. Its app may be closed; the first answer then takes a few seconds.
 - **Notifications** on the watch are the phone's own, shown there by the system.
