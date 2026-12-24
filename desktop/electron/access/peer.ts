@@ -143,6 +143,24 @@ function start(options: PeerOptions, label: string | undefined): Peer {
 	let stream: ChannelStream | undefined;
 	// Reserve the one channel before it opens. Rejected channels need not stay alive with the peer.
 	let taken: DataChannel | undefined;
+	const overlayTimers = new Set<ReturnType<typeof setTimeout>>();
+	const overlayDeadline = Date.now() + OVERLAY_DELAY_MS;
+	const clearOverlayTimers = () => {
+		for (const t of overlayTimers) clearTimeout(t);
+		overlayTimers.clear();
+	};
+	const afterOverlayDelay = (fn: () => void) => {
+		const wait = overlayDeadline - Date.now();
+		if (wait <= 0) {
+			if (!done) fn();
+			return;
+		}
+		const t = setTimeout(() => {
+			overlayTimers.delete(t);
+			if (!done && !stream) fn();
+		}, wait);
+		overlayTimers.add(t);
+	};
 	let resolveClosed!: () => void;
 	const closed = new Promise<void>((r) => (resolveClosed = r));
 	let resolveChannel!: (s: Duplex) => void;
@@ -155,6 +173,7 @@ function start(options: PeerOptions, label: string | undefined): Peer {
 		if (done) return;
 		done = true;
 		clearTimeout(timer);
+		clearOverlayTimers();
 		rejectChannel(new Error(why ?? "the connection closed before the channel opened"));
 		stream?.gone();
 		closePeer(pc, taken);
@@ -173,6 +192,7 @@ function start(options: PeerOptions, label: string | undefined): Peer {
 		const open = () => {
 			if (done || stream) return;
 			clearTimeout(timer);
+			clearOverlayTimers();
 			stream = new ChannelStream(dc, () => close());
 			resolveChannel(stream);
 		};
@@ -180,8 +200,14 @@ function start(options: PeerOptions, label: string | undefined): Peer {
 		else dc.onOpen(open);
 	};
 
-	pc.onLocalDescription((sdp, type) => !done && options.send({ sdp: { type, sdp } }));
-	pc.onLocalCandidate((candidate, mid) => !done && options.send({ ice: { candidate, sdpMid: mid, sdpMLineIndex: 0 } }));
+	pc.onLocalDescription((sdp, type) => !done && options.send({ sdp: { type, sdp: deprioritizeOverlaySdp(sdp) } }));
+	pc.onLocalCandidate((candidate, mid) => {
+		if (done) return;
+		const clean = deprioritizeOverlayCandidate(candidate);
+		const send = () => !done && options.send({ ice: { candidate: clean, sdpMid: mid, sdpMLineIndex: 0 } });
+		if (isOverlayHostCandidate(candidate)) afterOverlayDelay(send);
+		else send();
+	});
 	pc.onStateChange((state) => {
 		if (state === "closed" || state === "failed") close(`the connection ${state}`);
 	});
@@ -202,9 +228,20 @@ function start(options: PeerOptions, label: string | undefined): Peer {
 		signal(d) {
 			if (done || !d || typeof d !== "object") return;
 			try {
-				if ("sdp" in d && d.sdp && typeof d.sdp.sdp === "string" && (d.sdp.type === "offer" || d.sdp.type === "answer")) pc.setRemoteDescription(d.sdp.sdp, d.sdp.type);
+				if ("sdp" in d && d.sdp && typeof d.sdp.sdp === "string" && (d.sdp.type === "offer" || d.sdp.type === "answer")) pc.setRemoteDescription(deprioritizeOverlaySdp(d.sdp.sdp), d.sdp.type);
 				// An empty candidate is a browser's "no more candidates": there is nothing to add.
-				else if ("ice" in d && d.ice && typeof d.ice.candidate === "string" && d.ice.candidate) pc.addRemoteCandidate(d.ice.candidate, d.ice.sdpMid ?? "0");
+				else if ("ice" in d && d.ice && typeof d.ice.candidate === "string" && d.ice.candidate) {
+					const raw = d.ice.candidate;
+					const mid = d.ice.sdpMid ?? "0";
+					const clean = deprioritizeOverlayCandidate(raw);
+					const add = () => {
+						try {
+							if (!done) pc.addRemoteCandidate(clean, mid);
+						} catch {}
+					};
+					if (isOverlayHostCandidate(raw)) afterOverlayDelay(add);
+					else add();
+				}
 			} catch {
 				// A message that does not fit this connection changes nothing: the connection times out.
 			}
@@ -344,7 +381,48 @@ function nearby(a: string): boolean {
 		const [x, y] = a.split(".").map(Number);
 		return x === 10 || x === 127 || (x === 172 && y >= 16 && y < 32) || (x === 192 && y === 168) || (x === 169 && y === 254);
 	}
-	return a === "::1" || /^fe[89ab]/.test(a) || /^f[cd]/.test(a);
+	return a === "::1" || /^fe[89ab]/.test(a) || (/^f[cd]/.test(a) && !isOverlayAddress(a));
+}
+
+/**
+ * Tailscale/CGNAT overlay addresses (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`) are virtual VPN
+ * interfaces advertised by ICE as `typ host`, outranking direct WAN `typ srflx` candidates and
+ * causing ICE to prune working direct Wi-Fi/WAN pairs.
+ */
+function isOverlayAddress(address: string): boolean {
+	const a = plain(address);
+	if (net.isIPv4(a)) {
+		const [x, y] = a.split(".").map(Number);
+		return x === 100 && y >= 64 && y < 128;
+	}
+	return a.startsWith("fd7a:115c:a1e0:");
+}
+
+/** RFC 8445 type preference below `srflx` (100) and above `relay` (0), so overlay tunnels act as fallback instead of hijacking direct WAN. */
+const OVERLAY_TYPE_PREF = 50;
+/** Head start (ms) given to LAN/STUN `srflx` candidates before releasing overlay `typ host` candidates, so trickle timing never lets a VPN beat direct WAN. */
+const OVERLAY_DELAY_MS = 1_200;
+
+export function isOverlayHostCandidate(candidate: string): boolean {
+	const match = /^(?:a=)?candidate:\S+\s+\d+\s+\S+\s+\d+\s+(\S+)\s+\d+\s+typ\s+host(?:\s|$)/i.exec(candidate);
+	return match !== null && isOverlayAddress(match[1]);
+}
+
+/** Lower the RFC 8445 priority of an overlay `typ host` ICE candidate line below `srflx` (and above `relay`). */
+export function deprioritizeOverlayCandidate(candidate: string): string {
+	const match = /^((?:a=)?candidate:\S+\s+\d+\s+\S+\s+)(\d+)(\s+(\S+)\s+\d+\s+typ\s+host(?:\s|$).*)$/i.exec(candidate);
+	if (!match) return candidate;
+	const priority = Number(match[2]);
+	if (!Number.isInteger(priority) || priority < 0 || priority > 0xffffffff) return candidate;
+	if (!isOverlayAddress(match[4])) return candidate;
+	if ((priority >>> 24) <= OVERLAY_TYPE_PREF) return candidate;
+	const lowered = ((OVERLAY_TYPE_PREF << 24) | (priority & 0x00ffffff)) >>> 0;
+	return `${match[1]}${lowered}${match[3]}`;
+}
+
+/** Apply `deprioritizeOverlayCandidate` to any `a=candidate:` lines embedded in an SDP payload. */
+export function deprioritizeOverlaySdp(sdp: string): string {
+	return sdp.replace(/^a=candidate:[^\r\n]+/gim, (line) => deprioritizeOverlayCandidate(line));
 }
 
 /** A data channel as a byte stream: writes cut into pieces, and held while the channel is full. */

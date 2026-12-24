@@ -32,6 +32,37 @@ export function iceOf(config: unknown): RTCIceServer[] {
 	return ice.filter(isIceServer).map(({ urls }) => ({ urls }));
 }
 
+const OVERLAY_TYPE_PREF = 50;
+const OVERLAY_DELAY_MS = 1_200;
+
+function isOverlayAddress(address: string): boolean {
+	const a = address.toLowerCase().replace(/^::ffff:(?=\d+\.)/, "");
+	const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(a);
+	if (v4) return Number(v4[1]) === 100 && Number(v4[2]) >= 64 && Number(v4[2]) < 128;
+	return a.startsWith("fd7a:115c:a1e0:");
+}
+
+export function isOverlayHostCandidate(candidate: string): boolean {
+	const match = /^(?:a=)?candidate:\S+\s+\d+\s+\S+\s+\d+\s+(\S+)\s+\d+\s+typ\s+host(?:\s|$)/i.exec(candidate);
+	return match !== null && isOverlayAddress(match[1]);
+}
+
+/** Lower the RFC 8445 priority of Tailscale/CGNAT `typ host` candidates below `srflx` (100) and above `relay` (0). */
+export function deprioritizeOverlayCandidate(candidate: string): string {
+	const match = /^((?:a=)?candidate:\S+\s+\d+\s+\S+\s+)(\d+)(\s+(\S+)\s+\d+\s+typ\s+host(?:\s|$).*)$/i.exec(candidate);
+	if (!match) return candidate;
+	const priority = Number(match[2]);
+	if (!Number.isInteger(priority) || priority < 0 || priority > 0xffffffff) return candidate;
+	if (!isOverlayAddress(match[4])) return candidate;
+	if ((priority >>> 24) <= OVERLAY_TYPE_PREF) return candidate;
+	const lowered = ((OVERLAY_TYPE_PREF << 24) | (priority & 0x00ffffff)) >>> 0;
+	return `${match[1]}${lowered}${match[3]}`;
+}
+
+export function deprioritizeOverlaySdp(sdp: string): string {
+	return sdp.replace(/^a=candidate:[^\r\n]+/gim, (line) => deprioritizeOverlayCandidate(line));
+}
+
 /** A meeting that ended before the channel opened, in the bridge's terms. */
 function whyClosed(code: number): PeerClosed {
 	if (code === CLOSE.absent) return new PeerClosed("absent");
@@ -113,7 +144,11 @@ export function channelTransport(pc: RTCPeerConnection, dc: RTCDataChannel, earl
  */
 export function peerStream(id: string, options: PeerOptions): OpenStream {
 	return async () => {
-		const ice = iceOf(await options.config().catch(() => undefined));
+		// Fetch ICE config in parallel with opening the join WebSocket; it is only needed once "ready" arrives.
+		const icePromise = options
+			.config()
+			.then(iceOf)
+			.catch(() => [] as RTCIceServer[]);
 		const url = new URL(`meet/join?id=${encodeURIComponent(id)}`, options.service);
 		url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
 		const ms = options.openMs ?? 20_000;
@@ -121,24 +156,73 @@ export function peerStream(id: string, options: PeerOptions): OpenStream {
 			const socket = new WebSocket(url);
 			let pc: RTCPeerConnection | undefined;
 			let settled = false;
+			let starting = false;
+			let overlayDeadline = 0;
+			const overlayTimers = new Set<ReturnType<typeof setTimeout>>();
+			const clearOverlayTimers = () => {
+				for (const t of overlayTimers) clearTimeout(t);
+				overlayTimers.clear();
+			};
+			const afterOverlayDelay = (fn: () => void) => {
+				const wait = overlayDeadline - Date.now();
+				if (wait <= 0) {
+					if (!settled) fn();
+					return;
+				}
+				const t = setTimeout(() => {
+					overlayTimers.delete(t);
+					if (!settled) fn();
+				}, wait);
+				overlayTimers.add(t);
+			};
 			const fail = (error: Error) => {
 				if (settled) return;
 				settled = true;
 				clearTimeout(timer);
+				clearOverlayTimers();
 				socket.close();
 				pc?.close();
 				reject(error);
 			};
 			const timer = setTimeout(() => fail(new PeerClosed("no-path")), ms);
 			const signal = (d: unknown) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify({ t: "signal", d }));
-			// The computer's candidates may come before its answer is set: they wait for it.
+			// The computer's candidates (or answer, while config is still in flight) wait until the peer is ready.
+			const pendingSignals: any[] = [];
 			const pending: RTCIceCandidateInit[] = [];
 			let answered = false;
+			const addCandidate = async (candidate: RTCIceCandidateInit) => {
+				if (!pc || settled) return;
+				try {
+					if (answered) await pc.addIceCandidate(candidate);
+					else pending.push(candidate);
+				} catch {}
+			};
+			const handleSignal = async (d: any) => {
+				if (!pc || settled) return;
+				try {
+					if (d.sdp && d.sdp.type === "answer" && typeof d.sdp.sdp === "string") {
+						await pc.setRemoteDescription({ type: "answer", sdp: deprioritizeOverlaySdp(d.sdp.sdp) });
+						answered = true;
+						for (const candidate of pending.splice(0)) await pc.addIceCandidate(candidate);
+					} else if (d.ice && typeof d.ice.candidate === "string" && d.ice.candidate) {
+						const raw = d.ice.candidate;
+						const candidate: RTCIceCandidateInit = {
+							candidate: deprioritizeOverlayCandidate(raw),
+							sdpMid: d.ice.sdpMid ?? null,
+							sdpMLineIndex: d.ice.sdpMLineIndex ?? null,
+						};
+						if (isOverlayHostCandidate(raw)) afterOverlayDelay(() => void addCandidate(candidate));
+						else await addCandidate(candidate);
+					}
+				} catch {
+					// A message that does not fit this connection changes nothing: the time limit ends the attempt.
+				}
+			};
 			socket.onerror = () => {};
 			socket.onclose = (e) => {
 				if (settled) return;
 				// A socket that never opened: the service could not be reached, or refused it outright.
-				if (e.code === 1006 && !pc) return fail(new Error("The meeting service could not be reached. Check the network, then try again."));
+				if (e.code === 1006 && !pc && !starting) return fail(new Error("The meeting service could not be reached. Check the network, then try again."));
 				fail(whyClosed(e.code));
 			};
 			socket.onmessage = async (e) => {
@@ -150,10 +234,27 @@ export function peerStream(id: string, options: PeerOptions): OpenStream {
 					return;
 				}
 				if (!message || typeof message !== "object") return;
-				if (message.t === "ready" && !pc) {
+				if (message.t === "ready" && !pc && !starting) {
+					starting = true;
 					try {
+						const ice = await icePromise;
+						if (settled) return;
+						overlayDeadline = Date.now() + OVERLAY_DELAY_MS;
 						const peer = (pc = new RTCPeerConnection({ iceServers: ice }));
-						peer.onicecandidate = (c) => c.candidate && c.candidate.candidate && signal({ ice: { candidate: c.candidate.candidate, sdpMid: c.candidate.sdpMid, sdpMLineIndex: c.candidate.sdpMLineIndex } });
+						peer.onicecandidate = (c) => {
+							if (!c.candidate || !c.candidate.candidate) return;
+							const raw = c.candidate.candidate;
+							const send = () =>
+								signal({
+									ice: {
+										candidate: deprioritizeOverlayCandidate(raw),
+										sdpMid: c.candidate!.sdpMid,
+										sdpMLineIndex: c.candidate!.sdpMLineIndex,
+									},
+								});
+							if (isOverlayHostCandidate(raw)) afterOverlayDelay(send);
+							else send();
+						};
 						peer.onconnectionstatechange = () => peer.connectionState === "failed" && fail(new PeerClosed("no-path"));
 						const dc = peer.createDataChannel(options.label ?? LABEL, { ordered: true });
 						dc.binaryType = "arraybuffer";
@@ -164,32 +265,25 @@ export function peerStream(id: string, options: PeerOptions): OpenStream {
 							if (settled) return;
 							settled = true;
 							clearTimeout(timer);
+							clearOverlayTimers();
 							peer.onicecandidate = peer.onconnectionstatechange = dc.onopen = null;
 							socket.close(1000, "The channel is open.");
 							resolve(channelTransport(peer, dc, early));
 						};
 						await peer.setLocalDescription(await peer.createOffer());
-						signal({ sdp: { type: peer.localDescription!.type, sdp: peer.localDescription!.sdp } });
+						signal({ sdp: { type: peer.localDescription!.type, sdp: deprioritizeOverlaySdp(peer.localDescription!.sdp) } });
+						for (const queued of pendingSignals.splice(0)) await handleSignal(queued);
 					} catch (error) {
 						fail(new PeerClosed("no-path", `No connection could be offered to the computer: ${error instanceof Error ? error.message : error}`));
 					}
 					return;
 				}
-				if (message.t !== "signal" || !pc || !message.d || typeof message.d !== "object") return;
-				const d = message.d;
-				try {
-					if (d.sdp && d.sdp.type === "answer" && typeof d.sdp.sdp === "string") {
-						await pc.setRemoteDescription({ type: "answer", sdp: d.sdp.sdp });
-						answered = true;
-						for (const candidate of pending.splice(0)) await pc.addIceCandidate(candidate);
-					} else if (d.ice && typeof d.ice.candidate === "string" && d.ice.candidate) {
-						const candidate: RTCIceCandidateInit = { candidate: d.ice.candidate, sdpMid: d.ice.sdpMid ?? null, sdpMLineIndex: d.ice.sdpMLineIndex ?? null };
-						if (answered) await pc.addIceCandidate(candidate);
-						else pending.push(candidate);
-					}
-				} catch {
-					// A message that does not fit this connection changes nothing: the time limit ends the attempt.
+				if (message.t !== "signal" || !message.d || typeof message.d !== "object") return;
+				if (!pc) {
+					pendingSignals.push(message.d);
+					return;
 				}
+				await handleSignal(message.d);
 			};
 		});
 	};

@@ -7,6 +7,8 @@
 // the Android app, libdatachannel in the tests.
 package pine.mobile.core
 
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -90,6 +92,48 @@ fun iceOf(config: JSONObject?): List<URI> {
 		if (list.isEmpty() || !list.all { url.matches(it) }) emptyList() else list.mapNotNull { runCatching { URI(it) }.getOrNull() }
 	}
 }
+
+private const val OVERLAY_TYPE_PREF = 50L
+private const val OVERLAY_DELAY_MS = 1_200L
+private val HOST_CANDIDATE = Regex("^((?:a=)?candidate:\\S+\\s+\\d+\\s+\\S+\\s+)(\\d+)(\\s+(\\S+)\\s+\\d+\\s+typ\\s+host(?:\\s|$).*)$", RegexOption.IGNORE_CASE)
+private val SDP_CANDIDATE_LINE = Regex("^a=candidate:[^\\r\\n]+", setOf(RegexOption.MULTILINE, RegexOption.IGNORE_CASE))
+private val IPV4_ADDR = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.\\d{1,3}\\.\\d{1,3}$")
+
+/**
+ * Tailscale/CGNAT overlay addresses (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`) are virtual VPN
+ * interfaces advertised by ICE as `typ host`, outranking direct WAN `typ srflx` candidates and
+ * causing ICE to prune working direct Wi-Fi/WAN pairs.
+ */
+internal fun isOverlayAddress(address: String): Boolean {
+	val a = address.lowercase().removePrefix("::ffff:")
+	val v4 = IPV4_ADDR.matchEntire(a)
+	if (v4 != null) {
+		val x = v4.groupValues[1].toIntOrNull() ?: return false
+		val y = v4.groupValues[2].toIntOrNull() ?: return false
+		return x == 100 && y in 64..127
+	}
+	return a.startsWith("fd7a:115c:a1e0:")
+}
+
+internal fun isOverlayHostCandidate(candidate: String): Boolean {
+	val m = HOST_CANDIDATE.matchEntire(candidate) ?: return false
+	return isOverlayAddress(m.groupValues[4])
+}
+
+/** Lower the RFC 8445 priority of an overlay `typ host` ICE candidate below `srflx` (100) and above `relay` (0). */
+internal fun deprioritizeOverlayCandidate(candidate: String): String {
+	val m = HOST_CANDIDATE.matchEntire(candidate) ?: return candidate
+	val priority = m.groupValues[2].toLongOrNull() ?: return candidate
+	if (priority < 0 || priority > 0xFFFFFFFFL) return candidate
+	if (!isOverlayAddress(m.groupValues[4])) return candidate
+	if ((priority ushr 24) <= OVERLAY_TYPE_PREF) return candidate
+	val lowered = (OVERLAY_TYPE_PREF shl 24) or (priority and 0x00FFFFFFL)
+	return "${m.groupValues[1]}$lowered${m.groupValues[3]}"
+}
+
+/** Apply `deprioritizeOverlayCandidate` to any `a=candidate:` lines embedded in an SDP payload. */
+internal fun deprioritizeOverlaySdp(sdp: String): String =
+	SDP_CANDIDATE_LINE.replace(sdp) { deprioritizeOverlayCandidate(it.value) }
 
 /** The meeting's close codes (web/relay/src/meet.ts `CLOSE`) that say why a meeting ended. */
 private fun whyClosed(code: Int): PeerClosed = PeerClosed(
@@ -257,15 +301,62 @@ class ChannelStream internal constructor(make: (PeerEvents) -> PeerChannel, priv
  * lock that is held while one of its calls is made: they only send signals and complete futures.
  */
 internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebRtc, openMs: Long = 20_000): ChannelStream {
-	val config = runCatching {
-		http.newCall(Request.Builder().url("$base/meet/config").build()).execute().use { r -> if (r.isSuccessful) JSONObject(r.body.string()) else null }
-	}.getOrNull()
-	val ice = iceOf(config)
+	// Fetch ICE config in parallel with opening the join WebSocket; it is only needed once "ready" arrives.
+	val configTimeoutMs = minOf(5_000L, openMs)
+	val iceFuture = CompletableFuture<List<URI>>()
+	val configCall = http.newBuilder().callTimeout(configTimeoutMs, TimeUnit.MILLISECONDS).build()
+		.newCall(Request.Builder().url("$base/meet/config").build())
+	configCall.enqueue(object : Callback {
+		override fun onFailure(call: Call, e: IOException) {
+			iceFuture.complete(emptyList())
+		}
+
+		override fun onResponse(call: Call, response: Response) {
+			val servers = runCatching {
+				response.use { r -> if (r.isSuccessful) iceOf(JSONObject(r.body.string())) else emptyList() }
+			}.getOrDefault(emptyList())
+			iceFuture.complete(servers)
+		}
+	})
 	val result = CompletableFuture<ChannelStream>()
 	val lock = Any()
 	var stream: ChannelStream? = null
 	var answered = false
 	val pending = mutableListOf<Pair<String, String>>()
+	// Hold overlay host candidates until `overlayDeadline` so LAN/STUN `srflx` candidates get checked first.
+	var overlayDeadline = 0L
+	val deferredRemote = mutableListOf<Pair<String, String>>()
+	val deferredLocal = mutableListOf<Pair<String, String>>()
+	var overlayTimer: java.util.Timer? = null
+	fun scheduleOverlayFlush(webSocket: WebSocket) {
+		if (overlayTimer != null || result.isDone) return
+		val wait = maxOf(0L, overlayDeadline - System.currentTimeMillis())
+		val t = java.util.Timer("pine-overlay-ice", true)
+		overlayTimer = t
+		t.schedule(object : java.util.TimerTask() {
+			override fun run() {
+				try {
+					val (peer, locals, remotes) = synchronized(lock) {
+						overlayTimer = null
+						if (result.isDone) return
+						val l = deferredLocal.toList().also { deferredLocal.clear() }
+						val r = if (answered) deferredRemote.toList().also { deferredRemote.clear() } else {
+							pending.addAll(deferredRemote)
+							deferredRemote.clear()
+							emptyList()
+						}
+						Triple(stream, l, r)
+					}
+					locals.forEach { (c, mid) ->
+						runCatching { webSocket.send(JSONObject().put("t", "signal").put("d", JSONObject().put("ice", JSONObject().put("candidate", c).put("sdpMid", mid).put("sdpMLineIndex", 0))).toString()) }
+					}
+					if (peer != null) remotes.forEach { (c, mid) -> runCatching { peer.candidate(c, mid) } }
+				} finally {
+					t.cancel()
+				}
+			}
+		}, wait)
+	}
 
 	val join = base.replaceFirst(Regex("^http"), "ws") + "/meet/join?id=$id"
 	val socket = http.newWebSocket(Request.Builder().url(join).build(), object : WebSocketListener() {
@@ -274,16 +365,29 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 			val signal = { d: JSONObject -> webSocket.send(JSONObject().put("t", "signal").put("d", d).toString()) }
 			try {
 				if (message.optString("t") == "ready") {
+					val ice = runCatching { iceFuture.get(configTimeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
 					synchronized(lock) {
 						if (stream != null || result.isDone) return
+						overlayDeadline = System.currentTimeMillis() + OVERLAY_DELAY_MS
 						// Made before the channel opens, so that the bytes the computer sends at once (SSH's banner) are kept.
 						val made = ChannelStream({ events -> webrtc.offer(ice, LABEL, events) }, object : PeerEvents {
 							override fun description(type: String, sdp: String) {
-								signal(JSONObject().put("sdp", JSONObject().put("type", type).put("sdp", sdp)))
+								signal(JSONObject().put("sdp", JSONObject().put("type", type).put("sdp", deprioritizeOverlaySdp(sdp))))
 							}
 
 							override fun candidate(candidate: String, mid: String) {
-								signal(JSONObject().put("ice", JSONObject().put("candidate", candidate.removePrefix("a=")).put("sdpMid", mid).put("sdpMLineIndex", 0)))
+								val raw = candidate.removePrefix("a=")
+								val clean = deprioritizeOverlayCandidate(raw)
+								if (isOverlayHostCandidate(raw) && System.currentTimeMillis() < overlayDeadline) {
+									synchronized(lock) {
+										if (!result.isDone) {
+											deferredLocal.add(clean to mid)
+											scheduleOverlayFlush(webSocket)
+										}
+									}
+									return
+								}
+								signal(JSONObject().put("ice", JSONObject().put("candidate", clean).put("sdpMid", mid).put("sdpMLineIndex", 0)))
 							}
 
 							override fun open() = Unit
@@ -296,7 +400,13 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 							}
 						})
 						stream = made
-						made.opened.thenRun { if (result.complete(made)) webSocket.close(1000, "The channel is open.") }
+						made.opened.thenRun {
+							synchronized(lock) {
+								overlayTimer?.cancel()
+								overlayTimer = null
+							}
+							if (result.complete(made)) webSocket.close(1000, "The channel is open.")
+						}
 					}
 					return
 				}
@@ -308,13 +418,21 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 					val ice = d.optJSONObject("ice")
 					if (sdp != null && sdp.optString("type") == "answer" && sdp.opt("sdp") is String) {
 						if (answered) return
-						peer.answer(sdp.getString("sdp"))
+						peer.answer(deprioritizeOverlaySdp(sdp.getString("sdp")))
 						answered = true
 						pending.forEach { (c, mid) -> peer.candidate(c, mid) }
 						pending.clear()
 					} else if (ice != null && ice.optString("candidate").isNotEmpty()) {
-						val candidate = ice.getString("candidate") to (ice.opt("sdpMid") as? String ?: "0")
-						if (answered) peer.candidate(candidate.first, candidate.second) else pending.add(candidate)
+						val raw = ice.getString("candidate")
+						val candidate = deprioritizeOverlayCandidate(raw) to (ice.opt("sdpMid") as? String ?: "0")
+						if (isOverlayHostCandidate(raw) && System.currentTimeMillis() < overlayDeadline) {
+							deferredRemote.add(candidate)
+							scheduleOverlayFlush(webSocket)
+						} else if (answered) {
+							peer.candidate(candidate.first, candidate.second)
+						} else {
+							pending.add(candidate)
+						}
 					}
 				}
 			} catch (e: Exception) {
@@ -344,5 +462,11 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 			is TimeoutException -> PeerClosed("no-path")
 			else -> PeerClosed("no-path")
 		}
+	} finally {
+		synchronized(lock) {
+			overlayTimer?.cancel()
+			overlayTimer = null
+		}
+		configCall.cancel()
 	}
 }

@@ -80,16 +80,22 @@ class RemoteService internal constructor(
 	fun call(method: String, url: String, body: Any?): CallResult = callDaemon(this, method, url, body)
 
 	/** Ends the session: its stdin first, so that a daemon it started stops, then the connection. */
-	fun stop() {
-		if (ssh.isConnected) {
+	fun stop(dead: Boolean = false) {
+		if (!dead && started && ssh.isConnected) {
 			runCatching { command.outputStream.close() }
 			runCatching { command.join(2, TimeUnit.SECONDS) }
 			// If the command did not exit (dead link), skip session.close()'s 30s remote ACK wait
 			// and tear down the transport directly.
 			if (!command.isOpen) runCatching { session.close() }
 		}
-		runCatching { ssh.disconnect() }
-		runCatching { transport?.close() }
+		if (dead) {
+			// Close the underlying transport first so sshj's reader/disconnect cannot block on a dead link.
+			runCatching { transport?.close() }
+			CHANNEL_CLOSER.execute { runCatching { ssh.disconnect() } }
+		} else {
+			runCatching { ssh.disconnect() }
+			runCatching { transport?.close() }
+		}
 	}
 }
 
@@ -267,8 +273,21 @@ class Remote internal constructor(
 
 	/** Runs `pine service` in a session of `ssh`, which is signed in, and holds the daemon it names. */
 	private fun serve(ssh: SSHClient, given: String, label: String, transport: ChannelStream?): RemoteService {
-		val session = ssh.startSession()
-		val command = session.exec(REMOTE_COMMAND)
+		// A paired computer is named by its name in what the owner reads, never by its machine id.
+		val shown = if (transport != null) label else given
+		val session: Session
+		val command: Session.Command
+		try {
+			session = ssh.startSession()
+			command = session.exec(REMOTE_COMMAND)
+		} catch (e: IOException) {
+			val dropped = (transport != null && !transport.isOpen) || !ssh.isConnected
+			if (dropped) {
+				val message = if (transport != null) PairedWords(label).lost else "The connection to $shown was lost while pine there was asked to start."
+				throw RemoteError("ssh", message, passing = true)
+			}
+			throw RemoteError("ssh", "Could not start pine on $shown (${e.message ?: e.javaClass.simpleName}).", passing = false)
+		}
 		val err = StringBuilder()
 		val reader = thread(isDaemon = true, name = "pine-ssh-stderr") {
 			val buf = ByteArray(4096)
@@ -289,8 +308,6 @@ class Remote internal constructor(
 		} catch (e: Exception) {
 			null
 		}
-		// A paired computer is named by its name in what the owner reads, never by its machine id.
-		val shown = if (transport != null) label else given
 		if (said == null) {
 			// No line: the command ended (wait for its code and the last of stderr), or it says nothing.
 			val ended = line.isDone

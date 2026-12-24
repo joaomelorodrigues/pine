@@ -61,6 +61,8 @@ public final class Pines: @unchecked Sendable {
 	private var finals: Set<String> = []
 	/** Whether the app is in the background: passing troubles wait for `check()` on return instead of flashing the gate. */
 	private var paused = false
+	/** The host whose `ensure()` is currently connecting, so overlapping `check()` calls do not clobber it. */
+	private var connecting: String?
 
 	public init(remote: Remote, shelf: Shelf, page: Page, retry: Duration = .seconds(1), batch: Duration = .milliseconds(24)) {
 		self.remote = remote
@@ -229,14 +231,6 @@ public final class Pines: @unchecked Sendable {
 		guard let (host, mine, inPlace) = info else { return start(nil) }
 		if !inPlace { return start(host) }
 		Task.detached {
-			let stale = self.lock.withLock { self.held[host] }
-			if let s = stale?.service {
-				let alive = s.isOpen ? await answers(s) : false
-				if !alive {
-					let removed = self.lock.withLock { self.held.removeValue(forKey: host) }
-					await removed?.stop()
-				}
-			}
 			await self.connect(host, mine, tries: 0, quiet: true)
 		}
 	}
@@ -296,6 +290,7 @@ public final class Pines: @unchecked Sendable {
 			guard !closed, !Task.isCancelled else { return nil }
 			paused = false
 			guard let host = shown else { return nil }
+			if connecting == host { return nil }
 			let status = current["status"] as? String
 			let kind = current["kind"] as? String ?? ""
 			let wasReady = status == "ready"
@@ -307,7 +302,7 @@ public final class Pines: @unchecked Sendable {
 		guard let (host, mine, service, wasReady, wasPassing) = found else { return }
 		if let service, service.isOpen, await answers(service) { return }
 		let next = lock.withLock { () -> Int? in
-			if mine != round || closed || paused || Task.isCancelled { return nil }
+			if mine != round || closed || paused || Task.isCancelled || connecting == host { return nil }
 			round += 1
 			let again = round
 			if wasReady {
@@ -322,7 +317,7 @@ public final class Pines: @unchecked Sendable {
 		}
 		guard let next else { return }
 		// Once announced, the reconnect belongs to the session. Cancelling a focus check must not strand it in "starting".
-		await Task.detached { await self.connect(host, next, quiet: wasReady || wasPassing) }.value
+		await Task.detached { await self.connect(host, next, quiet: wasReady || wasPassing, stale: service) }.value
 	}
 
 	private func start(_ host: String?) {
@@ -338,18 +333,24 @@ public final class Pines: @unchecked Sendable {
 		Task.detached { await self.connect(host, mine) }
 	}
 
-	/** `tries`: attempts in a row that failed for a trouble that may pass, before this one. `quiet`: stay in conversations across passing troubles while reconnecting. */
-	private func connect(_ host: String, _ mine: Int, tries: Int = 0, quiet: Bool = false) async {
+	/** `tries`: attempts in a row that failed for a trouble that may pass, before this one. `quiet`: stay in conversations across passing troubles while reconnecting. `stale`: skips re-probing a session already proven dead. */
+	private func connect(_ host: String, _ mine: Int, tries: Int = 0, quiet: Bool = false, stale: RemoteService? = nil) async {
 		let h = lock.withLock { () -> HeldRemote? in
 			if closed || mine != round { return nil }
+			connecting = host
 			if let h = held[host] { return h }
 			let h = HeldRemote(remote: remote, host: host, on: Follow(self, host), failed: { [weak self] e in self?.lost(host, e) }, retry: retryEvery, batch: batch, paired: { [weak self] in self?.paired(host) })
 			held[host] = h
 			return h
 		}
 		guard let h else { return }
+		defer {
+			lock.withLock {
+				if connecting == host && round == mine { connecting = nil }
+			}
+		}
 		do {
-			let s = try await h.ensure()
+			let s = try await h.ensure(stale: stale)
 			lock.withLock {
 				guard !closed, round == mine else { return }
 				finals.remove(host)

@@ -67,9 +67,11 @@ public final class RemoteService: Daemon, @unchecked Sendable {
 	}
 
 	/** Ends the session: its stdin first, so that a daemon it started stops, then the connection. */
-	public func stop() async {
-		await command.closeOutput()
-		_ = await settled(command.channel.closeFuture, within: .seconds(2))
+	public func stop(dead: Bool = false) async {
+		if !dead, started, session.isActive {
+			await command.closeOutput()
+			_ = await settled(command.channel.closeFuture, within: .seconds(2))
+		}
 		try? await session.close().get()
 	}
 }
