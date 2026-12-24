@@ -65,6 +65,7 @@ import { ACTION_GRID, Control, CONTROL, DialogFields, Disclosure, Failed, FLUSH_
 export { SettingsItem } from "./settings-parts.tsx";
 import { BRAND_NAME, type BrandShow, logoFrom, MAX_BRAND_NAME } from "./brand.ts";
 import { BrandLogo } from "@/components/brand";
+import { BackgroundPicker } from "@/components/chat-background";
 import { subscriber } from "./entries.ts";
 import { changed, DECIDE_ANSWERS, goTo, LISTS, OPENED, openThing, routeKept, routeOf, routeSaid, span, wakes } from "./things.ts";
 import { agentTabOf, entries, type Entry, GENERAL_DEFAULT_KEYS, LABELS, type Lists, NAV_GROUPS, search, settingTitle, TIMEOUT_KEYS } from "./settings-index.ts";
@@ -1264,6 +1265,9 @@ function AgentPage({ id, back }: { id: string; /** Back to the list of agents, w
 								<Switch id={`${field}-notify`} checked={notify} onCheckedChange={setNotify} />
 							</Field>
 						</SettingsRows>
+					</Section>
+					<Section data-find="agent-background" title="Chat background">
+						<BackgroundPicker agent={id} />
 					</Section>
 					<Section data-find="agent-conversations" title="Conversations & workspace">
 						<SettingsRows>

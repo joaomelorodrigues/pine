@@ -21,6 +21,7 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 | Received source files | `data/sources/<name>/` | Days kept (even if source is stopped; source's own `keepDays` takes precedence; deleting source removes files at once) | `cleanup.receivedDays` |
 | Event log, tool media, reset copies, one-off tasks, answered questions | `data/pine.db`, `data/media/tool/` | Older than event retention window | `cleanup.eventDays` |
 | Image thumbnails | `data/media/thumbs/` | Cached responsive `?w=` image variants capped at 128 MB and 14 days (oldest evicted first on periodic tidy) | Fixed |
+| Chat background pictures | `data/pine.db` | One for each agent, at most 900,000 characters; removed when another background is chosen or with the agent | Fixed |
 | Daemon log | `data/pine.log` | Drops older half when size exceeds cap | `cleanup.logMb` |
 | Abandoned worktrees | `.pine/worktrees/` | Removed once merged and clean; unmerged folded after threshold | `cleanup.worktreeDays` |
 | Undo snapshots | `data/snapshots/` | Removed when no conversation message references them | Fixed |

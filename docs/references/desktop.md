@@ -183,6 +183,11 @@ for you across connected machines.
 - **Scroll fades & scrollbars**: Scrollable areas (sidebar, transcript, panel, hover cards)
   apply soft edge scroll fades and auto-hiding custom scrollbars (native overlay scrollbar on
   WebKit/iOS). Scrolling up locks position and shows a jump-to-bottom button.
+- **Chat background**: **Chat background…** in a chat's **···** menu or an agent's menu, or **Settings > Agents >
+  [agent] > Overview**. Pick one of Pine's (Forest, Hills, Waves, Stars, Aurora, Dusk, Dots, Grid), drawn in the
+  theme's and the agent's colors, or a picture of your own, with **Dim** for how much it fades. One for each agent,
+  the same on every app connected to this pine. The picture is made smaller and kept with pine's data; it goes when
+  another background is chosen or the agent is removed.
 - **Date and time**: **Settings > General > Appearance > Date and time on messages** (`ui.messageTimes`, off by
   default) shows them under every message, on every app connected to this pine.
 - **Message actions**: Hover/focus messages for timestamp, **Read aloud** (one-shot playback of that

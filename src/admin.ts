@@ -691,7 +691,7 @@ export function checkAgentId(cfg: PineConfig, id: string, from?: string): void {
 
 /** The prefixes of what pine stores per conversation as "<prefix>:<agent>:<conversation>". */
 const BY_CONVERSATION = ["taint", "keep", "allowed", "folder", "worktree", "nudge", "nudge-dismiss", "todos", "todos-at", "design", "turns", "undone", "prefix", "note", "timedOut", "branch", "visited", "goal", "swarm", "bookmarks", "reactions", "title", "name", "model", "thinking", "mode", "chrome", "refgrant"];
-const AGENT_KEYS = [introducedKey, (id: string) => `verdict:${id}`];
+const AGENT_KEYS = [introducedKey, (id: string) => `verdict:${id}`, (id: string) => `background:${id}`, (id: string) => `background-picture:${id}`];
 
 /** The offline CLI has no live slot book. Apply the same eviction rules to the saved one. */
 function forgetSlots(kv: Kv, id: string): void {

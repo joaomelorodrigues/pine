@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar,  media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundChange, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar,  media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget,  type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
@@ -38,6 +38,7 @@ import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.
 import * as dock from "./dock.ts";
 import { EMPTY_TILE_STATUS, isWorkingBackground, STANDING_WEIGHT, type Standing, type TileStatus } from "./standing.ts";
 import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewMetadata } from "./conversation-preview.ts";
+import type { Background } from "./backgrounds.ts";
 import { type Brand, cleanBrand, keepBrand, keptBrand } from "./brand.ts";
 import { inOrder, placed } from "./order.ts";
 import { conversationKey, type Entry, isEphemeral } from "./entries.ts";
@@ -1911,6 +1912,7 @@ export class Store extends Model {
 		this.saveTabs();
 		this.agents = await this.askAgents().catch(() => this.agents);
 		void this.refreshConversations(to);
+		void this.refreshBackgrounds();
 		if (done.problem) this.flash(`${from} is now called ${to}, but the configuration does not load: ${done.problem}`, "bad", 12_000);
 		else this.flash(`${from} is now called ${to}.${done.addresses.length ? ` The webhook address${done.addresses.length === 1 ? " is" : "es are"} now ${done.addresses.join(", ")}. Give ${done.addresses.length === 1 ? "it" : "them"} to whoever calls the webhook.` : ""}`, done.addresses.length ? "warn" : "good", done.addresses.length ? 12_000 : 3500);
 		this.touch();
@@ -3056,6 +3058,7 @@ export class Store extends Model {
 		void this.pending();
 		void this.refreshThemes();
 		void this.refreshBrand();
+		void this.refreshBackgrounds();
 		void this.refreshViews();
 		void this.refreshToolCalls();
 		this.touch();
@@ -3084,6 +3087,62 @@ export class Store extends Model {
 			const prefs = await bridge.prefs({ look }).catch(() => undefined);
 			if (prefs && current()) this.prefs = prefs;
 		}
+		this.touch();
+	}
+
+	/** What lies behind each agent's conversations; nothing for one without. */
+	chatBackgrounds: Record<string, Background> = {};
+	/** The bytes of the owner's pictures among them, by agent, each with the name it was asked for by. */
+	backgroundPictures = new Map<string, { name: string; data?: string }>();
+	/** The agent whose background is being chosen in the dialog. */
+	choosingBackground?: string;
+
+	chooseBackground(agent: string | undefined): void {
+		this.choosingBackground = agent;
+		this.touch();
+	}
+
+	/** Asks pine for the backgrounds. A pine older than them has none. */
+	async refreshBackgrounds(): Promise<void> {
+		const current = this.beginRefresh("backgrounds");
+		const got = await api.backgrounds().catch(() => undefined);
+		if (!got || !current()) return;
+		this.chatBackgrounds = got.backgrounds;
+		// The picture on the screen stays until the new one is here.
+		for (const agent of this.backgroundPictures.keys()) if (!this.chatBackgrounds[agent] || !("picture" in this.chatBackgrounds[agent])) this.backgroundPictures.delete(agent);
+		this.touch();
+	}
+
+	/** Fetches the owner's picture behind an agent's conversations, once for each picture. */
+	async loadBackgroundPicture(agent: string, name: string): Promise<void> {
+		const had = this.backgroundPictures.get(agent);
+		if (had?.name === name) return;
+		this.backgroundPictures.set(agent, { name, data: had?.data });
+		const got = await api.backgroundPicture(agent).catch(() => undefined);
+		if (this.backgroundPictures.get(agent)?.name !== name) return;
+		// Asked again the next time it is looked for, when pine was away.
+		if (got?.picture) this.backgroundPictures.set(agent, { name, data: got.picture });
+		else this.backgroundPictures.delete(agent);
+		this.touch();
+	}
+
+	async setBackground(agent: string, change: BackgroundChange): Promise<void> {
+		// Asked before this change, so it says nothing any more.
+		this.beginRefresh("backgrounds");
+		const saved = await this.attempt(() => api.saveBackground(agent, change));
+		if (!saved) return this.refreshBackgrounds();
+		const { [agent]: _, ...others } = this.chatBackgrounds;
+		this.chatBackgrounds = saved.background ? { ...others, [agent]: saved.background } : others;
+		if (!saved.background || !("picture" in saved.background)) this.backgroundPictures.delete(agent);
+		else if (change.picture) this.backgroundPictures.set(agent, { name: saved.background.picture, data: change.picture });
+		this.touch();
+	}
+
+	/** Shows a picture dimmed while the slider moves; `setBackground` saves it. */
+	previewBackgroundDim(agent: string, dim: number): void {
+		const now = this.chatBackgrounds[agent];
+		if (!now || !("picture" in now)) return;
+		this.chatBackgrounds = { ...this.chatBackgrounds, [agent]: { ...now, dim } };
 		this.touch();
 	}
 
@@ -11037,6 +11096,7 @@ export class Store extends Model {
 		if (e.topic === "pine/agents") return void this.refreshAgents();
 		if (e.topic === "pine/sidebar") return void this.refreshSidebar();
 		if (e.topic === "pine/brand") return void this.refreshBrand();
+		if (e.topic === "pine/background") return void this.refreshBackgrounds();
 		if (e.topic === "pine/shares") return void this.refreshShares();
 		if (e.topic === "pine/remote-shares") return void this.refreshShares();
 		if (e.topic === "pine/share-presence" && typeof p?.agent === "string" && typeof p?.session === "string" && p?.presence && typeof p.presence === "object") {

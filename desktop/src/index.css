@@ -1798,3 +1798,23 @@ button.group\/tile:enabled:active > [data-slot="card"],
 .group\/button:is(.size-5, .size-6, .size-7, .size-8, .size-9, .size-10, .size-11):not([data-slot="button-group"] > *) {
 	border-radius: calc(infinity * 1px);
 }
+
+/* On a chat background (components/chat-background.tsx) the input box keeps the color it has on the plain one,
+   and does not let the background through. */
+[data-slot="conversation"][data-background] [data-slot="composer"] [data-slot="input-group"] {
+	background-color: var(--bg);
+}
+.dark [data-slot="conversation"][data-background] [data-slot="composer"] [data-slot="input-group"] {
+	background-color: color-mix(in srgb, var(--input) 30%, var(--bg));
+}
+
+/* Text outside a bubble has no surface of its own: on the owner's picture, whatever it shows, it gets one. */
+[data-slot="conversation"][data-background="picture"] :is([data-slot="trace"], [data-slot="marker"], [data-slot="message-header"], [data-slot="message-footer"], [data-slot="composer-footer-bar"], [data-slot="message-content"] + [data-part="actions"], [data-slot="bubble"] + [data-part="actions"]) {
+	--surface-of-text: color-mix(in srgb, var(--bg) 78%, transparent);
+	background-color: var(--surface-of-text);
+	border-radius: var(--radius-sm);
+	box-shadow: 0 0 0 4px var(--surface-of-text);
+}
+[data-slot="conversation"][data-background="picture"] :is([data-slot="trace"], [data-slot="marker"][data-variant="default"]:not([data-line]), [data-slot="message-header"], [data-slot="message-footer"]) {
+	width: fit-content;
+}

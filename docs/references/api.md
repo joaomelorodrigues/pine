@@ -91,6 +91,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `GET /ui/tabs`, `POST /ui/tabs` | Get or save terminal UI tabs (`{ tabs, active, code?, notify? }`, ≤ 50 tabs) |
 | `GET /ui/sidebar`, `POST /ui/sidebar` | Get (`{ sidebar: UiSidebar \| null }`) or save durable cross-device sidebar preferences (`colored`, `named`, `pinned`, `pinnedOnlyHere`, `onlyShowInZones`, `showArchive`, `showEphemeral`, `zoneViews`, `foldedZones`, `grouped`, `sorted`, `favorites`, `agentOrder`, `chatOrder`); publishes `pine/sidebar` |
 | `GET /ui/brand`, `POST /ui/brand` | Get (`{ brand }`) or replace the name and logo the apps wear: `{ name?, logo?, show? }` (`logo` a PNG, JPEG or WebP `data:` URL up to 100,000 characters, `show` `"logo"` or `"none"`); empty is Pine's own; publishes `pine/brand` |
+| `GET /ui/backgrounds`, `GET /ui/backgrounds/<agent>`, `POST /ui/backgrounds/<agent>` | What lies behind each agent's conversations: all of them (`{ backgrounds: { <agent>: { preset } \| { picture, dim } } }`, `picture` a name for its bytes), one picture's bytes (`{ picture }`, a `data:` URL or `null`), or set one: `{ preset }`, `{ picture, dim? }` (a PNG, JPEG or WebP `data:` URL up to 900,000 characters, `dim` 0–90), `{ dim }` to keep the picture, `{}` for none; publishes `pine/background` |
 
 ## Tasks and approvals
 
