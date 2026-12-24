@@ -610,7 +610,7 @@ function AttentionButton({ phone }: { phone?: boolean }) {
 						variant={phone ? "secondary" : "ghost"}
 						size={needs ? "sm" : "icon-sm"}
 						data-slot="attention-button"
-						className={cn("shrink-0 [-webkit-app-region:no-drag]", needs && "px-1.5", phone && cn(ROUND, needs && "pr-2.5 pl-3"), s.attentionOpen && "bg-muted text-foreground")}
+						className={cn("shrink-0 rounded-full [-webkit-app-region:no-drag]", needs && "px-1.5", phone && cn(ROUND, needs && "pr-2.5 pl-3"), s.attentionOpen && "bg-muted text-foreground")}
 						disabled={s.waitingForDaemon}
 						aria-pressed={s.attentionOpen}
 						aria-label={label}
