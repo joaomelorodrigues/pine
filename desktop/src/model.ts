@@ -1133,9 +1133,8 @@ export class Store extends Model {
 		return this.atList && onPhone();
 	}
 
-	/** Shows the list of agents, or goes back to the tab in front. With `agent`, its conversations are open there. */
-	showList(list = true, agent?: string): void {
-		if (agent) this.openChats.add(agent);
+	/** Shows the list of agents, or goes back to the tab in front. */
+	showList(list = true): void {
 		this.atList = list || !this.active;
 		// Looked at again: what came meanwhile is read.
 		if (!this.atList && this.active) this.seen(this.active);

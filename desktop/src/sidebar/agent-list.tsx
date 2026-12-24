@@ -381,7 +381,7 @@ export function AgentListBody() {
 /** The conversation in front, in the title bar: its agent and title. A click shows the agent's conversations in the side bar. */
 export function ConversationTitle({ item, front, noDrag }: { item: string; front: boolean; noDrag?: boolean }) {
 	const s = useModel(store);
-	const { isMobile, open, setOpen } = useSidebar();
+	const { open, setOpen } = useSidebar();
 	const tab = s.tabOf(item);
 	const a = tab && s.sidebarAgent(tab.agent);
 	if (!tab || !a) return null;
@@ -395,7 +395,6 @@ export function ConversationTitle({ item, front, noDrag }: { item: string; front
 			className={cn("min-w-0 shrink rounded-full px-2.5", !front && "opacity-60", noDrag && "[-webkit-app-region:no-drag]")}
 			onClick={() => {
 				if (!front) return s.front(item);
-				if (isMobile) return s.showList(true, a.id);
 				if (!open) setOpen(true);
 				s.toggleChats(a.id, true);
 			}}

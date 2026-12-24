@@ -427,13 +427,13 @@ function PhoneBar() {
 			</Button>
 			<div className="flex min-w-0 flex-1 items-center justify-center gap-2">
 				{agent && tab ? (
-					<Button variant="secondary" data-slot="conversation-title" title="Show its conversations" className="h-11 min-w-0 shrink justify-start gap-2.5 rounded-full py-0 pr-4 pl-2 [-webkit-app-region:no-drag]" onClick={() => s.showList(true, agent.id)}>
+					<div data-slot="conversation-title" className="flex h-11 min-w-0 shrink items-center gap-2.5 rounded-full bg-secondary pr-4 pl-2 font-medium text-secondary-foreground">
 						<AgentAvatar agent={agent} size="default" className="size-7" />
 						<span className="flex min-w-0 flex-col items-start leading-tight">
 							<span className="max-w-full truncate text-sm">{agent.id}</span>
 							<span className="max-w-full truncate text-xs font-normal text-muted-foreground"><Title agent={tab.agent} session={tab.session} /></span>
 						</span>
-					</Button>
+					</div>
 				) : tab ? (
 					<span data-slot="page-title" className="min-w-0 truncate text-base font-medium">{tabLabel(tab.item)}</span>
 				) : null}
