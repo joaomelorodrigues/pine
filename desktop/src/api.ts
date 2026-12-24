@@ -832,7 +832,7 @@ export interface ModelServer {
 	baseUrl: string;
 	key: string;
 	/** `limit`: how many runs that model takes at a time, where it has a number of its own. */
-	models: Array<{ id: string; contextWindow?: number; images: boolean; reasoning: boolean; limit?: number }>;
+	models: Array<{ id: string; contextWindow?: number; images: boolean; video?: boolean; reasoning: boolean; limit?: number }>;
 	/** What holds for a model that has no number of its own: pine's limit for all. */
 	runs?: number;
 }

@@ -22,7 +22,9 @@ import { loadedFor } from "./extensions.ts";
 import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { buildConsolidationPrompt, clampCompactionSummary, collectCompactionFiles, formatCompactionFiles, shouldConsolidateCompaction } from "./compaction.ts";
-import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
+import { authEntries, modelKeys, modelRuntime, providerConfigs, supportsNativeVideo } from "./models.ts";
+import { createPatchExtensions } from "./patches/index.ts";
+import { sniffVideo as sniffNativeVideo } from "./patches/native-video.ts";
 import { easeCodingArgs, families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverLine, serverTool } from "./catalogue.ts";
 import { type Occupant, type Page, SlotBook } from "./slots.ts";
 import { type ApprovalDecision, type ApprovalDetails, type ApprovalFact, type ApprovalRequest, type Approvals, BETWEEN_AGENTS, browserDownloadsDir, checkPath, denialTools, gitForWindows, globMatch, grantable, grantPath, isInside, isOpen, isOwn, levelOf, matchesToolPattern, outsidePath, ownFileOf, ownKind, realish, received, type Roots, bin, rootsFor, SANDBOX_BIN, sandboxArgv, sandboxAvailable, sandboxGuard, type SandboxVariant, shellEnv, shellRefuses, shq, skillFolders, tilde, toolApprovalDetails, toolSubject } from "./security.ts";
@@ -941,6 +943,8 @@ export interface Live {
 	 * opens a path an agent named with its own rights.
 	 */
 	readFile(given: string, max: number, signal?: AbortSignal): Promise<Buffer>;
+	/** Bounded read (up to `max` bytes, returning `{ bytes, truncated }` instead of throwing on overflow) under the same sandbox/access rules as `readFile`. */
+	readFileSlice?(given: string, max: number, signal?: AbortSignal): Promise<{ bytes: Buffer; truncated: boolean } | undefined>;
 	/** The folder the owner opened for this conversation, if any: where its tools start, and readable and writable for it. */
 	folder?: string;
 	sandboxed: boolean;
@@ -1863,6 +1867,16 @@ export class AgentManager {
 		}
 	}
 
+	/** Whether a model (this conversation's, an explicit override, or the agent's) accepts native video input. */
+	private canWatchVideo(agent: AgentConfig, session?: string, own?: string): boolean {
+		try {
+			const ref = own ?? (session ? this.sessionModel(agent.id, session) : undefined);
+			return supportsNativeVideo(ref ? this.resolveModel(ref) : this.modelFor(agent));
+		} catch {
+			return false;
+		}
+	}
+
 	/** Public vision capability probe for a named agent (used by remote-share image forwarding). */
 	agentCanSee(agentId: string, session?: string): boolean {
 		const agent = this.cfg.agents[agentId];
@@ -2187,13 +2201,19 @@ export class AgentManager {
 		if (o.attachments?.length) {
 			if (trust !== "owner") throw new Error("only the owner can attach files");
 			const saved = this.saveAttachments(agent, o.attachments);
-			const seen = saved.images.length && this.canSee(agent, trust === "owner" ? (o.parent ? this.permSession(o.parent) : session) : undefined, o.model);
+			const permSess = trust === "owner" ? (o.parent ? this.permSession(o.parent) : session) : undefined;
+			const seen = saved.images.length && this.canSee(agent, permSess, o.model);
+			const seenVideo = saved.videos.length && this.canWatchVideo(agent, permSess, o.model);
 			if (seen) images = [...(images ?? []), ...saved.images];
 			if (saved.attachments.length) attachments = saved.attachments;
 			if (!ephemeral && !o.parent && this.shares?.hasGrants(agent.id, session)) {
 				shareMedia = this.saveShareMediaAttachments(agent.id, session, o.attachments, { nonImagesOnly: true });
 			}
-			prompt += `${prompt ? "\n\n" : ""}[files attached by your owner, saved in your workspace: ${saved.files.join(", ")}${saved.images.length ? (seen ? "; the images are also shown to you" : "; your model cannot look at images, so work with the files") : ""}]`;
+			const mediaNotes = [
+				...(saved.images.length ? [seen ? "the images are also shown to you" : "your model cannot look at images, so work with the files"] : []),
+				...(saved.videos.length ? [seenVideo ? (saved.videos.length === 1 ? "the video is also shown to you" : "the videos are also shown to you") : "your model cannot watch video directly, so work with the files"] : []),
+			];
+			prompt += `${prompt ? "\n\n" : ""}[files attached by your owner, saved in your workspace: ${saved.files.join(", ")}${mediaNotes.length ? `; ${mediaNotes.join("; ")}` : ""}]`;
 		}
 
 		// A message for a conversation that is working goes into that work, at its next step, instead
@@ -2508,8 +2528,8 @@ export class AgentManager {
 		return task;
 	}
 
-	/** Write attached files into <workspace>/inbox and say which of them are images. */
-	private saveAttachments(agent: AgentConfig, files: Array<{ name: string; data: string }>): { files: string[]; images: ImageRef[]; attachments: AttachmentRef[] } {
+	/** Write attached files into <workspace>/inbox and say which of them are images or videos. */
+	private saveAttachments(agent: AgentConfig, files: Array<{ name: string; data: string }>): { files: string[]; images: ImageRef[]; videos: string[]; attachments: AttachmentRef[] } {
 		if (files.length > 10) throw new Error("at most 10 files per message");
 		const workspace = realish(agent.workspace);
 		const dir = path.join(workspace, "inbox");
@@ -2517,7 +2537,7 @@ export class AgentManager {
 		// The agent could have made inbox a link to somewhere else; the daemon must not follow it.
 		if (!isInside(workspace, realish(dir))) throw new Error("the inbox folder of this workspace points outside the workspace");
 		const types: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
-		const out = { files: [] as string[], images: [] as ImageRef[], attachments: [] as AttachmentRef[] };
+		const out = { files: [] as string[], images: [] as ImageRef[], videos: [] as string[], attachments: [] as AttachmentRef[] };
 		const stamp = Date.now().toString(36);
 		for (const [i, f] of files.entries()) {
 			const buf = Buffer.from(String(f.data ?? ""), "base64");
@@ -2527,10 +2547,14 @@ export class AgentManager {
 			const target = path.join(dir, `${stamp}${i}-${clean}`);
 			fs.writeFileSync(target, buf, { flag: "wx", mode: 0o644 });
 			// With / as the agent's shell writes paths, on Windows too.
-			out.files.push(path.relative(workspace, target).split(path.sep).join("/"));
-			const mimeType = types[path.extname(clean).toLowerCase()];
+			const rel = path.relative(workspace, target).split(path.sep).join("/");
+			out.files.push(rel);
+			const imageMime = types[path.extname(clean).toLowerCase()];
+			const videoMime = !imageMime ? (sniffNativeVideo(buf.subarray(0, 64), clean) ?? undefined) : undefined;
+			const mimeType = imageMime ?? videoMime;
 			out.attachments.push({ name: displayName, path: target, ...(mimeType ? { mimeType } : {}) });
-			if (mimeType && buf.length <= 10 * 1024 * 1024) out.images.push({ path: target, mimeType });
+			if (imageMime && buf.length <= 10 * 1024 * 1024) out.images.push({ path: target, mimeType: imageMime });
+			if (videoMime) out.videos.push(rel);
 		}
 		return out;
 	}
@@ -10579,8 +10603,17 @@ export class AgentManager {
 		const hasMcp = Object.keys(profile.mcp).length > 0;
 		// Families (src/catalogue.ts): one declared tool per group of tools.
 		const fam = short(live.trust) ? families({ servers: Object.entries(profile.mcp).map(([name, server]) => ({ name, namespace: mcpNamespace(name), kind: server.pine, about: server.description })), leaf: profile.leaf }) : undefined;
+		// Built-in internal pi patch extensions (src/patches/): bridge upstream pi gaps until pi ships them natively.
+		const patchExtensions = acpModel
+			? []
+			: createPatchExtensions({
+					cwd: roots.cwd,
+					workspace: roots.workspace,
+					trust: live.trust,
+					readFile: (filePath, maxBytes) => (live.readFileSlice ? live.readFileSlice(filePath, maxBytes) : Promise.resolve(undefined)),
+				});
 		// ACP sessions normalize `deferred` MCP servers to `direct` family routers (bridge advertises `listChanged: false`), so omit `tool_search` there.
-		const extensionFactories: any[] = [...(fam ? [fam.extension] : []), ...(hasMcp ? [createCodemodeExtension(), ...(acpModel ? [] : [createToolSearchExtension()]), createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }), openUrl: () => {} } as any)] : []), core];
+		const extensionFactories: any[] = [...(fam ? [fam.extension] : []), ...(hasMcp ? [createCodemodeExtension(), ...(acpModel ? [] : [createToolSearchExtension()]), createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }), openUrl: () => {} } as any)] : []), core, ...patchExtensions];
 		const excludeTools = BUILTIN_TOOLS.filter((t) => !profile.tools.includes(t));
 		const own = guestShare ? [] : pineTools(this, agent, live, profile);
 		// A sub-agent is declared what its conversation is declared (steady()), so that the model server
@@ -11302,6 +11335,37 @@ export class AgentManager {
 				throw new Error(`${given} cannot be read (${r.stderr.trim().split("\n")[0] || "the read failed"})`);
 			}
 			return r.stdout;
+		};
+		live.readFileSlice = async (given, max, signal) => {
+			const why = checkPath(roots, "read", given, roots.cwd, live.variant());
+			if (why) return undefined;
+			const target = tilde(given);
+			const file = path.isAbsolute(target) ? target : path.join(roots.cwd, target);
+			if (boxed()) {
+				const r = await sandboxExec({ cwd: roots.cwd, prefix: () => jail!(), env: () => shellEnv(agent, roots, {}, live.wide()) }, ["/bin/cat", "--", file], { maxBytes: max, signal });
+				if (r.code !== 0 && !r.truncated) return undefined;
+				return { bytes: r.stdout, truncated: r.truncated };
+			}
+			try {
+				const fh = await fs.promises.open(file, "r");
+				try {
+					const st = await fh.stat();
+					if (!st.isFile()) return undefined;
+					const toRead = Math.min(st.size, max);
+					const buf = Buffer.allocUnsafe(toRead);
+					let offset = 0;
+					while (offset < toRead) {
+						const { bytesRead } = await fh.read(buf, offset, toRead - offset, offset);
+						if (bytesRead === 0) break;
+						offset += bytesRead;
+					}
+					return { bytes: offset === toRead ? buf : buf.subarray(0, offset), truncated: st.size > max };
+				} finally {
+					await fh.close();
+				}
+			} catch {
+				return undefined;
+			}
 		};
 		// A conversation that works with the owner's account in the owner's own conversations.
 		const sessionLvl = () => this.sessionLevel(agent, this.permKey(agent.id, live));

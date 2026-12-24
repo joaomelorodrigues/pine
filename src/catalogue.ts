@@ -405,7 +405,7 @@ export function helpOf(tool: Tool, short: string, via?: { name: string; key: str
 
 /** Short descriptions of the built-in tools and pine's everyday ones: enough to make the first call right. */
 const SHORT: Record<string, string> = {
-	read: "Read a text file (up to 2000 lines or 50KB; use offset/limit for more) or an image (jpg, png, gif, webp, bmp), returned with its path.",
+	read: "Read a text file (up to 2000 lines or 50KB; use offset/limit for more), an image (jpg, png, gif, webp, bmp), or a video (mp4, mov, webm, mkv), returned with its path.",
 	bash: "Run a bash command in a fresh shell in the current folder (cd does not carry over); returns stdout and stderr. Stopped after 300s unless timeout (seconds) is passed; background jobs (nohup CMD > /tmp/name.log 2>&1 &) keep running. Long output keeps 1/3 head and 2/3 tail, with the full output saved to a file.",
 	edit: "Edit a file by exact text replacement; batch changes to one file in one call. Each edits[].oldText must match uniquely. Returns the changed lines.",
 	delegate: 'Hand a self-contained task to another agent (not sub-agents: use subagent). Pass needed files via "files" and ask for returned files via give_files. Preserve the owner\'s wording and board task ids. For several agents, call delegate for each of them in the same message.',

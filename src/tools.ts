@@ -20,7 +20,7 @@ import { type ApprovalDecision, type ApprovalDetails, type ApprovalFact, type Ap
 import { chromeConnected } from "./chrome.ts";
 import { isKeyed, SEARCH, searchLine, signInSearch, signOutSearch } from "./search.ts";
 import { type Part, pineManual, showRead, showSearch } from "./manual.ts";
-import { addModelServer, checkServerName, listModelServers, lookAt, modelServerUsers, removeModelServer, type ServerModel, servedBy, serverUrl, setDefaultLimits } from "./models.ts";
+import { addModelServer, checkServerName, listModelServers, lookAt, modelServerUsers, removeModelServer, type ServerModel, servedBy, serverUrl, setDefaultLimits, supportsNativeVideo } from "./models.ts";
 import { allSkills, checkSkill, checkSkillFolder, deleteSkill, findSkillFolder, listAllSkills, SKILL_KINDS, SKILL_REMOVAL, skillDir, skillFolderChange, skillFolderNamed, skillsBeside, unreadSkills, unreadText, writeSkill } from "./skills.ts";
 import { describeOptions, FRESH } from "./sources.ts";
 import { type ExtensionInfo, install as installExtension, listExtensions, newer as newerExtension, proposalText, propose as proposeExtension, uninstall as uninstallExtension } from "./extensions.ts";
@@ -1151,7 +1151,8 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						const runs = cfg.limits.models[ref];
 						// For a server of the owner's own, what pine sends it: what configure_model changes.
 						const sizes = own.has(m.provider) ? `, ${m.contextWindow} tokens of context, answers up to ${m.maxTokens}, server of your owner's own` : "";
-						return `- ${ref}${ref === mine ? " (yours)" : ""}: ${m.input?.includes("image") ? "sees pictures" : "text only"}${m.reasoning ? ", reasons" : ""}${sizes}${runs !== undefined ? `, ${runs} at a time` : ""}`;
+						const media = m.input?.includes("image") ? (supportsNativeVideo(m) ? "sees pictures and video" : "sees pictures") : supportsNativeVideo(m) ? "sees video" : "text only";
+						return `- ${ref}${ref === mine ? " (yours)" : ""}: ${media}${m.reasoning ? ", reasons" : ""}${sizes}${runs !== undefined ? `, ${runs} at a time` : ""}`;
 					});
 					// The main agent sets models up, so it is told what each server of the owner's serves that pine does not have yet.
 					const served = agent.id === mainAgentId(cfg) ? await servedBy(cfg.home) : [];

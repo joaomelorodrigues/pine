@@ -2365,7 +2365,7 @@ function ModelServerCard({ server: x, inUse, fallback, hidden, reload }: { serve
 												<span className="font-mono wrap-anywhere">{m.id}</span>
 												{ref === fallback ? <Badge variant="secondary">default</Badge> : null}
 											</>}
-										description={[m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k context` : "", m.images ? "sees pictures" : "text only", m.reasoning ? "can reason" : ""].filter(Boolean).join(" · ")}
+										description={[m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k context` : "", m.images && m.video ? "sees pictures & video" : m.images ? "sees pictures" : m.video ? "sees video" : "text only", m.reasoning ? "can reason" : ""].filter(Boolean).join(" · ")}
 										actionsClassName="w-full @lg/models:w-48 @lg/models:shrink-0"
 										actionsProps={{ "data-setting": `model-runs:${ref}` }}
 										actions={<>
