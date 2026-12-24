@@ -36,13 +36,13 @@ import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { COMMANDS, runSlash } from "./commands.ts";
 import { copyPngBlob } from "./image-copy.ts";
-import { type Attachment, attachmentMention, pinToDesignChip, PREVIEWS, selectionToDesignChip, type SentDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
+import { type Attachment, attachmentMention, mentionOf, pinToDesignChip, PREVIEWS, selectionToDesignChip, type SentDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
 import type { DesignWorkspaceInfo } from "../../src/design.ts";
 import { questionLabel } from "./questions.ts";
 import { readAloud, supportsSpeech } from "./read-aloud.ts";
 import { downsampleBars } from "./voice-speech.ts";
 import { heldDrag, isFolderDrag, takeDrag } from "./sidebar/drag.ts";
-import { enterInsertsNewline, errText, shortcut, size, submitsOnEnter } from "./text.ts";
+import { enterInsertsNewline, errText, folderPath, isFolderPath, shortcut, size, splitNamed, submitsOnEnter, tilde } from "./text.ts";
 import { isUntrustedSession } from "../../src/references.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, slashTokenAt, suggestSkills } from "../../src/skill-suggest.ts";
 
@@ -190,10 +190,10 @@ const toBase64 = (buf: ArrayBuffer) => {
 	return btoa(out);
 };
 
-/** Files for the next message. A folder is not attached: it is opened for the conversation. */
+/** Files for the next message, as copies. What is dropped goes in by its path instead where that can be used (`dropFiles`). */
 export async function attach(tab: Tab, files: File[]): Promise<void> {
 	const full = () => {
-		if (tab.attachments.length < MAX_FILES) return false;
+		if (tab.attachments.filter((a) => !a.path).length < MAX_FILES) return false;
 		store.flash("At most 10 files per message.", "bad");
 		return true;
 	};
@@ -225,16 +225,29 @@ export function isFileDrag(e: React.DragEvent | DragEvent): boolean {
 	return [...dt.types].includes("Files");
 }
 
-/** Extract dropped files and folders synchronously before any async work clears `DataTransfer`. */
+/** Writes a mention at the caret of a tab's composer, while one is shown. */
+const inserters = new WeakMap<Tab, (token: string) => void>();
+
+/** Where the system puts what an app hands over for a moment: gone again before an agent may read it. */
+const PASSING = /^(?:\/private)?\/(?:var\/folders|tmp)\//;
+
+/** Whether the agent of a conversation reads a dropped file where it lies: on this computer, and with the owner's whole account. */
+const readsInPlace = (tab: Tab): boolean =>
+	tab.kind === "chat" && !store.remote && !isUntrustedSession(tab.session) && !store.hasChatGuests(tab.agent, tab.session) && ["auto", "bypass"].includes(store.modeOf(tab));
+
+/**
+ * Take what was dropped: folders and files go with the message by their path, named in the text with a chip above it. A file is copied (`attach`) where its
+ * path is of no use to the agent, and a picture always, so that the model sees it. Extracts files and folders
+ * synchronously before any async work clears `DataTransfer`.
+ */
 export async function dropFiles(tab: Tab, dt: DataTransfer): Promise<boolean> {
 	const entries = [...dt.items].filter((i) => i.kind === "file");
 	const folders: File[] = [];
-	const files: File[] = [];
+	let files: File[] = [];
 	if (entries.length) {
 		for (const entry of entries) {
 			const file = entry.getAsFile();
 			if (!file) continue;
-			// A folder is opened for the conversation, as with /folder.
 			if (entry.webkitGetAsEntry()?.isDirectory) folders.push(file);
 			else files.push(file);
 		}
@@ -242,13 +255,31 @@ export async function dropFiles(tab: Tab, dt: DataTransfer): Promise<boolean> {
 		files.push(...dt.files);
 	}
 	if (!folders.length && !files.length) return false;
-	for (const folder of folders) {
+	const tokens: string[] = [];
+	if (folders.length) {
 		// A folder from the Finder is one of this computer's, which another machine's pine does not have.
-		if (store.remote) store.flash(`That folder is on this computer, but ${tab.agent} works on ${store.remote}. Choose a folder there instead.`, "warn", 7000);
+		const elsewhere = store.remote ?? (tab.kind === "chat" ? undefined : "another computer");
+		if (elsewhere) store.flash(`That folder is on this computer, but ${tab.agent} works on ${elsewhere}.`, "warn", 7000);
 		else {
-			const dir = bridge.pathOf(folder);
-			if (dir) await store.setFolder(tab, dir);
+			const dirs = folders.map((f) => bridge.pathOf(f)).filter(Boolean);
+			tokens.push(...dirs.map((dir) => tab.addPath(folderPath(dir))));
+			if (dirs.length < folders.length) store.flash("Pine could not tell where that folder is. Write its path in the message instead.", "warn", 7000);
 		}
+	}
+	if (files.length && readsInPlace(tab)) {
+		files = files.filter((file) => {
+			if (/^image\/(png|jpeg|gif|webp)$/.test(file.type) && file.size <= MAX_FILE) return true;
+			const at = bridge.pathOf(file);
+			if (!at || PASSING.test(at)) return true;
+			tokens.push(tab.addPath(at));
+			return false;
+		});
+	}
+	if (tokens.length) {
+		const text = tokens.join(" ");
+		const insert = inserters.get(tab);
+		if (insert) insert(text);
+		else tab.insertMention(text);
 	}
 	if (files.length) await attach(tab, files);
 	return true;
@@ -311,6 +342,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 	useModel(store);
 	const area = useRef<HTMLTextAreaElement>(null);
 	const ghostRef = useRef<HTMLDivElement>(null);
+	const pathsRef = useRef<HTMLDivElement>(null);
 	const anchor = useComboboxAnchor();
 	// The other action hints need room beyond the footer or, when flipped, above the visible requests.
 	const toolOffset = ({ side, anchor: button }: { side: string; anchor: { height: number } }) => {
@@ -866,10 +898,10 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			const attached: Suggestion[] = [];
 			for (const a of tab.attachments) {
 				if (seen.has(a.name) || (q && !a.name.toLowerCase().includes(q))) continue;
-				const value = attachmentMention(a.name).slice(1);
+				const value = mentionOf(a).slice(1);
 				seen.add(a.name);
 				seen.add(value);
-				attached.push({ value, label: a.name, about: "attached", group: "file" });
+				attached.push({ value, label: a.name, about: a.path ? tilde(a.path) : "attached", group: "file" });
 			}
 			const topAgents = agentSuggestions.slice(0, 6);
 			setKind("file");
@@ -948,16 +980,20 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		});
 	};
 
-	const callout = (name: string) => {
+	const insertMention = (token: string) => {
 		if (voice !== "off") endVoice(true);
 		recall.current = -1;
 		close();
 		const el = area.current;
 		const start = el ? (el.selectionStart ?? tab.draft.length) : tab.draft.length;
 		const end = el ? (el.selectionEnd ?? start) : start;
-		const pos = tab.mentionAttachment(name, start, end);
+		const pos = tab.insertMention(token, start, end);
 		if (el) focusAt(el, tab.draft, pos);
 	};
+	useEffect(() => {
+		inserters.set(tab, insertMention);
+		return () => void (inserters.get(tab) === insertMention && inserters.delete(tab));
+	});
 
 	const take = (s: Suggestion, forcedKind?: "slash" | "skill" | "file") => {
 		if (s.disabled) return;
@@ -1054,9 +1090,18 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 				})
 			: undefined;
 
+	const paths = splitNamed(text, tab.attachments);
+	const hasPaths = paths.some((seg) => seg.path);
+	const syncScroll = () => {
+		for (const layer of [ghostRef.current, pathsRef.current]) if (layer && area.current) layer.scrollTop = area.current.scrollTop;
+	};
+	useLayoutEffect(syncScroll, [ghost?.suffix, text]);
 	useLayoutEffect(() => {
-		if (ghostRef.current && area.current) ghostRef.current.scrollTop = area.current.scrollTop;
-	}, [ghost?.suffix, text]);
+		if (voice !== "off" || tab.starting) return;
+		const el = area.current;
+		const fromEnd = text.length - (el?.selectionStart ?? text.length);
+		if (tab.foldPaths() && el && document.activeElement === el) focusAt(el, tab.draft, Math.max(0, tab.draft.length - fromEnd));
+	}, [text]);
 
 	const acceptGhost = (fromButton = false): boolean => {
 		const el = area.current;
@@ -1102,9 +1147,10 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			return;
 		}
 		if (command) {
-			tab.inputs.push(value);
+			const whole = tab.withPaths(value);
+			tab.inputs.push(whole);
 			set("");
-			return runSlash(value.slice(1), tab);
+			return runSlash(whole.slice(1), tab);
 		}
 		// The card above takes what is typed (pine's own step in "Onboarding" before a model answers): it does
 		// not wait behind the work, and is the card's. An agent's questions take nothing: what is typed is a message.
@@ -1118,6 +1164,18 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			// Enter says "that was all" and sends nothing; escape throws away what was heard.
 			if (e.key === "Enter") return (e.preventBaseUIHandler(), e.preventDefault(), endVoice(false));
 			if (e.key === "Escape") return (e.preventBaseUIHandler(), e.preventDefault(), endVoice(true), set(typed.current));
+		}
+		// A path's chip goes as a whole: it is selected first, and the key deletes the selection (so ⌘Z brings it back).
+		if ((e.key === "Backspace" || e.key === "Delete") && area.current && area.current.selectionStart === area.current.selectionEnd) {
+			let from = 0;
+			for (const seg of paths) {
+				const to = from + seg.text.length;
+				if (seg.path && area.current.selectionStart === (e.key === "Backspace" ? to : from)) {
+					area.current.setSelectionRange(from, to);
+					break;
+				}
+				from = to;
+			}
 		}
 		// ArrowRight at the end of the input accepts an inline ghost completion (zsh-autosuggestions style).
 		if (e.key === "ArrowRight" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && acceptGhost()) {
@@ -1198,6 +1256,8 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			const next = e.key === "ArrowUp" ? (recall.current < 0 ? tab.inputs.length - 1 : Math.max(0, recall.current - 1)) : recall.current + 1;
 			if (e.key === "ArrowDown" && recall.current < 0) return;
 			e.preventDefault();
+			// The paths of the input shown until now go with it.
+			for (const seg of paths) if (seg.path) tab.attachments = tab.attachments.filter((a) => a.path !== seg.path);
 			if (next >= tab.inputs.length) {
 				recall.current = -1;
 				return set("");
@@ -1350,7 +1410,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					</ScrollArea>
 				) : null}
 				<SharedRoomPresenceBar tab={tab} draft={text} />
-				<InputGroup ref={anchor} className={cn("overflow-hidden md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", dropState && "ring-2 ring-info/70")}>
+				<InputGroup ref={anchor} className={cn("overflow-hidden md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read md:[&_[data-slot=composer-paths]]:text-read", dropState && "ring-2 ring-info/70")}>
 					{voice !== "off" ? (
 						<DictationStrip
 							phase={voice}
@@ -1480,13 +1540,13 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 							{(() => {
 								let imageIdx = 0;
 								return tab.attachments.map((f, i) => {
-									const token = attachmentMention(f.name);
-									const Kind = fileIconOf(f.name);
+									const token = mentionOf(f);
+									const Kind = fileIconOf(f.name, isFolderPath(f.path));
 									const slideIndex = f.preview ? imageIdx++ : -1;
 									return (
-										<Chip size="sm" key={`${f.name}:${i}`}>
+										<Chip size="sm" key={`${f.name}:${i}`} className={f.path ? "max-w-72" : undefined}>
 											<HoverTooltip>
-												<TooltipTrigger render={<AttachmentTrigger onMouseDown={(e) => e.preventDefault()} onClick={() => callout(f.name)} data-action="callout" aria-label={`Mention ${token} in the message`} />} />
+												<TooltipTrigger render={<AttachmentTrigger onMouseDown={(e) => e.preventDefault()} onClick={() => insertMention(token)} data-action="callout" aria-label={`Mention ${token} in the message`} />} />
 												<TooltipContent>Insert {token} into the message</TooltipContent>
 											</HoverTooltip>
 											{f.preview ? (
@@ -1516,11 +1576,12 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 											)}
 											<AttachmentContent>
 												<AttachmentTitle>{f.name}</AttachmentTitle>
-												<AttachmentDescription>{size(f.size)}</AttachmentDescription>
+												<AttachmentDescription title={f.path}>{f.path ? tilde(f.path) : size(f.size)}</AttachmentDescription>
 											</AttachmentContent>
 											<AttachmentActions>
 												<HoverTooltip>
 													<TooltipTrigger render={<AttachmentAction onClick={() => {
+														if (f.path) return tab.removePath(f);
 														const [removed] = tab.attachments.splice(i, 1);
 														if (removed?.preview) URL.revokeObjectURL(removed.preview);
 														tab.touchDraft();
@@ -1545,8 +1606,8 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 								<Chip size="sm" state="idle" data-slot="drop-file">
 									<AttachmentMedia className="bg-info/15 text-info"><PlusIcon /></AttachmentMedia>
 									<AttachmentContent>
-										<AttachmentTitle>Drop to attach</AttachmentTitle>
-										<AttachmentDescription>drop a folder to open it for this conversation</AttachmentDescription>
+										<AttachmentTitle>Drop to add</AttachmentTitle>
+										<AttachmentDescription>a folder goes with the message by its path</AttachmentDescription>
 									</AttachmentContent>
 								</Chip>
 							) : null}
@@ -1596,6 +1657,18 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 									</div>
 								</div>
 							) : null}
+							{/* The paths in the draft, marked behind the input's own text: same cell, font and wrapping. */}
+							{hasPaths ? (
+								<div
+									ref={pathsRef}
+									data-slot="composer-paths"
+									aria-hidden="true"
+									className="pointer-events-none col-start-1 row-start-1 max-h-(--draft-max) min-w-0 overflow-y-auto p-3 text-base leading-snug whitespace-pre-wrap wrap-anywhere text-transparent select-none"
+								>
+									{paths.map((seg, i) => seg.path ? <span key={i} className="rounded-xs bg-info/20 box-decoration-clone shadow-[0_0_0_1.5px] shadow-info/20">{seg.text}</span> : seg.text)}
+									{"\u200b"}
+								</div>
+							) : null}
 							<ComboboxPrimitive.Input
 								ref={area as unknown as React.Ref<HTMLInputElement>}
 								render={<InputGroupTextarea rows={1} enterKeyHint={newlineByDefault ? "enter" : undefined} className="relative col-start-1 row-start-1 max-h-(--draft-max) p-3 leading-snug" />}
@@ -1629,9 +1702,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 									void suggest(e.target.value, e.target.selectionStart ?? e.target.value.length);
 								}}
 								onSelect={(e) => syncCaret(e.currentTarget)}
-								onScroll={(e) => {
-									if (ghostRef.current) ghostRef.current.scrollTop = e.currentTarget.scrollTop;
-								}}
+								onScroll={syncScroll}
 								onKeyDown={(e) => onKey(e as unknown as ListKeyEvent)}
 								onPaste={(e) => {
 									const files = [...e.clipboardData.files];

@@ -24,7 +24,7 @@ import {
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, cleanFavorites, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
-import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
+import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, pathMention, pathNames, short, shortcut, splitNamed, splitPaths, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
 import { isUntrustedSession, MAX_REFERENCES, parseReferenceUrls, referenceUrl, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
@@ -255,7 +255,12 @@ export interface Attachment {
 	data: string;
 	/** For a picture: an address of the page's own to show it by. */
 	preview?: string;
+	/** A file or folder that goes with the message by its path and not as a copy (`data` is empty); a folder's ends in a separator. */
+	path?: string;
 }
+
+/** How a draft names one of its attachments. */
+export const mentionOf = (a: Attachment): string => (a.path ? `@${a.name}` : attachmentMention(a.name));
 
 function attachmentsOf(list: RestoredAttachment[] | undefined): Attachment[] {
 	if (!list?.length) return [];
@@ -807,15 +812,63 @@ export class Tab extends Model {
 		this.touchDraft();
 	}
 
-	/** Insert an `@` reference to an attached file at the caret (or end) with single-space boundaries, returning the new caret position. */
-	mentionAttachment(name: string, start = this.draft.length, end = start): number {
+	/** Put a path beside the draft, under the shortest name that no other attachment has, and return how the text names it. */
+	addPath(path: string): string {
+		const had = this.attachments.find((a) => a.path === path);
+		if (had) return mentionOf(had);
+		const parts = path.split(/[\\/]+/).filter(Boolean);
+		let name = path;
+		for (let n = 1; n <= parts.length; n++) {
+			const tail = parts.slice(-n).join("/");
+			if (this.attachments.some((a) => a.name === tail)) continue;
+			name = tail;
+			break;
+		}
+		const item: Attachment = { name, size: 0, data: "", path };
+		this.attachments.push(item);
+		this.touchDraft();
+		return mentionOf(item);
+	}
+
+	/** Take a path away again, and its name out of the text. */
+	removePath(item: Attachment): void {
+		const segs = splitNamed(this.draft, this.attachments);
+		this.draft = segs.map((seg, i) => (seg.path === item.path ? "" : i && segs[i - 1].path === item.path ? seg.text.replace(/^ /, "") : seg.text)).join("");
+		this.attachments = this.attachments.filter((a) => a !== item);
+		this.touchDraft();
+	}
+
+	/** A text of this draft with its short names written out as the paths they stand for. */
+	withPaths(text: string): string {
+		return splitNamed(text, this.attachments).map((seg) => (seg.path ? pathMention(seg.path) : seg.text)).join("");
+	}
+
+	/** The text to send: paths written out, and those it does not name at its end. They are no attachments from here on. */
+	takePaths(text: string): string {
+		const named = new Set(splitNamed(text, this.attachments).flatMap((seg) => seg.path ?? []));
+		const rest = this.attachments.flatMap((a) => (a.path && !named.has(a.path) ? [pathMention(a.path)] : []));
+		const whole = [this.withPaths(text), rest.join(" ")].filter((s) => s.trim()).join(" ");
+		this.attachments = this.attachments.filter((a) => !a.path);
+		return whole;
+	}
+
+	/** Paths written out in the draft (a message taken back, an earlier input) become short names with their chips again. */
+	foldPaths(): boolean {
+		const segs = splitPaths(this.draft);
+		if (!segs.some((seg) => seg.path)) return false;
+		this.draft = segs.map((seg) => (seg.path ? this.addPath(seg.path) : seg.text)).join("");
+		this.touchDraft();
+		return true;
+	}
+
+	/** Insert an `@` reference (an attached file's, a path's) at the caret (or end) with single-space boundaries, returning the new caret position. */
+	insertMention(token: string, start = this.draft.length, end = start): number {
 		const from = Math.max(0, Math.min(start, this.draft.length));
 		const to = Math.max(from, Math.min(end, this.draft.length));
 		let before = this.draft.slice(0, from);
 		const after = this.draft.slice(to);
 		// Replacing a lone `@` just typed before clicking avoids `@ @foo.png`.
 		if (/(?:^|\s)@$/.test(before)) before = before.slice(0, -1);
-		const token = attachmentMention(name);
 		const lead = before && !/\s$/.test(before) ? " " : "";
 		const trail = after && /^\s/.test(after) ? "" : " ";
 		this.draft = `${before}${lead}${token}${trail}${after}`;
@@ -871,7 +924,7 @@ const draftOf = (tab: Tab): WindowDraft | undefined =>
 	tab.draft.trim() || tab.attachments.length || tab.quotes.length || tab.references.length
 		? {
 				draft: tab.draft,
-				attachments: tab.attachments.map((a) => ({ name: a.name, size: a.size, data: a.data, ...(a.preview ? { preview: a.preview } : {}) })),
+				attachments: tab.attachments.map((a) => ({ name: a.name, size: a.size, data: a.data, ...(a.preview ? { preview: a.preview } : {}), ...(a.path ? { path: a.path } : {}) })),
 				...(tab.quotes.length ? { quotes: tab.quotes.map((q) => ({ ...q })) } : {}),
 				...(tab.references.length ? { references: tab.references.map((r) => ({ ...r })) } : {}),
 			}
@@ -10137,6 +10190,7 @@ export class Store extends Model {
 			await this.sendPeerChat(tab, raw);
 			return;
 		}
+		if (!alone) raw = tab.takePaths(raw);
 		const typed0 = raw.trim();
 		const qState = alone ? undefined : this.activeQuestionDraft(tab);
 		const answeredText = qState
@@ -10201,7 +10255,7 @@ export class Store extends Model {
 			const titleKey = `${tab.agent}:${tab.session}`;
 			const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
 			const setTitle = Boolean(loopTyped && !conv?.name && !conv?.topic && !this.titles.has(titleKey));
-			if (setTitle) this.titles.set(titleKey, short(oneLine(loopTyped), 48));
+			if (setTitle) this.titles.set(titleKey, short(oneLine(pathNames(loopTyped)), 48));
 			tab.touch();
 			this.touch();
 			try {
@@ -10830,7 +10884,7 @@ export class Store extends Model {
 		const titleKey = `${tab.agent}:${tab.session}`;
 		const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
 		const setTitle = Boolean(text && !conv?.name && !conv?.topic && !this.titles.has(titleKey));
-		if (setTitle) this.titles.set(titleKey, short(oneLine(text), 48));
+		if (setTitle) this.titles.set(titleKey, short(oneLine(pathNames(text)), 48));
 		tab.touch();
 		this.touch();
 		try {

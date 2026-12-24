@@ -445,6 +445,55 @@ export interface LinkSegment {
 	text: string;
 	href?: string;
 	mention?: boolean;
+	/** The path this run names (`pathMention`); a folder's ends in a separator. */
+	path?: string;
+}
+
+const PATH_MENTION = /(?<=^|[\s([{])@"((?:\/|[A-Za-z]:[\\/]|\\\\)[^"\n]*)"/g;
+
+/**
+ * A file or folder of this computer as it is written into a message: `@"/Users/me/My files/"`. Always in quotes, so
+ * that what is typed after it never runs into the path. A folder ends in a separator. A name that holds a quote or
+ * a line break is written as it is, and not drawn as a chip.
+ */
+export const pathMention = (path: string): string => (/["\n]/.test(path) ? path : `@"${path}"`);
+
+/** A folder's path with the separator at its end that marks it as one. */
+export const folderPath = (path: string): string => (isFolderPath(path) ? path : path + (/^[A-Za-z]:\\|^\\\\/.test(path) ? "\\" : "/"));
+export const isFolderPath = (path = ""): boolean => /[\\/]$/.test(path);
+
+/** A message in one line of a list or a heading: its paths by their names alone. */
+export const pathNames = (text: string): string => splitPaths(text).map((seg) => (seg.path ? baseName(seg.path) : seg.text)).join("");
+
+/** Splits a draft into literal runs and the paths it names by their short names, `@My files` (`Tab.addPath`). */
+export function splitNamed(text: string, named: Array<{ name: string; path?: string }>): LinkSegment[] {
+	const paths = new Map(named.flatMap((n) => (n.path ? [[n.name, n.path] as const] : [])));
+	if (!paths.size || !text.includes("@")) return [{ text }];
+	// The longest first: `@site` is also how `@site old` begins.
+	const names = [...paths.keys()].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+	const out: LinkSegment[] = [];
+	let last = 0;
+	for (const m of text.matchAll(new RegExp(`(?<=^|[\\s([{])@(${names.join("|")})(?![\\p{L}\\p{N}_/\\\\-]|\\.[\\p{L}\\p{N}])`, "gu"))) {
+		if (m.index > last) out.push({ text: text.slice(last, m.index) });
+		out.push({ text: m[0], path: paths.get(m[1]) });
+		last = m.index + m[0].length;
+	}
+	if (last < text.length) out.push({ text: text.slice(last) });
+	return out.length ? out : [{ text }];
+}
+
+/** Splits a message into literal runs and the paths named in it (`pathMention`). */
+export function splitPaths(text: string): LinkSegment[] {
+	if (!text.includes('@"')) return [{ text }];
+	const out: LinkSegment[] = [];
+	let last = 0;
+	for (const m of text.matchAll(PATH_MENTION)) {
+		if (m.index > last) out.push({ text: text.slice(last, m.index) });
+		out.push({ text: m[0], path: m[1] });
+		last = m.index + m[0].length;
+	}
+	if (last < text.length) out.push({ text: text.slice(last) });
+	return out.length ? out : [{ text }];
 }
 
 const countChar = (s: string, ch: string) => {
@@ -519,8 +568,12 @@ export function splitMentions(text: string): LinkSegment[] {
 	return out.length ? out : [{ text }];
 }
 
-/** Splits plain text into literal runs, clickable `http(s)://` links, and `@handle` mentions. */
+/** Splits plain text into literal runs, paths, clickable `http(s)://` links, and `@handle` mentions. */
 export function splitLinksAndMentions(text: string): LinkSegment[] {
+	return splitPaths(text).flatMap((seg) => (seg.path ? [seg] : linksAndMentions(seg.text)));
+}
+
+function linksAndMentions(text: string): LinkSegment[] {
 	const links = splitLinks(text);
 	if (!text.includes("@")) return links;
 	const out: LinkSegment[] = [];
