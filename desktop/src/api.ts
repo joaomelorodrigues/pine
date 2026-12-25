@@ -1499,7 +1499,7 @@ export const api = {
 	updateExtension: (source: string, agent?: string, check?: boolean) => post<{ from: string | null; to: string | null; source: string | null; updated: boolean }>("/extensions/update", { source, agent, check }),
 	skills: (peer?: string) => get<Skill[]>(`${peerRoot(peer)}/skills`),
 	addSkill: (body: { name: string; description: string; instructions: string; agent?: string }) => post<{ name: string; dir: string; replaced: boolean }>("/skills", body),
-	removeSkill: (name: string, agent?: string, session?: string) => post<{ removed: boolean }>("/skills/remove", { name, agent, session }),
+	removeSkill: (name: string, agent?: string, session?: string) => post<{ removed: boolean; trashed?: boolean }>("/skills/remove", { name, agent, session }),
 	/** The skill folders agents keep themselves. An older pine has no such call. */
 	skillFolders: () => get<SkillFolder[]>("/skills/folders"),
 	addSkillFolder: (agent: string, folder: string) => post<{ agent: string; dir: string; skills: string[]; unread: number }>("/skills/folder", { agent, folder }),
