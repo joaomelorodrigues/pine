@@ -8,6 +8,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.FutureTask
+import kotlin.concurrent.thread
 
 /** The most characters of one text the watch is sent, and of all the messages of a chat together. */
 private const val TEXT = 2_000
@@ -40,9 +42,10 @@ class WatchDesk(
 	}
 
 	private fun home(): JSONObject {
-		val busy = objects(get("/tasks?status=running&limit=100")).map { it.optString("agent") }.toSet()
+		val (all, running, open, asked) = together("/agents", "/tasks?status=running&limit=100", "/approvals", "/questions?status=open&limit=20")
+		val busy = objects(running).map { it.optString("agent") }.toSet()
 		// The main agent first, as the app lists them.
-		val agents = objects(get("/agents")).sortedByDescending { it.optBoolean("main", false) }.mapNotNull { a ->
+		val agents = objects(all).sortedByDescending { it.optBoolean("main", false) }.mapNotNull { a ->
 			val id = a.text("id") ?: return@mapNotNull null
 			JSONObject().put("id", id).put("busy", id in busy).also { out ->
 				a.text("color")?.let { out.put("color", it) }
@@ -50,8 +53,8 @@ class WatchDesk(
 				(a.text("initials") ?: if (a.optBoolean("main", false)) null else id.take(1).uppercase())?.let { out.put("initials", it) }
 			}
 		}
-		val approvals = objects(get("/approvals")).mapNotNull(::approval)
-		val questions = objects(get("/questions?status=open&limit=20")).mapNotNull(::question)
+		val approvals = objects(open).mapNotNull(::approval)
+		val questions = objects(asked).mapNotNull(::question)
 		return JSONObject().put("agents", JSONArray(agents)).put("asks", JSONArray(approvals + questions))
 	}
 
@@ -93,7 +96,7 @@ class WatchDesk(
 	}
 
 	/** An agent's chats, the newest first: never one of outsiders, or put away. */
-	private fun chatsOf(agent: String): List<JSONObject> = objects(get("/agents/${part(agent)}/sessions"))
+	private fun chatsOf(agent: String, listed: Any = get(chatsUrl(agent))): List<JSONObject> = objects(listed)
 		.filter { c -> c.text("session").let { it != null && !it.endsWith(OUTSIDE) } && !c.has("archived") }
 		.sortedByDescending { it.optLong("last") }
 
@@ -105,7 +108,10 @@ class WatchDesk(
 
 	/** A chat's latest messages: the one named, else the agent's latest, else (`session` left out) none yet. */
 	private fun chat(agent: String, named: String?): JSONObject {
-		val chats = chatsOf(agent)
+		fun said(session: String) = "/tasks?agent=${part(agent)}&session=${part(session)}&limit=$MESSAGES"
+		// Side by side where the chat is known already.
+		val both = named?.let { together(chatsUrl(agent), said(it)) }
+		val chats = both?.let { chatsOf(agent, it[0]) } ?: chatsOf(agent)
 		val at = if (named != null) chats.find { it.text("session") == named } else chats.firstOrNull()
 		val session = named ?: at?.text("session") ?: return JSONObject().put("title", "").put("busy", false).put("messages", JSONArray())
 		val found = JSONObject().put("session", session).put("title", titleOf(at))
@@ -119,7 +125,7 @@ class WatchDesk(
 			left -= size(shown)
 			out.add(JSONObject().put("id", "$task-$who").put("who", who).put("text", shown))
 		}
-		for (t in objects(get("/tasks?agent=${part(agent)}&session=${part(session)}&limit=$MESSAGES"))) {
+		for (t in objects(both?.get(1) ?: get(said(session)))) {
 			val id = t.optLong("id")
 			when (t.text("status")) {
 				// A message that went into work under way has no answer of its own.
@@ -156,6 +162,12 @@ class WatchDesk(
 	}
 
 	private fun get(url: String): Any = done(call("GET", url, null))
+
+	/** Several at once: the way to the computer is long, and each waits for its own answer only. */
+	private fun together(vararg urls: String): List<Any> =
+		urls.map { url -> FutureTask { call("GET", url, null) }.also { thread(isDaemon = true, name = "pine-watch-call", block = it::run) } }.map { done(it.get()) }
+
+	private fun chatsUrl(agent: String) = "/agents/${part(agent)}/sessions"
 	private fun post(url: String, body: JSONObject): Any = done(call("POST", url, body))
 
 	private fun done(r: CallResult): Any {

@@ -8,6 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /** Where the plugin keeps what is not secret (the app's SharedPreferences): text by name, none to remove. */
@@ -290,7 +291,22 @@ class Pines(
 	}
 
 	/** One call of the control API to the pine in use (503 before there is one). */
-	fun call(method: String, url: String, body: Any?): CallResult = callDaemon(daemon(), method, url, body)
+	fun call(method: String, url: String, body: Any?): CallResult {
+		val service = daemon()
+		val result = callDaemon(service, method, url, body)
+		heard = if (service != null && result.status != 0) service to System.nanoTime() else null
+		return result
+	}
+
+	/** The pine that answered last, and when: `reach` need not ask it again at once. Null after a call that got no answer. */
+	@Volatile
+	private var heard: Pair<RemoteService, Long>? = null
+
+	/** Whether the last call got an answer. */
+	val hears: Boolean get() = heard != null
+	private val checking = AtomicBoolean()
+	@Volatile
+	private var checks = 0
 
 	/** A picture, video or sound of the pine in use, under `mediaFromDaemon`'s rules. */
 	fun media(method: String, path: String, search: String, range: String? = null): MediaAnswer = mediaFromDaemon(daemon(), method, path, search, range)
@@ -348,21 +364,29 @@ class Pines(
 	fun reach(ms: Long): String? {
 		if (!synchronized(lock) { begun }) ready()
 		val end = System.nanoTime() + ms * 1_000_000
-		var checked = false
+		val before = checks
 		while (true) {
 			// Asked, not read from the state: that stays "ready" while a lost link is made again quietly.
-			daemon()?.let { if (it.isOpen && answers(it)) return null }
+			daemon()?.let { service ->
+				val lately = heard?.let { (who, at) -> who === service && System.nanoTime() - at < HEARD_NS } ?: false
+				if (service.isOpen && (lately || answers(service))) return null
+			}
 			val now = synchronized(lock) { JSONObject(state.toString()) }
 			val status = now.optString("status")
-			if (status == "error" && (checked || use == null) && !now.optBoolean("passing", false)) {
+			if (status == "error" && (checks != before || use == null) && !now.optBoolean("passing", false)) {
 				return if (hosts.isEmpty()) "Open Pine on your phone and pair it with your computer." else if (use == null) "Open Pine on your phone and choose a computer." else now.optString("message")
 			}
 			if (System.nanoTime() > end) return "Your computer cannot be reached. Check that it is on and that Pine runs there."
-			if (status != "starting") {
-				check()
-				checked = true
+			// Beside this wait, which has an end of its own, and once for all who wait: a second check would undo the first one's connection.
+			if (status != "starting" && checking.compareAndSet(false, true)) thread(isDaemon = true, name = "pine-reach") {
+				try {
+					check()
+				} finally {
+					checks++
+					checking.set(false)
+				}
 			}
-			Thread.sleep(200)
+			Thread.sleep(100)
 		}
 	}
 
@@ -511,6 +535,8 @@ class Pines(
 		const val PAIRED_ENTRIES = "paired"
 		/** Failed attempts to connect again before a ready page is told what is wrong (as web/src/host.ts's QUIET_TRIES). */
 		const val QUIET_TRIES = 3
+		/** How long an answer says that the link stands. */
+		const val HEARD_NS = 10_000_000_000L
 
 		fun starting(host: String) = JSONObject().put("status", "starting").put("host", host)
 

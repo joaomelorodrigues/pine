@@ -58,10 +58,14 @@ public struct WatchDesk: Sendable {
 	}
 
 	private func home() async throws -> [String: Any] {
-		let busy = Set(objects(try await get("/tasks?status=running&limit=100")).compactMap { text($0, "agent") })
+		async let all = call("GET", "/agents", nil)
+		async let running = call("GET", "/tasks?status=running&limit=100", nil)
+		async let open = call("GET", "/approvals", nil)
+		async let asked = call("GET", "/questions?status=open&limit=20", nil)
+		let busy = Set(objects(try done(await running)).compactMap { text($0, "agent") })
 		// The main agent first, as the app lists them.
 		func rank(_ a: [String: Any]) -> Int { truth(a["main"]) == true ? 0 : 1 }
-		let ranked = objects(try await get("/agents")).enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
+		let ranked = objects(try done(await all)).enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
 		let agents = ranked.compactMap { _, a -> [String: Any]? in
 			guard let id = text(a, "id") else { return nil }
 			var out: [String: Any] = ["id": id, "busy": busy.contains(id)]
@@ -70,8 +74,8 @@ public struct WatchDesk: Sendable {
 			if let color = text(a, "color") { out["color"] = color }
 			return out
 		}
-		let approvals = objects(try await get("/approvals")).compactMap(approval)
-		let questions = objects(try await get("/questions?status=open&limit=20")).compactMap(question)
+		let approvals = objects(try done(await open)).compactMap(approval)
+		let questions = objects(try done(await asked)).compactMap(question)
 		return ["agents": agents, "asks": approvals + questions]
 	}
 

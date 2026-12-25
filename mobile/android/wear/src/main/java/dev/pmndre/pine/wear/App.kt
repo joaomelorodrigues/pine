@@ -106,12 +106,13 @@ fun App(pine: Pine) = MaterialTheme(colorScheme = Colors) {
 }
 
 /** What the phone last answered, and what went wrong since. */
-private class Live<T>(val value: T?, val trouble: String?, val again: () -> Unit)
+private class Live<T>(val value: T?, /** From before: the answer is on its way. */ val old: Boolean, val trouble: String?, val again: () -> Unit)
 
-/** Asks while the screen is in front, again after `every` (ms); what was read stays while a later try fails. */
+/** Asks while the screen is in front, again after `every` (ms); what was read stays while a later try fails. `last` is shown until the first answer. */
 @Composable
-private fun <T> live(key: Any?, every: (T?) -> Long, read: suspend () -> T): Live<T> {
-	var value by remember(key) { mutableStateOf<T?>(null) }
+private fun <T> live(key: Any?, every: (T?) -> Long, last: () -> T?, read: suspend () -> T): Live<T> {
+	var value by remember(key) { mutableStateOf(last()) }
+	var old by remember(key) { mutableStateOf(true) }
 	var trouble by remember(key) { mutableStateOf<String?>(null) }
 	var round by remember { mutableIntStateOf(0) }
 	val owner = LocalLifecycleOwner.current
@@ -120,6 +121,7 @@ private fun <T> live(key: Any?, every: (T?) -> Long, read: suspend () -> T): Liv
 			while (true) {
 				try {
 					value = read()
+					old = false
 					trouble = null
 				} catch (e: Trouble) {
 					trouble = e.message
@@ -128,7 +130,7 @@ private fun <T> live(key: Any?, every: (T?) -> Long, read: suspend () -> T): Liv
 			}
 		}
 	}
-	return Live(value, trouble) { trouble = null; round++ }
+	return Live(value, old, trouble) { trouble = null; round++ }
 }
 
 @Composable
@@ -146,13 +148,18 @@ private fun Waiting(of: Live<*>) = Box(Modifier.fillMaxSize().padding(24.dp), Al
 	}
 }
 
+/** At the end, where its going moves nothing under the owner's finger. */
+private fun ScalingLazyListScope.updating(of: Live<*>) {
+	if (of.old && of.trouble == null) item { Text("Updating…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+}
+
 private fun ScalingLazyListScope.trouble(text: String?) {
 	if (text != null) item { Text(text, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall) }
 }
 
 @Composable
 private fun HomeScreen(pine: Pine, onAsk: (Ask) -> Unit, onAgent: (String) -> Unit) {
-	val home = live(Unit, { 10_000 }) { pine.home() }
+	val home = live(Unit, { 10_000 }, { pine.last("home")?.let(::homeOf) }) { pine.home() }
 	val now = home.value ?: return Waiting(home)
 	Page {
 		item { ListHeader { Text(if (now.asks.isEmpty()) "Agents" else "Needs you") } }
@@ -171,13 +178,14 @@ private fun HomeScreen(pine: Pine, onAsk: (Ask) -> Unit, onAgent: (String) -> Un
 				secondaryLabel = if (agent.busy) { { Text("Working") } } else null,
 			) { Text(agent.id, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 		}
+		updating(home)
 	}
 }
 
 /** An agent's chats, to open another one, or (null) a new one. */
 @Composable
 private fun ChatsScreen(pine: Pine, agent: String, open: (String?) -> Unit) {
-	val chats = live(agent, { 10_000 }) { pine.chats(agent) }
+	val chats = live(agent, { 10_000 }, { pine.last("chats", "agent" to agent)?.let(::chatsOf) }) { pine.chats(agent) }
 	val now = chats.value ?: return Waiting(chats)
 	Page {
 		item { ListHeader { Text(agent, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
@@ -205,7 +213,7 @@ private fun ChatScreen(pine: Pine, agent: String) {
 		BackHandler { picking = false }
 		return ChatsScreen(pine, agent) { session = it; fresh = it == null; picked++; picking = false }
 	}
-	val talk = live(picked to fresh, { if (it?.busy == true) 3_000 else 10_000 }) {
+	val talk = live(picked to fresh, { if (it?.busy == true) 3_000 else 10_000 }, { if (fresh) null else pine.last("chat", "agent" to agent, "session" to session)?.let(::talkOf) }) {
 		if (fresh) Talk(null, "New chat", false, emptyList()) else pine.chat(agent, session).also { session = it.session }
 	}
 	val now = talk.value ?: return Waiting(talk)
@@ -226,6 +234,7 @@ private fun ChatScreen(pine: Pine, agent: String) {
 			trouble(talk.trouble)
 			item { button() }
 			item { FilledTonalButton(onClick = { picking = true }, modifier = Modifier.fillMaxWidth()) { Middle("Chats") } }
+			updating(talk)
 		}
 	}
 }
