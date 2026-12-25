@@ -425,7 +425,7 @@
 			packageReferences = (
 				D4C12C0A2AAA248700AAC8A2 /* XCLocalSwiftPackageReference "CapApp-SPM" */,
 				A0B6C0DE0000000000000015 /* XCLocalSwiftPackageReference "../../ios-core" */,
-				A0B6C0DE00000000000000B6 /* XCRemoteSwiftPackageReference "sherpa-onnx" */,
+				A0B6C0DE00000000000000B6 /* XCLocalSwiftPackageReference "../../ios-sherpa" */,
 			);
 			productRefGroup = 504EC3051FED79650016851F /* Products */;
 			projectDirPath = "";
@@ -1000,18 +1000,11 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "../../ios-core";
 		};
-/* End XCLocalSwiftPackageReference section */
-
-/* Begin XCRemoteSwiftPackageReference section */
-		A0B6C0DE00000000000000B6 /* XCRemoteSwiftPackageReference "sherpa-onnx" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/k2-fsa/sherpa-onnx";
-			requirement = {
-				kind = exactVersion;
-				version = 2.0.4;
-			};
+		A0B6C0DE00000000000000B6 /* XCLocalSwiftPackageReference "../../ios-sherpa" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../../ios-sherpa";
 		};
-/* End XCRemoteSwiftPackageReference section */
+/* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		4D22ABE82AF431CB00220026 /* CapApp-SPM */ = {
@@ -1026,7 +1019,7 @@
 		};
 		A0B6C0DE00000000000000B7 /* sherpa-onnx */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A0B6C0DE00000000000000B6 /* XCRemoteSwiftPackageReference "sherpa-onnx" */;
+			package = A0B6C0DE00000000000000B6 /* XCLocalSwiftPackageReference "../../ios-sherpa" */;
 			productName = "sherpa-onnx";
 		};
 /* End XCSwiftPackageProductDependency section */

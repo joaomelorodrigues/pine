@@ -1,5 +1,5 @@
 {
-  "originHash" : "d3dc4d8af8a41a6e40c71bd617f623ecb7f15c21d37790aa9393801a4b2b4bd8",
+  "originHash" : "c183001ebfe2dcdbf9217345ffbd07e51c07a33336b3d919e8196ab925efcd5d",
   "pins" : [
     {
       "identity" : "capacitor-swift-pm",
@@ -20,30 +20,12 @@
       }
     },
     {
-      "identity" : "onnxruntime-libs",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/csukuangfj/onnxruntime-libs",
-      "state" : {
-        "revision" : "8ebc5ebf92190903c274a7621ba4c96a732335ec",
-        "version" : "1.28.2"
-      }
-    },
-    {
       "identity" : "openssl-package",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/krzyzanowskim/OpenSSL-Package.git",
       "state" : {
         "revision" : "4ac3f9a68731cb3cf736a591814bad9a7a2008c8",
         "version" : "3.6.5000"
-      }
-    },
-    {
-      "identity" : "sherpa-onnx",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/k2-fsa/sherpa-onnx",
-      "state" : {
-        "revision" : "4d40f91e0ddedf4bc7937aee5a2ca5862785a745",
-        "version" : "2.0.4"
       }
     },
     {
