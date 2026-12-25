@@ -431,6 +431,7 @@ class ChannelStream extends Duplex {
 	#onGone: () => void;
 	#waiting: (() => void) | undefined;
 	#over = false;
+	#gathering = false;
 
 	constructor(dc: DataChannel, onGone: () => void) {
 		super({ allowHalfOpen: false });
@@ -467,6 +468,33 @@ class ChannelStream extends Duplex {
 	}
 
 	override _read() {}
+
+	/**
+	 * What is written in one turn of the event loop goes out together (`_writev`). ssh2 writes a packet in
+	 * three parts, and a message each sent them as three datagrams back to back: some home routers drop
+	 * about half of such a run between two devices on their Wi-Fi, and each loss costs a quarter of a second.
+	 */
+	override write(...args: any[]): boolean {
+		if (!this.#gathering && !this.#over) {
+			this.#gathering = true;
+			this.cork();
+			setImmediate(() => {
+				this.#gathering = false;
+				this.uncork();
+			});
+		}
+		return (super.write as (...args: any[]) => boolean)(...args);
+	}
+
+	/** What was written just before (SSH's goodbye) still goes out. */
+	override destroy(error?: Error): this {
+		if (this.#gathering) this.uncork();
+		return super.destroy(error);
+	}
+
+	override _writev(chunks: Array<{ chunk: Buffer; encoding: BufferEncoding }>, callback: (e?: Error | null) => void) {
+		this._write(Buffer.concat(chunks.map((c) => c.chunk)), "utf8", callback);
+	}
 
 	override _write(chunk: Buffer, _encoding: BufferEncoding, callback: (e?: Error | null) => void) {
 		let at = 0;
