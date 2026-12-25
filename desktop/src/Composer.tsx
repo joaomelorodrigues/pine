@@ -877,7 +877,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			const id = findId.current;
 			findTimer.current = setTimeout(async () => {
 				const [found, wsRes] = await Promise.all([
-					api.find(tab.agent, tab.session, query).catch(() => ({ files: [] as string[] })),
+					api.find(tab.agent, tab.session, query, tab.viewFolder).catch(() => ({ files: [] as string[] })),
 					api.designWorkspaces(tab.agent, tab.session).catch(() => ({ workspaces: [] as DesignWorkspaceInfo[] })),
 				]);
 				if (!wanted(id)) return;

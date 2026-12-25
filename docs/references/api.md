@@ -157,6 +157,7 @@ An agent's `question` stays open until you answer or cancel it: your next messag
 | `POST /agents/<id>/view/files` | `{ session?, op: "folder" \| "file" \| "rename" \| "copy" \| "move" \| "delete", … }` |
 | `POST /agents/<id>/view/write` | `{ session?, path, text }`: write text file up to **32 MB** inside the open folder/workspace (never pine home/code) |
 | `POST /agents/<id>/view/download` | `{ session?, paths }`: download one file or a ZIP archive |
+| `folder` on `/view/*` and `/image` | Except `turn`/`turndiff`: the folder chosen for a conversation nothing was said in yet, as a query or body field. Used only while the conversation has no folder of its own; `409` where the folder could not be opened for the agent |
 | `GET /home/tree?path=`, `/home/file?path=&max=` | Read pine's home (folders first; default **256 KB**, `&max=` up to **32 MB**; secret files return `secret: true` without text) |
 | `GET /home/media?path=` | Serve image/video/audio from pine's home (supports `Range`; `404` for secrets or non-media) |
 | `POST /home/write` | `{ path, text }`: save editable file in pine's home (up to **32 MB**; `409` if locked) |

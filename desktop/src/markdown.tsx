@@ -120,6 +120,8 @@ const DATA_IMAGE = /^data:image\/(png|jpeg|gif|webp);base64,/i;
 export interface Where {
 	agent: string;
 	session?: string;
+	/** The folder of a conversation that is still a draft (`Tab.viewFolder`), for the pictures of a file shown beside it. */
+	folder?: string;
 	/** A name for this answer that stays the same while the page lives: a sound of it that plays is found again by it. */
 	id?: string;
 	/** On an answer that arrived while the owner was looking at its conversation: its first sound plays by itself, once. */
@@ -516,8 +518,8 @@ function Picture({ src, alt, node }: React.ComponentProps<"img"> & ExtraProps) {
 			// as written
 		}
 		// Where in the answer it stands tells two sounds of one answer apart.
-		const sound = kind === "audio" ? { id: where.id && `${where.id}:${node?.position?.start.offset ?? file}`, name: baseName(file), bytes: async () => (await api.workspaceSound(where.agent, file, where.session)).buffer, auto: where.arrived } : undefined;
-		if (kind) return <Player kind={kind} src={media.workspace(where.agent, file, where.session)} alt={words} sound={sound} />;
+		const sound = kind === "audio" ? { id: where.id && `${where.id}:${node?.position?.start.offset ?? file}`, name: baseName(file), bytes: async () => (await api.workspaceSound(where.agent, file, where.session, where.folder)).buffer, auto: where.arrived } : undefined;
+		if (kind) return <Player kind={kind} src={media.workspace(where.agent, file, where.session, where.folder)} alt={words} sound={sound} />;
 	}
 	return <>{words || url}</>;
 }
@@ -762,8 +764,8 @@ const AnswerMarkdown = memo(function AnswerMarkdown({ code, language, file, inco
 	const lines = useCodeLines(code, language, incomplete);
 	// Drop `arrived` so audio inside a previewed markdown fence never auto-plays.
 	const previewWhere = useMemo(
-		() => (where ? { agent: where.agent, session: where.session, id: where.id } : undefined),
-		[where?.agent, where?.session, where?.id],
+		() => (where ? { agent: where.agent, session: where.session, folder: where.folder, id: where.id } : undefined),
+		[where?.agent, where?.session, where?.folder, where?.id],
 	);
 	const renderPreview = useCallback(
 		() => (
@@ -1033,6 +1035,7 @@ export const Markdown = memo(
 		a.follow === b.follow &&
 		a.where?.agent === b.where?.agent &&
 		a.where?.session === b.where?.session &&
+		a.where?.folder === b.where?.folder &&
 		a.where?.id === b.where?.id &&
 		a.where?.arrived === b.where?.arrived,
 );
