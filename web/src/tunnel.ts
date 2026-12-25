@@ -101,7 +101,17 @@ const hostHeader = (d: Daemon) => (d.host.includes(":") ? `[${d.host}]:${d.port}
 /** Control API calls have a fixed deadline. Transfers and the event stream may last longer, but
  * the daemon sends an event heartbeat every 20 seconds and times out idle streams after a minute. */
 export const CALL_MS = 30_000;
+/** Installing, asking again, or starting the sign-in of an ACP program: a download of hundreds of megabytes, then starting it. The daemon already stops a download at 10 minutes. */
+export const ACP_CALL_MS = 15 * 60_000;
 const IDLE_MS = 60_000;
+
+/** How long this control API call may wait. A caller that names a deadline keeps it. */
+export function callTimeoutMs(url: string, ms?: number): number {
+	if (ms !== undefined) return ms;
+	const path = url.split("?")[0] ?? url;
+	return path === "/acp/add" || path === "/acp/refresh" || path === "/acp/login" ? ACP_CALL_MS : CALL_MS;
+}
+
 export class NoAnswer extends Error {}
 
 type Request = { method: string; path: string; host: string; headers: Record<string, string>; body?: Uint8Array };
@@ -267,11 +277,11 @@ export function callError(e: unknown): { ok: false; status: 0; data: { error: st
 }
 
 /** One call of the control API in the owner's name, answered as desktop/electron/daemon.ts's `callDaemon` answers. */
-export async function callDaemon(daemon: Daemon | undefined, method: string, url: string, body?: unknown, ms = CALL_MS): Promise<{ ok: boolean; status: number; data: any }> {
+export async function callDaemon(daemon: Daemon | undefined, method: string, url: string, body?: unknown, ms?: number): Promise<{ ok: boolean; status: number; data: any }> {
 	if (!daemon) return { ok: false, status: 503, data: { error: "pine is not running yet" } };
 	if ((method !== "GET" && method !== "POST") || typeof url !== "string" || !daemonPath(url)) return { ok: false, status: 400, data: { error: "not a call of the control API" } };
 	try {
-		const { status, type, headers, bytes: raw } = await buffered(daemon, method, url, body, { deadlineMs: ms, acceptGzip: true });
+		const { status, type, headers, bytes: raw } = await buffered(daemon, method, url, body, { deadlineMs: callTimeoutMs(url, ms), acceptGzip: true });
 		return await decodeCallResponse(status, type, headers["content-encoding"], raw);
 	} catch (e) {
 		return callError(e);
