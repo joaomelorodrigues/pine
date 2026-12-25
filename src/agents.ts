@@ -7417,6 +7417,22 @@ export class AgentManager {
 		return trash ? { trash } : {};
 	}
 
+	/** The owner removes one skill of an agent's skill folder: its folder goes into pine's trash, or is deleted at once where the trash keeps nothing. */
+	async removeOwnSkill(agent: AgentConfig, dir: string): Promise<{ trashed: boolean }> {
+		const rules = cleanupOf(this.cfg, agent);
+		const workspace = realish(agent.workspace);
+		// Its parent resolved, its own name as it is: a skill that is a link is moved itself, not what it points to.
+		const rel = path.relative(workspace, path.join(realish(path.dirname(dir)), path.basename(dir))).split(path.sep).join("/");
+		const full = nameIn(workspace, rel);
+		const shielded = isProtected(rules.protect, rel) ?? holdsProtected(rules.protect, rel);
+		if (shielded) throw new Error(`"${shielded}" is protected in the cleanup settings of ${agent.id} and is never removed`);
+		const trashed = rules.trashDays > 0;
+		if (trashed) await toTrash(trashDir(this.cfg.home), agent.id, workspace, [full], { metaFile: trashMetaFile(this.cfg) });
+		else await removeAll(workspace, [full]);
+		this.log.info(`the skill ${rel} of ${agent.id}'s workspace was ${trashed ? "moved to pine's trash" : "deleted"} by its owner`);
+		return { trashed };
+	}
+
 	async stop(): Promise<void> {
 		this.shutdown.abort();
 		this.btw.stop();

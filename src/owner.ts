@@ -547,7 +547,15 @@ export class OwnerApi {
 			const found = (await allSkillsWithExtensions(cfg)).find((s) => s.name === body.name && (agent ? s.agent === agent.id && (session ? s.session === session : s.scope === "agent") : s.scope === "global"));
 			if (!found) throw new Refusal(404, `there is no skill "${String(body.name)}" ${agent ? `of ${agent.id}${session ? ` in the conversation ${session}` : ""}` : "for all agents"}`);
 			if (found.fromExtension) throw new Refusal(409, `"${found.name}" comes from the extension "${found.fromExtension}": remove that extension instead`);
-			if (found.own) throw new Refusal(409, `"${found.name}" is in a skill folder of ${found.agent} (${found.dir}), which the agent keeps itself as files: delete its folder there, or take the whole skill folder away`);
+			// One in a skill folder is files of the agent's workspace: its folder goes where those go, pine's trash.
+			if (found.own && found.agent) {
+				// A SKILL.md or a loose file at the top of the skill folder: the folder to remove would be the whole skill folder.
+				if (!found.folder || !isInside(realish(found.folder), realish(path.dirname(found.dir)))) throw new Refusal(409, `"${found.name}" lies at the top of the skill folder ${found.dir}, not in a folder of its own: delete its file there, or take the whole skill folder away`);
+				const owner = this.agent(found.agent);
+				const { trashed } = await conflict(manager.removeOwnSkill(owner, found.dir));
+				await manager.refreshSessions([owner.id]);
+				return { removed: true, trashed };
+			}
 			if (!found.managed) throw new Refusal(409, `"${found.name}" lies in a folder you named in the configuration (${found.dir}), and stays yours: take it out there`);
 			deleteSkill(found.dir, agent ? agent.dir : cfg.home);
 			await manager.refreshSessions(agent ? [agent.id] : undefined);
