@@ -559,6 +559,8 @@ export interface BrowserView {
 	inspect?(x: unknown, y: unknown): Promise<BrowserInspectResult | undefined>;
 	/** The owner's own window shows this browser from now on (or no longer). */
 	embed(on: boolean): void;
+	/** The agent finished its reply: close agent-opened tabs in Pine in Chrome and detach, leaving owner tabs untouched. */
+	release?(): Promise<void>;
 }
 
 /** A page's own words (a title, an address) for a line in the owner's window: one line, and not endless. */
@@ -785,6 +787,7 @@ export async function startViewDoor(view: BrowserView, file: string): Promise<{ 
 				return json({ element: (await view.inspect?.(b.x, b.y)) ?? null });
 			}
 			if (at === "POST /embed") return view.embed((await body(req)).on === true), json({ ok: true });
+			if (at === "POST /release") return await view.release?.(), json({ ok: true });
 			json({ error: "not found" }, 404);
 		} catch (e) {
 			json({ error: e instanceof Error ? e.message : String(e) }, 400);
@@ -842,6 +845,8 @@ export interface BrowserServer {
 	openInHost?(host: string, index: number, url: string): Promise<boolean>;
 	/** Tells the owner's own browser at `host` that the agent is done there: the tabs pine opened are closed, the owner's stay. */
 	bye?(host: string): Promise<void>;
+	/** Tabs currently attached in the owner's own browser for this room (read-only, never creates a tab). */
+	chromeTabs?(host: string): Promise<Array<{ title: string; url: string }> | undefined>;
 	/** Optional cache file and key for Playwright's `tools/list` so idle sessions never spawn `@playwright/mcp` until a browser tool is called. */
 	toolsCache?: ToolsCache;
 }
@@ -932,6 +937,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	let embedded = false;
 	/** The owner's hand was in the browser since the agent last looked. */
 	let shared = false;
+	/** Whether the agent has called any browser tool (other than browser_to_chrome itself) in the current Chrome session. */
+	let chromeUsed = false;
 	/** Whether the standalone headed window currently has the steering glow painted on it. */
 	let glowShown = false;
 	/** Whether the glow was masked for the in-flight screenshot and must be restored afterwards. */
@@ -972,6 +979,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		lastTabs = undefined;
 		seen = undefined;
 		shared = false;
+		chromeUsed = false;
 		glowShown = false;
 		maskedGlow = false;
 		navigating = undefined;
@@ -1125,6 +1133,9 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		if (ms && ms > 0) glowShown = true;
 		await ask("tools/call", { name: "browser_run_code_unsafe", arguments: { code: AGENT_GLOW.replace("__GLOW__", () => literal({ ms, mask })) } }, 5000).catch(() => {});
 	};
+	/** Read-only snapshot of tabs currently open in Pine in Chrome (never calls Playwright's ensureTab). */
+	const chromeLive = async (): Promise<Array<{ title: string; url: string }> | undefined> => (inChrome && hosted && io.chromeTabs ? io.chromeTabs(hosted).catch(() => undefined) : undefined);
+
 	/**
 	 * With a window, the owner uses the same browser. Before a call of the agent's, look whether
 	 * the tabs are still as the agent last saw them. If not, the agent is moved to the tab that
@@ -1134,6 +1145,24 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	const guarded = async (msg: any) => {
 		const startedChild = child;
 		try {
+			const toolName = String(msg.params?.name ?? "");
+			// If the owner already closed the Chrome tab group, clear local state before calling
+			// browser_tabs(list) — Playwright's ensureTab() would otherwise recreate an about:blank tab group.
+			const liveChrome = await chromeLive();
+			if (inFlight !== msg || child !== startedChild) return;
+			if (liveChrome !== undefined && liveChrome.length === 0) {
+				resetState();
+				if (toolName === "browser_close" || (toolName === "browser_tabs" && msg.params?.arguments?.action === "close")) {
+					if (!waiting.length) retireChild();
+					if (hosted) void io.bye?.(hosted).catch(() => {});
+					return answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: toolName === "browser_close" ? "No open page." : "No open tabs." }] } }, msg);
+				}
+				if (inChrome) chromeUsed = true;
+				return void forward(msg);
+			}
+			if (inChrome) chromeUsed = true;
+			// Never block browser_close on owner-tab changes.
+			if (toolName === "browser_close") return void forward(msg);
 			const now = seen ? await tabsNow(10_000) : undefined;
 			if (inFlight !== msg || child !== startedChild) return;
 			const front = now && seen ? changedTab(seen, now) : undefined;
@@ -1394,17 +1423,28 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			if (closed && !waiting.length) retireChild();
 			return answered(msg, current);
 		}
-		void tabsNow(10_000)
-			.then(async (tabs) => {
-				if (headed && !hosted) {
-					if (maskedGlow) ((maskedGlow = false), await paintGlow(null, false));
-					else if (!msg.result?.isError && isBrowserSteering(current.params) && page !== undefined) await paintGlow(GLOW_MS, null);
+		const after = async () => {
+			// If the last Chrome tab was just closed (by browser_tabs close or by the owner),
+			// do not call tabsNow() — Playwright's ensureTab() would immediately recreate the tab group.
+			if (inChrome) {
+				const liveChrome = await chromeLive();
+				if (liveChrome !== undefined && liveChrome.length === 0) {
+					resetState();
+					if (!waiting.length) retireChild();
+					return;
 				}
-				// A tab that came or changed while the agent only looked was not its doing, and it was not told (the owner's
-				// hand, between this server's look before the call and the call): what it has seen stays, and its next call is told.
-				const unseen = looksOnly(current.params) && !current.notice && seen !== undefined && tabs !== undefined && changedTab(seen, tabs) !== undefined;
-				if (!unseen) seen = tabs;
-			})
+			}
+			const tabs = await tabsNow(10_000);
+			if (headed && !hosted) {
+				if (maskedGlow) ((maskedGlow = false), await paintGlow(null, false));
+				else if (!msg.result?.isError && isBrowserSteering(current.params) && page !== undefined) await paintGlow(GLOW_MS, null);
+			}
+			// A tab that came or changed while the agent only looked was not its doing, and it was not told (the owner's
+			// hand, between this server's look before the call and the call): what it has seen stays, and its next call is told.
+			const unseen = looksOnly(current.params) && !current.notice && seen !== undefined && tabs !== undefined && changedTab(seen, tabs) !== undefined;
+			if (!unseen) seen = tabs;
+		};
+		void after()
 			.catch(() => {})
 			.finally(() => answered(msg, current));
 	};
@@ -1458,7 +1498,34 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	let stating: Promise<ViewState> | undefined;
 	const view: BrowserView = {
 		embed: (on) => void (embedded = on),
+		release: () =>
+			between(async () => {
+				if (!inChrome || !hosted || (page === undefined && !chromeUsed)) return;
+				const left = hosted;
+				resetState();
+				retireChild();
+				await io.bye?.(left).catch(() => {});
+			}),
 		state: () => {
+			if (inChrome) {
+				if (page === undefined || !child) return Promise.resolve(pack(undefined));
+				if (!io.chromeTabs || !hosted) return Promise.resolve(pack(lastTabs ?? { tabs: [{ title: "", url: page }], current: 0 }));
+				if (stating) return stating;
+				// Never call browser_tabs(list) via Playwright for Pine in Chrome: if the owner closed the
+				// tab group, Playwright's ensureTab() would recreate it immediately with about:blank.
+				return (stating = chromeLive()
+					.then((live) => {
+						if (live !== undefined && live.length === 0) {
+							if (inFlight === undefined && waiting.length === 0) {
+								resetState();
+								retireChild();
+							}
+							return pack(undefined);
+						}
+						return pack(live ? { tabs: live, current: Math.min(lastTabs?.current ?? 0, Math.max(0, live.length - 1)) } : lastTabs);
+					})
+					.finally(() => (stating = undefined)));
+			}
 			if (page === undefined || !child) return Promise.resolve(pack(undefined));
 			if (stating) return stating;
 			// Never queue periodic polls behind an in-flight call or restart, and coalesce concurrent polls into one:
@@ -1493,7 +1560,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				// The app's own browser has the panel's size already: nothing is laid out for a picture.
 				const ops = cleanOps(given).filter((op) => !(hosted && op.do === "size"));
 				// In their own browser the owner's hand is on the page itself: none comes through a UI of pine's.
-				if (!child || inChrome || page === undefined || !ops.length) return where();
+				if (inChrome) return pack(lastTabs);
+				if (!child || page === undefined || !ops.length) return where();
 				// Looking is not touching: the pointer over the page, the wheel and the size of the room leave the agent's page where it was.
 				if (ops.some((op) => !["move", "wheel", "size"].includes(op.do))) await touch();
 				let error: string | undefined;
@@ -1655,6 +1723,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				wantChrome = false;
 				if (!inChrome) return say("The browser is pine's own already.");
 				const nextHost = await io.host?.();
+				const liveChrome = await chromeLive();
+				if (liveChrome !== undefined && liveChrome.length === 0) resetState();
 				if (!child && page === undefined) {
 					const left = hosted;
 					hosted = nextHost;
@@ -2042,6 +2112,14 @@ if (import.meta.main) {
 				}
 			: undefined,
 		bye: async (host) => void (await fetch(`${host.replace(/^ws:/, "http:")}/${encodeURIComponent(o.room!)}/bye`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000) })),
+		chromeTabs: o.room
+			? async (host) => {
+					const res = await fetch(`${host.replace(/^ws:/, "http:")}/${encodeURIComponent(o.room!)}/tabs`, { redirect: "error", signal: AbortSignal.timeout(5_000) });
+					if (!res.ok) return undefined;
+					const data = (await res.json().catch(() => undefined)) as { tabs?: Array<{ title?: string; url?: string }> } | undefined;
+					return Array.isArray(data?.tabs) ? data.tabs.map((t) => ({ title: String(t.title ?? ""), url: String(t.url ?? "") })) : undefined;
+				}
+			: undefined,
 	});
 	process.stdout.on("error", stop);
 	process.on("SIGTERM", stop);

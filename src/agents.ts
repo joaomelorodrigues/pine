@@ -7998,6 +7998,7 @@ export class AgentManager {
 				try {
 					live.session.clearQueue();
 				} catch {}
+				let hadPending = false;
 				if (!this.stopping) {
 					const parsed = parseSessionKey(task.session);
 					// Background events (no reply channel, not answering a question) that piled up while a turn
@@ -8036,6 +8037,7 @@ export class AgentManager {
 							tainted: g.items.find((x) => x.tainted)?.tainted,
 						};
 					}
+					hadPending = pending.length > 0;
 					for (const s of pending) {
 						try {
 							const requeued = this.submit({
@@ -8065,8 +8067,22 @@ export class AgentManager {
 				if (live.tainted) this.taints.set(task.id, live.tainted);
 				live.current = undefined;
 				live.lastUsed = Date.now();
-				if (live.ephemeral || live.stale || this.stopping) await this.dispose(live, live.ephemeral ? "end" : live.stale ? "keep" : "close");
-				else this.armIdle(live);
+				const releaseChrome =
+					!this.stopping &&
+					!hadPending &&
+					!live.leaf &&
+					live.trust === "owner" &&
+					this.views.has(live.perm) &&
+					this.goals.get(agent.id, live.key)?.status !== "active" &&
+					this.swarms.get(agent.id, live.key)?.status !== "active" &&
+					this.tasks.list({ agent: agent.id, session: live.key, status: "pending", limit: 1 }).length === 0;
+				if (live.ephemeral || live.stale || this.stopping) {
+					if (releaseChrome) await this.views.release(live.perm).catch(() => {});
+					await this.dispose(live, live.ephemeral ? "end" : live.stale ? "keep" : "close");
+				} else {
+					if (releaseChrome) void this.views.release(live.perm).catch(() => {});
+					this.armIdle(live);
+				}
 			}
 		}
 		if (status === "done") this.recordBgOutcome(agent.id, true);
