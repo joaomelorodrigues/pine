@@ -41,7 +41,7 @@ const cursorArchive = (system: string) => `https://downloads.cursor.com/lab/2026
 const CURSOR_PIN: Pin = {
 	version: "2026.12.23",
 	cmd: "./dist-package/cursor-agent",
-	args: ["acp"],
+	args: ["--trust", "acp"],
 	// Its sign-in is kept in a file of its home (the sandbox has no Keychain), and it prints the page to open.
 	env: { AGENT_CLI_CREDENTIAL_STORE: "file", NO_OPEN_BROWSER: "1" },
 	archives: {
