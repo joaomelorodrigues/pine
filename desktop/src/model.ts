@@ -622,6 +622,8 @@ export class Tab extends Model {
 	folder?: string;
 	/** Whether `folder` lies inside a git repository. */
 	repo?: boolean;
+	/** Protected-folder reason when `folder` requires bypass mode (e.g. pine's own code after a restart). */
+	folderNeedsBypass?: string;
 	workspace?: string;
 	/** The model chosen for this conversation alone, if any (otherwise the agent's default). */
 	model?: string;
@@ -2532,7 +2534,7 @@ export class Store extends Model {
 				await this.openTab(dest.agent, dest.session, true);
 				tab = this.tabs.find((t) => t.kind === "chat" && t.agent === dest.agent && t.session === dest.session);
 			} else {
-				tab = await this.openDraft({ agent: dest.agent, reuse: true });
+				tab = await this.openDraft({ agent: dest.agent, folder: "", reuse: true });
 			}
 			if (!tab || this.pendingShare !== share || this.loadEpoch !== epoch || !this.tabs.includes(tab)) return;
 			// Read first. Cancelling or replacing a share must not leave half a message in the draft.
@@ -7719,6 +7721,7 @@ export class Store extends Model {
 				if (stale()) return false;
 				tab.folder = opened.folder.folder;
 				tab.repo = opened.folder.repo;
+				tab.folderNeedsBypass = opened.folder.needsBypass;
 				tab.workspace = opened.folder.workspace;
 				learnHome(opened.folder.workspace);
 				tab.model = opened.model.override;
@@ -7767,6 +7770,7 @@ export class Store extends Model {
 			if (folder) {
 				tab.folder = folder.folder;
 				tab.repo = folder.repo;
+				tab.folderNeedsBypass = folder.needsBypass;
 				tab.workspace = folder.workspace;
 				learnHome(folder.workspace);
 			}
@@ -9022,10 +9026,10 @@ export class Store extends Model {
 			await this.openPeerChat(id);
 			return undefined;
 		}
-		const folder = opts.folder || undefined;
+		const loop = opts.loop;
+		const folder = loop === "board-task" ? undefined : opts.folder !== undefined ? (opts.folder || undefined) : this.folderFilter;
 		const worktree = opts.worktree;
 		const base = opts.base;
-		const loop = opts.loop;
 		const zone = opts.zone && opts.zone !== "archive" ? opts.zone : undefined;
 		if (opts.reuse !== false) {
 			const matches = (t: Tab): boolean => {
@@ -9218,7 +9222,8 @@ export class Store extends Model {
 		while (taken.has(name)) name = sessionName();
 		const key = `${agent}:${name}`;
 		this.bumpOwnFolder(key, 1);
-		let done: { folder?: string; repo?: boolean } | undefined;
+		let done: { folder?: string; repo?: boolean; needsBypass?: string } | undefined;
+		let switchedToBypass = false;
 		try {
 			done = await api.setFolder(agent, name, dir);
 		} catch (e) {
@@ -9228,6 +9233,7 @@ export class Store extends Model {
 				if (!ok) return;
 				const switched = await this.attempt(() => api.setMode(agent, "bypass", name, false));
 				if (!switched) return;
+				switchedToBypass = true;
 				this.bumpOwnFolder(key, 1);
 				done = await this.attempt(() => api.setFolder(agent, name, dir));
 				if (!done) {
@@ -9250,7 +9256,11 @@ export class Store extends Model {
 			? { folder: made.folder ?? done.folder, repo: true, worktree: { branch: made.branch, base: made.base ?? "", path: made.path, repo: made.repo ?? done.folder ?? dir } }
 			: { folder: done.folder, repo: done.repo };
 		await this.openTab(agent, name, true, true, seed, true);
-		if (made && this.active?.kind === "chat") this.active.note(worktreeNote(made));
+		if (this.active?.kind === "chat") {
+			this.active.folderNeedsBypass = done.needsBypass;
+			if (switchedToBypass) this.active.mode = "bypass";
+			if (made) this.active.note(worktreeNote(made));
+		}
 	}
 
 	/** A new conversation in a worktree: opens the unified lazy draft pre-filled with the active repo (or a chosen one) and worktree enabled. */
@@ -9328,7 +9338,7 @@ export class Store extends Model {
 				const worktree = tree?.worktree ? { branch: tree.worktree.branch, base: tree.worktree.base, path: tree.worktree.path, repo: tree.worktree.repo } : undefined;
 				for (const t of this.tabs)
 					if (t.kind === "chat" && t.agent === agent && t.session === session) {
-						if (folder) ((t.folder = folder.folder), (t.repo = folder.repo));
+						if (folder) ((t.folder = folder.folder), (t.repo = folder.repo), (t.folderNeedsBypass = folder.needsBypass));
 						if (tree) t.worktree = worktree;
 						if (t.folder || t.worktree) t.nudge = undefined;
 						t.codeTick++;
@@ -10136,6 +10146,7 @@ export class Store extends Model {
 							attachedFolder = true;
 							tab.folder = done.folder;
 							tab.repo = done.repo;
+							tab.folderNeedsBypass = done.needsBypass;
 							tab.codeTick++;
 						} catch (e) {
 							this.bumpOwnFolder(key, -1);
@@ -10341,6 +10352,22 @@ export class Store extends Model {
 			return;
 		}
 		const wasDraft = Boolean(tab.draftSetup);
+		const target = tab.replyTarget;
+		const isRoomOnly = target?.kind === "room";
+		// An existing conversation whose saved folder requires bypass (e.g. after a daemon restart reset bypass -> auto) asks before sending.
+		if (!wasDraft && !isRoomOnly && tab.folder && tab.folderNeedsBypass && this.modeOf(tab) !== "bypass") {
+			tab.starting = true;
+			tab.touch();
+			try {
+				const ok = await this.askBypassForFolder(tab.agent, tab.folder, tab.folderNeedsBypass);
+				if (!ok) return;
+				await this.setMode(tab, "bypass");
+				if (this.modeOf(tab) !== "bypass") return;
+			} finally {
+				tab.starting = false;
+				tab.touch();
+			}
+		}
 		const designRefs = alone ? [] : tab.designRefs.splice(0);
 		const designChipsList: SentDesignChip[] = [];
 		if (activeSelection) designChipsList.push(selectionToDesignChip(activeSelection, tab.design.workspace, tab.design.scope));
@@ -10361,8 +10388,6 @@ export class Store extends Model {
 			tab.touchDraft();
 		}
 		tab.suggestedReply = undefined;
-		const target = tab.replyTarget;
-		const isRoomOnly = target?.kind === "room";
 		// Sent while work goes on or waits for a slot, it waits below that work until its own turn starts (queued) or the work reads it (steered).
 		const waits = !isRoomOnly && (tab.busy || tab.isQueued) ? { waits: true as const } : {};
 		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
@@ -10704,7 +10729,7 @@ export class Store extends Model {
 		if (tab.kind !== "chat") return;
 		this.keepTab(tab);
 		if (tab.draftSetup) return this.setDraftFolder(tab, folder);
-		let r: { folder?: string; repo?: boolean } | undefined;
+		let r: { folder?: string; repo?: boolean; needsBypass?: string } | undefined;
 		try {
 			r = await api.setFolder(tab.agent, tab.session, folder);
 		} catch (e) {
@@ -10724,6 +10749,7 @@ export class Store extends Model {
 			if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) {
 				t.folder = r.folder;
 				t.repo = r.repo;
+				t.folderNeedsBypass = r.needsBypass;
 				if (r.folder) t.nudge = undefined;
 				t.codeTick++;
 			}

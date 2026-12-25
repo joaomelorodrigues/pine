@@ -34,14 +34,20 @@ import { AgentLabel, LensSection } from "./section.tsx";
  */
 export function AllNew() {
 	const s = store;
+	const folder = s.folderFilter;
+	const folderName = folder ? s.projectName(folder) : undefined;
 	return (
 		<StartWith
-			includePeers
-			render={<SidebarMenuButton data-lens-action="conversation" disabled={s.loadingWorkspace} className="w-8 flex-none" aria-label="New conversation" />}
-			label="New conversation with"
-			tooltip={(agent) => (agent ? `New conversation with ${agent}` : "New conversation: pick the agent")}
+			includePeers={!folder}
+			render={<SidebarMenuButton data-lens-action="conversation" disabled={s.loadingWorkspace} className="w-8 flex-none" aria-label={folderName ? `New conversation in ${folderName}` : "New conversation"} />}
+			label={folderName ? `New conversation in ${folderName} with` : "New conversation with"}
+			tooltip={(agent) =>
+				folderName
+					? (agent ? `New conversation in ${folderName}, with ${agent}` : `New conversation in ${folderName}: pick the agent`)
+					: (agent ? `New conversation with ${agent}` : "New conversation: pick the agent")
+			}
 			kbd={shortcut("⌘T")}
-			onPick={(agent) => void s.openDraft({ agent })}
+			onPick={(agent) => void s.openDraft({ agent, ...(folder ? { folder } : {}) })}
 		>
 			<PlusIcon />
 		</StartWith>

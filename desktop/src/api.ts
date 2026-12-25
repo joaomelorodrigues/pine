@@ -1113,7 +1113,7 @@ export interface WorktreeNudge {
 }
 
 export interface OpenConversation {
-	folder: { folder?: string; repo?: boolean; workspace: string };
+	folder: { folder?: string; repo?: boolean; needsBypass?: string; workspace: string };
 	model: { model?: string; override?: string; modelProblem?: string };
 	thinking?: { thinking: string; override?: string };
 	mode?: { mode: AgentInfo["mode"]; override?: AgentInfo["mode"]; level: string };
@@ -1174,13 +1174,13 @@ export const api = {
 	moveSession: (agent: string, session: string, to: string) => post<{ agent: string; session: string; tasks: number; outside?: string; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/move`, { session, to }),
 	closeSession: (agent: string, session: string) => post<{ unsubscribed: string[] }>(`${a(agent)}/close`, { session }),
 	openConversation: (agent: string, session: string) => get<OpenConversation>(`${a(agent)}/open${s(session)}`),
-	folder: (agent: string, session: string) => get<{ folder?: string; repo?: boolean; workspace: string }>(`${a(agent)}/folder${s(session)}`),
+	folder: (agent: string, session: string) => get<{ folder?: string; repo?: boolean; needsBypass?: string; workspace: string }>(`${a(agent)}/folder${s(session)}`),
 	sessionModel: (agent: string, session: string) => get<{ model?: string; override?: string; modelProblem?: string }>(`${a(agent)}/model${s(session)}`),
 	sessionThinking: (agent: string, session: string) => get<{ thinking: string; override?: string }>(`${a(agent)}/thinking${s(session)}`),
 	sessionMode: (agent: string, session: string) => get<{ mode: AgentInfo["mode"]; override?: AgentInfo["mode"]; level: string }>(`${a(agent)}/mode${s(session)}`),
 	/** The conversations of an agent that have a folder; with `dir`, those that work in that folder (pine says which, whatever way the path is written). */
 	folders: (agent: string, dir?: string) => get<Array<{ session: string; folder: string }>>(`${a(agent)}/folders${dir ? `?in=${encodeURIComponent(dir)}` : ""}`),
-	setFolder: (agent: string, session: string, folder: string | null) => post<{ folder?: string; repo?: boolean }>(`${a(agent)}/folder`, { session, folder }),
+	setFolder: (agent: string, session: string, folder: string | null) => post<{ folder?: string; repo?: boolean; needsBypass?: string }>(`${a(agent)}/folder`, { session, folder }),
 	programs: (agent: string, session: string) => get<Program[]>(`${a(agent)}/programs${s(session)}`),
 	/** The browser of a conversation, for the panel beside it: where it is, what the owner does in it, an address the owner opens. */
 	browser: (agent: string, session: string) => get<BrowserState>(`${a(agent)}/browser${s(session)}`),

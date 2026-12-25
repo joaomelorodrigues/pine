@@ -516,7 +516,8 @@ export class HttpServer {
 						if (sub === "open") return send(200, await this.manager.openConversation(needAgent(), session));
 						if (sub === "folder") {
 							const folder = this.manager.folderOf(needAgent(), session);
-							return send(200, { folder, ...(folder && inRepo(folder) ? { repo: true } : {}), workspace: this.cfg.agents[agentId].workspace });
+							const needsBypass = this.manager.folderNeedsBypass(agentId, folder);
+							return send(200, { folder, ...(folder && inRepo(folder) ? { repo: true } : {}), ...(needsBypass ? { needsBypass } : {}), workspace: this.cfg.agents[agentId].workspace });
 						}
 						if (sub === "model") return send(200, await this.manager.sessionModelInfo(needAgent(), session));
 						if (sub === "thinking") return send(200, this.manager.sessionThinkingInfo(needAgent(), session));
@@ -1260,7 +1261,8 @@ export class HttpServer {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				try {
 					const r = await this.manager.setFolder(parts[1], String(body.session ?? "main"), typeof body.folder === "string" && body.folder ? body.folder : null);
-					return send(200, { ...r, ...(r.folder && inRepo(r.folder) ? { repo: true } : {}) });
+					const needsBypass = this.manager.folderNeedsBypass(parts[1], r.folder);
+					return send(200, { ...r, ...(r.folder && inRepo(r.folder) ? { repo: true } : {}), ...(needsBypass ? { needsBypass } : {}) });
 				} catch (e) {
 					if (e && typeof e === "object" && (e as { needsBypass?: boolean }).needsBypass) return send(409, { error: errText(e), needsBypass: true });
 					throw new HttpError(409, errText(e));

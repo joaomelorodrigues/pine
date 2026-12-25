@@ -3641,6 +3641,14 @@ export class AgentManager {
 		return undefined;
 	}
 
+	/** Protected-folder reason when a conversation's saved folder requires bypass mode, or undefined. */
+	folderNeedsBypass(agentId: string, folder?: string): string | undefined {
+		const agent = this.cfg.agents[agentId];
+		if (!agent || !folder) return undefined;
+		const problem = this.folderProblem(agent, folder, false);
+		return problem && !this.folderProblem(agent, folder, true) ? problem : undefined;
+	}
+
 	/** Open a folder for a conversation, or with `null` go back to the agent's own workspace. Takes effect with its next message. */
 	async setFolder(agentId: string, session: string, wanted: string | null): Promise<{ folder?: string }> {
 		const agent = this.cfg.agents[agentId];
@@ -4543,12 +4551,13 @@ export class AgentManager {
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		const folder = this.folderOf(agentId, session);
 		const repo = Boolean(folder && worktrees.inRepo(folder));
+		const needsBypass = this.folderNeedsBypass(agentId, folder);
 		const [modelInfo, worktree] = await Promise.all([
 			this.sessionModelInfo(agentId, session),
 			this.worktreeStatus(agentId, session).catch(() => undefined),
 		]);
 		return {
-			folder: { folder, ...(repo ? { repo: true } : {}), workspace: agent.workspace },
+			folder: { folder, ...(repo ? { repo: true } : {}), ...(needsBypass ? { needsBypass } : {}), workspace: agent.workspace },
 			model: modelInfo,
 			thinking: this.sessionThinkingInfo(agentId, session),
 			mode: this.sessionModeInfo(agentId, session),

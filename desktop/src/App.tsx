@@ -1329,7 +1329,10 @@ function NewConversationButton({ group, disabled, noDrag }: { group?: string; di
 	const s = store;
 	const front = group ? s.tabOf(dock.findGroup(s.dock, group)?.front) : s.active;
 	const agent = s.soleAgent()?.id ?? (front && (front.kind === "chat" || front.kind === "task") && s.agent(front.agent) ? front.agent : undefined);
-	const say = agent ? `New conversation with ${agent}` : "New conversation";
+	const folderName = s.folderFilter ? s.projectName(s.folderFilter) : undefined;
+	const say = folderName
+		? (agent ? `New conversation in ${folderName}, with ${agent}` : `New conversation in ${folderName}`)
+		: (agent ? `New conversation with ${agent}` : "New conversation");
 	return <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" disabled={disabled} className={cn("shrink-0 text-muted-foreground", noDrag && "[-webkit-app-region:no-drag]")} onClick={() => (group && s.focusGroup(group), void s.newConversation())} aria-label={say} />}><PlusIcon /></TooltipTrigger><TooltipContent side="bottom">{say}<Kbd>{shortcut("⌘T")}</Kbd></TooltipContent></HoverTooltip>;
 }
 
