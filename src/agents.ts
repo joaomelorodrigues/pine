@@ -3650,8 +3650,13 @@ export class AgentManager {
 		let folder: string | undefined;
 		if (wanted) {
 			folder = realish(path.resolve(expandHome(wanted)));
-			const problem = this.folderProblem(agent, folder, this.sessionLevel(agent, key) === "bypass");
-			if (problem) throw new Error(problem);
+			const bypass = this.sessionLevel(agent, key) === "bypass";
+			const problem = this.folderProblem(agent, folder, bypass);
+			if (problem) {
+				const err = new Error(problem) as Error & { needsBypass?: boolean };
+				if (!bypass && !this.folderProblem(agent, folder, true)) err.needsBypass = true;
+				throw err;
+			}
 		}
 		const tree = this.worktreeOf(agentId, key);
 		if (tree && !(folder && isInside(tree.path, folder))) throw new Error(`the conversation ${session} works in the worktree ${tree.branch}. Merge it or discard it first (/worktree), or branch the conversation to work elsewhere`);

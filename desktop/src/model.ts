@@ -1271,6 +1271,7 @@ export class Store extends Model {
 	}
 	palette = false;
 	picker?: Picker;
+	confirmAsk?: { title: string; description: string; confirmLabel: string; confirmAction?: string; done: (ok: boolean) => void };
 	/** The form that publishes an event as the owner, while it is open. */
 	publishing = false;
 	/** Whether the Attention drawer (multi-agent approvals, tokens, and questionnaires) is open. */
@@ -4988,6 +4989,7 @@ export class Store extends Model {
 		this.selected = new Set();
 		this.keepSideView();
 		this.touch();
+		this.autoSelectRecentInView();
 	}
 
 	/** The agent added to the side bar's scope, or taken out of it: the trailing button of a picker's row, or Cmd-click. */
@@ -5460,11 +5462,13 @@ export class Store extends Model {
 	private hiddenByZoneKeys(m = this.sideState()): Set<string> {
 		if (m.hiddenInMain) return m.hiddenInMain;
 		const keys = new Set<string>();
-		for (const z of this.zones) if (this.zoneOnlyHere(z.id)) for (const member of z.members) keys.add(member);
-		for (const t of this.tabs) {
-			if (t.kind !== "chat" || !t.draftSetup?.zone || t.draftSetup.zone === "pinned") continue;
-			const z = this.zones.find((x) => x.id === t.draftSetup!.zone);
-			if (z && this.zoneOnlyHere(z.id)) keys.add(`${t.agent}:${t.session}`);
+		if (!this.folderFilter) {
+			for (const z of this.zones) if (this.zoneOnlyHere(z.id)) for (const member of z.members) keys.add(member);
+			for (const t of this.tabs) {
+				if (t.kind !== "chat" || !t.draftSetup?.zone || t.draftSetup.zone === "pinned") continue;
+				const z = this.zones.find((x) => x.id === t.draftSetup!.zone);
+				if (z && this.zoneOnlyHere(z.id)) keys.add(`${t.agent}:${t.session}`);
+			}
 		}
 		for (const key of this.archived.keys()) keys.add(key);
 		return (m.hiddenInMain = keys);
@@ -5481,8 +5485,12 @@ export class Store extends Model {
 		if (cached) return cached;
 		const all = [...this.agentRows(id, m).values()];
 		const hiddenZones = this.hiddenByZoneKeys(m);
-		const pinnedOnly = this.zoneOnlyHere("pinned");
-		const rows = all.filter((c) => (this.showEphemeral || !isEphemeral(c)) && !(pinnedOnly && isPinned(c)) && !hiddenZones.has(`${id}:${c.session}`));
+		const pinnedOnly = !this.folderFilter && this.zoneOnlyHere("pinned");
+		const folder = this.folderFilter;
+		const rows = all.filter((c) => {
+			if (folder && (c.worktree?.repo ?? c.folder) !== folder) return false;
+			return (this.showEphemeral || !isEphemeral(c)) && !(pinnedOnly && isPinned(c)) && !hiddenZones.has(`${id}:${c.session}`);
+		});
 		const filters = this.lensView("all").filters;
 		const { bySession } = this.standingMaps(m);
 		const standing = (c: Conversation) => bySession.get(conversationKey(id, c.session));
@@ -5504,7 +5512,7 @@ export class Store extends Model {
 			const q = this.searchQuery.trim().toLowerCase();
 			const matches = this.conversationMatcher(q);
 			const hiddenZones = this.hiddenByZoneKeys();
-			const pinnedOnly = this.zoneOnlyHere("pinned");
+			const pinnedOnly = !this.folderFilter && this.zoneOnlyHere("pinned");
 			const entries = this.scopedEntries().filter((e) => {
 				if (!this.showEphemeral && isEphemeral(e.c)) return false;
 				if (pinnedOnly && isPinned(e.c)) return false;
@@ -5701,7 +5709,7 @@ export class Store extends Model {
 		const q = this.searchQuery.trim().toLowerCase();
 		const matches = this.conversationMatcher(q);
 		const hiddenZones = this.hiddenByZoneKeys();
-		const pinnedOnly = this.zoneOnlyHere("pinned");
+		const pinnedOnly = !this.folderFilter && this.zoneOnlyHere("pinned");
 		return this.scopedEntries().some((e) => {
 			if (!isEphemeral(e.c)) return false;
 			if (pinnedOnly && isPinned(e.c)) return false;
@@ -5715,9 +5723,10 @@ export class Store extends Model {
 		const m = this.sideState();
 		if (m.lensEmpty) return m.lensEmpty;
 		if (this.agents.length > 0 && this.conversations.size === 0) return (m.lensEmpty = { empty: true, unfilteredEmpty: true });
-		const hasZoneMatch = this.zones.some((z) => this.zoneEntries(z.id).length > 0);
-		const hasVisiblePinned = this.pinnedEntries().length > 0;
-		const hasVisibleArchive = this.showArchive && this.archiveEntries().length > 0;
+		const hideZones = Boolean(this.folderFilter);
+		const hasZoneMatch = !hideZones && this.zones.some((z) => this.zoneEntries(z.id).length > 0);
+		const hasVisiblePinned = !hideZones && this.pinnedEntries().length > 0;
+		const hasVisibleArchive = !hideZones && this.showArchive && this.archiveEntries().length > 0;
 		const empty = !hasVisiblePinned && !hasZoneMatch && !hasVisibleArchive && this.conversationTree().length === 0;
 		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.folderFilter && !this.isSearching() && this.showArchive && this.showEphemeral ? empty : this.allEntries().filter((e) => inScope(this.scope, e.agent)).length === 0;
 		return (m.lensEmpty = { empty, unfilteredEmpty });
@@ -6385,6 +6394,41 @@ export class Store extends Model {
 		return data;
 	}
 
+	confirm(ask: { title: string; description: string; confirmLabel: string; confirmAction?: string }): Promise<boolean> {
+		if (this.confirmAsk) this.confirmAsk.done(false);
+		return new Promise((resolve) => {
+			let settled = false;
+			const done = (ok: boolean) => {
+				if (settled) return;
+				settled = true;
+				if (this.confirmAsk?.done === done) this.confirmAsk = undefined;
+				this.touch();
+				resolve(ok);
+			};
+			this.confirmAsk = { ...ask, done };
+			this.touch();
+		});
+	}
+
+	private needsBypassForFolderError(e: unknown): boolean {
+		if (e instanceof ApiError && e.data?.needsBypass === true) return true;
+		const msg = errText(e);
+		return (
+			msg.includes("pine's own folder") ||
+			msg.includes("pine's own code") ||
+			msg.includes("is the workspace of the agent ")
+		);
+	}
+
+	private askBypassForFolder(agent: string, folder: string, reason: string): Promise<boolean> {
+		return this.confirm({
+			title: "Switch to bypass mode?",
+			description: `${tilde(folder)} needs bypass mode: ${reason}. In bypass mode, ${agent} works in this conversation without a sandbox or approval prompts until pine restarts.`,
+			confirmLabel: "Switch to bypass",
+			confirmAction: "switch-bypass",
+		});
+	}
+
 	pick(p: Omit<Picker, "done">): Promise<string | undefined> {
 		return new Promise((resolve) => {
 			const replaced = this.picker;
@@ -7046,7 +7090,9 @@ export class Store extends Model {
 		const draftZone = openTab?.draftSetup?.zone;
 		const zoneId = this.zoneOf(agent, session);
 		const zone = zoneId ? this.zones.find((z) => z.id === zoneId) : undefined;
-		if (this.isArchived(agent, session)) {
+		if (this.folderFilter) {
+			unfoldFor(this.groupBys("all"));
+		} else if (this.isArchived(agent, session)) {
 			if (this.folded.delete(sectionFold("all", "archive"))) changed = true;
 			unfoldFor(this.zoneGroupBys("archive"), "archive");
 		} else if ((this.zoneOnlyHere("pinned") || draftZone === "pinned") && c && isPinned(c)) {
@@ -9172,10 +9218,27 @@ export class Store extends Model {
 		while (taken.has(name)) name = sessionName();
 		const key = `${agent}:${name}`;
 		this.bumpOwnFolder(key, 1);
-		const done = await this.attempt(() => api.setFolder(agent, name, dir));
-		if (!done) {
+		let done: { folder?: string; repo?: boolean } | undefined;
+		try {
+			done = await api.setFolder(agent, name, dir);
+		} catch (e) {
 			this.bumpOwnFolder(key, -1);
-			return;
+			if (this.agent(agent)?.mode !== "bypass" && this.needsBypassForFolderError(e)) {
+				const ok = await this.askBypassForFolder(agent, dir, errText(e));
+				if (!ok) return;
+				const switched = await this.attempt(() => api.setMode(agent, "bypass", name, false));
+				if (!switched) return;
+				this.bumpOwnFolder(key, 1);
+				done = await this.attempt(() => api.setFolder(agent, name, dir));
+				if (!done) {
+					this.bumpOwnFolder(key, -1);
+					await api.setMode(agent, null, name, false).catch(() => {});
+					return;
+				}
+			} else {
+				this.flash(errText(e), "bad");
+				return;
+			}
 		}
 		let made: WorktreeMade | undefined;
 		if (worktree) {
@@ -10003,7 +10066,7 @@ export class Store extends Model {
 	 * mode) right before the first prompt. Returns a `rollback` handler so a later Goal/Swarm start
 	 * failure can undo every materialized change too.
 	 */
-	private async materializeDraft(tab: Tab, raw: string, alone: boolean): Promise<{ ok: true; rollback: () => Promise<void> } | { ok: false }> {
+	private async materializeDraft(tab: Tab, raw: string, alone: boolean, allowBypassPrompt = true): Promise<{ ok: true; rollback: () => Promise<void> } | { ok: false }> {
 		if (tab.draftProbe) await tab.draftProbe;
 		const setup = tab.draftSetup!;
 		const key = `${tab.agent}:${tab.session}`;
@@ -10153,6 +10216,18 @@ export class Store extends Model {
 			}
 		} catch (e) {
 			await rollback();
+			if (allowBypassPrompt && setup.folder && this.modeOf(tab) !== "bypass" && this.needsBypassForFolderError(e)) {
+				const ok = await this.askBypassForFolder(tab.agent, setup.folder, errText(e));
+				if (!ok) return { ok: false };
+				if (!alone) {
+					tab.draft = "";
+					tab.touchDraft();
+				}
+				tab.mode = "bypass";
+				tab.touch();
+				this.touch();
+				return this.materializeDraft(tab, raw, alone, false);
+			}
 			this.flash(`Could not start conversation: ${errText(e)}`, "bad", 7000);
 			tab.note(`Not sent: ${errText(e)}`, "bad");
 			tab.touch();
@@ -10629,7 +10704,21 @@ export class Store extends Model {
 		if (tab.kind !== "chat") return;
 		this.keepTab(tab);
 		if (tab.draftSetup) return this.setDraftFolder(tab, folder);
-		const r = await this.attempt(() => api.setFolder(tab.agent, tab.session, folder));
+		let r: { folder?: string; repo?: boolean } | undefined;
+		try {
+			r = await api.setFolder(tab.agent, tab.session, folder);
+		} catch (e) {
+			if (folder && this.modeOf(tab) !== "bypass" && this.needsBypassForFolderError(e)) {
+				const ok = await this.askBypassForFolder(tab.agent, folder, errText(e));
+				if (!ok) return;
+				await this.setMode(tab, "bypass");
+				if (this.modeOf(tab) !== "bypass") return;
+				r = await this.attempt(() => api.setFolder(tab.agent, tab.session, folder));
+			} else {
+				this.flash(errText(e), "bad");
+				return;
+			}
+		}
 		if (!r) return;
 		for (const t of this.tabs)
 			if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) {
@@ -12291,6 +12380,53 @@ export class Store extends Model {
 		return undefined;
 	}
 
+	/**
+	 * Brings the most recent visible conversation in the current sidebar view to the front (as a preview tab)
+	 * after switching scope or activating a favorites rail tile, unless the active tab is already captured by
+	 * that view (same scope, folder, and active view filters).
+	 */
+	private autoSelectRecentInView(): void {
+		if (this.waitingForDaemon || this.lens !== "all") return;
+		const filters = this.lensView("all").filters;
+		const standing = this.entryStandings();
+		const q = this.searchQuery.trim().toLowerCase();
+		const matches = this.conversationMatcher(q);
+		const candidates = this.scopedEntries().filter((e) => {
+			if (this.isArchived(e.agent, e.c.session)) return false;
+			if (!this.showEphemeral && isEphemeral(e.c)) return false;
+			if (filters.length && !passes(filters, e.c.pinned, standing(e))) return false;
+			return matches(e.agent, e.c);
+		});
+
+		const active = this.active;
+		if (active?.kind === "live-share" && !this.scope.length && !this.folderFilter && !filters.length && !q) return;
+		if (active && (active.kind === "chat" || active.kind === "peer-chat")) {
+			if (inScope(this.scope, active.agent)) {
+				const conv = this.convOf(active.agent, active.session);
+				const activeDir = active.worktree?.repo ?? active.folder ?? conv?.worktree?.repo ?? conv?.folder;
+				const folderMatch = !this.folderFilter || activeDir === this.folderFilter;
+				if (folderMatch) {
+					if (!filters.length && !q) return;
+					if (candidates.some((e) => e.agent === active.agent && e.c.session === active.session)) return;
+				}
+			}
+		}
+
+		if (!candidates.length) return;
+		const recency = (e: Entry) => Math.max(e.c.last, this.busySince.get(`${e.agent}:${e.c.session}`) ?? 0);
+		let best = candidates[0];
+		let bestTime = recency(best);
+		for (let i = 1; i < candidates.length; i++) {
+			const e = candidates[i];
+			const t = recency(e);
+			if (t > bestTime || (t === bestTime && e.c.tasks > best.c.tasks)) {
+				best = e;
+				bestTime = t;
+			}
+		}
+		void this.openFromSidebar(best.agent, best.c.session, true);
+	}
+
 	/** Activates a favorites rail tile (opens the sidebar if clicked from rail-only mode; toggles back to All when already active with sidebar open). */
 	activateFavorite(fav: SidebarFavorite): void {
 		const wasClosed = !this.sidebar;
@@ -12307,6 +12443,7 @@ export class Store extends Model {
 			this.selected = new Set();
 			this.keepSidebar();
 			this.touch();
+			this.autoSelectRecentInView();
 			return;
 		}
 		if (fav.kind === "agent") {
@@ -12316,6 +12453,7 @@ export class Store extends Model {
 			this.selected = new Set();
 			this.keepSideView();
 			this.touch();
+			this.autoSelectRecentInView();
 			return;
 		}
 		if (fav.kind === "folder") {
@@ -12325,6 +12463,7 @@ export class Store extends Model {
 			this.selected = new Set();
 			this.keepSideView();
 			this.touch();
+			this.autoSelectRecentInView();
 			return;
 		}
 		this.lens = fav.lens;
@@ -12347,6 +12486,7 @@ export class Store extends Model {
 		this.selected = new Set();
 		this.keepSidebar(true, false);
 		this.touch();
+		this.autoSelectRecentInView();
 	}
 
 	/** Full per-state status counts (`waits`, `failed`, `unread`, `working`, `queued`) for a favorites rail tile. */

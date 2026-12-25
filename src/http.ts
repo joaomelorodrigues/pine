@@ -1262,6 +1262,7 @@ export class HttpServer {
 					const r = await this.manager.setFolder(parts[1], String(body.session ?? "main"), typeof body.folder === "string" && body.folder ? body.folder : null);
 					return send(200, { ...r, ...(r.folder && inRepo(r.folder) ? { repo: true } : {}) });
 				} catch (e) {
+					if (e && typeof e === "object" && (e as { needsBypass?: boolean }).needsBypass) return send(409, { error: errText(e), needsBypass: true });
 					throw new HttpError(409, errText(e));
 				}
 			}

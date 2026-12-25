@@ -36,6 +36,7 @@ import { AttentionDrawer, AttentionTrigger } from "./Attention.tsx";
 import { Palette } from "./Palette.tsx";
 import { PairConfirm } from "./Pairing.tsx";
 import { PickDialog } from "./PickDialog.tsx";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { PublishDialog } from "./PublishDialog.tsx";
 import { ShareDialog, type ShareConversationOption } from "./ShareDialog.tsx";
 import { macKeys, newApp, shortcut, tilde, until } from "./text.ts";
@@ -2647,6 +2648,19 @@ function OwnerApp() {
 			{s.pairAsk ? <PairConfirm key={s.pairAsk.link} link={s.pairAsk} device={s.device} onPair={() => void s.confirmPair()} onCancel={() => s.dropPair()} /> : null}
 			{ready && s.pendingShare ? <ShareTargetHost /> : null}
 			{s.picker ? <PickDialog key={s.picker.title} p={s.picker} /> : null}
+			{s.confirmAsk ? (
+				<ConfirmDialog
+					open
+					onOpenChange={(open) => {
+						if (!open) s.confirmAsk?.done(false);
+					}}
+					title={s.confirmAsk.title}
+					description={s.confirmAsk.description}
+					confirmLabel={s.confirmAsk.confirmLabel}
+					confirmAction={s.confirmAsk.confirmAction}
+					onConfirm={() => s.confirmAsk?.done(true)}
+				/>
+			) : null}
 			{s.publishing ? <PublishDialog /> : null}
 			{/* A new agent is met in its conversation: once made, that opens in a tab, wherever the dialog was opened from. */}
 			<ThingDialog />
