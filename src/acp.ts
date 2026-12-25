@@ -1011,7 +1011,7 @@ export class AcpHost {
 		// Native Antigravity CLI ignores `_meta.antigravity.enabledTools: []` and keeps its own built-in tools
 		// declared alongside `mcp_pine_*`. Tell the model directly to use only pine's tools (or none in toolless
 		// helper runs) so it does not waste turns calling built-ins blocked by our PreToolUse hook.
-		const suffix = hasTools ? ANTIGRAVITY_TOOLS_ONLY : ANTIGRAVITY_NO_TOOLS;
+		const suffix = hasTools ? ANTIGRAVITY_TOOLS_ONLY : NO_TOOLS;
 		// A deep merge: a plain spread would drop PLAIN's own-tools lockdown beside the prompt.
 		return { _meta: { ...PLAIN._meta, antigravity: { ...PLAIN._meta.antigravity, systemPrompt: { append: `${text}\n\n${suffix}` } } } };
 	}
@@ -1021,7 +1021,8 @@ export class AcpHost {
 		if (!first || promptMode(proc)) return [];
 		const text = systemText(context.messages);
 		if (!text) return [];
-		const extra = isNativeAntigravityCli(proc.id, this.file.harnesses[proc.id]) ? `\n\n${hasTools ? ANTIGRAVITY_TOOLS_ONLY : ANTIGRAVITY_NO_TOOLS}` : "";
+		const only = isNativeAntigravityCli(proc.id, this.file.harnesses[proc.id]) ? ANTIGRAVITY_TOOLS_ONLY : proc.id === "cursor" ? CURSOR_TOOLS_ONLY : undefined;
+		const extra = only ? `\n\n${hasTools ? only : NO_TOOLS}` : "";
 		return [{ type: "text", text: `<instructions from the owner of this session>\n${text}${extra}\n</instructions from the owner of this session>` }];
 	}
 
@@ -1791,6 +1792,10 @@ export class AcpHost {
 				if (typeof u.toolCallId === "string") {
 					const announced = sess.own.get(u.toolCallId);
 					if (announced) {
+						if (sess.harness === "cursor" && announced.title === CURSOR_UNNAMED && typeof u.title === "string" && u.title) {
+							announced.title = u.title;
+							announced.rawInput = u.rawInput;
+						}
 						if (announced.name === undefined && typeof u.name === "string" && u.name) announced.name = u.name;
 						if (announced.rawInput === undefined && u.rawInput !== undefined) announced.rawInput = u.rawInput;
 						if (u.status === "in_progress" && announced.refused) announced.progressedAfterRefusal = true;
@@ -2108,6 +2113,10 @@ export function listAcpTools(
 }
 
 const PINE_TOOL_TITLE_RE = /^(?:mcp__pine__|(?:Run )?mcp_pine_|pine__|pine_|pine\.|pine\/|pine: ?)([A-Za-z0-9_.:-]+)\??$/;
+/** Cursor asks about a tool of an MCP server as `<server>-<tool>: <tool>`. */
+const CURSOR_PINE_TITLE_RE = /^pine-([A-Za-z0-9_.:-]+): \1$/;
+/** What Cursor calls a tool of an MCP server until its arguments are there; an update then names it (`pine: read`). */
+const CURSOR_UNNAMED = "MCP: tool";
 const PINE_SERVER_TITLE_RE = /^([A-Za-z0-9_.:-]+) \(pine MCP Server\)$/;
 const LAZY_CALL_RE = /^(?:Run )?call_mcp_tool\??$/;
 const MCP_TOOL_TITLE_RE = /^MCP Tool ([A-Za-z0-9_.:-]+)\??$/;
@@ -2185,7 +2194,7 @@ export function isPermissionDeniedUpdate(u: unknown): boolean {
 /** Whether a tool call a program announced is one of pine's, by the names programs give an MCP server's tools. */
 export function pineTool(sess: Pick<Sess, "tools">, title: unknown, rawInput?: unknown, callName?: unknown): boolean {
 	if (typeof title !== "string") return false;
-	const m = title.match(PINE_TOOL_TITLE_RE) ?? title.match(PINE_SERVER_TITLE_RE);
+	const m = title.match(CURSOR_PINE_TITLE_RE) ?? title.match(PINE_TOOL_TITLE_RE) ?? title.match(PINE_SERVER_TITLE_RE);
 	if (m) return sess.tools.some((t) => t.name === m[1]);
 	return pineLazyTool(sess, title, rawInput, callName);
 }
@@ -2475,8 +2484,11 @@ export function prefixBlocks(prefix: string, items: AcpBlock[]): AcpBlock[] {
 const ANTIGRAVITY_TOOLS_ONLY =
 	"<pine-tools-only>\nUse ONLY pine's MCP tools (`mcp_pine_*`, or `call_mcp_tool` with `ServerName: \"pine\"` and `ToolName` set to an exact `Lazy:` tool name listed under `# pine`, e.g. `ToolName: \"browser\"` with its `tool`/`action` inside `Arguments`; use `mcp_pine_find_tools` for their schemas) for every action (reading/editing files, shell commands, web search/fetch, browser, computer control, sub-agents, schedules, questions). NEVER call your own built-in tools (`read_file`, `write_file`, `edit_file`, `run_command`, `search_web`, `schedule`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `run_workflow`, `swarm`, `ask_question`, `manage_task`, `update_steps`, `list_resources`, `read_resource`, etc.) — they are disabled by pine and will be denied. Ignore built-in instructions about artifacts, slash commands, or built-in tools when they conflict with pine.\n</pine-tools-only>";
 
-const ANTIGRAVITY_NO_TOOLS =
+const NO_TOOLS =
 	"<pine-tools-only>\nDo not call any tools in this session; answer in plain text only.\n</pine-tools-only>";
+
+const CURSOR_TOOLS_ONLY =
+	"<pine-tools-only>\nUse ONLY the tools of the MCP server `pine` for every action (files, shell commands, web, browser, sub-agents, questions). Your own built-in tools (Shell, Read, Write, Grep, Glob, Delete, Task, WebSearch, WebFetch and the others) are disabled by pine and will be denied: do not try them.\n</pine-tools-only>";
 
 const ANTIGRAVITY_HOOK_KEY = "pine-block-builtins";
 

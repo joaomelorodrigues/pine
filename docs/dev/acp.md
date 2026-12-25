@@ -206,7 +206,7 @@ Found on OpenCode 2.2.5 / 2.4.4 (`opencode acp`):
 - Its `model` option values include a slash (`provider/model`, e.g. `anthropic/claude-sonnet-5-5`), which `resolveModel`
   splits on the first `/` (`acp-opencode/<provider>/<model>`).
 
-Found on Cursor 2026.12.23 (`cursor-agent acp`), so far without a signed-in run:
+Found on Cursor 2026.12.23 (`cursor-agent acp`), with a legacy Pro+ account:
 
 - The registry gives no `sha256` for its archives. `OFFERED.cursor.pin` holds a version, its archives and the
   checksums pine's authors took from `downloads.cursor.com`; `pinned()` puts it in the entry's place, and leaves an
@@ -217,7 +217,17 @@ Found on Cursor 2026.12.23 (`cursor-agent acp`), so far without a signed-in run:
   `initialize`, as the program's own error message asks.
 - `AGENT_CLI_CREDENTIAL_STORE=file` keeps the sign-in in its home, since its sandbox has no Keychain.
 - Cursor documents no switch that turns its own tools off over ACP. `ensureCursorHooks` writes a `preToolUse` hook that denies every tool not
-  named `MCP:<tool>`, and `start` refuses to run it when that file cannot be written.
+  named `MCP:<tool>`, and `start` refuses to run it when that file cannot be written. The denial works, but the
+  program reports the denied call as `completed` with nothing that says so: pine then notes a tool of its own as used
+  and marks the conversation, which errs on the safe side. `CURSOR_TOOLS_ONLY` in the first prompt keeps it from trying.
+- `session/new` is refused with "Workspace Trust Required" unless it is started with `--trust`. The folder is its own
+  empty home, and `--trust` approves no tool (`--yolo` and `-f` would).
+- It announces a tool of an MCP server as `MCP: tool`, names it in an update (`pine: read`), and asks permission as
+  `pine-read: read`. `pineTool` knows the last two.
+- It gives up on an MCP call that takes too long (100 s did, with -32001 "Request timed out"); with `toolPatienceSec`
+  60 pine answers before that and a command of 80 s worked.
+- Its model ids carry options in brackets (`claude-haiku-4-5[thinking=true]`), and choosing one with
+  `session/set_config_option` changes the model that answers. The runs show as "Included" in the account's usage.
 - It puts a socket under `~/.cursor/projects/`, or in `/tmp/.cursor` when that path is too long for one. The sandbox
   closes `/tmp`, so a pine home with a long path cannot run it.
 - It has no `session/resume`: after a restart the conversation is retold.

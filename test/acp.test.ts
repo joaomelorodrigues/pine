@@ -2781,6 +2781,12 @@ test("acp: early tools/list on Antigravity stays within ANTIGRAVITY_EAGER_BUDGET
 test("acp: pineTool accepts Antigravity call_mcp_tool, MCP Tool, Run mcp_pine_<tool>?, and dotted/colon extension names while rejecting non-pine servers", { skip }, async (t) => {
 	const sess = { tools: [{ name: "manual" }, { name: "media" }, { name: "ext.lookup:v2" }] as any };
 	assert.equal(pineTool(sess, "Run mcp_pine_manual?"), true);
+	assert.equal(pineTool(sess, "pine-manual: manual"), true, "Cursor's permission title");
+	assert.equal(pineTool(sess, "pine: manual"), true, "Cursor's announced title");
+	assert.equal(pineTool(sess, "pine-manual: media"), false);
+	assert.equal(pineTool(sess, "pine-manual-manual: manual"), false, "a server named pine-manual");
+	assert.equal(pineTool(sess, "other-manual: manual"), false);
+	assert.equal(pineTool(sess, "MCP: tool"), false);
 	assert.equal(pineTool(sess, "Run mcp_pine_ext.lookup:v2?"), true);
 	assert.equal(pineTool(sess, "ext.lookup:v2 (pine MCP Server)"), true);
 	assert.equal(pineTool(sess, "call_mcp_tool", { ServerName: "pine", ToolName: "media", Arguments: {} }, "call_mcp_tool"), true);
