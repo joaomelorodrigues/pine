@@ -1091,6 +1091,8 @@ export const agentBasePath = (agent: string) => {
 const a = agentBasePath;
 const peerRoot = (peer?: string) => (peer ? `/peers/proxy/${e(peer)}` : "");
 const s = (session: string) => `?session=${e(session)}`;
+/** As `s`, with the folder chosen for a conversation that is still a draft (`Tab.viewFolder`): pine knows it only from the first message on. */
+const v = (session: string, folder?: string) => `${s(session)}${folder ? `&folder=${e(folder)}` : ""}`;
 
 // ---- pine's manual (src/manual.ts: chapters, lookUp) --------------------------------------------------
 
@@ -1371,21 +1373,21 @@ export const api = {
 
 	// the folder a conversation works in
 	/** With `range` "base": from where the conversation's worktree branch left its base (`since`), committed and not. */
-	changes: (agent: string, session: string, range?: "base") => get<{ root: string; repo: boolean; branch?: string; /** The repository's top folder: `files` are paths from there. */ top?: string; worktree?: { branch: string; base: string; ahead: number; behind: number; dirty: number; merged: boolean }; since?: { base: string; sha: string }; files: Change[]; more: boolean }>(`${a(agent)}/view/changes${s(session)}${range ? `&range=${range}` : ""}`),
-	diff: (agent: string, session: string, file: string, range?: "base") => get<{ diff: string; truncated: boolean }>(`${a(agent)}/view/diff${s(session)}&path=${e(file)}${range ? `&range=${range}` : ""}`),
+	changes: (agent: string, session: string, range?: "base", folder?: string) => get<{ root: string; repo: boolean; branch?: string; /** The repository's top folder: `files` are paths from there. */ top?: string; worktree?: { branch: string; base: string; ahead: number; behind: number; dirty: number; merged: boolean }; since?: { base: string; sha: string }; files: Change[]; more: boolean }>(`${a(agent)}/view/changes${v(session, folder)}${range ? `&range=${range}` : ""}`),
+	diff: (agent: string, session: string, file: string, range?: "base", folder?: string) => get<{ diff: string; truncated: boolean }>(`${a(agent)}/view/diff${v(session, folder)}&path=${e(file)}${range ? `&range=${range}` : ""}`),
 	/** pine's home, read-only, for the file browser: a file that holds a secret is marked `secret` and comes without its text. */
 	homeTree: (dir: string) => get<{ entries: Array<{ name: string; dir: boolean; size: number; secret?: true }>; more: boolean }>(`/home/tree?path=${e(dir)}`),
 	homeFile: (file: string) => get<{ text?: string; size: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" }>(`/home/file?path=${e(file)}&max=2000000`),
 	/** Saves a file of pine's home that is the owner's to change by hand; pine refuses the others. */
 	homeWrite: (file: string, text: string) => post<{ size: number }>("/home/write", { path: file, text }),
-	tree: (agent: string, session: string, dir: string) => get<{ entries: Array<{ name: string; dir: boolean; size: number }>; more: boolean }>(`${a(agent)}/view/tree${s(session)}&path=${e(dir)}`),
-	file: (agent: string, session: string, file: string) => get<{ text?: string; size: number; binary: boolean; truncated: boolean }>(`${a(agent)}/view/file${s(session)}&path=${e(file)}&max=2000000`),
-	writeFile: (agent: string, session: string, file: string, text: string) => post<{ size: number }>(`${a(agent)}/view/write`, { session, path: file, text }),
-	find: (agent: string, session: string, q: string) => get<{ files: string[] }>(`${a(agent)}/view/find${s(session)}&q=${e(q)}`),
+	tree: (agent: string, session: string, dir: string, folder?: string) => get<{ entries: Array<{ name: string; dir: boolean; size: number }>; more: boolean }>(`${a(agent)}/view/tree${v(session, folder)}&path=${e(dir)}`),
+	file: (agent: string, session: string, file: string, folder?: string) => get<{ text?: string; size: number; binary: boolean; truncated: boolean }>(`${a(agent)}/view/file${v(session, folder)}&path=${e(file)}&max=2000000`),
+	writeFile: (agent: string, session: string, file: string, text: string, folder?: string) => post<{ size: number }>(`${a(agent)}/view/write`, { session, folder, path: file, text }),
+	find: (agent: string, session: string, q: string, folder?: string) => get<{ files: string[] }>(`${a(agent)}/view/find${v(session, folder)}&q=${e(q)}`),
 	/** Files whose text holds `q`, ignoring case, each with its first line that does. */
-	grep: (agent: string, session: string, q: string) => get<{ files: Array<{ path: string; line: number; text: string }> }>(`${a(agent)}/view/grep${s(session)}&q=${e(q)}`),
+	grep: (agent: string, session: string, q: string, folder?: string) => get<{ files: Array<{ path: string; line: number; text: string }> }>(`${a(agent)}/view/grep${v(session, folder)}&q=${e(q)}`),
 	/** Makes, renames, copies, moves or deletes files of the conversation's folder; answers with the names as they are now. */
-	changeFiles: (agent: string, session: string, change: FileChange) => post<{ paths: string[]; kept?: string[] }>(`${a(agent)}/view/files`, { session, ...change }),
+	changeFiles: (agent: string, session: string, change: FileChange, folder?: string) => post<{ paths: string[]; kept?: string[] }>(`${a(agent)}/view/files`, { session, folder, ...change }),
 	turn: (agent: string, session: string) => get<{ task?: number; prompt?: string; root?: string; files: Change[]; more: boolean; note?: string }>(`${a(agent)}/view/turn${s(session)}`),
 	turnDiff: (agent: string, session: string, file: string) => get<{ diff: string; truncated: boolean }>(`${a(agent)}/view/turndiff${s(session)}&path=${e(file)}`),
 	fetchImage: (url: string) => post<{ mime: string; base64: string }>("/images/fetch", { url }),
@@ -1429,7 +1431,7 @@ export const api = {
 		}
 	},
 	/** A sound file of an agent's workspace as bytes: what `media.workspace` plays, for the page to measure its levels. */
-	workspaceSound: async (agent: string, file: string, session?: string) => bytesOf((await get<{ mime: string; base64: string }>(`${a(agent)}/image?path=${e(file)}${session ? `&session=${e(session)}` : ""}`)).base64),
+	workspaceSound: async (agent: string, file: string, session?: string, folder?: string) => bytesOf((await get<{ mime: string; base64: string }>(`${a(agent)}/image?path=${e(file)}${session ? `&session=${e(session)}` : ""}${folder ? `&folder=${e(folder)}` : ""}`)).base64),
 
 	// sources and subscriptions
 	sources: () => get<SourceInfo[]>("/sources"),
@@ -1823,7 +1825,7 @@ export const media = {
 	/** An uploaded P2P shared-room media file (`<dataDir>/media/share/<file>`). */
 	share: (file: string, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/media/share/${e(file)}`,
 	task: (task: number, n: number, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/tasks/${task}/images/${n}`,
-	workspace: (agent: string, file: string, session?: string) => `${MEDIA_BASE}${a(agent)}/image?path=${e(file)}${session ? `&session=${e(session)}` : ""}`,
+	workspace: (agent: string, file: string, session?: string, folder?: string) => `${MEDIA_BASE}${a(agent)}/image?path=${e(file)}${session ? `&session=${e(session)}` : ""}${folder ? `&folder=${e(folder)}` : ""}`,
 	/** A picture, a video or a sound in pine's home, for the Files tab. */
 	home: (file: string) => `${MEDIA_BASE}/home/media?path=${e(file)}`,
 	/** An image frame inside a session's or agent's design workspace. */

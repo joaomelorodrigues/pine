@@ -2827,10 +2827,23 @@ export class AgentManager {
 	 * (sessions/_tasks/<task id>) stays on disk. For a task in a named session, only that task's part
 	 * of the conversation is returned.
 	 */
-	/** The folder a UI shows beside a conversation: the one opened for it, else the agent's workspace. */
-	viewRoot(agentId: string, session: string): string | undefined {
+	/**
+	 * The folder a UI shows beside a conversation: the one opened for it, else the agent's workspace. `draft` is
+	 * the folder the owner chose for a conversation nothing was said in yet: it counts only while the conversation
+	 * has none of its own, and is refused where it could not be opened for it.
+	 */
+	viewRoot(agentId: string, session: string, draft?: string): string | undefined {
 		const agent = this.cfg.agents[agentId];
-		return agent ? (this.folderOf(agentId, session) ?? realish(agent.workspace)) : undefined;
+		if (!agent) return undefined;
+		return this.folderOf(agentId, session) ?? this.draftFolder(agent, session, draft) ?? realish(agent.workspace);
+	}
+
+	private draftFolder(agent: AgentConfig, session: string, draft?: string): string | undefined {
+		if (!draft) return undefined;
+		const folder = realish(path.resolve(expandHome(draft)));
+		const problem = this.folderProblem(agent, folder, this.sessionLevel(agent, sessionKey(session)) === "bypass");
+		if (problem) throw new Refusal(409, problem);
+		return folder;
 	}
 
 	/** Entries on the active branch of a session directory, parsed once. */
@@ -3064,7 +3077,7 @@ export class AgentManager {
 		return { level: stricter(this.sessionLevel(agent, session), cap), untrusted: false };
 	}
 
-	private workspaceImageFile(agentId: string, file: string, session?: string): string | undefined {
+	private workspaceImageFile(agentId: string, file: string, session?: string, draft?: string): string | undefined {
 		const agent = this.cfg.agents[agentId];
 		if (!agent || !file || file.includes("\0")) return undefined;
 		const workspace = realish(agent.workspace);
@@ -3078,7 +3091,7 @@ export class AgentManager {
 		// stay confined to those roots; in unsandboxed owner modes (`auto`/`bypass`), absolute and `~/`
 		// paths also reach media files across the owner's account while strictly blocking pine's home
 		// (outside those roots), dataDir, pine's own code, and other agents' folders.
-		const rawFolder = !untrusted && session ? this.folderOf(agentId, session) : undefined;
+		const rawFolder = !untrusted && session ? (this.folderOf(agentId, session) ?? this.draftFolder(agent, session, draft)) : undefined;
 		const folder = rawFolder ? realish(rawFolder) : undefined;
 		const downloads = !untrusted ? realish(browserDownloadsDir(this.cfg.dataDir, agent.id)) : undefined;
 		const inOwnRoot = (target: string) =>
@@ -3153,8 +3166,8 @@ export class AgentManager {
 	 * media across the user account are also served while pine's home (outside those roots),
 	 * dataDir, pine's own code, and other agents' folders stay closed.
 	 */
-	workspaceImage(agentId: string, file: string, session?: string): Picture | undefined {
-		const target = this.workspaceImageFile(agentId, file, session);
+	workspaceImage(agentId: string, file: string, session?: string, draft?: string): Picture | undefined {
+		const target = this.workspaceImageFile(agentId, file, session, draft);
 		return target ? readPicture(target, true) : undefined;
 	}
 
@@ -3266,7 +3279,7 @@ export class AgentManager {
 		} else if (parts[0] === "tasks" && parts[2] === "images" && parts.length === 4) {
 			file = this.tasks.get(Number(parts[1]))?.meta.images?.[Number(parts[3])]?.path;
 		} else if (parts[0] === "agents" && parts[2] === "image" && parts.length === 3) {
-			file = this.workspaceImageFile(parts[1], q.get("path") ?? "", q.get("session") ?? undefined);
+			file = this.workspaceImageFile(parts[1], q.get("path") ?? "", q.get("session") ?? undefined, q.get("folder") ?? undefined);
 			video = true;
 		} else if (parts[0] === "home" && parts[1] === "media" && parts.length === 2) {
 			file = homePath(this.cfg.home, q.get("path") ?? "");

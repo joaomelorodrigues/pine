@@ -420,10 +420,10 @@ function Changes({ tab, range, openFile, onSinceBase }: { tab: Tab; range: Chang
 	const session = tab.viewSession;
 	const turn = range === "turn";
 	const base = range === "base" ? ("base" as const) : undefined;
-	const list = useLoad(async () => (turn ? { ...(await api.turn(tab.agent, session)), repo: true, branch: undefined as string | undefined, worktree: undefined, since: undefined } : { ...(await api.changes(tab.agent, session, base)), note: undefined as string | undefined, prompt: undefined as string | undefined }), [tab.key, session, tab.codeTick, range]);
+	const list = useLoad(async () => (turn ? { ...(await api.turn(tab.agent, session)), repo: true, branch: undefined as string | undefined, worktree: undefined, since: undefined } : { ...(await api.changes(tab.agent, session, base, tab.viewFolder)), note: undefined as string | undefined, prompt: undefined as string | undefined }), [tab.key, session, tab.viewFolder, tab.codeTick, range]);
 	const [file, setFile] = useState<string>();
-	const diff = useLoad(async () => (file ? (turn ? api.turnDiff(tab.agent, session, file) : api.diff(tab.agent, session, file, base)) : undefined), [tab.key, session, file, tab.codeTick, range]);
-	useEffect(() => setFile(undefined), [tab.key, range]);
+	const diff = useLoad(async () => (file ? (turn ? api.turnDiff(tab.agent, session, file) : api.diff(tab.agent, session, file, base, tab.viewFolder)) : undefined), [tab.key, session, tab.viewFolder, file, tab.codeTick, range]);
+	useEffect(() => setFile(undefined), [tab.key, tab.viewFolder, range]);
 	const data = list.data;
 	const top = (data as { top?: string } | undefined)?.top;
 	const git = !turn && !isPeer ? (tab.worktree ? store.worktreeGit(tab.agent, tab.session) : (tab.folder ? store.folderGit(tab.folder) : undefined) ?? (top ? store.folderGit(top) : undefined)) : undefined;
@@ -561,7 +561,7 @@ function FileTree({ tab, tick, rows, select, isDir, redraw }: { tab: Tab; tick: 
 function Dir({ tab, dir, depth, tick, onLoad, rows }: { tab: Tab; dir: string; depth: number; tick: number; onLoad: () => void; rows: Rows }) {
 	const state = treeOf(tab);
 	const session = tab.viewSession;
-	const read = useLoad(() => api.tree(tab.agent, session, dir), [tab.key, session, dir, tick]);
+	const read = useLoad(() => api.tree(tab.agent, session, dir, tab.viewFolder), [tab.key, session, tab.viewFolder, dir, tick]);
 	useEffect(() => {
 		if (read.loading) return;
 		if (read.data) state.dirs.set(dir, read.data.entries), state.failed.delete(dir);
@@ -633,15 +633,16 @@ const LOCKED = {
 /** A conversation's folder as the place of a file view. */
 const conversationFiles = (tab: Tab): FileSource => {
 	const session = tab.viewSession;
+	const folder = tab.viewFolder;
 	return {
 		edits: treeOf(tab).edits,
-		read: (file) => api.file(tab.agent, session, file),
-		write: (file, text) => api.writeFile(tab.agent, session, file, text),
-		media: (file) => media.workspace(tab.agent, file, session),
-		where: { agent: tab.agent, session },
+		read: (file) => api.file(tab.agent, session, file, folder),
+		write: (file, text) => api.writeFile(tab.agent, session, file, text, folder),
+		media: (file) => media.workspace(tab.agent, file, session, folder),
+		where: { agent: tab.agent, session, folder },
 		root: tab.folder ?? tab.workspace,
 		local: store.local && !store.remote && tab.kind !== "peer-chat",
-		download: (file) => downloadFromView(`${agentBasePath(tab.agent)}/view/download`, { session, paths: [file] }, file.slice(file.lastIndexOf("/") + 1)),
+		download: (file) => downloadFromView(`${agentBasePath(tab.agent)}/view/download`, { session, folder, paths: [file] }, file.slice(file.lastIndexOf("/") + 1)),
 		share: async (file, anchor) => {
 			await shareWorkspacePaths(tab, [file], () => false, tab.folder ?? tab.workspace, anchor);
 		},
@@ -841,7 +842,7 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 	const q = query.trim();
 	const session = tab.viewSession;
 	// What git says of the folder's files, for the color of their icons; nothing where it is no repository.
-	const git = useLoad(async () => file ? undefined : api.changes(tab.agent, session).catch(() => undefined), [tab.key, session, tick, Boolean(file)]);
+	const git = useLoad(async () => file ? undefined : api.changes(tab.agent, session, undefined, tab.viewFolder).catch(() => undefined), [tab.key, session, tab.viewFolder, tick, Boolean(file)]);
 	const tone = useMemo(() => gitTones(git.data), [git.data]);
 	const coarse = useMediaQuery("(pointer: coarse)");
 	const root = tab.folder ?? tab.workspace;
@@ -929,11 +930,11 @@ function FileMatches({ tab, tick, query, rows, select }: { tab: Tab; tick: numbe
 	const { contents, selected } = treeOf(tab);
 	const found = useLoad(async () => {
 		// Names first. A file found both ways shows its matching line.
-		const [names, texts] = await Promise.all([api.find(tab.agent, tab.viewSession, query), contents ? api.grep(tab.agent, tab.viewSession, query) : undefined]);
+		const [names, texts] = await Promise.all([api.find(tab.agent, tab.viewSession, query, tab.viewFolder), contents ? api.grep(tab.agent, tab.viewSession, query, tab.viewFolder) : undefined]);
 		const matches = new Map(names.files.map((path) => [path, { path, line: 0, text: "" }]));
 		for (const t of texts?.files ?? []) matches.set(t.path, t);
 		return [...matches.values()];
-	}, [tab.key, query, contents, tick]);
+	}, [tab.key, tab.viewFolder, query, contents, tick]);
 	if (!found.data && found.loading) return <Pulse label="Loading" className="m-auto" />;
 	if (!found.data?.length) return (
 		<Empty>

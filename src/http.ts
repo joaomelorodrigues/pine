@@ -512,7 +512,7 @@ export class HttpServer {
 					const agentId = parts[1];
 					const sub = parts[2];
 					const session = q.get("session") ?? "main";
-					if (sub === "image" && parts.length === 3) return sendPicture(this.manager.workspaceImage(agentId, q.get("path") ?? "", q.get("session") ?? undefined), q.get("w"));
+					if (sub === "image" && parts.length === 3) return sendPicture(this.manager.workspaceImage(agentId, q.get("path") ?? "", q.get("session") ?? undefined, q.get("folder") ?? undefined), q.get("w"));
 					const needAgent = () => {
 						if (!this.cfg.agents[agentId]) throw new HttpError(404, "no such agent");
 						return agentId;
@@ -556,7 +556,7 @@ export class HttpServer {
 							return send(200, found);
 						}
 						if (sub === "view") {
-							const root = this.manager.viewRoot(agentId, session);
+							const root = this.manager.viewRoot(agentId, session, q.get("folder") ?? undefined);
 							if (!root) throw new HttpError(404, "no such agent");
 							const rel = q.get("path") ?? "";
 							// Which changes: from HEAD (no range), or from where a worktree's branch left its base.
@@ -739,7 +739,7 @@ export class HttpServer {
 			}
 			// Raw file or ZIP archive download of files in a conversation's folder or pine's home (owner-only).
 			if (parts[0] === "agents" && parts[2] === "view" && parts[3] === "download" && parts.length === 4) {
-				const root = this.manager.viewRoot(parts[1], typeof body.session === "string" && body.session ? body.session : "main");
+				const root = this.manager.viewRoot(parts[1], typeof body.session === "string" && body.session ? body.session : "main", typeof body.folder === "string" ? body.folder : undefined);
 				if (!root) throw new HttpError(404, "no such agent");
 				return await sendDownload(prepareDownload(root, body.paths, { folderName: path.basename(root) }));
 			}

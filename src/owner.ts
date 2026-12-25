@@ -914,7 +914,7 @@ export class OwnerApi {
 
 		if (parts[0] === "agents" && parts[2] === "view" && (parts[3] === "write" || parts[3] === "files")) {
 			this.agent(parts[1]);
-			const root = manager.viewRoot(parts[1], str(body.session) ?? "main");
+			const root = manager.viewRoot(parts[1], str(body.session) ?? "main", str(body.folder));
 			if (!root) throw new Refusal(404, "no such agent");
 			if (parts[3] === "write") {
 				if (typeof body.path !== "string" || typeof body.text !== "string") throw new Refusal(400, "path and text required: the file, from the top of the folder, and what it is to hold");

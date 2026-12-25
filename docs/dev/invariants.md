@@ -754,6 +754,9 @@ that writes a new file beside the target and moves it over it: the sandbox keeps
 inside the folder whatever a path has become, and a link or a second name of a file
 elsewhere is never written through. Without a sandbox it writes nothing. Do not write there
 with `fs`, and do not add a second place that writes a folder for a UI.
+For a conversation nothing was said in yet the request names the folder its owner chose
+(`folder`, `viewRoot` in `src/agents.ts`): it passes the same check as opening it
+(`folderProblem`), and counts only while the conversation has no folder of its own.
 The file browser of pine's home (`POST /home/write`, `homeWrite` in `src/workspace-view.ts`) is
 the same hand in another place, and writes only what `homeEdit` lists: a file in an agent's
 workspace, or in `themes`, `views` and `skills` (through `writeText`, inside that folder and
