@@ -53,7 +53,7 @@ pine login openai-codex     # browser OAuth (ChatGPT subscription)
 pine login google-ai-ultra  # browser OAuth (Google AI Ultra subscription)
 ```
 
-Credentials go to `<home>/auth.json` (mode `600`). OAuth is the default for `anthropic`, `openai-codex`, `github-copilot`, and `google-ai-ultra`; others default to API key (`--oauth`/`--api-key` overrides). Gemini uses `google-ai-ultra` (Google AI Ultra subscription) or `google` (Google AI Studio key). `pine login <unknown>` lists all known providers. Vendor CLIs (`antigravity-acp`, `gemini`, `claude-acp`, `codex-acp`, `opencode`) run via `pine acp add <id>` and `pine acp login <id>` ([acp.md](acp.md)).
+Credentials go to `<home>/auth.json` (mode `600`). OAuth is the default for `anthropic`, `openai-codex`, `github-copilot`, and `google-ai-ultra`; others default to API key (`--oauth`/`--api-key` overrides). Gemini uses `google-ai-ultra` (Google AI Ultra subscription) or `google` (Google AI Studio key). `pine login <unknown>` lists all known providers. Vendor CLIs (`antigravity-acp`, `gemini`, `claude-acp`, `codex-acp`, `opencode`, `cursor`) run via `pine acp add <id>` and `pine acp login <id>` ([acp.md](acp.md)).
 
 The first connected model becomes the default when the configured model cannot answer (`acp-<id>/default` for ACP). Override globally via `defaults.model` in `pine.json`, per agent via `pine agent update <id> --model <provider/model>`, or per conversation via `/model`.
 

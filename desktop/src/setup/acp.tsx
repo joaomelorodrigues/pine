@@ -363,7 +363,7 @@ function Card({ ctx }: { ctx: SetupContext }) {
 export const acpBranch: SetupBranch = {
 	id: "acp",
 	label: "An agent CLI (ACP)",
-	description: "Antigravity, Gemini CLI, Claude Code, Codex or OpenCode, signed in with your existing plan.",
+	description: "Antigravity, Gemini CLI, Claude Code, Codex, OpenCode or Cursor, signed in with your existing plan.",
 	available: (facts) => !facts.acp?.cannot,
 	derive: (facts) => {
 		const model = facts.main.model;

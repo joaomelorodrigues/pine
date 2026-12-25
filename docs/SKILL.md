@@ -143,7 +143,7 @@ pine
 
 `pine init` creates `~/.pine` with the main agent (`main`) and three bundled MCP servers (`web`, `browser`, and `computer`), downloads Chromium for browser tools, and on Linux sets up the `bwrap` sandbox. Then connect a model:
 - Provider account or API key: `pine login <provider>` (e.g. `anthropic`, `openai-codex`, `github-copilot`, `google-ai-ultra`).
-- Vendor agent CLI over ACP (owner-only; no agent tool installs ACP programs): `pine acp add <id>` then `pine acp login <id>` (`antigravity-acp`, `gemini`, `claude-acp`, `codex-acp`, `opencode`; [references/acp.md](references/acp.md)).
+- Vendor agent CLI over ACP (owner-only; no agent tool installs ACP programs): `pine acp add <id>` then `pine acp login <id>` (`antigravity-acp`, `gemini`, `claude-acp`, `codex-acp`, `opencode`, `cursor`; [references/acp.md](references/acp.md)).
 - Local/OpenAI-compatible server: `pine model add <name> <url>` ([references/operations.md](references/operations.md)).
 
 To connect Telegram, ask `main` to watch Telegram, enter the bot token in pine's dialog, message the bot, and enter the six-digit pairing code ([references/source-types.md](references/source-types.md)). To add a specialist agent, ask `main` to create one ([references/agents.md](references/agents.md)).
