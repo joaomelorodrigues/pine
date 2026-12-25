@@ -19,6 +19,9 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import CoreImage
+import CoreMedia
+import CoreVideo
 import QuartzCore
 import ScreenCaptureKit
 
@@ -117,6 +120,86 @@ func size(_ v: AnyObject?) -> CGSize? {
 func frame(_ el: AXUIElement) -> CGRect? {
 	guard let p = point(copy(el, "AXPosition")), let s = size(copy(el, "AXSize")) else { return nil }
 	return CGRect(origin: p, size: s)
+}
+
+func frameDict(_ el: AXUIElement) -> [String: Double]? {
+	guard let f = frame(el), f.width > 0, f.height > 0 else { return nil }
+	return ["x": Double(f.minX), "y": Double(f.minY), "w": Double(f.width), "h": Double(f.height)]
+}
+
+/** Find a focused editable control in an app, even while the app is in the background. */
+func findFocusedEditable(_ pid: pid_t) -> AXUIElement? {
+	let app = appElement(pid)
+	func isTarget(_ el: AXUIElement) -> Bool {
+		var owner: pid_t = 0
+		guard AXUIElementGetPid(el, &owner) == .success, owner == pid else { return false }
+		return settable(el, "AXSelectedText")
+	}
+	if let raw = copy(app, "AXFocusedUIElement"), CFGetTypeID(raw) == AXUIElementGetTypeID() {
+		let el = raw as! AXUIElement
+		if isTarget(el) { return el }
+	}
+	let wins = windowsOf(app)
+	let win = (copy(app, "AXFocusedWindow").flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil })
+		?? (copy(app, "AXMainWindow").flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil })
+		?? wins.first
+	guard let w = win else { return nil }
+	if let raw = copy(w, "AXFocusedUIElement"), CFGetTypeID(raw) == AXUIElementGetTypeID() {
+		let el = raw as! AXUIElement
+		if isTarget(el) { return el }
+	}
+	var visited = 0
+	func walkFocused(_ el: AXUIElement, depth: Int) -> AXUIElement? {
+		if visited >= 1200 || depth > 35 { return nil }
+		visited += 1
+		if (copy(el, "AXFocused") as? Bool) == true && isTarget(el) { return el }
+		let kids = (copy(el, "AXVisibleRows") as? [AXUIElement]) ?? (copy(el, "AXChildren") as? [AXUIElement]) ?? []
+		for kid in kids {
+			if let hit = walkFocused(kid, depth: depth + 1) { return hit }
+		}
+		return nil
+	}
+	return walkFocused(w, depth: 0)
+}
+
+/**
+ * Find the deepest actionable accessibility element inside a specific window containing screen point `p`,
+ * without relying on system-wide hit testing (which would hit occluding windows in front of it).
+ */
+func axHitInWindow(_ w: AXUIElement, at p: CGPoint) -> (el: AXUIElement, role: String, subrole: String?, title: String?, frame: CGRect)? {
+	var best: (el: AXUIElement, role: String, subrole: String?, title: String?, frame: CGRect, depth: Int, area: CGFloat)?
+	var visited = 0
+	let prunable: Set<String> = ["AXWindow", "AXScrollArea", "AXSplitGroup", "AXToolbar", "AXTable", "AXOutline", "AXList", "AXSheet", "AXPopover"]
+	func walk(_ el: AXUIElement, depth: Int) {
+		if visited >= 2000 || depth > 40 { return }
+		visited += 1
+		guard let v = many(el, ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXEnabled", "AXPosition", "AXSize", "AXVisibleRows", "AXChildren"]),
+		      let role = v[0] as? String, !SKIPPED.contains(role) else { return }
+		if (v[4] as? Bool) == false { return }
+		let f: CGRect? = {
+			guard let pt = point(v[5]), let sz = size(v[6]), sz.width > 0, sz.height > 0 else { return nil }
+			return CGRect(origin: pt, size: sz)
+		}()
+		if let rect = f, prunable.contains(role), !rect.insetBy(dx: -4, dy: -4).contains(p) { return }
+		if let rect = f, rect.contains(p) {
+			let editable = EDITABLE.contains(role)
+			let pressable = !PASSIVE.contains(role) && actions(el).contains(where: { PRESS.contains($0) })
+			let selectable = !PASSIVE.contains(role) && settable(el, "AXSelected")
+			if editable || pressable || selectable {
+				let area = rect.width * rect.height
+				if best == nil || depth > best!.depth || (depth == best!.depth && area < best!.area) {
+					let sub = (v[1] as? String).flatMap { $0.isEmpty ? nil : $0 }
+					let title = ((v[2] as? String).flatMap { $0.isEmpty ? nil : $0 }) ?? ((v[3] as? String).flatMap { $0.isEmpty ? nil : $0 })
+					best = (el, role, sub, title, rect, depth, area)
+				}
+			}
+		}
+		let kids = (v[7] as? [AXUIElement]) ?? (v[8] as? [AXUIElement]) ?? []
+		for kid in kids { walk(kid, depth: depth + 1) }
+	}
+	walk(w, depth: 0)
+	guard let hit = best else { return nil }
+	return (hit.el, hit.role, hit.subrole, hit.title, hit.frame)
 }
 
 func actions(_ el: AXUIElement) -> [String] {
@@ -973,6 +1056,153 @@ func captureScreenCaptureKit(windowId: Int?, expectedWindow: CGRect?, area: CGRe
 	return (grab(filter: filter, cfg: cfg), false)
 }
 
+// ---- live single-window preview stream (macOS 14+) -----------------------------------------------
+
+@available(macOS 14.0, *)
+final class LiveWindowStream: NSObject, SCStreamOutput, SCStreamDelegate {
+	private var stream: SCStream?
+	private var windowId: CGWindowID = 0
+	private var filePath: String = ""
+	private var outW = 0
+	private var outH = 0
+	private let queue = DispatchQueue(label: "com.pmndre.pine.computer.stream", qos: .utility)
+	private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+	private let stateLock = NSLock()
+	private var active = false
+
+	func start(windowId wid: Int, file: String, edge: Double, fps: Int) -> (ok: Bool, w: Int, h: Int) {
+		stateLock.lock()
+		let same = active && self.windowId == CGWindowID(wid) && self.filePath == file && stream != nil
+		let curW = outW, curH = outH
+		stateLock.unlock()
+		if same { return (true, curW, curH) }
+		stop()
+
+		var shareDone = false
+		var shareContent: SCShareableContent?
+		SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, _ in
+			shareContent = content
+			shareDone = true
+		}
+		let shareDeadline = Date().addingTimeInterval(2.5)
+		while !shareDone && Date() < shareDeadline {
+			RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.005))
+		}
+		guard let scWin = shareContent?.windows.first(where: { $0.windowID == CGWindowID(wid) }) else {
+			return (false, 0, 0)
+		}
+
+		let scale = backingScale(for: scWin.frame)
+		let srcW = max(2.0, Double(scWin.frame.width * scale))
+		let srcH = max(2.0, Double(scWin.frame.height * scale))
+		let fit = min(1.0, max(160.0, edge) / max(srcW, srcH))
+		let w = max(2, (Int((srcW * fit).rounded()) / 2) * 2)
+		let h = max(2, (Int((srcH * fit).rounded()) / 2) * 2)
+
+		let filter = SCContentFilter(desktopIndependentWindow: scWin)
+		let cfg = SCStreamConfiguration()
+		cfg.width = w
+		cfg.height = h
+		cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, min(10, fps))))
+		cfg.queueDepth = 2
+		cfg.showsCursor = false
+		cfg.scalesToFit = true
+		cfg.ignoreShadowsSingleWindow = true
+		cfg.pixelFormat = kCVPixelFormatType_32BGRA
+
+		let s = SCStream(filter: filter, configuration: cfg, delegate: self)
+		do {
+			try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+		} catch {
+			return (false, 0, 0)
+		}
+
+		stateLock.lock()
+		self.stream = s
+		self.windowId = CGWindowID(wid)
+		self.filePath = file
+		self.outW = w
+		self.outH = h
+		self.active = true
+		stateLock.unlock()
+
+		var started = false
+		var startErr: Error?
+		s.startCapture { err in
+			startErr = err
+			started = true
+		}
+		let deadline = Date().addingTimeInterval(2.0)
+		while !started && Date() < deadline {
+			RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.005))
+		}
+		if !started || startErr != nil {
+			stop()
+			return (false, 0, 0)
+		}
+		return (true, w, h)
+	}
+
+	func stop() {
+		stateLock.lock()
+		let s = stream
+		stream = nil
+		active = false
+		windowId = 0
+		stateLock.unlock()
+		s?.stopCapture { _ in }
+	}
+
+	func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+		guard type == .screen, sampleBuffer.isValid else { return }
+		if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+		   let statusRaw = attachments.first?[.status] as? Int,
+		   let status = SCFrameStatus(rawValue: statusRaw),
+		   status != .complete {
+			return
+		}
+		guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+		stateLock.lock()
+		let path = active ? filePath : ""
+		stateLock.unlock()
+		guard !path.isEmpty else { return }
+
+		let ci = CIImage(cvPixelBuffer: pb)
+		let rect = CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb))
+		guard let cg = ciContext.createCGImage(ci, from: rect) else { return }
+
+		let tmp = URL(fileURLWithPath: path + ".tmp")
+		let dst = URL(fileURLWithPath: path)
+		guard let dest = CGImageDestinationCreateWithURL(tmp as CFURL, "public.jpeg" as CFString, 1, nil) else { return }
+		CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: 0.72] as CFDictionary)
+		guard CGImageDestinationFinalize(dest) else {
+			try? FileManager.default.removeItem(at: tmp)
+			return
+		}
+		_ = rename(tmp.path, dst.path)
+	}
+
+	func stream(_ stream: SCStream, didStopWithError error: Error) {
+		stateLock.lock()
+		if self.stream === stream {
+			self.stream = nil
+			self.active = false
+			self.windowId = 0
+		}
+		stateLock.unlock()
+	}
+}
+
+var liveStreamBox: AnyObject?
+
+@available(macOS 14.0, *)
+func getLiveStream() -> LiveWindowStream {
+	if let existing = liveStreamBox as? LiveWindowStream { return existing }
+	let created = LiveWindowStream()
+	liveStreamBox = created
+	return created
+}
+
 // ---- full-display steering glow ------------------------------------------------------------------
 
 /**
@@ -1646,7 +1876,9 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 		// Asking makes macOS show its own window, which leads the owner to the right switch.
 		if (p["ask"] as? String) == "accessibility" { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) }
 		if (p["ask"] as? String) == "screen" { _ = CGRequestScreenCaptureAccess() }
-		var r: [String: Any] = ["accessibility": AXIsProcessTrusted(), "screen": CGPreflightScreenCaptureAccess(), "pid": Int(getpid())]
+		var caps = ["background_open", "insert", "ax_hit"]
+		if #available(macOS 14.0, *) { caps.append("stream") }
+		var r: [String: Any] = ["accessibility": AXIsProcessTrusted(), "screen": CGPreflightScreenCaptureAccess(), "pid": Int(getpid()), "capabilities": caps]
 		if let h = hostApp { r["host"] = info(h) }
 		return r
 
@@ -1679,8 +1911,10 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 			d["launched"] = false
 			return d
 		}
-		var (status, err) = runTool("/usr/bin/open", ["-a", query])
-		if status != 0 && query.range(of: "^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$", options: .regularExpression) != nil { (status, err) = runTool("/usr/bin/open", ["-b", query]) }
+		let bg = (p["background"] as? Bool) == true
+		let flag = bg ? ["-g"] : []
+		var (status, err) = runTool("/usr/bin/open", flag + ["-a", query])
+		if status != 0 && query.range(of: "^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$", options: .regularExpression) != nil { (status, err) = runTool("/usr/bin/open", flag + ["-b", query]) }
 		if status != 0 { throw Fail(code: "not_found", message: err.trimmingCharacters(in: .whitespacesAndNewlines)) }
 		for _ in 0..<150 {
 			if let a = lookUp(query), a.isFinishedLaunching {
@@ -1823,17 +2057,26 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 
 	case "press":
 		let el = try element(p)
+		let fd = frameDict(el)
 		let has = actions(el)
 		for name in PRESS where has.contains(name) {
 			let e = AXUIElementPerformAction(el, name as CFString)
 			// A press that opens a dialog is often not answered until the dialog is closed.
-			if e == .cannotComplete { return ["done": true, "unsure": true] }
+			if e == .cannotComplete {
+				var r: [String: Any] = ["done": true, "unsure": true]
+				if let fd = fd { r["frame"] = fd }
+				return r
+			}
 			try check(e, "pressing")
-			return ["done": true]
+			var r: [String: Any] = ["done": true]
+			if let fd = fd { r["frame"] = fd }
+			return r
 		}
 		if settable(el, "AXSelected") {
 			try check(AXUIElementSetAttributeValue(el, "AXSelected" as CFString, kCFBooleanTrue), "selecting")
-			return ["done": true, "selected": true]
+			var r: [String: Any] = ["done": true, "selected": true]
+			if let fd = fd { r["frame"] = fd }
+			return r
 		}
 		// Nothing to press by name: the caller clicks in its middle instead.
 		guard let f = frame(el), f.width > 0, f.height > 0 else { throw Fail(code: "failed", message: "this control cannot be pressed") }
@@ -1841,16 +2084,104 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 
 	case "set":
 		let el = try element(p)
+		let fd = frameDict(el)
 		guard let text = p["text"] as? String else { throw Fail(code: "failed", message: "text is missing") }
 		AXUIElementSetAttributeValue(el, "AXFocused" as CFString, kCFBooleanTrue)
 		if settable(el, "AXValue") {
 			// A slider takes a number, everything else text.
 			let value: AnyObject = (copy(el, "AXValue") is NSNumber && Double(text) != nil) ? NSNumber(value: Double(text)!) : text as NSString
-			try check(AXUIElementSetAttributeValue(el, "AXValue" as CFString, value), "writing")
-			return ["done": true]
+			if AXUIElementSetAttributeValue(el, "AXValue" as CFString, value) == .success {
+				var r: [String: Any] = ["done": true]
+				if let fd = fd { r["frame"] = fd }
+				return r
+			}
+		}
+		// Rich text editors (e.g. Notes AXTextArea) often reject AXValue writes but accept AXSelectedText.
+		if settable(el, "AXSelectedText") {
+			if settable(el, "AXSelectedTextRange") {
+				let len = (copy(el, "AXNumberOfCharacters") as? NSNumber)?.intValue ?? ((copy(el, "AXValue") as? String)?.utf16.count ?? 0)
+				var range = CFRange(location: 0, length: max(0, len))
+				if let axRange = AXValueCreate(.cfRange, &range) {
+					AXUIElementSetAttributeValue(el, "AXSelectedTextRange" as CFString, axRange)
+				}
+			}
+			if AXUIElementSetAttributeValue(el, "AXSelectedText" as CFString, text as NSString) == .success {
+				var r: [String: Any] = ["done": true]
+				if let fd = fd { r["frame"] = fd }
+				return r
+			}
 		}
 		guard let f = frame(el), f.width > 0, f.height > 0 else { throw Fail(code: "failed", message: "this control takes no text") }
 		return ["done": false, "x": Double(f.midX), "y": Double(f.midY)]
+
+	case "insert":
+		let a = try running(p)
+		let pid = a.processIdentifier
+		try needAccess(pid)
+		guard let text = p["text"] as? String else { throw Fail(code: "failed", message: "text is missing") }
+		let target: AXUIElement?
+		if p["ref"] != nil {
+			let el = try element(p)
+			var owner: pid_t = 0
+			guard AXUIElementGetPid(el, &owner) == .success, owner == pid else { throw Fail(code: "gone", message: "this control does not exist any more") }
+			target = settable(el, "AXSelectedText") ? el : nil
+		} else {
+			target = findFocusedEditable(pid)
+		}
+		guard let el = target else { return ["done": false] }
+		if AXUIElementSetAttributeValue(el, "AXSelectedText" as CFString, text as NSString) != .success {
+			return ["done": false]
+		}
+		var r: [String: Any] = ["done": true]
+		if let fd = frameDict(el) { r["frame"] = fd }
+		if let v = many(el, ["AXRole", "AXSubrole", "AXTitle", "AXDescription"]), let role = v[0] as? String {
+			r["role"] = role
+			if let s = v[1] as? String, !s.isEmpty { r["subrole"] = s }
+			if let s = (v[2] as? String) ?? (v[3] as? String), !s.isEmpty { r["title"] = s }
+		}
+		return r
+
+	case "ax_hit":
+		let a = try running(p)
+		let pid = a.processIdentifier
+		try needAccess(pid)
+		let w = try element(p)
+		var owner: pid_t = 0
+		guard AXUIElementGetPid(w, &owner) == .success, owner == pid else { throw Fail(code: "gone", message: "the window is gone") }
+		let x = try num(p, "x")
+		let y = try num(p, "y")
+		guard let hit = axHitInWindow(w, at: CGPoint(x: x, y: y)) else { return ["done": false] }
+		var r: [String: Any] = [
+			"done": true,
+			"role": hit.role,
+			"frame": ["x": Double(hit.frame.minX), "y": Double(hit.frame.minY), "w": Double(hit.frame.width), "h": Double(hit.frame.height)],
+		]
+		if let s = hit.subrole { r["subrole"] = s }
+		if let s = hit.title { r["title"] = s }
+		if EDITABLE.contains(hit.role) {
+			AXUIElementSetAttributeValue(hit.el, "AXFocused" as CFString, kCFBooleanTrue)
+			r["kind"] = "focus"
+			return r
+		}
+		let has = actions(hit.el)
+		for name in PRESS where has.contains(name) {
+			let e = AXUIElementPerformAction(hit.el, name as CFString)
+			if e == .cannotComplete {
+				r["unsure"] = true
+				r["kind"] = "press"
+				return r
+			}
+			try check(e, "pressing")
+			r["kind"] = "press"
+			return r
+		}
+		if settable(hit.el, "AXSelected") {
+			try check(AXUIElementSetAttributeValue(hit.el, "AXSelected" as CFString, kCFBooleanTrue), "selecting")
+			r["selected"] = true
+			r["kind"] = "select"
+			return r
+		}
+		return ["done": false]
 
 	case "at":
 		try needInput()
@@ -2012,6 +2343,52 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 		r["w"] = Double(area.width)
 		r["h"] = Double(area.height)
 		return r
+
+	case "stream_start":
+		let a = try running(p)
+		let pid = a.processIdentifier
+		try needAccess(pid)
+		guard let file = p["file"] as? String, !file.isEmpty else { throw Fail(code: "failed", message: "file is missing") }
+		if #available(macOS 14.0, *) {
+			guard CGPreflightScreenCaptureAccess() else { return ["streaming": false] }
+			let el = appElement(pid)
+			var target: AXUIElement?
+			if p["ref"] != nil, let w = try? element(p) {
+				var owner: pid_t = 0
+				if AXUIElementGetPid(w, &owner) == .success, owner == pid { target = w }
+			}
+			if target == nil {
+				let all = windowsOf(el)
+				target = all.first(where: { (copy($0, "AXMain") as? Bool) == true && (copy($0, "AXMinimized") as? Bool) != true })
+					?? all.first(where: { (copy($0, "AXMinimized") as? Bool) != true })
+			}
+			guard let w = target, let f = frame(w), f.width > 1, f.height > 1, let wid = windowNumber(pid: pid, at: f) else {
+				return ["streaming": false]
+			}
+			let edge = (p["edge"] as? NSNumber)?.doubleValue ?? 960
+			let fps = (p["fps"] as? NSNumber)?.intValue ?? 4
+			let res = getLiveStream().start(windowId: wid, file: file, edge: edge, fps: fps)
+			guard res.ok else { return ["streaming": false] }
+			return [
+				"streaming": true,
+				"windowId": wid,
+				"ref": refFor(w),
+				"title": (copy(w, "AXTitle") as? String) ?? "",
+				"width": res.w,
+				"height": res.h,
+				"wx": Double(f.minX),
+				"wy": Double(f.minY),
+				"ww": Double(f.width),
+				"wh": Double(f.height),
+			]
+		}
+		return ["streaming": false]
+
+	case "stream_stop":
+		if #available(macOS 14.0, *) {
+			(liveStreamBox as? LiveWindowStream)?.stop()
+		}
+		return ["stopped": true]
 
 	case "glow":
 		let pid = (p["pid"] as? Int).map { pid_t($0) }

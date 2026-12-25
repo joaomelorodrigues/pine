@@ -8,6 +8,7 @@ import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInf
 import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
+import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
 
 export interface ReleaseHighlight {
 	prNumber?: number;
@@ -1186,6 +1187,9 @@ export const api = {
 	browserInput: (agent: string, session: string, ops: unknown[]) => post<BrowserState>(`${a(agent)}/browser/input`, { session, ops }),
 	browserOpen: (agent: string, session: string, url: string) => post<BrowserState>(`${a(agent)}/browser/open`, { session, url }),
 	browserInspect: (agent: string, session: string, x: number, y: number) => post<{ element: (Omit<DesignSelection, "file"> & { url: string }) | null }>(`${a(agent)}/browser/inspect`, { session, x, y }),
+	/** Live app-control preview state and owner-only window focus for a conversation. */
+	computer: (agent: string, session: string) => get<ComputerState>(`${a(agent)}/computer${s(session)}`),
+	computerFocus: (agent: string, session: string) => post<{ ok: boolean }>(`${a(agent)}/computer/focus`, { session }),
 	design: (agent: string, session: string) => get<DesignState>(`${a(agent)}/design${s(session)}`),
 	setDesign: (
 		agent: string,
@@ -1789,9 +1793,13 @@ export interface BrowserState {
 	visited?: string[];
 }
 
+export type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState };
+
 export const media = {
 	/** The page of a conversation's browser as a picture; `n` only makes each address a new one. */
 	browser: (agent: string, session: string, n: number) => `${MEDIA_BASE}${a(agent)}/browser/frame?session=${e(session)}&n=${n}`,
+	/** Latest live JPEG frame of the app currently steered by computer-use; `n` busts browser cache. */
+	computer: (agent: string, session: string, n: number) => `${MEDIA_BASE}${a(agent)}/computer/frame?session=${e(session)}&n=${n}`,
 	tool: (id: string, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/media/tool/${e(id)}`,
 	/** An uploaded P2P shared-room media file (`<dataDir>/media/share/<file>`). */
 	share: (file: string, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/media/share/${e(file)}`,

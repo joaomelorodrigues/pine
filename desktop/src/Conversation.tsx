@@ -35,6 +35,7 @@ import { PushPrimerBar } from "@/components/push-primer";
 import { VoiceModelPrimerBar } from "@/components/voice-model-primer";
 import { WakeWordPrimerBar } from "@/components/wake-word-primer";
 import { ComputerUseBar } from "@/components/computer-use-bar";
+import { ComputerPreviewSlot } from "@/components/computer-preview";
 import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -3053,6 +3054,11 @@ export function Conversation({ tab }: { tab: Tab }) {
 										);
 									})
 								)}
+								{chat && !tab.computerPreviewHidden && (tab.computerUse || tab.computerPreviewApp) ? (
+									<ChatScrollItem key="computer-preview">
+										<ComputerPreviewSlot tab={tab} />
+									</ChatScrollItem>
+								) : null}
 							</ChatScrollContent>
 						</ChatScrollViewport>
 						{showStickyUser && lastOwnerItem ? (

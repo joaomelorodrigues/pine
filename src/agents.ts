@@ -73,6 +73,7 @@ import type { Scheduler } from "./timers.ts";
 import { askedOf, pineTools } from "./tools.ts";
 import { type Program, Programs } from "./programs.ts";
 import { type BrowserState, BrowserViews, keptAddress, VISITED } from "./browser-view.ts";
+import { type ComputerState, ComputerViews } from "./computer-view.ts";
 import { chromeConnected, chromeFile } from "./chrome.ts";
 import { Goals } from "./goals.ts";
 import { Swarms } from "./swarm.ts";
@@ -1115,6 +1116,7 @@ export class AgentManager {
 	/** The skill files pine could not read when it last looked: a change is said, once. */
 	private unreadSeen = "";
 	private readonly views: BrowserViews;
+	private readonly computerViews: ComputerViews;
 	/** How much of a subscription's usage windows is used (Claude, ChatGPT sign-ins), from the model's answers (src/quota.ts). */
 	readonly quotas = new Quotas();
 	/** Until when a UI of the owner's counts as showing the browser itself (browserEmbedded). */
@@ -1284,6 +1286,7 @@ export class AgentManager {
 		);
 		this.programs = new Programs(path.join(deps.cfg.dataDir, "programs"));
 		this.views = new BrowserViews(path.join(deps.cfg.dataDir, "browser-view"));
+		this.computerViews = new ComputerViews(path.join(deps.cfg.dataDir, "computer-views"));
 		this.denials = new Denials(deps.log, denialTools());
 		this.goals = new Goals(this, deps.log, sessionKey);
 		this.swarms = new Swarms(this, deps.log, sessionKey);
@@ -1401,6 +1404,21 @@ export class AgentManager {
 	/** The page as a picture (JPEG). Nothing while the conversation has no browser or no page open. */
 	browserFrame(agentId: string, session: string): Promise<Buffer | undefined> {
 		return this.views.frame(this.browserOf(agentId, session));
+	}
+
+	/** Live app-control preview state for a conversation (owner control API only). */
+	computerState(agentId: string, session: string): Promise<ComputerState> {
+		return this.computerViews.state(this.browserOf(agentId, session));
+	}
+
+	/** Latest JPEG window frame for a conversation's app-control preview. */
+	computerFrame(agentId: string, session: string): Promise<Buffer | undefined> {
+		return this.computerViews.frame(this.browserOf(agentId, session));
+	}
+
+	/** Owner-only: bring the currently previewed app window to the front on the host computer. */
+	computerFocus(agentId: string, session: string): Promise<boolean> {
+		return this.computerViews.focus(this.browserOf(agentId, session));
 	}
 
 	/** What the owner did in the picture: clicks, keys, the wheel. Checked by the browser's server, piece by piece. */
@@ -1676,6 +1694,7 @@ export class AgentManager {
 		// What the owner allowed a conversation holds until the daemon restarts: nothing is left over from the last run.
 		fs.rmSync(path.join(this.cfg.dataDir, "browser-local"), { recursive: true, force: true });
 		this.views.clear();
+		this.computerViews.clear();
 		this.lookAtSkills();
 		// Whatever was running when the daemon stopped is not resumed: its tool calls may have had effects.
 		for (const t of this.tasks.byStatus("running")) this.finish(t, "failed", "", INTERRUPTED, undefined);
@@ -5779,7 +5798,7 @@ export class AgentManager {
 					if (files.sessionFile) files.sessionFile = path.join(files.sessionDir, path.basename(files.sessionFile));
 				}
 			}
-			for (const [old, fresh] of [[this.views.file(was), this.views.file(now)], [this.localFile(was), this.localFile(now)]]) if (fs.existsSync(old)) fs.renameSync(old, fresh);
+			for (const [old, fresh] of [[this.views.file(was), this.views.file(now)], [this.computerViews.file(was), this.computerViews.file(now)], [this.localFile(was), this.localFile(now)]]) if (fs.existsSync(old)) fs.renameSync(old, fresh);
 			for (const l of this.lives.values()) {
 				if (l.perm === was) l.perm = now;
 				if (l.board === was) l.board = now;
@@ -10478,9 +10497,9 @@ export class AgentManager {
 	}
 
 	/** What pine tells the app control server of a session, or undefined where the session does not get it (see computerSession). */
-	private computerFor(agent: AgentConfig, trust: Trust, server: McpServerConfig, cap?: Level, session = "main"): { helperDir: string } | undefined {
+	private computerFor(agent: AgentConfig, trust: Trust, server: McpServerConfig, cap?: Level, session = "main", viewFile?: string): { helperDir: string; viewFile?: string } | undefined {
 		const base = trust === "owner" ? this.sessionLevel(agent, session) : levelOf(agent);
-		return computerSession({ owner: trust === "owner", level: stricter(base, cap), dataDir: this.cfg.dataDir, standIn: Boolean((server.options as { helper?: unknown } | undefined)?.helper) });
+		return computerSession({ owner: trust === "owner", level: stricter(base, cap), dataDir: this.cfg.dataDir, viewFile, standIn: Boolean((server.options as { helper?: unknown } | undefined)?.helper) });
 	}
 
 	private isUnattendedTask(task: Task): boolean {
@@ -11703,7 +11722,7 @@ export class AgentManager {
 				// The browser of an owner's conversation learns which local addresses the owner allowed there,
 				// and may be put on the owner's screen. A run started from outside gets neither, whatever the options say.
 				// App control: the profile holds this server only where the session may have it; here it learns where its helper is kept.
-				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id)) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
+				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id)) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
 				pi.registerMcpServer(name, toPiMcp(name, server, extra, { acp }));
 			}
 
@@ -12318,7 +12337,7 @@ export class AgentManager {
 													.map(([k, v]) => ({ label: k, value: truncate(String(v), 120) })),
 											],
 										},
-										why: `${screen ? "a picture of the screen shows every app that is open on it; a yes lets the agent take such pictures in this conversation" : `the agent acts in it as you: it can read what ${truncate(app.name, 80)} shows, and click and type in it. A yes holds for this app in this conversation`}`,
+										why: `${screen ? "a picture of the screen shows every app that is open on it; a yes lets the agent take such pictures in this conversation" : `the agent acts in it as you: it can read what ${truncate(app.name, 80)} shows, and click and type in it (working in the background when possible, and bringing it forward only when a gesture needs the screen). A yes holds for this app in this conversation`}`,
 										remember: "every app",
 										holds: screen ? "this conversation" : "this app in this conversation",
 										persist,

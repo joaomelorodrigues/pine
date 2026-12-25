@@ -203,6 +203,16 @@ Controls the bundled browser of an owner conversation ([mcp.md](mcp.md)).
 | `POST /agents/<id>/browser/inspect` | `{ session?, x, y }`: inspect DOM element at coordinates `{ element }` |
 | `POST /browser/embedded` | `{ host? }`: declare embedded browser UI (suppresses `browser_show` window for 90 s; optional local Pine app `host`) |
 
+## Live app-control preview
+
+Read-only preview and owner focus for a conversation's bundled `computer` server ([computer.md](computer.md)).
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /agents/<id>/computer?session=` | `{ active, app?, window?, mode?, hasFrame, seq, width?, height?, activity? }` |
+| `GET /agents/<id>/computer/frame?session=` | Latest single-window JPEG frame (`404` when none yet) |
+| `POST /agents/<id>/computer/focus` | `{ session? }`: owner-only; bring the currently previewed app window to the front on the host computer |
+
 ## Events, state, boards, and webhooks
 
 | Endpoint | Purpose |

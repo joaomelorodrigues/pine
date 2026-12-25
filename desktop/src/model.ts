@@ -517,12 +517,15 @@ function queuedTask(p: Partial<QueuedTask>, ts: number): QueuedTask {
 
 /** Tools of the bundled app-control ("computer") server that inspect or operate an app/screen (excluding passive `apps` listing). */
 const COMPUTER_USE_TOOL = /(^|__|_)app_(open|snapshot|screenshot|press|set_text|menu|move|click|drag|scroll|type|key|input)$/;
+/** Tools that always require frontmost focus / global HID input rather than background AX steering. */
+const COMPUTER_FOREGROUND_TOOL = /(^|__|_)app_(move|drag|scroll|key|input)$/;
 
 /** Active computer-use state while a tab's turn is driving an app on the owner's computer. */
 export interface ComputerUseState {
 	app?: string;
 	tool: string;
 	since: number;
+	mode: "background" | "foreground";
 }
 
 /** One tab: a conversation, the work of one task, or the event log. */
@@ -566,6 +569,10 @@ export class Tab extends Model {
 	silentRunning = new Set<number>();
 	/** Present while this tab's active turn is operating or capturing an app on the owner's computer. */
 	computerUse?: ComputerUseState;
+	/** Remembers the last steered app after the turn finishes so the inline preview can settle on its final frame. */
+	computerPreviewApp?: string;
+	/** Owner toggled "Hide preview" for the inline app preview card in this tab. */
+	computerPreviewHidden = false;
 	/** Tasks of this tab waiting in a daemon limiter queue for a free model slot, by task id. */
 	queued = new Map<number, QueuedTask>();
 	awaiting: string[] = [];
@@ -1342,10 +1349,10 @@ export class Store extends Model {
 		if (this.active?.kind === "chat" && this.active.busy && this.active.computerUse) return this.active;
 		return this.tabs.find((t) => t.kind === "chat" && t.busy && t.computerUse);
 	}
-	/** Keeps Electron's compact floating window state in sync with active local computer-use turns. */
+	/** Keeps Electron's compact floating window state in sync with active local foreground computer-use turns. */
 	syncComputerFloat(): void {
 		if (typeof bridge.computerFloat !== "function") return;
-		const want = !this.remote && this.tabs.some((t) => t.kind === "chat" && t.busy && t.computerUse && !this.computerFloatDismissed.has(t.key));
+		const want = !this.remote && this.tabs.some((t) => t.kind === "chat" && t.busy && t.computerUse?.mode === "foreground" && !this.computerFloatDismissed.has(t.key));
 		if (want === this.computerFloating) return;
 		void bridge.computerFloat(want).then((on) => {
 			if (this.computerFloating !== on) {
@@ -1353,6 +1360,31 @@ export class Store extends Model {
 				this.touch();
 			}
 		}).catch(() => {});
+	}
+	/** Updates the observed computer-use mode/app from the daemon's live preview state (e.g. when a background tool falls back to foreground). */
+	syncComputerMode(tab: Tab, mode?: "background" | "foreground", app?: string): void {
+		if (!tab.computerUse) return;
+		let changed = false;
+		if (mode && tab.computerUse.mode !== mode) {
+			tab.computerUse = { ...tab.computerUse, mode };
+			changed = true;
+		}
+		if (app && tab.computerUse.app !== app) {
+			tab.computerUse = { ...tab.computerUse, app };
+			tab.computerPreviewApp = app;
+			changed = true;
+		}
+		if (changed) {
+			tab.touch();
+			this.touch();
+			this.syncComputerFloat();
+		}
+	}
+	/** Toggles visibility of the inline live app preview card in a conversation. */
+	toggleComputerPreview(tab: Tab): void {
+		tab.computerPreviewHidden = !tab.computerPreviewHidden;
+		tab.touch();
+		this.touch();
 	}
 	/** Lets the owner manually expand or re-float the window without stopping the running computer-use turn. */
 	toggleComputerFloat(): void {
@@ -13900,6 +13932,10 @@ export class Store extends Model {
 		switch (kind) {
 			case "started": {
 				if (depth <= 0) {
+					if (!replay && !tab.computerUse && tab.computerPreviewApp) {
+						tab.computerPreviewApp = undefined;
+						tab.computerPreviewHidden = false;
+					}
 					tab.running.add(p.task);
 					if (p.silentStart === true) tab.silentRunning.add(p.task);
 					tab.startedAt = at;
@@ -14067,8 +14103,14 @@ export class Store extends Model {
 						break;
 					}
 					if (!replay && depth === 0 && tab.kind === "chat" && COMPUTER_USE_TOOL.test(String(p.tool))) {
-						const app = p.subject ? oneLine(String(p.subject)).slice(0, 60) : tab.computerUse?.app;
-						tab.computerUse = { app, tool: String(p.tool), since: tab.computerUse?.since ?? Date.now() };
+						const toolName = String(p.tool);
+						const subject = p.subject ? oneLine(String(p.subject)).slice(0, 60) : undefined;
+						const app = subject || tab.computerUse?.app;
+						const wholeScreen = /(^|__|_)app_screenshot$/.test(toolName) && !subject;
+						const fg = COMPUTER_FOREGROUND_TOOL.test(toolName) || wholeScreen || this.platform !== "darwin";
+						const mode: "background" | "foreground" = fg ? "foreground" : (tab.computerUse?.mode === "foreground" ? "foreground" : "background");
+						tab.computerUse = { app, tool: toolName, since: tab.computerUse?.since ?? Date.now(), mode };
+						if (app && !wholeScreen) tab.computerPreviewApp = app;
 						this.dirty.add(this);
 						this.syncComputerFloat();
 					}

@@ -53,6 +53,7 @@ export const MEDIA = [
 	new RegExp(`^${PEER_PREFIX}\\/tasks\\/\\d+\\/images\\/\\d+$`),
 	new RegExp(`^${AGENT_PATH}\\/image$`),
 	new RegExp(`^${AGENT_PATH}\\/browser\\/frame$`),
+	new RegExp(`^${AGENT_PATH}\\/computer\\/frame$`),
 	new RegExp(`^${AGENT_PATH}\\/design\\/asset$`),
 	/^\/home\/media$/,
 ];
