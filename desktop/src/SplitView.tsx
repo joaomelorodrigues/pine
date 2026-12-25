@@ -7,7 +7,7 @@ import { bridge } from "./bridge.ts";
 import { store } from "./model.ts";
 
 /** From how wide a panel (in rem) the list and the file stand side by side: the least of both, with some room. */
-const SIDE_BY_SIDE = 36;
+const SIDE_BY_SIDE = 35;
 const LIST_WIDTH = 272;
 const LIST_MIN = 180;
 const LIST_MAX = 480;
