@@ -248,7 +248,7 @@ Owner-only administration routes (`src/owner.ts`) reuse the same validators as m
 | `GET /shared`, `POST /shared` | Read or replace shared files (`AGENTS.md`, `TOOLS.md`, `USER.md`; `{ name, text }`, ≤ 200,000 chars) |
 | `GET /skills`, `GET /skills/unread` | Loaded skills (with `instructions`) and skipped/invalid `SKILL.md` files |
 | `GET /skills/folders`, `POST /skills/folder`, `POST /skills/folder/remove` | Workspace skill folders (`{ agent, folder }`) |
-| `POST /skills`, `POST /skills/remove` | Create/replace `{ name, description, instructions, agent? }` or remove managed skill `{ name, agent?, session? }` |
+| `POST /skills`, `POST /skills/remove` | Create/replace `{ name, description, instructions, agent? }` or remove one `{ name, agent?, session? }`: a managed skill is deleted, one in a workspace skill folder goes to pine's trash (`trashed`) |
 | `GET /extensions`, `GET /extensions/pi` | Installed pi extensions, and extensions present in `~/.pi` to import |
 | `POST /extensions/propose`, `POST /extensions`, `POST /extensions/remove`, `POST /extensions/update` | Inspect `{ source }`, install `{ source, agent?, scripts? }`, remove `{ source, agent? }`, or check/update `{ source, agent?, check?, scripts? }` |
 | `GET /schedules`, `POST /schedules`, `POST /schedules/remove` | List schedules, add/replace `{ name, task, cron \| every \| at \| in \| start, agent?, session?, replace? }` (`every` ≥ `1m`), or remove `{ name, agent? }` |

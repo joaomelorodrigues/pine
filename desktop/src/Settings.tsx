@@ -3346,6 +3346,34 @@ function Mcp() {
 /** What the skill dialog edits: a skill there is (`was`), or a new one. */
 type SkillDraft = { name: string; description: string; instructions: string; agent: string; was?: Skill };
 
+/** Whether a skill can be removed by itself here: one pine keeps, or one with a folder of its own in an agent's skill folder. */
+const removable = (x: Skill) => x.managed || Boolean(x.own && x.folder && x.dir !== x.folder);
+
+/** Remove one skill, after a question that says where it goes: a word in its dialog, a bin in its row. */
+function RemoveSkill({ skill, row, onRemoved }: { skill: Skill; row?: boolean; onRemoved?: () => void }) {
+	const remove = async () => {
+		const done = await store.attempt(() => api.removeSkill(skill.name, skill.agent, skill.session));
+		if (!done) return;
+		store.flash(done.trashed ? `Moved the skill ${skill.name} to the trash. You can put it back in Settings › Storage.` : `Removed the skill ${skill.name}.`);
+		changed();
+		onRemoved?.();
+	};
+	return (
+		<ConfirmButton
+			label={row ? <Trash2Icon /> : "Remove"}
+			ariaLabel={row ? `Remove the skill ${skill.name}` : undefined}
+			variant={row ? "ghost" : undefined}
+			size={row ? "icon-sm" : "default"}
+			className={row ? "absolute inset-y-0 right-2.5 my-auto text-muted-foreground" : "sm:mr-auto"}
+			action="remove"
+			title={`Remove the skill ${skill.name}?`}
+			description={skill.own ? "Its folder goes to Pine's trash, where you can put it back until the trash is emptied. If you set the trash to keep nothing, it is deleted for good." : "It is deleted for good."}
+			confirmLabel="Remove"
+			onConfirm={remove}
+		/>
+	);
+}
+
 /** A skill opened to read or change, or a new one, in a dialog: its name, whom it is for, when to use it, and its steps. */
 function SkillDialog({ draft, close, lockAgent }: { draft: SkillDraft; close: () => void; lockAgent?: boolean }) {
 	const [edit, setEdit] = useState(draft);
@@ -3358,12 +3386,6 @@ function SkillDialog({ draft, close, lockAgent }: { draft: SkillDraft; close: ()
 		const done = await store.attempt(() => api.addSkill({ name: edit.name.trim(), description: edit.description.trim(), instructions: edit.instructions, agent: edit.agent || undefined }));
 		if (!done) return;
 		store.flash(`${done.replaced ? "Saved" : "Added"} the skill ${done.name}.`, "good");
-		changed();
-		close();
-	};
-	const remove = async () => {
-		if (!was || !(await store.attempt(() => api.removeSkill(was.name, was.agent, was.session)))) return;
-		store.flash(`Removed the skill ${was.name}.`);
 		changed();
 		close();
 	};
@@ -3403,7 +3425,7 @@ function SkillDialog({ draft, close, lockAgent }: { draft: SkillDraft; close: ()
 					</ScrollContent>
 				</ScrollArea>
 				<DialogFooter>
-					{was?.managed ? <RemoveButton what={`the skill ${was.name}`} size="default" className="sm:mr-auto" onRemove={remove} /> : null}
+					{was && removable(was) ? <RemoveSkill skill={was} onRemoved={close} /> : null}
 					<DialogClose render={<Button variant="outline" />}>{managed ? "Cancel" : "Close"}</DialogClose>
 					{managed ? <Button disabled={!edit.name.trim() || !edit.description.trim() || !edit.instructions.trim()} data-action="submit" data-create={was ? undefined : ""} onClick={() => void save()}>{was ? "Save changes" : "Add skill"}</Button> : null}
 				</DialogFooter>
@@ -3504,21 +3526,25 @@ function SkillList({ agent, workspace }: { agent?: string; workspace?: string })
 					) : null}
 					<Listed load={skills} list={list} bars={agent ? 1 : 3} empty={mine.length ? null : <NoneYet agent={agent} icon={BookIcon} title="No skills for all agents">Tell an agent “make a skill of this” to save a workflow, or click New skill to write one yourself.</NoneYet>}>
 						{(x) => (
-							<SettingsItem
-								key={x.dir}
-								variant="default"
-								data-find={`skill:${x.dir}`}
-								render={<button type="button" />}
-								onClick={() => openThing({ kind: "skill", skill: x })}
-								title={<>
-										{x.name}
-										<OnlyIn session={x.session} />
-										{x.managed ? null : <Badge variant="secondary">{x.own ? "in a skill folder" : x.fromExtension ? `from ${x.fromExtension}` : x.standard ? "~/.agents/skills" : "in your own folder"}</Badge>}
-										{x.scope === "global" && x.agents?.length ? <Badge variant="secondary">{x.agents.map(agentName).join(", ")}</Badge> : null}
-									</>}
-								description={short(x.description, 220)}
-								actions={<ChevronRightIcon className="size-4 text-muted-foreground" />}
-							/>
+							// The row opens the skill; the bin lies over its end, since a button can't hold another.
+							<div key={x.dir} className="relative min-w-0">
+								<SettingsItem
+									variant="default"
+									className={removable(x) ? "pr-12" : undefined}
+									data-find={`skill:${x.dir}`}
+									render={<button type="button" />}
+									onClick={() => openThing({ kind: "skill", skill: x })}
+									title={<>
+											{x.name}
+											<OnlyIn session={x.session} />
+											{x.managed ? null : <Badge variant="secondary">{x.own ? "in a skill folder" : x.fromExtension ? `from ${x.fromExtension}` : x.standard ? "~/.agents/skills" : "in your own folder"}</Badge>}
+											{x.scope === "global" && x.agents?.length ? <Badge variant="secondary">{x.agents.map(agentName).join(", ")}</Badge> : null}
+										</>}
+									description={short(x.description, 220)}
+									actions={<ChevronRightIcon className="size-4 text-muted-foreground" />}
+								/>
+								{removable(x) ? <RemoveSkill skill={x} row /> : null}
+							</div>
 						)}
 					</Listed>
 				</>

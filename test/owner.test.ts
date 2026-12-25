@@ -156,9 +156,6 @@ test("the owner makes a folder of an agent's workspace a skill folder and takes 
 	const taken = await a.post("/skills", { name: "solis", description: "x", instructions: "y", agent: "books" });
 	assert.equal(taken.status, 409);
 	assert.match(taken.body.error, /is in a skill folder of books already/);
-	const kept = await a.post("/skills/remove", { name: "solis", agent: "books" });
-	assert.equal(kept.status, 409);
-	assert.match(kept.body.error, /which the agent keeps itself as files/);
 	assert.match((await a.post("/skills/folder", { agent: "books", folder: "kb" })).body.error, /is a skill folder of yours already/);
 	// A second one, empty so far, is listed too.
 	assert.deepEqual((await a.post("/skills/folder", { agent: "books", folder: "empty" })).body.skills, []);
