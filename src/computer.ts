@@ -69,8 +69,8 @@ export function hasDesktop(platform: string = process.platform, env: NodeJS.Proc
  * registered for the session. It exists where `hasDesktop` says so; `standIn` is a helper program named in the
  * options, which tests use in place of the real one on any system.
  */
-export function computerSession(o: { owner: boolean; level: Level; dataDir: string; platform?: string; env?: NodeJS.ProcessEnv; standIn?: boolean }): { helperDir: string } | undefined {
+export function computerSession(o: { owner: boolean; level: Level; dataDir: string; viewFile?: string; platform?: string; env?: NodeJS.ProcessEnv; standIn?: boolean }): { helperDir: string; viewFile?: string } | undefined {
 	if (!o.owner || (o.level !== "auto" && o.level !== "bypass")) return undefined;
 	if (!hasDesktop(o.platform, o.env) && !o.standIn) return undefined;
-	return { helperDir: path.join(o.dataDir, "computer") };
+	return { helperDir: path.join(o.dataDir, "computer"), ...(o.viewFile ? { viewFile: o.viewFile } : {}) };
 }

@@ -24,6 +24,7 @@ macOS/Windows helpers build on first use; code naming pine's own module files at
 | `npm run baseline` | 59 pi SDK checks in `baseline/`. Run after upgrading pi. |
 | `node src/cli.ts <cmd>` | Run the CLI without installing. |
 | `node src/dev/driver.ts` | Dev-only stdio MCP server (`pine-driver`) to drive an isolated target Pine (daemon + `preview` / headless `electron` UI). See `.agents/skills/pine-driver/SKILL.md`. |
+| `.agents/skills/pine-try/bin/pine-try [ref\|#PR]` | Prepare and launch Electron + daemon for any git ref or PR against a CoW clone of `~/.pine`. See `.agents/skills/pine-try/SKILL.md`. |
 | `npm run desktop` / `npm run desktop:test` | Build & open the Electron app / run `desktop/` pure-Node unit tests. See [desktop/AGENTS.md](desktop/AGENTS.md) for `dev`, `test:unit`, `dev:preview`, `storybook`, `desktop:pack`, and headless `smoke.mjs`. |
 | `mobile/` | Bridge, Kotlin/Swift core, APK/AAB/IPA, emulator/simulator smoke, Play & TestFlight. See [mobile/AGENTS.md](mobile/AGENTS.md). |
 | `web/` & `web/relay/` | Browser client, Cloudflare Worker relay/meeting service, and `wrangler` smoke/previews. See [web/AGENTS.md](web/AGENTS.md). |
@@ -276,9 +277,9 @@ released by fast-forwarding only (`git push origin next:main` — never a merge 
 
 - `feat!:` or `BREAKING CHANGE` bumps major (minor below 1.0.0); `feat:` bumps minor; anything else bumps patch.
 - Write commit subjects as clear owner-facing sentences (`pine update` prints them from `changes.json`).
-- PR bodies follow [.github/pull_request_template.md](.github/pull_request_template.md) (`Summary`, `Screenshots` for UI PRs, `Evidence`, `Merge Danger`), which overrides any generic PR skill.
-- UI PRs include clean captures under `## Screenshots` for review, or run `/skill:pr-reel` for a short 2D or 3D demo reel (`<!-- pr-reel -->`, via pinned `device-reel`). `scripts/release.mjs` and `npm run changelog` only include `pr-reel`-marked demos in GitHub Release notes and `CHANGELOG.md` (add `<!-- changelog-ignore -->` on a reel line to opt it out).
-- PRs include the output of `/branchstat --md` (via pinned `branchstat` in `skills-lock.json`) in `## Branch size`; if a PR introduces a new generated, config, or test directory that shows up misclassified under `Per module`, refresh `branchstat.json` with `/branchstat init`.
+- PR bodies follow [.github/pull_request_template.md](.github/pull_request_template.md) (`Summary`, `Evidence`, `Merge Danger`, `Model`), which overrides any generic PR skill. Always fill `## Model` with the exact model, version, and reasoning effort used (or `none` if hand-written).
+- UI PRs include clean captures under `## Evidence` (e.g. `### Visual evidence` via `pr-evidence`) for review, or run `/skill:pr-reel` for a short 2D or 3D demo reel (`<!-- pr-reel -->`, via pinned `device-reel`). `scripts/release.mjs` and `npm run changelog` only include `pr-reel`-marked demos in GitHub Release notes and `CHANGELOG.md` (add `<!-- changelog-ignore -->` on a reel line to opt it out).
+- Branch size breakdowns are posted and updated automatically on every PR by [.github/workflows/branchstat.yml](.github/workflows/branchstat.yml) (using `branchstat` pinned in `skills-lock.json`); if a PR introduces a new generated, config, or test directory that shows up misclassified under `Per module`, refresh `branchstat.json` with `/branchstat init`.
 - Include `[skip release]` on commits touching `.github/workflows/` (workflow token cannot tag them).
 - For macOS/Linux/Windows/Android/Play/iOS/TestFlight signing, secrets, rebuilds, and npm trusted publishing, see [docs/dev/releasing.md](docs/dev/releasing.md).
 
@@ -289,7 +290,7 @@ repo and overrides any global or personal testing/TDD skills. See [docs/dev/test
 for existing harness stand-ins and test-only env vars.
 
 - **Do not write new tests unless explicitly asked by the owner, or required for a new security invariant (Tier 1).** Default to zero new tests and verify changes by running the existing suite (`npm run check`, `npm run test:rules`, `npm test`, `npm run desktop:test`).
-- **Throwaway verification without committed bloat:** agents may write throwaway tests of any kind under `.scratch/` (gitignored — unit, timing, E2E, repros) to verify red -> green locally, then delete them when done. Never commit `.scratch/` or stray `*.test.*` files.
+- **Throwaway E2E verification in `.scratch/` (encouraged, never run unprompted, never committed):** instead of committing unsolicited tests, offer `/skill:verify-e2e` (`.agents/skills/verify-e2e/SKILL.md`) before marking a PR ready for review (never before intermediate commits or draft PRs, never behind the owner's back). On unverified draft PRs, keep the PR template's `Not verified end-to-end yet` warning with `<branch>` filled in; `/skill:verify-e2e` replaces it with the summary and deletes the scratch script (keep `.scratch/<feature>/` untouched).
 - **Pure unit tests only when adding tests.** Keep them tiny, deterministic, and synchronous against pure functions asserting observable behaviour (not implementation restatement). **Never write tests that rely on wall-clock time, timers, sleeps, polling loops, concurrent promise races, `fs.watch`, or timing-sensitive async coordination** — inject time/state as arguments instead.
 - **Never write browser, Electron window, Playwright, TUI, desktop page-store, visual, layout, or exact-copy tests.**
 - When editing an existing daemon test, use `harness()` (`test/support/harness.ts`) with port 0, temp folders, and `baseline/tests/mock.mjs` (`<<MOCK {"steps":[...]}>>`, `@@REF:name@@`; never put `>>` inside a directive), and skip OS-specific tests with an explicit reason (`skip: process.platform === "win32" && "..."`), never silently.

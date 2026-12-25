@@ -951,11 +951,8 @@ jobs:
   # a run artifact to the job "play". Play signs what it hands out with its own app signing key.
   play-build:
     needs: release
-    # Temporarily disabled while the initial Google Play review is pending so new main releases do
-    # not cancel the in-review submission and reset the queue.
-    # Re-enable with:
-    # if: always() && !inputs.signing_trial && (github.event_name == 'workflow_dispatch' || needs.release.outputs.channel == 'latest') && (!inputs.apps || contains(format(',{0},', inputs.apps), ',play,'))
-    if: false
+    # After a release from main, or by hand for a release there already is.
+    if: always() && !inputs.signing_trial && (github.event_name == 'workflow_dispatch' || needs.release.outputs.channel == 'latest') && (!inputs.apps || contains(format(',{0},', inputs.apps), ',play,'))
     concurrency:
       group: play-build-${{ github.ref_name }}
       cancel-in-progress: false
@@ -1064,10 +1061,7 @@ jobs:
   # back neither npm nor the other apps.
   play:
     needs: [release, play-build]
-    # Temporarily disabled while the initial Google Play review is pending (see play-build above).
-    # Re-enable with:
-    # if: always() && !inputs.signing_trial && needs.play-build.result == 'success' && needs.play-build.outputs.ready == 'true' && (github.event_name == 'workflow_dispatch' || needs.release.outputs.channel == 'latest') && (!inputs.apps || contains(format(',{0},', inputs.apps), ',play,'))
-    if: false
+    if: always() && !inputs.signing_trial && needs.play-build.result == 'success' && needs.play-build.outputs.ready == 'true' && (github.event_name == 'workflow_dispatch' || needs.release.outputs.channel == 'latest') && (!inputs.apps || contains(format(',{0},', inputs.apps), ',play,'))
     concurrency:
       group: play-${{ github.ref_name }}
       cancel-in-progress: false

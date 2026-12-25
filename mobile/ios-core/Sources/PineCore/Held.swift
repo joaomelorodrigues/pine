@@ -92,15 +92,15 @@ public final class HeldRemote: @unchecked Sendable {
 	/** The session in use, if there is one. */
 	public var service: RemoteService? { lock.withLock { _service } }
 
-	/** The held session when it still answers, else a new one (a `RemoteError` when it cannot be made). */
+	/** The held session when it still answers, else a new one (a `RemoteError` when it cannot be made). `stale`: a session the caller already proved unresponsive, skipped without probing again. */
 	@discardableResult
-	public func ensure() async throws -> RemoteService {
-		try await turn.run { try await self.ensureInTurn() }
+	public func ensure(stale: RemoteService? = nil) async throws -> RemoteService {
+		try await turn.run { try await self.ensureInTurn(stale: stale) }
 	}
 
-	private func ensureInTurn() async throws -> RemoteService {
-		if let s = service, s.isOpen, await answers(s) { return s }
-		await letGo()
+	private func ensureInTurn(stale: RemoteService? = nil) async throws -> RemoteService {
+		if let s = service, s !== stale, s.isOpen, await answers(s) { return s }
+		await letGo(dead: true)
 		// A reconnect may have queued behind stop() or lost the session while awaiting letGo().
 		if lock.withLock({ stopped }) { throw RemoteError("failed", "The connection to \(host) was closed.") }
 		let s = try await remote.connect(host, paired: paired())
@@ -126,7 +126,7 @@ public final class HeldRemote: @unchecked Sendable {
 	private func again(_ lost: RemoteService) async {
 		let go = await turn.run { () -> Bool in
 			guard !self.lock.withLock({ self.stopped }), self.service === lost else { return false }
-			await self.letGo()
+			await self.letGo(dead: true)
 			return true
 		}
 		guard go else { return }
@@ -137,7 +137,7 @@ public final class HeldRemote: @unchecked Sendable {
 		}
 	}
 
-	private func letGo() async {
+	private func letGo(dead: Bool = false) async {
 		let (f, s) = lock.withLock {
 			defer {
 				following = nil
@@ -146,13 +146,13 @@ public final class HeldRemote: @unchecked Sendable {
 			return (following, _service)
 		}
 		f?.stop()
-		await s?.stop()
+		await s?.stop(dead: dead)
 	}
 
 	/** Lets go of the session: a daemon it started there stops. */
-	public func stop() async {
+	public func stop(dead: Bool = false) async {
 		lock.withLock { stopped = true }
-		await turn.run { await self.letGo() }
+		await turn.run { await self.letGo(dead: dead) }
 	}
 }
 

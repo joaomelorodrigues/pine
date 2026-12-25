@@ -118,7 +118,12 @@ function controlColors(c: Look["colors"]): Record<string, string> {
 		}
 		roles["positive-ink"] = readable(c.add, mix(raised, c.add, 0.16));
 	}
-	if (c.bad) roles["danger-ink"] = readable(c.bad, mix(raised, c.bad, 0.22));
+	if (c.bad) {
+		const inks = [c["on-accent"], c.sunk, c.bg, c.text].filter(Boolean);
+		const ink = inks.reduce((best, next) => (contrast(next, c.bad) > contrast(best, c.bad) ? next : best));
+		roles["destructive-foreground"] = readable(ink, c.bad);
+		roles["danger-ink"] = readable(c.bad, mix(raised, c.bad, 0.22));
+	}
 	if (c.warn) {
 		roles["on-warn"] = readable(c.bg, c.warn);
 		roles["warn-ink"] = readable(c.warn, mix(raised, c.warn, 0.16));

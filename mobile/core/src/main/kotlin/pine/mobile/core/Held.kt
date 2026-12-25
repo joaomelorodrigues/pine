@@ -63,10 +63,10 @@ class HeldRemote(
 	var service: RemoteService? = null
 		private set
 
-	/** The held session when it still answers, else a new one (a `RemoteError` or `HostKeyError` when it cannot be made). */
-	fun ensure(): RemoteService = synchronized(lock) {
-		service?.let { s -> if (s.isOpen && answers(s)) return s }
-		letGo()
+	/** The held session when it still answers, else a new one (a `RemoteError` or `HostKeyError` when it cannot be made). `stale`: a session the caller already proved unresponsive, skipped without probing again. */
+	fun ensure(stale: RemoteService? = null): RemoteService = synchronized(lock) {
+		service?.let { s -> if (s !== stale && s.isOpen && answers(s)) return s }
+		letGo(dead = true)
 		if (stopped) throw RemoteError("failed", "The connection to $host was closed.")
 		val s = remote.connect(host, computer())
 		if (stopped) {
@@ -89,7 +89,7 @@ class HeldRemote(
 	private fun again(lost: RemoteService) {
 		synchronized(lock) {
 			if (stopped || service !== lost) return
-			letGo()
+			letGo(dead = true)
 		}
 		try {
 			ensure()
@@ -98,17 +98,17 @@ class HeldRemote(
 		}
 	}
 
-	private fun letGo() {
+	private fun letGo(dead: Boolean = false) {
 		following?.stop()
 		following = null
-		service?.stop()
+		service?.stop(dead = dead)
 		service = null
 	}
 
 	/** Lets go of the session: a daemon it started there stops. */
-	fun stop() {
+	fun stop(dead: Boolean = false) {
 		stopped = true
-		synchronized(lock) { letGo() }
+		synchronized(lock) { letGo(dead = dead) }
 	}
 
 	override fun close() = stop()

@@ -18,12 +18,12 @@ at all than brittle or flaky tests:
 
 - **Default to zero new tests.** Verify your changes by running the existing suite (`npm run check`,
   `npm run test:rules`, `npm test`, `npm run desktop:test`).
-- **Throwaway verification in `.scratch/` (encouraged, never committed):** never apply a blind fix,
-  and never commit an unsolicited test. Agents are free to write throwaway verification tests of
-  **any kind** under `.scratch/` (unit, integration, timing, browser/E2E, repros — e.g.
-  `node --test .scratch/verify-*.ts`) to prove their implementation works (red -> green), then
-  **trash/delete those throwaway files when done**. `.scratch/` is gitignored — never force-add,
-  commit, or push throwaway tests (keep any `.scratch/<feature>/` specs/tickets untouched).
+- **Throwaway E2E verification in `.scratch/` (encouraged, never run unprompted, never committed):**
+  proofs over committed test bloat. For behavioral changes not yet verified against the running
+  system, offer to run `/skill:verify-e2e` (`.agents/skills/verify-e2e/SKILL.md`) right before
+  marking a PR ready for review (or declaring the change ready to merge) — never launch one behind
+  the owner's back, and delete the script before committing (keep `.scratch/<feature>/` specs/tickets
+  untouched).
 - **When a test IS explicitly requested (or required for a security invariant):** write very few,
   focused **pure unit tests** only — calling deterministic functions directly with no daemon, no
   subprocess, no UI, and no network. Assert **observable behaviour** (state transitions, edge cases,
@@ -34,6 +34,22 @@ at all than brittle or flaky tests:
   (`Promise.race`, interleaved async ordering), `fs.watch`, or timing-sensitive async coordination.
   To test time-dependent logic (debounce, TTL, backoff, timeouts), inject a clock or extract a pure
   function `(state, now) => nextState`.
+
+### End-to-end verification in `.scratch/`
+
+Instead of committing unsolicited unit, functional, or UI tests, verify behavioral changes against
+the real running system via [`/skill:verify-e2e`](.agents/skills/verify-e2e/SKILL.md) when helpful
+— and offer it before marking a PR ready for review (never before intermediate commits or draft PRs,
+and never unprompted):
+
+- **Follow `/skill:verify-e2e`:** pick the matching real runtime (`pine-driver` `preview`/`electron`,
+  real CLI, HTTP/MCP, web, or mobile), assert observable outcomes (and zero console/page errors for
+  UI), delete the `.scratch/` script immediately after, and replace the `Not verified end-to-end yet`
+  warning in PR `## Evidence` with the concise summary.
+- **Unverified draft PRs:** leave the template's `[!WARNING]` notice with `<branch>` filled in (or
+  remove it for non-behavioral changes).
+- **Security boundaries stay committed:** Tier 1 security invariants are never replaced by
+  ephemeral proofs — they remain permanently pinned hard in the committed suite.
 
 ## Hard Rule: No Browser or Electron Tests
 

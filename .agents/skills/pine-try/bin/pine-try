@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+# Launch Pine Electron + matching daemon for any git ref or PR number from a cached
+# worktree, against a copy-on-write clone of ~/.pine (without touching the live daemon).
+#
+# Usage:
+#   .agents/skills/pine-try/bin/pine-try [ref | #PR] [--prepare | --launch | --no-fetch] [--home <dir>]
+#   Examples:
+#     .agents/skills/pine-try/bin/pine-try                 # origin/next
+#     .agents/skills/pine-try/bin/pine-try #472            # PR #472
+#     .agents/skills/pine-try/bin/pine-try feat/foo        # local or origin branch / tag / SHA
+set -euo pipefail
+
+resolve_script_dir() {
+	local src="$0"
+	while [[ -L "$src" ]]; do
+		local dir target
+		dir="$(cd -P -- "$(dirname -- "$src")" && pwd)"
+		target="$(readlink "$src")"
+		[[ "$target" == /* ]] && src="$target" || src="$dir/$target"
+	done
+	cd -P -- "$(dirname -- "$src")" && pwd
+}
+
+resolve_repo() {
+	if [[ -n "${PINE_REPO:-}" ]]; then
+		printf '%s\n' "$PINE_REPO"
+		return
+	fi
+	local script_dir common_dir
+	script_dir="$(resolve_script_dir)"
+	if common_dir="$(git -C "$script_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+		if [[ "$(basename -- "$common_dir")" == ".git" ]]; then
+			dirname -- "$common_dir"
+			return
+		fi
+	fi
+	git -C "$script_dir" rev-parse --show-toplevel
+}
+
+REPO="$(resolve_repo)"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/pine-try"
+WT="$CACHE_DIR/worktree"
+REF="origin/next"
+REF_SET=0
+SOURCE_HOME="${PINE_HOME:-$HOME/.pine}"
+DO_PREPARE=1
+DO_FETCH=1
+DO_LAUNCH=1
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		--prepare) DO_LAUNCH=0; shift ;;
+		--launch) DO_PREPARE=0; DO_FETCH=0; shift ;;
+		--no-fetch) DO_FETCH=0; shift ;;
+		--ref) REF="$2"; REF_SET=1; shift 2 ;;
+		--home) SOURCE_HOME="$2"; shift 2 ;;
+		-h|--help)
+			sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+			exit 0
+			;;
+		-*)
+			echo "pine-try: unknown option: $1" >&2
+			exit 2
+			;;
+		*)
+			if [[ "$REF_SET" -eq 1 ]]; then
+				echo "pine-try: unexpected extra argument: $1" >&2
+				exit 2
+			fi
+			REF="$1"
+			REF_SET=1
+			shift
+			;;
+	esac
+done
+
+hash_file() {
+	if [[ -f "$1" ]]; then shasum -a 256 "$1" | awk '{print $1}'; else echo "none"; fi
+}
+
+resolve_sha() {
+	local ref="$1"
+
+	# PR shorthand: #123 or pr/123 (or bare digits when not already a git ref)
+	if [[ "$ref" =~ ^#([0-9]+)$ || "$ref" =~ ^pr/([0-9]+)$ ]]; then
+		local pr="${BASH_REMATCH[1]}"
+		echo "pine-try: fetching PR #$pr..." >&2
+		git -C "$REPO" fetch --quiet origin "pull/$pr/head"
+		git -C "$REPO" rev-parse FETCH_HEAD
+		return
+	fi
+
+	if [[ "$DO_FETCH" -eq 1 && "$ref" == origin/* ]]; then
+		local branch="${ref#origin/}"
+		echo "pine-try: fetching origin/$branch..." >&2
+		git -C "$REPO" fetch --quiet origin "$branch"
+		git -C "$REPO" rev-parse --verify "${ref}^{commit}"
+		return
+	fi
+
+	if git -C "$REPO" rev-parse --verify --quiet "${ref}^{commit}" >/dev/null 2>&1; then
+		git -C "$REPO" rev-parse "${ref}^{commit}"
+		return
+	fi
+
+	# Bare PR number fallback (e.g. `pine-try 472`)
+	if [[ "$ref" =~ ^[0-9]+$ ]]; then
+		echo "pine-try: fetching PR #$ref..." >&2
+		git -C "$REPO" fetch --quiet origin "pull/$ref/head"
+		git -C "$REPO" rev-parse FETCH_HEAD
+		return
+	fi
+
+	# Try fetching as a remote branch or tag on origin
+	if [[ "$DO_FETCH" -eq 1 ]]; then
+		echo "pine-try: fetching $ref from origin..." >&2
+		if git -C "$REPO" fetch --quiet origin "$ref" 2>/dev/null; then
+			git -C "$REPO" rev-parse FETCH_HEAD
+			return
+		fi
+	fi
+
+	echo "pine-try: cannot resolve ref '$ref' in $REPO" >&2
+	exit 1
+}
+
+prepare() {
+	if [[ ! -d "$REPO/.git" && ! -f "$REPO/.git" ]]; then
+		echo "pine-try: repo not found at $REPO (set PINE_REPO)" >&2
+		exit 1
+	fi
+
+	local target_sha
+	target_sha="$(resolve_sha "$REF")"
+	mkdir -p "$CACHE_DIR"
+
+	if [[ ! -e "$WT/.git" ]]; then
+		rm -rf "$WT"
+		echo "pine-try: creating worktree at $WT ($target_sha)..."
+		git -C "$REPO" worktree add --detach "$WT" "$target_sha"
+		if [[ -d "$REPO/node_modules" && ! -e "$WT/node_modules" ]]; then
+			cp -c -R "$REPO/node_modules" "$WT/node_modules" 2>/dev/null || true
+		fi
+		if [[ -d "$REPO/desktop/node_modules" && ! -e "$WT/desktop/node_modules" ]]; then
+			cp -c -R "$REPO/desktop/node_modules" "$WT/desktop/node_modules" 2>/dev/null || true
+		fi
+	else
+		local current_sha
+		current_sha="$(git -C "$WT" rev-parse HEAD)"
+		if [[ "$current_sha" != "$target_sha" ]]; then
+			echo "pine-try: switching worktree to $REF ($target_sha)..."
+			git -C "$WT" checkout --quiet --force --detach "$target_sha"
+		fi
+	fi
+
+	local root_lock_hash desktop_lock_hash
+	root_lock_hash="$(hash_file "$WT/package-lock.json")"
+	desktop_lock_hash="$(hash_file "$WT/desktop/package-lock.json")"
+
+	if [[ ! -d "$WT/node_modules" || "$(cat "$CACHE_DIR/root-lock.sha" 2>/dev/null || true)" != "$root_lock_hash" ]]; then
+		echo "pine-try: installing root dependencies..."
+		npm --prefix "$WT" install --no-audit --no-fund
+		git -C "$WT" checkout --quiet -- package-lock.json 2>/dev/null || true
+		printf '%s\n' "$root_lock_hash" > "$CACHE_DIR/root-lock.sha"
+	fi
+
+	if [[ ! -f "$WT/desktop/node_modules/.package-lock.json" || "$(cat "$CACHE_DIR/desktop-lock.sha" 2>/dev/null || true)" != "$desktop_lock_hash" ]]; then
+		echo "pine-try: installing desktop dependencies..."
+		npm --prefix "$WT/desktop" install --no-audit --no-fund
+		git -C "$WT" checkout --quiet -- desktop/package-lock.json 2>/dev/null || true
+		printf '%s\n' "$desktop_lock_hash" > "$CACHE_DIR/desktop-lock.sha"
+	fi
+
+	if [[ ! -f "$WT/desktop/dist-electron/main.js" || ! -f "$WT/desktop/dist/index.html" || "$(cat "$CACHE_DIR/built.sha" 2>/dev/null || true)" != "$target_sha" ]]; then
+		echo "pine-try: building desktop ($target_sha)..."
+		npm --prefix "$WT/desktop" run build
+		printf '%s\n' "$target_sha" > "$CACHE_DIR/built.sha"
+	fi
+
+	echo "pine-try: ready at $(git -C "$WT" log -1 --oneline)"
+}
+
+launch() {
+	if [[ ! -f "$WT/desktop/scripts/start.mjs" ]]; then
+		echo "pine-try: worktree not prepared yet; run '$0 --prepare' first." >&2
+		exit 1
+	fi
+
+	exec node -e '
+const { execFileSync, spawn } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const wt = process.argv[1];
+const src = path.resolve(process.argv[2]);
+if (!fs.existsSync(path.join(src, "pine.json"))) {
+	console.error(`No pine home at ${src} (missing pine.json).`);
+	process.exit(1);
+}
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-clone-"));
+const home = path.join(dir, "home");
+const data = path.join(dir, "data");
+const cleanup = () => fs.rmSync(dir, { recursive: true, force: true });
+
+try {
+	if (process.platform === "darwin" || process.platform === "linux") {
+		const [cmd, args] = process.platform === "darwin" ? ["/bin/cp", ["-c", "-R", src, home]] : ["cp", ["--reflink=auto", "-a", src, home]];
+		try { execFileSync(cmd, args, { stdio: "ignore" }); }
+		catch { fs.rmSync(home, { recursive: true, force: true }); fs.cpSync(src, home, { recursive: true, verbatimSymlinks: true }); }
+	} else {
+		fs.cpSync(src, home, { recursive: true, verbatimSymlinks: true });
+	}
+	const edit = (f, fn) => {
+		if (!fs.existsSync(f)) return;
+		const j = JSON.parse(fs.readFileSync(f, "utf8"));
+		fn(j);
+		fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");
+	};
+	let dataDir = path.join(home, "data");
+	edit(path.join(home, "pine.json"), (cfg) => {
+		const host = cfg.http && typeof cfg.http === "object" && typeof cfg.http.host === "string" ? cfg.http.host : "127.0.0.1";
+		cfg.http = { host, port: 0, hooks: {} };
+		cfg.sources = {};
+		cfg.subscribe = [];
+		cfg.schedules = [];
+		cfg.routes = [];
+		if (typeof cfg.dataDir === "string") {
+			if (path.isAbsolute(cfg.dataDir)) delete cfg.dataDir;
+			else dataDir = path.resolve(home, cfg.dataDir);
+		}
+	});
+	const agentsDir = path.join(home, "agents");
+	if (fs.existsSync(agentsDir)) {
+		for (const e of fs.readdirSync(agentsDir, { withFileTypes: true })) {
+			if (e.isDirectory()) edit(path.join(agentsDir, e.name, "agent.json"), (a) => { a.sources = {}; a.subscribe = []; a.schedules = []; });
+		}
+	}
+	if (fs.existsSync(dataDir)) {
+		fs.rmSync(path.join(dataDir, "http-token"), { force: true });
+		for (const f of fs.readdirSync(dataDir)) if (f.endsWith(".db-shm")) fs.rmSync(path.join(dataDir, f), { force: true });
+	}
+} catch (err) {
+	cleanup();
+	throw err;
+}
+
+console.log(`pine: cloned ${src} into ${home} (sources, schedules and routes disabled; removed on exit)`);
+const child = spawn(process.execPath, [path.join(wt, "desktop", "scripts", "start.mjs")], {
+	stdio: "inherit",
+	env: { ...process.env, PINE_HOME: home, PINE_DESKTOP_DATA: data },
+});
+for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => child.kill(sig));
+child.on("close", (code, sig) => { cleanup(); process.exit(code ?? (sig ? 1 : 0)); });
+child.on("error", (err) => { cleanup(); console.error(err); process.exit(1); });
+' "$WT" "$SOURCE_HOME"
+}
+
+if [[ "$DO_PREPARE" -eq 1 ]]; then
+	prepare
+fi
+if [[ "$DO_LAUNCH" -eq 1 ]]; then
+	launch
+fi

@@ -24,7 +24,9 @@ import { calledOf } from "./agent-name.ts";
 import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { buildConsolidationPrompt, clampCompactionSummary, collectCompactionFiles, formatCompactionFiles, shouldConsolidateCompaction } from "./compaction.ts";
-import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
+import { authEntries, modelKeys, modelRuntime, providerConfigs, supportsNativeVideo } from "./models.ts";
+import { createPatchExtensions } from "./patches/index.ts";
+import { sniffVideo as sniffNativeVideo } from "./patches/native-video.ts";
 import { easeCodingArgs, families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverLine, serverTool } from "./catalogue.ts";
 import { type Occupant, type Page, SlotBook } from "./slots.ts";
 import { type ApprovalDecision, type ApprovalDetails, type ApprovalFact, type ApprovalRequest, type Approvals, BETWEEN_AGENTS, browserDownloadsDir, checkPath, denialTools, gitForWindows, globMatch, grantable, grantPath, isInside, isOpen, isOwn, levelOf, matchesToolPattern, outsidePath, ownFileOf, ownKind, realish, received, type Roots, bin, rootsFor, SANDBOX_BIN, sandboxArgv, sandboxAvailable, sandboxGuard, type SandboxVariant, shellEnv, shellRefuses, shq, skillFolders, tilde, toolApprovalDetails, toolSubject } from "./security.ts";
@@ -74,6 +76,7 @@ import type { Scheduler } from "./timers.ts";
 import { askedOf, pineTools } from "./tools.ts";
 import { type Program, Programs } from "./programs.ts";
 import { type BrowserState, BrowserViews, keptAddress, VISITED } from "./browser-view.ts";
+import { type ComputerState, ComputerViews } from "./computer-view.ts";
 import { chromeConnected, chromeFile } from "./chrome.ts";
 import { grantLogin, loginCall, siteOf } from "./browser-login.ts";
 import type { Vault } from "./vault.ts";
@@ -216,7 +219,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
 	return `${intro}
 
 <working>
-- Answer directly when you can; call tools now instead of saying "I will". Verify results against actual files and requirements, then stop — no unrequested extra tasks.
+- Answer directly when you can; call tools now instead of saying "I will". Verify results against actual files and requirements, then stop — no unrequested extra tasks.${ownerTurn ? "\n- Use question for owner choices instead of plain text (one call each)." : ""}
 - Be warm, plain, and concise unless SOUL.md or AGENTS.md says otherwise. Unless asked for detail, use 1–2 sentences for simple questions and stay under ~10–15 lines. No filler or recaps. Show file paths clearly.
 - Use read/edit/write for files (edit: one call per file with exact unique matches; write: new files or rewrites). Use web tools over curl when available.
 - Maintain these workspace files (create as needed; changes apply ${ownerTurn ? "via <pine-note> on later turns" : "on the next turn"}):
@@ -998,6 +1001,8 @@ export interface Live {
 	 * opens a path an agent named with its own rights.
 	 */
 	readFile(given: string, max: number, signal?: AbortSignal): Promise<Buffer>;
+	/** Bounded read (up to `max` bytes, returning `{ bytes, truncated }` instead of throwing on overflow) under the same sandbox/access rules as `readFile`. */
+	readFileSlice?(given: string, max: number, signal?: AbortSignal): Promise<{ bytes: Buffer; truncated: boolean } | undefined>;
 	/** The folder the owner opened for this conversation, if any: where its tools start, and readable and writable for it. */
 	folder?: string;
 	sandboxed: boolean;
@@ -1170,6 +1175,7 @@ export class AgentManager {
 	/** The skill files pine could not read when it last looked: a change is said, once. */
 	private unreadSeen = "";
 	private readonly views: BrowserViews;
+	private readonly computerViews: ComputerViews;
 	/** How much of a subscription's usage windows is used (Claude, ChatGPT sign-ins), from the model's answers (src/quota.ts). */
 	readonly quotas = new Quotas();
 	/** Until when a UI of the owner's counts as showing the browser itself (browserEmbedded). */
@@ -1341,6 +1347,7 @@ export class AgentManager {
 		);
 		this.programs = new Programs(path.join(deps.cfg.dataDir, "programs"));
 		this.views = new BrowserViews(path.join(deps.cfg.dataDir, "browser-view"));
+		this.computerViews = new ComputerViews(path.join(deps.cfg.dataDir, "computer-views"));
 		this.denials = new Denials(deps.log, denialTools());
 		this.goals = new Goals(this, deps.log, sessionKey);
 		this.swarms = new Swarms(this, deps.log, sessionKey);
@@ -1458,6 +1465,21 @@ export class AgentManager {
 	/** The page as a picture (JPEG). Nothing while the conversation has no browser or no page open. */
 	browserFrame(agentId: string, session: string): Promise<Buffer | undefined> {
 		return this.views.frame(this.browserOf(agentId, session));
+	}
+
+	/** Live app-control preview state for a conversation (owner control API only). */
+	computerState(agentId: string, session: string): Promise<ComputerState> {
+		return this.computerViews.state(this.browserOf(agentId, session));
+	}
+
+	/** Latest JPEG window frame for a conversation's app-control preview. */
+	computerFrame(agentId: string, session: string): Promise<Buffer | undefined> {
+		return this.computerViews.frame(this.browserOf(agentId, session));
+	}
+
+	/** Owner-only: bring the currently previewed app window to the front on the host computer. */
+	computerFocus(agentId: string, session: string): Promise<boolean> {
+		return this.computerViews.focus(this.browserOf(agentId, session));
 	}
 
 	/** What the owner did in the picture: clicks, keys, the wheel. Checked by the browser's server, piece by piece. */
@@ -1734,6 +1756,7 @@ export class AgentManager {
 		fs.rmSync(path.join(this.cfg.dataDir, "browser-local"), { recursive: true, force: true });
 		fs.rmSync(path.join(this.cfg.dataDir, "browser-login"), { recursive: true, force: true });
 		this.views.clear();
+		this.computerViews.clear();
 		this.lookAtSkills();
 		// Whatever was running when the daemon stopped is not resumed: its tool calls may have had effects.
 		for (const t of this.tasks.byStatus("running")) this.finish(t, "failed", "", INTERRUPTED, undefined);
@@ -1920,6 +1943,16 @@ export class AgentManager {
 		try {
 			const ref = own ?? (session ? this.sessionModel(agent.id, session) : undefined);
 			return (ref ? this.resolveModel(ref) : this.modelFor(agent)).input?.includes("image") === true;
+		} catch {
+			return false;
+		}
+	}
+
+	/** Whether a model (this conversation's, an explicit override, or the agent's) accepts native video input. */
+	private canWatchVideo(agent: AgentConfig, session?: string, own?: string): boolean {
+		try {
+			const ref = own ?? (session ? this.sessionModel(agent.id, session) : undefined);
+			return supportsNativeVideo(ref ? this.resolveModel(ref) : this.modelFor(agent));
 		} catch {
 			return false;
 		}
@@ -2253,13 +2286,19 @@ export class AgentManager {
 		if (o.attachments?.length) {
 			if (trust !== "owner") throw new Error("only the owner can attach files");
 			const saved = this.saveAttachments(agent, o.attachments);
-			const seen = saved.images.length && this.canSee(agent, trust === "owner" ? (o.parent ? this.permSession(o.parent) : session) : undefined, o.model);
+			const permSess = trust === "owner" ? (o.parent ? this.permSession(o.parent) : session) : undefined;
+			const seen = saved.images.length && this.canSee(agent, permSess, o.model);
+			const seenVideo = saved.videos.length && this.canWatchVideo(agent, permSess, o.model);
 			if (seen) images = [...(images ?? []), ...saved.images];
 			if (saved.attachments.length) attachments = saved.attachments;
 			if (!ephemeral && !o.parent && this.shares?.hasGrants(agent.id, session)) {
 				shareMedia = this.saveShareMediaAttachments(agent.id, session, o.attachments, { nonImagesOnly: true });
 			}
-			prompt += `${prompt ? "\n\n" : ""}[files attached by your owner, saved in your workspace: ${saved.files.join(", ")}${saved.images.length ? (seen ? "; the images are also shown to you" : "; your model cannot look at images, so work with the files") : ""}]`;
+			const mediaNotes = [
+				...(saved.images.length ? [seen ? "the images are also shown to you" : "your model cannot look at images, so work with the files"] : []),
+				...(saved.videos.length ? [seenVideo ? (saved.videos.length === 1 ? "the video is also shown to you" : "the videos are also shown to you") : "your model cannot watch video directly, so work with the files"] : []),
+			];
+			prompt += `${prompt ? "\n\n" : ""}[files attached by your owner, saved in your workspace: ${saved.files.join(", ")}${mediaNotes.length ? `; ${mediaNotes.join("; ")}` : ""}]`;
 		}
 
 		// A message for a conversation that is working goes into that work, at its next step, instead
@@ -2574,8 +2613,8 @@ export class AgentManager {
 		return task;
 	}
 
-	/** Write attached files into <workspace>/inbox and say which of them are images. */
-	private saveAttachments(agent: AgentConfig, files: Array<{ name: string; data: string }>): { files: string[]; images: ImageRef[]; attachments: AttachmentRef[] } {
+	/** Write attached files into <workspace>/inbox and say which of them are images or videos. */
+	private saveAttachments(agent: AgentConfig, files: Array<{ name: string; data: string }>): { files: string[]; images: ImageRef[]; videos: string[]; attachments: AttachmentRef[] } {
 		if (files.length > 10) throw new Error("at most 10 files per message");
 		const workspace = realish(agent.workspace);
 		const dir = path.join(workspace, "inbox");
@@ -2583,7 +2622,7 @@ export class AgentManager {
 		// The agent could have made inbox a link to somewhere else; the daemon must not follow it.
 		if (!isInside(workspace, realish(dir))) throw new Error("the inbox folder of this workspace points outside the workspace");
 		const types: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
-		const out = { files: [] as string[], images: [] as ImageRef[], attachments: [] as AttachmentRef[] };
+		const out = { files: [] as string[], images: [] as ImageRef[], videos: [] as string[], attachments: [] as AttachmentRef[] };
 		const stamp = Date.now().toString(36);
 		for (const [i, f] of files.entries()) {
 			const buf = Buffer.from(String(f.data ?? ""), "base64");
@@ -2593,10 +2632,14 @@ export class AgentManager {
 			const target = path.join(dir, `${stamp}${i}-${clean}`);
 			fs.writeFileSync(target, buf, { flag: "wx", mode: 0o644 });
 			// With / as the agent's shell writes paths, on Windows too.
-			out.files.push(path.relative(workspace, target).split(path.sep).join("/"));
-			const mimeType = types[path.extname(clean).toLowerCase()];
+			const rel = path.relative(workspace, target).split(path.sep).join("/");
+			out.files.push(rel);
+			const imageMime = types[path.extname(clean).toLowerCase()];
+			const videoMime = !imageMime ? (sniffNativeVideo(buf.subarray(0, 64), clean) ?? undefined) : undefined;
+			const mimeType = imageMime ?? videoMime;
 			out.attachments.push({ name: displayName, path: target, ...(mimeType ? { mimeType } : {}) });
-			if (mimeType && buf.length <= 10 * 1024 * 1024) out.images.push({ path: target, mimeType });
+			if (imageMime && buf.length <= 10 * 1024 * 1024) out.images.push({ path: target, mimeType: imageMime });
+			if (videoMime) out.videos.push(rel);
 		}
 		return out;
 	}
@@ -3682,6 +3725,14 @@ export class AgentManager {
 		return undefined;
 	}
 
+	/** Protected-folder reason when a conversation's saved folder requires bypass mode, or undefined. */
+	folderNeedsBypass(agentId: string, folder?: string): string | undefined {
+		const agent = this.cfg.agents[agentId];
+		if (!agent || !folder) return undefined;
+		const problem = this.folderProblem(agent, folder, false);
+		return problem && !this.folderProblem(agent, folder, true) ? problem : undefined;
+	}
+
 	/** Open a folder for a conversation, or with `null` go back to the agent's own workspace. Takes effect with its next message. */
 	async setFolder(agentId: string, session: string, wanted: string | null): Promise<{ folder?: string }> {
 		const agent = this.cfg.agents[agentId];
@@ -3691,8 +3742,13 @@ export class AgentManager {
 		let folder: string | undefined;
 		if (wanted) {
 			folder = realish(path.resolve(expandHome(wanted)));
-			const problem = this.folderProblem(agent, folder, this.sessionLevel(agent, key) === "bypass");
-			if (problem) throw new Error(problem);
+			const bypass = this.sessionLevel(agent, key) === "bypass";
+			const problem = this.folderProblem(agent, folder, bypass);
+			if (problem) {
+				const err = new Error(problem) as Error & { needsBypass?: boolean };
+				if (!bypass && !this.folderProblem(agent, folder, true)) err.needsBypass = true;
+				throw err;
+			}
 		}
 		const tree = this.worktreeOf(agentId, key);
 		if (tree && !(folder && isInside(tree.path, folder))) throw new Error(`the conversation ${session} works in the worktree ${tree.branch}. Merge it or discard it first (/worktree), or branch the conversation to work elsewhere`);
@@ -4627,12 +4683,13 @@ export class AgentManager {
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		const folder = this.folderOf(agentId, session);
 		const repo = Boolean(folder && worktrees.inRepo(folder));
+		const needsBypass = this.folderNeedsBypass(agentId, folder);
 		const [modelInfo, worktree] = await Promise.all([
 			this.sessionModelInfo(agentId, session),
 			this.worktreeStatus(agentId, session).catch(() => undefined),
 		]);
 		return {
-			folder: { folder, ...(repo ? { repo: true } : {}), workspace: agent.workspace },
+			folder: { folder, ...(repo ? { repo: true } : {}), ...(needsBypass ? { needsBypass } : {}), workspace: agent.workspace },
 			model: modelInfo,
 			thinking: this.sessionThinkingInfo(agentId, session),
 			mode: this.sessionModeInfo(agentId, session),
@@ -5923,7 +5980,7 @@ export class AgentManager {
 					if (files.sessionFile) files.sessionFile = path.join(files.sessionDir, path.basename(files.sessionFile));
 				}
 			}
-			for (const [old, fresh] of [[this.views.file(was), this.views.file(now)], [this.localFile(was), this.localFile(now)]]) if (fs.existsSync(old)) fs.renameSync(old, fresh);
+			for (const [old, fresh] of [[this.views.file(was), this.views.file(now)], [this.computerViews.file(was), this.computerViews.file(now)], [this.localFile(was), this.localFile(now)]]) if (fs.existsSync(old)) fs.renameSync(old, fresh);
 			for (const l of this.lives.values()) {
 				if (l.perm === was) l.perm = now;
 				if (l.board === was) l.board = now;
@@ -8233,6 +8290,7 @@ export class AgentManager {
 				if (live.tainted) this.taints.set(task.id, live.tainted);
 				live.current = undefined;
 				live.lastUsed = Date.now();
+				// (The tabs its agent opened in the owner's Chrome stay a while: a page left for the owner to finish must not close with the answer. mcp/chrome.ts, `rest`.)
 				if (live.ephemeral || live.stale || this.stopping) await this.dispose(live, live.ephemeral ? "end" : live.stale ? "keep" : "close");
 				else this.armIdle(live);
 			}
@@ -9572,6 +9630,8 @@ export class AgentManager {
 						if (recap) parts.push(`[Recent messages in shared room "${roomTitle}":\n${recap}]`);
 						parts.push(`[${speakerName} says]:\n${cleanText}`);
 						const ctxImages = this.loadRoomImagesForAgent(targetCfg, undefined, roomImageRefs);
+						const hostCfg = this.cfg.agents[agent];
+						const roomLevel = hostCfg ? this.sessionLevel(hostCfg, session) : undefined;
 						const child = this.submit({
 							agent: targetCfg.id,
 							session: "new",
@@ -9579,6 +9639,7 @@ export class AgentManager {
 							shown: cleanText,
 							kind: "delegate",
 							trust: "owner",
+							...(roomLevel ? { level: roomLevel } : {}),
 							priority: 10,
 							...(ctxImages.length ? { contextImages: ctxImages } : {}),
 							label: truncate(`Room ${roomTitle}: ${cleanText}`, 80),
@@ -9836,6 +9897,7 @@ export class AgentManager {
 			shown: opts.text,
 			kind: "prompt",
 			trust: "owner",
+			level: "safe",
 			priority: opts.ambient ? 5 : 10,
 			ambient: opts.ambient,
 			...(opts.images?.length ? { contextImages: opts.images } : {}),
@@ -10036,6 +10098,8 @@ export class AgentManager {
 						if (recap) parts.push(`[Recent messages in shared room "${roomTitle}":\n${recap}]`);
 						parts.push(text);
 						const ctxImages = this.loadRoomImagesForAgent(targetCfg, undefined, roomImageRefs);
+						const hostCfg = this.cfg.agents[agentId];
+						const roomLevel = hostCfg ? this.sessionLevel(hostCfg, session) : undefined;
 						const child = this.submit({
 							agent: targetCfg.id,
 							session: "new",
@@ -10043,6 +10107,7 @@ export class AgentManager {
 							shown: text,
 							kind: "delegate",
 							trust: "owner",
+							...(roomLevel ? { level: roomLevel } : {}),
 							priority: isDirect ? 10 : 5,
 							ambient: !isDirect,
 							...(ctxImages.length ? { contextImages: ctxImages } : {}),
@@ -10280,6 +10345,7 @@ export class AgentManager {
 			const extraRefs = savedImages ? savedImages.map((_, i) => `task:${record.id}:${i}`) : undefined;
 			const roomImageRefs = this.recentRoomImageRefs(hostAgent.id, session, { excludeTaskId: record.id, extraRefs });
 			const ctxImages = this.loadRoomImagesForAgent(targetCfg, undefined, roomImageRefs);
+			const roomLevel = this.sessionLevel(hostAgent, session);
 			const child = this.submit({
 				agent: targetCfg.id,
 				session: "new",
@@ -10287,6 +10353,7 @@ export class AgentManager {
 				shown: opts.prompt,
 				kind: "delegate",
 				trust: "owner",
+				level: roomLevel,
 				priority: 10,
 				...(ctxImages.length ? { contextImages: ctxImages } : {}),
 				label: truncate(`@${targetCfg.id} in ${hostAgent.id}: ${opts.prompt}`, 80),
@@ -10621,9 +10688,9 @@ export class AgentManager {
 	}
 
 	/** What pine tells the app control server of a session, or undefined where the session does not get it (see computerSession). */
-	private computerFor(agent: AgentConfig, trust: Trust, server: McpServerConfig, cap?: Level, session = "main"): { helperDir: string } | undefined {
+	private computerFor(agent: AgentConfig, trust: Trust, server: McpServerConfig, cap?: Level, session = "main", viewFile?: string): { helperDir: string; viewFile?: string } | undefined {
 		const base = trust === "owner" ? this.sessionLevel(agent, session) : levelOf(agent);
-		return computerSession({ owner: trust === "owner", level: stricter(base, cap), dataDir: this.cfg.dataDir, standIn: Boolean((server.options as { helper?: unknown } | undefined)?.helper) });
+		return computerSession({ owner: trust === "owner", level: stricter(base, cap), dataDir: this.cfg.dataDir, viewFile, standIn: Boolean((server.options as { helper?: unknown } | undefined)?.helper) });
 	}
 
 	private isUnattendedTask(task: Task): boolean {
@@ -10762,8 +10829,17 @@ export class AgentManager {
 		const hasMcp = Object.keys(profile.mcp).length > 0;
 		// Families (src/catalogue.ts): one declared tool per group of tools.
 		const fam = short(live.trust) ? families({ servers: Object.entries(profile.mcp).map(([name, server]) => ({ name, namespace: mcpNamespace(name), kind: server.pine, about: server.description })), leaf: profile.leaf }) : undefined;
+		// Built-in internal pi patch extensions (src/patches/): bridge upstream pi gaps until pi ships them natively.
+		const patchExtensions = acpModel
+			? []
+			: createPatchExtensions({
+					cwd: roots.cwd,
+					workspace: roots.workspace,
+					trust: live.trust,
+					readFile: (filePath, maxBytes) => (live.readFileSlice ? live.readFileSlice(filePath, maxBytes) : Promise.resolve(undefined)),
+				});
 		// ACP sessions normalize `deferred` MCP servers to `direct` family routers (bridge advertises `listChanged: false`), so omit `tool_search` there.
-		const extensionFactories: any[] = [...(fam ? [fam.extension] : []), ...(hasMcp ? [createCodemodeExtension(), ...(acpModel ? [] : [createToolSearchExtension()]), createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }), openUrl: () => {} } as any)] : []), core];
+		const extensionFactories: any[] = [...(fam ? [fam.extension] : []), ...(hasMcp ? [createCodemodeExtension(), ...(acpModel ? [] : [createToolSearchExtension()]), createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }), openUrl: () => {} } as any)] : []), core, ...patchExtensions];
 		const excludeTools = BUILTIN_TOOLS.filter((t) => !profile.tools.includes(t));
 		const own = guestShare ? [] : pineTools(this, agent, live, profile);
 		// A sub-agent is declared what its conversation is declared (steady()), so that the model server
@@ -11145,6 +11221,14 @@ export class AgentManager {
 		return { mode: effective, ...(override ? { override } : {}) };
 	}
 
+	/** Switch an unsandboxed conversation (`auto` or `bypass`) to `safe` when live `chat` sharing starts; the owner can still switch back manually. */
+	ensureSafeModeForShare(agentId: string, session: string): boolean {
+		const { mode } = this.sessionModeInfo(agentId, session);
+		if (mode !== "auto" && mode !== "bypass") return false;
+		this.setSessionMode(agentId, session, "safe");
+		return true;
+	}
+
 	/**
 	 * Clear the outside-content mark of an owner conversation without resetting it.
 	 * Owner-only (control API); never exposed as an agent tool (rule 3).
@@ -11484,6 +11568,37 @@ export class AgentManager {
 			}
 			return r.stdout;
 		};
+		live.readFileSlice = async (given, max, signal) => {
+			const why = checkPath(roots, "read", given, roots.cwd, live.variant());
+			if (why) return undefined;
+			const target = tilde(given);
+			const file = path.isAbsolute(target) ? target : path.join(roots.cwd, target);
+			if (boxed()) {
+				const r = await sandboxExec({ cwd: roots.cwd, prefix: () => jail!(), env: () => shellEnv(agent, roots, {}, live.wide()) }, ["/bin/cat", "--", file], { maxBytes: max, signal });
+				if (r.code !== 0 && !r.truncated) return undefined;
+				return { bytes: r.stdout, truncated: r.truncated };
+			}
+			try {
+				const fh = await fs.promises.open(file, "r");
+				try {
+					const st = await fh.stat();
+					if (!st.isFile()) return undefined;
+					const toRead = Math.min(st.size, max);
+					const buf = Buffer.allocUnsafe(toRead);
+					let offset = 0;
+					while (offset < toRead) {
+						const { bytesRead } = await fh.read(buf, offset, toRead - offset, offset);
+						if (bytesRead === 0) break;
+						offset += bytesRead;
+					}
+					return { bytes: offset === toRead ? buf : buf.subarray(0, offset), truncated: st.size > max };
+				} finally {
+					await fh.close();
+				}
+			} catch {
+				return undefined;
+			}
+		};
 		// A conversation that works with the owner's account in the owner's own conversations.
 		const sessionLvl = () => this.sessionLevel(agent, this.permKey(agent.id, live));
 		const account = sandboxed && live.trust === "owner" && unsandboxed(stricter(sessionLvl(), live.cap));
@@ -11804,7 +11919,7 @@ export class AgentManager {
 				// The browser of an owner's conversation learns which local addresses the owner allowed there,
 				// and may be put on the owner's screen. A run started from outside gets neither, whatever the options say.
 				// App control: the profile holds this server only where the session may have it; here it learns where its helper is kept.
-				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id), !this.cfg.defaults.closeBrowserTabs, this.vault?.connected ? this.loginDir(live.perm) : undefined) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
+				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id), !this.cfg.defaults.closeBrowserTabs, this.vault?.connected ? this.loginDir(live.perm) : undefined) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
 				pi.registerMcpServer(name, toPiMcp(name, server, extra, { acp }));
 			}
 
@@ -12465,7 +12580,7 @@ export class AgentManager {
 													.map(([k, v]) => ({ label: k, value: truncate(String(v), 120) })),
 											],
 										},
-										why: `${screen ? "a picture of the screen shows every app that is open on it; a yes lets the agent take such pictures in this conversation" : `the agent acts in it as you: it can read what ${truncate(app.name, 80)} shows, and click and type in it. A yes holds for this app in this conversation`}`,
+										why: `${screen ? "a picture of the screen shows every app that is open on it; a yes lets the agent take such pictures in this conversation" : `the agent acts in it as you: it can read what ${truncate(app.name, 80)} shows, and click and type in it (working in the background when possible, and bringing it forward only when a gesture needs the screen). A yes holds for this app in this conversation`}`,
 										remember: "every app",
 										holds: screen ? "this conversation" : "this app in this conversation",
 										persist,

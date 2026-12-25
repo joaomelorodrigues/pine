@@ -14,7 +14,7 @@
 // An agent gets here only in the owner's own conversations, when the owner asked for it.
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http, { type IncomingMessage } from "node:http";
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { type WebSocket, WebSocketServer } from "ws";
@@ -290,11 +290,11 @@ export class ChromeHost {
 
 	async start(): Promise<void> {
 		if (this.server) return;
-		// Beside the door for Playwright's server: one thing a browser server says itself (`bye`).
+		// Beside the door for Playwright's server: what a browser server asks itself (`tabs`, `bye`).
 		const web = http.createServer((req, res) =>
-			void this.said(req)
-				.then((status) => res.writeHead(status).end())
-				.catch(() => res.writeHead(400).end()),
+			void this.said(req, res).catch(() => {
+				if (!res.headersSent) res.writeHead(400).end();
+			}),
 		);
 		this.web = web;
 		const server = new WebSocketServer({ server: web, maxPayload: 64 * 1024 * 1024 });
@@ -327,14 +327,26 @@ export class ChromeHost {
 	}
 
 	/**
-	 * `POST /<word>/<conversation>/bye`: the agent is done with its browser here (it closed it, or moved back to
-	 * pine's own). The tabs pine opened for that conversation are closed; the owner's stay where they are.
+	 * `GET /<word>/<conversation>/tabs`: read-only list of tabs currently attached to this conversation's group
+	 * (never wakes Playwright or opens a tab).
+	 * `POST /<word>/<conversation>/bye`: the agent is done with its browser here (it closed it, finished its
+	 * reply, or moved back to pine's own). The tabs pine opened for that conversation are closed; the owner's
+	 * stay where they are.
 	 */
-	private async said(req: IncomingMessage): Promise<number> {
+	private async said(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const at = this.named(req);
-		if (!at || req.method !== "POST" || at.length !== 2 || at[1] !== "bye") return 404;
-		await this.ask({ do: "clear", room: at[0] }, 30_000).catch(() => {});
-		return 204;
+		if (!at || at.length !== 2) return void res.writeHead(404).end();
+		if (req.method === "GET" && at[1] === "tabs") {
+			const tabs = (this.rooms.get(at[0])?.tabs ?? []).map((t) => ({ title: t.title, url: t.url }));
+			res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify({ open: tabs.length > 0, tabs }));
+			return;
+		}
+		if (req.method === "POST" && at[1] === "bye") {
+			await this.ask({ do: "clear", room: at[0] }, 30_000).catch(() => {});
+			res.writeHead(204).end();
+			return;
+		}
+		res.writeHead(404).end();
 	}
 
 	close(): void {
@@ -390,9 +402,22 @@ export class ChromeHost {
 			return;
 		}
 		if (!Number.isInteger(m.tabId)) return;
-		if (m.ev === "gone") return this.forget(m.tabId);
 		if (m.ev === "away") return this.hold(m.tabId);
 		if (m.ev === "back") return void this.resume(m.tabId).catch(() => {});
+		if (m.ev === "gone") {
+			const room = this.byTab.get(m.tabId)?.room;
+			this.forget(m.tabId);
+			if (room && room.tabs.length === 0 && this.rooms.get(room.key) === room) {
+				// The owner closed, ungrouped, or cancelled the last tab of the group:
+				// release the room and tell the extension to leave so nothing stays attached.
+				const ws = room.ws;
+				this.release(room);
+				this.rooms.delete(room.key);
+				ws?.close(1000, "all tabs closed");
+				void this.ask({ do: "leave", room: room.key }, 30_000).catch(() => {});
+			}
+			return;
+		}
 		if (m.ev === "joined" && typeof m.room === "string") {
 			const room = this.rooms.get(m.room);
 			if (room?.ws) this.add(room, m.tabId, m.targetInfo);

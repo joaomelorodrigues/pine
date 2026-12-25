@@ -8,11 +8,10 @@
 //   npm run dev:preview -- --home ~/.pine
 //   npm run dev:preview:home                (the same, at the next port: beside the throwaway one)
 //
-// The ports are this checkout's (scripts/launch-json.mjs), so that the previews of two checkouts
+// The ports are this checkout's (scripts/ports.mjs), so that the previews of two checkouts
 // on one Mac rarely meet: when two get the same port, the second refuses to start (the port is
-// strict) and says so, and $PORT picks another. .claude/launch.json is written with them when it
-// is missing. The preview ends, with its throwaway pine, when whatever started it is gone
-// (scripts/leash.mjs).
+// strict) and says so, and $PORT picks another. The preview ends, with its throwaway pine, when
+// whatever started it is gone (scripts/leash.mjs).
 //
 // Vite's server stands where the app's main process stands: it holds the daemon's token and makes
 // every call for the page (electron/daemon.ts, the same module as the app), and the page holds no
@@ -32,7 +31,7 @@ import { startMock } from "../../baseline/tests/mock.mjs";
 import { callDaemon, followEvents, mediaFromDaemon, pageCsp } from "../electron/daemon.ts";
 import { handleReleaseFallback } from "../../src/releases.ts";
 import { connect, type Service } from "../electron/service.ts";
-import { ports, writeLaunchJson } from "./launch-json.mjs";
+import { ports } from "./ports.mjs";
 import { whenParentGone } from "./leash.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -444,12 +443,6 @@ process.on("uncaughtException", crashed);
 process.on("unhandledRejection", crashed);
 
 try {
-	writeLaunchJson({ onlyIfMissing: true });
-} catch (e) {
-	console.warn(`.claude/launch.json was not written: ${e instanceof Error ? e.message : e}`);
-}
-
-try {
 	// pine's command line of this checkout, on this Node. `connect` holds its input open: that is
 	// how `pine service` knows its caller is alive.
 	// A chosen home (~/.pine) is the developer's: its daemon outlives the preview, as with the Pine
@@ -474,7 +467,7 @@ try {
 	} else console.log(`pine     ${service.base} on ${home} (${service.started ? "started for the preview, left running after it" : "the daemon that runs there, left running"})`);
 } catch (e) {
 	const message = e instanceof Error ? e.message : String(e);
-	// The port is strict, so that the pane finds the preview where launch.json says: a clash is said, never moved past.
+	// The port is strict, so two checkouts never silently collide: a clash is said, never moved past.
 	if ((e as NodeJS.ErrnoException)?.code === "EADDRINUSE" || /already in use/i.test(message)) {
 		console.error(`The preview could not start: port ${port} is in use, by another checkout's preview or another program. Start it on a free port: PORT=<free port> npm run ${process.env.npm_lifecycle_event ?? "dev:preview"}`);
 	} else console.error(`The preview could not start: ${message}`);

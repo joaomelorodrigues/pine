@@ -3,9 +3,12 @@ import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/com
 import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { CardFooter } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@/components/ui/item";
+import { ScrollContent } from "@/components/scroll-content";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import {
 	Questionnaire,
 	QuestionnaireActions,
@@ -66,8 +69,50 @@ export function QuestionTrace({ question, answer, answered, by, ...props }: Reac
  */
 export const COMPOSER_QUESTION = "-m-[3px] flex max-h-[min(28rem,45dvh)] min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:p-[3px] *:data-[slot=scroll-area-viewport]:data-has-overflow-y:pe-2.5 *:data-[slot=scroll-area-viewport]:scroll-fade-y";
 
-/** Scroll container inside a framed `Card` above the composer: caps height and preserves top/bottom focus rings. */
-export const COMPOSER_QUESTION_CARD_SCROLL = "-my-[3px] flex max-h-[min(28rem,45dvh)] min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:py-[3px] *:data-[slot=scroll-area-viewport]:scroll-fade-y";
+/** Scroll container inside a framed `Card` above the composer: flex-shrinks above a pinned footer. */
+export const COMPOSER_QUESTION_CARD_SCROLL = "flex max-h-[min(28rem,45dvh)] min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-y";
+
+/** When provided by a docked card host, `QuestionCard`, `QuestionsCard`, and `FormCard` scroll their body inside this `ScrollArea` class while pinning their actions in a `CardFooter`. */
+export const DockedCardScroll = createContext<string | undefined>(undefined);
+
+/** Wraps card body + optional actions so docked cards scroll their body above a pinned `CardFooter` while standalone cards render flat. */
+export function DockedCardBody({
+	scrollClass,
+	relative = false,
+	body,
+	footer,
+}: {
+	scrollClass?: string;
+	relative?: boolean;
+	body: React.ReactNode;
+	footer?: React.ReactNode;
+}) {
+	if (!scrollClass) {
+		return (
+			<>
+				{body}
+				{footer}
+			</>
+		);
+	}
+	return (
+		<>
+			<ScrollArea className={scrollClass}>
+				<ScrollContent
+					className="p-3 wrap-anywhere [&_[data-slot=questionnaire-input]]:scroll-mt-10 [&_[data-slot=questionnaire-input]]:scroll-mb-4"
+					onFocusCapture={(e) => {
+						if (e.target instanceof HTMLElement && e.target.dataset.slot === "questionnaire-input") {
+							e.target.scrollIntoView({ block: "nearest" });
+						}
+					}}
+				>
+					<div className={cn("flex min-w-0 flex-col gap-4", relative && "relative")}>{body}</div>
+				</ScrollContent>
+			</ScrollArea>
+			{footer ? <CardFooter className="shrink-0 py-2">{footer}</CardFooter> : null}
+		</>
+	);
+}
 
 /** One answer a question offers: a label, and a line that says what it means. */
 export interface QuestionCardOption {
@@ -216,18 +261,9 @@ export function QuestionCard({ id, question, header, from, options, multiple, re
 		setTimeout(() => form?.reset());
 	};
 	const about = [header, from].filter(Boolean).join(" · ");
-	return (
-		<Questionnaire
-			data-question={id}
-			className={cn("wrap-anywhere", fold && "relative")}
-			defaultItem="answer"
-			shortcuts="numbers"
-			onSubmit={(e) => {
-				e.preventDefault();
-				// Submitted with nothing picked is the questionnaire's Skip: Send and Enter submit only an answer.
-				settle(e.currentTarget, new FormData(e.currentTarget).getAll("answer").map(Number).sort((a, b) => a - b));
-			}}
-		>
+	const docked = useContext(DockedCardScroll);
+	const body = (
+		<>
 			{fold ? <div className="absolute end-0 top-0">{fold}</div> : null}
 			<QuestionnaireItem ref={item} name="answer" multiple={multiple} aria-labelledby={title} onStatusChange={(status) => setTicked(status === "answered")}>
 				<QuestionnaireTitle id={title} className={cn("max-w-full whitespace-pre-wrap select-text", fold && "pe-8")}>
@@ -249,12 +285,28 @@ export function QuestionCard({ id, question, header, from, options, multiple, re
 					</QuestionnaireChoices>
 				) : null}
 			</QuestionnaireItem>
-			{actions || onNoAnswer || options.length ? (
-				<CardActions start={actions}>
-					{onNoAnswer ? <QuestionnaireSkip size="sm" data-action="no-answer">No answer</QuestionnaireSkip> : null}
-					{options.length ? <QuestionnaireSubmit size="sm" data-action="send" disabled={!ticked}>Send</QuestionnaireSubmit> : null}
-				</CardActions>
-			) : null}
+		</>
+	);
+	const footer =
+		actions || onNoAnswer || options.length ? (
+			<CardActions start={actions}>
+				{onNoAnswer ? <QuestionnaireSkip size="sm" data-action="no-answer">No answer</QuestionnaireSkip> : null}
+				{options.length ? <QuestionnaireSubmit size="sm" data-action="send" disabled={!ticked}>Send</QuestionnaireSubmit> : null}
+			</CardActions>
+		) : null;
+	return (
+		<Questionnaire
+			data-question={id}
+			className={cn("wrap-anywhere", docked ? "min-h-0 flex-1 gap-0" : fold && "relative")}
+			defaultItem="answer"
+			shortcuts="numbers"
+			onSubmit={(e) => {
+				e.preventDefault();
+				// Submitted with nothing picked is the questionnaire's Skip: Send and Enter submit only an answer.
+				settle(e.currentTarget, new FormData(e.currentTarget).getAll("answer").map(Number).sort((a, b) => a - b));
+			}}
+		>
+			<DockedCardBody scrollClass={docked} relative={Boolean(fold)} body={body} footer={footer} />
 		</Questionnaire>
 	);
 }
@@ -344,22 +396,9 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 		fieldsetRefs.current[start]?.focus({ preventScroll: true });
 	}, [focusInitial, start]);
 	const lone = !several && !questions[0]?.options?.length;
-	return (
-		<Questionnaire
-			defaultItem={`q${start}`}
-			shortcuts="numbers"
-			className={cn("wrap-anywhere", (several || fold) && "relative")}
-			onItemChange={(name) => {
-				setCurrent(Number(name.slice(1)) || 0);
-				bumpDraft();
-			}}
-			onSubmit={(e) => {
-				e.preventDefault();
-				const { picked, typed } = readDraft();
-				const text = answerText(questions, picked, numbers, typed);
-				if (text) onSend(text);
-			}}
-		>
+	const docked = useContext(DockedCardScroll);
+	const body = (
+		<>
 			{several || fold ? (
 				<div className="absolute end-0 top-0 flex items-center gap-2">
 					{several ? (
@@ -438,18 +477,37 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 					This conversation has read outside content: these questions may come from it.
 				</p>
 			) : null}
-			{lone ? null : (
-				<QuestionnaireActions>
-					{several ? (
-						<>
-							<QuestionnairePrevious size="sm" />
-							<QuestionnaireSkip size="sm" />
-							<QuestionnaireNext size="sm" />
-						</>
-					) : null}
-					<QuestionnaireSubmit size="sm" data-action="send" disabled={!answered.some(Boolean)}>Send</QuestionnaireSubmit>
-				</QuestionnaireActions>
-			)}
+		</>
+	);
+	const footer = lone ? null : (
+		<QuestionnaireActions>
+			{several ? (
+				<>
+					<QuestionnairePrevious size="sm" />
+					<QuestionnaireSkip size="sm" />
+					<QuestionnaireNext size="sm" />
+				</>
+			) : null}
+			<QuestionnaireSubmit size="sm" data-action="send" disabled={!answered.some(Boolean)}>Send</QuestionnaireSubmit>
+		</QuestionnaireActions>
+	);
+	return (
+		<Questionnaire
+			defaultItem={`q${start}`}
+			shortcuts="numbers"
+			className={cn("wrap-anywhere", docked ? "min-h-0 flex-1 gap-0" : (several || fold) && "relative")}
+			onItemChange={(name) => {
+				setCurrent(Number(name.slice(1)) || 0);
+				bumpDraft();
+			}}
+			onSubmit={(e) => {
+				e.preventDefault();
+				const { picked, typed } = readDraft();
+				const text = answerText(questions, picked, numbers, typed);
+				if (text) onSend(text);
+			}}
+		>
+			<DockedCardBody scrollClass={docked} relative={several || Boolean(fold)} body={body} footer={footer} />
 		</Questionnaire>
 	);
 }

@@ -203,6 +203,7 @@ const SYNONYMS: string[][] = [
 	["todo", "step", "checklist", "track", "progress", "tasklist"],
 	["question", "choose", "choice", "decide", "decision", "pick", "option"],
 	["design", "designs", "artboard", "artboards", "canvas", "frame", "frames", "flyer", "poster", "slide", "layout", "annotate", "annotation", "inspector", "mockup", "wireframe", "designdays"],
+	["dtcg", "w3c", "resolver", "figma", "oklch", "oklab", "gamut", "swatch", "swatches"],
 	["slideshow", "lightbox", "filmstrip", "gallery", "zoom", "pan", "annotate", "annotations"],
 	["mermaid", "flowchart", "diagram", "sequence", "graph"],
 	["pr", "pullrequest", "github", "ci", "checks", "stack", "stacks"],

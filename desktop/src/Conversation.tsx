@@ -37,6 +37,7 @@ import { PushPrimerBar } from "@/components/push-primer";
 import { VoiceModelPrimerBar } from "@/components/voice-model-primer";
 import { WakeWordPrimerBar } from "@/components/wake-word-primer";
 import { ComputerUseBar } from "@/components/computer-use-bar";
+import { ComputerPreviewSlot } from "@/components/computer-preview";
 import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -3038,7 +3039,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					<PromptJump targetId={jumpPromptId} ready={visibleStart === 0} root={scroller} done={() => setJumpPromptId(undefined)} />
 					{/* However short the pane, the thread keeps comfortable room above a card (`COMPOSER_QUESTION_CARD_SCROLL`). */}
 					<LightboxGalleryProvider>
-					<ChatScrollArea data-dock-overlay={above ? "" : undefined} className="@container-size min-h-24 flex-1">
+					<ChatScrollArea data-dock-overlay={above ? "" : undefined} className={cn("@container-size flex-1", above ? "min-h-[min(12.5rem,44dvh)]" : "min-h-24")}>
 						<ChatScrollViewport ref={scroller}>
 							{/* The column of the conversation, under the head and above the input. */}
 							<ChatScrollContent className={TRANSCRIPT} aria-busy={tab.busy || tab.starting}>
@@ -3111,6 +3112,11 @@ export function Conversation({ tab }: { tab: Tab }) {
 										);
 									})
 								)}
+								{chat && !tab.computerPreviewHidden && (tab.computerUse || tab.computerPreviewApp) ? (
+									<ChatScrollItem key="computer-preview">
+										<ComputerPreviewSlot tab={tab} />
+									</ChatScrollItem>
+								) : null}
 							</ChatScrollContent>
 						</ChatScrollViewport>
 						{showStickyUser && lastOwnerItem ? (

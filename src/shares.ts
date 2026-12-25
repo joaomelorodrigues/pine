@@ -438,7 +438,7 @@ export interface ShareDataProvider {
 		toolImages?: string[];
 	}): { taskId: number; ts: number };
 	/** Called when a new live share invite link is created so the host thread records a share notice (never receives raw secret). */
-	onInviteCreated?(invite: ShareInviteRecord): void;
+	onInviteCreated?(invite: ShareInviteRecord, info?: { firstChat: boolean }): void;
 	/** Called once when a new guest grant (`"viewer"` or `"chat"`) is first minted so the host thread records a join notice. */
 	onGuestJoined?(grant: ShareGrantRecord): void;
 	/** Called once when a guest introduces one of their local agents into a `"chat"` room. */
@@ -1588,6 +1588,10 @@ export class ShareManager {
 			throw new PeerError("bad_request", `at most ${MAX_INVITES_PER_CONV} pending share links per conversation`);
 		}
 
+		const hadChatShare =
+			role === "chat" &&
+			([...this.invites.values()].some((i) => i.agent === agent && i.session === session && i.role === "chat") ||
+				[...this.grants.values()].some((g) => g.agent === agent && g.session === session && g.role === "chat"));
 		const id = crypto.randomBytes(12).toString("base64url");
 		const secret = crypto.randomBytes(16).toString("base64url");
 		const createdAt = this.now();
@@ -1604,7 +1608,7 @@ export class ShareManager {
 		this.invites.set(id, rec);
 		this.save();
 		try {
-			this.provider?.onInviteCreated?.(rec);
+			this.provider?.onInviteCreated?.(rec, { firstChat: role === "chat" && !hadChatShare });
 		} catch {}
 		this.emitChanged(agent, session);
 

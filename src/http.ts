@@ -533,12 +533,14 @@ export class HttpServer {
 						if (sub === "open") return send(200, await this.manager.openConversation(needAgent(), session));
 						if (sub === "folder") {
 							const folder = this.manager.folderOf(needAgent(), session);
-							return send(200, { folder, ...(folder && inRepo(folder) ? { repo: true } : {}), workspace: this.cfg.agents[agentId].workspace });
+							const needsBypass = this.manager.folderNeedsBypass(agentId, folder);
+							return send(200, { folder, ...(folder && inRepo(folder) ? { repo: true } : {}), ...(needsBypass ? { needsBypass } : {}), workspace: this.cfg.agents[agentId].workspace });
 						}
 						if (sub === "model") return send(200, await this.manager.sessionModelInfo(needAgent(), session));
 						if (sub === "thinking") return send(200, this.manager.sessionThinkingInfo(needAgent(), session));
 						if (sub === "mode") return send(200, this.manager.sessionModeInfo(needAgent(), session));
 						if (sub === "browser") return send(200, await this.manager.browserState(needAgent(), session));
+						if (sub === "computer") return send(200, await this.manager.computerState(needAgent(), session));
 						if (sub === "programs") return send(200, this.manager.programsOf(needAgent(), session));
 						if (sub === "quota") {
 							const quota = await this.manager.quotaOf(needAgent(), session);
@@ -558,6 +560,10 @@ export class HttpServer {
 					} else if (parts.length === 4) {
 						if (sub === "browser" && parts[3] === "frame") {
 							const bytes = await this.manager.browserFrame(needAgent(), session);
+							return sendPicture(bytes ? { mime: "image/jpeg", bytes } : undefined);
+						}
+						if (sub === "computer" && parts[3] === "frame") {
+							const bytes = await this.manager.computerFrame(needAgent(), session);
 							return sendPicture(bytes ? { mime: "image/jpeg", bytes } : undefined);
 						}
 						if (sub === "view" && (parts[3] === "turn" || parts[3] === "turndiff")) {
@@ -1284,8 +1290,10 @@ export class HttpServer {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				try {
 					const r = await this.manager.setFolder(parts[1], String(body.session ?? "main"), typeof body.folder === "string" && body.folder ? body.folder : null);
-					return send(200, { ...r, ...(r.folder && inRepo(r.folder) ? { repo: true } : {}) });
+					const needsBypass = this.manager.folderNeedsBypass(parts[1], r.folder);
+					return send(200, { ...r, ...(r.folder && inRepo(r.folder) ? { repo: true } : {}), ...(needsBypass ? { needsBypass } : {}) });
 				} catch (e) {
+					if (e && typeof e === "object" && (e as { needsBypass?: boolean }).needsBypass) return send(409, { error: errText(e), needsBypass: true });
 					throw new HttpError(409, errText(e));
 				}
 			}
@@ -1385,6 +1393,12 @@ export class HttpServer {
 				if (parts[3] === "inspect") return send(200, { element: (await this.manager.browserInspect(parts[1], session, body.x, body.y)) ?? null });
 				if (typeof body.url !== "string" || !body.url.trim()) throw new HttpError(400, "url required");
 				return send(200, await this.manager.browserOpen(parts[1], session, body.url));
+			}
+			// Owner-only: bring the currently previewed app window to the front on the host computer.
+			if (parts[0] === "agents" && parts[2] === "computer" && parts[3] === "focus" && parts.length === 4) {
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				const session = String(body.session ?? "main");
+				return send(200, { ok: await this.manager.computerFocus(parts[1], session) });
 			}
 			// Conversation Design pane state synced between the owner's UI and the daemon (so the agent knows what is open/selected/pinned).
 			if (parts[0] === "agents" && parts[2] === "design" && parts.length === 3) {

@@ -650,7 +650,7 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 		}
 		if (isInside(workspace, root) || isInside(dir, root)) fs.rmSync(path.join(snapshots, name), { recursive: true, force: true });
 	}
-	for (const base of [path.join(cfg.dataDir, "programs"), path.join(cfg.dataDir, "browser-local"), path.join(cfg.dataDir, "browser-view"), path.join(cfg.dataDir, "browser-login")]) {
+	for (const base of [path.join(cfg.dataDir, "programs"), path.join(cfg.dataDir, "browser-local"), path.join(cfg.dataDir, "browser-view"), path.join(cfg.dataDir, "browser-login"), path.join(cfg.dataDir, "computer-views")]) {
 		for (const name of fs.existsSync(base) ? fs.readdirSync(base) : []) if (decodeURIComponent(name).startsWith(`${id}:`)) fs.rmSync(path.join(base, name), { recursive: true, force: true });
 	}
 	// What its event sources kept on disk ("name@agent"), and files its browser downloaded.
@@ -882,7 +882,7 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	store.boards?.renameAgent(from, to);
 
 	// The folders under data/ named after it, and the recorded states of its folders, which are found by the folder's path.
-	for (const base of [path.join(cfg.dataDir, "programs"), path.join(cfg.dataDir, "browser-local"), path.join(cfg.dataDir, "browser-view"), path.join(cfg.dataDir, "browser-login")]) {
+	for (const base of [path.join(cfg.dataDir, "programs"), path.join(cfg.dataDir, "browser-local"), path.join(cfg.dataDir, "browser-view"), path.join(cfg.dataDir, "browser-login"), path.join(cfg.dataDir, "computer-views")]) {
 		for (const name of fs.existsSync(base) ? fs.readdirSync(base) : []) {
 			const plain = decodeURIComponent(name);
 			if (plain.startsWith(`${from}:`)) fs.renameSync(path.join(base, name), path.join(base, encodeURIComponent(`${to}${plain.slice(from.length)}`)));

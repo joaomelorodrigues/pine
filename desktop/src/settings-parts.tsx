@@ -203,7 +203,7 @@ export function SettingsDialog({ className, ...props }: Omit<ComponentProps<type
 
 export function DialogFields({ className, ...props }: ComponentProps<typeof FieldGroup>) {
 	return (
-		<ScrollArea className="-mx-4 flex min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+		<ScrollArea className="-mx-4 flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 			<ScrollContent>
 				<FieldGroup className={cn("px-4", className)} {...props} />
 			</ScrollContent>

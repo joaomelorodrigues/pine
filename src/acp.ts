@@ -2313,6 +2313,14 @@ export function sanitizeAcpSchema(schema: unknown): unknown {
 				collapsed.push(nonNull[0]);
 				continue;
 			}
+			// Collapse object-or-primitive shorthand unions (e.g. `question.options`: `{ label, description } | string`)
+			// to the structured object branch so strict schema adapters keep its properties instead of dropping to `{}`.
+			const objects = nonNull.filter((b) => isRecord(b) && b.type === "object" && isRecord(b.properties));
+			const primitives = nonNull.filter((b) => isRecord(b) && typeof b.type === "string" && ["string", "number", "integer", "boolean"].includes(b.type));
+			if (nonNull.length > 1 && objects.length === 1 && objects.length + primitives.length === nonNull.length) {
+				collapsed.push(objects[0] as Record<string, unknown>);
+				continue;
+			}
 			out[k] = nonNull.length > 0 ? nonNull : branches;
 			continue;
 		}

@@ -43,6 +43,11 @@ Daemon
   pine killall                    stop all of them (one still there after 12 seconds is killed). --home: that home's only
   pine kill <pid>                 stop one of them, by the number pine list shows
   pine start                      run the daemon in the foreground
+  pine run [task...] [--task-file <file>] [--agent id] [--session key] [--cwd dir]
+       [--model provider/model] [--thinking level] [--mode auto|safe|bypass|manual|plan]
+       [--trajectory <file>] [--json]
+                                  run one task headlessly in-process (no daemon) and optionally
+                                  export an ATIF-v1.6 trajectory JSON file
   pine service [--keep]           for a UI that is a separate program: find the running daemon or start one,
                                   and say on one line of JSON where it answers and with which token. A daemon
                                   it started runs until this command is ended or the command's input closes (--keep:
@@ -791,7 +796,7 @@ async function main(): Promise<void> {
 	if (cmd === "model") {
 		const { addModelServer, checkServerName, listModelServers, lookAt, modelKeyName, removeModelServer, serverUrl, setDefaultLimits } = await import("./models.ts");
 		const sub = rest.shift() ?? "list";
-		const sized = (m: { contextWindow?: number; images: boolean; reasoning: boolean }) => `${m.contextWindow ? `${m.contextWindow} tokens of context` : "context not given"}, ${m.images ? "text and pictures" : "text"}${m.reasoning ? ", thinks" : ""}`;
+		const sized = (m: { contextWindow?: number; images: boolean; video?: boolean; reasoning: boolean }) => `${m.contextWindow ? `${m.contextWindow} tokens of context` : "context not given"}, ${m.images && m.video ? "text, pictures and video" : m.images ? "text and pictures" : m.video ? "text and video" : "text"}${m.reasoning ? ", thinks" : ""}`;
 		// A running daemon reads the file again at once; without one it is read at the next start.
 		const refreshed = async (): Promise<boolean> => {
 			try {
@@ -966,6 +971,57 @@ async function main(): Promise<void> {
 		const pine = await startPine({ config: cfg });
 		stopOnSignal(() => pine.stop(), true);
 		return;
+	}
+
+	if (cmd === "run") {
+		const { runHeadless } = await import("./headless.ts");
+		let prompt = "";
+		if (typeof flags["task-file"] === "string") {
+			prompt = fs.readFileSync(expandHome(flags["task-file"]), "utf8");
+		} else {
+			const cleanPos = rest[0] === "--" ? rest.slice(1) : rest;
+			if (cleanPos.length) {
+				prompt = cleanPos.join(" ");
+			} else if (!process.stdin.isTTY) {
+				const chunks: Buffer[] = [];
+				for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
+				prompt = Buffer.concat(chunks).toString("utf8");
+			}
+		}
+		if (!prompt.trim()) {
+			throw new Error("usage: pine run [task...] [--task-file <file>] [--agent id] [--cwd dir] [--model provider/model] [--thinking level] [--mode auto|safe|bypass] [--trajectory <file>] [--json]");
+		}
+		const ac = new AbortController();
+		let sigCode: number | undefined;
+		const onSig = (code: number) => () => {
+			sigCode = code;
+			ac.abort();
+		};
+		const onTerm = onSig(143);
+		const onInt = onSig(130);
+		process.on("SIGTERM", onTerm);
+		process.on("SIGINT", onInt);
+		try {
+			const res = await runHeadless({
+				config: cfg,
+				prompt,
+				agent: typeof flags.agent === "string" ? flags.agent : undefined,
+				session: typeof flags.session === "string" ? flags.session : undefined,
+				cwd: typeof flags.cwd === "string" ? expandHome(flags.cwd) : process.cwd(),
+				model: typeof flags.model === "string" ? flags.model : undefined,
+				thinking: typeof flags.thinking === "string" ? flags.thinking : typeof flags.effort === "string" ? flags.effort : undefined,
+				mode: typeof flags.mode === "string" ? (flags.mode as any) : undefined,
+				trajectory: typeof flags.trajectory === "string" ? expandHome(flags.trajectory) : undefined,
+				signal: ac.signal,
+			});
+			if (flags.json) out(res);
+			else if (res.text) out(res.text);
+			if (res.error && !flags.json) report(`pine run: ${res.error}`);
+			process.exit(sigCode ?? res.exitCode);
+		} finally {
+			process.off("SIGTERM", onTerm);
+			process.off("SIGINT", onInt);
+		}
 	}
 
 	const api = client(cfg);

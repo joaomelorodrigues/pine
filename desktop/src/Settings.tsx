@@ -1589,7 +1589,7 @@ export function NewAgent({ close, made }: { close: () => void; made: (id: string
 				<DialogHeader>
 					<DialogTitle>New agent</DialogTitle>
 				</DialogHeader>
-				<ScrollArea className="-mx-4 flex max-h-[50vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+				<ScrollArea className="-mx-4 flex min-h-0 min-w-0 flex-1 flex-col wrap-break-word *:data-[slot=scroll-area-viewport]:scroll-fade">
 					<ScrollContent>
 						<FieldGroup className="px-4 select-text">
 							<Field data-invalid={wrong ? true : undefined}>
@@ -2023,7 +2023,7 @@ function SignIn({ provider, type, reload }: { provider: string; type?: "api_key"
 			<DialogHeader>
 				<DialogTitle>Sign in to {provider}</DialogTitle>
 			</DialogHeader>
-			<ScrollArea className="-mx-4 flex max-h-[50vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+			<ScrollArea className="-mx-4 flex min-h-0 min-w-0 flex-1 flex-col wrap-break-word *:data-[slot=scroll-area-viewport]:scroll-fade">
 				<ScrollContent className="flex flex-col gap-3 px-4 select-text">
 					{error || state?.error ? <Alert id={`${field}-error`} variant="destructive"><TriangleAlertIcon /><AlertDescription>{error ?? state?.error}</AlertDescription></Alert> : null}
 					{state?.lines.length ? <Printed sm text={state.lines.join("\n")} /> : null}
@@ -2403,7 +2403,7 @@ function ModelServerCard({ server: x, inUse, fallback, hidden, reload }: { serve
 												<span className="font-mono wrap-anywhere">{m.id}</span>
 												{ref === fallback ? <Badge variant="secondary">default</Badge> : null}
 											</>}
-										description={[m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k context` : "", m.images ? "sees pictures" : "text only", m.reasoning ? "can reason" : ""].filter(Boolean).join(" · ")}
+										description={[m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k context` : "", m.images && m.video ? "sees pictures & video" : m.images ? "sees pictures" : m.video ? "sees video" : "text only", m.reasoning ? "can reason" : ""].filter(Boolean).join(" · ")}
 										actionsClassName="w-full @lg/models:w-48 @lg/models:shrink-0"
 										actionsProps={{ "data-setting": `model-runs:${ref}` }}
 										actions={<>
@@ -3396,7 +3396,7 @@ function SkillDialog({ draft, close, lockAgent }: { draft: SkillDraft; close: ()
 					<DialogTitle>{was ? was.name : "New skill"}</DialogTitle>
 					<DialogDescription>{managed ? "A saved checklist for a specific task. The agent always sees the “When to use it” summary and opens the full steps only when needed." : was?.fromExtension ? `This skill comes from the extension “${was.fromExtension}”. Update or remove that extension under Extensions to change it.` : was?.own ? `This skill lives in ${agentName(was.agent ?? "")}'s own skill folder at ${tilde(was.dir)}, where ${was.agent} can edit it itself.` : was?.scope === "local" ? `This skill only exists in ${agentName(was.agent ?? "")}'s chat “${was.session}”. Ask the agent in that chat if you want to change it.` : was?.standard ? `This skill comes from ~/.agents/skills at ${tilde(was.dir)} (read-only in Pine). Edit its files directly there, or disable standard skills under Settings › Skills.` : "This skill comes from a folder you added in pine.json. Edit the files directly in that folder."}</DialogDescription>
 				</DialogHeader>
-				<ScrollArea className="-mx-4 flex max-h-[65vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+				<ScrollArea className="-mx-4 flex min-h-0 min-w-0 flex-1 flex-col wrap-break-word *:data-[slot=scroll-area-viewport]:scroll-fade">
 					<ScrollContent>
 						<FieldGroup className="px-4 select-text">
 							<FieldGroup className={FORM_GRID}>

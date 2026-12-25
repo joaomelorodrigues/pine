@@ -10,11 +10,9 @@
 // (`Setup.type`), and nothing is sent: there is nobody to send it to.
 import { CpuIcon } from "lucide-react";
 import { Fragment, useEffect } from "react";
-import { COMPOSER_QUESTION_CARD_SCROLL, type HostedCard, QuestionCard, QuestionCardHost, type QuestionCardHostValue, QuestionTrace, useHostedCard } from "@/components/question-card";
+import { COMPOSER_QUESTION_CARD_SCROLL, DockedCardScroll, type HostedCard, QuestionCard, QuestionCardHost, type QuestionCardHostValue, QuestionTrace, useHostedCard } from "@/components/question-card";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
-import { Card, CardContent } from "@/components/ui/card";
-import { ScrollContent } from "@/components/scroll-content";
-import { ScrollArea } from "@/components/ui/scroll-area";
+import { Card } from "@/components/ui/card";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Message, MessageContent } from "@/components/ui/message";
 import type { AcpPrograms, ModelServer, Provider } from "../api.ts";
@@ -260,9 +258,9 @@ export function SetupScript({ tab }: { tab: Tab }) {
 // viewport, never a keystroke, a refreshed list of options or an installation progress update.
 function watchStep(content: HTMLDivElement | null) {
 	if (!content) return;
-	const viewport = content.closest<HTMLElement>("[data-slot=scroll-area-viewport]");
-	if (!viewport) return;
 	const reveal = () => {
+		const viewport = content.querySelector<HTMLElement>("[data-slot=scroll-area-viewport]") ?? content.closest<HTMLElement>("[data-slot=scroll-area-viewport]");
+		if (!viewport) return;
 		viewport.scrollTop = 0;
 		viewport.scrollIntoView({ block: "nearest" });
 		content.querySelector<HTMLElement>("[data-slot=questionnaire-input]:focus")?.scrollIntoView({ block: "nearest" });
@@ -351,20 +349,11 @@ export function SetupCard({ tab }: { tab: Tab }) {
 		);
 	} else return null;
 	return (
-		<Card size="sm" data-slot="composer-question" className="shrink-0">
-			<ScrollArea className={COMPOSER_QUESTION_CARD_SCROLL}>
-				<ScrollContent
-					className="wrap-anywhere [&_[data-slot=questionnaire-input]]:scroll-mt-10 [&_[data-slot=questionnaire-input]]:scroll-mb-4"
-					onFocusCapture={(e) => {
-						if (e.target.dataset.slot === "questionnaire-input") e.target.scrollIntoView({ block: "nearest" });
-					}}
-				>
-					<CardContent ref={watchStep}>
-						{/* Whichever step drew the card, what the owner types is matched against it (`setup.type`) while no model answers. */}
-						<QuestionCardHost.Provider value={setup.host}>{card}</QuestionCardHost.Provider>
-					</CardContent>
-				</ScrollContent>
-			</ScrollArea>
+		<Card ref={watchStep} size="sm" data-slot="composer-question" className="min-h-0 shrink gap-0 py-0">
+			<DockedCardScroll.Provider value={COMPOSER_QUESTION_CARD_SCROLL}>
+				{/* Whichever step drew the card, what the owner types is matched against it (`setup.type`) while no model answers. */}
+				<QuestionCardHost.Provider value={setup.host}>{card}</QuestionCardHost.Provider>
+			</DockedCardScroll.Provider>
 		</Card>
 	);
 }

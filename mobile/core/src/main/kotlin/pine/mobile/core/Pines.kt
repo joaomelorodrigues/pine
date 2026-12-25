@@ -62,6 +62,8 @@ class Pines(
 	private var closed = false
 	/** Whether the app is in the background: passing troubles wait for `check()` on return instead of flashing the gate. */
 	private var paused = false
+	/** The host whose `ensure()` is currently connecting, so overlapping `check()` calls do not clobber it. */
+	private var connecting: String? = null
 
 	/** Whether each held machine's event stream is up, by machine: what the page is told when it is shown again. */
 	private val streams = mutableMapOf<String, Boolean>()
@@ -262,12 +264,6 @@ class Pines(
 			Triple(host, true, next)
 		}
 		thread(isDaemon = true, name = "pine-connect") {
-			held[host]?.let { h ->
-				val s = h.service
-				if (s != null && (!s.isOpen || !answers(s))) {
-					synchronized(lock) { held.remove(host)?.stop() }
-				}
-			}
 			connect(host, mine, tries = 0, quiet = inPlace)
 		}
 	}
@@ -335,6 +331,7 @@ class Pines(
 			if (closed) return
 			paused = false
 			val host = shown ?: return
+			if (connecting == host) return
 			val status = state.optString("status")
 			wasReady = status == "ready"
 			wasPassing = status == "error" && state.optBoolean("passing", false) && host == use
@@ -344,7 +341,7 @@ class Pines(
 		}
 		if (service != null && service.isOpen && answers(service)) return
 		val again = synchronized(lock) {
-			if (mine != round || closed || paused) return
+			if (mine != round || closed || paused || connecting == host) return
 			val next = ++round
 			if (wasReady) {
 				streams[host] = false
@@ -356,7 +353,7 @@ class Pines(
 			}
 			next
 		}
-		connect(host, again, quiet = wasReady || wasPassing)
+		connect(host, again, quiet = wasReady || wasPassing, stale = service)
 	}
 
 	/**
@@ -402,14 +399,15 @@ class Pines(
 		thread(isDaemon = true, name = "pine-connect") { connect(host, mine) }
 	}
 
-	/** Connects to `host` for the connection `mine`; `tries` is how many attempts failed before, `quiet` keeps a ready page in its conversations across passing troubles. */
-	private fun connect(host: String, mine: Int, tries: Int = 0, quiet: Boolean = false) {
+	/** Connects to `host` for the connection `mine`; `tries` is how many attempts failed before, `quiet` keeps a ready page in its conversations across passing troubles, `stale` skips re-probing a session already proven dead. */
+	private fun connect(host: String, mine: Int, tries: Int = 0, quiet: Boolean = false, stale: RemoteService? = null) {
+		val h = synchronized(lock) {
+			if (closed || round != mine) return
+			connecting = host
+			held.getOrPut(host) { HeldRemote(remote, host, follow(host), failed = { e -> lost(host, e) }, retryMs, batchMs, computer = { paired(host) }) }
+		}
 		try {
-			val h = synchronized(lock) {
-				if (closed || round != mine) return
-				held.getOrPut(host) { HeldRemote(remote, host, follow(host), failed = { e -> lost(host, e) }, retryMs, batchMs, computer = { paired(host) }) }
-			}
-			val s = h.ensure()
+			val s = h.ensure(stale = stale)
 			synchronized(lock) {
 				if (closed || round != mine) return
 				stuck.remove(host)
@@ -417,6 +415,8 @@ class Pines(
 			}
 		} catch (e: Exception) {
 			fault(host, mine, e, tries, quiet)
+		} finally {
+			synchronized(lock) { if (connecting == host && round == mine) connecting = null }
 		}
 	}
 

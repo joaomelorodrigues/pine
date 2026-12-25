@@ -189,4 +189,10 @@ export class BrowserViews {
 		const res = await this.ask(perm, "POST", "/embed", { on }, 5000);
 		await res?.body?.cancel().catch(() => {});
 	}
+
+	/** Tell a conversation's browser that the agent finished its reply: close agent-opened Chrome tabs and detach. */
+	async release(perm: string): Promise<void> {
+		const res = await this.ask(perm, "POST", "/release", {}, 15_000);
+		await res?.body?.cancel().catch(() => {});
+	}
 }

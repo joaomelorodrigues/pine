@@ -278,14 +278,15 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 				}),
 			onRoomAgentReplied: (o) => agents.chainRoomAgentReply(o),
 			postRoomAgentTurn: (o) => agents.postRoomAgentTurn(o),
-			onInviteCreated: (invite) => {
+			onInviteCreated: (invite, info) => {
 				if (invite.session) {
+					const switchedToSafe = invite.role === "chat" && info?.firstChat ? agents.ensureSafeModeForShare(invite.agent, invite.session) : false;
 					agents.recordNotice({
 						agent: invite.agent,
 						session: invite.session,
 						label: "share: chat shared",
 						body: invite.role === "chat" ? "Can chat" : "View only",
-						meta: ["single-use", "24h"],
+						meta: ["single-use", "24h", ...(switchedToSafe ? ["safe mode"] : [])],
 					});
 				}
 			},

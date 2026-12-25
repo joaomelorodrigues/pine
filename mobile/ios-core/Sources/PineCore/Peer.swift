@@ -73,6 +73,70 @@ func iceServers(_ config: Any?) -> [String] {
 	return out
 }
 
+private let OVERLAY_TYPE_PREF: UInt32 = 50
+private let OVERLAY_DELAY: Duration = .milliseconds(1200)
+
+/**
+ * Tailscale/CGNAT overlay addresses (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`) are virtual VPN
+ * interfaces advertised by ICE as `typ host`, outranking direct WAN `typ srflx` candidates and
+ * causing ICE to prune working direct Wi-Fi/WAN pairs.
+ */
+func isOverlayAddress(_ address: String) -> Bool {
+	var a = address.lowercased()
+	if a.hasPrefix("::ffff:") { a = String(a.dropFirst(7)) }
+	let parts = a.split(separator: ".", omittingEmptySubsequences: false)
+	if parts.count == 4, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }),
+	   let x = Int(parts[0]), let y = Int(parts[1]) {
+		return x == 100 && (64..<128).contains(y)
+	}
+	return a.hasPrefix("fd7a:115c:a1e0:")
+}
+
+func isOverlayHostCandidate(_ candidate: String) -> Bool {
+	let tokens = candidate.split(omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+	guard tokens.count >= 8 else { return false }
+	let head = tokens[0].lowercased()
+	guard head.hasPrefix("candidate:") || head.hasPrefix("a=candidate:") else { return false }
+	return tokens[6].lowercased() == "typ" && tokens[7].lowercased() == "host" && isOverlayAddress(String(tokens[4]))
+}
+
+/** Lower the RFC 8445 priority of an overlay `typ host` ICE candidate below `srflx` (100) and above `relay` (0). */
+func deprioritizeOverlayCandidate(_ candidate: String) -> String {
+	let tokens = candidate.split(omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+	guard tokens.count >= 8 else { return candidate }
+	let head = tokens[0].lowercased()
+	guard head.hasPrefix("candidate:") || head.hasPrefix("a=candidate:") else { return candidate }
+	guard tokens[6].lowercased() == "typ", tokens[7].lowercased() == "host" else { return candidate }
+	guard let priority = UInt32(tokens[3]), isOverlayAddress(String(tokens[4])) else { return candidate }
+	guard (priority >> 24) > OVERLAY_TYPE_PREF else { return candidate }
+	let lowered = (OVERLAY_TYPE_PREF << 24) | (priority & 0x00ff_ffff)
+	let range = tokens[3].startIndex..<tokens[3].endIndex
+	return candidate.replacingCharacters(in: range, with: String(lowered))
+}
+
+/** Apply `deprioritizeOverlayCandidate` to any `a=candidate:` lines embedded in an SDP payload. */
+func deprioritizeOverlaySdp(_ sdp: String) -> String {
+	var out = ""
+	out.reserveCapacity(sdp.count)
+	var i = sdp.startIndex
+	while i < sdp.endIndex {
+		let lineEnd = sdp[i...].firstIndex(where: { $0 == "\r" || $0 == "\n" }) ?? sdp.endIndex
+		let line = String(sdp[i..<lineEnd])
+		if line.lowercased().hasPrefix("a=candidate:") {
+			out += deprioritizeOverlayCandidate(line)
+		} else {
+			out += line
+		}
+		var next = lineEnd
+		while next < sdp.endIndex && (sdp[next] == "\r" || sdp[next] == "\n") {
+			out.append(sdp[next])
+			next = sdp.index(after: next)
+		}
+		i = next
+	}
+	return out
+}
+
 /** What the data channel says besides its bytes. */
 enum PeerEvent: Sendable {
 	case open
@@ -149,13 +213,14 @@ final class PeerLink: @unchecked Sendable {
 		rtcSetUserPointer(pc, user)
 		rtcSetLocalDescriptionCallback(pc) { _, sdp, type, ptr in
 			guard let link = Links.shared.find(ptr), let sdp, let type else { return }
-			link.signal(["sdp": ["type": String(cString: type), "sdp": String(cString: sdp)]])
+			link.signal(["sdp": ["type": String(cString: type), "sdp": deprioritizeOverlaySdp(String(cString: sdp))]])
 		}
 		rtcSetLocalCandidateCallback(pc) { _, candidate, mid, ptr in
 			guard let link = Links.shared.find(ptr), let candidate else { return }
 			let text = String(cString: candidate)
 			// The web client's form: the candidate line without SDP's "a=".
-			link.signal(["ice": ["candidate": text.hasPrefix("a=") ? String(text.dropFirst(2)) : text, "sdpMid": mid.map { String(cString: $0) } ?? "0", "sdpMLineIndex": 0]])
+			let clean = deprioritizeOverlayCandidate(text.hasPrefix("a=") ? String(text.dropFirst(2)) : text)
+			link.signal(["ice": ["candidate": clean, "sdpMid": mid.map { String(cString: $0) } ?? "0", "sdpMLineIndex": 0]])
 		}
 		rtcSetStateChangeCallback(pc) { _, state, ptr in
 			if state == RTC_FAILED || state == RTC_CLOSED { Links.shared.find(ptr)?.close() }
@@ -214,12 +279,14 @@ final class PeerLink: @unchecked Sendable {
 
 	/** The computer's answer. */
 	func answer(_ sdp: String) -> Bool {
-		withHandles(false) { pc, _ in pc >= 0 && rtcSetRemoteDescription(pc, sdp, "answer") >= 0 }
+		let clean = deprioritizeOverlaySdp(sdp)
+		return withHandles(false) { pc, _ in pc >= 0 && rtcSetRemoteDescription(pc, clean, "answer") >= 0 }
 	}
 
 	/** One of the computer's candidates. */
 	func candidate(_ line: String, mid: String?) {
-		withHandles(()) { pc, _ in if pc >= 0 { _ = rtcAddRemoteCandidate(pc, line, mid ?? "0") } }
+		let clean = deprioritizeOverlayCandidate(line)
+		withHandles(()) { pc, _ in if pc >= 0 { _ = rtcAddRemoteCandidate(pc, clean, mid ?? "0") } }
 	}
 
 	/**
@@ -300,19 +367,25 @@ private func withCStrings<T>(_ strings: [String], _ body: (UnsafeMutablePointer<
 private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
 	private let lock = NSLock()
 	private let url: URL
-	private let ice: [String]
+	private let iceTask: Task<[String], Never>
 	private var session: URLSession!
 	private var task: URLSessionWebSocketTask!
 	private var continuation: CheckedContinuation<PeerLink, Error>?
 	private var timeout: Task<Void, Never>?
 	private var link: PeerLink?
+	private var starting = false
 	private var opened = false
 	private var answered = false
 	private var pending: [(String, String?)] = []
+	private var earlySignals: [[String: Any]] = []
+	private var overlayDeadline: ContinuousClock.Instant?
+	private var deferredRemote: [(String, String?)] = []
+	private var deferredLocal: [[String: Any]] = []
+	private var overlayFlush: Task<Void, Never>?
 
-	init(url: URL, ice: [String]) {
+	init(url: URL, iceTask: Task<[String], Never>) {
 		self.url = url
-		self.ice = ice
+		self.iceTask = iceTask
 	}
 
 	func run(within limit: Duration) async throws -> PeerLink {
@@ -343,10 +416,16 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 			guard continuation != nil else { return (nil, nil) }
 			timeout?.cancel()
 			timeout = nil
+			overlayFlush?.cancel()
+			overlayFlush = nil
+			deferredRemote.removeAll()
+			deferredLocal.removeAll()
+			earlySignals.removeAll()
 			defer { continuation = nil }
 			return (continuation, self.link)
 		}
 		guard let c else { return }
+		iceTask.cancel()
 		switch result {
 		case .success:
 			task.cancel(with: .normalClosure, reason: Data("The channel is open.".utf8))
@@ -389,35 +468,51 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 		finish(.failure(whyClosed(code == 0 ? 1006 : code)))
 	}
 
-	private func heard(_ text: String) {
-		guard let message = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return }
-		if message["t"] as? String == "ready" {
-			if lock.withLock({ link != nil || continuation == nil }) { return }
-			do {
-				let made = try PeerLink(ice: ice, signal: { [weak self] d in self?.send(d) }) { [weak self] event in
-					switch event {
-					case .open:
-						if let self, let link = self.lock.withLock({ self.link }) { self.finish(.success(link)) }
-					case .ended:
-						self?.finish(.failure(PeerClosed(.noPath)))
-					case .low:
-						break
-					}
-				}
-				// The time limit or the socket's end may have settled the attempt while the link was made:
-				// finish() closed no link then, so this one is closed here, or it stays registered for good.
-				let kept = lock.withLock { () -> Bool in
-					if continuation == nil { return false }
-					link = made
-					return true
-				}
-				if !kept { made.close() }
-			} catch {
-				finish(.failure(error))
+	private func scheduleOverlayFlushLocked() {
+		guard overlayFlush == nil, continuation != nil, let deadline = overlayDeadline else { return }
+		overlayFlush = Task.detached { [weak self] in
+			let remaining = deadline - ContinuousClock.now
+			if remaining > .zero {
+				do { try await Task.sleep(for: remaining) } catch { return }
 			}
-			return
+			guard let self else { return }
+			let (link, locals, remotes) = self.lock.withLock { () -> (PeerLink?, [[String: Any]], [(String, String?)]) in
+				self.overlayFlush = nil
+				guard self.continuation != nil else { return (nil, [], []) }
+				let l = self.deferredLocal
+				self.deferredLocal.removeAll()
+				let r: [(String, String?)]
+				if self.answered {
+					r = self.deferredRemote
+					self.deferredRemote.removeAll()
+				} else {
+					self.pending += self.deferredRemote
+					self.deferredRemote.removeAll()
+					r = []
+				}
+				return (self.link, l, r)
+			}
+			for d in locals { self.send(d) }
+			if let link {
+				for (line, mid) in remotes { link.candidate(line, mid: mid) }
+			}
 		}
-		guard message["t"] as? String == "signal", let d = message["d"] as? [String: Any], let link = lock.withLock({ self.link }) else { return }
+	}
+
+	private func sendOrDelay(_ d: [String: Any]) {
+		if let ice = d["ice"] as? [String: Any], let line = ice["candidate"] as? String, isOverlayHostCandidate(line) {
+			let delayed = lock.withLock { () -> Bool in
+				guard continuation != nil, let deadline = overlayDeadline, ContinuousClock.now < deadline else { return false }
+				deferredLocal.append(d)
+				scheduleOverlayFlushLocked()
+				return true
+			}
+			if delayed { return }
+		}
+		send(d)
+	}
+
+	private func applySignal(_ d: [String: Any], to link: PeerLink) {
 		// A message that does not fit this connection changes nothing: the time limit ends the attempt.
 		if let sdp = d["sdp"] as? [String: Any], sdp["type"] as? String == "answer", let text = sdp["sdp"] as? String {
 			guard link.answer(text) else { return }
@@ -429,12 +524,79 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 			for (line, mid) in waiting { link.candidate(line, mid: mid) }
 		} else if let ice = d["ice"] as? [String: Any], let line = ice["candidate"] as? String, !line.isEmpty {
 			let mid = ice["sdpMid"] as? String
+			if isOverlayHostCandidate(line) {
+				let delayed = lock.withLock { () -> Bool in
+					guard continuation != nil, let deadline = overlayDeadline, ContinuousClock.now < deadline else { return false }
+					deferredRemote.append((line, mid))
+					scheduleOverlayFlushLocked()
+					return true
+				}
+				if delayed { return }
+			}
 			let now = lock.withLock {
 				if !answered { pending.append((line, mid)) }
 				return answered
 			}
 			if now { link.candidate(line, mid: mid) }
 		}
+	}
+
+	private func heard(_ text: String) {
+		guard let message = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return }
+		if message["t"] as? String == "ready" {
+			let shouldStart = lock.withLock { () -> Bool in
+				if starting || link != nil || continuation == nil { return false }
+				starting = true
+				return true
+			}
+			guard shouldStart else { return }
+			Task.detached { [weak self] in
+				guard let self else { return }
+				let ice = await self.iceTask.value
+				let ok = self.lock.withLock { () -> Bool in
+					if self.continuation == nil { return false }
+					self.overlayDeadline = ContinuousClock.now + OVERLAY_DELAY
+					return true
+				}
+				if !ok { return }
+				do {
+					let made = try PeerLink(ice: ice, signal: { [weak self] d in self?.sendOrDelay(d) }) { [weak self] event in
+						switch event {
+						case .open:
+							if let self, let link = self.lock.withLock({ self.link }) { self.finish(.success(link)) }
+						case .ended:
+							self?.finish(.failure(PeerClosed(.noPath)))
+						case .low:
+							break
+						}
+					}
+					// The time limit or the socket's end may have settled the attempt while the link was made:
+					// finish() closed no link then, so this one is closed here, or it stays registered for good.
+					let (kept, queued) = self.lock.withLock { () -> (Bool, [[String: Any]]) in
+						if self.continuation == nil { return (false, []) }
+						self.link = made
+						let queued = self.earlySignals
+						self.earlySignals.removeAll()
+						return (true, queued)
+					}
+					if !kept {
+						made.close()
+					} else {
+						for d in queued { self.applySignal(d, to: made) }
+					}
+				} catch {
+					self.finish(.failure(error))
+				}
+			}
+			return
+		}
+		guard message["t"] as? String == "signal", let d = message["d"] as? [String: Any] else { return }
+		let liveLink: PeerLink? = lock.withLock {
+			if let link = self.link { return link }
+			if starting && continuation != nil { earlySignals.append(d) }
+			return nil
+		}
+		if let liveLink { applySignal(d, to: liveLink) }
 	}
 
 	func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
@@ -470,11 +632,15 @@ func openPeer(service: String, id: String, within limit: Duration, route: (Strin
 	guard let base = URL(string: route(service) + "/"), var join = URLComponents(url: base.appendingPathComponent("meet/join"), resolvingAgainstBaseURL: false) else {
 		throw PeerClosed(.noService)
 	}
-	let ice = iceServers(await meetConfig(base))
+	// Fetch ICE config in parallel with opening the join WebSocket; it is only needed once "ready" arrives.
+	let iceTask = Task<[String], Never> { iceServers(await meetConfig(base)) }
 	join.scheme = join.scheme == "https" ? "wss" : "ws"
 	join.queryItems = [URLQueryItem(name: "id", value: id)]
-	guard let url = join.url else { throw PeerClosed(.noService) }
-	return try await Meeting(url: url, ice: ice).run(within: limit)
+	guard let url = join.url else {
+		iceTask.cancel()
+		throw PeerClosed(.noService)
+	}
+	return try await Meeting(url: url, iceTask: iceTask).run(within: limit)
 }
 
 /**

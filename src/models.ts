@@ -172,6 +172,8 @@ export interface ServerModel {
 	/** Most tokens one answer should have, where the server says (`meta.max_output`). */
 	maxTokens?: number;
 	images: boolean;
+	/** Whether the model accepts native video input (stored as `compat.supportsVideo` until upstream pi adds `"video"` to `input`). */
+	video?: boolean;
 	reasoning: boolean;
 	/**
 	 * For a model that thinks, on a server that says so (llama.cpp): the levels of effort its chat
@@ -187,11 +189,20 @@ export interface ServerModel {
 }
 
 /**
- * Tracks whether `lookAt` actually received vision or thinking metadata from the server for a
+ * Tracks whether `lookAt` actually received vision, video, or thinking metadata from the server for a
  * `ServerModel`, so `refreshModelServer` updates reported capabilities from the server while
  * preserving owner-configured settings on servers that do not report them.
  */
-const reportedByServer = new WeakMap<ServerModel, { images: boolean; reasoning: boolean }>();
+const reportedByServer = new WeakMap<ServerModel, { images: boolean; video: boolean; reasoning: boolean }>();
+
+/**
+ * Whether a model supports native video input: either upstream pi declares `"video"` in `input`,
+ * or pine recorded `compat.supportsVideo: true` for its built-in native-video patch.
+ */
+export function supportsNativeVideo(model: { input?: readonly string[]; compat?: Record<string, unknown> } | undefined): boolean {
+	if (!model) return false;
+	return (Array.isArray(model.input) && model.input.includes("video")) || (model.compat as Record<string, unknown> | undefined)?.supportsVideo === true;
+}
 
 /**
  * A server's own words about a model, kept only when they are plain: letters, digits, spaces and
@@ -332,6 +343,7 @@ export async function lookAt(baseUrl: string, key?: string, timeoutMs = 10_000):
 	const propsReasoning = caps?.supports_reasoning_effort === true;
 	const propsReasoningKnown = typeof caps?.supports_reasoning_effort === "boolean";
 	const propsVisionKnown = typeof props?.modalities?.vision === "boolean";
+	const propsVideoKnown = typeof props?.modalities?.video === "boolean";
 	const propCtx = positive(props?.default_generation_settings?.n_ctx);
 	let skippedNonChat = 0;
 	for (const m of list.slice(0, 100)) {
@@ -352,6 +364,10 @@ export async function lookAt(baseUrl: string, key?: string, timeoutMs = 10_000):
 		const images = Array.isArray(m.meta?.input)
 			? m.meta.input.includes("image")
 			: props?.modalities?.vision === true || (inputList !== undefined && inputList.includes("image")) || m.capabilities?.vision === true;
+		const videoKnown = propsVideoKnown || inputList !== undefined || typeof m.capabilities?.video === "boolean";
+		const video = Array.isArray(m.meta?.input)
+			? m.meta.input.includes("video")
+			: props?.modalities?.video === true || (inputList !== undefined && inputList.includes("video")) || m.capabilities?.video === true;
 
 		const metaThinking = parseMetaThinking(m.meta?.thinking);
 		const reasoningKnown = metaThinking.known || propsReasoningKnown;
@@ -364,6 +380,7 @@ export async function lookAt(baseUrl: string, key?: string, timeoutMs = 10_000):
 			contextWindow: list.length === 1 ? (propCtx ?? modelCtx) : (modelCtx ?? propCtx),
 			...(maxTokens !== undefined ? { maxTokens } : {}),
 			images,
+			...(video ? { video: true } : {}),
 			reasoning,
 			// Only the names pine knows are kept: what a server says goes into a file.
 			...(efforts !== undefined ? { efforts } : {}),
@@ -371,7 +388,7 @@ export async function lookAt(baseUrl: string, key?: string, timeoutMs = 10_000):
 			...(title && title !== m.id ? { title } : {}),
 			...(state ? { state } : {}),
 		};
-		reportedByServer.set(item, { images: imagesKnown, reasoning: reasoningKnown });
+		reportedByServer.set(item, { images: imagesKnown, video: videoKnown, reasoning: reasoningKnown });
 		models.push(item);
 	}
 	if (!models.length) {
@@ -685,7 +702,8 @@ function modelEntry(m: ServerModel, context: number, reasoningOverride?: boolean
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	};
 	// What a plain server may reject is not sent.
-	const baseCompat = { supportsStore: false, supportsDeveloperRole: false, maxTokensField: "max_tokens" };
+	// Video support is kept in `compat.supportsVideo` because upstream pi currently validates `input` as `("text" | "image")[]`.
+	const baseCompat = { supportsStore: false, supportsDeveloperRole: false, maxTokensField: "max_tokens", ...(m.video ? { supportsVideo: true } : {}) };
 	if (!reasoning) {
 		return { ...base, compat: { ...baseCompat, supportsReasoningEffort: false } };
 	}
@@ -869,12 +887,14 @@ export interface ModelChange {
 	maxTokens?: number;
 	/** Whether the model is sent pictures. */
 	images?: boolean;
+	/** Whether the model is sent native video. */
+	video?: boolean;
 	/** Whether the model thinks before it answers, and is sent a level of effort. */
 	reasoning?: boolean;
 }
 
 /** How a model of a server of the owner's own is set up now, as configure_model names it. */
-export function serverModel(home: string, name: string, id: string): { context?: number; maxTokens?: number; images: boolean; reasoning: boolean } {
+export function serverModel(home: string, name: string, id: string): { context?: number; maxTokens?: number; images: boolean; video: boolean; reasoning: boolean } {
 	return modelSettings(findModel(readProviders(home), name, id));
 }
 
@@ -887,7 +907,7 @@ function findModel(providers: Record<string, any>, name: string, id: string) {
 }
 
 function modelSettings(m: any) {
-	return { context: positive(m.contextWindow), maxTokens: positive(m.maxTokens), images: Array.isArray(m.input) && m.input.includes("image"), reasoning: m.reasoning === true };
+	return { context: positive(m.contextWindow), maxTokens: positive(m.maxTokens), images: Array.isArray(m.input) && m.input.includes("image"), video: supportsNativeVideo(m), reasoning: m.reasoning === true };
 }
 
 function validateChange(now: ReturnType<typeof serverModel>, change: ModelChange): void {
@@ -908,6 +928,7 @@ export function checkModelChange(home: string, name: string, id: string, change:
 	const max = outputFor(now, change);
 	if (max !== now.maxTokens) lines.push(`longest answer: ${now.maxTokens ?? "not set"} -> ${max} tokens`);
 	if (change.images !== undefined && change.images !== now.images) lines.push(`pictures: ${now.images ? "sent" : "not sent"} -> ${change.images ? "sent" : "not sent"}`);
+	if (change.video !== undefined && change.video !== now.video) lines.push(`video: ${now.video ? "sent" : "not sent"} -> ${change.video ? "sent" : "not sent"}`);
 	if (change.reasoning !== undefined && change.reasoning !== now.reasoning) lines.push(`reasoning: ${now.reasoning ? "on" : "off"} -> ${change.reasoning ? "on" : "off"}`);
 	return lines;
 }
@@ -929,6 +950,11 @@ export function changeServerModel(home: string, name: string, id: string, change
 		const max = outputFor(now, change);
 		if (max !== undefined) m.maxTokens = max;
 		if (change.images !== undefined) m.input = change.images ? ["text", "image"] : ["text"];
+		if (change.video !== undefined) {
+			m.compat = typeof m.compat === "object" && m.compat ? m.compat : {};
+			if (change.video) m.compat.supportsVideo = true;
+			else delete m.compat.supportsVideo;
+		}
 		if (change.reasoning !== undefined) {
 			m.compat = typeof m.compat === "object" && m.compat ? m.compat : {};
 			if (change.reasoning) {
@@ -1015,6 +1041,7 @@ function refreshedModelEntry(m: ServerModel, context: number, prev: any) {
 	if (seen && !seen.images && Array.isArray(prev.input)) {
 		fresh.input = prev.input;
 	}
+	const prevCompat = prev.compat && typeof prev.compat === "object" && !Array.isArray(prev.compat) ? prev.compat : undefined;
 	if (seen && !seen.reasoning) {
 		if (prev.reasoning === true) fresh.reasoning = true;
 		else delete fresh.reasoning;
@@ -1023,9 +1050,17 @@ function refreshedModelEntry(m: ServerModel, context: number, prev: any) {
 		} else {
 			delete fresh.thinkingLevelMap;
 		}
-		if (prev.compat && typeof prev.compat === "object" && !Array.isArray(prev.compat)) {
-			fresh.compat = prev.compat;
+		if (prevCompat) {
+			fresh.compat = { ...prevCompat };
 		}
+	}
+	if (seen && !seen.video) {
+		if (prevCompat?.supportsVideo === true) {
+			fresh.compat = { ...(fresh.compat ?? {}), supportsVideo: true };
+		}
+	} else if (fresh.compat && typeof fresh.compat === "object") {
+		if (m.video) fresh.compat.supportsVideo = true;
+		else delete fresh.compat.supportsVideo;
 	}
 	return fresh;
 }
@@ -1078,7 +1113,7 @@ export interface ServerInfo {
 	/** Where its key comes from, in words. */
 	key: string;
 	/** `limit`: how many runs that model takes at a time, where the owner gave it a number of its own (`limits.models`). */
-	models: Array<{ id: string; contextWindow?: number; images: boolean; reasoning: boolean; limit?: number }>;
+	models: Array<{ id: string; contextWindow?: number; images: boolean; video: boolean; reasoning: boolean; limit?: number }>;
 }
 
 /** The model servers in models.json. */
@@ -1094,7 +1129,7 @@ function describeServers(providers: Record<string, any>): ServerInfo[] {
 			name,
 			baseUrl: p.baseUrl,
 			key: raw.startsWith("!") ? "from a command" : names.length ? `${names.join(", ")} in .env` : !raw || raw === "none" ? "none" : "written in models.json",
-			models: (Array.isArray(p.models) ? p.models : []).filter((m: any) => typeof m?.id === "string").map((m: any) => ({ id: m.id, contextWindow: positive(m.contextWindow), images: Array.isArray(m.input) && m.input.includes("image"), reasoning: m.reasoning === true })),
+			models: (Array.isArray(p.models) ? p.models : []).filter((m: any) => typeof m?.id === "string").map((m: any) => ({ id: m.id, contextWindow: positive(m.contextWindow), images: Array.isArray(m.input) && m.input.includes("image"), video: supportsNativeVideo(m), reasoning: m.reasoning === true })),
 		};
 	});
 }

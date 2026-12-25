@@ -538,12 +538,15 @@ function queuedTask(p: Partial<QueuedTask>, ts: number): QueuedTask {
 
 /** Tools of the bundled app-control ("computer") server that inspect or operate an app/screen (excluding passive `apps` listing). */
 const COMPUTER_USE_TOOL = /(^|__|_)app_(open|snapshot|screenshot|press|set_text|menu|move|click|drag|scroll|type|key|input)$/;
+/** Tools that always require frontmost focus / global HID input rather than background AX steering. */
+const COMPUTER_FOREGROUND_TOOL = /(^|__|_)app_(move|drag|scroll|key|input)$/;
 
 /** Active computer-use state while a tab's turn is driving an app on the owner's computer. */
 export interface ComputerUseState {
 	app?: string;
 	tool: string;
 	since: number;
+	mode: "background" | "foreground";
 }
 
 /** One tab: a conversation, the work of one task, or the event log. */
@@ -591,6 +594,10 @@ export class Tab extends Model {
 	silentRunning = new Set<number>();
 	/** Present while this tab's active turn is operating or capturing an app on the owner's computer. */
 	computerUse?: ComputerUseState;
+	/** Remembers the last steered app after the turn finishes so the inline preview can settle on its final frame. */
+	computerPreviewApp?: string;
+	/** Owner toggled "Hide preview" for the inline app preview card in this tab. */
+	computerPreviewHidden = false;
 	/** Tasks of this tab waiting in a daemon limiter queue for a free model slot, by task id. */
 	queued = new Map<number, QueuedTask>();
 	awaiting: string[] = [];
@@ -640,6 +647,8 @@ export class Tab extends Model {
 	folder?: string;
 	/** Whether `folder` lies inside a git repository. */
 	repo?: boolean;
+	/** Protected-folder reason when `folder` requires bypass mode (e.g. pine's own code after a restart). */
+	folderNeedsBypass?: string;
 	workspace?: string;
 	/** The model chosen for this conversation alone, if any (otherwise the agent's default). */
 	model?: string;
@@ -1283,6 +1292,7 @@ export class Store extends Model {
 	}
 	palette = false;
 	picker?: Picker;
+	confirmAsk?: { title: string; description: string; confirmLabel: string; confirmAction?: string; done: (ok: boolean) => void };
 	/** The form that publishes an event as the owner, while it is open. */
 	publishing = false;
 	/** Whether the Attention drawer (multi-agent approvals, tokens, and questionnaires) is open. */
@@ -1361,10 +1371,10 @@ export class Store extends Model {
 		if (this.active?.kind === "chat" && this.active.busy && this.active.computerUse) return this.active;
 		return this.tabs.find((t) => t.kind === "chat" && t.busy && t.computerUse);
 	}
-	/** Keeps Electron's compact floating window state in sync with active local computer-use turns. */
+	/** Keeps Electron's compact floating window state in sync with active local foreground computer-use turns. */
 	syncComputerFloat(): void {
 		if (typeof bridge.computerFloat !== "function") return;
-		const want = !this.remote && this.tabs.some((t) => t.kind === "chat" && t.busy && t.computerUse && !this.computerFloatDismissed.has(t.key));
+		const want = !this.remote && this.tabs.some((t) => t.kind === "chat" && t.busy && t.computerUse?.mode === "foreground" && !this.computerFloatDismissed.has(t.key));
 		if (want === this.computerFloating) return;
 		void bridge.computerFloat(want).then((on) => {
 			if (this.computerFloating !== on) {
@@ -1372,6 +1382,31 @@ export class Store extends Model {
 				this.touch();
 			}
 		}).catch(() => {});
+	}
+	/** Updates the observed computer-use mode/app from the daemon's live preview state (e.g. when a background tool falls back to foreground). */
+	syncComputerMode(tab: Tab, mode?: "background" | "foreground", app?: string): void {
+		if (!tab.computerUse) return;
+		let changed = false;
+		if (mode && tab.computerUse.mode !== mode) {
+			tab.computerUse = { ...tab.computerUse, mode };
+			changed = true;
+		}
+		if (app && tab.computerUse.app !== app) {
+			tab.computerUse = { ...tab.computerUse, app };
+			tab.computerPreviewApp = app;
+			changed = true;
+		}
+		if (changed) {
+			tab.touch();
+			this.touch();
+			this.syncComputerFloat();
+		}
+	}
+	/** Toggles visibility of the inline live app preview card in a conversation. */
+	toggleComputerPreview(tab: Tab): void {
+		tab.computerPreviewHidden = !tab.computerPreviewHidden;
+		tab.touch();
+		this.touch();
 	}
 	/** Lets the owner manually expand or re-float the window without stopping the running computer-use turn. */
 	toggleComputerFloat(): void {
@@ -2449,7 +2484,7 @@ export class Store extends Model {
 				await this.openTab(dest.agent, dest.session, true);
 				tab = this.tabs.find((t) => t.kind === "chat" && t.agent === dest.agent && t.session === dest.session);
 			} else {
-				tab = await this.openDraft({ agent: dest.agent, reuse: true });
+				tab = await this.openDraft({ agent: dest.agent, folder: "", reuse: true });
 			}
 			if (!tab || this.pendingShare !== share || this.loadEpoch !== epoch || !this.tabs.includes(tab)) return;
 			// Read first. Cancelling or replacing a share must not leave half a message in the draft.
@@ -3875,6 +3910,7 @@ export class Store extends Model {
 				() => false,
 			);
 			void this.refreshShares();
+			if (role === "chat") void this.followMode(agent, session);
 			const title = this.titleOf(agent, session);
 			const roleDesc =
 				role === "chat"
@@ -5545,6 +5581,41 @@ export class Store extends Model {
 		return data;
 	}
 
+	confirm(ask: { title: string; description: string; confirmLabel: string; confirmAction?: string }): Promise<boolean> {
+		if (this.confirmAsk) this.confirmAsk.done(false);
+		return new Promise((resolve) => {
+			let settled = false;
+			const done = (ok: boolean) => {
+				if (settled) return;
+				settled = true;
+				if (this.confirmAsk?.done === done) this.confirmAsk = undefined;
+				this.touch();
+				resolve(ok);
+			};
+			this.confirmAsk = { ...ask, done };
+			this.touch();
+		});
+	}
+
+	private needsBypassForFolderError(e: unknown): boolean {
+		if (e instanceof ApiError && e.data?.needsBypass === true) return true;
+		const msg = errText(e);
+		return (
+			msg.includes("pine's own folder") ||
+			msg.includes("pine's own code") ||
+			msg.includes("is the workspace of the agent ")
+		);
+	}
+
+	private askBypassForFolder(agent: string, folder: string, reason: string): Promise<boolean> {
+		return this.confirm({
+			title: "Switch to bypass mode?",
+			description: `${tilde(folder)} needs bypass mode: ${reason}. In bypass mode, ${agentName(agent)} works in this conversation without a sandbox or approval prompts until pine restarts.`,
+			confirmLabel: "Switch to bypass",
+			confirmAction: "switch-bypass",
+		});
+	}
+
 	pick(p: Omit<Picker, "done">): Promise<string | undefined> {
 		return new Promise((resolve) => {
 			const replaced = this.picker;
@@ -6329,6 +6400,7 @@ export class Store extends Model {
 				if (stale()) return false;
 				tab.folder = opened.folder.folder;
 				tab.repo = opened.folder.repo;
+				tab.folderNeedsBypass = opened.folder.needsBypass;
 				tab.workspace = opened.folder.workspace;
 				learnHome(opened.folder.workspace);
 				tab.model = opened.model.override;
@@ -6379,6 +6451,7 @@ export class Store extends Model {
 			if (folder) {
 				tab.folder = folder.folder;
 				tab.repo = folder.repo;
+				tab.folderNeedsBypass = folder.needsBypass;
 				tab.workspace = folder.workspace;
 				learnHome(folder.workspace);
 			}
@@ -7829,10 +7902,29 @@ export class Store extends Model {
 		while (taken.has(name)) name = sessionName();
 		const key = `${agent}:${name}`;
 		this.bumpOwnFolder(key, 1);
-		const done = await this.attempt(() => api.setFolder(agent, name, dir));
-		if (!done) {
+		let done: { folder?: string; repo?: boolean; needsBypass?: string } | undefined;
+		let switchedToBypass = false;
+		try {
+			done = await api.setFolder(agent, name, dir);
+		} catch (e) {
 			this.bumpOwnFolder(key, -1);
-			return;
+			if (this.agent(agent)?.mode !== "bypass" && this.needsBypassForFolderError(e)) {
+				const ok = await this.askBypassForFolder(agent, dir, errText(e));
+				if (!ok) return;
+				const switched = await this.attempt(() => api.setMode(agent, "bypass", name, false));
+				if (!switched) return;
+				switchedToBypass = true;
+				this.bumpOwnFolder(key, 1);
+				done = await this.attempt(() => api.setFolder(agent, name, dir));
+				if (!done) {
+					this.bumpOwnFolder(key, -1);
+					await api.setMode(agent, null, name, false).catch(() => {});
+					return;
+				}
+			} else {
+				this.flash(errText(e), "bad");
+				return;
+			}
 		}
 		let made: WorktreeMade | undefined;
 		if (worktree) {
@@ -7844,7 +7936,11 @@ export class Store extends Model {
 			? { folder: made.folder ?? done.folder, repo: true, worktree: { branch: made.branch, base: made.base ?? "", path: made.path, repo: made.repo ?? done.folder ?? dir } }
 			: { folder: done.folder, repo: done.repo };
 		await this.openTab(agent, name, true, true, seed, true);
-		if (made && this.active?.kind === "chat") this.active.note(worktreeNote(made));
+		if (this.active?.kind === "chat") {
+			this.active.folderNeedsBypass = done.needsBypass;
+			if (switchedToBypass) this.active.mode = "bypass";
+			if (made) this.active.note(worktreeNote(made));
+		}
 	}
 
 	/** A new conversation in a worktree: opens the unified lazy draft pre-filled with the active repo (or a chosen one) and worktree enabled. */
@@ -7921,7 +8017,7 @@ export class Store extends Model {
 				const worktree = tree?.worktree ? { branch: tree.worktree.branch, base: tree.worktree.base, path: tree.worktree.path, repo: tree.worktree.repo } : undefined;
 				for (const t of this.tabs)
 					if (t.kind === "chat" && t.agent === agent && t.session === session) {
-						if (folder) ((t.folder = folder.folder), (t.repo = folder.repo));
+						if (folder) ((t.folder = folder.folder), (t.repo = folder.repo), (t.folderNeedsBypass = folder.needsBypass));
 						if (tree) t.worktree = worktree;
 						if (t.folder || t.worktree) t.nudge = undefined;
 						t.codeTick++;
@@ -8505,7 +8601,7 @@ export class Store extends Model {
 	 * mode) right before the first prompt. Returns a `rollback` handler so a later Goal/Swarm start
 	 * failure can undo every materialized change too.
 	 */
-	private async materializeDraft(tab: Tab, raw: string, alone: boolean): Promise<{ ok: true; rollback: () => Promise<void> } | { ok: false }> {
+	private async materializeDraft(tab: Tab, raw: string, alone: boolean, allowBypassPrompt = true): Promise<{ ok: true; rollback: () => Promise<void> } | { ok: false }> {
 		if (tab.draftProbe) await tab.draftProbe;
 		const setup = tab.draftSetup!;
 		const key = `${tab.agent}:${tab.session}`;
@@ -8565,6 +8661,7 @@ export class Store extends Model {
 							attachedFolder = true;
 							tab.folder = done.folder;
 							tab.repo = done.repo;
+							tab.folderNeedsBypass = done.needsBypass;
 							tab.codeTick++;
 						} catch (e) {
 							this.bumpOwnFolder(key, -1);
@@ -8627,6 +8724,18 @@ export class Store extends Model {
 			}
 		} catch (e) {
 			await rollback();
+			if (allowBypassPrompt && setup.folder && this.modeOf(tab) !== "bypass" && this.needsBypassForFolderError(e)) {
+				const ok = await this.askBypassForFolder(tab.agent, setup.folder, errText(e));
+				if (!ok) return { ok: false };
+				if (!alone) {
+					tab.draft = "";
+					tab.touchDraft();
+				}
+				tab.mode = "bypass";
+				tab.touch();
+				this.touch();
+				return this.materializeDraft(tab, raw, alone, false);
+			}
 			this.flash(`Could not start conversation: ${errText(e)}`, "bad", 7000);
 			tab.note(`Not sent: ${errText(e)}`, "bad");
 			tab.touch();
@@ -8741,6 +8850,22 @@ export class Store extends Model {
 			return;
 		}
 		const wasDraft = Boolean(tab.draftSetup);
+		const target = tab.replyTarget;
+		const isRoomOnly = target?.kind === "room";
+		// An existing conversation whose saved folder requires bypass (e.g. after a daemon restart reset bypass -> auto) asks before sending.
+		if (!wasDraft && !isRoomOnly && tab.folder && tab.folderNeedsBypass && this.modeOf(tab) !== "bypass") {
+			tab.starting = true;
+			tab.touch();
+			try {
+				const ok = await this.askBypassForFolder(tab.agent, tab.folder, tab.folderNeedsBypass);
+				if (!ok) return;
+				await this.setMode(tab, "bypass");
+				if (this.modeOf(tab) !== "bypass") return;
+			} finally {
+				tab.starting = false;
+				tab.touch();
+			}
+		}
 		const designRefs = alone ? [] : tab.designRefs.splice(0);
 		const designChipsList: SentDesignChip[] = [];
 		if (activeSelection) designChipsList.push(selectionToDesignChip(activeSelection, tab.design.workspace, tab.design.scope));
@@ -8761,8 +8886,6 @@ export class Store extends Model {
 			tab.touchDraft();
 		}
 		tab.suggestedReply = undefined;
-		const target = tab.replyTarget;
-		const isRoomOnly = target?.kind === "room";
 		// Sent while work goes on or waits for a slot, it waits below that work until its own turn starts (queued) or the work reads it (steered).
 		const waits = !isRoomOnly && (tab.busy || tab.isQueued) ? { waits: true as const } : {};
 		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
@@ -9105,12 +9228,27 @@ export class Store extends Model {
 		if (tab.kind !== "chat") return;
 		this.keepTab(tab);
 		if (tab.draftSetup) return this.setDraftFolder(tab, folder);
-		const r = await this.attempt(() => api.setFolder(tab.agent, tab.session, folder));
+		let r: { folder?: string; repo?: boolean; needsBypass?: string } | undefined;
+		try {
+			r = await api.setFolder(tab.agent, tab.session, folder);
+		} catch (e) {
+			if (folder && this.modeOf(tab) !== "bypass" && this.needsBypassForFolderError(e)) {
+				const ok = await this.askBypassForFolder(tab.agent, folder, errText(e));
+				if (!ok) return;
+				await this.setMode(tab, "bypass");
+				if (this.modeOf(tab) !== "bypass") return;
+				r = await this.attempt(() => api.setFolder(tab.agent, tab.session, folder));
+			} else {
+				this.flash(errText(e), "bad");
+				return;
+			}
+		}
 		if (!r) return;
 		for (const t of this.tabs)
 			if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) {
 				t.folder = r.folder;
 				t.repo = r.repo;
+				t.folderNeedsBypass = r.needsBypass;
 				if (r.folder) t.nudge = undefined;
 				t.codeTick++;
 			}
@@ -12158,6 +12296,10 @@ export class Store extends Model {
 		switch (kind) {
 			case "started": {
 				if (depth <= 0) {
+					if (!replay && !tab.computerUse && tab.computerPreviewApp) {
+						tab.computerPreviewApp = undefined;
+						tab.computerPreviewHidden = false;
+					}
 					tab.running.add(p.task);
 					if (p.silentStart === true) tab.silentRunning.add(p.task);
 					tab.startedAt = at;
@@ -12325,8 +12467,14 @@ export class Store extends Model {
 						break;
 					}
 					if (!replay && depth === 0 && tab.kind === "chat" && COMPUTER_USE_TOOL.test(String(p.tool))) {
-						const app = p.subject ? oneLine(String(p.subject)).slice(0, 60) : tab.computerUse?.app;
-						tab.computerUse = { app, tool: String(p.tool), since: tab.computerUse?.since ?? Date.now() };
+						const toolName = String(p.tool);
+						const subject = p.subject ? oneLine(String(p.subject)).slice(0, 60) : undefined;
+						const app = subject || tab.computerUse?.app;
+						const wholeScreen = /(^|__|_)app_screenshot$/.test(toolName) && !subject;
+						const fg = COMPUTER_FOREGROUND_TOOL.test(toolName) || wholeScreen || this.platform !== "darwin";
+						const mode: "background" | "foreground" = fg ? "foreground" : (tab.computerUse?.mode === "foreground" ? "foreground" : "background");
+						tab.computerUse = { app, tool: toolName, since: tab.computerUse?.since ?? Date.now(), mode };
+						if (app && !wholeScreen) tab.computerPreviewApp = app;
 						this.dirty.add(this);
 						this.syncComputerFloat();
 					}

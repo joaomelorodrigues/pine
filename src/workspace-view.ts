@@ -593,7 +593,7 @@ export function homeSecret(rel: string): boolean {
 	const parts = rel.split(/[\\/]+/).filter((p) => p && p !== ".");
 	if (!parts.length) return false;
 	const top = parts.join("/");
-	if (/^(data\/(pi|chrome|browser-view)|chrome|acp\/[^/]+\/home)(\/|$)/.test(top) || top === "data/http-token") return true;
+	if (/^(data\/(pi|chrome|browser-view|computer-views)|chrome|acp\/[^/]+\/home)(\/|$)/.test(top) || top === "data/http-token") return true;
 	const name = parts[parts.length - 1].toLowerCase();
 	return name.startsWith(".env") || name === "auth.json" || /^models.*\.(json|bak)$/.test(name) || /\.(pem|key|p12|pfx|keystore|jks)$/.test(name) || /^id_(rsa|ed25519|ecdsa|dsa)/.test(name) || /^\.?(netrc|npmrc|git-credentials|pgpass)$/.test(name) || /(token|secret|credential|password)/.test(name);
 }

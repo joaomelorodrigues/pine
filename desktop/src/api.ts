@@ -10,6 +10,7 @@ import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import type { Reaction } from "../../src/reactions.ts";
+import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
 
 export interface ReleaseHighlight {
 	prNumber?: number;
@@ -848,7 +849,7 @@ export interface ModelServer {
 	baseUrl: string;
 	key: string;
 	/** `limit`: how many runs that model takes at a time, where it has a number of its own. */
-	models: Array<{ id: string; contextWindow?: number; images: boolean; reasoning: boolean; limit?: number }>;
+	models: Array<{ id: string; contextWindow?: number; images: boolean; video?: boolean; reasoning: boolean; limit?: number }>;
 	/** What holds for a model that has no number of its own: pine's limit for all. */
 	runs?: number;
 }
@@ -1133,7 +1134,7 @@ export interface WorktreeNudge {
 }
 
 export interface OpenConversation {
-	folder: { folder?: string; repo?: boolean; workspace: string };
+	folder: { folder?: string; repo?: boolean; needsBypass?: string; workspace: string };
 	model: { model?: string; override?: string; modelProblem?: string };
 	thinking?: { thinking: string; override?: string };
 	mode?: { mode: AgentInfo["mode"]; override?: AgentInfo["mode"]; level: string };
@@ -1190,19 +1191,22 @@ export const api = {
 	moveSession: (agent: string, session: string, to: string) => post<{ agent: string; session: string; tasks: number; outside?: string; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/move`, { session, to }),
 	closeSession: (agent: string, session: string) => post<{ unsubscribed: string[] }>(`${a(agent)}/close`, { session }),
 	openConversation: (agent: string, session: string) => get<OpenConversation>(`${a(agent)}/open${s(session)}`),
-	folder: (agent: string, session: string) => get<{ folder?: string; repo?: boolean; workspace: string }>(`${a(agent)}/folder${s(session)}`),
+	folder: (agent: string, session: string) => get<{ folder?: string; repo?: boolean; needsBypass?: string; workspace: string }>(`${a(agent)}/folder${s(session)}`),
 	sessionModel: (agent: string, session: string) => get<{ model?: string; override?: string; modelProblem?: string }>(`${a(agent)}/model${s(session)}`),
 	sessionThinking: (agent: string, session: string) => get<{ thinking: string; override?: string }>(`${a(agent)}/thinking${s(session)}`),
 	sessionMode: (agent: string, session: string) => get<{ mode: AgentInfo["mode"]; override?: AgentInfo["mode"]; level: string }>(`${a(agent)}/mode${s(session)}`),
 	/** The conversations of an agent that have a folder; with `dir`, those that work in that folder (pine says which, whatever way the path is written). */
 	folders: (agent: string, dir?: string) => get<Array<{ session: string; folder: string }>>(`${a(agent)}/folders${dir ? `?in=${encodeURIComponent(dir)}` : ""}`),
-	setFolder: (agent: string, session: string, folder: string | null) => post<{ folder?: string; repo?: boolean }>(`${a(agent)}/folder`, { session, folder }),
+	setFolder: (agent: string, session: string, folder: string | null) => post<{ folder?: string; repo?: boolean; needsBypass?: string }>(`${a(agent)}/folder`, { session, folder }),
 	programs: (agent: string, session: string) => get<Program[]>(`${a(agent)}/programs${s(session)}`),
 	/** The browser of a conversation, for the panel beside it: where it is, what the owner does in it, an address the owner opens. */
 	browser: (agent: string, session: string) => get<BrowserState>(`${a(agent)}/browser${s(session)}`),
 	browserInput: (agent: string, session: string, ops: unknown[]) => post<BrowserState>(`${a(agent)}/browser/input`, { session, ops }),
 	browserOpen: (agent: string, session: string, url: string) => post<BrowserState>(`${a(agent)}/browser/open`, { session, url }),
 	browserInspect: (agent: string, session: string, x: number, y: number) => post<{ element: (Omit<DesignSelection, "file"> & { url: string }) | null }>(`${a(agent)}/browser/inspect`, { session, x, y }),
+	/** Live app-control preview state and owner-only window focus for a conversation. */
+	computer: (agent: string, session: string) => get<ComputerState>(`${a(agent)}/computer${s(session)}`),
+	computerFocus: (agent: string, session: string) => post<{ ok: boolean }>(`${a(agent)}/computer/focus`, { session }),
 	design: (agent: string, session: string) => get<DesignState>(`${a(agent)}/design${s(session)}`),
 	setDesign: (
 		agent: string,
@@ -1818,9 +1822,13 @@ export interface BrowserState {
 /** What the owner chose behind an agent's conversations: nothing in it for none, `dim` alone to keep the background. */
 export type BackgroundChange = { preset?: string; picture?: string; dim?: number };
 
+export type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState };
+
 export const media = {
 	/** The page of a conversation's browser as a picture; `n` only makes each address a new one. */
 	browser: (agent: string, session: string, n: number) => `${MEDIA_BASE}${a(agent)}/browser/frame?session=${e(session)}&n=${n}`,
+	/** Latest live JPEG frame of the app currently steered by computer-use; `n` busts browser cache. */
+	computer: (agent: string, session: string, n: number) => `${MEDIA_BASE}${a(agent)}/computer/frame?session=${e(session)}&n=${n}`,
 	tool: (id: string, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/media/tool/${e(id)}`,
 	/** An uploaded P2P shared-room media file (`<dataDir>/media/share/<file>`). */
 	share: (file: string, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/media/share/${e(file)}`,
