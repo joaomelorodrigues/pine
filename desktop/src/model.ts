@@ -6870,7 +6870,8 @@ export class Store extends Model {
 
 	/**
 	 * Questions shown in another tab before this one knew its tasks (the window shows before the tabs are
-	 * filled): those of this tab's conversation come over to it.
+	 * filled): those of this tab's conversation come over to it. So do those asked while it had no tab,
+	 * which only Attention showed.
 	 */
 	private rehome(tab: Tab): void {
 		for (const other of this.tabs) {
@@ -6884,6 +6885,7 @@ export class Store extends Model {
 				other.touch();
 			}
 		}
+		for (const { req } of this.allApprovals.values()) if (this.tabFor(req) === tab) this.takeAsk(tab, req, false);
 		this.badge();
 	}
 
