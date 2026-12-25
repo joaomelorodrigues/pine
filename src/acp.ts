@@ -1586,6 +1586,8 @@ export class AcpHost {
 		fs.mkdirSync(path.join(own, "tmp"), { recursive: true, mode: 0o700 });
 		const log = this.log.child(`acp:${id}`);
 		if (isNativeAntigravityCli(id, entry)) ensureAntigravityHooks(own, log);
+		// Without the hooks its own tools would be on: then it does not start.
+		if (id === "cursor" && !ensureCursorHooks(own, log)) throw new Error(`${entry.name}'s own tools could not be turned off (see pine's log)`);
 		const argv = [...harnessArgv(this.cfg, id, entry), entry.command, ...(entry.args ?? [])];
 		const child = spawn(argv[0], argv.slice(1), { cwd: own, env: { ...harnessEnv(own, entry), ...plainEnv(id) }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
 		this.spawning.set(id, child);
@@ -1639,6 +1641,8 @@ export class AcpHost {
 					initTimer.unref();
 				}),
 			]);
+			// Cursor uses the sign-in in its home only once it is told to. Without one it says so, and so does session/new, whose answer the owner sees.
+			if (id === "cursor") await proc.rpc.request("authenticate", { methodId: "cursor_login" }, AbortSignal.timeout(20_000)).catch((e) => log.debug(`authenticate: ${errText(e).replace(/https:\S+/g, "(address)")}`));
 		} catch (e) {
 			this.kill(proc, "initialize failed");
 			throw e;
@@ -2548,19 +2552,49 @@ export function antigravityHooksEntry(): { PreToolUse: Array<{ matcher: string; 
 
 /**
  * Install/refresh pine's `PreToolUse` built-in blocker in `<harnessHome>/.gemini/config/hooks.json`
- * for native `agy acp` (which ignores `_meta.antigravity.enabledTools: []`). Never follows symlinks
- * inside the harness-writable home so a compromised harness cannot redirect the write outside `own`.
+ * for native `agy acp` (which ignores `_meta.antigravity.enabledTools: []`).
  */
 export function ensureAntigravityHooks(own: string, log?: Pick<Logger, "warn">): boolean {
+	return ensureHooksFile(own, [".gemini", "config"], "Antigravity", (existing) => ({ ...existing, [ANTIGRAVITY_HOOK_KEY]: antigravityHooksEntry() }), log);
+}
+
+/**
+ * Cursor's hooks (cursor.com/docs/reference/hooks): `preToolUse` runs before every tool, whose name is
+ * `MCP:<tool>` for a tool of an MCP server and pine's bridge is the only server it has. Everything else is
+ * its own and denied, also when the hook itself fails (`failClosed`).
+ */
+export function cursorHooks(): { version: 1; hooks: { preToolUse: Array<{ matcher: string; command: string; timeout: number; failClosed: true }> } } {
+	return {
+		version: 1,
+		hooks: {
+			preToolUse: [
+				{
+					matcher: "^(?!MCP:)",
+					command: `printf '%s\\n' '{"permission":"deny","user_message":"Built-in tools are disabled in pine.","agent_message":"Built-in tools are disabled in pine. Use the tools of the MCP server pine instead."}'`,
+					timeout: 5,
+					failClosed: true,
+				},
+			],
+		},
+	};
+}
+
+/** Pine's hooks as the whole of `<harnessHome>/.cursor/hooks.json`: that home is Cursor's under pine and nobody else's. */
+export function ensureCursorHooks(own: string, log?: Pick<Logger, "warn">): boolean {
+	return ensureHooksFile(own, [".cursor"], "Cursor", () => cursorHooks(), log);
+}
+
+/**
+ * Write `hooks.json` in a folder of a program's home. Never follows symlinks inside the
+ * harness-writable home so a compromised harness cannot redirect the write outside `own`.
+ */
+function ensureHooksFile(own: string, folders: string[], name: string, next: (existing: Record<string, unknown>) => Record<string, unknown>, log?: Pick<Logger, "warn">): boolean {
 	const realOwn = realish(own);
-	const geminiDir = path.join(realOwn, ".gemini");
-	const configDir = path.join(geminiDir, "config");
-	const file = path.join(configDir, "hooks.json");
 	const ensureRealDir = (dir: string): boolean => {
 		try {
 			const st = fs.lstatSync(dir);
 			if (st.isSymbolicLink() || !st.isDirectory()) {
-				log?.warn(`refusing to write Antigravity hooks: ${dir} is not a real directory`);
+				log?.warn(`refusing to write ${name} hooks: ${dir} is not a real directory`);
 				return false;
 			}
 		} catch (e: any) {
@@ -2572,31 +2606,36 @@ export function ensureAntigravityHooks(own: string, log?: Pick<Logger, "warn">):
 		}
 		return isInside(realOwn, realish(dir));
 	};
-	if (!ensureRealDir(geminiDir) || !ensureRealDir(configDir)) return false;
+	let configDir = realOwn;
+	for (const folder of folders) {
+		configDir = path.join(configDir, folder);
+		if (!ensureRealDir(configDir)) return false;
+	}
+	const file = path.join(configDir, "hooks.json");
 	let existing: Record<string, unknown> = {};
 	let rawBefore: string | undefined;
 	try {
 		const st = fs.lstatSync(file);
 		if (st.isSymbolicLink() || !st.isFile()) {
-			log?.warn(`refusing to write Antigravity hooks: ${file} is not a regular file`);
+			log?.warn(`refusing to write ${name} hooks: ${file} is not a regular file`);
 			return false;
 		}
 		if (!isInside(realOwn, realish(file))) {
-			log?.warn(`refusing to write Antigravity hooks outside harness home: ${file}`);
+			log?.warn(`refusing to write ${name} hooks outside harness home: ${file}`);
 			return false;
 		}
 		rawBefore = fs.readFileSync(file, "utf8");
 		const parsed = JSON.parse(rawBefore);
 		if (isRecord(parsed)) existing = parsed;
-		else log?.warn(`replacing malformed Antigravity hooks file ${file}`);
+		else log?.warn(`replacing malformed ${name} hooks file ${file}`);
 	} catch (e: any) {
-		if (e?.code !== "ENOENT") log?.warn(`replacing unreadable Antigravity hooks file ${file}: ${errText(e)}`);
+		if (e?.code !== "ENOENT") log?.warn(`replacing unreadable ${name} hooks file ${file}: ${errText(e)}`);
 	}
-	const next = `${JSON.stringify({ ...existing, [ANTIGRAVITY_HOOK_KEY]: antigravityHooksEntry() }, null, "\t")}\n`;
-	if (rawBefore === next) return true;
+	const text = `${JSON.stringify(next(existing), null, "\t")}\n`;
+	if (rawBefore === text) return true;
 	const tmp = path.join(configDir, `.hooks.json.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`);
 	try {
-		fs.writeFileSync(tmp, next, { mode: 0o600, flag: "wx" });
+		fs.writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
 		fs.renameSync(tmp, file);
 		return true;
 	} catch (e) {
@@ -2605,7 +2644,7 @@ export function ensureAntigravityHooks(own: string, log?: Pick<Logger, "warn">):
 		} catch {
 			// best effort
 		}
-		log?.warn(`could not write Antigravity hooks ${file}: ${errText(e)}`);
+		log?.warn(`could not write ${name} hooks ${file}: ${errText(e)}`);
 		return false;
 	}
 }

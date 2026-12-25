@@ -23,13 +23,43 @@ import { errText } from "./util.ts";
 export const REGISTRY = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 
 /**
+ * A version pine vouches for itself, for a program whose registry entry carries no checksum: where its
+ * archives are and the sha256 each had when pine's authors downloaded it from the vendor.
+ */
+export interface Pin {
+	version: string;
+	cmd: string;
+	args: string[];
+	env?: Record<string, string>;
+	/** By the registry's name of the system (`platformKey`). */
+	archives: Record<string, { archive: string; sha256: string }>;
+}
+
+const cursorArchive = (system: string) => `https://downloads.cursor.com/lab/2026.12.23-045d656/${system}/agent-cli-package.tar.gz`;
+
+/** Cursor's CLI. To move to a newer one: the registry's version, and `shasum -a 256` of each archive (docs/dev/acp.md). */
+const CURSOR_PIN: Pin = {
+	version: "2026.12.23",
+	cmd: "./dist-package/cursor-agent",
+	args: ["acp"],
+	// Its sign-in is kept in a file of its home (the sandbox has no Keychain), and it prints the page to open.
+	env: { AGENT_CLI_CREDENTIAL_STORE: "file", NO_OPEN_BROWSER: "1" },
+	archives: {
+		"darwin-aarch64": { archive: cursorArchive("darwin/arm64"), sha256: "9bc6d9a99fe771015175a198dc2fd727d5d782ebc12cb1b4642ad3a2ec74189a" },
+		"darwin-x86_64": { archive: cursorArchive("darwin/x64"), sha256: "0299749f699ec2ad2f72f269c205e071cbad51696e09e8e2012fdb716ca5a59a" },
+		"linux-aarch64": { archive: cursorArchive("linux/arm64"), sha256: "9e4036633c7f34754a335156876a5bd257c97387e8f2de39277205ecbaaa004d" },
+		"linux-x86_64": { archive: cursorArchive("linux/x64"), sha256: "a3e30342107d18925ec8f0caaddfdaea187ea05b7d8498259c34e3bbb5635094" },
+	},
+};
+
+/**
  * The programs pine offers, by their id in the registry: their display name, whose they are, how
  * long each waits for a call of an MCP tool before it gives up on it (pine answers a call that
  * takes longer as still running, a little before), and default arguments when installed via
  * `--local`. Another program can be installed by its id with `--any`: the dialog then says that
  * pine knows nothing of it.
  */
-export const OFFERED: Record<string, { name: string; vendor: string; toolPatienceSec: number; terminalLogin?: boolean; localArgs?: (binName: string) => string[] }> = {
+export const OFFERED: Record<string, { name: string; vendor: string; toolPatienceSec: number; terminalLogin?: boolean; signInArgs?: string[]; pin?: Pin; localArgs?: (binName: string) => string[] }> = {
 	"antigravity-acp": {
 		name: "Google Antigravity",
 		vendor: "Google",
@@ -40,6 +70,7 @@ export const OFFERED: Record<string, { name: string; vendor: string; toolPatienc
 	"claude-acp": { name: "Claude Agent", vendor: "Anthropic", toolPatienceSec: 300 },
 	"codex-acp": { name: "Codex", vendor: "OpenAI", toolPatienceSec: 300 },
 	opencode: { name: "OpenCode", vendor: "Anomaly", toolPatienceSec: 300, terminalLogin: true, localArgs: () => ["acp"] },
+	cursor: { name: "Cursor", vendor: "Anysphere", toolPatienceSec: 60, signInArgs: ["login"], pin: CURSOR_PIN },
 };
 
 export function offeredProgram(id: string) {
@@ -96,12 +127,24 @@ export interface Available {
 	cannot?: string;
 }
 
+/**
+ * A registry entry as pine installs it. Where the registry gives no checksum for this system and pine
+ * has one of its own (`Pin`), the pinned version takes the entry's place; the checksum is never left out.
+ */
+export function pinned(e: RegistryEntry, system = platformKey()): RegistryEntry {
+	const pin = offeredProgram(e.id)?.pin;
+	const at = pin && Object.hasOwn(pin.archives, system) ? pin.archives[system] : undefined;
+	if (!pin || !at || e.distribution.binary?.[system]?.sha256) return e;
+	return { ...e, version: pin.version, distribution: { binary: { [system]: { ...at, cmd: pin.cmd, args: pin.args, ...(pin.env ? { env: pin.env } : {}) } } } };
+}
+
 /** What the owner can install: the programs pine offers, as the registry has them now. */
 export async function available(home: string, any = false): Promise<Available[]> {
 	const installed = readAcp(home).harnesses;
 	const why = cannotRun();
 	return (await registry())
 		.filter((e) => any || offeredProgram(e.id))
+		.map((e) => pinned(e))
 		.map((e) => ({
 			id: e.id,
 			name: e.name,
@@ -150,8 +193,9 @@ export async function install(cfg: PineConfig, id: string, opts: { any?: boolean
 		return installLocal(cfg, id, opts.local, opts.args, tell);
 	}
 	if (opts.args !== undefined) throw new Error("extra arguments require a local binary.");
-	const e = (await registry()).find((a) => a.id === id);
-	if (!e) throw new Error(`the ACP Registry has no program "${id}"`);
+	const listed = (await registry()).find((a) => a.id === id);
+	if (!listed) throw new Error(`the ACP Registry has no program "${id}"`);
+	const e = pinned(listed);
 	const how = howTo(e);
 	if (how.cannot) throw new Error(`${e.name} cannot be installed here: ${how.cannot}.`);
 	const root = path.join(acpDir(cfg.home), id);
@@ -167,7 +211,7 @@ export async function install(cfg: PineConfig, id: string, opts: { any?: boolean
 			const b = how.binary;
 			const file = path.join(temp, path.basename(new URL(b.archive).pathname) || "archive");
 			const sum = await download(b.archive, file, tell);
-			if (sum !== String(b.sha256).toLowerCase()) throw new Error(`the download of ${e.name} is not what the registry says (sha256 ${sum}, expected ${b.sha256}). Nothing was installed.`);
+			if (sum !== String(b.sha256).toLowerCase()) throw new Error(`the download of ${e.name} is not what ${e === listed ? "the registry" : "pine"} says (sha256 ${sum}, expected ${b.sha256}). Nothing was installed.`);
 			tell({ step: "unpack" });
 			await unpack(file, staged);
 			const cmd = path.resolve(staged, b.cmd);
@@ -517,6 +561,30 @@ export async function login(cfg: PineConfig, id: string, say: (line: string) => 
 	// Behind the program's own sandbox, as when it works: what the sign-in keeps lands in its home, where it is read
 	// then (a program that would use the macOS Keychain finds none there and keeps it in a file of its home).
 	const jail = harnessArgv(cfg, id, entry);
+	const inTerminal = (command: string[], extra: Record<string, string> = {}) =>
+		new Promise<void>((resolve, reject) => {
+			const argv = [...jail, ...command];
+			const run = spawn(argv[0], argv.slice(1), { cwd: own, env: { ...env, ...extra }, stdio: io ? "pipe" : "inherit" });
+			if (io) {
+				run.stdout!.on("data", (d) => io.out(String(d)));
+				run.stderr!.on("data", (d) => io.out(String(d)));
+				run.stdin!.on("error", () => {});
+				io.started({ write: (text) => run.stdin!.write(text), stop: () => run.kill() });
+			}
+			run.on("close", (code, sig) => (code === 0 ? resolve() : reject(new Error(sig ? "it was stopped" : `it ended with code ${code}`))));
+			run.on("error", reject);
+		});
+	// A program that signs in by a command of its own and only says so over ACP (Cursor: "run agent login first").
+	const signInArgs = offeredProgram(id)?.signInArgs;
+	if (signInArgs) {
+		say(`Signing in to ${entry.name}: ${entry.name} account`);
+		try {
+			await inTerminal([entry.command, ...signInArgs]);
+		} catch (e) {
+			throw new Error(`signing in to ${entry.name} failed: ${errText(e)}`);
+		}
+		return say("Signed in.");
+	}
 	// stdout is the protocol. A program that signs in itself over ACP (Antigravity) prints the page to sign in on to
 	// stderr, and its own way to open a browser does not get out of its sandbox: for a UI that is read like a
 	// terminal's output.
@@ -540,18 +608,7 @@ export async function login(cfg: PineConfig, id: string, say: (line: string) => 
 			child.kill();
 			const args = Array.isArray(m.args) ? m.args.filter((a: unknown) => typeof a === "string") : [];
 			const extra = safeHarnessEnv(m.env);
-			await new Promise<void>((resolve, reject) => {
-				const argv = [...jail, entry.command, ...(entry.args ?? []), ...args];
-				const run = spawn(argv[0], argv.slice(1), { cwd: own, env: { ...env, ...extra }, stdio: io ? "pipe" : "inherit" });
-				if (io) {
-					run.stdout!.on("data", (d) => io.out(String(d)));
-					run.stderr!.on("data", (d) => io.out(String(d)));
-					run.stdin!.on("error", () => {});
-					io.started({ write: (text) => run.stdin!.write(text), stop: () => run.kill() });
-				}
-				run.on("close", (code, sig) => (code === 0 ? resolve() : reject(new Error(sig ? "it was stopped" : `it ended with code ${code}`))));
-				run.on("error", reject);
-			});
+			await inTerminal([entry.command, ...(entry.args ?? []), ...args], extra);
 		} else {
 			io?.started({ write: () => false, stop: () => child.kill() });
 			await rpc.request("authenticate", { methodId: m.id }, io?.signal);

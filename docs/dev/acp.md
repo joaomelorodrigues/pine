@@ -206,8 +206,24 @@ Found on OpenCode 2.2.5 / 2.4.4 (`opencode acp`):
 - Its `model` option values include a slash (`provider/model`, e.g. `anthropic/claude-sonnet-5-5`), which `resolveModel`
   splits on the first `/` (`acp-opencode/<provider>/<model>`).
 
+Found on Cursor 2026.12.23 (`cursor-agent acp`), so far without a signed-in run:
+
+- The registry gives no `sha256` for its archives. `OFFERED.cursor.pin` holds a version, its archives and the
+  checksums pine's authors took from `downloads.cursor.com`; `pinned()` puts it in the entry's place, and leaves an
+  entry that has a checksum alone. To move to a newer version: the URL from the registry, `shasum -a 256` of each
+  archive, and a run with a real account.
+- Its one ACP method, `cursor_login`, only uses a sign-in that is there. The sign-in itself is `cursor-agent login`
+  (`signInArgs`), which prints an address and waits; no code is pasted. `AcpHost.start` sends `authenticate` after
+  `initialize`, as the program's own error message asks.
+- `AGENT_CLI_CREDENTIAL_STORE=file` keeps the sign-in in its home, since its sandbox has no Keychain.
+- Cursor documents no switch that turns its own tools off over ACP. `ensureCursorHooks` writes a `preToolUse` hook that denies every tool not
+  named `MCP:<tool>`, and `start` refuses to run it when that file cannot be written.
+- It puts a socket under `~/.cursor/projects/`, or in `/tmp/.cursor` when that path is too long for one. The sandbox
+  closes `/tmp`, so a pine home with a long path cannot run it.
+- It has no `session/resume`: after a restart the conversation is retold.
+
 ## Not done yet
 
-- Turning the own tools off for programs other than Claude Agent, Antigravity and OpenCode (Gemini CLI, Codex): there
+- Turning the own tools off for programs other than Claude Agent, Antigravity, OpenCode and Cursor (Gemini CLI, Codex): there
   they are refused (no capability, every permission refused) and held by the sandbox.
 - `uvx` packages.

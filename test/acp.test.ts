@@ -6,8 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { acpSessionDir, ANTIGRAVITY_EAGER_BUDGET, antigravityHooksEntry, cannotRun, canSteerMcpImages, cleanOwnToolTitle, DEFAULT_REPLAY_CHARS, ensureAntigravityHooks, harnessExecutorError, harnessRoots, isPermissionDeniedUpdate, listAcpTools, MAX_REPLAY_CHARS, missingToolMessage, pickEffort, pineLazyTool, pineTool, planHeldAnswers, prefixBlocks, promptUsageOf, re2NotPrefixOrExact, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
-import { install as acpInstall, offeredProgram, platformKey, registryPackage, versionDir } from "../src/acp-install.ts";
+import { acpSessionDir, ANTIGRAVITY_EAGER_BUDGET, antigravityHooksEntry, cannotRun, canSteerMcpImages, cleanOwnToolTitle, cursorHooks, DEFAULT_REPLAY_CHARS, ensureAntigravityHooks, ensureCursorHooks, harnessExecutorError, harnessRoots, isPermissionDeniedUpdate, listAcpTools, MAX_REPLAY_CHARS, missingToolMessage, pickEffort, pineLazyTool, pineTool, planHeldAnswers, prefixBlocks, promptUsageOf, re2NotPrefixOrExact, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
+import { login as acpLogin, install as acpInstall, offeredProgram, pinned, platformKey, registryPackage, versionDir } from "../src/acp-install.ts";
 import { pineOwn } from "../src/actions.ts";
 import { toPiMcp } from "../src/config.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
@@ -2637,6 +2637,95 @@ test("acp: ensureAntigravityHooks merges hooks.json safely and refuses symlink e
 		assert.equal(ensureAntigravityHooks(own), false);
 		assert.equal(fs.readFileSync(target, "utf8"), "ORIGINAL");
 	}
+});
+
+test("acp: Cursor comes from the registry without a checksum, so pine installs the version it pinned, and only where it has one", () => {
+	const entry = { id: "cursor", name: "Cursor", version: "2099.1.1", distribution: { binary: { "darwin-aarch64": { archive: "https://downloads.cursor.com/new.tar.gz", cmd: "./x" }, "windows-x86_64": { archive: "https://downloads.cursor.com/new.zip", cmd: "./x" } } } };
+	const mac = pinned(entry, "darwin-aarch64");
+	const pin = offeredProgram("cursor")!.pin!;
+	assert.equal(mac.version, pin.version);
+	assert.deepEqual(mac.distribution.binary?.["darwin-aarch64"], { ...pin.archives["darwin-aarch64"], cmd: pin.cmd, args: pin.args, env: pin.env });
+	for (const { archive, sha256 } of Object.values(pin.archives)) {
+		assert.match(archive, /^https:\/\/downloads\.cursor\.com\//);
+		assert.match(sha256, /^[0-9a-f]{64}$/);
+	}
+	assert.equal(pinned(entry, "windows-x86_64"), entry, "no pin for the system: the entry stays, without a checksum, and is refused");
+	const summed = { ...entry, distribution: { binary: { "darwin-aarch64": { ...entry.distribution.binary["darwin-aarch64"], sha256: "a".repeat(64) } } } };
+	assert.equal(pinned(summed, "darwin-aarch64"), summed, "the registry's own checksum goes before pine's");
+	const other = { ...entry, id: "someone-else" };
+	assert.equal(pinned(other, "darwin-aarch64"), other);
+});
+
+test("acp: Cursor's hook denies every tool that is no MCP server's, and its file is pine's alone", { skip: process.platform === "win32" }, (t) => {
+	const [hook] = cursorHooks().hooks.preToolUse;
+	assert.equal(hook.failClosed, true);
+	for (const own of ["Shell", "Read", "Write", "Grep", "Delete", "Task", "WebSearch"]) assert.ok(new RegExp(hook.matcher).test(own), own);
+	for (const pine of ["MCP:read", "MCP:bash", "MCP:pine_list"]) assert.ok(!new RegExp(hook.matcher).test(pine), pine);
+	assert.equal(JSON.parse(execFileSync("/bin/sh", ["-c", hook.command], { input: "{}" }).toString()).permission, "deny");
+
+	const own = fs.mkdtempSync(path.join(os.tmpdir(), "pine-cursor-"));
+	t.after(() => fs.rmSync(own, { recursive: true, force: true }));
+	const file = path.join(own, ".cursor", "hooks.json");
+	assert.ok(ensureCursorHooks(own));
+	assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), cursorHooks());
+	fs.writeFileSync(file, JSON.stringify({ version: 1, hooks: {} }));
+	assert.ok(ensureCursorHooks(own));
+	assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), cursorHooks(), "what the program wrote there does not stay");
+	fs.rmSync(file);
+	fs.symlinkSync(path.join(own, "elsewhere"), file);
+	assert.equal(ensureCursorHooks(own), false);
+	assert.ok(!fs.existsSync(path.join(own, "elsewhere")));
+});
+
+test("acp: Cursor signs in with a command of its own, is told to use that sign-in when it starts, and does not start with its own tools on", { skip }, async (t) => {
+	const dir = fs.mkdtempSync(path.join(os.homedir(), ".pine-test-cursor-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const program = path.join(dir, "cursor.mjs");
+	fs.writeFileSync(
+		program,
+		`#!${process.execPath}
+import fs from "node:fs";
+import readline from "node:readline";
+const home = process.env.HOME;
+if (process.argv[2] === "login") {
+	console.log("Open a browser and navigate to this link: https://cursor.example/login");
+	fs.writeFileSync(home + "/signed-in", "yes");
+	process.exit(0);
+}
+let ready = false;
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+	const { id, method } = JSON.parse(line);
+	const say = (body) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...body }) + "\\n");
+	if (method === "initialize") return say({ result: { protocolVersion: 1, authMethods: [{ id: "cursor_login", name: "Cursor Login" }] } });
+	if (method === "authenticate") {
+		ready = fs.existsSync(home + "/signed-in");
+		return say(ready ? { result: {} } : { error: { code: -32602, message: "Failed to open browser" } });
+	}
+	if (method === "session/new") return say(ready ? { result: { sessionId: "s", configOptions: [{ id: "model", category: "model", options: [{ value: "default[]", name: "Auto" }] }] } } : { error: { code: -32000, message: "Authentication required" } });
+	say({ result: {} });
+});
+`,
+		{ mode: 0o755 },
+	);
+	const h = await harness({ files: { "acp/acp.json": JSON.stringify({ harnesses: { cursor: { name: "Cursor", dir, command: program, args: ["acp"] } } }) }, agents: { main: {} } });
+	t.after(() => h.close());
+	const acpHost = h.pine.agents.acp;
+	assert.match((await acpHost.probe("cursor")).signIn ?? "", /Authentication required/);
+	const own = path.join(h.home, "acp", "cursor", "home");
+	assert.deepEqual(JSON.parse(fs.readFileSync(path.join(own, ".cursor", "hooks.json"), "utf8")), cursorHooks());
+
+	let out = "";
+	await acpLogin(h.pine.cfg, "cursor", () => {}, undefined, { out: (text) => (out += text), started: () => {} });
+	assert.match(out, /https:\/\/cursor\.example\/login/);
+	await acpHost.drop("cursor");
+	const signedIn = await acpHost.probe("cursor");
+	assert.equal(signedIn.signIn, undefined);
+	assert.deepEqual(signedIn.models, ["default[]"]);
+
+	await acpHost.drop("cursor");
+	fs.rmSync(path.join(own, ".cursor"), { recursive: true });
+	fs.symlinkSync(dir, path.join(own, ".cursor"));
+	await assert.rejects(acpHost.probe("cursor"), /own tools could not be turned off/);
 });
 
 test("acp: cleanOwnToolTitle strips inner double quotes so own-tool notices stay balanced", () => {

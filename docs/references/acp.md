@@ -1,6 +1,6 @@
 # Agent Client Protocol (ACP)
 
-Pine can run another vendor's CLI agent unchanged as a pine agent's model over ACP (JSON-RPC 2.0 on stdio): **Google Antigravity**, **Gemini CLI**, **Claude Code** (Claude Agent), **Codex**, and **OpenCode**. The vendor program handles model turns under your own account; pine handles tools, approvals, sandboxing, events, boards, sub-agents, and conversation history. Your plan's terms govern whether this use is allowed.
+Pine can run another vendor's CLI agent unchanged as a pine agent's model over ACP (JSON-RPC 2.0 on stdio): **Google Antigravity**, **Gemini CLI**, **Claude Code** (Claude Agent), **Codex**, **OpenCode**, and **Cursor**. The vendor program handles model turns under your own account; pine handles tools, approvals, sandboxing, events, boards, sub-agents, and conversation history. Your plan's terms govern whether this use is allowed.
 
 ## Offered programs
 
@@ -13,6 +13,7 @@ Program metadata comes from the ACP Registry (`https://cdn.agentclientprotocol.c
 | `claude-acp` | Claude Agent (Claude Code) | Anthropic | `300` | Supports session resume and usage-limit reporting. |
 | `codex-acp` | Codex | OpenAI | `300` | OpenAI Codex ACP adapter. |
 | `opencode` | OpenCode | Anomaly | `300` | Interactive terminal login (`pine acp login opencode`). `--local` args: `["acp"]`. |
+| `cursor` | Cursor | Anysphere | `60` | A Cursor account; `pine acp login cursor` prints the page to sign in on. The registry gives no checksum for it, so pine installs a version it pins with a checksum of its own, and a newer one comes with an update of pine. macOS and Linux. |
 
 Other registry programs can be listed and installed with `--any`. Models are addressed as `acp-<id>/<model>` (or `acp-<id>/default` for the program's default) in Settings, `/model`, `pine agent update <agent> --model ...`, or `defaults.model`.
 
@@ -83,6 +84,7 @@ No agent has tools to install, sign in to, or remove ACP programs — owner-only
 
 | Symptom | Fix |
 |---|---|
+| Cursor ends at once with `EPERM ... /tmp/.cursor` | The path of pine's home is too long: Cursor then puts its socket in `/tmp`, which its sandbox closes. Use a shorter home (`~/.pine` is fine). |
 | `this computer has no sandbox for it` | ACP requires a sandbox; on Linux install bubblewrap (`pine init`). |
 | `Authentication required` | Sign in via Settings > Models > Coding agents (ACP) or `pine acp login <id>`, then `pine acp models <id>`. |
 | `... runs on <program>. Choose another model there first.` | Switch the named agent, `defaults.judge`, or `defaults.checker` to another model before `pine acp remove`. |
