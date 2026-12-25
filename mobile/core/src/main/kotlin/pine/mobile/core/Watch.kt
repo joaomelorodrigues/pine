@@ -8,6 +8,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.FutureTask
+import kotlin.concurrent.thread
 
 /** The most characters of one text the watch is sent, and of all the messages of a chat together. */
 private const val TEXT = 2_000
@@ -43,10 +45,11 @@ class WatchDesk(
 	}
 
 	private fun home(): JSONObject {
-		val order = (get("/ui/sidebar") as? JSONObject)?.optJSONArray("agentOrder")?.let { a -> (0 until a.length()).map { a.opt(it) } } ?: emptyList()
-		val listed = objects(get("/agents"))
+		val (sidebar, all, running, open, asked) = together("/ui/sidebar", "/agents", "/tasks?status=running&limit=100", "/approvals", "/questions?status=open&limit=20")
+		val order = (sidebar as? JSONObject)?.optJSONArray("agentOrder")?.let { a -> (0 until a.length()).map { a.opt(it) } } ?: emptyList()
+		val listed = objects(all)
 		val names = listed.mapNotNull { a -> a.text("id")?.let { id -> a.text("name")?.let { id to it } } }.toMap()
-		val busy = objects(get("/tasks?status=running&limit=100")).map { it.optString("agent") }.toSet()
+		val busy = objects(running).map { it.optString("agent") }.toSet()
 		// The main agent first, then in the owner's order, as the app lists them.
 		val agents = listed.sortedBy { a ->
 			if (a.optBoolean("main", false)) -1 else order.indexOf(a.text("id")).let { if (it < 0) Int.MAX_VALUE else it }
@@ -54,8 +57,8 @@ class WatchDesk(
 			val id = a.text("id") ?: return@mapNotNull null
 			JSONObject().put("id", id).put("busy", id in busy).put("face", faceOf(id, a.optBoolean("main", false), a.text("shape"))).also { out -> a.text("color")?.let { out.put("color", it) }; names[id]?.let { out.put("name", it) } }
 		}
-		val approvals = objects(get("/approvals")).mapNotNull(::approval)
-		val questions = objects(get("/questions?status=open&limit=20")).mapNotNull(::question)
+		val approvals = objects(open).mapNotNull(::approval)
+		val questions = objects(asked).mapNotNull(::question)
 		return JSONObject().put("agents", JSONArray(agents)).put("asks", JSONArray((approvals + questions).onEach { ask -> names[ask.getString("agent")]?.let { ask.put("name", it) } }))
 	}
 
@@ -104,7 +107,7 @@ class WatchDesk(
 	}
 
 	/** An agent's chats, the newest first: never one of outsiders, or put away. */
-	private fun chatsOf(agent: String): List<JSONObject> = objects(get("/agents/${part(agent)}/sessions"))
+	private fun chatsOf(agent: String, listed: Any = get(chatsUrl(agent))): List<JSONObject> = objects(listed)
 		.filter { c -> c.text("session").let { it != null && !it.endsWith(OUTSIDE) } && !c.has("archived") }
 		.sortedByDescending { it.optLong("last") }
 
@@ -116,7 +119,10 @@ class WatchDesk(
 
 	/** A chat's latest messages: the one named, else the agent's latest, else (`session` left out) none yet. */
 	private fun chat(agent: String, named: String?): JSONObject {
-		val chats = chatsOf(agent)
+		fun said(session: String) = "/tasks?agent=${part(agent)}&session=${part(session)}&limit=$MESSAGES"
+		// Side by side where the chat is known already.
+		val both = named?.let { together(chatsUrl(agent), said(it)) }
+		val chats = both?.let { chatsOf(agent, it[0]) } ?: chatsOf(agent)
 		val at = if (named != null) chats.find { it.text("session") == named } else chats.firstOrNull()
 		val session = named ?: at?.text("session") ?: return JSONObject().put("title", "").put("busy", false).put("messages", JSONArray())
 		val found = JSONObject().put("session", session).put("title", titleOf(at))
@@ -130,7 +136,7 @@ class WatchDesk(
 			left -= size(shown)
 			out.add(JSONObject().put("id", "$task-$who").put("who", who).put("text", shown))
 		}
-		for (t in objects(get("/tasks?agent=${part(agent)}&session=${part(session)}&limit=$MESSAGES"))) {
+		for (t in objects(both?.get(1) ?: get(said(session)))) {
 			val id = t.optLong("id")
 			when (t.text("status")) {
 				// A message that went into work under way has no answer of its own.
@@ -167,6 +173,12 @@ class WatchDesk(
 	}
 
 	private fun get(url: String): Any = done(call("GET", url, null))
+
+	/** Several at once: the way to the computer is long, and each waits for its own answer only. */
+	private fun together(vararg urls: String): List<Any> =
+		urls.map { url -> FutureTask { call("GET", url, null) }.also { thread(isDaemon = true, name = "pine-watch-call", block = it::run) } }.map { done(it.get()) }
+
+	private fun chatsUrl(agent: String) = "/agents/${part(agent)}/sessions"
 	private fun post(url: String, body: JSONObject): Any = done(call("POST", url, body))
 
 	private fun done(r: CallResult): Any {

@@ -4,6 +4,7 @@
 package dev.pmndre.pine
 
 import android.content.Context
+import android.os.PowerManager
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.TaskCompletionSource
 import com.google.android.gms.wearable.WearableListenerService
@@ -13,9 +14,11 @@ import pine.mobile.core.Page
 import pine.mobile.core.Pines
 import pine.mobile.core.Remote
 import pine.mobile.core.WatchDesk
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPOutputStream
 
 class WatchService : WearableListenerService() {
 	override fun onRequest(node: String, path: String, data: ByteArray): Task<ByteArray>? {
@@ -23,9 +26,10 @@ class WatchService : WearableListenerService() {
 		val done = TaskCompletionSource<ByteArray>()
 		val context = applicationContext
 		WatchLink.work.execute {
-			val answer = runCatching { WatchLink.answer(context, JSONObject(data.toString(Charsets.UTF_8))) }
-				.getOrElse { WatchDesk.refusal("The phone could not read this request.") }
-			done.setResult(answer.toString().toByteArray())
+			val ask = runCatching { JSONObject(data.toString(Charsets.UTF_8)) }.getOrNull()
+			val answer = (runCatching { ask?.let { WatchLink.answer(context, it) } }.getOrNull() ?: WatchDesk.refusal("The phone could not read this request.")).toString().toByteArray()
+			// Bluetooth is slow: a watch that can unpack gets it packed.
+			done.setResult(if (ask?.optBoolean("gzip") == true) ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(answer) } }.toByteArray() else answer)
 		}
 		return done.task
 	}
@@ -36,9 +40,11 @@ class WatchService : WearableListenerService() {
 }
 
 object WatchLink {
-	/** The watch gives up after half a minute: the phone says what is wrong before that. */
-	private const val REACH_MS = 20_000L
-	private const val IDLE_S = 60L
+	/** The watch gives up after 25 seconds: the phone says what is wrong before that. */
+	private const val REACH_MS = 15_000L
+	private const val IDLE_S = 180L
+	/** What only reads, and may be asked again when the link broke on the way. */
+	private val READS = setOf("home", "brand", "chats", "chat")
 
 	val work = Executors.newCachedThreadPool { r -> Thread(r, "pine-watch").apply { isDaemon = true } }
 	private val timer = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "pine-watch-idle").apply { isDaemon = true } }
@@ -58,6 +64,9 @@ object WatchLink {
 	}
 
 	fun answer(context: Context, ask: JSONObject): JSONObject {
+		// Some makers' systems freeze an app in the back again seconds after a request woke it, in the middle of connecting.
+		val awake = (context.getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pine:watch")
+		awake.acquire(REACH_MS * 2)
 		val (pines, theirs) = synchronized(lock) {
 			asking++
 			idle?.cancel(false)
@@ -65,7 +74,10 @@ object WatchLink {
 		}
 		try {
 			pines.reach(REACH_MS)?.let { return WatchDesk.refusal(it) }
-			return WatchDesk { method, url, body -> pines.call(method, url, body) }.answer(ask)
+			val desk = WatchDesk { method, url, body -> pines.call(method, url, body) }
+			val answer = desk.answer(ask)
+			if (answer.optBoolean("ok") || pines.hears || ask.opt("op") !in READS) return answer
+			return pines.reach(REACH_MS / 2)?.let { WatchDesk.refusal(it) } ?: desk.answer(ask)
 		} finally {
 			// The app in the back stays as it was: a lost link waits for its return.
 			if (theirs && !PinePlugin.inFront) pines.pause()
@@ -73,6 +85,7 @@ object WatchLink {
 				asking--
 				if (asking == 0) idle = timer.schedule(::rest, IDLE_S, TimeUnit.SECONDS)
 			}
+			runCatching { awake.release() }
 		}
 	}
 

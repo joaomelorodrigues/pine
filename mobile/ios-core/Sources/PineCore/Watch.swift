@@ -61,11 +61,16 @@ public struct WatchDesk: Sendable {
 	}
 
 	private func home() async throws -> [String: Any] {
-		let order = ((try await get("/ui/sidebar") as? [String: Any])?["agentOrder"] as? [Any] ?? []).map { $0 as? String }
-		let listed = objects(try await get("/agents"))
+		async let sidebar = call("GET", "/ui/sidebar", nil)
+		async let all = call("GET", "/agents", nil)
+		async let running = call("GET", "/tasks?status=running&limit=100", nil)
+		async let open = call("GET", "/approvals", nil)
+		async let asked = call("GET", "/questions?status=open&limit=20", nil)
+		let order = ((try done(await sidebar) as? [String: Any])?["agentOrder"] as? [Any] ?? []).map { $0 as? String }
+		let listed = objects(try done(await all))
 		var names: [String: String] = [:]
 		for a in listed { if let id = text(a, "id"), let name = text(a, "name") { names[id] = name } }
-		let busy = Set(objects(try await get("/tasks?status=running&limit=100")).compactMap { text($0, "agent") })
+		let busy = Set(objects(try done(await running)).compactMap { text($0, "agent") })
 		// The main agent first, then in the owner's order, as the app lists them.
 		func rank(_ a: [String: Any]) -> Int { truth(a["main"]) == true ? -1 : order.firstIndex(of: text(a, "id")) ?? Int.max }
 		let ranked = listed.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
@@ -76,8 +81,8 @@ public struct WatchDesk: Sendable {
 			if let name = names[id] { out["name"] = name }
 			return out
 		}
-		let approvals = objects(try await get("/approvals")).compactMap(approval)
-		let questions = objects(try await get("/questions?status=open&limit=20")).compactMap(question)
+		let approvals = objects(try done(await open)).compactMap(approval)
+		let questions = objects(try done(await asked)).compactMap(question)
 		return ["agents": agents, "asks": (approvals + questions).map { ask in
 			guard let agent = ask["agent"] as? String, let name = names[agent] else { return ask }
 			return ask.merging(["name": name]) { $1 }

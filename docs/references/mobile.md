@@ -131,7 +131,7 @@ Pine on a Wear OS watch (Wear OS 3 or later) or an Apple Watch (watchOS 10 or la
 - **The phone has to be near** (or reachable by the watch) and to reach your computer. Its app may be closed; the first answer then takes a few seconds.
 - **Notifications** on the watch are the phone's own, shown there by the system.
 - **Wear OS** has an APK of its own, installed on the watch, from the same build as the phone's app (same app id and signing key, or the two cannot talk). The **Apple Watch** app comes inside the iPhone app.
-- **Security:** no key, token or address is on the watch. It can ask the phone only for the things above.
+- **Security:** no key, token or address is on the watch. It keeps the names of your agents and your brand, so that it opens at once; what is said in chats is never written there. It can ask the phone only for the things above.
 
 ## Mobile input and limits
 
