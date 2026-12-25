@@ -19,19 +19,29 @@ export interface CallResult {
 
 /** Control API calls have a fixed deadline so a half-open SSH tunnel fails cleanly instead of hanging. */
 export const CALL_TIMEOUT_MS = 30_000;
+/** Installing, asking again, or starting the sign-in of an ACP program: a download of hundreds of megabytes, then starting it. The daemon already stops a download at 10 minutes. */
+export const ACP_CALL_TIMEOUT_MS = 15 * 60_000;
 /** Event stream silence limit: the daemon sends `: ping` every 20 s, so 45 s of silence means a dead socket. */
 export const STREAM_IDLE_MS = 45_000;
 
+/** How long this control API call may wait. A caller that names a deadline keeps it. */
+export function callTimeoutMs(url: string, timeoutMs?: number): number {
+	if (timeoutMs !== undefined) return timeoutMs;
+	const path = url.split("?")[0] ?? url;
+	return path === "/acp/add" || path === "/acp/refresh" || path === "/acp/login" ? ACP_CALL_TIMEOUT_MS : CALL_TIMEOUT_MS;
+}
+
 /** One call of the control API in the owner's name. The page never holds the token. */
-export async function callDaemon(daemon: Daemon | undefined, method: string, url: string, body?: unknown, timeoutMs = CALL_TIMEOUT_MS): Promise<CallResult> {
+export async function callDaemon(daemon: Daemon | undefined, method: string, url: string, body?: unknown, timeoutMs?: number): Promise<CallResult> {
 	if (!daemon) return { ok: false, status: 503, data: { error: "pine is not running yet" } };
 	if ((method !== "GET" && method !== "POST") || typeof url !== "string" || !url.startsWith("/") || url.startsWith("//")) return { ok: false, status: 400, data: { error: "not a call of the control API" } };
+	const wait = callTimeoutMs(url, timeoutMs);
 	try {
 		const res = await fetch(daemon.base + url, {
 			method,
 			headers: { authorization: `Bearer ${daemon.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
 			body: body !== undefined ? JSON.stringify(body) : undefined,
-			...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+			...(wait > 0 ? { signal: AbortSignal.timeout(wait) } : {}),
 		});
 		const type = res.headers.get("content-type") ?? "";
 		if (type.startsWith("application/json")) return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };

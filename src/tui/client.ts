@@ -154,6 +154,14 @@ export async function* readEvents(res: Response): AsyncGenerator<PineEvent> {
 
 /** Control API calls have a fixed deadline so a half-open SSH tunnel fails cleanly instead of hanging. */
 export const CALL_TIMEOUT_MS = 30_000;
+/** Installing, asking again, or starting the sign-in of an ACP program: a download of hundreds of megabytes, then starting it. */
+export const ACP_CALL_TIMEOUT_MS = 15 * 60_000;
+
+function callTimeoutMs(url: string): number {
+	const path = url.split("?")[0] ?? url;
+	return path === "/acp/add" || path === "/acp/refresh" || path === "/acp/login" ? ACP_CALL_TIMEOUT_MS : CALL_TIMEOUT_MS;
+}
+
 /** Event stream silence limit: the daemon sends `: ping` every 20 s, so 45 s of silence means a dead socket. */
 export const STREAM_IDLE_MS = 45_000;
 
@@ -180,7 +188,7 @@ export class Client {
 			method,
 			headers: { authorization: `Bearer ${this.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
 			body: body !== undefined ? JSON.stringify(body) : undefined,
-			signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+			signal: AbortSignal.timeout(callTimeoutMs(url)),
 		});
 	}
 
