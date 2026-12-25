@@ -13,6 +13,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.Base64
+import java.util.zip.GZIPInputStream
 
 /** What a call of the control API comes back as: JSON, or a picture as `{mime, base64}`. The same shape as `CallResult` in desktop/electron/daemon.ts. */
 data class CallResult(val ok: Boolean, val status: Int, val data: Any)
@@ -41,7 +42,7 @@ fun callDaemon(daemon: Daemon?, method: String, url: String, body: Any?): CallRe
 	if ((method != "GET" && method != "POST") || !url.startsWith("/") || url.startsWith("//") || url.any { it.isWhitespace() || it.isISOControl() }) return failure(400, "not a call of the control API")
 	return try {
 		daemon.open().use { conn ->
-			send(daemon, conn, method, url, body?.let { json(it).toByteArray() })
+			send(daemon, conn, method, url, body?.let { json(it).toByteArray() }, packed = true)
 			val res = readResponse(conn.input)
 			val type = res.headers["content-type"] ?: ""
 			val ok = res.status in 200..299
@@ -57,15 +58,17 @@ fun callDaemon(daemon: Daemon?, method: String, url: String, body: Any?): CallRe
 /**
  * Writes a request on `conn`: the loopback as `Host`, the token unless `authorized` is false, and
  * never an `Origin` or `Sec-Fetch-Site` (the daemon refuses what a web page sends). `url` was
- * checked to hold no space or control character by the caller.
+ * checked to hold no space or control character by the caller. `packed`: the answer may come as gzip,
+ * which `readResponse` unpacks.
  */
-internal fun send(daemon: Daemon, conn: Duplex, method: String, url: String, payload: ByteArray? = null, authorized: Boolean = true, range: String? = null) {
+internal fun send(daemon: Daemon, conn: Duplex, method: String, url: String, payload: ByteArray? = null, authorized: Boolean = true, range: String? = null, packed: Boolean = false) {
 	val head = buildString {
 		append("$method $url HTTP/1.1\r\n")
 		append("Host: ${daemon.end.hostHeader}\r\n")
 		if (authorized) append("Authorization: Bearer ${daemon.token}\r\n")
 		append("Connection: close\r\n")
 		if (range != null) append("Range: $range\r\n")
+		if (packed) append("Accept-Encoding: gzip\r\n")
 		if (payload != null) append("Content-Type: application/json\r\nContent-Length: ${payload.size}\r\n")
 		append("\r\n")
 	}
@@ -128,7 +131,9 @@ internal fun readResponse(input: InputStream): Response {
 		head.headers["content-length"] != null -> exactly(input, parseLength(head.headers["content-length"]!!))
 		else -> readBounded(input)
 	}
-	return Response(head.status, head.headers, body)
+	// Unpacked under the same bound: a small answer cannot grow without end.
+	val plain = if (head.headers["content-encoding"]?.trim()?.lowercase() == "gzip") GZIPInputStream(body.inputStream()).use { readBounded(it) } else body
+	return Response(head.status, head.headers, plain)
 }
 
 /** The status and the headers (by lower-case name) of an HTTP response. */

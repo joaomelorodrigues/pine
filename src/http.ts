@@ -3,6 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import { createWebSocketStream, WebSocketServer } from "ws";
 import { type AcpLimit, modelsOf, readAcp, cannotRun as acpCannot } from "./acp.ts";
@@ -237,8 +238,17 @@ export class HttpServer {
 		const send = (status: number, body: unknown) => {
 			if (res.headersSent || res.destroyed) return;
 			const json = JSON.stringify(body);
-			res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-			res.end(json);
+			const headers = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
+			// Asked for by the phone's app alone. What runs beside the daemon (fetch names several codings) gains nothing on the loopback.
+			if (req.headers["accept-encoding"] !== "gzip" || json.length < 1400) {
+				res.writeHead(status, headers);
+				return void res.end(json);
+			}
+			zlib.gzip(json, { level: 6 }, (e, packed) => {
+				if (res.headersSent || res.destroyed) return;
+				res.writeHead(status, e ? headers : { ...headers, "content-encoding": "gzip", "content-length": packed.length });
+				res.end(e ? json : packed);
+			});
 		};
 		const sendPicture = async (p: { mime: string; bytes: Buffer } | undefined, widthRaw?: string | null) => {
 			if (!p) return send(404, { error: "no such picture" });
