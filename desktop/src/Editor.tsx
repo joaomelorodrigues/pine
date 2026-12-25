@@ -1,51 +1,14 @@
 // The text editor of the side panel's Files view, of a skill, and of an agent's instruction files (AgentFiles.tsx):
 // CodeMirror in pine's colors. A file of its own so that the panel and what the panel shows can both use it.
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { css } from "@codemirror/lang-css";
-import { html } from "@codemirror/lang-html";
-import { javascript } from "@codemirror/lang-javascript";
-import { json } from "@codemirror/lang-json";
-import { markdown } from "@codemirror/lang-markdown";
-import { python } from "@codemirror/lang-python";
-import { rust } from "@codemirror/lang-rust";
-import { yaml } from "@codemirror/lang-yaml";
-import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting } from "@codemirror/language";
+import { bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
-import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from "@codemirror/view";
-import { tags as t } from "@lezer/highlight";
+import { Compartment, EditorState, type Range, RangeSet, StateEffect, StateField } from "@codemirror/state";
+import { drawSelection, EditorView, gutter, GutterMarker, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from "@codemirror/view";
 import { useEffect, useRef } from "react";
+import { colors, language } from "./code-highlight.ts";
+import type { LineMark } from "./lib/diff-rows.ts";
 import { lineBreakOf, textWith } from "./line-breaks.ts";
-
-// The editor says what a token is and what it looks like. The colors are tokens of index.css
-// (`--code-*`), so light and dark differ there and nowhere else.
-const colors = HighlightStyle.define([
-	{ tag: [t.comment], color: "var(--code-comment)", fontStyle: "italic" },
-	{ tag: [t.meta], color: "var(--code-meta)", fontStyle: "var(--code-meta-style)" },
-	{ tag: [t.keyword], color: "var(--code-keyword)" },
-	{ tag: [t.definitionKeyword], color: "var(--code-definition)" },
-	{ tag: [t.controlKeyword], color: "var(--code-control)" },
-	{ tag: [t.moduleKeyword, t.modifier, t.operatorKeyword, t.self], color: "var(--code-modifier)" },
-	{ tag: [t.string, t.special(t.string)], color: "var(--code-string)" },
-	{ tag: [t.regexp, t.escape], color: "var(--code-regexp)" },
-	{ tag: [t.number, t.atom, t.url, t.bool], color: "var(--code-literal)" },
-	{ tag: [t.null], color: "var(--code-null)" },
-	{ tag: [t.variableName, t.propertyName], color: "var(--code-name)" },
-	{ tag: [t.attributeName], color: "var(--code-attribute)", fontStyle: "var(--code-attribute-style)" },
-	{ tag: [t.function(t.variableName), t.function(t.propertyName)], color: "var(--code-call)" },
-	{ tag: [t.function(t.definition(t.variableName)), t.definition(t.function(t.propertyName)), t.className, t.definition(t.className)], color: "var(--code-function)" },
-	{ tag: [t.typeName], color: "var(--code-type)" },
-	{ tag: [t.namespace], color: "var(--code-namespace)" },
-	{ tag: [t.tagName], color: "var(--code-tag)" },
-	{ tag: [t.heading], color: "var(--code-heading)", fontWeight: "var(--font-weight-semibold)" },
-	{ tag: [t.emphasis], color: "var(--code-emphasis)", fontStyle: "italic" },
-	{ tag: [t.strong], color: "var(--code-emphasis)", fontWeight: "var(--font-weight-semibold)" },
-	{ tag: [t.link], color: "var(--code-link)", textDecoration: "underline" },
-	{ tag: [t.inserted], color: "var(--code-inserted)" },
-	{ tag: [t.deleted, t.invalid], color: "var(--code-deleted)" },
-	{ tag: [t.punctuation, t.bracket], color: "var(--code-punctuation)" },
-	{ tag: [t.operator], color: "var(--code-operator)" },
-]);
 
 // CodeMirror's own look, in pine's tokens. A theme of CodeMirror's comes after its base theme, so it
 // wins without `!important`; the focused selection repeats the base theme's longer selector.
@@ -57,6 +20,12 @@ const look = EditorView.theme({
 	".cm-scroller": { fontFamily: "var(--font-mono)", fontSize: "var(--text-sm)", lineHeight: "var(--leading-normal)" },
 	".cm-scroller:has(.cm-content[aria-readonly=true]:focus-visible)": { outline: "1px solid var(--ring)", outlineOffset: "-1px" },
 	".cm-gutters": { borderRight: "1px solid var(--line-soft)", backgroundColor: "var(--background)", color: "var(--code-gutter)" },
+	// What differs from the last commit: a stripe between the numbers and the text, as an editor marks it.
+	".cm-changes": { width: "0.375rem" },
+	".cm-changes .cm-gutterElement": { marginLeft: "1px", width: "3px" },
+	".cm-changes .cm-change-added": { backgroundColor: "var(--add)" },
+	".cm-changes .cm-change-changed": { backgroundColor: "var(--info)" },
+	".cm-changes .cm-change-removed": { boxShadow: "inset 0 2px 0 var(--del)" },
 	".cm-activeLine": { backgroundColor: "var(--code-active-line)" },
 	".cm-activeLineGutter": { backgroundColor: "var(--code-active-line)", color: "var(--code-gutter-active)" },
 	".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": { background: "var(--select)" },
@@ -82,27 +51,35 @@ const look = EditorView.theme({
 	".cm-searchMatch": { backgroundColor: "var(--code-match)", outline: "1px solid var(--code-match-line)" },
 });
 
+class ChangeMarker extends GutterMarker {
+	constructor(kind: LineMark["kind"]) {
+		super();
+		this.elementClass = `cm-change-${kind}`;
+	}
+}
+const MARKERS = { added: new ChangeMarker("added"), changed: new ChangeMarker("changed"), removed: new ChangeMarker("removed") };
+const setMarks = StateEffect.define<LineMark[]>();
+/** The marks beside the lines, which move with the text that is typed until the next ones are read. */
+const markField = StateField.define<RangeSet<GutterMarker>>({
+	create: () => RangeSet.empty,
+	update(marks, tr) {
+		let now = marks.map(tr.changes);
+		for (const e of tr.effects) {
+			if (!e.is(setMarks)) continue;
+			const ranges: Range<GutterMarker>[] = [];
+			for (const m of e.value) if (m.line >= 1 && m.line <= tr.state.doc.lines) ranges.push(MARKERS[m.kind].range(tr.state.doc.line(m.line).from));
+			now = RangeSet.of(ranges, true);
+		}
+		return now;
+	},
+});
+
 // Closing Find removes its buttons before Escape can reach the surrounding sheet or dialog.
 // Keep the handled key here so it doesn't also dismiss the file.
 const findKeys = searchKeymap.map((binding) => binding.key === "Escape" ? { ...binding, stopPropagation: true } : binding);
 
-function language(file: string): Extension {
-	const ext = file.slice(file.lastIndexOf(".") + 1).toLowerCase();
-	if (["ts", "mts", "cts"].includes(ext)) return javascript({ typescript: true });
-	if (ext === "tsx") return javascript({ typescript: true, jsx: true });
-	if (["js", "mjs", "cjs", "jsx"].includes(ext)) return javascript({ jsx: true });
-	if (["json", "jsonc"].includes(ext)) return json();
-	if (["md", "markdown", "mdx"].includes(ext)) return markdown();
-	if (["css", "scss"].includes(ext)) return css();
-	if (["html", "htm", "vue", "svelte", "xml", "svg"].includes(ext)) return html();
-	if (ext === "py") return python();
-	if (ext === "rs") return rust();
-	if (["yml", "yaml"].includes(ext)) return yaml();
-	return [];
-}
-
 /** A text editor. `text` is what is on disk; what is typed is told with `onChange`, and ⌘S asks to save. */
-export function Editor({ file, text, readOnly, scrollTop, onScroll, onChange, onSave }: { file: string; text: string; readOnly?: boolean; scrollTop?: number; onScroll?: (top: number) => void; onChange?: (text: string) => void; onSave?: () => void }) {
+export function Editor({ file, text, marks, readOnly, scrollTop, onScroll, onChange, onSave }: { file: string; text: string; /** What differs from the last commit, for the text as it is on disk. */ marks?: LineMark[]; readOnly?: boolean; scrollTop?: number; onScroll?: (top: number) => void; onChange?: (text: string) => void; onSave?: () => void }) {
 	const host = useRef<HTMLDivElement>(null);
 	const view = useRef<EditorView>(undefined);
 	const lock = useRef(new Compartment());
@@ -133,6 +110,9 @@ export function Editor({ file, text, readOnly, scrollTop, onScroll, onChange, on
 				doc: text,
 				extensions: [
 					lineNumbers(),
+					markField,
+					gutter({ class: "cm-changes", markers: (v) => v.state.field(markField) }),
+					EditorState.tabSize.of(2),
 					highlightActiveLineGutter(),
 					highlightActiveLine(),
 					history(),
@@ -194,6 +174,10 @@ export function Editor({ file, text, readOnly, scrollTop, onScroll, onChange, on
 		}
 		restoreScroll(v);
 	}, [text]);
+	// After the text above is in place: the marks are for its lines.
+	useEffect(() => {
+		view.current?.dispatch({ effects: setMarks.of(marks ?? []) });
+	}, [marks, file]);
 	useEffect(() => {
 		view.current?.dispatch({ effects: lock.current.reconfigure([EditorState.readOnly.of(Boolean(readOnly)), EditorView.editable.of(!readOnly)]) });
 	}, [readOnly]);

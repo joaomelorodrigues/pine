@@ -228,6 +228,12 @@ export function isFileDrag(e: React.DragEvent | DragEvent): boolean {
 
 /** Writes a mention at the caret of a tab's composer, while one is shown. */
 const inserters = new WeakMap<Tab, (token: string) => void>();
+/** Puts a mention into the message being written: where the caret is, or at the end while its composer is not shown. */
+export function mentionInChat(tab: Tab, token: string): void {
+	const insert = inserters.get(tab);
+	if (insert) insert(token);
+	else tab.insertMention(token);
+}
 
 /** Where the system puts what an app hands over for a moment: gone again before an agent may read it. */
 const PASSING = /^(?:\/private)?\/(?:var\/folders|tmp)\//;
@@ -277,10 +283,7 @@ export async function dropFiles(tab: Tab, dt: DataTransfer): Promise<boolean> {
 		});
 	}
 	if (tokens.length) {
-		const text = tokens.join(" ");
-		const insert = inserters.get(tab);
-		if (insert) insert(text);
-		else tab.insertMention(text);
+		mentionInChat(tab, tokens.join(" "));
 	}
 	if (files.length) await attach(tab, files);
 	return true;

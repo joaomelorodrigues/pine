@@ -340,8 +340,8 @@ export async function changes(root: string, from: { since?: string } = {}): Prom
 	if (!repo) return { repo: false, files: [], more: false };
 	const since = from.since && isSha(from.since) ? from.since : undefined;
 	if (from.since && !since) return { repo: true, branch: repo.branch, top: repo.top, files: [], more: false };
-	// Since a base, a new folder is listed file by file, as the side bar's count reads it (`diffStatAgainst`).
-	const status = await git(repo.top, ["status", "--porcelain=v1", "-z", ...(since ? ["--untracked-files=all"] : []), "--", root]);
+	// A new folder is listed file by file: each can then be read and discarded on its own.
+	const status = await git(repo.top, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", root]);
 	let files: Change[] = [];
 	const parts = status.out.split("\0");
 	for (let i = 0; i < parts.length; i++) {
@@ -786,12 +786,44 @@ export function inFolder(base: string, script: string, args: string[], stdin?: B
 	});
 }
 
+/**
+ * Put files of a repository back as the last commit has them, in its index too, and remove those git
+ * does not know (ignored files stay, also inside a new folder). git writes in the folder and in the
+ * repository's own git directory and nowhere else. A file whose attributes name a filter is refused:
+ * restoring it would run a program of the repository's.
+ */
+async function discard(base: string, files: string[]): Promise<void> {
+	const lit = "--literal-pathspecs";
+	const must = async (args: string[], opts: GitOptions = {}) => {
+		const r = await git(base, [lit, ...args], opts);
+		if (r.code !== 0) throw new Error(r.err.trim().split("\n")[0] || `git ended with ${r.code}`);
+		return r.out;
+	};
+	const [dir, common] = (await must(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])).trim().split("\n").map(realish);
+	if (!dir || !common || path.basename(common) !== ".git" || (dir !== common && !isInside(common, dir))) throw new Error("this repository keeps its git folder elsewhere: discard the changes with git itself");
+	if ((await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"])).code !== 0) throw new Error("there is no commit yet to go back to");
+	const attrs = (await must(["check-attr", "-z", "filter", "--", ...files])).split("\0");
+	for (let i = 0; i + 2 < attrs.length; i += 3) if (!["unspecified", "unset"].includes(attrs[i + 2])) throw new Error(`${attrs[i]} goes through a filter of the repository (${attrs[i + 2]}): discard its changes with git itself`);
+	// What git knows, in the last commit or in its index; the rest is new.
+	const known: string[] = [];
+	const fresh: string[] = [];
+	for (const f of files) {
+		const has = (await must(["ls-tree", "--name-only", "-z", "HEAD", "--", f])) || (await must(["ls-files", "-z", "--", f]));
+		(has ? known : fresh).push(f);
+	}
+	const write = [base, dir];
+	if (known.length) await must(["restore", "--source=HEAD", "--staged", "--worktree", "--", ...known], { write });
+	if (fresh.length) await must(["clean", "-f", "-d", "-q", "--", ...fresh], { write });
+}
+
 /** What the owner does to the files of a conversation's folder from a UI's file tree, besides writing one. */
 export type FileChange =
 	| { op: "folder" | "file"; path: string }
 	| { op: "rename"; path: string; to: string }
 	| { op: "copy" | "move"; paths: string[]; into: string }
-	| { op: "delete"; paths: string[] };
+	| { op: "delete"; paths: string[] }
+	/** Back to the last commit: what changed in these files is given up, and new ones are removed. */
+	| { op: "discard"; paths: string[] };
 
 /**
  * A name in the folder, as it is to be acted on: the folder it lies in with links resolved (which
@@ -932,8 +964,15 @@ export async function changeFiles(root: string, change: FileChange, keep: string
 			if (targets.length) await run(SCRIPTS.delete, targets, targets.map(rel).join(", "));
 			return kept.length ? { paths: [], kept: kept.map(rel) } : { paths: [] };
 		}
+		case "discard": {
+			const asked = many(change.paths);
+			const kept = asked.filter(own);
+			const targets = asked.filter((p) => !kept.includes(p)).map(rel);
+			if (targets.length) await discard(base, targets);
+			return kept.length ? { paths: [], kept: kept.map(rel) } : { paths: [] };
+		}
 		default:
-			throw new Error('op: "folder", "file", "rename", "copy", "move" or "delete"');
+			throw new Error('op: "folder", "file", "rename", "copy", "move", "delete" or "discard"');
 	}
 }
 

@@ -919,7 +919,7 @@ export class OwnerApi {
 			if (parts[3] === "write") {
 				if (typeof body.path !== "string" || typeof body.text !== "string") throw new Refusal(400, "path and text required: the file, from the top of the folder, and what it is to hold");
 				if (Buffer.byteLength(body.text, "utf8") > MAX_EDIT) throw new Refusal(413, `that is too much for one file here (at most ${MAX_EDIT} bytes)`);
-			} else if (!["folder", "file", "rename", "copy", "move", "delete"].includes(String(body.op))) throw new Refusal(400, 'op: "folder", "file", "rename", "copy", "move" or "delete"');
+			} else if (!["folder", "file", "rename", "copy", "move", "delete", "discard"].includes(String(body.op))) throw new Refusal(400, 'op: "folder", "file", "rename", "copy", "move", "delete" or "discard"');
 			// A conversation works in a folder of the owner's or in its agent's workspace. Outside bypass,
 			// neither is pine's home or pine's code, nor holds them: where one would be, nothing is changed.
 			const base = realish(root);
