@@ -154,7 +154,7 @@ An agent's `question` stays open until you answer or cancel it: your next messag
 | `GET /agents/<id>/view/find?session=&q=` | Fuzzy file name search (`q` ≤ 200 chars) |
 | `GET /agents/<id>/view/grep?session=&q=` | Content search (`q` ≤ 200 chars) |
 | `GET /agents/<id>/view/turn?session=`, `/view/turndiff?session=&path=` | Last-turn changed files (≤ 300) and single-file diff |
-| `POST /agents/<id>/view/files` | `{ session?, op: "folder" \| "file" \| "rename" \| "copy" \| "move" \| "delete", … }` |
+| `POST /agents/<id>/view/files` | `{ session?, op: "folder" \| "file" \| "rename" \| "copy" \| "move" \| "delete" \| "discard", … }` |
 | `POST /agents/<id>/view/write` | `{ session?, path, text }`: write text file up to **32 MB** inside the open folder/workspace (never pine home/code) |
 | `POST /agents/<id>/view/download` | `{ session?, paths }`: download one file or a ZIP archive |
 | `GET /home/tree?path=`, `/home/file?path=&max=` | Read pine's home (folders first; default **256 KB**, `&max=` up to **32 MB**; secret files return `secret: true` without text) |

@@ -1,9 +1,8 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { Listbox } from "@ui-sdk/react/listbox";
 import { Tree, TreeItem } from "@ui-sdk/react/tree";
 import { ChangeRow, ChangesGitDetail, DirRow, type FileSource, FileView } from "./CodePanel.tsx";
 import type { Conversation, GitBrief } from "./api.ts";
-import { LISTBOX, TREE_ITEM } from "./lists.tsx";
+import { TREE_ITEM } from "./lists.tsx";
 import { store } from "./model.ts";
 
 // The rows of the code panel: a changed file in Changes and Last turn, and a row of the file tree.
@@ -16,10 +15,10 @@ type Story = StoryObj<typeof meta>;
 
 export const ChangeRowDefault: Story = {
 	render: () => (
-		<Listbox aria-label="Changed files" className="outline-none" {...LISTBOX}>
-			<ChangeRow c={{ path: "src/model.ts", status: "M", added: 12, removed: 3 }} />
-			<ChangeRow c={{ path: "README.md", status: "?", added: 40, removed: 0 }} />
-		</Listbox>
+		<Tree aria-label="Changed files" className="outline-none">
+			<TreeItem value="src/model.ts" label="src/model.ts" className={TREE_ITEM}><ChangeRow flat c={{ path: "src/model.ts", status: "M", added: 12, removed: 3 }} /></TreeItem>
+			<TreeItem value="README.md" label="README.md" className={TREE_ITEM}><ChangeRow flat c={{ path: "README.md", status: "?", added: 40, removed: 0 }} /></TreeItem>
+		</Tree>
 	),
 };
 
@@ -30,7 +29,7 @@ export const DirRowDefault: Story = {
 	render: () => (
 		<Tree aria-label="Files" className="outline-none">
 			<TreeItem value="src" label="src" branch className={TREE_ITEM}><DirRow name="src" dir size={0} depth={0} open /></TreeItem>
-			<TreeItem value="src/main.ts" label="main.ts" className={TREE_ITEM}><DirRow name="main.ts" dir={false} size={2048} depth={1} /></TreeItem>
+			<TreeItem value="src/main.ts" label="main.ts" className={TREE_ITEM}><DirRow name="main.ts" dir={false} size={2048} depth={1} git={{ tone: "text-changed", letter: "M" }} /></TreeItem>
 		</Tree>
 	),
 };
@@ -79,11 +78,11 @@ export const ChangesPrAndStack: Story = {
 	render: () => (
 		<div className="w-[340px] max-w-full rounded-lg border border-line bg-surface">
 			<ChangesGitDetail git={STACK_GIT[1][1]} repo={STACK_REPO} />
-			<Listbox aria-label="Changed files" className="outline-none" {...LISTBOX}>
-				<ChangeRow c={{ path: "src/github.ts", status: "?", added: 298, removed: 0 }} />
-				<ChangeRow c={{ path: "desktop/src/sidebar/git.tsx", status: "M", added: 86, removed: 18 }} />
-				<ChangeRow c={{ path: "desktop/src/CodePanel.tsx", status: "M", added: 154, removed: 10 }} />
-			</Listbox>
+			<Tree aria-label="Changed files" className="outline-none">
+				<TreeItem value="src/github.ts" label="src/github.ts" className={TREE_ITEM}><ChangeRow flat c={{ path: "src/github.ts", status: "?", added: 298, removed: 0 }} /></TreeItem>
+				<TreeItem value="desktop/src/sidebar/git.tsx" label="desktop/src/sidebar/git.tsx" className={TREE_ITEM}><ChangeRow flat c={{ path: "desktop/src/sidebar/git.tsx", status: "M", added: 86, removed: 18 }} /></TreeItem>
+				<TreeItem value="desktop/src/CodePanel.tsx" label="desktop/src/CodePanel.tsx" className={TREE_ITEM}><ChangeRow flat c={{ path: "desktop/src/CodePanel.tsx", status: "M", added: 154, removed: 10 }} /></TreeItem>
+			</Tree>
 		</div>
 	),
 };

@@ -40,6 +40,8 @@ export interface WindowWidths {
 	view?: number;
 	/** The tree of the Files tab. */
 	files?: number;
+	/** The list beside the file in the side panel's Changes and Files. */
+	list?: number;
 }
 
 /** Complete per-window tab and panel layout snapshot. */
@@ -238,6 +240,8 @@ export function cleanWidths(raw: unknown): WindowWidths {
 	if (view !== undefined) out.view = view;
 	const files = cleanWidth(w.files);
 	if (files !== undefined) out.files = files;
+	const list = cleanWidth(w.list);
+	if (list !== undefined) out.list = list;
 	return out;
 }
 

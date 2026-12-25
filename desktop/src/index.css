@@ -202,6 +202,7 @@
 	--color-selection-mark: var(--selection-mark);
 	--color-add: var(--add);
 	--color-del: var(--del);
+	--color-changed: var(--changed, var(--warn));
 	--color-merged: var(--merged);
 	--color-code-tag: var(--code-tag);
 	--radius-sm: calc(var(--radius) * 0.6);

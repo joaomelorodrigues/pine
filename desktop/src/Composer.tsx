@@ -225,6 +225,15 @@ export function isFileDrag(e: React.DragEvent | DragEvent): boolean {
 	return [...dt.types].includes("Files");
 }
 
+/** Writes a mention at the caret of a tab's composer, while one is shown. */
+const inserters = new WeakMap<Tab, (name: string) => void>();
+/** Names a file in the message being written: where the caret is, or at the end while its composer is not shown. */
+export function mentionInChat(tab: Tab, name: string): void {
+	const insert = inserters.get(tab);
+	if (insert) insert(name);
+	else tab.mentionAttachment(name);
+}
+
 /** Extract dropped files and folders synchronously before any async work clears `DataTransfer`. */
 export async function dropFiles(tab: Tab, dt: DataTransfer): Promise<boolean> {
 	const entries = [...dt.items].filter((i) => i.kind === "file");
@@ -958,6 +967,10 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		const pos = tab.mentionAttachment(name, start, end);
 		if (el) focusAt(el, tab.draft, pos);
 	};
+	useEffect(() => {
+		inserters.set(tab, callout);
+		return () => void (inserters.get(tab) === callout && inserters.delete(tab));
+	});
 
 	const take = (s: Suggestion, forcedKind?: "slash" | "skill" | "file") => {
 		if (s.disabled) return;

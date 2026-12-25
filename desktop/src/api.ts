@@ -528,7 +528,7 @@ export type FileChange =
 	| { op: "folder" | "file"; path: string }
 	| { op: "rename"; path: string; to: string }
 	| { op: "copy" | "move"; paths: string[]; into: string }
-	| { op: "delete"; paths: string[] };
+	| { op: "delete" | "discard"; paths: string[] };
 
 export interface RestoredAttachment {
 	name: string;
