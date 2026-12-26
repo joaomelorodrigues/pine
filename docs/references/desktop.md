@@ -389,8 +389,9 @@ browser tools without spawning a separate window.
   frames (no upload/download/IME in picture mode).
 - **Controls**: Click, type, scroll, drag, paste, back/forward, reload, tabs (`+`/close), URL bar,
   and **Inspect** crosshair (picks DOM elements to pin into the composer).
-- **Guard**: URLs you type pass pine's guard; typing a local address (`localhost:3000`) allows it
-  for that conversation while keeping pine's control port closed.
+- **Guard**: URLs you type pass pine's guard; typing a local address (`localhost:3000`) or a
+  private-resolving hostname (`dashboard.example-tailnet.ts.net`) allows it for that conversation
+  while keeping cloud metadata, loopback rebinding, and pine's control port closed.
 - **Lifecycle**: Closes after 15 idle minutes or daemon restart (logins persist). When empty, lists
   running conversation ports and the agent's last 12 non-refused URLs. Pages receive no browser
   permissions and cannot keep downloads; logins stay separate from headless runs.

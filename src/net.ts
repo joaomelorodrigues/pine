@@ -164,8 +164,21 @@ export function isLoopbackHost(host: string): boolean {
 	if (!g) return false;
 	const zeros4 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0;
 	if (zeros4 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 1) return true;
-	if (zeros4 && g[4] === 0 && g[5] === 0xffff) return (g[6] >> 8) === 127;
-	return false;
+	const v4 = embeddedIPv4(g);
+	return v4 !== undefined && v4[0] === 127;
+}
+
+/** Whether an IP is an unspecified / "this network" address (0.0.0.0/8, ::, or embedded 0.0.0.0/8), which routes to loopback on POSIX hosts. */
+export function isUnspecifiedAddress(ip: string): boolean {
+	const h = normalizeHost(ip);
+	if (net.isIPv4(h)) return Number(h.split(".")[0]) === 0;
+	const g = parseIPv6(h);
+	if (!g) return false;
+	if (g.every((x) => x === 0)) return true;
+	const zeros4 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0;
+	if (zeros4 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 1) return false;
+	const v4 = embeddedIPv4(g);
+	return v4 !== undefined && v4[0] === 0;
 }
 
 /** Whether a host is a link-local / cloud metadata endpoint (never reachable by a browser). */
@@ -181,23 +194,33 @@ export function isMetadataHost(host: string): boolean {
 	return v4?.[0] === 169 && v4[1] === 254;
 }
 
+/** Parse an http(s) web address into its normalized host, port, "host:port" key, and locality flags. */
+export function httpTarget(raw: unknown): { host: string; port: number; key: string; local: boolean; loopback: boolean; metadata: boolean } | undefined {
+	const text = String(raw ?? "").trim();
+	if (!text) return undefined;
+	// Let the browser's URL parser handle absolute URLs first, even without both slashes.
+	// A bare "localhost:5173" or "app.ts.net:443" parses as a scheme without a host, so give it the default scheme
+	// without re-parsing real non-http schemes like file:/// or javascript:.
+	let url = URL.parse(text);
+	if (!url || (!url.hostname && /^[^/:?#]+:\d+(?:[/?#]|$)/.test(text))) url = URL.parse(`http://${text}`);
+	if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return undefined;
+	const host = normalizeHost(url.hostname);
+	if (!host) return undefined;
+	const metadata = isMetadataHost(host);
+	const local = metadata || isLocalName(host) || (net.isIP(host) !== 0 && isPrivateAddress(host));
+	const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
+	return { host, port, key: hostPort(host, port), local, loopback: isLoopbackHost(host), metadata };
+}
+
 /**
  * A web address whose host says by itself that it is this computer or the local network:
  * "localhost", a ".local" name, an IP address in a private range. A name that only turns out to
  * be local when it is looked up is not one: what such a name points at can change after a yes.
  */
 export function localTarget(raw: unknown): { host: string; port: number; key: string; loopback: boolean; metadata: boolean } | undefined {
-	const text = String(raw ?? "").trim();
-	// Let the browser's URL parser handle absolute URLs first, even without both slashes.
-	// A bare "localhost:5173" parses as a scheme without a host, so give it the default scheme.
-	let url = URL.parse(text);
-	if (!url?.hostname) url = URL.parse(`http://${text}`);
-	if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return undefined;
-	const host = normalizeHost(url.hostname);
-	const metadata = isMetadataHost(host);
-	if (!metadata && !isLocalName(host) && !(net.isIP(host) && isPrivateAddress(host))) return undefined;
-	const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
-	return { host, port, key: hostPort(host, port), loopback: isLoopbackHost(host), metadata };
+	const t = httpTarget(raw);
+	if (!t || !t.local) return undefined;
+	return { host: t.host, port: t.port, key: t.key, loopback: t.loopback, metadata: t.metadata };
 }
 
 export interface Fetched {

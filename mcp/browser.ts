@@ -45,7 +45,7 @@ import path from "node:path";
 import { onLines, options } from "./lib.ts";
 import { BROWSER_INPUT, browserPlan, browserShortcut, type BrowserPlan } from "./browser-input.ts";
 import { chromeDownloadDirs, matchDownloadedFile, matchesDownloadName } from "./chrome.ts";
-import { hostMatches, hostPort, isLocalName, isMetadataHost, isPrivateAddress, localTarget, normalizeHost } from "../src/net.ts";
+import { hostMatches, hostPort, isLocalName, isLoopbackHost, isMetadataHost, isPrivateAddress, isUnspecifiedAddress, localTarget, normalizeHost } from "../src/net.ts";
 
 interface BrowserOptions {
 	headed?: boolean;
@@ -63,6 +63,11 @@ interface BrowserOptions {
 	 * the owner allowed for this conversation. Agents cannot write there.
 	 */
 	localFile?: string;
+	/**
+	 * Set by pine, not by the owner: pine's own HTTP control port, which the guard refuses
+	 * on local and private-resolving targets.
+	 */
+	controlPort?: number | null;
 	/**
 	 * Set by pine, not by the owner: this is one of the owner's own conversations, so the agent may
 	 * put the browser on the owner's screen (browser_show, browser_hide).
@@ -169,10 +174,16 @@ export function toolAllowed(name: string, o: Pick<BrowserOptions, "tools" | "blo
 	return tools === "all" ? true : (tools === "core" ? CORE_TOOLS : tools).includes(name);
 }
 
-type GuardOptions = Pick<BrowserOptions, "allowHosts" | "denyHosts" | "allowPrivate" | "localFile">;
+export type LookupFn = (host: string) => Promise<Array<{ address: string; family?: number }>>;
+
+type GuardOptions = Pick<BrowserOptions, "allowHosts" | "denyHosts" | "allowPrivate" | "localFile" | "controlPort"> & {
+	lookup?: LookupFn;
+};
 
 /** What the agent is told when a local address is refused in a conversation where the owner can be asked. */
 export const ASK_HINT = "A local address needs your owner's yes. Open it with browser_navigate (for example http://localhost:3000) and your owner is asked";
+/** What the agent is told when a private-resolving hostname is refused in an owner conversation. */
+export const PRIVATE_DNS_HINT = 'To allow a private-network hostname, add a "browser:local" permission rule for its host:port or open it directly in the browser bar';
 
 /** The local addresses the owner allowed for this conversation. Read each time: a yes applies at once. */
 function allowedLocal(o: GuardOptions): string[] {
@@ -186,23 +197,71 @@ function allowedLocal(o: GuardOptions): string[] {
 }
 
 /**
- * Resolve a host and return what the browser may connect to, or throw. For a public name that is
- * the address it resolved to; for a local address the owner allowed (host and port), the host as given.
+ * Resolve a host and return every vetted IP address the browser may connect to, or throw.
+ * DNS is ALWAYS resolved for hostnames (even owner-approved local/private names) so every
+ * resolved IP is checked against cloud metadata, pine's control port, and loopback (unless
+ * the hostname itself is loopback), and the proxy connects using only the pinned IP(s).
  */
-export async function vet(host: string, o: GuardOptions, port?: number): Promise<string> {
+async function vetAll(host: string, o: GuardOptions, port?: number): Promise<Array<{ address: string; family: number }>> {
 	const name = normalizeHost(host);
 	if (hostMatches(o.denyHosts, name)) throw new Error(`${name} is on the deny list`);
 	if (o.allowHosts?.length && !hostMatches(o.allowHosts, name)) throw new Error(`${name} is not on the allow list`);
-	if (!o.allowPrivate && (isLocalName(name) || isMetadataHost(name) || (net.isIP(name) && isPrivateAddress(name)))) {
-		// Only a host that is local by its own name can be allowed: a name that has to be looked up
-		// could point somewhere else tomorrow.
-		if (port !== undefined && allowedLocal(o).includes(hostPort(name, port))) return name;
-		throw new Error(`${name} is a ${net.isIP(name) ? "private address" : "local name"}`);
+	if (isMetadataHost(name)) throw new Error(`${name} is a cloud metadata / link-local private address`);
+
+	const allowed = port !== undefined && allowedLocal(o).some((entry) => entry.toLowerCase() === hostPort(name, port));
+	const isIp = net.isIP(name);
+	const localByName = isLocalName(name) || (isIp !== 0 && isPrivateAddress(name));
+	const controlPort = typeof o.controlPort === "number" && o.controlPort > 0 ? o.controlPort : undefined;
+
+	if (controlPort !== undefined && port === controlPort && localByName) {
+		throw new Error(`${hostPort(name, port)} is pine's own control port`);
 	}
-	const addrs = net.isIP(name) ? [{ address: name }] : await dns.promises.lookup(name, { all: true });
+	if (!o.allowPrivate && localByName && !allowed) {
+		throw new Error(`${name} is a ${isIp ? "private address" : "local name"}`);
+	}
+
+	const rawAddrs = isIp
+		? [{ address: name, family: isIp }]
+		: await (o.lookup ? o.lookup(name) : dns.promises.lookup(name, { all: true }));
+	const addrs = rawAddrs.map((a) => {
+		const address = normalizeHost(a.address);
+		const family = a.family ?? net.isIP(address);
+		if (!family) throw new Error(`${name} resolved to an invalid address (${a.address})`);
+		return { address, family };
+	});
 	if (!addrs.length) throw new Error(`${name} does not resolve`);
-	if (!o.allowPrivate && addrs.some((a) => isPrivateAddress(a.address))) throw new Error(`${name} resolves to a private address`);
-	return addrs[0].address;
+
+	const nameIsLoopback = isLoopbackHost(name);
+	for (const a of addrs) {
+		if (isMetadataHost(a.address)) {
+			throw new Error(`${name} resolves to a cloud metadata / link-local private address`);
+		}
+		if (controlPort !== undefined && port === controlPort && (isLocalName(name) || isPrivateAddress(a.address))) {
+			throw new Error(`${hostPort(name, port)} is pine's own control port`);
+		}
+		if (!nameIsLoopback && (isLoopbackHost(a.address) || isUnspecifiedAddress(a.address))) {
+			throw new Error(`${name} resolves to a loopback address`);
+		}
+	}
+	if (!o.allowPrivate && !allowed && addrs.some((a) => isPrivateAddress(a.address))) {
+		throw new Error(`${name} resolves to a private address`);
+	}
+	return addrs;
+}
+
+/** Resolve a host and return the vetted/pinned IP address the browser may connect to, or throw. */
+export async function vet(host: string, o: GuardOptions, port?: number): Promise<string> {
+	return (await vetAll(host, o, port))[0].address;
+}
+
+/** Return only the already-vetted addresses so Node never performs a second DNS lookup on connect. */
+function pinnedLookup(addrs: Array<{ address: string; family: number }>): net.LookupFunction {
+	return (_hostname, opts, cb) => {
+		const list = opts.family ? addrs.filter((a) => a.family === opts.family) : addrs;
+		const chosen = list.length ? list : addrs;
+		if (opts.all) return cb(null, chosen);
+		cb(null, chosen[0].address, chosen[0].family);
+	};
 }
 
 /**
@@ -240,7 +299,14 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 	const deny = (what: string, why: unknown) => {
 		const reason = why instanceof Error ? why.message : String(why);
 		// Where the owner can be asked, say how. Elsewhere there is nothing the agent can do.
-		const line = `${what}: ${reason}${o.localFile && / is a (local name|private address)$/.test(reason) ? `. ${ASK_HINT}` : ""}`;
+		const hint = o.localFile
+			? / is a (local name|private address)$/.test(reason)
+				? `. ${ASK_HINT}`
+				: / resolves to a private address$/.test(reason)
+					? `. ${PRIVATE_DNS_HINT}`
+					: ""
+			: "";
+		const line = `${what}: ${reason}${hint}`;
 		refused.push(line);
 		if (refused.length > 200) refused.shift();
 		log(`refused ${line}`);
@@ -253,12 +319,16 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 		try {
 			url = new URL(req.url ?? "");
 			if (url.protocol !== "http:") throw new Error("only http and https are proxied");
-			const address = await vet(url.hostname, o, Number(url.port || 80));
+			const port = Number(url.port || 80);
+			const addrs = await vetAll(url.hostname, o, port);
 			if (res.destroyed) return;
 			const headers = { ...req.headers };
 			delete headers["proxy-connection"];
 			delete headers["proxy-authorization"];
-			const upstream = http.request({ host: address, port: Number(url.port || 80), method: req.method, path: url.pathname + url.search, headers: { ...headers, host: url.host } }, (up) => {
+			const target = addrs.length === 1
+				? { host: addrs[0].address, port }
+				: { host: normalizeHost(url.hostname), port, lookup: pinnedLookup(addrs), autoSelectFamily: true };
+			const upstream = http.request({ ...target, method: req.method, path: url.pathname + url.search, headers: { ...headers, host: url.host } }, (up) => {
 				if (!res.headersSent) res.writeHead(up.statusCode ?? 502, up.headers);
 				up.on("error", () => res.destroy());
 				up.pipe(res);
@@ -285,9 +355,10 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 		const m = (req.url ?? "").match(/^(.+):(\d+)$/);
 		try {
 			if (!m) throw new Error("bad CONNECT target");
-			const address = await vet(m[1], o, Number(m[2]));
+			const port = Number(m[2]);
+			const addrs = await vetAll(m[1], o, port);
 			if (client.destroyed) return;
-			const upstream = net.connect(Number(m[2]), address, () => {
+			const onConnect = () => {
 				if (client.destroyed) {
 					upstream.destroy();
 					return;
@@ -296,7 +367,10 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 				if (head.length) upstream.write(head);
 				upstream.pipe(client);
 				client.pipe(upstream);
-			});
+			};
+			const upstream = addrs.length === 1
+				? net.connect(port, addrs[0].address, onConnect)
+				: net.connect({ host: normalizeHost(m[1]), port, lookup: pinnedLookup(addrs), autoSelectFamily: true }, onConnect);
 			upstream.on("error", () => upstream.destroy());
 			upstream.on("close", () => client.destroy());
 			client.on("close", () => upstream.destroy());
@@ -1242,7 +1316,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	const unsaid = (): string[] => {
 		const fresh: string[] = [];
 		for (const line of io.refused) {
-			const what = line.match(/^(.*?): \S+ is a (?:local name|private address)/)?.[1];
+			const what = line.match(/^(.*?): \S+ (?:is a (?:local name|private address)|resolves to a private address)/)?.[1];
 			if (!what) continue;
 			let address = what;
 			try {

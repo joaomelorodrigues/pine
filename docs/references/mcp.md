@@ -244,9 +244,11 @@ Agents can work directly inside your running browser—Chrome (Stable/Beta/Canar
 
 Opening a local URL via `browser_navigate` prompts you once per `host:port` (no `request_access` needed) and holds for the conversation and its sub-agents until reset or restart (`localhost:5173` and `127.0.0.1:5173` prompt separately).
 
-- Prompted: `localhost`, `*.localhost`, `*.local`, `*.internal`, and private IPs. DNS names that resolve to private IPs (e.g. `nas.home`) are refused unless `allowPrivate: true`.
-- Sub-requests (such as a WebSocket) to another local host fail until that address is opened once with `browser_navigate` to trigger the prompt.
-- pine's control port is never allowed. `bypass` skips the prompt; outside runs and sub-agents cannot trigger it.
+- **Prompted automatically**: `localhost`, `*.localhost`, `*.local`, `*.internal`, and private IPs.
+- **Private-resolving DNS hostnames** (such as `*.ts.net`, `*.home.arpa`, or split-horizon intranet DNS): blocked by default. Allow specific hosts with an explicit `browser:local` permission rule (for example `dashboard.example-tailnet.ts.net:443` or `*.ts.net:443` with `allow` or `ask`, never a catch-all `*`) or by opening the URL yourself in the Pine app's browser bar.
+- **DNS rebinding guard**: even for allowed hostnames, the guard proxy resolves DNS first, checks every resolved IP against cloud metadata, pine's control port, and loopback (unless the hostname itself is loopback), and connects using the vetted IP directly.
+- Sub-requests (such as a WebSocket) to another local host fail until that address is allowed or opened once with `browser_navigate`.
+- Pine's control port and cloud metadata endpoints stay blocked. `bypass` skips prompts; outside runs and sub-agents can't prompt.
 
 ## Bundled: computer
 

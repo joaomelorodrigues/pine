@@ -473,19 +473,30 @@ the browser would send it to every address the page loads from. It cannot go beh
 `helperArgv()`, which has no network: like the browser server, what contains it is
 Chromium's own sandbox and the proxy.
 The browser has one exception, and it is the owner's: when an agent itself opens an address
-that is local by its own name (`localTarget` in `src/net.ts`), outside `bypass` link-local and cloud metadata
+that is local by its own name (`localTarget` in `src/net.ts`), or a DNS hostname matched by an
+explicit per-host or domain-scoped `browser:local` rule (`isExplicitBrowserLocalRule` in
+`src/permissions.ts`, such as `dashboard.example-tailnet.ts.net:443` or `*.ts.net:443` — never a
+catch-all `*`, `*:*`, or `*:443` wildcard), outside `bypass` link-local and cloud metadata
 addresses (`isMetadataHost`: `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`,
 `metadata.google.internal`, `metadata.goog`, `metadata`, `instance-data`) and pine's control
 port are hard-blocked. Next, ordered `permissions` rules for
-`("browser:local", local.key)` run (outside `bypass`, `deny` blocks, `allow` passes silently, `ask`
+`("browser:local", target.key)` run (outside `bypass`, `deny` blocks, `allow` passes silently, `ask`
 prompts even for loopback). Loopback hosts (`127.0.0.1`, `localhost`, `::1`, via
 `isLoopbackHost`) auto-allow in `auto` mode unless an `ask` or `deny` rule says otherwise; LAN
-and other private hosts ask once per `host:port` per conversation (with `persist` to save a
-`browser:local` rule) unless allowed by `permissions` or `bypass`. In `bypass`, all local targets
-auto-allow without blocking or prompting. Once allowed,
+and other private hosts (and `ask`-matched private DNS hostnames) ask once per `host:port` per
+conversation (with `persist` to save a `browser:local` rule) unless allowed by `permissions` or
+`bypass`. In `bypass`, local targets and explicitly matched private-DNS targets auto-allow
+without blocking or prompting. Once allowed — or when the owner types a local or
+private-resolving address into the Pine app's browser bar (`browserOpen`) —
 `AgentManager.allowLocal` writes the host and port into pine's home, where the guard reads it
-and no agent can write. Nothing a page reaches by itself is asked about, a run started from
-outside (`~u`) cannot ask, and a name that needs a lookup cannot be allowed.
+and no agent can write. In `mcp/browser.ts`, `vet()` ALWAYS resolves DNS first for every
+hostname (even owner-approved local/private names — never bypassing DNS), hard-blocks EVERY
+resolved IP against cloud metadata (`isMetadataHost`), pine's control port (`controlPort`,
+stamped by `browserSession`), and loopback/unspecified addresses (`isLoopbackHost` /
+`isUnspecifiedAddress`, unless the hostname itself is loopback), and `startGuardProxy()` connects
+strictly through the vetted/pinned resolved IP(s) with zero second DNS lookup so DNS rebinding
+cannot pivot to metadata, pine's control port, or loopback. Nothing a page reaches by itself is
+asked about, and a run started from outside (`~u`) cannot ask and gets no `localFile`.
 The owner's own browser (Chrome, Brave, Edge with pine's extension: `extension/`, `mcp/chrome.ts`,
 `src/chrome.ts`) is the one place where a browser of an agent's is not behind the guard, and it is the
 owner's decision: it is their browser, with their logins and their network, and they said the agent may

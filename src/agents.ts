@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import dns from "node:dns";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -55,8 +57,8 @@ import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, 
 import type { Bus, KeptQuestion, Kv, State, TaskStore } from "./store.ts";
 import { asksAtEnd, type Board, type BoardItem, type BoardProgress, type Boards, formatProgress, normalizeProgress, sameProgress, verdictOf } from "./boards.ts";
 import { cleanStalePiMcp, editJson, removeServer } from "./mcp-config.ts";
-import { fetchToFile, hostMatches, localTarget, normalizeHost } from "./net.ts";
-import { matchPermission, type PermissionRule, type PersistOffer, samePermissionRule, suggestBashTarget } from "./permissions.ts";
+import { fetchToFile, hostMatches, httpTarget, isLoopbackHost, isMetadataHost, isPrivateAddress, isUnspecifiedAddress, normalizeHost } from "./net.ts";
+import { isExplicitBrowserLocalRule, matchPermission, type PermissionRule, type PersistOffer, ruleMatches, samePermissionRule, suggestBashTarget } from "./permissions.ts";
 import { APP_LOOK, appInputTools, appTarget, computerSession } from "./computer.ts";
 import { browserInputTools } from "./browser-input.ts";
 import { plainFileTools, sandboxedFileTools, sandboxExec, sniffImage } from "./sandbox-fs.ts";
@@ -112,10 +114,10 @@ export const NO_MODEL = "No model yet: sign in to a provider (Settings > Models 
  * say. Only an owner's conversation has local addresses the owner allowed, and only there may the
  * browser be put on the owner's screen.
  */
-export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean, cacheDir?: string, downloadDir?: string): Record<string, unknown> =>
+export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean, cacheDir?: string, downloadDir?: string, controlPort?: number): Record<string, unknown> =>
 	owner
-		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome), cacheDir: cacheDir ?? null, downloadDir: downloadDir ?? null }
-		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: cacheDir ?? null, downloadDir: null };
+		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome), cacheDir: cacheDir ?? null, downloadDir: downloadDir ?? null, controlPort: controlPort ?? null }
+		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: cacheDir ?? null, downloadDir: null, controlPort: controlPort ?? null };
 
 export const subtaskReport = (res: TaskResult[], left: string[] = []): string => res.map((x, i) => `## Sub-task ${i + 1}: ${x.status}\n${x.status === "done" ? x.text : (x.error ?? "")}${left[i] ? `\n\n${left[i]}` : ""}`).join("\n\n");
 
@@ -1430,15 +1432,35 @@ export class AgentManager {
 
 	/**
 	 * The owner opens an address in a conversation's browser. One on this computer or the local
-	 * network is allowed for the conversation by that: the owner typed it into their own window,
-	 * which is the yes an agent's call would have to ask for. pine's control port stays closed.
+	 * network (including a private-resolving DNS hostname) is allowed for the conversation by that:
+	 * the owner typed it into their own window, which is the yes an agent's call would have to ask
+	 * for. Cloud metadata, loopback-via-non-loopback DNS, and pine's control port stay closed.
 	 */
 	async browserOpen(agentId: string, session: string, url: string): Promise<BrowserState> {
 		const perm = this.browserOf(agentId, session);
-		const local = localTarget(url);
-		if (local && this.cfg.http && local.port === this.cfg.http.port) return this.withVisited(perm, { ...(await this.views.state(perm)), error: `${local.key} is pine's own control port. It stays closed to the browser.` });
+		const target = httpTarget(url);
+		if (target?.metadata) return this.withVisited(perm, { ...(await this.views.state(perm)), error: `${target.key} is a link-local / cloud metadata address. It stays closed to the browser.` });
+		if (target?.local && this.cfg.http && target.port === this.cfg.http.port) return this.withVisited(perm, { ...(await this.views.state(perm)), error: `${target.key} is pine's own control port. It stays closed to the browser.` });
+		let allowPrivateHost = target?.local === true;
+		if (target && !target.local && !net.isIP(target.host)) {
+			const agent = this.cfg.agents[agentId];
+			const allRules = [...this.cfg.permissions, ...(agent?.permissions ?? [])];
+			const explicit = allRules.some((r) => isExplicitBrowserLocalRule(r) && ruleMatches(r, "browser:local", target.key));
+			const explicitEffect = explicit ? matchPermission(allRules, "browser:local", target.key) : undefined;
+			const resolved = await dns.promises.lookup(target.host, { all: true }).catch(() => []);
+			const hasPrivate = resolved.some((a) => isPrivateAddress(a.address));
+			if (hasPrivate) {
+				if (resolved.some((a) => isMetadataHost(a.address))) return this.withVisited(perm, { ...(await this.views.state(perm)), error: `${target.key} resolves to a link-local / cloud metadata address. It stays closed to the browser.` });
+				if (this.cfg.http && target.port === this.cfg.http.port) return this.withVisited(perm, { ...(await this.views.state(perm)), error: `${target.key} is pine's own control port. It stays closed to the browser.` });
+				if (resolved.some((a) => isLoopbackHost(a.address) || isUnspecifiedAddress(a.address))) return this.withVisited(perm, { ...(await this.views.state(perm)), error: `${target.key} resolves to a loopback address. It stays closed to the browser.` });
+				allowPrivateHost = true;
+			} else if (explicitEffect === "allow") {
+				if (this.cfg.http && target.port === this.cfg.http.port) return this.withVisited(perm, { ...(await this.views.state(perm)), error: `${target.key} is pine's own control port. It stays closed to the browser.` });
+				allowPrivateHost = true;
+			}
+		}
 		if (!this.views.has(perm) && !(await this.wakeBrowser(agentId, session))) return this.withVisited(perm, { open: false, tabs: [], current: 0, window: false, scale: 1, error: "This conversation has no browser. The agent has to have the browser of the web tools, and the conversation a first message." });
-		if (local) this.allowLocal(perm, local.key);
+		if (target && allowPrivateHost) this.allowLocal(perm, target.key);
 		this.stir(perm);
 		return this.withVisited(perm, await this.views.open(perm, url));
 	}
@@ -11784,7 +11806,7 @@ export class AgentManager {
 				// The browser of an owner's conversation learns which local addresses the owner allowed there,
 				// and may be put on the owner's screen. A run started from outside gets neither, whatever the options say.
 				// App control: the profile holds this server only where the session may have it; here it learns where its helper is kept.
-				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id)) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
+				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id), this.cfg.http?.port) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
 				pi.registerMcpServer(name, toPiMcp(name, server, extra, { acp }));
 			}
 
@@ -12314,19 +12336,22 @@ export class AgentManager {
 					if (!profile.leaf) await this.views.embed(live.perm, Date.now() < this.embedUntil);
 				}
 				const allRules = [...cfg.permissions, ...agent.permissions];
-				const local = browser && !browser.allowPrivate && live.trust === "owner" ? localTarget(input.url) : undefined;
-				if (local && !listed(browser!.denyHosts, local.host) && (!browser!.allowHosts?.length || listed(browser!.allowHosts, local.host))) {
+				const target = browser && !browser.allowPrivate && live.trust === "owner" ? httpTarget(input.url) : undefined;
+				const explicitPrivateDns = target && !target.local && !net.isIP(target.host)
+					? allRules.some((r) => isExplicitBrowserLocalRule(r) && ruleMatches(r, "browser:local", target.key))
+					: false;
+				if (target && (target.local || explicitPrivateDns) && !listed(browser!.denyHosts, target.host) && (!browser!.allowHosts?.length || listed(browser!.allowHosts, target.host))) {
 					if (mode !== "bypass") {
-						if (local.metadata) return { block: true, reason: `${local.key} is a link-local / cloud metadata address. It stays closed to the browser; do not ask for it.` };
-						if (cfg.http && local.port === cfg.http.port) return { block: true, reason: `${local.key} is pine's own control port. It stays closed to the browser; do not ask for it.` };
+						if (target.metadata) return { block: true, reason: `${target.key} is a link-local / cloud metadata address. It stays closed to the browser; do not ask for it.` };
+						if (cfg.http && target.port === cfg.http.port) return { block: true, reason: `${target.key} is pine's own control port. It stays closed to the browser; do not ask for it.` };
 					}
-					const localEffect = matchPermission(allRules, "browser:local", local.key);
-					if (mode !== "bypass" && localEffect === "deny") return { block: true, reason: `not allowed by permission rules: browser cannot open ${local.key}.` };
-					if (!this.grants.get(sessionId)?.local.includes(local.key)) {
-						const autoAllow = mode === "bypass" || localEffect === "allow" || (local.loopback && mode === "auto" && localEffect !== "ask");
+					const localEffect = matchPermission(allRules, "browser:local", target.key);
+					if (mode !== "bypass" && localEffect === "deny") return { block: true, reason: `not allowed by permission rules: browser cannot open ${target.key}.` };
+					if (!this.grants.get(sessionId)?.local.includes(target.key)) {
+						const autoAllow = mode === "bypass" || localEffect === "allow" || (target.loopback && mode === "auto" && localEffect !== "ask");
 						if (!autoAllow) {
-							if (lone) return { block: true, reason: `The browser cannot open ${local.key}: it is on this computer or the local network. ${SUBAGENT_CANNOT_ASK}` };
-							const persist: PersistOffer = { action: "browser:local", target: local.key, label: local.key };
+							if (lone) return { block: true, reason: `The browser cannot open ${target.key}: it is on this computer or the local network. ${SUBAGENT_CANNOT_ASK}` };
+							const persist: PersistOffer = { action: "browser:local", target: target.key, label: target.key };
 							const decision = await this.askApproval(
 								agent,
 								live,
@@ -12336,25 +12361,25 @@ export class AgentManager {
 									task: run.task.id,
 									root: run.task.meta.root ?? run.task.id,
 									tool,
-									summary: `open ${truncate(String(input.url), 300)} in the browser\n${local.key} is on this computer or your local network`,
+									summary: `open ${truncate(String(input.url), 300)} in the browser\n${target.key} is on this computer or your local network`,
 									details: {
 										headline: `Open local address in browser`,
 										facts: [
 											{ label: "URL", value: truncate(String(input.url), 300), mono: true },
-											{ label: "Host", value: `${local.key} (this computer or local network)`, mono: true },
+											{ label: "Host", value: `${target.key} (this computer or local network)`, mono: true },
 										],
 									},
 									holds: "this address in this conversation",
 									persist,
-									why: `the browser normally cannot reach local network addresses; a yes lets it open ${local.key} for this conversation`,
+									why: `the browser normally cannot reach local network addresses; a yes lets it open ${target.key} for this conversation`,
 								},
 								ctx?.signal,
 							);
-							if (!decision.allow) return { block: true, reason: `not approved (${decision.by}). The browser cannot open ${local.key}. Do not retry; tell the user what you wanted to look at and why.` };
+							if (!decision.allow) return { block: true, reason: `not approved (${decision.by}). The browser cannot open ${target.key}. Do not retry; tell the user what you wanted to look at and why.` };
 							if (decision.persist) this.addPermissionRule(agent.id, { action: persist.action, target: persist.target, effect: "allow" });
 							answeredCall = true;
 						}
-						this.allowLocal(sessionId, local.key);
+						this.allowLocal(sessionId, target.key);
 					}
 				}
 
