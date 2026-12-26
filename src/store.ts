@@ -26,6 +26,7 @@ CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status, id);
 CREATE INDEX IF NOT EXISTS tasks_agent_session ON tasks(agent, session, id);
 CREATE INDEX IF NOT EXISTS tasks_messages ON tasks(agent, session, id)
   WHERE parent IS NULL AND (kind = 'prompt' OR (kind = 'event' AND reply IS NOT NULL));
+CREATE INDEX IF NOT EXISTS tasks_peer_messages ON tasks(agent, session, id) WHERE parent IS NULL AND kind = 'delegate';
 CREATE INDEX IF NOT EXISTS tasks_parent ON tasks(parent);
 CREATE TABLE IF NOT EXISTS questions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, task INTEGER NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open',
@@ -421,7 +422,9 @@ export type QuestionState = "open" | "answered" | "cancelled";
  * whatever else it says. A turn a schedule or an event started is none, nor one marked by outside
  * content (`meta.tainted`), nor the answer to one other question (`meta.answers`). Derived, not stored: a message taken back with undo answers nothing.
  */
-const ANSWERED_BY_MESSAGE = `EXISTS (SELECT 1 FROM tasks a JOIN tasks m ON m.agent = a.agent AND m.session = a.session AND m.id > a.id WHERE a.id = q.task AND m.parent IS NULL AND json_extract(m.meta, '$.trust') = 'owner' AND json_extract(m.meta, '$.tainted') IS NULL AND json_extract(m.meta, '$.answers') IS NULL AND (m.kind = 'prompt' OR (m.kind = 'event' AND m.reply IS NOT NULL)) AND (json_extract(m.meta, '$.steered') IS NULL OR m.created >= q.created))`;
+const answeredBy = (message: string) => `EXISTS (SELECT 1 FROM tasks a JOIN tasks m ON m.agent = a.agent AND m.session = a.session AND m.id > a.id WHERE a.id = q.task AND m.parent IS NULL AND json_extract(m.meta, '$.trust') = 'owner' AND json_extract(m.meta, '$.tainted') IS NULL AND json_extract(m.meta, '$.answers') IS NULL AND ${message} AND (json_extract(m.meta, '$.steered') IS NULL OR m.created >= q.created))`;
+// Two lookups, each with a partial index of its own (`tasks_messages`, `tasks_peer_messages`): an OR over both would use neither.
+const ANSWERED_BY_MESSAGE = `(${answeredBy("(m.kind = 'prompt' OR (m.kind = 'event' AND m.reply IS NOT NULL))")} OR ${answeredBy("m.kind = 'delegate' AND json_extract(m.meta, '$.peerDirect') = 1")})`;
 
 /** An explicitly-answered question whose answering task was removed (withdrawn or undone); if redo puts that task back, it is answered again. */
 const ANSWER_GONE = "q.state = 'answered' AND q.message IS NOT NULL AND q.message NOT IN (SELECT id FROM tasks)";

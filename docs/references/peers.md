@@ -107,6 +107,10 @@ agent's workspace (Files, Changes, Browser, and Agent details) over `/peers/prox
 keeping the local folder/worktree picker disabled. Transcripts are saved under `data/peers/chats/`
 and pruned after `cleanup.conversationDays`.
 
+What the remote agent asks with `question` is a card above the input there too, when both computers are
+paired as `owner`. The question is open on both: a message of yours from either one answers it. Work a
+peer's agent hands on by itself (`delegate`) answers nothing.
+
 ## CLI (`pine peer`)
 
 | Command | What it does |

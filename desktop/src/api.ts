@@ -1701,6 +1701,9 @@ export interface DirectPeerMessage {
 	role: "user" | "assistant" | "error";
 	text: string;
 	files?: string[];
+	/** What the turn asked the owner, and the peer's task that did. */
+	asked?: AskedQuestion[];
+	task?: number;
 	ts: number;
 }
 

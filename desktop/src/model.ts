@@ -3461,7 +3461,9 @@ export class Store extends Model {
 				out.push({ id: uid(), v: 1, t: "note", tone: "bad", text: m.text });
 			} else {
 				const text = m.files?.length ? `${m.text}\n\n${m.files.map((f) => `\`${f}\``).join(" · ")}` : m.text;
-				out.push({ id: uid(), v: 1, t: "answer", task: 0, agent: target, text, live: false, at: m.ts });
+				if (m.asked?.length && m.task !== undefined) out.push({ id: uid(), v: 1, t: "questions", task: m.task, agent: target, asked: [...m.asked] });
+				// A turn that ended on its questions said nothing besides them.
+				if (text || !m.asked?.length) out.push({ id: uid(), v: 1, t: "answer", task: 0, agent: target, text, live: false, at: m.ts });
 			}
 		}
 		return out;
@@ -3552,8 +3554,15 @@ export class Store extends Model {
 			tab.items.push({ id: uid(), v: 1, t: "note", tone: "bad", text: reply.text });
 		} else {
 			const replyText = reply.files?.length ? `${reply.text}\n\n${reply.files.map((f) => `\`${f}\``).join(" · ")}` : reply.text;
-			const streamed = tab.said?.item;
-			if (streamed && tab.items.includes(streamed)) {
+			const { asked, task } = reply;
+			// Asked live already, unless the peer's events did not come through.
+			if (asked?.length && task !== undefined && !tab.items.some((it) => it.t === "questions" && it.task === task)) asked.forEach((q, at) => this.noteAsked(tab, task, { ...q, at }));
+			// What the agent wrote before it asked stands above its questions already.
+			const before = asked?.length ? tab.items.slice(tab.items.findLastIndex((it) => it.t === "user") + 1) : [];
+			const streamed = tab.said?.item ?? before.findLast((it): it is Of<"answer"> => it.t === "answer" && it.text.trim() === reply.text.trim());
+			if (asked?.length && !replyText) {
+				// Its questions are all it said.
+			} else if (streamed && tab.items.includes(streamed)) {
 				streamed.text = replyText;
 				streamed.live = false;
 				streamed.at = reply.ts;
@@ -4588,6 +4597,7 @@ export class Store extends Model {
 			if (t.kind === "peer-chat") {
 				const key = `${t.agent}:${t.session}`;
 				if (t.busy) raiseSession(key, "working");
+				if (this.openQuestions(t)) raiseSession(key, "waits");
 				if (t.unread) raiseSession(key, "unread");
 				continue;
 			}
@@ -8771,11 +8781,7 @@ export class Store extends Model {
 	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false): Promise<void> {
 		if (tab.starting) return;
 		this.keepTab(tab);
-		if (tab.kind === "peer-chat") {
-			await this.sendPeerChat(tab, raw);
-			return;
-		}
-		if (!alone) raw = tab.takePaths(raw);
+		if (!alone && tab.kind !== "peer-chat") raw = tab.takePaths(raw);
 		const typed0 = raw.trim();
 		const qState = alone ? undefined : this.activeQuestionDraft(tab);
 		const answeredText = qState
@@ -8788,6 +8794,11 @@ export class Store extends Model {
 					typed0,
 				)
 			: typed0;
+		if (tab.kind === "peer-chat") {
+			if (qState) tab.questionDraft = undefined;
+			await this.sendPeerChat(tab, answeredText);
+			return;
+		}
 		const pins = alone ? [] : tab.design.pins;
 		const activeSelection = !alone && tab.design.open ? tab.design.selection : undefined;
 		const designBlock = !alone && pins.length ? formatDesignPinsForPrompt(pins) : "";
@@ -9895,7 +9906,8 @@ export class Store extends Model {
 	private openQCache = new WeakMap<Tab, { v: number; value: Of<"questions"> | undefined }>();
 
 	openQuestions(tab: Tab): Of<"questions"> | undefined {
-		if (tab.kind !== "chat" || !tab.roots.size) return undefined;
+		// A message to a peer waits until its turn is over: what that turn asked is answered then, not during it.
+		if (tab.kind === "peer-chat" ? tab.busy : tab.kind !== "chat" || !tab.roots.size) return undefined;
 		const cached = this.openQCache.get(tab);
 		if (cached && cached.v === tab.v) return cached.value;
 		const value = this.computeOpenQuestions(tab);
@@ -9934,7 +9946,8 @@ export class Store extends Model {
 		}
 		let latestRoot = -Infinity;
 		for (const id of tab.roots) if (!steered?.has(id) && id > latestRoot) latestRoot = id;
-		if (item.task !== latestRoot) return undefined;
+		// A peer chat holds the owner's turns alone, each begun by a message of theirs: the check above has settled it.
+		if (tab.kind !== "peer-chat" && item.task !== latestRoot) return undefined;
 		const open: AskedQuestion[] = [];
 		let definedCount = 0;
 		for (const q of item.asked) {
@@ -10210,7 +10223,7 @@ export class Store extends Model {
 			const kind: "approval" | "token" | "choice" = isPick(item.req) ? "choice" : item.req.inputs?.length ? "token" : "approval";
 			out.push({ id: item.req.id, kind, item });
 		}
-		if (tab.kind === "chat") {
+		if (tab.kind === "chat" || tab.kind === "peer-chat") {
 			const open = this.openQuestions(tab);
 			if (open) out.push({ id: "questions", kind: "questions", item: open });
 		}

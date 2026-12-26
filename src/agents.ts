@@ -64,7 +64,7 @@ import { APP_LOOK, appInputTools, appTarget, computerSession } from "./computer.
 import { browserInputTools } from "./browser-input.ts";
 import { plainFileTools, sandboxedFileTools, sandboxExec, sniffImage } from "./sandbox-fs.ts";
 import { type HandedFile, handedText, placeFiles } from "./handover.ts";
-import type { IncomingDelegateCall, PeerManager } from "./peers.ts";
+import type { IncomingDelegateCall, IncomingDelegateResult, PeerManager } from "./peers.ts";
 import { extractShareMediaRefsFromText, type GuestSnapshot, MAX_HOT_ROOM_AGENTS, MAX_SHARE_MEDIA_BYTES, type ShareManager, sniffShareMedia } from "./shares.ts";
 import type { RemoteShareManager } from "./remote-shares.ts";
 import { type ChatParticipantMeta, formatHotRoomInstruction, matchMentionedRoomAgents, type PromptTarget, type RoomAgentInfo } from "./live-links.ts";
@@ -808,6 +808,8 @@ export interface SubmitOptions {
 	from?: { agent: string; session: string; label?: string };
 	/** See TaskMeta.peerFrom: remote peer name when delegated from a peer. */
 	peerFrom?: string;
+	/** See TaskMeta.peerDirect. */
+	peerDirect?: boolean;
 	/** Isolated guest-agent turn started over a `Share agent` live reference (`~u`, zero tools, strict privacy wall). */
 	guestShare?: true;
 	/** Plain owner message in a shared chat room: owning agent may silently NO_REPLY without showing a Working spinner until it speaks. */
@@ -2441,7 +2443,7 @@ export class AgentManager {
 			}
 		}
 		// A message of the owner's own answers what is open in the conversation (`TaskStore.questions`): every client is told.
-		const answering = trust === "owner" && !ephemeral && !o.parent && !o.tainted && o.answers === undefined && (kind === "prompt" || (kind === "event" && o.reply)) ? this.openQuestions(agent.id, session) : [];
+		const answering = trust === "owner" && !ephemeral && !o.parent && !o.tainted && o.answers === undefined && (kind === "prompt" || (kind === "event" && o.reply) || (kind === "delegate" && o.peerDirect)) ? this.openQuestions(agent.id, session) : [];
 		const told = (message: number) => {
 			for (const turn of answering) for (const q of turn.asked) this.bus.publish("question/answered", { id: q.id, agent: turn.agent, session: turn.session, task: turn.task, at: q.at, by: "message", message }, { source: "questions" });
 		};
@@ -2572,6 +2574,7 @@ export class AgentManager {
 				thinking: o.leaf ? o.thinking : undefined,
 				...(o.from ? { from: o.from } : {}),
 				...(o.peerFrom ? { peerFrom: o.peerFrom } : {}),
+				...(o.peerFrom && o.peerDirect ? { peerDirect: true as const } : {}),
 				...(o.guestShare ? { guestShare: true as const } : {}),
 				...(o.ambient ? { ambient: true } : {}),
 				...(o.directMention ? { directMention: true } : {}),
@@ -10564,7 +10567,7 @@ export class AgentManager {
 	 * Enforces `peer.approval` ("ask" vs "auto"), `checked.trust` ("untrusted" -> `~u` sandbox),
 	 * sandboxed file handover via `placeFiles` (Rule 15), and collects any `give_files` returned.
 	 */
-	async runPeerDelegate(call: IncomingDelegateCall): Promise<{ answer: string; files?: HandedFile[]; session?: string }> {
+	async runPeerDelegate(call: IncomingDelegateCall): Promise<IncomingDelegateResult> {
 		const { peer, checked, signal } = call;
 		const targetAgent = this.cfg.agents[checked.agent];
 		if (!targetAgent) throw new PeerError("forbidden", `agent "${checked.agent}" is not available`);
@@ -10624,6 +10627,7 @@ export class AgentManager {
 			trust: checked.trust,
 			tainted: checked.trust === "untrusted" ? `peer ${peer.name}` : undefined,
 			peerFrom: peer.name,
+			peerDirect: checked.direct,
 			label: truncate(`${peer.name}: ${checked.task}`, 80),
 		});
 
@@ -10635,7 +10639,9 @@ export class AgentManager {
 			const res = await this.wait(task.id);
 			const outFiles = peer.files ? (this.peerOutgoingFiles.get(task.id) ?? []) : [];
 			if (res.status !== "done") throw new PeerError(res.status === "cancelled" ? "denied" : "internal", res.error ?? `task ended with status ${res.status}`);
-			return { answer: res.text || "(empty answer)", ...(outFiles.length ? { files: outFiles } : {}), session: baseKey };
+			// The owner sees and answers there what the turn asked, as they would here.
+			const asked = checked.direct ? (this.tasks.get(task.id)?.meta.asked ?? []) : [];
+			return { answer: res.text || (asked.length ? "" : "(empty answer)"), ...(outFiles.length ? { files: outFiles } : {}), session: baseKey, ...(asked.length ? { task: task.id, asked } : {}) };
 		} finally {
 			signal.removeEventListener("abort", onAbort);
 			this.peerOutgoingFiles.delete(task.id);
