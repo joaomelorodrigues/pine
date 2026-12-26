@@ -62,6 +62,29 @@ export function buildRegenerateTitlePrompt(messages: readonly string[], avoid: r
 export const titleDue = (messages: number, was?: StoredTitle): boolean =>
 	messages > 0 && (!was || (!was.text && !was.pending && !was.avoid?.length && messages < 2));
 
+const TRIVIAL_GREETING =
+	/^(?:hi|hey|hello|yo|sup|hiya|howdy|heya|hola|bonjour|salut|coucou|hallo|moin|servus|oi|ol[aá]|ciao|aloha|ping|test|testing|ok|okay|k|yes|no|yep|nope|sure|thanks|thank you|thx|ty|cool|nice|great|good (?:morning|afternoon|evening|night)|(?:hi|hey|hello) (?:there|pine|again|everyone)|how are you|what'?s up|are you there|guten (?:morgen|tag|abend)|bom dia|boa (?:tarde|noite)|buenos d[ií]as|buenas (?:tardes|noches)|你好|您好|早上好|晚上好|こんにちは|こんばんは|おはよう|안녕하세요)[!?.…,\s]*$/iu;
+const CJK_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+/**
+ * Whether an owner prompt carries enough subject matter to ask for a conversation title.
+ * Short greetings and single-word check-ins defer titling until a real topic arrives, so
+ * conversations don't burn their one-shot title on "Greeting" or pester with a toast after "hi".
+ */
+export function hasTitleSubstance(text: string, hasAttachments = false): boolean {
+	if (hasAttachments) return true;
+	const clean = text.replace(/\s+/g, " ").trim();
+	if (!clean) return false;
+	if (/https?:\/\/\S+/i.test(clean)) return true;
+	if (TRIVIAL_GREETING.test(clean)) return false;
+	if (CJK_SCRIPT.test(clean)) {
+		const core = clean.replace(/[\p{P}\p{S}\s]+/gu, "");
+		return core.length >= 6;
+	}
+	const words = clean.split(" ").filter(Boolean);
+	return words.length >= 2 || clean.length >= 24;
+}
+
 interface FenceState {
 	char: "`" | "~" | "";
 	len: number;

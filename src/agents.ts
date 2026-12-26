@@ -91,7 +91,8 @@ import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat
 import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolveGitHubToken } from "./github.ts";
 import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllowed, redoMessage, restoreAttachments, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
 import { maybeSilent, silent } from "./silent.ts";
-import { buildRegenerateTitlePrompt, CHAT_TITLE_NOTE, createReplyStreamFilter, fallbackReplySuggestion, normalizeChatTitle, splitReplySuggestion, type StoredTitle, titleDue } from "./reply-suggest.ts";
+import { buildRegenerateTitlePrompt, CHAT_TITLE_NOTE, createReplyStreamFilter, fallbackReplySuggestion, hasTitleSubstance, normalizeChatTitle, splitReplySuggestion, type StoredTitle, titleDue } from "./reply-suggest.ts";
+import { attachedFiles } from "./attached.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun, stopText as acpStopText } from "./acp.ts";
 import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
 import { type Quota, Quotas } from "./quota.ts";
@@ -5299,29 +5300,11 @@ export class AgentManager {
 		const messages = this.tasks.ownerMessages(agentId, key);
 		if (!messages.length) throw new Error("this conversation has no messages to title yet");
 
-		// Prefer the conversation's own model if it is a direct/local model; fall back to another configured non-ACP model.
-		const candidates = [this.sessionModel(agentId, key), agent.model, this.cfg.defaults.model].filter((x): x is string => Boolean(x));
-		let chosenRef: string | undefined;
-		let chosenModel: any;
-		const tryRef = (ref: string): boolean => {
-			if (ref.startsWith(ACP_PREFIX)) return false;
-			try {
-				const m = this.resolveModel(ref);
-				if (m && !String(m.provider).startsWith(ACP_PREFIX)) {
-					chosenRef = ref;
-					chosenModel = m;
-					return true;
-				}
-			} catch {}
-			return false;
-		};
-		for (const ref of candidates) if (tryRef(ref)) break;
-		if (!chosenModel) {
-			for (const ref of await this.availableModels()) if (tryRef(ref)) break;
-		}
-		if (!chosenModel) {
-			throw new Error("Regenerating a title on demand requires a direct API or local model; ACP agents write titles at the end of their turns.");
-		}
+		// Always use the exact model the session agent runs on (override -> agent -> default), including ACP via one-shot `completeSimple`.
+		await this.ensureModelsFresh();
+		const own = this.sessionModel(agentId, key);
+		const chosenRef = own ?? agent.model ?? this.cfg.defaults.model;
+		const chosenModel = own ? this.resolveModel(own) : this.modelFor(agent);
 
 		const stored = this.kv.get<StoredTitle>(`title:${agentId}:${key}`);
 		const currentVisible = this.nameOf(agentId, key) ?? stored?.text ?? this.tasks.sessionTopicOf(agentId, key);
@@ -5386,7 +5369,7 @@ export class AgentManager {
 				return `${base} · branch${num}`;
 			}
 		}
-		if (session === "main" || AUTO_SESSION.test(session)) return this.tasks.sessionTopicOf(agentId, session);
+		if (session === "main" || AUTO_SESSION.test(session)) return this.chatTitleOf(agentId, session) ?? this.tasks.sessionTopicOf(agentId, session);
 		return undefined;
 	}
 
@@ -7750,7 +7733,15 @@ export class AgentManager {
 				(live.key === "main" || AUTO_SESSION.test(live.key)) &&
 				!this.nameOf(agent.id, live.key);
 			const storedTitle = canTitle ? this.kv.get<StoredTitle>(`title:${agent.id}:${live.key}`) : undefined;
-			const wantTitle = canTitle && titleDue(this.tasks.ownerMessageCount(agent.id, live.key), storedTitle);
+			const titleMsgCount = canTitle ? this.tasks.ownerMessageCount(agent.id, live.key) : 0;
+			let wantTitle = canTitle && titleDue(titleMsgCount, storedTitle);
+			if (wantTitle) {
+				const hasFiles = Boolean(task.meta.images?.length) || attachedFiles(task.prompt).length > 0;
+				const ownText = typeof task.meta.body === "string" && (!task.meta.quotes?.length || task.meta.body.trim()) ? task.meta.body : task.prompt;
+				wantTitle =
+					hasTitleSubstance(stripPromptSuffixes(ownText), hasFiles) ||
+					(titleMsgCount > 1 && this.tasks.ownerMessages(agent.id, live.key).some((m) => hasTitleSubstance(m)));
+			}
 			// For the owner's undo: where the conversation stands before this task, and what it may do there (src/undo.ts).
 			if (live.trust === "owner" && !live.ephemeral) {
 				const allowed = readAllowed(this.kv.get(`allowed:${live.perm}`));
