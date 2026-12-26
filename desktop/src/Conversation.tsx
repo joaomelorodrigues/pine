@@ -281,7 +281,11 @@ type WorkItem = Extract<Item, { t: "work" }>;
 /** Keep spoken updates between the groups of calls they describe. Compact and nested silent runs keep one disclosure. */
 function Work({ item, tab, single }: { item: WorkItem; tab: Tab; single?: boolean }) {
 	const mode = useSyncExternalStore(store.subscribe, () => store.toolCalls);
-	const where: Where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined };
+	const where: Where = {
+		agent: tab.agent,
+		session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined,
+		localFiles: tab.kind === "chat" ? true : undefined,
+	};
 	if (single || mode === "compact" || !item.parts.some((part) => part.p === "words" && part.text.trim()))
 		return <WorkGroup item={item} parts={item.parts} done={item.done} mode={mode} where={where} />;
 	const groups = runs(item.parts, 0);
@@ -374,7 +378,11 @@ function SilentEventGroupRow({ group, tab }: { group: SilentEventGroup; tab: Tab
 	const detail = toolSummary || formatted.summary;
 	const countText = `${plural(group.runs.length, "run")}${group.running ? " so far" : ""}`;
 	const headline = [countText, formatted.title, detail].filter(Boolean).join(" · ");
-	const where: Where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined };
+	const where: Where = {
+		agent: tab.agent,
+		session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined,
+		localFiles: tab.kind === "chat" ? true : undefined,
+	};
 
 	const activeRun = group.running ? group.runs.at(-1) : undefined;
 	const activeParts = activeRun?.work?.parts ?? [];
@@ -1199,7 +1207,11 @@ function UndoNote({ item }: { item: Extract<Item, { t: "note" }> }) {
  * outside the conversation history, with live streaming, cancel, copy, and dismiss controls.
  */
 function BtwCard({ item, tab }: { item: Extract<Item, { t: "btw" }>; tab: Tab }) {
-	const where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined };
+	const where: Where = {
+		agent: tab.agent,
+		session: tab.kind === "chat" ? tab.session : undefined,
+		localFiles: tab.kind === "chat" ? true : undefined,
+	};
 	return (
 		<Card size="sm" data-item="btw" data-state={item.live ? "live" : item.error ? "error" : "done"}>
 			<CardHeader>
@@ -1286,7 +1298,7 @@ function CompactionRow({ item, tab }: { item: Extract<Item, { t: "compact" }>; t
 				<TraceCollapsibleContent>
 					{item.summary ? (
 						<div data-part="compact-summary" className="select-text">
-							<Markdown text={formatCompactionSummary(item.summary)} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} />
+							<Markdown text={formatCompactionSummary(item.summary)} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined, localFiles: tab.kind === "chat" ? true : undefined }} />
 						</div>
 					) : loading ? (
 						<div className="flex flex-col gap-2 py-1">
@@ -1424,9 +1436,10 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const responder = item.responder;
 			const isRemoteBot = responder?.kind === "remote-agent";
 			const isOtherLocalBot = responder?.kind === "local-agent";
-			const where = {
+			const where: Where = {
 				agent: isOtherLocalBot ? (responder.agentId ?? responder.name) : item.agent,
 				session: isOtherLocalBot ? undefined : tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined,
+				localFiles: tab.kind === "chat" && !isRemoteBot && !isOtherLocalBot ? true : undefined,
 			};
 			const ownAgentInfo = store.agent(isOtherLocalBot ? (responder.agentId ?? responder.name) : item.agent);
 			const showBotHeader = Boolean(responder || isRoom);

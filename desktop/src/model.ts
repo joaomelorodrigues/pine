@@ -27,6 +27,7 @@ import { cleanEnvSidebar, cleanFavorites, isChangesRange, isCodeView, isNonChatT
 import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { attachedFiles } from "../../src/attached.ts";
+import { safeLocalFilePath } from "./markdown-clean.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
 import { isUntrustedSession, MAX_REFERENCES, parseReferenceUrls, referenceUrl, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
 import { type DesignPin, type DesignScope, type DesignSelection, type DesignState, type DesignTouch, EMPTY_DESIGN, formatDesignPinsForPrompt, MAX_DESIGN_CHIPS, sanitizeDesignState, type SentDesignChip, stripDesignRefsNote } from "../../src/design.ts";
@@ -2025,6 +2026,25 @@ export class Store extends Model {
 		if (how === "outside" || !tab || (how === "click" && localAddress(url))) return void bridge.open(url);
 		if (this.active !== tab) this.activate(tab);
 		void this.showInBrowser(tab, url);
+	}
+
+	/**
+	 * Opens a validated workspace-relative file link from an owner chat answer in the
+	 * conversation's side-panel Files view, bringing the conversation and CodePanel into view.
+	 */
+	openCodeFile(agent: string, session: string | undefined, file: string): void {
+		const clean = safeLocalFilePath(file);
+		const tab = clean ? this.answerTab(agent, session) : undefined;
+		if (!tab || !clean) return;
+		if (this.active !== tab) this.activate(tab);
+		else if (this.designFullscreen) this.setDesignFullscreen(false);
+		this.pendingCodeViews.delete(tab.key);
+		this.setCodeFile(tab.key, clean);
+		tab.codeTick++;
+		tab.touch();
+		this.setCodeView("files");
+		if (!this.shown("code")) this.open("code");
+		this.touch();
 	}
 
 	/** The open tab of an answer's conversation, if there is one. */

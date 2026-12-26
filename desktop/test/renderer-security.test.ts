@@ -12,7 +12,7 @@ import rehypeSanitize from "rehype-sanitize";
 import { DESIGN_CSP, pageCsp, pagePermits, VIEW_CSP } from "../electron/daemon.ts";
 import { cleanShareFileName, isShareUrl, MAX_SHARE_FILE_BYTES, MAX_SHARE_FILES, validateSharePayload } from "../electron/share.ts";
 import { MERMAID_SECURITY_CONFIG, prepareMermaidSource, sanitizeMermaidSvg } from "../src/lib/mermaid-safe.ts";
-import { CLEAN } from "../src/markdown-clean.ts";
+import { CLEAN, safeLocalFilePath } from "../src/markdown-clean.ts";
 import { questionMediaKind, safeQuestionMediaPath } from "../src/questions.ts";
 import { viewStateOf } from "../src/view-state.ts";
 import { World } from "../src/view-world.ts";
@@ -264,4 +264,85 @@ test("safeQuestionMediaPath & questionMediaKind allow local image/video/audio pa
 		assert.equal(safeQuestionMediaPath(bad), undefined, `must reject ${JSON.stringify(bad)}`);
 		assert.equal(questionMediaKind(bad), undefined, `kind must reject ${JSON.stringify(bad)}`);
 	}
+});
+
+test("safeLocalFilePath allows workspace-relative file links and rejects URLs, traversal, absolute paths, and unsafe schemes", () => {
+	assert.equal(safeLocalFilePath("exports/left.3mf"), "exports/left.3mf");
+	assert.equal(safeLocalFilePath("./exports/left.3mf"), "exports/left.3mf");
+	assert.equal(safeLocalFilePath("./a/./b/model.3mf"), "a/b/model.3mf");
+	assert.equal(safeLocalFilePath("exports/left%20badge.3mf"), "exports/left badge.3mf");
+	assert.equal(safeLocalFilePath("exports/left badge.3mf"), "exports/left badge.3mf");
+	assert.equal(safeLocalFilePath("README.md"), "README.md");
+	assert.equal(safeLocalFilePath("Makefile"), "Makefile");
+	assert.equal(safeLocalFilePath("src/app.ts#L42"), "src/app.ts");
+	assert.equal(safeLocalFilePath("exports/a..b.3mf"), "exports/a..b.3mf");
+	assert.equal(safeLocalFilePath("exports/.env.example"), "exports/.env.example");
+
+	for (const bad of [
+		"",
+		"   ",
+		"#section",
+		".",
+		"./",
+		"exports/",
+		"exports//left.3mf",
+		"https://example.com/a.3mf",
+		"http://127.0.0.1:8080/a.3mf",
+		"//evil.example/a.3mf",
+		"file:///etc/passwd",
+		"file://localhost/etc/passwd",
+		"javascript:alert(1)",
+		"java%73cript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"mailto:test@example.com",
+		"vbscript:msgbox(1)",
+		"/etc/passwd",
+		"/Users/dev/secret.txt",
+		"%2fetc%2fpasswd",
+		"C:\\Windows\\win.ini",
+		"C:/Windows/win.ini",
+		"\\\\server\\share\\file.3mf",
+		"exports\\left.3mf",
+		"exports/a%5cb.3mf",
+		"../secret.txt",
+		"exports/../../etc/passwd",
+		"exports/%2e%2e/secret.txt",
+		"%2e%2e%2fsecret.txt",
+		"./../secret.txt",
+		"~",
+		"~/Desktop/secret.txt",
+		"exports/left.3mf?x=1",
+		"exports/left.3mf%3fx=1",
+		"exports/left\x00.3mf",
+		"exports/left%00.3mf",
+		"exports/left\n.3mf",
+		"exports/%ZZ.3mf",
+		"__pine_share__/ws-abc.png",
+	]) {
+		assert.equal(safeLocalFilePath(bad), undefined, `must reject ${JSON.stringify(bad)}`);
+	}
+
+	// CLEAN strips file: and data: links while preserving relative paths for Link validation.
+	const sanitize = rehypeSanitize(CLEAN) as (tree: HastNode) => HastNode;
+	const out = sanitize({
+		type: "root",
+		children: [
+			{ type: "element", tagName: "a", properties: { href: "file:///etc/passwd" }, children: [{ type: "text", value: "file" }] },
+			{ type: "element", tagName: "a", properties: { href: "data:text/html,hi" }, children: [{ type: "text", value: "data" }] },
+			{ type: "element", tagName: "a", properties: { href: "exports/left.3mf" }, children: [{ type: "text", value: "badge" }] },
+		],
+	});
+	const hrefs = (out.children ?? []).map((n) => n.properties?.href);
+	assert.deepEqual(hrefs, [undefined, undefined, "exports/left.3mf"]);
+
+	// Markdown gates local file links strictly to owner chats (never guest/shared views or OS openPath).
+	const mdSrc = fs.readFileSync(path.join(root, "src/markdown.tsx"), "utf8");
+	assert.match(mdSrc, /where\?\.localFiles && where\.agent && where\.session && !where\.shareId && !where\.guestShare \? safeLocalFilePath\(url\)/);
+	assert.match(mdSrc, /store\.openCodeFile\(where\.agent, where\.session, file\)/);
+	assert.doesNotMatch(mdSrc, /openPath/);
+
+	const liveShareSrc = fs.readFileSync(path.join(root, "src/LiveShareTab.tsx"), "utf8");
+	assert.doesNotMatch(liveShareSrc, /localFiles/);
+	const guestSrc = fs.readFileSync(path.join(root, "src/GuestConversation.tsx"), "utf8");
+	assert.doesNotMatch(guestSrc, /localFiles/);
 });

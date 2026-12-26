@@ -679,8 +679,8 @@ export function FileView({ source, at, file, close, markdownMode }: {
 	const markdownFile = isMarkdownFile(file);
 	const localMode = useState<MarkdownMode>("preview");
 	const [mode, setMode] = markdownMode ?? localMode;
-	// By its name a picture, a video or a sound, unless it turned out to be text or to hold a secret.
-	const kind = disk.data && (disk.data.secret || !disk.data.binary) ? undefined : mediaKind(file);
+	// By its name a picture, a video or a sound, unless it turned out to be text, missing, or to hold a secret.
+	const kind = disk.error || (disk.data && (disk.data.secret || !disk.data.binary)) ? undefined : mediaKind(file);
 	const text = disk.data?.text;
 	const locked = disk.data?.locked;
 	const dirty = draft !== undefined && draft !== base;
@@ -715,8 +715,9 @@ export function FileView({ source, at, file, close, markdownMode }: {
 	const changedOnDisk = dirty && text !== undefined && text !== base;
 	const root = source.root;
 	const local = source.local ?? (store.local && !store.remote);
-	const canDownload = !local && Boolean(source.download) && typeof bridge.download === "function" && !disk.data?.secret;
-	const canShare = Boolean(source.share) && canShareFiles() && !disk.data?.secret;
+	const canReveal = Boolean(root && local && !disk.error);
+	const canDownload = !local && Boolean(source.download) && typeof bridge.download === "function" && !disk.data?.secret && !disk.error;
+	const canShare = Boolean(source.share) && canShareFiles() && !disk.data?.secret && !disk.error;
 	const doDownload = async () => {
 		if (!source.download || downloading) return;
 		setDownloading(true);
@@ -749,7 +750,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 				{disk.data?.truncated ? <Badge variant="secondary">too large to edit</Badge> : null}
 				{locked && shown ? <HoverTooltip><TooltipTrigger render={<Badge variant="secondary" data-locked={locked} />}>read-only</TooltipTrigger><TooltipContent>{LOCKED[locked]}</TooltipContent></HoverTooltip> : null}
 				{kind && disk.data ? <Badge variant="secondary">{size(disk.data.size)}</Badge> : null}
-				{(shown && (markdownFile || !locked)) || (root && local) || canDownload || canShare ? (
+				{(shown && (markdownFile || !locked)) || canReveal || canDownload || canShare ? (
 					<div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
 						{shown && markdownFile ? (
 							<ToggleGroup aria-label="Markdown view" variant="outline" size="sm" value={[mode]} onValueChange={(v) => v[0] && setMode(v[0] as MarkdownMode)}>
@@ -757,7 +758,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 								<ToggleGroupItem value="edit" data-mode="edit">{disk.data!.truncated || locked ? "Source" : "Edit"}</ToggleGroupItem>
 							</ToggleGroup>
 						) : null}
-						{root && local ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.reveal(`${root}/${file}`)} aria-label={SHOW_IN[store.platform] ?? SHOW_IN.darwin}><ExternalLinkIcon /></Button>} /><TooltipContent>{SHOW_IN[store.platform] ?? SHOW_IN.darwin}</TooltipContent></HoverTooltip> : null}
+						{canReveal ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.reveal(`${root}/${file}`)} aria-label={SHOW_IN[store.platform] ?? SHOW_IN.darwin}><ExternalLinkIcon /></Button>} /><TooltipContent>{SHOW_IN[store.platform] ?? SHOW_IN.darwin}</TooltipContent></HoverTooltip> : null}
 						{canDownload ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="download" disabled={downloading} onClick={() => void doDownload()} aria-label="Download"><DownloadIcon /></Button>} /><TooltipContent>Download</TooltipContent></HoverTooltip> : null}
 						{canShare ? <HoverTooltip><TooltipTrigger render={<Button ref={shareBtnRef} variant="ghost" size="icon-xs" data-action="share" disabled={sharing} onClick={() => void doShare(anchorOf(shareBtnRef.current))} aria-label="Share"><ShareGlyph /></Button>} /><TooltipContent>Share</TooltipContent></HoverTooltip> : null}
 						{!shown || locked ? null : <Button variant={dirty ? "default" : "ghost"} size="xs" data-action="save" disabled={!dirty || saving || disk.data?.truncated} onClick={() => void save()}><SaveIcon data-icon="inline-start" />Save</Button>}
@@ -879,6 +880,19 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 	const rows: Rows = { pick: setFile, isCut: actions.isCut, coarse, tone, own: actions.own };
 	useEffect(() => {
 		if (state.editing !== file) state.editing = undefined;
+		if (!file) return;
+		let changed = false;
+		for (let at = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : ""; at; at = at.includes("/") ? at.slice(0, at.lastIndexOf("/")) : "") {
+			if (!state.open.has(at)) {
+				state.open.add(at);
+				changed = true;
+			}
+		}
+		if (state.selected.length !== 1 || state.selected[0] !== file) {
+			state.selected = [file];
+			changed = true;
+		}
+		if (changed) redraw();
 	}, [state, file]);
 	if (file) {
 		const setMode = (mode: MarkdownMode) => {
