@@ -119,7 +119,7 @@ export function ChatRow({ agent, c, face, drag }: { agent: string; c: Conv; face
 				onContextMenu={(e) => (e.preventDefault(), void contextMenu(conversationItems(c, agent)).then((picked) => conversationPicked(agent, c, picked)))}
 			>
 				{face ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className="max-md:size-7!" aria-label={agentName(agent)} /> : null}
-				{c.pinned ? <PinIcon aria-label="Pinned" className="size-3! text-warn!" /> : null}
+				{c.pinned ? <PinIcon aria-label="Pinned" className="size-3!" /> : null}
 				<span className="min-w-0 flex-1 truncate text-left"><Title agent={agent} session={c.session} /></span>
 				{standing ? <StatusMark standing={standing} /> : null}
 			</SidebarMenuSubButton>

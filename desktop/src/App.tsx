@@ -1090,7 +1090,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${agentName(tab.agent)} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Panel: files, changes, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
 				>
 					<TabFace item={item} />
-					{kept ? <PinIcon className="size-3! shrink-0 text-warn" /> : null}
+					{kept ? <PinIcon className="size-3! shrink-0" /> : null}
 					{/* No stop of its own: a row of tabs is one stop, and ⌘W closes the tab in front. */}
 					<Button variant="ghost" size="icon-xs" tabIndex={-1} data-action="close" aria-label={pane ? `Close the ${pane === "code" ? "panel" : "view"}` : "Close this tab"} className={cn(canHover && "invisible group-hover/tab:visible group-focus-visible/tab:visible group-aria-selected/tab:visible")} onClick={(e) => (e.stopPropagation(), close())}><XIcon className="size-3" /></Button>
 				</TabsTrigger>

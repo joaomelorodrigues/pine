@@ -2304,12 +2304,12 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 								onClick={onJumpToFirstPrompt}
 							>
 								<span className="truncate">{title}</span>
-								{pinned ? <PinIcon data-icon="inline-end" className="size-3! text-warn" /> : null}
+								{pinned ? <PinIcon data-icon="inline-end" className="size-3!" /> : null}
 							</Button>
 						) : (
 							<>
 								<BreadcrumbPage className="truncate">{title}</BreadcrumbPage>
-								{pinned ? <PinIcon className="size-3! shrink-0 text-warn" /> : null}
+								{pinned ? <PinIcon className="size-3! shrink-0" /> : null}
 							</>
 						)}
 					</BreadcrumbItem>
