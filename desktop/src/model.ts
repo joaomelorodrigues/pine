@@ -1761,7 +1761,7 @@ export class Store extends Model {
 		bridge.onFocus((f: boolean) => {
 			this.focused = f;
 			if (f && this.active) this.seen(this.active);
-			if (f) void this.refreshAgents();
+			if (f) void (this.refreshAgents(), this.refreshConversations());
 			if (f && this.connected) this.ask_("reconnected");
 			// Said at once: the view draws seldom while the window is behind, and often again when it comes to the front.
 			this.touch();
@@ -3017,7 +3017,7 @@ export class Store extends Model {
 		// The app shows an agent's browser itself, in its aside: the daemon is told so while the app runs, and the browser opens no window.
 		const embedded = () => void api.browserEmbedded().catch(() => {});
 		embedded();
-		this.timers = [window.setInterval(() => this.tickPrograms(), 3000), window.setInterval(() => void this.refreshTaints(), 20_000), window.setInterval(() => void this.refreshAgents(), 8000), window.setInterval(embedded, 30_000)];
+		this.timers = [window.setInterval(() => this.tickPrograms(), 3000), window.setInterval(() => void this.refreshTaints(), 20_000), window.setInterval(() => void (this.refreshAgents(), this.refreshConversations()), 8000), window.setInterval(embedded, 30_000)];
 		const first = this.agents.find((a) => a.main) ?? this.agents[0];
 		if (!first) {
 			// The timers run on: refreshAgents loads the page once an agent is made there.
@@ -8172,9 +8172,14 @@ export class Store extends Model {
 				const rawList = await api.sessions(id).catch(() => undefined);
 				if (epoch !== this.loadEpoch || !this.agent(id)) return;
 				const list = rawList?.filter((c) => !((c.session.startsWith("share-") && c.session.endsWith("~u")) || c.session.startsWith("room-live-")));
+				const prev = this.conversations.get(id);
 				// Not read: the agent shows its main line rather than a skeleton forever, unless it was read before.
 				if (!this.conversations.has(id) || list) this.conversations.set(id, list ?? []);
 				if (list) {
+					// Gone from the daemon (removed on another UI, including a peer switched to this Pine): the live
+					// `pine/conversation` remove is the immediate path, and this catches a missed event. A tab that was
+					// listed, or that still shows what was said, has nothing left to show.
+					this.dropVanishedConversations(id, prev, list);
 					// A conversation with nothing said yet is not in the list: its pin, kept by the daemon, stays as it was.
 					for (const c of list) {
 						if (c.pinned) this.pins.add(`${id}:${c.session}`);
@@ -9742,6 +9747,20 @@ export class Store extends Model {
 		const with_ = [...(gone.sources.length ? [`${plural(gone.sources.length, "event source")} ${gone.sources.join(", ")}`] : gone.unsubscribed.length ? [`${plural(gone.unsubscribed.length, "subscription")} to ${gone.unsubscribed.join(", ")}`] : []), ...(gone.servers.length ? [`${plural(gone.servers.length, "MCP server")} ${gone.servers.join(", ")}`] : [])];
 		this.flash(`Removed ${agentName(agent)}'s conversation ${title}${with_.length ? `, with ${with_.join(" and ")}` : ""}.`, "muted", with_.length ? 7000 : 4000);
 		void this.refreshConversations(agent);
+	}
+
+	/** After a successful `/sessions` read: close tabs of conversations the daemon no longer lists. */
+	private dropVanishedConversations(agent: string, prev: Conversation[] | undefined, list: Conversation[]): void {
+		const kept = new Set(list.map((c) => c.session));
+		const listed = new Set((prev ?? []).map((c) => c.session));
+		const gone = new Set<string>();
+		for (const session of listed) if (session !== "main" && !kept.has(session)) gone.add(session);
+		for (const t of this.tabs) {
+			if (t.kind !== "chat" || t.agent !== agent || t.draftSetup || t.session === "main" || kept.has(t.session)) continue;
+			if (t.session.startsWith("share-") || t.session.startsWith("room-live-")) continue;
+			if (listed.has(t.session) || t.items.length > 0) gone.add(t.session);
+		}
+		for (const session of gone) this.dropTabs(agent, session);
 	}
 
 	/** A conversation is gone: drop its cached state and any tabs that showed it (up to `maxId` when echoing our own removal). */
