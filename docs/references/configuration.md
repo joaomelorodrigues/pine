@@ -268,6 +268,7 @@ pi's model file, passed through by pine. Holds custom model servers and newly ad
 ```
 
 - **Naming**: `provider/model-id` (e.g. `studio/deepseek-v4.1-flash`).
+- For a custom provider with `"api": "anthropic-messages"`, set `baseUrl` to the server root (e.g. `https://example.org/gateway`). Pine reads `/v1/models` under that address when listing, adding or refreshing models. The Anthropic SDK appends `/v1/messages` for chat.
 - **Hot reload**: changes to `models.json`, `auth.json`, and model keys in `.env` apply on the next turn without restarting pine.
 - **Fields**: `contextWindow` (`512`–`10000000`) must match per-slot context (`-c / slots`); `maxTokens` defaults to `min(8192, floor(contextWindow / 2))` and must be `< contextWindow`; add `"image"` to `input` only for vision models; `compat` suppresses fields plain llama.cpp servers reject.
 - Full schema: `node_modules/@earendil-works/pi-coding-agent/docs/models-configuration.md`.

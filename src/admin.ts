@@ -1659,7 +1659,7 @@ export async function planModelAdd(cfg: PineConfig, manager: AgentManager, ref: 
 	const key = serverKey(cfg.home, name);
 	const server = listModelServers(cfg.home).find((s) => s.name === name)!;
 	if (server.models.some((m) => m.id === id)) throw new Error(`"${name}/${id}" is there already. To change how it is set up: configure_model`);
-	const look = await lookAt(server.baseUrl, key);
+	const look = await lookAt(server, key);
 	if (look.locked) throw new Error(`the model server "${name}" did not accept the key pine has for it. Nothing was added. Your owner removes the server and adds it again with the right key`);
 	const model = look.models.find((m) => m.id === id);
 	if (!model) throw new Error(`"${name}" serves no model "${id}". It serves: ${look.models.map((m) => m.id).join(", ")}. A model the server does not list is set up on the server first (loaded, or given a name with --alias)`);

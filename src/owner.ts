@@ -857,8 +857,9 @@ export class OwnerApi {
 			if (!existing) throw new Refusal(404, `there is no model server "${name}"`);
 			let look: Awaited<ReturnType<typeof lookAt>>;
 			try {
-				look = await lookAt(existing.baseUrl, serverKey(cfg.home, name));
+				look = await lookAt(existing, serverKey(cfg.home, name));
 			} catch (e) {
+				if (existing.api === "anthropic-messages") throw e;
 				const disk = pingDiskModels(existing.baseUrl);
 				const isPingServer = /^ping(?:-\d+)?$/i.test(name) || Boolean(disk && existing.models.some((m) => disk.models.some((d) => d.id === m.id)));
 				if (disk && isPingServer) {
