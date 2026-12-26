@@ -273,7 +273,8 @@ below the input before sending. Closing an unsent draft leaves no empty session 
   approve or deny by accident; the composer placeholder indicates an approval is waiting above), and
   expanded secret inputs save directly to `~/.pine/.env` while blocking pastes into the composer
   below. Question cards can still be turned off in Settings > General, and typing in the composer
-  always answers in your own words.
+  always answers in your own words. **Skip** leaves a question to the agent: it goes on with the choice
+  it finds best, or says what it left undone. Skipping approves nothing.
 - **Attention drawer, background toasts, and OS notifications**: Waiting permissions, secret
   requests, and questionnaires from any conversation collect in the **Attention** drawer (top-bar
   bell or `⇧⌘N` / `Ctrl+Shift+N`), with bulk allow/deny for safe permissions. While you're looking
