@@ -48,6 +48,9 @@ const splitModel = (m: string): { provider: string; label: string } => {
 	return slash > 0 ? { provider: m.slice(0, slash), label: m.slice(slash + 1) } : { provider: "Models", label: m };
 };
 
+/** How a provider is headed in the picker: models of a paired computer (`peer-<name>`) say whose they are. */
+export const providerHeading = (provider: string): string => (provider.startsWith("peer-") ? `Shared by ${provider.slice(5)}` : provider);
+
 /** Split `provider/model` ids, filter with `narrow()`, and group by provider in original order. */
 export function groupModels(models: readonly string[], query: string): ModelGroup[] {
 	const entries: ModelEntry[] = models.map((m) => {

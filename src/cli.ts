@@ -1261,7 +1261,7 @@ async function main(): Promise<void> {
 					const remote = p.remoteAgents?.length ? p.remoteAgents.map((a: any) => `${a.id}@${p.name}`).join(", ") : "none cached";
 					const exposed = p.agents?.length ? p.agents.join(", ") : "none";
 					const quota = p.rateLimit > 0 ? ` · quota ${p.usage}/${p.rateLimit}/h` : "";
-					out(`  ${p.name} [${p.online ? "online" : "offline"}, ${p.transport}${p.sshHost ? ` ${p.sshHost}` : ""}]  trust ${p.trust} · approval ${p.approval}${quota} · files ${p.files ? "on" : "off"}\n    local exposed: ${exposed}\n    remote agents: ${remote}`);
+					out(`  ${p.name} [${p.online ? "online" : "offline"}, ${p.transport}${p.sshHost ? ` ${p.sshHost}` : ""}]  trust ${p.trust} · approval ${p.approval}${quota} · files ${p.files ? "on" : "off"}\n    local exposed: ${exposed}\n    remote agents: ${remote}\n    models shared: ${p.models?.length ? `${p.models.join(", ")}${p.modelRate > 0 ? ` (${p.modelUsage}/${p.modelRate}/h)` : ""}` : "none"} · models from it: ${p.borrowed?.length ? p.borrowed.join(", ") : "none"}`);
 				}
 				return;
 			}
@@ -1288,14 +1288,16 @@ async function main(): Promise<void> {
 			if (sub === "update") {
 				const name = rest[1];
 				const badSsh = flags.ssh !== undefined && (typeof flags.ssh !== "string" || !flags.ssh.trim());
-				if (!name || badSsh) throw new Error("usage: pine peer update <name> [--rename <new>] [--ssh <host>] [--trust owner|untrusted] [--agents a,b] [--auto|--ask] [--rate N] [--files|--no-files]");
+				if (!name || badSsh) throw new Error("usage: pine peer update <name> [--rename <new>] [--ssh <host>] [--trust owner|untrusted] [--agents a,b] [--auto|--ask] [--rate N] [--files|--no-files] [--models '*'|provider/*|provider/model,...|none] [--model-rate N]");
 				const r = (await api.post("/peers/update", {
 					name,
 					...(typeof flags.rename === "string" ? { rename: flags.rename } : {}),
 					...(typeof flags.ssh === "string" ? { sshHost: flags.ssh.trim() } : {}),
+					...(flags.models !== undefined ? { models: parseAgents(flags.models) ?? [] } : {}),
+					...(typeof flags["model-rate"] === "string" ? { modelRate: Number(flags["model-rate"]) } : {}),
 					...commonOpts(),
 				})) as any;
-				return out(`Updated peer "${r.peer.name}" (trust: ${r.peer.trust}, approval: ${r.peer.approval}, rate: ${r.peer.rateLimit}/h, files: ${r.peer.files ? "on" : "off"}, exposes: ${r.peer.agents.join(", ") || "none"}${r.peer.sshHost ? `, ssh: ${r.peer.sshHost}` : ""}).`);
+				return out(`Updated peer "${r.peer.name}" (trust: ${r.peer.trust}, approval: ${r.peer.approval}, rate: ${r.peer.rateLimit}/h, files: ${r.peer.files ? "on" : "off"}, exposes: ${r.peer.agents.join(", ") || "none"}, shares models: ${r.peer.models.join(", ") || "none"}${r.peer.sshHost ? `, ssh: ${r.peer.sshHost}` : ""}).`);
 			}
 			if (sub === "remove") {
 				const name = rest[1];

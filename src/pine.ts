@@ -207,6 +207,10 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		}
 	};
 
+	// Before init: a conversation may be on a model a paired computer shares.
+	agents.peers = peers;
+	peers.setBorrowedListener(() => agents.borrowedChanged());
+	peers.setModelLender({ list: () => agents.lendableModels(), call: (call, peer, onEvent, signal) => agents.lendModel(call, peer, onEvent, signal, (text) => redactor.text(text)) });
 	await agents.init();
 	// eslint-disable-next-line prefer-const
 	let sources: SourceHost;
@@ -215,7 +219,6 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	agents.sources = sources;
 	agents.notices = notices;
 	agents.router = router;
-	agents.peers = peers;
 	const shares = new ShareManager({
 		dataDir: cfg.dataDir,
 		bus,

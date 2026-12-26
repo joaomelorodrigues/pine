@@ -19,7 +19,7 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { useNamedLine } from "../lists.tsx";
 import { REASONING_ABOUT } from "../model.ts";
-import { EFFORT_SHORT, groupPickerModels, type ProviderVisibility, resolveModelPick, resolveThinkingPick } from "../model-effort.ts";
+import { EFFORT_SHORT, groupPickerModels, providerHeading, type ProviderVisibility, resolveModelPick, resolveThinkingPick } from "../model-effort.ts";
 
 export const FooterTipOffset = createContext<ComponentProps<typeof TooltipContent>["sideOffset"]>(4);
 
@@ -328,7 +328,7 @@ function ModelEffortBody({
 								</CommandGroup>
 							) : groups.length ? (
 								groups.map((g) => {
-									const heading = g.status === "hidden" ? `${g.provider} · hidden` : g.status === "signed-out" ? `${g.provider} · not signed in` : g.provider;
+									const heading = g.status === "hidden" ? `${providerHeading(g.provider)} · hidden` : g.status === "signed-out" ? (g.provider.startsWith("peer-") ? `${providerHeading(g.provider)} · not shared now` : `${g.provider} · not signed in`) : providerHeading(g.provider);
 									return (
 										<CommandGroup key={g.provider} heading={heading} className="wrap-anywhere">
 											{g.items.map((item) => {

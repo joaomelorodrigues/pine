@@ -25,6 +25,10 @@ export interface PeerRecord {
 	rateLimit: number;
 	/** Whether files/give_files and direct-chat attachments are allowed with this peer. */
 	files: boolean;
+	/** This pine's models the peer may use with this pine's sign-ins: "*", "provider/*" or "provider/model". None unless the owner lends them (src/peer-models.ts). */
+	models?: string[];
+	/** Max model requests per rolling 60-minute window. 0 or absent = unlimited. */
+	modelRate?: number;
 	transport: PeerTransportKind;
 	sshHost?: string;
 	service?: string;
@@ -717,6 +721,12 @@ export interface ControlInfoResponse {
 	version?: string;
 	peerId: string;
 }
+
+/**
+ * Put on every control API request that came through a peer, by the pine that received it (the peer cannot
+ * leave it out). What only the owner at this computer may decide is refused with it (`/peers/update` `models`).
+ */
+export const PEER_HEADER = "x-pine-peer";
 
 const ALLOWED_CONTROL_REQ_HEADERS = new Set(["content-type", "range", "last-event-id", "accept"]);
 

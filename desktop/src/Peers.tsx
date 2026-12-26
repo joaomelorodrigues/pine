@@ -1,5 +1,6 @@
 // Peer detail sheet, pending invites list, and pairing dialog used by Settings > Pair.
-// Paired computers are always your own machines with full access — no guest mode or per-peer permission toggles.
+// Paired computers are always your own machines with full access — no guest mode. The one per-peer choice is
+// which of this computer's model sign-ins the other may use.
 import {
 	CopyIcon,
 	LaptopIcon,
@@ -17,11 +18,15 @@ import { Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldTit
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { ItemGroup, ItemSeparator } from "@/components/ui/item";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
-import { api, type PeerInvite, type PeerSummary } from "./api.ts";
+import { api, type PeerInvite, type PeerSummary, type Provider } from "./api.ts";
 import { isPeerHost } from "./machines.ts";
+import { providerName } from "./providers.ts";
 import { CONTROL, Control, DialogFields, Failed, FLUSH_LIST, Page, Section, SettingsDialog as DialogContent, SettingsItem, SettingsRows } from "./settings-parts.tsx";
 import { errText } from "./text.ts";
 
@@ -74,6 +79,94 @@ export function PendingInvitesList({ invites, onRevoke }: { invites: PeerInvite[
 	);
 }
 
+const RATES = [0, 50, 100, 200, 500];
+const rateLabel = (n: number) => (n === 0 ? "No limit" : `${n} an hour`);
+
+/** What of `list` is on for one provider: all its models, some of them (chosen with `pine peer update --models`), or none. */
+export function sharedOf(list: readonly string[], provider: string): "all" | "some" | "none" {
+	if (list.includes("*") || list.includes(`${provider}/*`)) return "all";
+	return list.some((m) => m.startsWith(`${provider}/`)) ? "some" : "none";
+}
+
+/** The list after one provider's switch is moved. "*" becomes the providers it stood for once one of them is taken out. */
+export function shareProvider(list: readonly string[], providers: readonly string[], provider: string, on: boolean): string[] {
+	const now = list.includes("*") ? providers.map((p) => `${p}/*`) : list;
+	const rest = now.filter((m) => !m.startsWith(`${provider}/`));
+	return on ? [...rest, `${provider}/*`] : rest;
+}
+
+/** Which of this computer's models the peer may use, and how often. The sign-ins stay here. */
+export function PeerModels({ peer, providers, busy, onChange }: {
+	peer: PeerSummary;
+	/** The providers signed in to on this computer; undefined while they load. */
+	providers?: Provider[];
+	busy?: boolean;
+	onChange: (patch: { models?: string[]; modelRate?: number }) => void;
+}) {
+	const models = peer.models ?? [];
+	const rate = peer.modelRate ?? 0;
+	const field = useId();
+	const ids = providers?.map((p) => p.id) ?? [];
+	const rates = [...new Set([...RATES, rate])].sort((a, b) => a - b);
+	const borrowed = peer.borrowed?.length ?? 0;
+	return (
+		<Section
+			title="Shared models"
+			about={<>Let {peer.name} use this computer&apos;s sign-ins. Its requests run here and count toward your usage, and the sign-in never leaves this computer.</>}
+		>
+			<SettingsRows>
+				{providers === undefined ? (
+					<Field orientation="horizontal"><Skeleton className="h-5 w-1/2" /></Field>
+				) : providers.length === 0 ? (
+					<Field><FieldDescription>Sign in to a provider in Models to share it.</FieldDescription></Field>
+				) : providers.map((p) => {
+					const shared = sharedOf(models, p.id);
+					return (
+						<Field key={p.id} orientation="horizontal">
+							<FieldContent className="min-w-0">
+								<FieldLabel htmlFor={`${field}-${p.id}`}>{providerName(p)}</FieldLabel>
+								<FieldDescription>
+									{shared === "some" ? `${models.filter((m) => m.startsWith(`${p.id}/`)).length} of ${p.models} models` : `${p.models} model${p.models === 1 ? "" : "s"}`}
+								</FieldDescription>
+							</FieldContent>
+							<Switch
+								id={`${field}-${p.id}`}
+								checked={shared !== "none"}
+								disabled={busy}
+								onCheckedChange={(on) => onChange({ models: shareProvider(models, ids, p.id, on) })}
+							/>
+						</Field>
+					);
+				})}
+				{models.length ? (
+					<Field orientation="responsive">
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-rate`}>Request limit</FieldLabel>
+							<FieldDescription>{peer.modelUsage ?? 0} in the last hour. One answer can take several requests.</FieldDescription>
+						</FieldContent>
+						<Control>
+							<Select value={String(rate)} onValueChange={(v) => v !== null && onChange({ modelRate: Number(v) })} disabled={busy}>
+								<SelectTrigger id={`${field}-rate`} className={CONTROL}><SelectValue>{rateLabel(rate)}</SelectValue></SelectTrigger>
+								<SelectContent>{rates.map((n) => <SelectItem key={n} value={String(n)}>{rateLabel(n)}</SelectItem>)}</SelectContent>
+							</Select>
+						</Control>
+					</Field>
+				) : null}
+				{borrowed ? (
+					<Field>
+						<FieldContent>
+							<FieldTitle>From {peer.name}</FieldTitle>
+							<FieldDescription>
+								{borrowed} model{borrowed === 1 ? "" : "s"} you can use here. Pick one in the model menu under “Shared by {peer.name}”. What you send it goes through {peer.name}.
+							</FieldDescription>
+						</FieldContent>
+					</Field>
+				) : null}
+			</SettingsRows>
+		</Section>
+	);
+}
+
 export function PeerDetailView({
 	peer,
 	onBack,
@@ -100,7 +193,33 @@ export function PeerDetailView({
 	const [saving, setSaving] = useState(false);
 	const [refreshing, setRefreshing] = useState(false);
 	const [error, setError] = useState<string>();
+	const [providers, setProviders] = useState<Provider[]>();
+	const [sharing, setSharing] = useState(false);
 	const field = useId();
+
+	useEffect(() => {
+		let gone = false;
+		api.providers().then(
+			(list) => !gone && setProviders(list.filter((p) => p.signedIn && !p.hidden && p.models > 0)),
+			(e) => !gone && (setProviders([]), setError(errText(e))),
+		);
+		return () => {
+			gone = true;
+		};
+	}, []);
+
+	const share = async (patch: { models?: string[]; modelRate?: number }) => {
+		setSharing(true);
+		setError(undefined);
+		try {
+			await api.peersUpdate({ name: peer.name, ...patch });
+			onChanged();
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setSharing(false);
+		}
+	};
 
 	useEffect(() => {
 		setAlias(peer.name);
@@ -209,6 +328,8 @@ export function PeerDetailView({
 					</Field>
 				</SettingsRows>
 			</Section>
+
+			{peer.models ? <PeerModels peer={peer} providers={providers} busy={sharing} onChange={(patch) => void share(patch)} /> : null}
 
 			<Section>
 				<Field orientation="responsive">
