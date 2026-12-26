@@ -64,7 +64,8 @@ import {
 import { sshHost } from "./remote.ts";
 import type { PendingGuestAuth, ShareManager } from "./shares.ts";
 import type { Bus } from "./store.ts";
-import type { Trust } from "./types.ts";
+import { askedOf } from "./tools.ts";
+import type { AskedQuestion, Trust } from "./types.ts";
 import { errText, type Logger } from "./util.ts";
 
 export interface PeerSummary {
@@ -105,13 +106,24 @@ export interface IncomingDelegateCall {
 	signal: AbortSignal;
 }
 
-export type IncomingDelegateExecutor = (call: IncomingDelegateCall) => Promise<{ answer: string; files?: HandedFile[]; session?: string }>;
+export interface IncomingDelegateResult {
+	answer: string;
+	files?: HandedFile[];
+	session?: string;
+	task?: number;
+	asked?: AskedQuestion[];
+}
+
+export type IncomingDelegateExecutor = (call: IncomingDelegateCall) => Promise<IncomingDelegateResult>;
 
 export interface DirectPeerMessage {
 	id: string;
 	role: "user" | "assistant" | "error";
 	text: string;
 	files?: string[];
+	/** What the turn asked the owner (its `question` calls), and the turn on the peer that did: a UI shows them as its own agents' questions. */
+	asked?: AskedQuestion[];
+	task?: number;
 	ts: number;
 }
 
@@ -159,6 +171,7 @@ export interface RemoteTaskRecord {
 		body?: string;
 		compact?: boolean;
 		steered?: unknown;
+		asked?: unknown;
 		[key: string]: unknown;
 	};
 }
@@ -251,6 +264,15 @@ function isSteeredTask(t: RemoteTaskRecord): boolean {
 	return typeof t.result === "string" && /^steered into task #\d+$/.test(t.result.trim());
 }
 
+/** What a peer's turn asked, held to the shape and the limits of a question asked here. */
+function remoteAsked(raw: unknown): AskedQuestion[] {
+	if (!Array.isArray(raw)) return [];
+	return raw.slice(0, 50).flatMap((q) => {
+		const asked = askedOf(q);
+		return asked ? [{ ...asked, ...(typeof q.when === "number" ? { when: q.when } : {}) }] : [];
+	});
+}
+
 function cleanRemoteTaskPrompt(t: RemoteTaskRecord): string {
 	if (typeof t.meta?.body === "string" && t.meta.body.trim()) return t.meta.body;
 	const raw = typeof t.prompt === "string" ? t.prompt : "";
@@ -295,12 +317,14 @@ export function remoteTasksToDirectMessages(tasks: readonly RemoteTaskRecord[], 
 		if (t.status === "done") {
 			const replyText = typeof t.result === "string" ? t.result : "";
 			const replyFiles = localReplyFiles.get(replyText);
+			const asked = remoteAsked(t.meta?.asked);
 			staged.push({
 				msg: {
 					id: `rt-${t.id}-a`,
 					role: "assistant",
 					text: replyText,
 					...(replyFiles?.length ? { files: replyFiles } : {}),
+					...(asked.length ? { asked, task: t.id } : {}),
 					ts: Math.max(created, finished),
 				},
 				order: 1,
@@ -337,7 +361,7 @@ export function remoteTasksToDirectMessages(tasks: readonly RemoteTaskRecord[], 
 function sameDirectMessages(a: readonly DirectPeerMessage[], b: readonly DirectPeerMessage[]): boolean {
 	if (a.length !== b.length) return false;
 	for (let i = 0; i < a.length; i++) {
-		if (a[i].id !== b[i].id || a[i].role !== b[i].role || a[i].text !== b[i].text) return false;
+		if (a[i].id !== b[i].id || a[i].role !== b[i].role || a[i].text !== b[i].text || a[i].asked?.length !== b[i].asked?.length) return false;
 	}
 	return true;
 }
@@ -1397,6 +1421,7 @@ export class PeerManager {
 						answer: out.answer,
 						...(out.files?.length ? { files: encodeWireFiles(out.files) } : {}),
 						...(out.session ? { session: out.session } : {}),
+						...(out.asked?.length ? { task: out.task, asked: out.asked } : {}),
 					};
 					return res;
 				}
@@ -1778,9 +1803,9 @@ export class PeerManager {
 	/** Execute an outgoing `delegate` RPC to `<req.agent>@<peerName>`, returning answer and any received files. */
 	async delegateToPeer(
 		peerName: string,
-		req: { agent: string; task: string; thread?: string; files?: HandedFile[]; model?: string; thinking?: string; mode?: string },
+		req: { agent: string; task: string; thread?: string; files?: HandedFile[]; model?: string; thinking?: string; mode?: string; direct?: true },
 		signal?: AbortSignal,
-	): Promise<{ answer: string; files: HandedFile[]; session?: string }> {
+	): Promise<{ answer: string; files: HandedFile[]; session?: string; task?: number; asked?: AskedQuestion[] }> {
 		const peer = this.peers.get(peerName);
 		if (!peer) throw new PeerError("bad_request", `unknown peer "${peerName}"`);
 		if (req.files?.length && !peer.files) {
@@ -1795,12 +1820,14 @@ export class PeerManager {
 			...(req.model ? { model: req.model } : {}),
 			...(req.thinking ? { thinking: req.thinking } : {}),
 			...(req.mode ? { mode: req.mode } : {}),
+			...(req.direct ? { direct: true } : {}),
 		};
 		const res = await channel.call<DelegateResponse>("delegate", payload, signal);
 		const answer = typeof res?.answer === "string" ? res.answer : "";
 		const files = res?.files?.length ? (peer.files ? decodeWireFiles(res.files) : []) : [];
 		const session = typeof res?.session === "string" && res.session ? res.session : undefined;
-		return { answer, files, ...(session ? { session } : {}) };
+		const asked = req.direct && typeof res?.task === "number" ? remoteAsked(res.asked) : [];
+		return { answer, files, ...(session ? { session } : {}), ...(asked.length ? { task: res.task, asked } : {}) };
 	}
 
 	/** Fetch basic daemon metadata (`home`, `version`) from a peer that grants us owner trust. */
@@ -2496,6 +2523,7 @@ export class PeerManager {
 						agent,
 						task: text,
 						thread: cleanSession,
+						direct: true,
 						files: opts?.files,
 						...(opts?.model ? { model: opts.model } : {}),
 						...(opts?.thinking ? { thinking: opts.thinking } : {}),
@@ -2509,6 +2537,7 @@ export class PeerManager {
 					role: "assistant",
 					text: res.answer,
 					...(res.files.length ? { files: res.files.map((f) => f.from) } : {}),
+					...(res.asked ? { asked: res.asked, task: res.task } : {}),
 					ts: Date.now(),
 				};
 				if (fs.existsSync(file)) fs.appendFileSync(file, `${JSON.stringify(reply)}\n`);

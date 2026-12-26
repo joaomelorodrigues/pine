@@ -124,6 +124,8 @@ export interface TaskMeta {
 	from?: { agent: string; session: string; label?: string };
 	/** Name of the remote peer when this task arrived via Pine-to-Pine `delegate`. */
 	peerFrom?: string;
+	/** With `peerFrom`: the owner wrote it themselves in a direct chat on that peer, so it answers what is open here as a message of theirs does. */
+	peerDirect?: true;
 	/** Isolated guest-agent turn started over a `Share agent` live reference (`~u`, zero tools, strict privacy wall). */
 	guestShare?: true;
 	/** Sender attribution for a guest room turn (`kind: "guest"` or `kind: "room"`). */

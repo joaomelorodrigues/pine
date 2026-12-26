@@ -2800,7 +2800,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 		before.current = new Set(tab.items.map((item) => item.id));
 	}
 	scrolled.current = scroll;
-	const openQTask = tab.kind === "chat" ? store.openQuestions(tab)?.task : undefined;
+	const openQTask = chat ? store.openQuestions(tab)?.task : undefined;
 	const { answers: qAnswers, absorbedInto } = resolveQuestionAnswers(tab.items, tab, openQTask);
 	const silentEvents = resolveSilentEventGroups(tab.items, tab.running);
 	const owner = lastOwnerMessage(tab.items);

@@ -6,7 +6,7 @@
 import crypto from "node:crypto";
 import type { Duplex } from "node:stream";
 import { HAND_BYTES, HAND_FILES, HAND_TOTAL, type HandedFile } from "./handover.ts";
-import type { Trust } from "./types.ts";
+import type { AskedQuestion, Trust } from "./types.ts";
 
 export type PeerTrust = Trust; // "owner" | "untrusted"
 export type PeerApproval = "ask" | "auto";
@@ -60,12 +60,17 @@ export interface DelegateRequest {
 	model?: string;
 	thinking?: string;
 	mode?: string;
+	/** The owner wrote it in a direct chat, not an agent handing work on. Counts from an owner-trusted peer alone. */
+	direct?: true;
 }
 
 export interface DelegateResponse {
 	answer: string;
 	files?: WireFile[];
 	session?: string;
+	/** For a direct chat: the turn that answered, and what it asked the owner with the `question` tool. */
+	task?: number;
+	asked?: AskedQuestion[];
 }
 
 export type PeerRpcErrorCode = "forbidden" | "rate_limited" | "denied" | "offline" | "bad_request" | "internal";
@@ -624,6 +629,7 @@ export interface CheckedIncomingDelegate {
 	model?: string;
 	thinking?: string;
 	mode?: string;
+	direct?: true;
 }
 
 /**
@@ -678,6 +684,7 @@ export function enforceIncomingDelegate(
 		...(model ? { model } : {}),
 		...(thinking ? { thinking } : {}),
 		...(mode ? { mode } : {}),
+		...(trust === "owner" && req.direct === true ? { direct: true as const } : {}),
 	};
 }
 
