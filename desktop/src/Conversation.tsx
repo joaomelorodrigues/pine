@@ -5,6 +5,7 @@
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
 import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useMediaQuery } from "usehooks-ts";
 import { ReadAloudInlineBars } from "@/components/read-aloud-control";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
@@ -2319,10 +2320,11 @@ function lastOwnerMessage(items: Item[]): number {
 	return -1;
 }
 
-function selectionSource(root: HTMLElement | null): QuoteSource | undefined {
+function selectionSource(root: HTMLElement | null, range?: Range): QuoteSource | undefined {
 	const sel = window.getSelection();
-	if (!root || !sel?.rangeCount) return undefined;
-	const node = sel.getRangeAt(0).startContainer;
+	const active = range ?? (sel?.rangeCount ? sel.getRangeAt(0) : undefined);
+	if (!root || !active) return undefined;
+	const node = active.startContainer;
 	const el = node instanceof Element ? node : node.parentElement;
 	if (!el || !root.contains(el)) return undefined;
 	const msg = el.closest<HTMLElement>("[data-quote-task]");
@@ -2377,20 +2379,20 @@ function QuoteJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | null
 
 const squash = (text: string) => text.replace(/\s+/g, "");
 
-function selectionMark(el: HTMLElement): { text: string; start: number; end: number } | undefined {
+function selectionMark(el: HTMLElement, range?: Range, selectedText?: string): { text: string; start: number; end: number } | undefined {
 	const sel = window.getSelection();
-	if (!sel?.rangeCount) return undefined;
-	const range = sel.getRangeAt(0);
-	if (!el.contains(range.startContainer)) return undefined;
-	const whole = el.contains(range.endContainer);
-	const inside = range.cloneRange();
+	const active = range ?? (sel?.rangeCount ? sel.getRangeAt(0) : undefined);
+	if (!active) return undefined;
+	if (!el.contains(active.startContainer)) return undefined;
+	const whole = el.contains(active.endContainer);
+	const inside = active.cloneRange();
 	if (!whole) inside.setEnd(el, el.childNodes.length);
 	const before = document.createRange();
 	before.selectNodeContents(el);
 	before.setEnd(inside.startContainer, inside.startOffset);
 	const start = before.toString().length;
 	const end = start + inside.toString().length;
-	const text = (whole ? sel.toString() : inside.toString()).trim();
+	const text = (whole ? (selectedText ?? sel?.toString() ?? inside.toString()) : inside.toString()).trim();
 	return end > start && text ? { text, start, end } : undefined;
 }
 
@@ -2771,8 +2773,9 @@ export function Conversation({ tab }: { tab: Tab }) {
 		}
 	};
 	useSignal("focus-input", revealDraft);
-	const [selected, unselect] = useTextSelection(scroller);
-	const source = selected ? selectionSource(scroller.current) : undefined;
+	const touch = useMediaQuery("(pointer: coarse)");
+	const [selected, unselect] = useTextSelection(scroller, { keepOnScroll: touch });
+	const source = selected ? selectionSource(scroller.current, selected.range) : undefined;
 	const quote = (reply: boolean) => {
 		if (!selected) return;
 		addQuote(tab, selected.text, source, reply);
@@ -2789,12 +2792,19 @@ export function Conversation({ tab }: { tab: Tab }) {
 	const bookmark = () => {
 		if (!selected || !source || streaming || !bookmarkable) return;
 		const el = quoteTarget(scroller.current, source);
-		const mark = el ? selectionMark(el) : undefined;
+		const mark = el ? selectionMark(el, selected.range, selected.text) : undefined;
 		if (!mark) return;
 		void store.addBookmark(tab, { ...mark, source });
 		window.getSelection()?.removeAllRanges();
 		unselect();
 	};
+	const selectionActions = selected && chat ? (
+		<>
+			<SelectionToolbarButton icon={QuoteIcon} label="Quote" data-action="quote" onClick={() => quote(false)} />
+			<SelectionToolbarButton icon={ReplyIcon} label="Reply" data-action="reply" hint="Quote the selected text and reply to it" onClick={() => quote(true)} />
+			{bookmarkable ? <SelectionToolbarButton icon={BookmarkIcon} label="Bookmark" data-action="bookmark" hint={streaming ? "Bookmark it once the answer is done" : undefined} disabled={streaming} onClick={bookmark} /> : null}
+		</>
+	) : null;
 	// Where the conversation goes when the owner sends a message: the agent's `scroll`, "top" when it says
 	// nothing (Settings > the agent > When you send a message). Read when the message comes, which renders this.
 	const scroll = store.sidebarAgent(tab.agent)?.scroll ?? "top";
@@ -2976,13 +2986,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 			} : undefined}
 		>
 			<ConvHead tab={tab} firstPrompt={firstPrompt} onJumpToFirstPrompt={jumpToFirstPrompt} />
-			{selected && chat ? (
-				<SelectionToolbar rect={selected.rect}>
-					<SelectionToolbarButton icon={QuoteIcon} label="Quote" data-action="quote" onClick={() => quote(false)} />
-					<SelectionToolbarButton icon={ReplyIcon} label="Reply" data-action="reply" hint="Quote the selected text and reply to it" onClick={() => quote(true)} />
-					{bookmarkable ? <SelectionToolbarButton icon={BookmarkIcon} label="Bookmark" data-action="bookmark" hint={streaming ? "Bookmark it once the answer is done" : undefined} disabled={streaming} onClick={bookmark} /> : null}
-				</SelectionToolbar>
-			) : null}
+			{selected && chat && !touch ? <SelectionToolbar rect={selected.rect}>{selectionActions}</SelectionToolbar> : null}
 			{!loaded ? (
 				<ConversationSkeleton />
 			) : (
@@ -3157,6 +3161,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					{chat && !above ? <WorktreeNudgeSlot tab={tab} /> : null}
 					{chat ? (
 						<div data-slot="composer-area" className="flex flex-col gap-1">
+							{selected && touch ? <SelectionToolbar docked>{selectionActions}</SelectionToolbar> : null}
 							<StatusLine tab={tab} />
 							<Composer tab={tab} host={slot} fileDrop={fileDrop} />
 						</div>
