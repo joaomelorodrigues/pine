@@ -1091,6 +1091,8 @@ export class Store extends Model {
 	home?: string;
 
 	agents: AgentInfo[] = [];
+	/** The model agents run on when they have none of their own (`defaults.model`). */
+	pineDefaultModel?: string;
 	/** Paired peers status & cached remote agents (`<agent>@<peer>`) for Settings > Peers and AgentPicker. */
 	peersStatus?: PeersStatus;
 	peerAgents: RemoteTargetEntry[] = [];
@@ -2992,6 +2994,7 @@ export class Store extends Model {
 			const agents = await this.askAgents();
 			if (epoch !== this.loadEpoch) return;
 			this.agents = agents;
+			void this.refreshPineDefault();
 		} catch (e) {
 			if (epoch !== this.loadEpoch) return;
 			// Said in the gate, which would otherwise wait for agents that are not coming. Once the page is open
@@ -3391,6 +3394,7 @@ export class Store extends Model {
 		const gone = [...before].filter((id) => !after.has(id));
 		const had = this.hasModel;
 		this.agents = list;
+		void this.refreshPineDefault();
 		// The model was lost while still in initial setup (signed out, a server removed): the setup conversation
 		// comes again, behind Settings if Settings is in front. Once past onboarding or while other agents still
 		// work, do not hijack the window back into Onboarding.
@@ -5531,9 +5535,21 @@ export class Store extends Model {
 		return (await this.setDefaultModel(model)) ? model : undefined;
 	}
 
+	/** Read `defaults.model` so the composer can offer to make this conversation's model Pine's default. */
+	async refreshPineDefault(): Promise<void> {
+		const all = await api.settings().catch(() => undefined);
+		if (!all) return;
+		const now = all.find((x) => x.key === "defaults.model")?.now;
+		const next = now && now !== "none" ? now : undefined;
+		if (this.pineDefaultModel === next) return;
+		this.pineDefaultModel = next;
+		this.touch();
+	}
+
 	/** Set the model of every agent that has none of its own (`defaults.model`): true when the daemon took it. */
 	async setDefaultModel(model: string): Promise<boolean> {
 		if (!(await this.attempt(() => api.setSetting("defaults.model", model)))) return false;
+		this.pineDefaultModel = model;
 		await this.refreshAgents();
 		// If the main agent still cannot answer because it has its own broken model override, clear
 		// that override so main uses the default model just chosen and Onboarding can advance.
@@ -9635,7 +9651,7 @@ export class Store extends Model {
 		tab.touch();
 	}
 
-	/** Pins or unpins a conversation, from its tab or its row in the side bar: a star on both, and first in its list. */
+	/** Pins or unpins a conversation, from its tab or its row in the side bar: a pin on both, and first in its list. */
 	async pin(tab: Tab | { agent: string; session: string }, pinned: boolean): Promise<void> {
 		if (!(await this.attempt(() => api.pinSession(tab.agent, tab.session, pinned)))) return;
 		if (tab instanceof Tab) this.keepTab(tab);
@@ -11341,7 +11357,7 @@ export class Store extends Model {
 		}
 		if (e.topic === "pine/git-remote") return void this.refreshGit();
 		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.skillsChanged());
-		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "ui.messageTimes" || p.key === "defaults.replySuggestions" || p.key === "defaults.browser" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
+		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "ui.messageTimes" || p.key === "defaults.replySuggestions" || p.key === "defaults.browser" ? this.refreshToolCalls() : p.key === "defaults.model" && (void this.refreshPineDefault(), this.refreshAgents()));
 		if (e.topic === "pine/agents") return void this.refreshAgents();
 		if (e.topic === "pine/sidebar") return void this.refreshSidebar();
 		if (e.topic === "pine/brand") return void this.refreshBrand();

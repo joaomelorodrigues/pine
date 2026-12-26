@@ -1,4 +1,4 @@
-import { StarIcon } from "lucide-react";
+import { PinIcon } from "lucide-react";
 import { cn } from "cn";
 import { SidebarMenuSubButton, SidebarMenuSubItem } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -102,7 +102,7 @@ export function Title({ agent, session }: { agent: string; session: string }) {
 	return s.titleKnown(agent, session) ? <>{s.titleOf(agent, session)}</> : <Skeleton data-slot="title-skeleton" className="inline-block h-3 w-24 align-middle" />;
 }
 
-/** A conversation in the side bar: its title, a star where it is pinned, and what it calls for. With `face`, whose it is. */
+/** A conversation in the side bar: its title, a pin where it is pinned, and what it calls for. With `face`, whose it is. */
 export function ChatRow({ agent, c, face, drag }: { agent: string; c: Conv; face?: boolean; /** What lets it change places (`useReorder`), where the list can be put in order. */ drag?: ReturnType<typeof useReorder> }) {
 	const s = store;
 	const standing = s.standing(agent, [c.session]);
@@ -119,7 +119,7 @@ export function ChatRow({ agent, c, face, drag }: { agent: string; c: Conv; face
 				onContextMenu={(e) => (e.preventDefault(), void contextMenu(conversationItems(c, agent)).then((picked) => conversationPicked(agent, c, picked)))}
 			>
 				{face ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className="max-md:size-7!" aria-label={agentName(agent)} /> : null}
-				{c.pinned ? <StarIcon aria-label="Pinned" className="size-3! fill-current stroke-none text-warn!" /> : null}
+				{c.pinned ? <PinIcon aria-label="Pinned" className="size-3! text-warn!" /> : null}
 				<span className="min-w-0 flex-1 truncate text-left"><Title agent={agent} session={c.session} /></span>
 				{standing ? <StatusMark standing={standing} /> : null}
 			</SidebarMenuSubButton>

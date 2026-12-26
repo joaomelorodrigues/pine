@@ -214,7 +214,7 @@ changes them everywhere at once.
 | A click on a conversation | It opens that conversation |
 | A Plus on an agent | Opens an editable draft with that agent. The Plus of the side bar's tools offers a conversation or a new agent |
 | A thing's menu | A right click, the same wherever the thing shows |
-| A star | Pinned by the owner. Nothing else carries one |
+| A pin | Pinned by the owner. Nothing else carries one |
 | The tab in front | The side bar highlights its agent, or its row where the agent is unfolded. The list never moves for it |
 | An option of a menu | Offered only where it does something |
 | Pins, sections, the order the owner dragged rows into, a name the owner gave | Kept. Which agents are unfolded is not: the list starts short |
@@ -421,7 +421,7 @@ inspector. The dock has its own drag and sizing logic in `App:TabRow`. The same 
 | Hide hint | Focus Hide first when the side bar opens as a sheet. With no activity, put the hint on the left. Shorten it to Hide in a column with less than 180px of header content. With activity, show the short hint on the right in a macOS sheet and omit it elsewhere. Keep the accessible name. |
 | Activity hints (`C/activity-row` in the side bar) | For one agent, put the hint to the left if it's at most 44px high and the activity row has room for its width, a 4px gap and the 32px button. If it doesn't fit, or for multiple agents including `+N`, use the space past Hide on the right of a macOS sheet. Wrap at `min(20rem, 25vw - 6px)`. Elsewhere, place the fallback hint 48px below the trigger to clear the toolbar and let clicks pass through to the list. |
 | `C/agent-picker` | Match the trigger, min 224, or 208 wide for a custom trigger. Agent list normally ≤288 high. |
-| Rows (`sidebar/rows:ChatRow`) | Stock `SidebarMenuSubButton` 28, r6: star 12 where pinned, title, `StatusMark` 16. The same row under an agent and in search. |
+| Rows (`sidebar/rows:ChatRow`) | Stock `SidebarMenuSubButton` 28, r6: pin 12 where pinned, title, `StatusMark` 16. The same row under an agent and in search. |
 | Avatars (`C/agent-identity`) | 24px avatars in 46×28 targets. Wrap around the 40-wide custom field. Keep the check on the chosen colour. |
 | Machines (`App`, `Settings`) | Service and machine footer rows 32, gap 0, dot 8 in 16. Expose full agent IDs on focus and hover. Wrap similar machine names through the distinguishing suffix or port in the menu, Gate and Environments. Keep the 24 new-window action clear of the check. |
 | `FirstStart` and Gate | Frame inset 6, r14, `Empty`, `C/logo` 36 (normally 18), column ≤384. Start log 12px mono, scroll cap 256. Retry 32. Show one explanation and recovery group per failure. Keep the selectable fingerprint with its decision. A changed host key doesn't offer Trust. |

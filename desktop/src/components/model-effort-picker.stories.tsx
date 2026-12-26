@@ -62,8 +62,10 @@ const meta = {
 		thinking: "medium",
 		defaultThinking: "medium",
 		models: MODELS,
+		pineDefault: "acp-antigravity-acp/default",
 		onPickModel: fn(),
 		onPickThinking: fn(),
+		onMakeDefault: fn(),
 		onConnectModel: fn(),
 	},
 	render: (args) => <Held {...args} />,
@@ -82,6 +84,14 @@ export const Overridden: Story = {
 		open: true,
 		model: "anthropic/claude-opus-4-6",
 		thinking: "xhigh",
+	},
+};
+
+export const MakeDefault: Story = {
+	args: {
+		open: true,
+		model: "anthropic/claude-opus-4-6",
+		pineDefault: "acp-antigravity-acp/default",
 	},
 };
 

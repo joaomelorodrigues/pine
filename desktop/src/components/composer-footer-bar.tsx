@@ -165,6 +165,7 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 					agent={tab.agent}
 					model={s.modelOf(tab)}
 					defaultModel={info?.model}
+					pineDefault={s.pineDefaultModel}
 					modelOverride={Boolean(tab.model)}
 					modelProblem={s.modelProblemOf(tab)}
 					thinking={s.thinkingOf(tab)}
@@ -177,6 +178,7 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 					})}
 					onPickModel={(next) => void s.setSessionModel(tab, next, { quiet: true })}
 					onPickThinking={(level) => void s.setReasoning(tab, level, { quiet: true })}
+					onMakeDefault={isPeer ? undefined : (next) => void s.setDefaultModel(next)}
 					onConnectModel={isPeer ? undefined : () => void s.connectModel()}
 					onManageProvider={isPeer ? undefined : (provider) => s.openProviderSettings(provider)}
 					align="end"

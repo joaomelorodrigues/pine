@@ -47,6 +47,8 @@ export interface ModelEffortPickerProps {
 	agent: string;
 	model?: string;
 	defaultModel?: string;
+	/** Pine's default model (`defaults.model`), when known. */
+	pineDefault?: string;
 	modelOverride?: boolean;
 	/** Why the active model cannot answer or is hidden (`modelProblem`). */
 	modelProblem?: string;
@@ -65,6 +67,8 @@ export interface ModelEffortPickerProps {
 	loadAllModels?: () => Promise<{ models: string[]; providers: ProviderVisibility[] } | undefined>;
 	onPickModel: (model: string | null) => void;
 	onPickThinking: (level: string | null) => void;
+	/** Makes this conversation's model Pine's default (`defaults.model`). */
+	onMakeDefault?: (model: string) => void;
 	onConnectModel?: () => void;
 	/** Opens Settings > Models focused on a signed-out or hidden provider. */
 	onManageProvider?: (provider: string) => void;
@@ -82,6 +86,7 @@ export function ModelEffortPicker({
 	agent,
 	model,
 	defaultModel,
+	pineDefault,
 	modelOverride,
 	modelProblem,
 	thinking,
@@ -94,6 +99,7 @@ export function ModelEffortPicker({
 	loadAllModels,
 	onPickModel,
 	onPickThinking,
+	onMakeDefault,
 	onConnectModel,
 	onManageProvider,
 	onClickContent,
@@ -208,6 +214,7 @@ export function ModelEffortPicker({
 					agent={agent}
 					model={model}
 					defaultModel={defaultModel}
+					pineDefault={pineDefault}
 					modelOverride={modelOverride}
 					modelProblem={modelProblem}
 					thinking={thinking}
@@ -222,6 +229,7 @@ export function ModelEffortPicker({
 					findRef={find}
 					onPickModel={onPickModel}
 					onPickThinking={onPickThinking}
+					onMakeDefault={onMakeDefault ? (next) => (setShown(false), onMakeDefault(next)) : undefined}
 					onConnectModel={onConnectModel ? () => (setShown(false), onConnectModel()) : undefined}
 					onManageProvider={onManageProvider ? (provider) => (setShown(false), onManageProvider(provider)) : onConnectModel ? () => (setShown(false), onConnectModel()) : undefined}
 				/>
@@ -234,6 +242,7 @@ function ModelEffortBody({
 	agent,
 	model,
 	defaultModel,
+	pineDefault,
 	modelOverride,
 	modelProblem,
 	thinking,
@@ -248,12 +257,14 @@ function ModelEffortBody({
 	findRef,
 	onPickModel,
 	onPickThinking,
+	onMakeDefault,
 	onConnectModel,
 	onManageProvider,
 }: {
 	agent: string;
 	model?: string;
 	defaultModel?: string;
+	pineDefault?: string;
 	modelOverride?: boolean;
 	modelProblem?: string;
 	thinking: string;
@@ -268,6 +279,7 @@ function ModelEffortBody({
 	findRef: RefObject<HTMLInputElement | null>;
 	onPickModel: (model: string | null) => void;
 	onPickThinking: (level: string | null) => void;
+	onMakeDefault?: (model: string) => void;
 	onConnectModel?: () => void;
 	onManageProvider?: (provider: string) => void;
 }) {
@@ -310,6 +322,8 @@ function ModelEffortBody({
 		if (modelOverride) onPickModel(null);
 		if (thinkingOverride) onPickThinking(null);
 	};
+
+	const canMakeDefault = Boolean(model && onMakeDefault && pineDefault && model !== pineDefault);
 
 	return (
 		<>
@@ -417,14 +431,22 @@ function ModelEffortBody({
 					))}
 				</ToggleGroup>
 			</div>
-			{hasOverride ? (
+			{hasOverride || canMakeDefault ? (
 				<>
 					<Separator />
-					<div className="p-1.5">
-						<Button type="button" variant="ghost" size="sm" className="w-full justify-start" data-action="reset-model-effort" onClick={reset}>
-							<RotateCcwIcon data-icon="inline-start" />
-							<span className="min-w-0 truncate">Reset to {agentName(agent)}&apos;s default</span>
-						</Button>
+					<div className="flex flex-col gap-0.5 p-1.5">
+						{canMakeDefault ? (
+							<Button type="button" variant="ghost" size="sm" className="w-full justify-start" data-action="make-default-model" onClick={() => model && onMakeDefault?.(model)}>
+								<CpuIcon data-icon="inline-start" />
+								<span className="min-w-0 truncate">Make this Pine&apos;s default</span>
+							</Button>
+						) : null}
+						{hasOverride ? (
+							<Button type="button" variant="ghost" size="sm" className="w-full justify-start" data-action="reset-model-effort" onClick={reset}>
+								<RotateCcwIcon data-icon="inline-start" />
+								<span className="min-w-0 truncate">Reset to {agentName(agent)}&apos;s default</span>
+							</Button>
+						) : null}
 					</div>
 				</>
 			) : null}
