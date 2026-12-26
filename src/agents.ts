@@ -3649,6 +3649,15 @@ export class AgentManager {
 		return problem && !this.folderProblem(agent, folder, true) ? problem : undefined;
 	}
 
+	/** Validate a candidate folder for read-only project skill lookup (e.g. an unsent draft tab) using the same rules as `setFolder`. */
+	previewFolder(agentId: string, session: string, wanted: string): string | undefined {
+		const agent = this.cfg.agents[agentId];
+		if (!agent || !wanted || session.endsWith("~u")) return undefined;
+		const folder = realish(path.resolve(expandHome(wanted)));
+		const bypass = this.sessionLevel(agent, sessionKey(session)) === "bypass";
+		return this.folderProblem(agent, folder, bypass) ? undefined : folder;
+	}
+
 	/** Open a folder for a conversation, or with `null` go back to the agent's own workspace. Takes effect with its next message. */
 	async setFolder(agentId: string, session: string, wanted: string | null): Promise<{ folder?: string }> {
 		const agent = this.cfg.agents[agentId];

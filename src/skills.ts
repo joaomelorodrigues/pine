@@ -376,6 +376,19 @@ export async function listAllSkills(cfg: PineConfig, agent: AgentConfig, session
 	return firstBy(out, (s) => s.name);
 }
 
+/**
+ * The skills active for one conversation for autocomplete: standalone skills in precedence order
+ * (local -> project -> agent -> global -> standard), plus distinct installed extension packs under
+ * their own namespaces.
+ */
+export async function conversationSkills(cfg: PineConfig, agent: AgentConfig, session: string, folder?: string): Promise<Array<SkillInfo & { agent?: string; session?: string }>> {
+	const base = listSkills(cfg, agent, session, folder).map((s) =>
+		s.scope === "local" ? { ...s, agent: agent.id, session } : s.scope === "agent" ? { ...s, agent: agent.id } : s,
+	);
+	const ext = firstBy(await extensionSkills(cfg, agent), (s) => `${(s.fromExtension ?? "").toLowerCase()}\0${s.name}`);
+	return [...base, ...ext];
+}
+
 /** Every skill there is, including those brought by installed extensions, with whom each is for. */
 export async function allSkillsWithExtensions(cfg: PineConfig): Promise<Array<SkillInfo & { agent?: string; session?: string }>> {
 	const base = allSkills(cfg);

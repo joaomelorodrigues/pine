@@ -1664,8 +1664,8 @@ export class PineTui {
 	/** Whether to call for attention when something ends or waits while the window is not in front. */
 	private notify = true;
 	private toolCalls: ToolCalls = "standard";
-	private skillsCache: SkillEntry[] = [];
-	private skillsLoaded = false;
+	private skillsCache = new Map<string, SkillEntry[]>();
+	private skillsEpoch = 0;
 
 	constructor(opts: TuiOptions) {
 		this.opts = opts;
@@ -1718,8 +1718,8 @@ export class PineTui {
 				async () => {
 					const t = this.active;
 					if (t?.kind !== "chat") return [];
-					if (!this.skillsLoaded) await this.refreshSkills();
-					return activeSkillsFor(this.skillsCache, t.agent, t.session);
+					const list = this.skillsCache.get(this.skillKey(t)) ?? (await this.refreshSkills(t));
+					return activeSkillsFor(list, t.agent, t.session);
 				},
 			),
 		);
@@ -1740,17 +1740,32 @@ export class PineTui {
 
 	}
 
-	private async refreshSkills(): Promise<void> {
-		const list = await this.client.skills().catch(() => undefined);
-		if (!list) return;
-		this.skillsCache = list;
-		this.skillsLoaded = true;
+	private skillKey(tab: Pick<Tab, "agent" | "session" | "folder">): string {
+		return `${tab.agent}\0${tab.session}\0${tab.folder ?? ""}`;
+	}
+
+	private invalidateSkills(): void {
+		this.skillsEpoch++;
+		this.skillsCache.clear();
+	}
+
+	private async refreshSkills(tab: Tab | undefined = this.active): Promise<SkillEntry[]> {
+		if (tab?.kind !== "chat") return [];
+		const key = this.skillKey(tab);
+		const epoch = this.skillsEpoch;
+		const list = await this.client.skills(tab.agent, tab.session).catch(() => undefined);
+		if (!list || epoch !== this.skillsEpoch) return this.skillsCache.get(key) ?? [];
+		if (this.skillsCache.size >= 50 && !this.skillsCache.has(key)) {
+			const oldest = this.skillsCache.keys().next().value;
+			if (oldest !== undefined) this.skillsCache.delete(oldest);
+		}
+		this.skillsCache.set(key, list);
+		return list;
 	}
 
 	async start(): Promise<void> {
 		this.agents = await this.client.agents();
 		if (this.stopped) return;
-		void this.refreshSkills();
 		if (!this.agents.length) throw new Error("the daemon has no agents");
 		const first = this.agents.find((a) => a.main) ?? this.agents[0];
 		// Don't start accepting keys or events until a tab can take them.
@@ -1990,6 +2005,7 @@ export class PineTui {
 		]);
 		if (this.stopped || !this.tabs.includes(tab)) return;
 		if (tab.folder === undefined) tab.folder = folder?.folder;
+		if (tab === this.active) void this.refreshSkills(tab);
 		if (tab.model === undefined) tab.model = model?.override;
 		if (tab.reasoning === undefined) tab.reasoning = reasoning?.override;
 		if (tab.mode === undefined) tab.mode = mode?.override;
@@ -2103,6 +2119,7 @@ export class PineTui {
 		if (this.codeOpen) this.code.show();
 		this.tui.requestRender();
 		this.saveTabs();
+		if (tab.kind === "chat") void this.refreshSkills(tab);
 		const waiting = [...tab.approvals.values()][0];
 		if (waiting && !this.dialog) this.ask(tab, waiting.req);
 	}
@@ -2170,6 +2187,7 @@ export class PineTui {
 			return void this.say(tab, c.red(`the folder was not changed: ${errText(e)}`));
 		}
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) t.folder = now;
+		void this.refreshSkills(tab);
 		this.say(tab, now
 			? `${c.gray("this conversation now works in")} ${c.bold(tilde(now))}${c.gray(`: ${tab.agent}'s tools start there and may read and change what is in it, from your next message on.`)}`
 			: c.gray(`this conversation works in ${tab.agent}'s own workspace again; the folder is closed to it from your next message on.`));
@@ -2206,6 +2224,7 @@ export class PineTui {
 		const folder = (await this.client.folder(tab.agent, tab.session).catch(() => undefined))?.folder;
 		const worktree = brief((await this.client.worktree(tab.agent, tab.session).catch(() => undefined))?.worktree);
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) Object.assign(t, { folder, worktree });
+		void this.refreshSkills(tab);
 		this.code.forget({ agent: tab.agent, session: tab.session });
 		this.tui.requestRender();
 	}
@@ -3940,7 +3959,10 @@ export class PineTui {
 		const p = (e.payload ?? {}) as any;
 		const [ns, , kind] = e.topic.split("/");
 		this.logEvent(e);
-		if (e.topic === "pine/skills" || e.topic === "pine/automations") void this.refreshSkills();
+		if (e.topic === "pine/skills" || e.topic === "pine/automations") {
+			this.invalidateSkills();
+			void this.refreshSkills();
+		}
 
 		if (ns === "approval") {
 			if (e.topic === "approval/requested") {
@@ -3963,8 +3985,20 @@ export class PineTui {
 			return;
 		}
 		if (e.topic === "pine/conversation") return void this.followed(p);
-		if (e.topic === "pine/settings") return void (p.key === "ui.toolCalls" && this.refreshToolCalls());
-		if (e.topic === "pine/agents") return void this.client.agents().then((a) => (this.agents = a)).catch(() => {});
+		if (e.topic === "pine/settings") {
+			if (p.key === "ui.toolCalls") void this.refreshToolCalls();
+			else if (p.key === "defaults.standardSkills") {
+				this.invalidateSkills();
+				void this.refreshSkills();
+			}
+			return;
+		}
+		if (e.topic === "pine/agents") {
+			this.invalidateSkills();
+			void this.refreshSkills();
+			void this.client.agents().then((a) => (this.agents = a)).catch(() => {});
+			return;
+		}
 		// Something changed on a board: the pane reads it again while it shows the boards.
 		if (e.topic === "pine/board") return void (this.codeOpen && this.code.view === "board" && this.code.touch());
 		// Agent opened a file in the side pane (`open_file` tool).

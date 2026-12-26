@@ -25,7 +25,7 @@ import type { Router } from "./router.ts";
 import { pineVersion } from "./service.ts";
 import { audit, isInside, realish, sandboxAvailable, skillFolders } from "./security.ts";
 import { inPi, install as installExtension, listExtensions, newer as newerExtension, propose as proposeExtension, uninstall as uninstallExtension } from "./extensions.ts";
-import { allSkills, allSkillsWithExtensions, allUnreadSkills, checkSkill, checkSkillFolder, deleteSkill, findSkillFolder, skillDir, skillFolderChange, skillsBeside, writeSkill } from "./skills.ts";
+import { allSkills, allSkillsWithExtensions, allUnreadSkills, checkSkill, checkSkillFolder, conversationSkills, deleteSkill, findSkillFolder, skillDir, skillFolderChange, skillsBeside, writeSkill } from "./skills.ts";
 import type { SourceHost } from "./sources.ts";
 import { localTime, type Scheduler } from "./timers.ts";
 import { errText, type Logger, parseDuration } from "./util.ts";
@@ -370,7 +370,21 @@ export class OwnerApi {
 		}
 		if (parts[0] === "views" && parts.length === 2) return viewCode(cfg.home, parts[1]);
 		if (at === "shared") return SHARED_FILES.map((name) => ({ name, about: SHARED_ABOUT[name] ?? "", text: ownText(textOf(path.join(cfg.home, name)) ?? "") }));
-		if (at === "skills") return (await allSkillsWithExtensions(cfg)).map((s) => ({ ...s, instructions: skillBody(s.dir) }));
+		if (at === "skills") {
+			const agentId = q.get("agent");
+			if (agentId) {
+				const agent = this.agent(agentId);
+				const session = q.get("session") || "main";
+				const untrusted = session.endsWith("~u");
+				let folder = untrusted ? undefined : this.manager.folderOf(agent.id, session);
+				if (!folder && !untrusted) {
+					const candidate = q.get("folder");
+					if (candidate) folder = this.manager.previewFolder(agent.id, session, candidate);
+				}
+				return await conversationSkills(cfg, agent, session, folder);
+			}
+			return (await allSkillsWithExtensions(cfg)).map((s) => ({ ...s, instructions: skillBody(s.dir) }));
+		}
 		// The skill folders agents keep themselves: folders in their workspaces, whose skills are files they edit.
 		// `listed` says whether it is the agent's own entry, which can be taken out here (one in pine.json is not).
 		if (at === "skills/folders") {

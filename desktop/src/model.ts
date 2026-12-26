@@ -1108,6 +1108,9 @@ export class Store extends Model {
 	/** All skills known to the daemon, kept fresh for `/skill:` composer autocomplete. */
 	skills: Skill[] = [];
 	skillsLoaded = false;
+	/** Conversation-scoped skills (including `.agents/skills` and `.claude/skills` from an opened folder), keyed by `agent\0session\0folder`. */
+	private tabSkills = new Map<string, Skill[]>();
+	private skillsEpoch = 0;
 	tabs: Tab[] = [];
 	active?: Tab;
 	conversations = new Map<string, Conversation[]>();
@@ -2795,6 +2798,8 @@ export class Store extends Model {
 		this.ownRemoves.clear();
 		this.skills = [];
 		this.skillsLoaded = false;
+		this.tabSkills.clear();
+		this.skillsEpoch++;
 		if (this.unread.id) toast.close(this.unread.id);
 		this.unread = {};
 		this.endNoModelNotice();
@@ -6227,9 +6232,32 @@ export class Store extends Model {
 	/** The toast about skill files pine cannot read: its id while shown, and which files it was said for. */
 	private unread: { id?: string; said?: string } = {};
 
+	/** Cache key for conversation-scoped skills (changes whenever agent, session, or opened folder changes). */
+	private skillKey(tab: Pick<Tab, "agent" | "session" | "folder">): string {
+		return `${tab.agent}\0${tab.session}\0${tab.folder ?? ""}`;
+	}
+
+	/** Skills list backing `/skill:` autocomplete and ghost hints for one tab (falls back to base `this.skills` until folder skills load). */
+	skillsListFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder">): Skill[] {
+		if (tab.kind !== "chat") return [];
+		return this.tabSkills.get(this.skillKey(tab)) ?? this.skills;
+	}
+
+	/** Whether autocomplete already holds the up-to-date skills list for this tab (including project skills when a folder is open). */
+	hasSkillsFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder">): boolean {
+		if (tab.kind !== "chat") return true;
+		if (this.tabSkills.has(this.skillKey(tab))) return true;
+		return !tab.folder && this.skillsLoaded;
+	}
+
 	/** Reads the skills again where they were read. The page of a phone or a browser waits for the first `/skill:` (Composer.tsx): the list is long, and few conversations need it. */
 	private async skillsChanged(): Promise<void> {
-		if (!SPARING || this.skillsLoaded) await this.refreshSkills();
+		this.skillsEpoch++;
+		this.tabSkills.clear();
+		if (!SPARING || this.skillsLoaded) {
+			await this.refreshSkills();
+			if (this.active?.kind === "chat" && this.active.folder) void this.refreshSkillsFor(this.active);
+		}
 	}
 
 	/** Fetch the daemon's skills so `/skill:` autocomplete has them without waiting on a keystroke. */
@@ -6239,6 +6267,24 @@ export class Store extends Model {
 		if (!list || !current()) return this.skills;
 		this.skills = list;
 		this.skillsLoaded = true;
+		this.touch();
+		return list;
+	}
+
+	/** Fetch active skills for one conversation (including project `.agents/skills` and `.claude/skills` when a folder is open). */
+	async refreshSkillsFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder" | "draftSetup">): Promise<Skill[]> {
+		if (tab.kind !== "chat") return [];
+		if (!tab.folder) return this.refreshSkills();
+		const key = this.skillKey(tab);
+		const epoch = this.skillsEpoch;
+		const current = this.beginRefresh(`skills:${key}`);
+		const list = await api.skillsFor(tab.agent, tab.session, tab.draftSetup ? tab.folder : undefined).catch(() => undefined);
+		if (!list || !current() || epoch !== this.skillsEpoch) return this.tabSkills.get(key) ?? this.skills;
+		if (this.tabSkills.size >= 50 && !this.tabSkills.has(key)) {
+			const oldest = this.tabSkills.keys().next().value;
+			if (oldest !== undefined) this.tabSkills.delete(oldest);
+		}
+		this.tabSkills.set(key, list);
 		this.touch();
 		return list;
 	}
@@ -6645,6 +6691,7 @@ export class Store extends Model {
 			void this.pollPrograms();
 			void this.refreshBoards(tab);
 			void this.refreshDesign(tab);
+			if (tab.folder && !SPARING) void this.refreshSkillsFor(tab);
 		}
 		if (tab.kind === "peer-chat" && !options?.skipLiveFetch && !tab.busy && !tab.peerPendingSend) {
 			tab.staleAfterReconnect = false;
@@ -7768,7 +7815,11 @@ export class Store extends Model {
 			this.touch();
 		}
 		if (fresh) {
-			if (front) (void this.refreshBoards(tab), void this.refreshDesign(tab));
+			if (front) {
+				void this.refreshBoards(tab);
+				void this.refreshDesign(tab);
+				if (tab.folder && !SPARING) void this.refreshSkillsFor(tab);
+			}
 			if (seed?.folder) void this.refreshConversations(agent);
 			return;
 		}
@@ -7820,6 +7871,7 @@ export class Store extends Model {
 				if (boards === tab.boardAsked) tab.boards = opened.boards ?? [];
 				if (opened.design && tab.designAgentTick === designTick) tab.design = sanitizeDesignState(opened.design, EMPTY_DESIGN);
 				else if (!opened.design && tab === this.active) void this.refreshDesign(tab);
+				if (tab === this.active && tab.folder && !SPARING) void this.refreshSkillsFor(tab);
 				rawTodos = opened.todos ?? [];
 				return true;
 			},
@@ -7870,6 +7922,7 @@ export class Store extends Model {
 				void this.pollPrograms();
 				void this.refreshBoards(tab);
 				void this.refreshDesign(tab);
+				if (tab.folder && !SPARING) void this.refreshSkillsFor(tab);
 			}
 		}
 		// The tab can be used before it is filled (the window shows first). What the owner did in it meanwhile (a
@@ -9239,6 +9292,7 @@ export class Store extends Model {
 		tab.repo = undefined;
 		tab.touch();
 		this.touch();
+		if (!SPARING) void this.refreshSkillsFor(tab);
 		const run = (async () => {
 			const probed: RepoBranches = await api.gitBranches(folder).catch((): RepoBranches => ({ repo: false, branches: [] }));
 			if (!tab.draftSetup || tab.draftProbeSeq !== seq) return;
@@ -9495,6 +9549,7 @@ export class Store extends Model {
 						if (t.folder || t.worktree) t.nudge = undefined;
 						t.codeTick++;
 						t.touch();
+						if (t === this.active && t.folder && !SPARING) void this.refreshSkillsFor(t);
 					}
 			}),
 		);
@@ -10331,6 +10386,7 @@ export class Store extends Model {
 								throw e;
 							}
 						}
+						if (tab.folder && !SPARING) void this.refreshSkillsFor(tab);
 					})(),
 				);
 			}
@@ -10919,6 +10975,7 @@ export class Store extends Model {
 		tab.note(r.folder ? `This conversation now works in ${tilde(r.folder)}. From your next message on, ${tab.agent}'s tools start there and can read and change the files in it.` : `This conversation works in ${tab.agent}'s own workspace again. The folder is closed to it from your next message on.`);
 		tab.touch();
 		this.touch();
+		if (r.folder && !SPARING) void this.refreshSkillsFor(tab);
 	}
 
 	async pickFolder(tab: Tab): Promise<void> {
@@ -13307,8 +13364,8 @@ export class Store extends Model {
 		}
 		if (e.topic === "pine/git-remote") return void this.refreshGit();
 		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.skillsChanged());
-		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "defaults.replySuggestions" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
-		if (e.topic === "pine/agents") return void this.refreshAgents();
+		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "defaults.replySuggestions" ? this.refreshToolCalls() : p.key === "defaults.model" ? this.refreshAgents() : p.key === "defaults.standardSkills" && (LISTS.touch(), this.skillsChanged()));
+		if (e.topic === "pine/agents") return void (this.refreshAgents(), this.skillsChanged());
 		if (e.topic === "pine/sidebar") return void this.refreshSidebar();
 		if (e.topic === "pine/shares") return void this.refreshShares();
 		if (e.topic === "pine/remote-shares") return void this.refreshShares();
