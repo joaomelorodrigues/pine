@@ -323,11 +323,12 @@ const aboutOf = (q: AskedQuestion, from: string) => [q.header, from].filter(Bool
  * description, its options as rows. Several go one by one with Previous, Skip and Next, and stock
  * `QuestionnaireProgress` says where the owner is ("1 / 2"; its value text still "Question 1 of 2")
  * at the top right of the item, on the title's line, where shadcn's Card example puts it in the
- * header's corner; Send is on the last. A question alone has its options, Skip and Send. Send hands
- * `onSend` one message (`answerText`), which goes as the owner's own; so does Skip on a question alone
- * or on the last, and the message then says which were skipped, for the agent to decide. A question
- * alone has no field for words, since what is typed in the composer below is always a message of its
- * own; one without options says to answer by typing. With `outside`, a quiet line says that the
+ * header's corner; Send is on the last. A question alone has its options and Send (no Skip, since
+ * questions are optional and typing in the composer below is always a message of its own). Send
+ * hands `onSend` one message (`answerText`), which goes as the owner's own; in a multi-question
+ * turn, Skip on the last submits too, and any skipped question goes as `Q<n>: Skipped` for the
+ * agent to decide. A question without options says to answer by typing. With `outside`, a quiet line
+ * says that the
  * conversation has read outside content, which the questions may come from.
  */
 export function QuestionsCard({ questions, numbers, from, outside, autoFocus, initialPicked, initialTyped, initialItem, fold, onDraftChange, onSend }: {
@@ -480,12 +481,16 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 			) : null}
 		</>
 	);
-	const footer = (
+	const footer = lone ? null : (
 		<QuestionnaireActions>
-			{several ? <QuestionnairePrevious size="sm" /> : null}
-			<QuestionnaireSkip size="sm" data-action="skip" />
-			{several ? <QuestionnaireNext size="sm" /> : null}
-			{lone ? null : <QuestionnaireSubmit size="sm" data-action="send" disabled={!answered.some(Boolean)}>Send</QuestionnaireSubmit>}
+			{several ? (
+				<>
+					<QuestionnairePrevious size="sm" />
+					<QuestionnaireSkip size="sm" data-action="skip" />
+					<QuestionnaireNext size="sm" />
+				</>
+			) : null}
+			<QuestionnaireSubmit size="sm" data-action="send" disabled={!answered.some(Boolean)}>Send</QuestionnaireSubmit>
 		</QuestionnaireActions>
 	);
 	return (

@@ -25,10 +25,10 @@ export function questionAnswerSummary(q: AskedQuestion, picked?: ReadonlyArray<n
 
 /**
  * What the questions' card sends, as the owner's message: for a question alone, the label picked (the
- * ticks joined by ", "); for several, one line per question answered, "Q<n>: <answer>", by the number
- * the agent was told for it (`numbers`, by default their order here). A question without an answer is
- * said to be skipped, so that the agent decides it, unless words of the owner's own follow (`more`),
- * which may well be its answer.
+ * ticks joined by ", "); for several, one line per question, "Q<n>: <answer>", by the number the
+ * agent was told for it (`numbers`, by default their order here). In a multi-question turn, a
+ * question without an answer is marked `Skipped` so that the agent decides it, unless words of the
+ * owner's own follow (`more`), which may well be its answer.
  * `picked` holds the 1-based option indices picked for each question; `typed` holds any custom text
  * typed in that step's input (in multi-question turns).
  */
@@ -40,8 +40,8 @@ export function answerText(
 	more = false,
 ): string {
 	const answers = questions.map((q, i) => questionAnswerSummary(q, picked[i], typed?.[i]));
+	if (questions.length === 1) return answers[0] ?? "";
 	const said = answers.map((a) => a || (more ? "" : SKIPPED));
-	if (questions.length === 1) return said[0] ?? "";
 	return questions.flatMap((_, i) => (said[i] ? [`${questionLabel(numbers?.[i] ?? i + 1)}: ${said[i]}`] : [])).join("\n");
 }
 
@@ -152,8 +152,7 @@ export function parseQuestionAnswer(
 		const prefix = `${questionLabel(num)}:`;
 		let matched = matchOptions(q, trimmed);
 		if (!matched && trimmed.startsWith(prefix)) matched = matchOptions(q, trimmed.slice(prefix.length).trim());
-		if (matched?.picked.length) return { picked: [matched.picked], typed: [undefined], exact: true };
-		return trimmed === SKIPPED || trimmed === `${prefix} ${SKIPPED}` ? { ...empty, exact: true } : empty;
+		return matched?.picked.length ? { picked: [matched.picked], typed: [undefined], exact: true } : empty;
 	}
 	const byNum = new Map<number, number>();
 	for (let i = 0; i < questions.length; i++) byNum.set(numbers?.[i] ?? i + 1, i);
