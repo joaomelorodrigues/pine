@@ -13,6 +13,7 @@ import { DESIGN_CSP, pageCsp, pagePermits, VIEW_CSP } from "../electron/daemon.t
 import { cleanShareFileName, isShareUrl, MAX_SHARE_FILE_BYTES, MAX_SHARE_FILES, validateSharePayload } from "../electron/share.ts";
 import { MERMAID_SECURITY_CONFIG, prepareMermaidSource, sanitizeMermaidSvg } from "../src/lib/mermaid-safe.ts";
 import { CLEAN } from "../src/markdown-clean.ts";
+import { questionMediaKind, safeQuestionMediaPath } from "../src/questions.ts";
 import { viewStateOf } from "../src/view-state.ts";
 import { World } from "../src/view-world.ts";
 
@@ -236,4 +237,31 @@ test("ViewState board task progress allows only numeric fields and strips label/
 	assert.ok(!serialized.includes("SECRET LABEL"), "label must never enter ViewState");
 	assert.ok(!serialized.includes("SECRET_UNIT"), "unit must never enter ViewState");
 	assert.deepEqual(state.boards[0].tasks[0].progress, { current: 42, total: 100, etaSec: 18 });
+});
+
+test("safeQuestionMediaPath & questionMediaKind allow local image/video/audio paths and block URLs, SVG, query strings, and control chars", () => {
+	assert.equal(safeQuestionMediaPath("designs/hero.png"), "designs/hero.png");
+	assert.equal(questionMediaKind("designs/hero.png"), "image");
+	assert.equal(safeQuestionMediaPath("  frames/shot-1.webp  "), "frames/shot-1.webp");
+	assert.equal(questionMediaKind("clips/intro.mp4"), "video");
+	assert.equal(questionMediaKind("clips/cut.webm"), "video");
+	assert.equal(questionMediaKind("takes/voice.wav"), "audio");
+	assert.equal(questionMediaKind("takes/music.mp3"), "audio");
+	assert.equal(questionMediaKind("takes/note.ogg"), "audio");
+	for (const bad of [
+		"https://evil.example/a.png",
+		"http://127.0.0.1:8080/a.mp4",
+		"//evil.example/a.wav",
+		"data:image/png;base64,AAAA",
+		"javascript:alert(1).png",
+		"file:///etc/passwd.mp3",
+		"diagram.svg",
+		"shot.png?x=1",
+		"shot.mp4#frag",
+		"bad\x00.wav",
+		"notes.txt",
+	]) {
+		assert.equal(safeQuestionMediaPath(bad), undefined, `must reject ${JSON.stringify(bad)}`);
+		assert.equal(questionMediaKind(bad), undefined, `kind must reject ${JSON.stringify(bad)}`);
+	}
 });

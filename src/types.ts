@@ -75,12 +75,12 @@ export interface RestoredAttachment {
 	mimeType?: string;
 }
 
-/** A question an agent asked its owner (`question`), as pine cleaned it: at most six options, a header of 12 characters. */
+/** A question an agent asked its owner (`question`), as pine cleaned it: a header of 12 characters, two or more options or none. */
 export interface AskedQuestion {
 	question: string;
 	header?: string;
-	/** Two to six answers to pick from, or none: then the owner answers in words. */
-	options?: Array<{ label: string; description?: string }>;
+	/** Two or more answers to pick from, or none: then the owner answers in words. */
+	options?: Array<{ label: string; description?: string; media?: string }>;
 	/** Several options may be picked. Only with options. */
 	multiSelect?: true;
 	/** When it was asked (ms): a message of the owner's steered into the turn after this answers it, one before does not. */

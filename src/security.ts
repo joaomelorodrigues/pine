@@ -1040,6 +1040,8 @@ export interface ApprovalRequest {
 export interface QuestionOption {
 	label: string;
 	description?: string;
+	/** Local image, video, or audio path inside the agent's workspace, designs, or conversation folder (never a URL). */
+	media?: string;
 }
 
 export interface ApprovalDecision {

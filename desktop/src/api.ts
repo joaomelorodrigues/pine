@@ -358,12 +358,12 @@ export interface GoalInfo {
 	event?: string;
 }
 
-/** A question an agent asked its owner, as pine cleaned it (src/types.ts): a header of a few words, two to six options or none. */
+/** A question an agent asked its owner, as pine cleaned it (src/types.ts): a header of a few words, two or more options or none. */
 export interface AskedQuestion {
 	question: string;
 	header?: string;
 	/** The answers it offers, the recommended one first; none: the owner answers by typing. */
-	options?: Array<{ label: string; description?: string }>;
+	options?: Array<{ label: string; description?: string; media?: string; image?: string }>;
 	/** Several of `options` may be picked. */
 	multiSelect?: true;
 	/** When it was asked (the daemon's clock, ms): a message steered into the turn before this does not answer it. */

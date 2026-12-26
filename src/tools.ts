@@ -114,12 +114,27 @@ function readOwn(file: string, max: number): string | undefined {
 /** A conversation named as the owner names the one they are in. */
 const THIS_ONE = /^(this|current|here|the same|this[ _-]?(one|conversation|chat|thread|session)|current[ _-]?(conversation|chat|thread|session)|the[ _-]?current[ _-]?(conversation|chat|thread|session)|same[ _-]?(conversation|chat))$/i;
 
+const QUESTION_MEDIA_EXT = /\.(?:png|jpe?g|gif|webp|mp4|mov|webm|m4v|wav|mp3|m4a|ogg|flac|aiff?)$/i;
+const QUESTION_MEDIA_URI = /^(?:[a-z][a-z0-9+.-]+:|\/\/)/i;
+
+/**
+ * Clean a `question` option's optional local media path: non-empty path ending in a supported
+ * raster image, video, or audio extension, without control characters, query/fragment, or URI
+ * schemes (never a remote or `data:` URL — UIs serve it only through `/agents/:id/image`).
+ */
+function questionMedia(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const clean = raw.trim();
+	if (!clean || clean.length > 500 || /[\x00-\x1f\x7f?#]/.test(clean) || QUESTION_MEDIA_URI.test(clean)) return undefined;
+	return QUESTION_MEDIA_EXT.test(clean) ? clean : undefined;
+}
+
 /**
  * The answers a `question` offers: its options, or the plain `choices` of the old shape, each label
- * on one line, the same label once, six at most. One alone is no choice, and is dropped.
+ * on one line, the same label once. One alone is no choice, and is dropped.
  */
 export function questionOptions(options: unknown, choices: unknown): QuestionOption[] {
-	const given: Array<{ label?: unknown; description?: unknown }> = Array.isArray(options) && options.length ? options.map((o: any) => (typeof o === "string" ? { label: o } : { label: o?.label, description: o?.description })) : Array.isArray(choices) ? choices.map((c) => ({ label: c })) : [];
+	const given: Array<{ label?: unknown; description?: unknown; media?: unknown }> = Array.isArray(options) && options.length ? options.map((o: any) => (typeof o === "string" ? { label: o } : { label: o?.label, description: o?.description, media: o?.media ?? o?.image })) : Array.isArray(choices) ? choices.map((c) => ({ label: c })) : [];
 	const seen = new Set<string>();
 	const out: QuestionOption[] = [];
 	for (const o of given) {
@@ -127,9 +142,10 @@ export function questionOptions(options: unknown, choices: unknown): QuestionOpt
 		if (!label || seen.has(label)) continue;
 		seen.add(label);
 		const description = truncate(String(o.description ?? "").replace(/\s+/g, " ").trim(), 200);
-		out.push(description ? { label, description } : { label });
+		const media = questionMedia(o.media);
+		out.push({ label, ...(description ? { description } : {}), ...(media ? { media } : {}) });
 	}
-	return out.length < 2 ? [] : out.slice(0, 6);
+	return out.length < 2 ? [] : out;
 }
 
 /**
@@ -1367,13 +1383,23 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				name: "question",
 				label: "Ask the owner",
 				description:
-					"Ask your owner one question when you cannot go on without their decision: which of two ways, which file, yes or no. Give two to six options to pick from when you can, each a short label with a line that says what it means, the one you recommend first; they can also answer in their own words. multiSelect when several may be picked. One question per call: for several, call it several times in one turn. It returns at once. Then end your turn, unless you can go on with what does not need the answer: do not guess what your owner would say. The answer comes as your owner's next message. Not for permission to do something: that is asked by itself when it is needed.",
+					"Ask your owner one question when you cannot go on without their decision: which of two ways, which file, which image/video/audio take, yes or no. Give two or more options to pick from when you can, each a short label with an optional line that says what it means and an optional local media path (image, video, or audio inside your workspace, designs, or conversation folder — never a remote URL), the one you recommend first; they can also answer in their own words. multiSelect when several may be picked. One question per call: for several, call it several times in one turn. It returns at once. Then end your turn, unless you can go on with what does not need the answer: do not guess what your owner would say. The answer comes as your owner's next message. Not for permission to do something: that is asked by itself when it is needed.",
 				parameters: Type.Object({
 					question: Type.String({ description: "The question, in one or two sentences" }),
 					header: Type.Optional(Type.String({ description: 'A few words over the question, 12 characters at most, such as "Database"' })),
 					options: Type.Optional(
 						// A plain label is taken too (`questionOptions`): a small model often gives one, and the call then still runs.
-						Type.Array(Type.Union([Type.Object({ label: Type.String({ description: "The answer, in a few words" }), description: Type.Optional(Type.String({ description: "What it means or costs, in one line" })) }), Type.String()]), { description: "Two to six answers to pick from. The one you recommend first." }),
+						Type.Array(
+							Type.Union([
+								Type.Object({
+									label: Type.String({ description: "The answer, in a few words" }),
+									description: Type.Optional(Type.String({ description: "What it means or costs, in one line" })),
+									media: Type.Optional(Type.String({ description: "Local image, video, or audio path to preview with this option (workspace, designs, or open folder — never a URL)" })),
+								}),
+								Type.String(),
+							]),
+							{ description: "Two or more answers to pick from. The one you recommend first." },
+						),
 					),
 					multiSelect: Type.Optional(Type.Boolean({ description: "true: several options may be picked" })),
 					choices: Type.Optional(Type.Array(Type.String(), { description: "Answers as plain labels, instead of options" })),
