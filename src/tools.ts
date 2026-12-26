@@ -152,7 +152,7 @@ export function askedOf(p: any): AskedQuestion | undefined {
  * `n` is the question's number in its turn, counted from 1 in call order, as the owner's UI shows it
  * ("Q2 · ...") and as an answer to several names it ("Q2: ...").
  */
-export const askedAs = (n: number) => `Asked as Q${n}. Your owner already sees the question and options, and answers in their next message (by number when several, like "Q${n}: ..."). Don't repeat the question in your reply. Reply with NO_REPLY unless you have other context or work to report.`;
+export const askedAs = (n: number) => `Asked as Q${n}. Your owner already sees the question and options, and answers in their next message (by number when several, like "Q${n}: ..."). "Skipped" leaves it to you: go on with the best choice and say which, or leave that part undone and say so where a wrong guess would do harm. It approves nothing. Don't repeat the question in your reply. Reply with NO_REPLY unless you have other context or work to report.`;
 
 /** What a run that nobody answers is told when it asks: go on, and say in its answer what it needs. */
 const NOT_ASKED = "Go on with the most reasonable assumption and say in your answer which one you made, or say there what you need to know: your answer goes back to whoever handed you the task.";
