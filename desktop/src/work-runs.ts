@@ -16,8 +16,9 @@ export function runs(parts: Part[], from: number): Run[] {
 	for (let at = from; at < parts.length; at++) {
 		const part = parts[at];
 		const last = out.at(-1);
-		if (part.p === "words") out.push({ key: `w${at}`, at, words: part });
-		else if (last?.steps) last.steps.push({ part, at });
+		if (part.p === "words") {
+			if (part.text.trim()) out.push({ key: `w${at}`, at, words: part });
+		} else if (last?.steps) last.steps.push({ part, at });
 		else out.push({ key: `s${saidBefore(parts, at)}`, steps: [{ part, at }] });
 	}
 	return out;
@@ -39,6 +40,9 @@ export function workShown(work: { parts: Part[]; done: boolean; open?: boolean }
 
 /** Where the last words before `at` stand in the turn, -1 when there are none. */
 function saidBefore(parts: Part[], at: number): number {
-	for (let i = at - 1; i >= 0; i--) if (parts[i].p === "words") return i;
+	for (let i = at - 1; i >= 0; i--) {
+		const part = parts[i];
+		if (part.p === "words" && part.text.trim()) return i;
+	}
 	return -1;
 }

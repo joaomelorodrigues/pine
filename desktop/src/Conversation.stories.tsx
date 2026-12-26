@@ -87,6 +87,29 @@ type Story = StoryObj<typeof meta>;
 
 export const Conversation: Story = { args: { items: conversation } };
 
+/** Progress stays readable between folded groups of calls, including after the turn finishes. */
+export const ProgressUpdates: Story = {
+	args: {
+		items: [
+			{ t: "user", text: "Fix the export so it respects the date filter.", task: 1, at: now },
+			{
+				t: "work", done: true, startedAt: now, ms: 27400,
+				parts: [
+					{ p: "tool", key: "1", tool: "read", subject: "export.ts", status: "ok", depth: 0 },
+					{ p: "tool", key: "2", tool: "read", subject: "filters.ts", status: "ok", depth: 0 },
+					{ p: "words", text: "The table filters rows by date, but the CSV uses every row. I’ll make both use the same filter." },
+					{ p: "tool", key: "3", tool: "edit", subject: "export.ts", status: "ok", depth: 0 },
+					{ p: "tool", key: "4", tool: "bash", subject: "npm test -- export", status: "ok", depth: 0 },
+					{ p: "words", text: "The CSV now matches the **12 rows** in the table. I’ll check what happens when the date range is empty." },
+					{ p: "tool", key: "5", tool: "edit", subject: "export.test.ts", status: "ok", depth: 0 },
+					{ p: "tool", key: "6", tool: "bash", subject: "npm test", status: "ok", depth: 0 },
+				],
+			},
+			{ t: "answer", task: 1, agent: "main", live: false, at: now, text: "Fixed the export. Both tests passed, including the empty date range." },
+		],
+	},
+};
+
 /** Long commands share a row with their duration. Open the failed call to read its output. */
 export const ToolCalls: Story = {
 	args: {

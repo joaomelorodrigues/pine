@@ -69,7 +69,7 @@ import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/ima
 import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, SharedMedia, Video, type Where } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
 import { resolveSilentEventGroups, type SilentEventGroup, silentGroupTimeSpan, silentGroupToolSummary } from "./silent-event-groups.ts";
-import { runs, workShown } from "./work-runs.ts";
+import { runs, type ToolCallsMode, workShown } from "./work-runs.ts";
 import { type Bookmark, COMPUTER_USE_TOOL, type DesignTouch, isPick, type Item, mediaKind, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { isBubbleReadGlobally, readAloud, supportsSpeech } from "./read-aloud.ts";
 import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
@@ -276,29 +276,67 @@ function workHead(parts: Part[], done: boolean): string {
 		.join(" · ");
 }
 
-/** The work of a turn (Task): a summary line that opens into its steps as they are taken. */
-function Work({ item, tab }: { item: Extract<Item, { t: "work" }>; tab: Tab }) {
+type WorkItem = Extract<Item, { t: "work" }>;
+
+/** Keep spoken updates between the groups of calls they describe. Compact and nested silent runs keep one disclosure. */
+function Work({ item, tab, single }: { item: WorkItem; tab: Tab; single?: boolean }) {
 	const mode = useSyncExternalStore(store.subscribe, () => store.toolCalls);
-	// What is opened or folded by hand is kept on the item; the state only draws it again.
-	const [, setOpen] = useState(item.open);
-	const parts = item.parts;
 	const where: Where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined };
-	const { open, shown } = workShown(item, mode);
-	// A turn with a single call or thought is that call or thought itself, with no line above it.
-	if (parts.length === 1 && item.done)
+	if (single || mode === "compact" || !item.parts.some((part) => part.p === "words" && part.text.trim()))
+		return <WorkGroup item={item} parts={item.parts} done={item.done} mode={mode} where={where} />;
+	const groups = runs(item.parts, 0);
+	return (
+		<div className="flex min-w-0 flex-col gap-3.5">
+			{groups.map((run, i) =>
+				run.words ? (
+					<Message key={run.key}>
+						<MessageContent>
+							<PartLine part={run.words} live={false} where={where} />
+						</MessageContent>
+					</Message>
+				) : (
+					<WorkGroup
+						key={run.key}
+						item={item}
+						group={run.key}
+						parts={run.steps.map((step) => step.part)}
+						done={item.done || i < groups.length - 1}
+						mode={mode}
+						where={where}
+					/>
+				),
+			)}
+		</div>
+	);
+}
+
+/** Each group folds independently. Only the last one can still be receiving steps. */
+function WorkGroup({ item, parts, done, mode, where, group }: { item: WorkItem; parts: Part[]; done: boolean; mode: ToolCallsMode; where: Where; group?: string }) {
+	// The initial group inherits a manual choice made before the first update arrived.
+	const manual = group === undefined ? item.open : item.openGroups?.[group] ?? (group === "s-1" ? item.open : undefined);
+	const [, redraw] = useState(0);
+	const { open, shown } = workShown({ parts, done, open: manual }, mode);
+	const toggle = () => {
+		if (group !== undefined) (item.openGroups ??= {})[group] = !open;
+		else item.open = !open;
+		redraw((v) => v + 1);
+	};
+	// A turn or group with a single call or thought is that call or thought itself, with no line above it.
+	if (parts.length === 1 && done)
 		return (
 			<Trace data-item="work">
 				<PartLine part={parts[0]} live={false} where={where} />
 			</Trace>
 		);
-	const head = workHead(parts, item.done) || "working";
-	const description = item.done ? (item.ms !== undefined ? took(item.ms) : "") : !open && parts.length > shown.length ? "show all" : "";
+	const head = workHead(parts, done) || "working";
+	// Only the entire block has a measured duration, not its individual groups.
+	const description = done ? (group === undefined && item.ms !== undefined ? took(item.ms) : "") : !open && parts.length > shown.length ? "show all" : "";
 	// While the turn runs its last lines show under the head; a click shows all of them, another folds it.
 	return (
-		<TraceCollapsible open={shown.length > 0} onOpenChange={() => ((item.open = !open), setOpen(!open))} data-item="work" data-open={open || undefined} data-tools={parts.filter((p) => p.p === "tool").length}>
+		<TraceCollapsible open={shown.length > 0} onOpenChange={toggle} data-item="work" data-open={open || undefined} data-tools={parts.filter((p) => p.p === "tool").length}>
 			<TraceCollapsibleTrigger>
-				<TraceLine status={item.done ? undefined : "running"}>
-					<TraceIcon>{item.done ? <ListChecksIcon /> : <Pulse />}</TraceIcon>
+				<TraceLine status={done ? undefined : "running"}>
+					<TraceIcon>{done ? <ListChecksIcon /> : <Pulse />}</TraceIcon>
 					<TraceTitle className={STEPPED} title={head}>{head}</TraceTitle>
 					{description ? <TraceDescription className="text-muted-foreground">{description}</TraceDescription> : null}
 				</TraceLine>
@@ -307,11 +345,11 @@ function Work({ item, tab }: { item: Extract<Item, { t: "work" }>; tab: Tab }) {
 				{/* One Trace per run of steps: what the agent said on the way ends a run (Trace's rule). */}
 				{runs(parts, parts.length - shown.length).map((run) =>
 					run.words ? (
-						<PartLine key={run.key} part={run.words} live={!item.done} where={where} />
+						<PartLine key={run.key} part={run.words} live={!done} where={where} />
 					) : (
 						<Trace key={run.key}>
 							{run.steps.map(({ part, at }) => (
-								<PartLine key={at} part={part} live={!item.done} where={where} />
+								<PartLine key={at} part={part} live={!done} where={where} />
 							))}
 						</Trace>
 					),
@@ -400,7 +438,7 @@ function SilentEventGroupRow({ group, tab }: { group: SilentEventGroup; tab: Tab
 									return (
 										<div key={run.event.id} className="flex min-w-0 flex-col gap-1">
 											{time ? <span className="font-mono text-xs text-muted-foreground/70 tabular-nums">{time}</span> : null}
-											{run.work ? <Work item={run.work} tab={tab} /> : null}
+											{run.work ? <Work item={run.work} tab={tab} single /> : null}
 										</div>
 									);
 								})}

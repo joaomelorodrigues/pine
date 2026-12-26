@@ -62,6 +62,36 @@ function HostInitial({ name }: { name: string }) {
 	);
 }
 
+type LiveTurnSegment = { kind: "tools"; entries: GuestShareEntry[] } | { kind: "text"; text: string };
+
+function segmentLiveTurn(turn: GuestShareTurn): LiveTurnSegment[] {
+	const segments: LiveTurnSegment[] = [];
+	let tools: GuestShareEntry[] = [];
+	const flushTools = () => {
+		if (tools.length) {
+			segments.push({ kind: "tools", entries: tools });
+			tools = [];
+		}
+	};
+	for (const entry of turn.entries) {
+		if (entry.kind === "text") {
+			const text = entry.text ?? "";
+			if (!text.trim()) continue;
+			flushTools();
+			const prev = segments[segments.length - 1];
+			if (prev && prev.kind === "text") prev.text += text;
+			else segments.push({ kind: "text", text });
+		} else if (entry.kind === "tool") {
+			tools.push(entry);
+		}
+	}
+	flushTools();
+	if (turn.answer && !segments.some((seg) => seg.kind === "text" && seg.text.trim())) {
+		segments.push({ kind: "text", text: turn.answer });
+	}
+	return segments;
+}
+
 function TurnTools({ shareId, entries }: { shareId: string; entries: GuestShareEntry[] }) {
 	const [open, setOpen] = useState(false);
 	const tools = entries.filter((e) => e.kind === "tool");
@@ -717,6 +747,8 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 							const answerText = turn.answer || textEntries;
 							const answerImages = turn.answerImages ?? [];
 							const hasToolEntries = turn.entries.some((e) => e.kind === "tool");
+							const segments = s.toolCalls === "compact" ? [] : segmentLiveTurn(turn);
+							const lastTextIndex = segments.reduce((last, seg, idx) => (seg.kind === "text" ? idx : last), -1);
 							const showThinking = turn.status === "running" && !turn.silentStart && !answerText && !hasToolEntries && answerImages.length === 0;
 
 							return (
@@ -772,28 +804,70 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 													)}
 												</MessageHeader>
 												<div className={cn("flex flex-col gap-2", !isMyBot && "border-l-2 border-info/55 pl-3.5")}>
-													<TurnTools shareId={share.id} entries={turn.entries} />
-													{answerImages.length > 0 ? (
-														<div className="flex flex-wrap gap-2">
-															{answerImages.map((ref) => (
-																<SharedMedia key={ref} src={media.remoteShare(share.id, ref)} kind={mediaKind(ref)} alt="Generated media" ariaLabel="Enlarge generated image" />
-															))}
-														</div>
-													) : null}
-													{answerText ? (
-														<Markdown
-															text={answerText}
-															live={turn.status === "running"}
-															where={{ agent: speakerName, shareId: share.id, id: `live:${share.id}:${turn.taskId}` }}
-														/>
-													) : showThinking ? (
-														<div className="flex items-center gap-2 text-xs text-muted-foreground">
-															<Pulse className="size-1.5" />
-															<span>Working…</span>
-														</div>
-													) : turn.status === "failed" ? (
-														<div className="text-xs text-destructive">Failed{turn.error ? `: ${turn.error}` : ""}</div>
-													) : null}
+													{s.toolCalls === "compact" ? (
+														<>
+															<TurnTools shareId={share.id} entries={turn.entries} />
+															{answerImages.length > 0 ? (
+																<div className="flex flex-wrap gap-2">
+																	{answerImages.map((ref) => (
+																		<SharedMedia key={ref} src={media.remoteShare(share.id, ref)} kind={mediaKind(ref)} alt="Generated media" ariaLabel="Enlarge generated image" />
+																	))}
+																</div>
+															) : null}
+															{answerText ? (
+																<Markdown
+																	text={answerText}
+																	live={turn.status === "running"}
+																	where={{ agent: speakerName, shareId: share.id, id: `live:${share.id}:${turn.taskId}` }}
+																/>
+															) : showThinking ? (
+																<div className="flex items-center gap-2 text-xs text-muted-foreground">
+																	<Pulse className="size-1.5" />
+																	<span>Working…</span>
+																</div>
+															) : turn.status === "failed" ? (
+																<div className="text-xs text-destructive">Failed{turn.error ? `: ${turn.error}` : ""}</div>
+															) : null}
+														</>
+													) : (
+														<>
+															{segments.map((seg, idx) =>
+																seg.kind === "tools" ? (
+																	<TurnTools key={`tools:${idx}`} shareId={share.id} entries={seg.entries} />
+																) : (
+																	<div key={`text:${idx}`} className="flex flex-col gap-2">
+																		{idx === lastTextIndex && answerImages.length > 0 ? (
+																			<div className="flex flex-wrap gap-2">
+																				{answerImages.map((ref) => (
+																					<SharedMedia key={ref} src={media.remoteShare(share.id, ref)} kind={mediaKind(ref)} alt="Generated media" ariaLabel="Enlarge generated image" />
+																				))}
+																			</div>
+																		) : null}
+																		<Markdown
+																			text={seg.text}
+																			live={turn.status === "running" && idx === segments.length - 1}
+																			where={{ agent: speakerName, shareId: share.id, id: `live:${share.id}:${turn.taskId}:${idx}` }}
+																		/>
+																	</div>
+																),
+															)}
+															{lastTextIndex === -1 && answerImages.length > 0 ? (
+																<div className="flex flex-wrap gap-2">
+																	{answerImages.map((ref) => (
+																		<SharedMedia key={ref} src={media.remoteShare(share.id, ref)} kind={mediaKind(ref)} alt="Generated media" ariaLabel="Enlarge generated image" />
+																	))}
+																</div>
+															) : null}
+															{showThinking ? (
+																<div className="flex items-center gap-2 text-xs text-muted-foreground">
+																	<Pulse className="size-1.5" />
+																	<span>Working…</span>
+																</div>
+															) : lastTextIndex === -1 && turn.status === "failed" ? (
+																<div className="text-xs text-destructive">Failed{turn.error ? `: ${turn.error}` : ""}</div>
+															) : null}
+														</>
+													)}
 												</div>
 											</MessageContent>
 										</Message>
