@@ -1,0 +1,74 @@
+name: Pine Joao Windows
+
+# Builds the Windows installers of the Pine Joao release and attaches them to that GitHub release.
+# The official Release workflow packs "Pine" from a version tag of the form 0.38.0; this one packs
+# the fork's own app from a joao tag.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to pack, like v0.103.0-joao.38
+        required: true
+        default: v0.103.0-joao.38
+
+permissions:
+  contents: write
+
+jobs:
+  pack:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PINE_APP_NAME: Pine Joao
+      TAG: ${{ inputs.tag }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci && npm ci --prefix desktop
+      - name: Pack the app folder
+        run: |
+          set -euo pipefail
+          PINE_VERSION="${TAG#v}" node desktop/scripts/pack.mjs --dir --arch ${{ matrix.arch }}
+      - name: Start it once
+        run: |
+          set -euo pipefail
+          folder=desktop/release/win-unpacked
+          if [ "${{ matrix.arch }}" = arm64 ]; then folder=desktop/release/win-arm64-unpacked; fi
+          # smoke.mjs looks for Pine.exe; an own build is named after PINE_APP_NAME.
+          if [ ! -f "$folder/Pine.exe" ] && [ -f "$folder/Pine Joao.exe" ]; then
+            cp "$folder/Pine Joao.exe" "$folder/Pine.exe"
+          fi
+          node desktop/scripts/smoke.mjs "$folder"
+      - name: The installer
+        run: |
+          set -euo pipefail
+          folder=desktop/release/win-unpacked
+          if [ "${{ matrix.arch }}" = arm64 ]; then folder=desktop/release/win-arm64-unpacked; fi
+          PINE_VERSION="${TAG#v}" node desktop/scripts/pack.mjs --prepackaged "$folder" --arch ${{ matrix.arch }}
+          ls -lh desktop/release/*.exe
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          file="desktop/release/Pine-${TAG#v}-${{ matrix.arch }}-setup.exe"
+          test -f "$file"
+          gh release upload "$TAG" "$file" --repo "$GITHUB_REPOSITORY" --clobber
