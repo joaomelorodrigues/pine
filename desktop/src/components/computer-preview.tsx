@@ -1,10 +1,7 @@
-import { AppWindowIcon, ArrowUpRightIcon } from "lucide-react";
+import { AppWindowIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { HoverTooltip } from "@/components/hover-tooltip";
-import { Button } from "@/components/ui/button";
-import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
+import { PreviewCard } from "@/components/preview-card";
 import { Spinner } from "@/components/ui/spinner";
-import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import { api, type ComputerMode, type ComputerPointer, type ComputerState, media } from "../api.ts";
 import { store, type Tab, useModel } from "../model.ts";
@@ -36,90 +33,52 @@ export function ComputerPreviewCard({
 	const showFrame = Boolean(hasFrame || frameSrc);
 	const caption = detail || (active ? (mode === "foreground" ? "On screen" : "Working in background") : "Finished");
 	return (
-		<Item
-			data-slot="computer-preview"
-			data-mode={mode}
-			data-active={active ? "" : undefined}
-			variant="outline"
-			size="sm"
-			className="max-w-lg flex-nowrap items-stretch gap-3 bg-card p-2.5"
-		>
-			<button
-				type="button"
-				data-action="focus-computer-app"
-				disabled={!onFocus}
-				onClick={onFocus}
-				aria-label={`Bring ${app} to front`}
-				className="relative h-28 w-44 shrink-0 overflow-hidden rounded-md border bg-muted/60 outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-default sm:w-48"
-			>
-				{frameSrc ? (
-					<img src={frameSrc} alt={`${app} preview`} className="size-full object-cover object-top" />
-				) : (
-					<canvas
-						ref={canvasRef}
-						className={cn("size-full object-cover object-top", !hasFrame && "hidden")}
-					/>
-				)}
-				{!showFrame ? (
-					<div className="flex size-full items-center justify-center text-muted-foreground">
-						{active ? <Spinner className="size-4" /> : <AppWindowIcon className="size-5" />}
-					</div>
-				) : null}
-				{active ? (
-					<span
-						aria-hidden
-						className={cn(
-							"pointer-events-none absolute top-2 left-2 size-2 rounded-full ring-2 ring-background/70 motion-safe:animate-pulse",
-							mode === "foreground" ? "bg-primary" : "bg-info",
-						)}
-					/>
-				) : null}
-				{showFrame && pointer ? (
-					<span
-						aria-hidden
-						data-slot="computer-preview-pointer"
-						style={{ left: `${pointer.x * 100}%`, top: `${pointer.y * 100}%` }}
-						className="pointer-events-none absolute -translate-x-0.5 -translate-y-0.5 transition-all duration-150"
-					>
-						<svg viewBox="0 0 18 18" className="size-4 drop-shadow">
-							<path
-								d="M2.5 1.8L14.8 9.2L9.4 10.4L7.1 15.6L2.5 1.8Z"
-								className="fill-foreground stroke-background"
-								strokeWidth="1.4"
-								strokeLinejoin="round"
-							/>
-						</svg>
-					</span>
-				) : null}
-			</button>
-			<ItemContent className="min-w-0 justify-center py-0.5">
-				<ItemTitle className="max-w-full gap-1.5">
-					<AppWindowIcon className="size-3.5 shrink-0 text-muted-foreground" />
-					<span className="truncate">{app}</span>
-				</ItemTitle>
-				<ItemDescription className="line-clamp-2 text-xs">{caption}</ItemDescription>
-			</ItemContent>
-			{onFocus ? (
-				<ItemActions className="shrink-0 self-start">
-					<HoverTooltip>
-						<TooltipTrigger
-							render={
-								<Button
-									variant="ghost"
-									size="icon-xs"
-									data-action="focus-computer-app"
-									aria-label={`Bring ${app} to front`}
-									onClick={onFocus}
-								/>
-							}
+		<PreviewCard
+			dataSlot="computer-preview"
+			dataMode={mode}
+			icon={AppWindowIcon}
+			title={app}
+			description={caption}
+			active={active}
+			activeTone={mode === "foreground" ? "primary" : "info"}
+			actionLabel={`Bring ${app} to front`}
+			actionDataAttr="focus-computer-app"
+			onAction={onFocus}
+			media={
+				<>
+					{frameSrc ? (
+						<img src={frameSrc} alt={`${app} preview`} className="size-full object-cover object-top" />
+					) : (
+						<canvas
+							ref={canvasRef}
+							className={cn("size-full object-cover object-top", !hasFrame && "hidden")}
+						/>
+					)}
+					{!showFrame ? (
+						<div className="flex size-full items-center justify-center text-muted-foreground">
+							{active ? <Spinner className="size-4" /> : <AppWindowIcon className="size-5" />}
+						</div>
+					) : null}
+					{showFrame && pointer ? (
+						<span
+							aria-hidden
+							data-slot="computer-preview-pointer"
+							style={{ left: `${pointer.x * 100}%`, top: `${pointer.y * 100}%` }}
+							className="pointer-events-none absolute -translate-x-0.5 -translate-y-0.5 transition-all duration-150"
 						>
-							<ArrowUpRightIcon />
-						</TooltipTrigger>
-						<TooltipContent side="top">{`Bring ${app} to front`}</TooltipContent>
-					</HoverTooltip>
-				</ItemActions>
-			) : null}
-		</Item>
+							<svg viewBox="0 0 18 18" className="size-4 drop-shadow">
+								<path
+									d="M2.5 1.8L14.8 9.2L9.4 10.4L7.1 15.6L2.5 1.8Z"
+									className="fill-foreground stroke-background"
+									strokeWidth="1.4"
+									strokeLinejoin="round"
+								/>
+							</svg>
+						</span>
+					) : null}
+				</>
+			}
+		/>
 	);
 }
 

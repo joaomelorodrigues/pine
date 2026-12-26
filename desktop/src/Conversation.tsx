@@ -49,6 +49,7 @@ import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { SwirlMarker } from "@/components/swirl-marker";
 import { ConversationChip } from "@/components/conversation-chip";
 import { DesignChip, designTouchChipProps, sentDesignChipProps } from "@/components/design-chip";
+import { DesignPreviewSlot, isDesignFrameTouch, selectLatestDesignPreview } from "@/components/design-preview";
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
 import { ConversationShareControl } from "@/components/share-popover";
@@ -1278,12 +1279,12 @@ function RoomHumanAvatar({ name }: { name: string }) {
 }
 
 /** One item of a conversation, drawn as what it is. */
-export const Row = memo(function Row({ item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; openQuestions?: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string }) {
-	const body = rowContent(item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup);
+export const Row = memo(function Row({ item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup, hideDesignFrameChips }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; openQuestions?: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string; hideDesignFrameChips?: boolean }) {
+	const body = rowContent(item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup, hideDesignFrameChips);
 	return body ? <LightboxGroupProvider groupId={String(item.id)}>{body}</LightboxGroupProvider> : null;
 });
 
-function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean, answer?: Extract<Item, { t: "user" }>, absorbed?: boolean, isRoom?: boolean, seenReceipt?: { seenBy: string[] }, silentGroup?: SilentEventGroup): ReactNode {
+function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean, answer?: Extract<Item, { t: "user" }>, absorbed?: boolean, isRoom?: boolean, seenReceipt?: { seenBy: string[] }, silentGroup?: SilentEventGroup, hideDesignFrameChips?: boolean): ReactNode {
 	switch (item.t) {
 		case "user": {
 			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
@@ -1375,7 +1376,9 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 		case "answer": {
 			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
 			const hasActions = !item.live && Boolean(item.text.trim() || item.at);
-			const touches = item.designTouches;
+			const touches = hideDesignFrameChips
+				? item.designTouches?.filter((t) => !isDesignFrameTouch(t))
+				: item.designTouches;
 			const responder = item.responder;
 			const isRemoteBot = responder?.kind === "remote-agent";
 			const isOtherLocalBot = responder?.kind === "local-agent";
@@ -1609,12 +1612,12 @@ const ZERO_VERSION = () => 0;
  * updates in place instead of unmounting and remounting the DOM (preserving selection, `<details>`,
  * Mermaid diagrams, and scroll layout with zero flash).
  */
-const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, stickyAnchor, openQuestions, answer, answerV, absorbed, isRoom, seenReceipt, silentGroup, silentGroupSig }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; stickyAnchor?: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string }) {
+const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, stickyAnchor, openQuestions, answer, answerV, absorbed, isRoom, seenReceipt, silentGroup, silentGroupSig, hideDesignFrameChips }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; stickyAnchor?: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string; hideDesignFrameChips?: boolean }) {
 	const streamV = useSyncExternalStore(live ? tab.streamModel.subscribe : NOOP_SUBSCRIBE, live ? tab.streamModel.version : ZERO_VERSION);
 	if (item.t === "approval" && item.state === "open" && isPick(item.req)) return null;
 	return (
 		<ChatScrollItem messageId={String(item.id)} data-last-user-anchor={stickyAnchor ? "" : undefined}>
-			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} isRoom={isRoom} seenReceipt={seenReceipt} silentGroup={silentGroup} silentGroupSig={silentGroup ? `${silentGroupSig ?? silentGroup.sig}:${live ? streamV : 0}` : undefined} />
+			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} isRoom={isRoom} seenReceipt={seenReceipt} silentGroup={silentGroup} silentGroupSig={silentGroup ? `${silentGroupSig ?? silentGroup.sig}:${live ? streamV : 0}` : undefined} hideDesignFrameChips={hideDesignFrameChips} />
 		</ChatScrollItem>
 	);
 });
@@ -2857,6 +2860,8 @@ export function Conversation({ tab }: { tab: Tab }) {
 			}
 		}
 	}
+	// Latest turn's touched Design frames render as an inline preview card / adaptive Bento, mirroring ComputerPreviewSlot.
+	const designPreview = chat ? selectLatestDesignPreview(visibleItems, tab) : undefined;
 	const firstPrompt = chat ? tab.items.find((it): it is Extract<Item, { t: "user" }> => it.t === "user") : undefined;
 	const lastOwnerItem = chat && !checkpointIsAnswer && owner >= 0 ? (tab.items[owner] as Extract<Item, { t: "user" }>) : undefined;
 	const stickyConv = chat ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
@@ -3061,10 +3066,20 @@ export function Conversation({ tab }: { tab: Tab }) {
 													seenReceipt={isLast && item.t === "user" ? lastOwnerSeenReceipt : undefined}
 													silentGroup={silentGroup}
 													silentGroupSig={silentGroup?.sig}
+													hideDesignFrameChips={Boolean(
+														designPreview &&
+														item.t === "answer" &&
+														(designPreview.answerId !== undefined ? item.id === designPreview.answerId : item.task === designPreview.task),
+													)}
 												/>
 												{showComputerPreview && idx === computerPreviewAfter ? (
 													<ChatScrollItem key="computer-preview">
 														<ComputerPreviewSlot tab={tab} />
+													</ChatScrollItem>
+												) : null}
+												{designPreview && idx === designPreview.anchorAfterIndex ? (
+													<ChatScrollItem key="design-preview">
+														<DesignPreviewSlot tab={tab} preview={designPreview} />
 													</ChatScrollItem>
 												) : null}
 											</Fragment>
@@ -3074,6 +3089,11 @@ export function Conversation({ tab }: { tab: Tab }) {
 								{showComputerPreview && computerPreviewAfter === -1 ? (
 									<ChatScrollItem key="computer-preview">
 										<ComputerPreviewSlot tab={tab} />
+									</ChatScrollItem>
+								) : null}
+								{designPreview && designPreview.anchorAfterIndex === -1 ? (
+									<ChatScrollItem key="design-preview">
+										<DesignPreviewSlot tab={tab} preview={designPreview} />
 									</ChatScrollItem>
 								) : null}
 							</ChatScrollContent>
