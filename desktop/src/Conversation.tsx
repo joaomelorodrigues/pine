@@ -1869,9 +1869,10 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 }
 
 /** The registry belongs to the window. Closing one split must leave the other splits' marks alone. */
-function highlight(name: string, ranges: Range[]) {
+function highlight(name: string, ranges: Range[], priority = 0) {
 	if (!ranges.length || !CSS.highlights || typeof Highlight === "undefined") return;
 	const mark = CSS.highlights.get(name) ?? new Highlight();
+	mark.priority = priority;
 	for (const range of ranges) mark.add(range);
 	CSS.highlights.set(name, mark);
 	return () => {
@@ -1929,7 +1930,7 @@ function FindBar({ root, close, initial }: { root: RefObject<HTMLElement | null>
 			const bounds = viewport.getBoundingClientRect();
 			if (line.top < bounds.top || line.bottom > bounds.bottom) viewport.scrollTop += (line.top + line.bottom - bounds.top - bounds.bottom) / 2;
 		}
-		return highlight("pine-find-at", [r]);
+		return highlight("pine-find-at", [r], 1);
 	}, [at, ranges, root, yieldToFree]);
 	const step = (by: number) => count && setAt((at + by + count) % count);
 	return (
@@ -2478,7 +2479,7 @@ function BookmarkJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | n
 		const el = quoteTarget(root.current, bookmark.source);
 		if (!el) return store.flash("The bookmarked message is no longer in this conversation.", "muted");
 		const range = bookmarkRange(el, bookmark);
-		const remove = range && highlight("pine-bookmark", [range]);
+		const remove = range && highlight("pine-bookmark", [range], 1);
 		if (range && remove) {
 			yieldToFree();
 			const holder = range.startContainer.parentElement;

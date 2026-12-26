@@ -231,6 +231,13 @@
 	--danger-ink: color-mix(in srgb, var(--bad) 75%, white);
 	--on-warn: var(--bg);
 	--warn-ink: var(--warn);
+	/* Transcript Find highlights keep the theme's warn hue while lifting chroma so pale pastel yellows
+	   (like pmndre's #fffac2 over #1b1e28) stay luminous gold instead of cancelling into gray, and dark
+	   light-theme warnings (like github-light's #4d2d00) stay bright highlighter fills. */
+	--find-match: oklch(from var(--warn) 0.88 max(c, 0.16) h / 0.58);
+	--find-match-ink: oklch(from var(--warn) 0.24 min(c, 0.06) h);
+	--find-current: oklch(from var(--warn) 0.78 max(c, 0.17) h);
+	--find-current-ink: oklch(from var(--warn) 0.18 min(c, 0.05) h);
 	--hunk-ink: var(--info);
 	--secondary: var(--raised);
 	--secondary-foreground: var(--text);
@@ -265,6 +272,13 @@
 	--sidebar-accent-foreground: var(--text);
 	--sidebar-border: var(--line);
 	--sidebar-ring: var(--ring);
+}
+
+:root.dark {
+	--find-match: oklch(from var(--warn) 0.74 max(c, 0.16) h / 0.42);
+	--find-match-ink: oklch(from var(--warn) max(l, 0.93) min(c, 0.09) h);
+	--find-current: var(--warn);
+	--find-current-ink: var(--on-warn);
 }
 
 /* When a native backdrop material is active (Settings > General), thin the outer chrome (`--sidebar`) by
@@ -336,14 +350,15 @@ html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
 	}
 	/* What find in a conversation matches (the CSS Highlight API: no element to put a class on). */
 	::highlight(pine-find) {
-		background-color: color-mix(in srgb, var(--warn) 32%, transparent);
+		background-color: var(--find-match);
+		color: var(--find-match-ink);
 	}
 	::highlight(pine-bookmark) {
 		background-color: color-mix(in oklab, var(--primary) 30%, transparent);
 	}
 	::highlight(pine-find-at) {
-		background-color: var(--warn);
-		color: var(--on-warn);
+		background-color: var(--find-current);
+		color: var(--find-current-ink);
 	}
 	/* What moves the window on a Mac takes the clicks in its place whatever is drawn over it: a menu, a popover or a
 	   dialog that opens over the side bar would move the window instead of being chosen from. What Base UI puts in
