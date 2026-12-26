@@ -101,12 +101,16 @@ function checkedLookup(privateReason?: (host: string) => string): net.LookupFunc
 export function publicOnlyAgent(timeoutMs: number, allowPrivate = false): Agent {
 	const lookup = checkedLookup(allowPrivate ? undefined : (host) => `${host} resolves to a private address`);
 	// Node's net.connect skips `lookup` when given an IP literal, so wrap the connector and check literals here too.
+	// undici's Client forwards `opts.allowH2 = false` to custom connectors when a request must use HTTP/1.1 (e.g. a
+	// WebSocket upgrade fallback from HTTP/2 or an explicit allowH2: false dispatch), while buildConnector locks ALPN
+	// at construction time. Keep an HTTP/1.1-only connector so those requests do not negotiate h2.
 	const baseConnect = buildConnector({ lookup });
+	const http1Connect = buildConnector({ lookup, allowH2: false });
 	return new Agent({
-		connect: (opts, cb) => {
+		connect: (opts: buildConnector.Options & { allowH2?: boolean }, cb) => {
 			const host = opts.hostname.replace(/^\[|\]$/g, "");
 			if (!allowPrivate && net.isIP(host) !== 0 && isPrivateAddress(host)) return cb(new Error(`${opts.hostname} is a private address`), null);
-			return baseConnect(opts, cb);
+			return (opts?.allowH2 === false ? http1Connect : baseConnect)(opts, cb);
 		},
 		headersTimeout: timeoutMs,
 		bodyTimeout: timeoutMs,
