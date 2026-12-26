@@ -874,10 +874,12 @@ const aboutOf = (q: AskedQuestion, from: string) => [q.header, from].filter(Bool
  * description, its options as rows. Several go one by one with Previous, Skip and Next, and stock
  * `QuestionnaireProgress` says where the owner is ("1 / 2"; its value text still "Question 1 of 2")
  * at the top right of the item, on the title's line, where shadcn's Card example puts it in the
- * header's corner; Send is on the last. A question alone has its options and Send. Send hands
- * `onSend` one message (`answerText`), which goes as the owner's own: there is no "No answer" and no
- * field for words, since what is typed in the composer below is always a message of its own. A
- * question without options says to answer by typing. With `outside`, a quiet line says that the
+ * header's corner; Send is on the last. A question alone has its options and Send (no Skip, since
+ * questions are optional and typing in the composer below is always a message of its own). Send
+ * hands `onSend` one message (`answerText`), which goes as the owner's own; in a multi-question
+ * turn, Skip on the last submits too, and any skipped question goes as `Q<n>: Skipped` for the
+ * agent to decide. A question without options says to answer by typing. With `outside`, a quiet line
+ * says that the
  * conversation has read outside content, which the questions may come from.
  */
 export function QuestionsCard({ questions, numbers, from, outside, autoFocus, initialPicked, initialTyped, initialItem, fold, resolveMedia, onDraftChange, onSend }: {
@@ -1065,7 +1067,7 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 			{several ? (
 				<>
 					<QuestionnairePrevious size="sm" />
-					<QuestionnaireSkip size="sm" />
+					<QuestionnaireSkip size="sm" data-action="skip" />
 					<QuestionnaireNext size="sm" />
 				</>
 			) : null}
@@ -1576,7 +1578,7 @@ export function AnsweredQuestions({
 									<div className="flex max-w-full flex-wrap items-center gap-1.5 empty:hidden">
 										{skipped ? (
 											<Badge variant="outline" className="border-dashed text-muted-foreground">
-												{q.options?.length ? "Skipped" : "Skipped · open"}
+												Skipped
 											</Badge>
 										) : q.header ? (
 											<Badge variant="secondary" className="max-w-full"><span className="truncate">{q.header}</span></Badge>

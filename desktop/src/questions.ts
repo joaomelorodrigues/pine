@@ -35,6 +35,9 @@ export function questionNumbers(all: ReadonlyArray<AskedQuestion | undefined>, s
 	return shown.map((q, i) => all.indexOf(q) + 1 || i + 1);
 }
 
+/** What the card sends for a question the owner skipped: the agent is told with each question what to do then (`askedAs` in src/tools.ts). */
+export const SKIPPED = "Skipped";
+
 /** One-line summary of one question's picked option labels and/or custom typed text, or "" when unanswered. */
 export function questionAnswerSummary(q: AskedQuestion, picked?: ReadonlyArray<number>, typed?: string): string {
 	const labels = (picked ?? []).map((n) => q.options?.[n - 1]?.label).filter(Boolean) as string[];
@@ -45,8 +48,10 @@ export function questionAnswerSummary(q: AskedQuestion, picked?: ReadonlyArray<n
 
 /**
  * What the questions' card sends, as the owner's message: for a question alone, the label picked (the
- * ticks joined by ", "); for several, one line per question answered, "Q<n>: <answer>", by the number
- * the agent was told for it (`numbers`, by default their order here). A question skipped adds nothing.
+ * ticks joined by ", "); for several, one line per question, "Q<n>: <answer>", by the number the
+ * agent was told for it (`numbers`, by default their order here). In a multi-question turn, a
+ * question without an answer is marked `Skipped` so that the agent decides it, unless words of the
+ * owner's own follow (`more`), which may well be its answer.
  * `picked` holds the 1-based option indices picked for each question; `typed` holds any custom text
  * typed in that step's input (in multi-question turns).
  */
@@ -55,10 +60,12 @@ export function answerText(
 	picked: ReadonlyArray<ReadonlyArray<number>>,
 	numbers?: ReadonlyArray<number>,
 	typed?: ReadonlyArray<string | undefined>,
+	more = false,
 ): string {
 	const answers = questions.map((q, i) => questionAnswerSummary(q, picked[i], typed?.[i]));
 	if (questions.length === 1) return answers[0] ?? "";
-	return questions.flatMap((_, i) => (answers[i] ? [`${questionLabel(numbers?.[i] ?? i + 1)}: ${answers[i]}`] : [])).join("\n");
+	const said = answers.map((a) => a || (more ? "" : SKIPPED));
+	return questions.flatMap((_, i) => (said[i] ? [`${questionLabel(numbers?.[i] ?? i + 1)}: ${said[i]}`] : [])).join("\n");
 }
 
 /**
@@ -86,7 +93,7 @@ export function composeQuestionReply(
 			consumed = true;
 		}
 	}
-	const answered = answerText(questions, picked, numbers, nextTyped);
+	const answered = answerText(questions, picked, numbers, nextTyped, Boolean(extra) && !consumed);
 	if (!extra || consumed) return answered;
 	return answered ? `${answered}\n${extra}` : extra;
 }
@@ -99,7 +106,7 @@ export interface ParsedQuestionAnswer {
 	typed: (string | undefined)[];
 	/**
 	 * True when every line of the reply is fully represented by the card's `picked` options and
-	 * (for multi-question turns) per-question `typed` slots, with at least one answer present.
+	 * (for multi-question turns) per-question `typed` slots, or says that a question was skipped.
 	 */
 	exact: boolean;
 	/** Any unmatched free-text lines left over after extracting `Q<n>:` answers (multi-question turns). */
@@ -197,6 +204,8 @@ export function parseQuestionAnswer(
 		if (matched?.picked.length) {
 			picked[idx] = matched.picked;
 			if (matched.tail) typed[idx] = matched.tail;
+			anyAnswered = true;
+		} else if (value === SKIPPED) {
 			anyAnswered = true;
 		} else if (value) {
 			typed[idx] = value;
