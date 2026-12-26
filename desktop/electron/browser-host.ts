@@ -84,6 +84,23 @@ const PAINT_GLOW = `function(glowMs, mask) {
 	}
 }`;
 
+export interface BrowserTabAudio {
+	audible: boolean;
+	muted: boolean;
+}
+
+export interface BrowserRoomAudio {
+	/** Per-tab audio state in tab order (matching `room.tabs`). */
+	tabs: BrowserTabAudio[];
+	/** True while at least one unmuted tab in this conversation is emitting audio. */
+	audible: boolean;
+	/** True while at least one tab in this conversation is muted. */
+	muted: boolean;
+}
+
+/** Snapshot of conversations that currently have audible or muted embedded browser tabs, keyed by room (`"agent:session"`). */
+export type BrowserAudioMap = Record<string, BrowserRoomAudio>;
+
 interface Tab {
 	/** Chromium's own id of the page target, which Playwright takes for its main frame's id. */
 	id: string;
@@ -98,6 +115,12 @@ interface Tab {
 	glowUntil: number;
 	/** Whether Chromium focus emulation is keeping BeginMainFrame/rAF alive while the tab is detached or hidden. */
 	emulatedFocus: boolean;
+	/** Whether this tab is currently emitting audio (`audio-state-changed` / `isCurrentlyAudible()`). */
+	audible: boolean;
+	/** Whether this tab's audio output is currently muted (`setAudioMuted()` / `isAudioMuted()`). */
+	muted: boolean;
+	/** Detaches the `audio-state-changed` listener when the tab closes. */
+	cleanupAudio?: () => void;
 }
 
 interface Room {
@@ -108,6 +131,8 @@ interface Room {
 	ws?: WebSocket;
 	auto: boolean;
 	ses: Session;
+	/** Whether the whole conversation's browser was muted, so newly opened tabs inherit mute until unmuted. */
+	muted: boolean;
 	/** Playwright's artifact folder from Browser.setDownloadBehavior (under os.tmpdir()). */
 	downloadPath?: string;
 }
@@ -122,6 +147,8 @@ export interface Bounds {
 export interface BrowserHostOptions {
 	/** Called when a window's currently attached WebContentsView is claimed by another window. */
 	onPreempted?: (win: BrowserWindow) => void;
+	/** Called whenever any conversation's embedded browser audio or mute state changes. */
+	onAudioChanged?: (audio: BrowserAudioMap) => void;
 	/** Whether `win` is the window in front, by the app's own record of focus events (the system's focus is not settled under a virtual screen, nor for a window never shown). */
 	inFront?: (win: BrowserWindow) => boolean;
 }
@@ -139,12 +166,15 @@ export class BrowserHost {
 	/** The last place the panel had: a tab that is made while nothing is shown is laid out for it. */
 	private room: Bounds = { x: 0, y: 0, width: 560, height: 800 };
 	private n = 0;
+	private lastAudioJson = "{}";
 
 	private readonly onPreempted?: (win: BrowserWindow) => void;
+	private readonly onAudioChanged?: (audio: BrowserAudioMap) => void;
 	private readonly inFront: (win: BrowserWindow) => boolean;
 
 	constructor(options?: BrowserHostOptions) {
 		this.onPreempted = options?.onPreempted;
+		this.onAudioChanged = options?.onAudioChanged;
 		this.inFront = options?.inFront ?? ((win) => win.isFocused());
 	}
 
@@ -184,6 +214,65 @@ export class BrowserHost {
 	/** Whether a conversation's browser is here, with a page: the panel shows it instead of pictures. */
 	has(key: string): boolean {
 		return (this.rooms.get(key)?.tabs.length ?? 0) > 0;
+	}
+
+	/** Current audible/muted snapshot across all conversations with active or muted embedded browser audio. */
+	audioState(): BrowserAudioMap {
+		const out: BrowserAudioMap = {};
+		for (const [key, room] of this.rooms) {
+			const tabs: BrowserTabAudio[] = room.tabs.map((t) => {
+				const wc = t.view.webContents;
+				const muted = wc.isDestroyed() ? t.muted : wc.isAudioMuted();
+				t.muted = muted;
+				return { audible: t.audible, muted };
+			});
+			const audible = tabs.some((t) => t.audible && !t.muted);
+			const muted = tabs.some((t) => t.muted);
+			if (audible || muted) out[key] = { tabs, audible, muted };
+		}
+		return out;
+	}
+
+	/** Mute or unmute a single tab (`index`) or every tab (`index === undefined`) of a conversation's browser. */
+	setAudioMuted(key: string, muted: boolean, index?: number): BrowserAudioMap {
+		const room = this.rooms.get(key);
+		if (!room) return this.audioState();
+		if (index !== undefined) {
+			const tab = room.tabs[index];
+			if (!tab) return this.audioState();
+			const wc = tab.view.webContents;
+			if (!wc.isDestroyed()) {
+				wc.setAudioMuted(muted);
+				tab.muted = wc.isAudioMuted();
+				tab.audible = wc.isCurrentlyAudible();
+			} else {
+				tab.muted = muted;
+			}
+			if (!muted) room.muted = false;
+		} else {
+			room.muted = muted;
+			for (const tab of room.tabs) {
+				const wc = tab.view.webContents;
+				if (!wc.isDestroyed()) {
+					wc.setAudioMuted(muted);
+					tab.muted = wc.isAudioMuted();
+					tab.audible = wc.isCurrentlyAudible();
+				} else {
+					tab.muted = muted;
+				}
+			}
+		}
+		return this.emitAudio();
+	}
+
+	private emitAudio(): BrowserAudioMap {
+		const next = this.audioState();
+		const json = JSON.stringify(next);
+		if (json !== this.lastAudioJson) {
+			this.lastAudioJson = json;
+			this.onAudioChanged?.(next);
+		}
+		return next;
 	}
 
 	private tabOf(key: string, view: WebContentsView): Tab | undefined {
@@ -385,7 +474,7 @@ export class BrowserHost {
 		if (room?.ws) room.ws.close(1000, "another took its place");
 		if (!room) {
 			const ses = sessions.fromPartition(`pine-browser-${crypto.createHash("sha256").update(key).digest("hex").slice(0, 24)}`, { cache: true });
-			room = { key, tabs: [], inner: new Map(), auto: false, ses };
+			room = { key, tabs: [], inner: new Map(), auto: false, ses, muted: false };
 			this.rooms.set(key, room);
 			harden(ses, (event, item, wc) => this.handleDownload(room!, event, item, wc));
 		}
@@ -422,6 +511,7 @@ export class BrowserHost {
 		if (room.ws?.readyState === 1) room.ws.close();
 		room.ws = undefined;
 		this.rooms.delete(room.key);
+		this.emitAudio();
 	}
 
 	private send(room: Room, message: unknown, ws = room.ws): void {
@@ -477,8 +567,29 @@ export class BrowserHost {
 		// New tabs start detached: keep BeginMainFrame/rAF ticking until shown in a focused window.
 		await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
 		if (this.rooms.get(room.key) !== room || wc.isDestroyed() || !wc.debugger.isAttached()) throw new Error("browser session closed");
-		const tab: Tab = { id, view, session: `pine-${++this.n}`, drawing: Promise.resolve(), glowUntil: 0, emulatedFocus: true };
+		if (room.muted) wc.setAudioMuted(true);
+		const tab: Tab = {
+			id,
+			view,
+			session: `pine-${++this.n}`,
+			drawing: Promise.resolve(),
+			glowUntil: 0,
+			emulatedFocus: true,
+			audible: wc.isCurrentlyAudible(),
+			muted: wc.isAudioMuted(),
+		};
+		const onAudio = (e: Electron.Event<Electron.WebContentsAudioStateChangedEventParams>) => {
+			const next = Boolean(e.audible);
+			if (tab.audible === next) return;
+			tab.audible = next;
+			this.emitAudio();
+		};
+		wc.on("audio-state-changed", onAudio);
+		tab.cleanupAudio = () => {
+			if (!wc.isDestroyed()) wc.off("audio-state-changed", onAudio);
+		};
 		room.tabs.push(tab);
+		this.emitAudio();
 		wc.debugger.on("message", (_e, method: string, params: any, sessionId?: string) => {
 			if (method === "Target.attachedToTarget" && params?.sessionId) room.inner.set(params.sessionId, tab);
 			if (method === "Target.detachedFromTarget" && params?.sessionId) room.inner.delete(params.sessionId);
@@ -508,7 +619,10 @@ export class BrowserHost {
 	private forget(room: Room, tab: Tab): void {
 		const at = room.tabs.indexOf(tab);
 		if (at < 0) return;
+		tab.cleanupAudio?.();
+		tab.cleanupAudio = undefined;
 		room.tabs.splice(at, 1);
+		if (room.tabs.length === 0) room.muted = false;
 		for (const [s, t] of room.inner) if (t === tab) room.inner.delete(s);
 		for (const [win, entry] of [...this.shownByWindow]) {
 			if (entry.view === tab.view) {
@@ -516,6 +630,7 @@ export class BrowserHost {
 				this.shownByWindow.delete(win);
 			}
 		}
+		this.emitAudio();
 		this.send(room, { method: "Target.detachedFromTarget", params: { sessionId: tab.session, targetId: tab.id } });
 		this.send(room, { method: "Target.targetDestroyed", params: { targetId: tab.id } });
 	}

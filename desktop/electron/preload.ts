@@ -2,6 +2,7 @@
 // for, each by name. The page has no Node, no token and no other way out.
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { AccessChange, AccessState } from "../../src/access/prefs.ts";
+import type { BrowserAudioMap } from "./browser-host.ts";
 import type { NotifyOptions } from "./notifications.ts";
 import type { OutgoingShare, ShareOutcome } from "./share.ts";
 import type { LocalDaemon } from "./service.ts";
@@ -149,8 +150,14 @@ const bridge = {
 	browserFocus: () => ipcRenderer.invoke("pine:browser-focus") as Promise<void>,
 	/** A still picture of the page laid over the panel (a data: address), for while something of the app's own covers that place. */
 	browserPicture: () => ipcRenderer.invoke("pine:browser-picture") as Promise<string | undefined>,
+	/** Current audible/muted state for every conversation's embedded browser tabs. */
+	browserAudio: () => ipcRenderer.invoke("pine:browser-audio") as Promise<BrowserAudioMap>,
+	/** Mute or unmute one embedded browser tab (`index`), or all tabs of a conversation (`index` omitted). */
+	browserMute: (room: string, muted: boolean, index?: number) => ipcRenderer.invoke("pine:browser-mute", room, muted, index) as Promise<BrowserAudioMap>,
 	/** Pushed when another window claims the embedded browser tab this window was showing, so it can switch cleanly to canvas fallback. */
 	onBrowserPreempted: on("pine:browser-preempted") as (fn: () => void) => () => void,
+	/** Pushed whenever any conversation's embedded browser audible or muted state changes. */
+	onBrowserAudio: on("pine:browser-audio") as (fn: (audio: BrowserAudioMap) => void) => () => void,
 	/** Browser access (Settings > Browser access): its state, as access/control.ts gives it. */
 	access: () => ipcRenderer.invoke("pine:access") as Promise<AccessState>,
 	/** Turns it on or off, names the service's address (empty: the official one), sets open at login. What comes back is the state now. */

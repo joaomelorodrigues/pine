@@ -1,5 +1,5 @@
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
-import { EllipsisIcon, GitBranchIcon, Link2Icon, type LucideIcon, MessageSquareIcon, RadioIcon, StarIcon, TimerIcon } from "lucide-react";
+import { EllipsisIcon, GitBranchIcon, Link2Icon, type LucideIcon, MessageSquareIcon, RadioIcon, StarIcon, TimerIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
 import { type ComponentProps, createContext, type CSSProperties, memo, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
@@ -18,7 +18,7 @@ import { SHOW_IN } from "../FileActions.tsx";
 import { conversationKey, type Entry, isEphemeral } from "../lenses.ts";
 import { canShareText, shareConversation } from "../share.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
-import { type ActiveSubtask, type LoadedWorktree, store } from "../model.ts";
+import { type ActiveSubtask, BROWSER_AUDIO, type LoadedWorktree, store, useModel } from "../model.ts";
 import type { Standing } from "../standing.ts";
 import { useStatusIndicator } from "../status-visibility.tsx";
 import { childKind, ephemeralTooltip, macKeys, plural, queuePlace, shortAgo, shortElapsed, until } from "../text.ts";
@@ -432,10 +432,12 @@ export function SubtaskRow({ sub, depth = 0, last = true, layout }: { sub: Activ
 /** A conversation's row in the side bar; with `skeleton`, a row of its shape while the conversations load. */
 export function ConversationRow(props: ConversationRowProps) {
 	const layout = useSidebarLayout();
+	useModel(BROWSER_AUDIO);
 	if (props.skeleton) return <SidebarMenuItem role="none" className={nest(props.depth ?? 0, layout, props.last ?? true)}><RowSkeleton width={(props.depth ?? 0) % 2 ? "60%" : "75%"} /></SidebarMenuItem>;
 	const shareLive = store.sessionLiveCount(props.agent, props.c.session);
 	const shareActive = store.sessionHasShared(props.agent, props.c.session);
-	return <Row {...props} layout={layout} shareLive={shareLive} shareActive={shareActive} />;
+	const browserAudio = store.browserAudioOf(props.agent, props.c.session);
+	return <Row {...props} layout={layout} shareLive={shareLive} shareActive={shareActive} browserAudioAudible={Boolean(browserAudio?.audible)} browserAudioMuted={Boolean(browserAudio?.muted)} />;
 }
 
 /** Live elapsed timer for a running turn: shares one app-wide 1s interval only while active. */
@@ -483,7 +485,7 @@ function ConversationNameInput({ title, onDone }: { title: string; onDone: (to: 
 	);
 }
 
-const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, inPinned = false, layout, shareLive = 0, shareActive = false }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; inPinned?: boolean; layout: SidebarLayout; shareLive?: number; shareActive?: boolean }) {
+const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, inPinned = false, layout, shareLive = 0, shareActive = false, browserAudioAudible = false, browserAudioMuted = false }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; inPinned?: boolean; layout: SidebarLayout; shareLive?: number; shareActive?: boolean; browserAudioAudible?: boolean; browserAudioMuted?: boolean }) {
 	const s = store;
 	const wide = useContext(WideSlot);
 	const canHover = useCanHover();
@@ -516,7 +518,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	};
 	// A click with ⌘ (Ctrl elsewhere) adds the row to the selection or takes it out, one with Shift selects up to it;
 	// neither opens it. Caught on the way down, before the list takes the click for a pick.
-	const selects = (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; target: EventTarget }) => s.selectable(c.session) && (held(e) || e.shiftKey) && !(e.target as Element).closest?.("[data-action=more]");
+	const selects = (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; target: EventTarget }) => s.selectable(c.session) && (held(e) || e.shiftKey) && !(e.target as Element).closest?.("[data-action]");
 	const zoneKind = useContext(ZoneAppearance);
 	const inPinnedZone = inPinned || zoneKind === "pinned";
 	const inArchive = zoneKind === "archive" || c.archived !== undefined;
@@ -533,21 +535,38 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const git = c.worktree ? s.worktreeGit(agent, c.session) : undefined;
 	const showGit = hasGitCounts(git);
 	const gitSummary = git ? gitTitle(git, "worktree") : "";
-	const pad = elapsed
-		? elapsed.length > 5
-			? showAgent
-				? "pr-24 group-has-data-[sidebar=menu-action]/menu-item:pr-24"
-				: "pr-18 group-has-data-[sidebar=menu-action]/menu-item:pr-18"
-			: showAgent
-				? "pr-20 group-has-data-[sidebar=menu-action]/menu-item:pr-20"
-				: "pr-14 group-has-data-[sidebar=menu-action]/menu-item:pr-14"
-		: time
-			? showAgent
-				? "pr-16 group-has-data-[sidebar=menu-action]/menu-item:pr-16"
-				: "pr-10 group-has-data-[sidebar=menu-action]/menu-item:pr-10"
-			: showAgent
-				? "pr-8"
-				: undefined;
+	const hasBrowserAudio = browserAudioAudible || browserAudioMuted;
+	const pad = hasBrowserAudio
+		? elapsed
+			? elapsed.length > 5
+				? showAgent
+					? "pr-30 group-has-data-[sidebar=menu-action]/menu-item:pr-30"
+					: "pr-24 group-has-data-[sidebar=menu-action]/menu-item:pr-24"
+				: showAgent
+					? "pr-26 group-has-data-[sidebar=menu-action]/menu-item:pr-26"
+					: "pr-20 group-has-data-[sidebar=menu-action]/menu-item:pr-20"
+			: time
+				? showAgent
+					? "pr-22 group-has-data-[sidebar=menu-action]/menu-item:pr-22"
+					: "pr-16 group-has-data-[sidebar=menu-action]/menu-item:pr-16"
+				: showAgent
+					? "pr-14 group-has-data-[sidebar=menu-action]/menu-item:pr-14"
+					: PAIR_ROOM
+		: elapsed
+			? elapsed.length > 5
+				? showAgent
+					? "pr-24 group-has-data-[sidebar=menu-action]/menu-item:pr-24"
+					: "pr-18 group-has-data-[sidebar=menu-action]/menu-item:pr-18"
+				: showAgent
+					? "pr-20 group-has-data-[sidebar=menu-action]/menu-item:pr-20"
+					: "pr-14 group-has-data-[sidebar=menu-action]/menu-item:pr-14"
+			: time
+				? showAgent
+					? "pr-16 group-has-data-[sidebar=menu-action]/menu-item:pr-16"
+					: "pr-10 group-has-data-[sidebar=menu-action]/menu-item:pr-10"
+				: showAgent
+					? "pr-8"
+					: undefined;
 	const subs = s.subtasksOf(agent, c.session);
 	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned && !inPinnedZone ? <StarIcon className="size-3! fill-current stroke-none text-warn" /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />}</span>;
 	const subRows = subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} />);
@@ -670,13 +689,38 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				</SidebarMenuButton>
 				{/* More and the trailing avatar share one centre across both zones and the main list (16px from list/zone edge). */}
 				{time || showAgent ? (
-					<SidebarMenuBadge className="gap-2">
+					<SidebarMenuBadge className={cn("gap-2", hasBrowserAudio && "right-7")}>
 						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !elapsed && !queued && mutedRow && "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
 						{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
 					</SidebarMenuBadge>
 				) : null}
 				{/* The row's menu as a button: a stop of its own after the row (Tab from the list), shown with the pointer or the keyboard on the row; its keys are not the list's. */}
-				<RowMore title={title} tip="Pin, rename, branch, remove and more" data-action="more" onMenu={menu} />
+				<RowMore title={title} tip="Pin, rename, branch, remove and more" paired={hasBrowserAudio} data-action="more" onMenu={menu} />
+				{hasBrowserAudio ? (
+					<HoverTooltip>
+						<TooltipTrigger
+							render={
+								<SidebarMenuAction
+									className={cn(ROW_ACTION, browserAudioAudible ? "text-info hover:text-info peer-hover/menu-button:text-info peer-data-active/menu-button:text-info" : "text-muted-foreground")}
+									data-action="mute-browser"
+									data-muted={!browserAudioAudible || undefined}
+									aria-label={browserAudioAudible ? `Mute browser audio for ${title}` : `Unmute browser audio for ${title}`}
+									aria-pressed={!browserAudioAudible}
+									onKeyDown={(e) => e.stopPropagation()}
+									onPointerDown={(e) => e.stopPropagation()}
+									onMouseDown={(e) => e.stopPropagation()}
+									onClick={(e) => {
+										e.stopPropagation();
+										s.toggleConversationBrowserMute(agent, c.session);
+									}}
+								/>
+							}
+						>
+							{browserAudioAudible ? <Volume2Icon /> : <VolumeXIcon />}
+						</TooltipTrigger>
+						<TooltipContent>{browserAudioAudible ? "Mute browser audio" : "Unmute browser audio"}</TooltipContent>
+					</HoverTooltip>
+				) : null}
 			</SidebarMenuItem>
 			{subRows}
 		</>

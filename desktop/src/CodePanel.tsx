@@ -3,7 +3,7 @@
 // agent itself (AgentView.tsx), and, while there is something in them, what its commands left
 // running and the board it shares with its sub-agents (Board.tsx). Everything is read through the control API; a file is written through it too, by
 // the daemon, inside a sandbox that reaches only this folder.
-import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FolderIcon, GitBranchIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon, GitPullRequestIcon, LockIcon, PencilIcon, PlayIcon, RotateCwIcon, SaveIcon, SearchIcon, SquareTerminalIcon, TextSearchIcon, Undo2Icon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FolderIcon, GitBranchIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon, GitPullRequestIcon, LockIcon, PencilIcon, PlayIcon, RotateCwIcon, SaveIcon, SearchIcon, SquareTerminalIcon, TextSearchIcon, Undo2Icon, Volume2Icon, VolumeXIcon, XIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -25,7 +25,7 @@ import { isMarkdownFile } from "./markdown-clean.ts";
 import { BoardTab } from "./Board.tsx";
 import { bridge } from "./bridge.ts";
 import { onMediaContextMenu } from "./media-menu.ts";
-import { changeRanges, changesRange, type ChangesRange, type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
+import { BROWSER_AUDIO, changeRanges, changesRange, type ChangesRange, type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
 import { ciDotTone, ciLabel, ciTextTone, prTone, safeGitHubPrUrl } from "./sidebar/git.tsx";
 import { clock, errText, oneLine, plural, short, size, tilde } from "./text.ts";
 import { ConfirmButton, ConfirmDialog } from "@/components/confirm-dialog";
@@ -1040,8 +1040,10 @@ const RANGE_LABELS: Record<ChangesRange, string> = { base: "Since base", changes
 export function CodePanel({ tab }: { tab: Tab }) {
 	useModel(tab);
 	useModel(store);
+	useModel(BROWSER_AUDIO);
 	const [, redraw] = useState(0);
 	const isPeer = tab.kind === "peer-chat";
+	const browserAudio = !isPeer ? store.browserAudioOf(tab.agent, tab.session) : undefined;
 	const rawView = store.codeView;
 	const view: CodeView = isPeer && (rawView === "design" || rawView === "running" || rawView === "board") ? "files" : rawView;
 	const setView = (v: CodeView) => store.setCodeView(v);
@@ -1077,7 +1079,30 @@ export function CodePanel({ tab }: { tab: Tab }) {
 							<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
 							{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
 							{remoteHost ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
-							<TabsTrigger value="browser" data-view="browser">Browser</TabsTrigger>
+							<div className="flex h-full items-center">
+								<TabsTrigger value="browser" data-view="browser">Browser</TabsTrigger>
+								{browserAudio ? (
+									<HoverTooltip>
+										<TooltipTrigger
+											render={
+												<Button
+													variant="ghost"
+													size="icon-xs"
+													data-action="mute-browser"
+													data-muted={!browserAudio.audible || undefined}
+													aria-label={browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}
+													aria-pressed={!browserAudio.audible}
+													className={cn(browserAudio.audible ? "text-info hover:text-info" : "text-muted-foreground")}
+													onClick={() => store.toggleConversationBrowserMute(tab.agent, tab.session)}
+												/>
+											}
+										>
+											{browserAudio.audible ? <Volume2Icon /> : <VolumeXIcon />}
+										</TooltipTrigger>
+										<TooltipContent>{browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}</TooltipContent>
+									</HoverTooltip>
+								) : null}
+							</div>
 							{isPeer ? null : (
 								<TabsTrigger value="design" data-view="design" data-count={tab.design.pins.length || undefined}>
 									Design

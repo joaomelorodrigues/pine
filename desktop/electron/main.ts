@@ -434,6 +434,11 @@ const browsers = new BrowserHost({
 	onPreempted: (win) => {
 		if (!win.isDestroyed()) win.webContents.send("pine:browser-preempted");
 	},
+	onAudioChanged: (audio) => {
+		for (const w of windowsForHost(undefined)) {
+			if (w.service) sendTo(w, "pine:browser-audio", audio);
+		}
+	},
 });
 let launch: Launch | undefined;
 let quitting = false;
@@ -2258,6 +2263,13 @@ function wire(): void {
 	});
 	handle("pine:browser-focus", (w) => browsers.focus(w.win));
 	handle("pine:browser-picture", (w) => browsers.picture(w.win));
+	handle("pine:browser-audio", (w) => (!w.host && w.service ? browsers.audioState() : {}));
+	handle("pine:browser-mute", (w, key: unknown, muted: unknown, index?: unknown) => {
+		if (w.host || !w.service) return {};
+		if (typeof key !== "string" || !key || key.length > 300 || typeof muted !== "boolean") return browsers.audioState();
+		const tabIndex = typeof index === "number" && Number.isInteger(index) && index >= 0 && index <= 99 ? index : undefined;
+		return browsers.setAudioMuted(key, muted, tabIndex);
+	});
 	handle("pine:retry", (w) => {
 		const inPlace = (w.state.status === "ready" || (w.state.status === "error" && w.state.passing === true)) && w.state.host === w.host;
 		if (w.service) {

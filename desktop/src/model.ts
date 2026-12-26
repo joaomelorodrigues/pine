@@ -10,7 +10,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
-import { bridge, orderShareAgents, type AppState, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { bridge, orderShareAgents, type AppState, type BrowserAudioMap, type BrowserRoomAudio, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
 import {
 	parseLiveShareLink,
@@ -118,6 +118,9 @@ export const DISK = new Model();
 
 /** Narrow signal for cached conversation previews (hover cards, reference chips) so loading a preview never re-renders the whole app. */
 export const PREVIEWS = new Model();
+
+/** Narrow signal for embedded browser audio/mute state so audio transitions only re-render affected tabs and rows. */
+export const BROWSER_AUDIO = new Model();
 
 /** Draw again whenever the model says it changed. */
 export function useModel<T extends Model>(model: T): T {
@@ -1023,6 +1026,8 @@ export class Store extends Model {
 	chatTitles: "ask" | "auto" | "off" = "ask";
 	/** Pending auto-title suggestions waiting for owner confirmation (`agent:session` -> proposal). */
 	titleSuggestions = new Map<string, TitleSuggestion>();
+	/** Embedded Electron browser audio/mute state per conversation (`"agent:session"`), local pine only. */
+	browserAudio: BrowserAudioMap = {};
 	platform = "darwin";
 	/** Whether there is a "this computer" whose pine the app can use: not under a bridge that only reaches other machines (`AppState.local`). */
 	local = true;
@@ -1891,6 +1896,7 @@ export class Store extends Model {
 			this.touch();
 		});
 		bridge.onTabGone?.((key: string) => this.tabGone(String(key)));
+		bridge.onBrowserAudio?.((next: BrowserAudioMap) => this.applyBrowserAudio(next));
 		bridge.onComputerFloat?.((active: boolean) => {
 			const next = active === true;
 			if (this.computerFloating !== next) {
@@ -2385,7 +2391,56 @@ export class Store extends Model {
 		// A reason the agents did not load is wiped only by a new attempt or another pine: never left in place of one, never wiped without one.
 		if (again || moved) this.loadError = undefined;
 		this.touch();
+		if (s.status === "ready" && !s.host) this.refreshBrowserAudio();
+		else if (s.host && Object.keys(this.browserAudio).length) {
+			this.browserAudio = {};
+			BROWSER_AUDIO.touch();
+		}
 		if (again) await this.load();
+	}
+
+	/** Embedded browser audio/mute summary for one conversation, or undefined when silent & unmuted (or remote). */
+	browserAudioOf(agent: string, session: string): BrowserRoomAudio | undefined {
+		if (this.service.host || !agent || !session) return undefined;
+		return this.browserAudio[conversationKey(agent, session)];
+	}
+
+	/** Embedded browser audio/mute summary for a specific room key (e.g. `BrowserState.room`). */
+	browserRoomAudio(room: string | undefined): BrowserRoomAudio | undefined {
+		if (this.service.host || !room) return undefined;
+		return this.browserAudio[room];
+	}
+
+	/** Mute or unmute a conversation's embedded browser (all tabs when `index` is omitted, or one tab). */
+	async setBrowserMuted(room: string, muted: boolean, index?: number): Promise<void> {
+		if (this.service.host || !room || typeof bridge.browserMute !== "function") return;
+		const next = await bridge.browserMute(room, muted, index).catch(() => undefined);
+		if (next) this.applyBrowserAudio(next);
+	}
+
+	/** Toggle mute for a conversation's embedded browser: mutes if any tab is audible, otherwise unmutes. */
+	toggleConversationBrowserMute(agent: string, session: string): void {
+		const audio = this.browserAudioOf(agent, session);
+		if (!audio) return;
+		void this.setBrowserMuted(conversationKey(agent, session), audio.audible);
+	}
+
+	private applyBrowserAudio(next: BrowserAudioMap): void {
+		this.browserAudio = this.service.host ? {} : next;
+		BROWSER_AUDIO.touch();
+	}
+
+	private refreshBrowserAudio(): void {
+		if (this.service.host || typeof bridge.browserAudio !== "function") {
+			if (Object.keys(this.browserAudio).length) {
+				this.browserAudio = {};
+				BROWSER_AUDIO.touch();
+			}
+			return;
+		}
+		void bridge.browserAudio().then((next) => {
+			if (!this.service.host) this.applyBrowserAudio(next);
+		}).catch(() => {});
 	}
 
 	/**
@@ -2847,6 +2902,10 @@ export class Store extends Model {
 		this.catchUpAgain.clear();
 		this.toRead.clear();
 		this.machinesChosen = undefined;
+		if (Object.keys(this.browserAudio).length) {
+			this.browserAudio = {};
+			BROWSER_AUDIO.touch();
+		}
 		this.agents = [];
 		this.peersStatus = undefined;
 		this.peerAgents = [];
