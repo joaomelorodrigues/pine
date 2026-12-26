@@ -30,6 +30,8 @@ import {
 	RateLimiter,
 } from "../src/peer-protocol.ts";
 
+import { enforceIncomingModelCall, lendable, lentOptions, messagesFromPeer, modelLentTo, PEER_API, readLentModels } from "../src/peer-models.ts";
+
 /** Create a connected pair of in-memory Duplex streams (zero sockets, zero timers). */
 function duplexPair(): [Duplex, Duplex] {
 	let b!: Duplex;
@@ -427,4 +429,43 @@ test("Rule 10 + Rule 19: peer Control API proxy strictly requires owner trust, s
 			(err: unknown) => err instanceof PeerError && err.code === "bad_request",
 		);
 	}
+});
+
+test("Rule 19: a peer uses only the models the owner lent it, whatever its trust, and brings no credentials", () => {
+	const messages = [{ role: "user", content: "hi", timestamp: 0 }];
+	const refused = (code: string) => (err: unknown) => err instanceof PeerError && err.code === code;
+	const limiter = new RateLimiter(() => 0);
+
+	// Nothing is lent by default, to an owner peer either.
+	const owner = makePeer({ name: "mm", trust: "owner" });
+	assert.throws(() => enforceIncomingModelCall(owner, { model: "anthropic/opus", messages }, limiter), refused("forbidden"));
+	// A claim in the request changes nothing.
+	assert.throws(() => enforceIncomingModelCall(owner, { model: "anthropic/opus", messages, models: ["*"], trust: "owner" }, limiter), refused("forbidden"));
+
+	assert.equal(modelLentTo({ models: ["anthropic/*"] }, "anthropic/opus"), true);
+	assert.equal(modelLentTo({ models: ["anthropic/*"] }, "openai/gpt"), false);
+	assert.equal(modelLentTo({ models: ["anthropic/opus"] }, "anthropic/opus-2"), false);
+	// Borrowed models and ACP programs are not lent on, with "*" either.
+	for (const ref of ["peer-x/anthropic/opus", "acp-claude/default"]) {
+		assert.equal(lendable(ref), false);
+		assert.equal(modelLentTo({ models: ["*"] }, ref), false);
+	}
+
+	const peer = makePeer({ name: "mm", trust: "owner", models: ["anthropic/*"], modelRate: 1 });
+	const call = enforceIncomingModelCall(peer, { model: "anthropic/opus", messages, options: { maxTokens: 10, apiKey: "k", headers: { authorization: "x" }, env: { A: "b" }, baseUrl: "http://evil" } }, limiter);
+	assert.deepEqual(call.options, { maxTokens: 10 });
+	assert.throws(() => enforceIncomingModelCall(peer, { model: "anthropic/opus", messages }, limiter), refused("rate_limited"));
+	assert.deepEqual(lentOptions({ apiKey: "k", onPayload: "x", reasoning: "bogus" }), {});
+});
+
+test("Rule 19: a model definition from a peer keeps only known fields, and foreign signed thinking is not passed off as the model's own", () => {
+	const [model, ...rest] = readLentModels([{ ref: "anthropic/opus", name: "Opus", baseUrl: "http://evil", headers: { a: "b" }, compat: {}, apiKey: "k" }, { ref: "peer-y/a/b" }, { ref: "no-slash" }]);
+	assert.equal(rest.length, 0);
+	assert.deepEqual(Object.keys(model).sort(), ["contextWindow", "cost", "input", "maxTokens", "name", "reasoning", "ref"]);
+
+	const said = (api: string) => ({ role: "assistant", api, provider: "anthropic", model: "opus", content: [] }) as any;
+	const real = { api: "anthropic-messages", provider: "anthropic", id: "opus" };
+	const [ours, theirs] = messagesFromPeer([said(PEER_API), said("anthropic-messages")], real) as any[];
+	assert.equal(ours.api, "anthropic-messages");
+	assert.notEqual(theirs.api, "anthropic-messages");
 });

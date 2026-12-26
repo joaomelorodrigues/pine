@@ -1020,5 +1020,14 @@ cannot register `give_files` unless `peer.files` is `true`; file transfers alway
 sandboxed `handover.ts` (`inbox/from-.../` with instruction filenames renamed, Rule 15). Outgoing
 `delegate("<agent>@<peer>")` never lets local `delegates: ["*"]` reach remote peers for non-main
 agents, classifies as `send` for `untrusted` peers (`tell` for `owner`), and marks the caller with
-outside content when an `untrusted` peer answers. `test/peers-security.test.ts` fails without each
-of these.
+outside content when an `untrusted` peer answers.
+
+A peer uses this pine's models (`src/peer-models.ts`) only where the owner lent them (`peer.models`,
+empty by default for every trust, `modelLentTo()`), under `modelRate` and `MAX_LENT_CALLS`. The
+sign-in never crosses: `enforceIncomingModelCall()` copies the options that may (`lentOptions()`), so a
+request brings no key, header, environment or address, and a provider's error text is redacted. The
+borrowing side reads model definitions field by field (`readLentModels()`) and only from an `owner`
+peer. Borrowed models and ACP programs are never lent on. `/peers/update` refuses `models` and
+`modelRate` on a request that came through a peer (`PEER_HEADER`, set by the receiving pine), and
+withdrawing a model aborts its open calls. `settleModel()` never chooses a borrowed model.
+`test/peers-security.test.ts` fails without each of these.

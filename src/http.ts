@@ -59,7 +59,7 @@ import { webrtcAvailable } from "./peer-transport.ts";
 import type { ShareManager } from "./shares.ts";
 import type { RemoteShareManager } from "./remote-shares.ts";
 import { extractMentionedHandles, isShareRole, matchRoomAgent, parseAddressedMention, type PromptTarget } from "./live-links.ts";
-import { PeerError } from "./peer-protocol.ts";
+import { PEER_HEADER, PeerError } from "./peer-protocol.ts";
 import type { PushService } from "./push.ts";
 import { pineVersion } from "./service.ts";
 import { readQuotes } from "./quotes.ts";
@@ -2316,6 +2316,10 @@ export class HttpServer {
 				}
 				if (url.pathname === "/peers/update") {
 					if (typeof body.name !== "string") throw new HttpError(400, "name required");
+					// Using this pine's sign-ins is for its owner to allow here, not for a peer to allow itself.
+					if ((body.models !== undefined || body.modelRate !== undefined) && req.headers[PEER_HEADER] !== undefined) {
+						throw new HttpError(403, "models are shared from the computer that has the sign-in: open Settings > Pair there");
+					}
 					const peer = this.peers.updatePeer(body.name, {
 						...(typeof body.rename === "string" && body.rename ? { name: body.rename } : {}),
 						...(body.trust === "owner" || body.trust === "untrusted" ? { trust: body.trust } : {}),
@@ -2324,6 +2328,8 @@ export class HttpServer {
 						...(typeof body.rateLimit === "number" ? { rateLimit: body.rateLimit } : {}),
 						...(typeof body.files === "boolean" ? { files: body.files } : {}),
 						...(typeof body.sshHost === "string" ? { sshHost: body.sshHost } : {}),
+						...(Array.isArray(body.models) ? { models: body.models } : {}),
+						...(typeof body.modelRate === "number" ? { modelRate: body.modelRate } : {}),
 					});
 					return send(200, { peer });
 				}

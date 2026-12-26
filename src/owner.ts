@@ -7,6 +7,7 @@
 // missing is only the question, because the bearer token is the owner. Nothing in this file
 // decides what is allowed.
 import { ACP_API } from "./acp.ts";
+import { PEER_API } from "./peer-models.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -427,8 +428,8 @@ export class OwnerApi {
 			const hidden = new Set(cfg.providers.hidden);
 			return rt.getProviders().flatMap((p: any) => {
 				const models = safe(() => p.getModels(), []);
-				// ACP programs have their own list and sign-in (GET /acp).
-				if (models.some((m: any) => m.api === ACP_API)) return [];
+				// ACP programs have their own list and sign-in (GET /acp), and what a peer shares is in GET /peers.
+				if (models.some((m: any) => m.api === ACP_API || m.api === PEER_API)) return [];
 				const signedIn = rt.hasConfiguredAuth(p.id);
 				const via = signedIn ? (rt.isUsingOAuth(p.id) ? "oauth" : "api_key") : undefined;
 				return [{ id: p.id, name: p.name, signedIn, via, models: models.length, oauth: Boolean(p.auth?.oauth), apiKey: Boolean(p.auth?.apiKey), hidden: hidden.has(p.id) }];

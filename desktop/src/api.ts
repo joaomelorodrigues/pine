@@ -1907,7 +1907,7 @@ export const api = {
 	peersInvite: (body: { name: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ invite: PeerInvite & { link: string } }>("/peers/invite", body),
 	peersRevokeInvite: (id: string) => post<{ revoked: boolean }>("/peers/invite/revoke", { id }),
 	peersJoin: (body: { link: string; name?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/join", body),
-	peersUpdate: (body: { name: string; rename?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/update", body),
+	peersUpdate: (body: { name: string; rename?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean; models?: string[]; modelRate?: number }) => post<{ peer: PeerSummary }>("/peers/update", body),
 	peersRemove: (name: string) => post<{ removed: boolean }>("/peers/remove", { name }),
 	peersRefresh: (name: string) => post<{ agents: PeerRemoteAgent[] }>("/peers/refresh", { name }),
 	peersNearby: () => get<{ peers: NearbyPeer[] }>("/peers/nearby"),
@@ -1979,6 +1979,13 @@ export interface PeerSummary {
 	rateLimit: number;
 	usage: number;
 	files: boolean;
+	/** What this computer lets the peer use of its models: "*", "provider/*" or "provider/model". An older daemon sends none of these four. */
+	models?: string[];
+	/** Model requests an hour it may make; 0 is no limit. */
+	modelRate?: number;
+	modelUsage?: number;
+	/** The models it lets this computer use. */
+	borrowed?: string[];
 	transport: "webrtc" | "ssh";
 	sshHost?: string;
 	service?: string;

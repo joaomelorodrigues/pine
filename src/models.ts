@@ -232,6 +232,7 @@ export function serverUrl(text: string): string {
 
 export function checkServerName(name: string, taken: readonly string[]): void {
 	if (!SERVER_NAME.test(name)) throw new Error(`"${name}" is not a usable name for a model server: lowercase letters, digits and -, starting with a letter (for example studio)`);
+	if (name.startsWith("peer-")) throw new Error(`"${name}" is not a usable name for a model server: names that start with peer- are for models a paired computer shares`);
 	if (taken.includes(name)) throw new Error(`a model provider called "${name}" exists already; pick another name`);
 }
 

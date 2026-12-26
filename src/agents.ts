@@ -69,7 +69,7 @@ import type { IncomingDelegateCall, PeerManager } from "./peers.ts";
 import { extractShareMediaRefsFromText, type GuestSnapshot, MAX_HOT_ROOM_AGENTS, MAX_SHARE_MEDIA_BYTES, type ShareManager, sniffShareMedia } from "./shares.ts";
 import type { RemoteShareManager } from "./remote-shares.ts";
 import { type ChatParticipantMeta, formatHotRoomInstruction, matchMentionedRoomAgents, type PromptTarget, type RoomAgentInfo } from "./live-links.ts";
-import { PeerError } from "./peer-protocol.ts";
+import { PeerError, type PeerRecord } from "./peer-protocol.ts";
 import { webOptions as searchOptions } from "./search.ts";
 import type { SourceHost } from "./sources.ts";
 import { describeOptions } from "./sources.ts";
@@ -97,6 +97,7 @@ import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllow
 import { maybeSilent, silent } from "./silent.ts";
 import { buildRegenerateTitlePrompt, CHAT_TITLE_NOTE, chatTitleRefreshNote, createReplyStreamFilter, fallbackReplySuggestion, hasTitleSubstance, normalizeChatTitle, splitReplySuggestion, type StoredTitle, type TitleAction, titleCheck } from "./reply-suggest.ts";
 import { attachedFiles } from "./attached.ts";
+import { answerToPeer, type CheckedModelCall, eventToPeer, lendable, type LentEvent, type LentModel, lentSession, messagesFromPeer, PEER_API, PEER_PREFIX, peerProvider, readLentModels } from "./peer-models.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun, stopText as acpStopText } from "./acp.ts";
 import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
 import { type Quota, Quotas } from "./quota.ts";
@@ -1777,9 +1778,14 @@ export class AgentManager {
 		this.authSnapshot = authEntries(this.cfg.home);
 		this.providerMetaSnapshot = providerConfigs(this.cfg.home);
 		this.acp.register(this.modelRuntime);
+		this.registerBorrowed(this.modelRuntime);
 		this.watchModels();
 		// Fail early on unknown models. No model at all is how a new home starts: a sign-in chooses one (settleModel in src/owner.ts).
-		for (const a of Object.values(this.cfg.agents)) if (a.model ?? this.cfg.defaults.model) this.modelFor(a);
+		for (const a of Object.values(this.cfg.agents)) {
+			const ref = a.model ?? this.cfg.defaults.model;
+			// A paired computer may have stopped sharing its model: that is said in the conversation, and pine starts.
+			if (ref && !ref.startsWith(PEER_PREFIX)) this.modelFor(a);
+		}
 		// What the owner allowed a conversation holds until the daemon restarts: nothing is left over from the last run.
 		fs.rmSync(path.join(this.cfg.dataDir, "browser-local"), { recursive: true, force: true });
 		this.views.clear();
@@ -1872,6 +1878,7 @@ export class AgentManager {
 				this.log.warn(`models.json could not be read: ${parseError}`);
 			}
 			this.acp.register(next);
+			this.registerBorrowed(next);
 			const oldRuntime = this.modelRuntime;
 			const oldKeys = this.modelKeysSnapshot;
 			const oldAuth = this.authSnapshot;
@@ -1889,6 +1896,7 @@ export class AgentManager {
 			this.providerMetaSnapshot = nextMeta;
 			if (oldRuntime) await this.refreshChangedModels(oldRuntime, next, oldKeys, nextKeys, oldAuth, nextAuth, oldMeta, nextMeta);
 			if (opts.reason === "disk") this.log.info("reloaded models after files changed on disk");
+			this.peers?.notifyLocalAgentsChanged();
 			this.bus.publish("pine/models", {}, { persist: false, source: "pine" });
 		})();
 		this.modelsReload = run;
@@ -1935,6 +1943,71 @@ export class AgentManager {
 			return { agent: live.agent.id, key: `${live.agent.id}:${live.key}`, cwd: live.folder ?? live.agent.workspace, noteFiles: short(live.trust) && !live.ephemeral, taint: (reason) => live.taint(reason) };
 		}
 		return undefined;
+	}
+
+	/** Register what the paired peers lend us as providers `peer-<name>`, and take away what they no longer do. */
+	private registerBorrowed(runtime: ModelRuntime): void {
+		const lent = this.peers?.borrowedModels() ?? new Map<string, LentModel[]>();
+		const isPeer = (id: string) => [...runtime.getModels()].some((m: any) => m.provider === id && m.api === PEER_API);
+		for (const p of [...runtime.getProviders()] as any[]) if (String(p.id).startsWith(PEER_PREFIX) && isPeer(p.id) && !lent.has(p.id.slice(PEER_PREFIX.length))) runtime.unregisterProvider(p.id);
+		for (const [name, models] of lent) {
+			const id = PEER_PREFIX + name;
+			// A provider of the owner's own by that name keeps it.
+			if (runtime.getProvider(id) && !isPeer(id)) {
+				this.log.warn(`the models ${name} shares are not listed: models.json has a provider called ${id}`);
+				continue;
+			}
+			runtime.registerProvider(id, peerProvider((peer, request, onEvent, signal) => this.peers!.askModel(peer, request, onEvent, signal), name, models) as any);
+		}
+	}
+
+	/** What the peers lend us has changed: pi and the UIs follow. */
+	borrowedChanged(): void {
+		if (!this.modelRuntime || this.stopping) return;
+		this.registerBorrowed(this.modelRuntime);
+		this.bus.publish("pine/models", {}, { persist: false, source: "pine" });
+	}
+
+	/** This pine's own models that answer and are not hidden: what the owner can lend a peer. */
+	async lendableModels(): Promise<LentModel[]> {
+		const rt = this.modelRuntime;
+		return readLentModels((await this.availableModels()).filter(lendable).map((ref) => {
+			const at = ref.indexOf("/");
+			return { ...rt.getModel(ref.slice(0, at), ref.slice(at + 1)), ref };
+		}));
+	}
+
+	/** One request of a peer on a model of this pine's, with this pine's sign-in. Nothing of it is kept here. */
+	async lendModel(call: CheckedModelCall, peer: PeerRecord, onEvent: (ev: LentEvent) => void, signal: AbortSignal, redact: (text: string) => string): Promise<Record<string, unknown>> {
+		if (!(await this.availableModels()).includes(call.ref)) throw new Error(`${call.ref} cannot be used on this computer now`);
+		const stop = AbortSignal.any([signal, this.shutdownSignal]);
+		// A model with a number of runs of its own (a server on the owner's computer) keeps to it.
+		const turn = this.cfg.limits.models[call.ref] !== undefined ? await this.limiterOf(call.ref).acquire(0, stop) : undefined;
+		try {
+			stop.throwIfAborted();
+			const model = this.resolveModel(call.ref);
+			const session = lentSession(peer.peerId || peer.name, call.options.sessionId ?? "");
+			const place = await this.callSlot(model, `~peer:${session}`, stop);
+			try {
+				const stream = this.models.streamSimple(model, { messages: messagesFromPeer(call.messages, model) } as any, {
+					...call.options,
+					sessionId: session,
+					signal: stop,
+					onPayload: (payload: any) => (place.slot === undefined ? undefined : { ...payload, id_slot: place.slot }),
+				} as any);
+				for await (const ev of stream) {
+					const out = eventToPeer(ev);
+					if (out) onEvent(out);
+				}
+				return answerToPeer(await stream.result(), redact);
+			} finally {
+				place.done();
+			}
+		} catch (e) {
+			throw new Error(redact(errText(e)));
+		} finally {
+			turn?.release();
+		}
 	}
 
 	get models(): ModelRuntime {
@@ -2174,7 +2247,9 @@ export class AgentManager {
 		return !ref
 			? NO_MODEL
 			: !provider || !this.modelRuntime.getModel(provider, ref.slice(provider.length + 1))
-				? `${ref} is not a model pine knows.`
+				? provider?.startsWith(PEER_PREFIX)
+					? `${ref} is not shared by ${provider.slice(PEER_PREFIX.length)} (any more). Its owner shares models in Settings > Pair on that computer.`
+					: `${ref} is not a model pine knows.`
 				: !available.has(ref)
 					? `${ref} needs a sign-in to ${provider} or a key for it, and there is none.`
 					: this.cfg.providers.hidden.includes(provider)
@@ -5645,7 +5720,10 @@ export class AgentManager {
 	settingChanged(key: string): void {
 		this.limiter.setMax(this.cfg.limits.maxConcurrentRuns);
 		this.bus.publish("pine/settings", { key }, { persist: false, source: "pine" });
-		if (key === "providers.hidden") this.bus.publish("pine/models", {}, { persist: false, source: "pine" });
+		if (key === "providers.hidden") {
+			this.bus.publish("pine/models", {}, { persist: false, source: "pine" });
+			this.peers?.notifyLocalAgentsChanged();
+		}
 	}
 
 	/** Tell running UIs that an agent's configuration changed so they refresh their agent list immediately. */
@@ -8250,7 +8328,7 @@ export class AgentManager {
 						if (short(live.trust) && !live.ephemeral) this.kv.set(noteName, note.key);
 					} else if (said.length) prompt = `<pine-note>\n${said.join("\n")}\n</pine-note>\n\n${prompt}`;
 					if (news.length) this.toldFiles(agent, live);
-					else if (short(live.trust) && !live.ephemeral && this.isAcp(live)) this.seedFiles(agent, live);
+					else if (short(live.trust) && !live.ephemeral && this.withoutSteady(live)) this.seedFiles(agent, live);
 					live.noteKey = note.key;
 					// A stop for "send now" may end the call in either way.
 					const stoppedForNow = (e: unknown) => {
@@ -13586,6 +13664,11 @@ export class AgentManager {
 		return String(live.session?.model?.provider ?? "").startsWith(ACP_PREFIX);
 	}
 
+	/** Whether steady() never sees this conversation's requests: an ACP program, or a model a peer lends (the request is written on the other pine). */
+	private withoutSteady(live: Live): boolean {
+		return this.isAcp(live) || String(live.session?.model?.provider ?? "").startsWith(PEER_PREFIX);
+	}
+
 	/** Record the instruction files an ACP conversation opened with so later turns can diff them in the note. */
 	private seedFiles(agent: AgentConfig, live: Live): void {
 		const name = `prefix:${agent.id}:${live.key}`;
@@ -13600,7 +13683,7 @@ export class AgentManager {
 		const kept = this.kv.get<{ files: Record<string, string> }>(name);
 		if (!kept?.files) return;
 		const now = this.fileTexts(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key)));
-		const acp = this.isAcp(live);
+		const acp = this.withoutSteady(live);
 		// What was told is what the conversation knows from now on: a file as it reads now, and one that is gone as gone.
 		// A file the instructions are taken anew for was not told: steady() sees to it (on ACP steady() never runs, so all changes are told).
 		const files = Object.fromEntries(Object.keys({ ...kept.files, ...now }).flatMap((f) => (!acp && kept.files[f] !== undefined && this.retakes(f, kept.files[f], now[f]) ? [[f, kept.files[f]]] : now[f] !== undefined ? [[f, now[f]]] : [])));
@@ -13612,7 +13695,7 @@ export class AgentManager {
 	/** What the instruction files say now that the conversation has not been told: for the note. */
 	private changedFiles(agent: AgentConfig, live: Live): string[] {
 		const kept = live.ephemeral ? undefined : this.kv.get<{ head?: string; files: Record<string, string> }>(`prefix:${agent.id}:${live.key}`);
-		const acp = this.isAcp(live);
+		const acp = this.withoutSteady(live);
 		// On HTTP, a missing `head` (e.g. after setFolder or switching from ACP) means steady() will send fresh files anew.
 		if (!kept?.files || (!acp && typeof kept.head !== "string")) return [];
 		const now = this.fileTexts(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key)));
