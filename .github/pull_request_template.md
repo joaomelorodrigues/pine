@@ -32,3 +32,4 @@ substitute `<branch>`.
 ## Model
 
 <!-- Required: exact AI model, version, and reasoning effort used to produce this PR (e.g. `claude-opus-4-6` (effort: high), `gpt-5.4` (effort: xhigh), optionally with the harness/tool), or `none` if written without AI. -->
+<!-- Optional: clickable Pine conversation link(s) (`https://<service>/#conversation=<agent>/<session>`, private to the owner) for jumping back to the session(s) that produced this PR. -->

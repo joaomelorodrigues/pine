@@ -241,13 +241,18 @@ filters persist per window separately for All agents and each single agent):
 - **Quotes & bookmarks**: Select text in an answer for **Quote** (adds badge above composer; click
   to jump), **Reply** (inline per-quote reply), or **Bookmark** (private saved list; survives
   renames and carries to branches).
-- **Conversation references**: Attach up to 10 other conversations as chips above the composer via
-  sidebar right-click (**Copy Reference**, **Reference Here**, or multi-select **Reference N
-  Here**), dragging a sidebar conversation or open chat tab onto the composer, pasting
-  `pine://conversation/<agent>/<session>` URL(s), or typing `@` (with **Files** above
-  **Conversations**). Hover a chip for a last-message preview; click to open it. Only the reference
-  is sent (not the transcript), granting scoped read-only `read_conversation` access from the
-  referencing conversation; `~u` (incognito) threads cannot be referenced.
+- **Conversation references & deep links**: Attach up to 10 other conversations as chips above the
+  composer via sidebar right-click (**Copy Reference**, **Reference Here**, or multi-select
+  **Reference N Here**), dragging a sidebar conversation or open chat tab onto the composer,
+  pasting `https://<service>/#conversation=<agent>/<session>` or `pine://conversation/<agent>/<session>`
+  URL(s), or typing `@` (with **Files** above **Conversations**). **Copy Reference** copies a
+  clickable HTTPS link (`#conversation=<agent>/<session>`, fragment-only so nothing is sent to the
+  server) that opens directly in Pine Desktop (`pine://conversation/...`), paired Web browsers,
+  Android (App Links), or iOS while showing a neutral private notice to non-owners — ideal for
+  linking one or more sessions from a PR or issue. Hover a chip for a last-message preview; click
+  to open it. Only the reference is sent (not the transcript), granting scoped read-only
+  `read_conversation` access from the referencing conversation; `~u` (incognito) threads cannot be
+  referenced.
 
 ### Composer and input controls
 

@@ -430,6 +430,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			return JSON.stringify({ base, token, mode: "attached", started: false, home: cfg.home, version: pineVersion() });
 		};
 		access = new DaemonAccess({ dataDir: cfg.dataDir, bus, push, log: log.child("access"), daemon: daemonLine });
+		agents.accessService = () => access!.service();
 		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, access, shares, remoteShares, log: log.child("http"), token, notices, tidy: runTidy });
 		await http.start();
 		const activePort = http.port || cfg.http.port;

@@ -10,6 +10,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { csc } from "../../src/csharp.ts";
+import { parseNativeReferenceUrl } from "../../src/references.ts";
 import { handleReleaseFallback } from "../../src/releases.ts";
 import { buildVoice, buildVoiceWindows, Listening, NO_CSC, NOT_HERE, voiceTools } from "../../src/tui/voice.ts";
 import { findProgram, RECORDERS, thisComputer } from "../../src/tui/voice-linux.ts";
@@ -1368,6 +1369,27 @@ async function pairFromAddress(url: string): Promise<void> {
 }
 /** Addresses the system handed the app before browser access existed (`open-url` on a cold start). */
 const pendingAddresses: string[] = [];
+/** Conversations handed via `pine://conversation/...` before initial windows are created. */
+const startupConversations: Array<{ agent: string; session: string }> = [];
+
+function openConversationFromAddress(ref: { agent: string; session: string }): void {
+	if (!appStarted) {
+		startupConversations.push(ref);
+		return;
+	}
+	const active = focusedWindow();
+	const target = active && !active.win.isDestroyed() ? showWindow(active) : ensureLocalWindow();
+	const cmd = `conversation:${encodeURIComponent(ref.agent)}/${encodeURIComponent(ref.session)}`;
+	if (target.ready) sendTo(target, "pine:menu", cmd);
+	else target.pendingCommands.push(cmd);
+}
+
+/** Dispatches an OS-handed `pine:` URL (`pine://pair` or `pine://conversation/<agent>/<session>`). */
+async function handleProtocolAddress(url: string): Promise<void> {
+	if (pairAddress(url)) return pairFromAddress(url);
+	const conv = parseNativeReferenceUrl(url);
+	if (conv) openConversationFromAddress(conv);
+}
 
 /** Where the app is the system's handler of `pine:`: a packed app, or a checkout that asks for it. Never in a test. */
 function registerScheme(): void {
@@ -2979,7 +3001,7 @@ else {
 	app.on("second-instance", (_e, argv) => {
 		// On Windows and Linux an address the system opens the app with comes as an argument of a second start.
 		const address = argv.find((a) => a.toLowerCase().startsWith("pine:"));
-		if (address) return void pairFromAddress(address);
+		if (address) return void handleProtocolAddress(address);
 		const dir = folderIn(argv);
 		if (dir) return void openFolder(dir);
 		show();
@@ -2989,7 +3011,7 @@ else {
 		e.preventDefault();
 		// A cold start: the address comes before the app is ready, and is kept until browser access exists.
 		if (!accessStarted) pendingAddresses.push(url);
-		else void pairFromAddress(url);
+		else void handleProtocolAddress(url);
 	});
 	app.on("open-file", (e, file) => {
 		e.preventDefault();
@@ -3026,10 +3048,10 @@ else {
 		});
 		startAccess();
 		registerScheme();
-		for (const url of pendingAddresses.splice(0)) void pairFromAddress(url);
+		for (const url of pendingAddresses.splice(0)) void handleProtocolAddress(url);
 		// The first start on Windows and Linux: the address is an argument of this one.
 		const address = process.argv.find((a) => a.toLowerCase().startsWith("pine:"));
-		if (address) void pairFromAddress(address);
+		if (address) void handleProtocolAddress(address);
 		ipcMain.on("pine:ready", (e) => {
 			const w = windowFromEvent(e);
 			if (!w) return;
@@ -3061,6 +3083,7 @@ else {
 		ensureWakeWord().startIfEnabled();
 		appStarted = true;
 		for (const dir of startupFolders.splice(0)) openFolder(dir);
+		for (const ref of startupConversations.splice(0)) openConversationFromAddress(ref);
 		// Off a Mac a folder the app was started with comes as an argument of this first start, not as an event.
 		const dir = isMac ? undefined : folderIn(process.argv);
 		if (dir) openFolder(dir);

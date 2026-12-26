@@ -29,11 +29,11 @@ import { runnable } from "./runnable.ts";
 import { attachedFiles } from "../../src/attached.ts";
 import { safeLocalFilePath } from "./markdown-clean.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
-import { isUntrustedSession, MAX_REFERENCES, parseReferenceUrls, referenceUrl, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
+import { conversationLink, isUntrustedSession, MAX_REFERENCES, parseReferenceUrl, parseReferenceUrls, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
 import { type DesignPin, type DesignScope, type DesignSelection, type DesignState, type DesignTouch, EMPTY_DESIGN, formatDesignPinsForPrompt, MAX_DESIGN_CHIPS, sanitizeDesignState, type SentDesignChip, stripDesignRefsNote } from "../../src/design.ts";
 import { silent } from "../../src/silent.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
-import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
+import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, OFFICIAL_SERVICE, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
 import { agentSectionKey, clampSectionColor, zoneSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
@@ -1964,12 +1964,14 @@ export class Store extends Model {
 			});
 		}
 		this.applyAppState(first);
-		// A pairing link the app was opened with (the mobile app's): asked about here, never paired with by itself.
-		if (this.canPair)
-			bridge.onPairLink?.((link: string) => {
-				const why = this.askToPair(link);
-				if (why) this.flash(why, "bad", 8000);
-			});
+		// A link the app was opened with (mobile App Link or custom pine:// scheme): conversation links open directly, pairing links ask first.
+		bridge.onPairLink?.((link: string) => {
+			const conv = parseReferenceUrl(link);
+			if (conv) return void this.openConversationLink(conv);
+			if (!this.canPair) return;
+			const why = this.askToPair(link);
+			if (why) this.flash(why, "bad", 8000);
+		});
 		// Content shared from another app on mobile: staged into the composer after picking a target, never sent automatically.
 		bridge.onShare?.((share) => this.receiveShare(share));
 		// Tapping a delivered mobile push notification switches machine (if needed) and opens the conversation.
@@ -2514,6 +2516,7 @@ export class Store extends Model {
 	}
 
 	private pendingNotificationTap?: NotificationTap;
+	private pendingConversationLink?: { agent: string; session: string };
 	private pendingAssistUntil = 0;
 
 	/**
@@ -2577,6 +2580,40 @@ export class Store extends Model {
 			return;
 		}
 		this.openNotificationTarget(tap);
+	}
+
+	/** Opens a conversation requested by a deep link (`pine://conversation/...` or `#conversation=...`). */
+	async openConversationLink(ref: { agent: string; session: string }): Promise<void> {
+		if (this.service.status !== "ready") {
+			this.pendingConversationLink = ref;
+			return;
+		}
+		if (!this.agent(ref.agent)) {
+			const agents = await this.askAgents().catch(() => this.agents);
+			this.agents = agents;
+		}
+		const where = this.remote ?? `this ${computerWord(this.platform)}`;
+		if (!this.agent(ref.agent)) {
+			this.flash(`There is no agent called ${ref.agent} on ${where}.`, "warn", 6000);
+			return;
+		}
+		const hasNow = () =>
+			ref.session === "main" ||
+			Boolean(this.convOf(ref.agent, ref.session)) ||
+			this.tabs.some((t) => t.kind === "chat" && t.agent === ref.agent && t.session === ref.session);
+		if (!hasNow()) await this.refreshOneAgent(ref.agent);
+		if (!hasNow()) {
+			this.flash(`Conversation ${ref.agent}/${ref.session} was not found on ${where}.`, "warn", 6000);
+			return;
+		}
+		await this.openTab(ref.agent, ref.session, true);
+	}
+
+	private flushPendingConversationLink(): void {
+		const ref = this.pendingConversationLink;
+		if (!ref || this.service.status !== "ready") return;
+		this.pendingConversationLink = undefined;
+		void this.openConversationLink(ref);
 	}
 
 	private flushPendingNotificationTap(): void {
@@ -8819,9 +8856,22 @@ export class Store extends Model {
 		return true;
 	}
 
+	private async conversationLinkService(): Promise<string> {
+		if (this.serviceHost) {
+			const proto = /^(?:localhost|127\.0\.0\.1)(?::|$)/i.test(this.serviceHost) ? "http" : "https";
+			return `${proto}://${this.serviceHost}`;
+		}
+		if (typeof bridge.access === "function") {
+			const state = await Promise.resolve(bridge.access()).catch(() => undefined);
+			if (state?.service) return state.service;
+		}
+		return OFFICIAL_SERVICE;
+	}
+
 	async copyReference(agent: string, session: string): Promise<void> {
 		if (isUntrustedSession(session)) return;
-		await this.copyText(referenceUrl({ agent, session }), "Copied the reference link.");
+		const service = await this.conversationLinkService();
+		await this.copyText(conversationLink({ agent, session }, service), "Copied the conversation link.");
 	}
 
 	referenceHere(refs: ReadonlyArray<{ agent: string; session: string }>): number {
@@ -9995,6 +10045,7 @@ export class Store extends Model {
 		void bridge.pushSync?.().catch(() => {});
 		if (!this.pushPrimerDismissed && !this.pushStatus) void this.refreshPushStatus();
 		this.flushPendingNotificationTap();
+		this.flushPendingConversationLink();
 		this.flushPendingAssist();
 		if (this.hasGit() && Date.now() - this.gitLastAt > 3000) void this.refreshGit();
 	}
@@ -13067,6 +13118,11 @@ export class Store extends Model {
 		const chat = tab?.kind === "chat" ? tab : undefined;
 		// A folder opened with the app from the Finder is this computer's.
 		if (name.startsWith("folder:")) return this.remote ? this.flash(`That folder is on this computer, but the app uses the pine on ${this.remote}. Use this ${computerWord(this.platform)}'s pine to open it.`, "warn", 7000) : this.openFolder(name.slice(7));
+		if (name.startsWith("conversation:")) {
+			const ref = parseReferenceUrl(`pine://conversation/${name.slice("conversation:".length)}`);
+			if (ref) return this.openConversationLink(ref);
+			return;
+		}
 		if (name.startsWith("approval:")) {
 			const id = name.slice(9);
 			const owner = this.tabs.find((t) => t.approvals.has(id));

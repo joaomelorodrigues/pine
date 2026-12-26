@@ -20,7 +20,7 @@ import {
 	type NativeConnectOptions,
 	type NativePairOptions,
 } from "./native-access.ts";
-import { cleanName, deviceName, pairedFingerprint, type PairAnswer, type PairLink } from "./pairing.ts";
+import { cleanName, type ConversationLink, deviceName, pairedFingerprint, type PairAnswer, type PairLink } from "./pairing.ts";
 import type { OpenNativeStream } from "./peer.ts";
 import { generateKey, PeerClosed, publicKeyLine, RelayClosed, SshRefused, type Channel, type Connection, type ConnectOptions, type OpenStream } from "./ssh.ts";
 import { callDaemon, downloadOf, followEvents, loopbackEnd, mediaOf, runService, ServiceTrouble, type Daemon } from "./tunnel.ts";
@@ -49,12 +49,19 @@ export type WebBridgeDeps = {
 	pairNative?(options: NativePairOptions): Promise<PairAnswer>;
 	/** The pairing link the address carried when the document loaded, already taken out of it (pairing.ts `takePairLink`). */
 	pairLink?: PairLink;
+	/** A private conversation deep link the address carried (`#conversation=<agent>/<session>`), already stripped from the URL. */
+	conversationLink?: ConversationLink;
 	/**
 	 * On an iPhone or iPad: asks the owner whether the Pine app pairs with the link instead
 	 * (app-choice.ts `chooseApp`), and resolves once this browser is to pair. Until then the link's
 	 * code is not used. None: this browser pairs at once.
 	 */
 	choose?(link: PairLink): Promise<void>;
+	/**
+	 * For `#conversation=<agent>/<session>`: hands off to the native Pine app or waits for the owner
+	 * to continue in this browser (`app-choice.ts` `chooseConversationApp`). None: opens directly in this browser.
+	 */
+	chooseConversation?(ref: ConversationLink, hasMachine: boolean): Promise<void>;
 	/** The browser's user agent, of which the paired computer is told this browser's name ("Chrome on Android"). */
 	userAgent?: string;
 	/**
@@ -672,11 +679,20 @@ export function webBridge(deps: WebBridgeDeps) {
 			if (started) return;
 			started = true;
 			const link = deps.pairLink;
+			const conv = deps.conversationLink;
 			if (link) {
 				const mine = round;
 				void (deps.choose ? deps.choose(link) : Promise.resolve()).then(() => {
 					if (mine === round) return pairWith(link);
 				});
+			} else if (conv) {
+				const hasMachine = Boolean(kept.use || kept.hosts.length);
+				const openInBrowser = () => {
+					emit("menu", `conversation:${encodeURIComponent(conv.agent)}/${encodeURIComponent(conv.session)}`);
+					if (kept.use) void (deps.hidden?.() ? reconnect(kept.use, 0) : connectTo(kept.use));
+				};
+				if (deps.chooseConversation) void deps.chooseConversation(conv, hasMachine).then(openInBrowser);
+				else openInBrowser();
 			} else if (kept.use) void (deps.hidden?.() ? reconnect(kept.use, 0) : connectTo(kept.use));
 		},
 		async retry() {
