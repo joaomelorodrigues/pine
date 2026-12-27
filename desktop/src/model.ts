@@ -5,10 +5,10 @@
 // The models are plain objects that are changed in place and then say that they changed
 // (`touch`). A conversation gets a hundred events a second while a model writes; copying its
 // list for each would be the slowest thing the app does.
-import type { ToolCallsMode } from "./work-runs.ts";
+import { type ToolCallsMode, transcriptItems } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type BrowserAudioMap, type BrowserRoomAudio, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
@@ -197,7 +197,7 @@ const uid = () => ids++;
 export type Tone = "muted" | "warn" | "bad" | "good" | "accent";
 
 export type Part =
-	| { p: "tool"; key: string; tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; preview?: string; depth: number }
+	| { p: "tool"; key: string; tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; preview?: string; output?: string; images?: string[]; depth: number }
 	| { p: "thought"; text: string; done: boolean; ms?: number; speed?: string; startedAt: number }
 	| { p: "words"; text: string }
 	| { p: "child"; task: number; agent: string; kind: string; label: string; model?: string; thinking?: string; status: "run" | "done" | "failed" | "cancelled"; how?: string; depth: number; startedAt?: number; tools?: number; failed?: number };
@@ -239,7 +239,6 @@ export type Item = Base &
 		| { t: "swarm"; swarm: SwarmInfo; full?: boolean }
 		| { t: "btw"; btwId: string; question: string; text: string; live: boolean; model?: string; error?: string; at: number }
 		| { t: "divider"; text: string }
-		| { t: "entry"; entry: TranscriptEntry }
 	);
 
 type Of<K extends Item["t"]> = Extract<Item, { t: K }>;
@@ -8693,8 +8692,41 @@ export class Store extends Model {
 		const live = task.status === "running" || task.status === "pending";
 		const spec = [model, thinking ? `reasoning ${thinking}` : ""].filter(Boolean).join(" · ");
 		tab.note(`${who} · task #${id}${task.parent !== undefined ? ` · started by task #${task.parent}` : ""} · ${task.status}`, "muted", { lines: [...(spec ? [{ text: spec }] : []), { text: "This tab shows the task's work and is read-only." }] });
-		if (entries.length) for (const entry of entries) tab.add({ t: "entry", entry });
-		else {
+		if (entries.length) {
+			const built = transcriptItems(entries, {
+				taskId: id,
+				agent: task.agent,
+				live,
+				startedAt: task.started ?? task.created,
+				finishedAt: task.finished,
+				ms: task.meta.stats?.ms,
+			});
+			let lastWork: Of<"work"> | undefined;
+			let lastAnswer: Of<"answer"> | undefined;
+			for (const item of built) {
+				const added = tab.add(item);
+				if (added.t === "work") {
+					lastWork = added;
+					lastAnswer = undefined;
+					for (const part of added.parts) this.holders.set(part, added);
+				} else if (added.t === "answer") {
+					lastAnswer = added;
+				} else {
+					lastWork = undefined;
+					lastAnswer = undefined;
+				}
+			}
+			if (live) {
+				if (lastWork) {
+					tab.work = lastWork;
+					tab.toolCalls = lastWork.parts.filter((p) => p.p === "tool").length;
+				}
+				if (lastAnswer) {
+					tab.said = { task: id, item: lastAnswer };
+					tab.streamed.add(id);
+				}
+			}
+		} else {
 			tab.add({ t: "user", text: task.prompt, from: "task" });
 			if (task.result && !silent(task.result)) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false, at: task.finished ?? task.created });
 		}
@@ -14434,12 +14466,13 @@ export class Store extends Model {
 	/** A task goes on working after it wrote something: those words were not its answer, and join the work. */
 	private foldWords(tab: Tab, task: number, at = Date.now()): void {
 		const said = tab.said;
-		if (tab.kind !== "chat" || said?.task !== task) return;
+		if ((tab.kind !== "chat" && tab.kind !== "task") || said?.task !== task) return;
 		tab.said = undefined;
 		// Only where nothing came after them.
 		if (tab.tail !== said.item) return;
 		tab.remove(said.item);
 		tab.answers.delete(task);
+		tab.streamed.delete(task);
 		if (said.item.text.trim()) this.did(tab, { p: "words", text: said.item.text }, at);
 	}
 
@@ -14746,6 +14779,12 @@ export class Store extends Model {
 					if (!part && p.tool === "question" && depth === 0) {
 						if (typeof p.asked?.question === "string") this.noteAsked(tab, p.task, p.asked, replay);
 						if (p.asked || p.ok !== false) break;
+					}
+					// A call loaded from a running task's transcript before its end event arrived has no call id yet.
+					if (!part && tab.work) {
+						part = tab.work.parts.find(
+							(x): x is Extract<Part, { p: "tool" }> => x.p === "tool" && x.status === "run" && x.key.startsWith("entry:") && x.tool === p.tool,
+						);
 					}
 					// A call that began before this tab was opened has no line of its own yet.
 					if (!part) {

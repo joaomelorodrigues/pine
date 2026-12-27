@@ -29,7 +29,7 @@ import { cn } from "@/lib/utils";
 import type { ViewHappening, ViewTarget } from "../../src/view-kit.ts";
 import { api } from "./api.ts";
 import { boardLabel, taskLine, TaskProgress } from "./Board.tsx";
-import { Entry } from "./Conversation.tsx";
+import { TranscriptEntries } from "./Conversation.tsx";
 import { useLoad } from "./use-load.ts";
 import { ROOM, store, useModel } from "./model.ts";
 import { AGENT_COLORS } from "./theme.ts";
@@ -911,7 +911,19 @@ function JobRecord({ j }: { j: Job }) {
 				<span className="font-medium text-muted-foreground">Steps</span>
 				{stats ? <span data-slot="job-stats" className="min-w-0 flex-1 truncate text-end text-muted-foreground tabular-nums">{count(stats.input)} tokens read · {count(stats.output)} written · {stats.turns} turn{stats.turns === 1 ? "" : "s"}</span> : null}
 			</div>
-			{entries.length ? entries.map((e, i) => <Entry key={i} entry={e} agent={j.agent} />) : <span className="text-muted-foreground">Nothing yet.</span>}
+			{entries.length ? (
+				<TranscriptEntries
+					entries={entries}
+					taskId={j.id}
+					agent={j.agent}
+					live={j.finished === undefined}
+					startedAt={got.data.task.started ?? got.data.task.created}
+					finishedAt={got.data.task.finished}
+					ms={stats?.ms}
+				/>
+			) : (
+				<span className="text-muted-foreground">Nothing yet.</span>
+			)}
 			{got.data.task.error && !entries.some((e) => e.kind === "text") ? <span className="text-destructive">{got.data.task.error}</span> : null}
 		</section>
 	);

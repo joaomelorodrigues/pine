@@ -70,7 +70,7 @@ import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/ima
 import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, SharedMedia, Video, type Where } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
 import { resolveSilentEventGroups, type SilentEventGroup, silentGroupTimeSpan, silentGroupToolSummary } from "./silent-event-groups.ts";
-import { runs, type ToolCallsMode, workShown } from "./work-runs.ts";
+import { runs, type ToolCallsMode, transcriptItems, workShown } from "./work-runs.ts";
 import { type Bookmark, COMPUTER_USE_TOOL, type DesignTouch, isPick, type Item, mediaKind, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { isBubbleReadGlobally, readAloud, supportsSpeech } from "./read-aloud.ts";
 import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
@@ -253,7 +253,7 @@ function PartLine({ part, live, where }: { part: Part; live: boolean; where?: Wh
 		);
 	const peer = peerOf(where?.agent);
 	if (part.p === "child") return <Child part={part} peer={peer} />;
-	return <Call tool={part.tool} subject={part.subject} status={part.status} ms={part.ms} depth={part.depth} error={part.status === "fail" ? part.preview : undefined} peer={peer} />;
+	return <Call tool={part.tool} subject={part.subject} status={part.status} ms={part.ms} depth={part.depth} output={part.status === "fail" ? undefined : part.output} error={part.status === "fail" ? (part.output ?? part.preview) : undefined} images={part.images} peer={peer} />;
 }
 
 /** "12 tool calls · bash ×6 · read ×4 · edit · +1 more · 2 thoughts · 1 failed" */
@@ -280,12 +280,12 @@ function workHead(parts: Part[], done: boolean): string {
 type WorkItem = Extract<Item, { t: "work" }>;
 
 /** Keep spoken updates between the groups of calls they describe. Compact and nested silent runs keep one disclosure. */
-function Work({ item, tab, single }: { item: WorkItem; tab: Tab; single?: boolean }) {
+function Work({ item, tab, where: explicitWhere, single }: { item: WorkItem; tab?: Tab; where?: Where; single?: boolean }) {
 	const mode = useSyncExternalStore(store.subscribe, () => store.toolCalls);
-	const where: Where = {
-		agent: tab.agent,
-		session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined,
-		localFiles: tab.kind === "chat" ? true : undefined,
+	const where: Where = explicitWhere ?? {
+		agent: tab?.agent ?? "",
+		session: tab?.kind === "chat" ? tab.session : tab?.kind === "peer-chat" ? tab.viewSession : undefined,
+		localFiles: tab?.kind === "chat" ? true : undefined,
 	};
 	if (single || mode === "compact" || !item.parts.some((part) => part.p === "words" && part.text.trim()))
 		return <WorkGroup item={item} parts={item.parts} done={item.done} mode={mode} where={where} />;
@@ -904,29 +904,37 @@ function QueuedLine({ tab, task, editable }: { tab: Tab; task: number; editable:
 	);
 }
 
-/** One step of a piece of work, as its record has it: what it was given, a thought, a tool call, or what it wrote. Also drawn under the view. */
-export function Entry({ entry, agent }: { entry: TranscriptEntry; agent: string }) {
-	if (entry.kind === "user") return <OwnerTurn text={entry.text ?? ""} from="task" where={{ agent }} />;
-	if (entry.kind === "text")
-		return (
-			<Message>
-				<MessageContent>
-					<Markdown text={entry.text ?? ""} where={{ agent }} />
-				</MessageContent>
-			</Message>
-		);
-	if (entry.kind === "thinking")
-		return (
-			<Trace>
-				<Thought text={entry.text ?? ""} title="Thought" />
-			</Trace>
-		);
-	const ok = entry.ok === undefined ? "run" : entry.ok ? "ok" : "fail";
-	const result = entry.result ? short(entry.result, 4000) : undefined;
+/** A task's recorded steps, grouped into the same `Work` rails a conversation uses. Drawn in the View inspector. */
+export function TranscriptEntries({ entries, taskId, agent, live, startedAt, finishedAt, ms }: { entries: readonly TranscriptEntry[]; taskId: number; agent: string; live: boolean; startedAt: number; finishedAt?: number; ms?: number }) {
+	const saved = useRef<{ taskId: number; state: Map<number, WorkItem> }>({ taskId, state: new Map() });
+	if (saved.current.taskId !== taskId) saved.current = { taskId, state: new Map() };
+	const items = useMemo(() => {
+		const built = transcriptItems(entries, { taskId, agent, live, startedAt, finishedAt, ms });
+		let workIdx = 0;
+		return built.map((item, i) => {
+			if (item.t !== "work") return { ...item, id: i, v: 0 };
+			const idx = workIdx++;
+			const prev = saved.current.state.get(idx);
+			const next: WorkItem = { ...item, id: i, v: 0, open: prev?.open, openGroups: prev?.openGroups };
+			saved.current.state.set(idx, next);
+			return next;
+		});
+	}, [entries, taskId, agent, live, startedAt, finishedAt, ms]);
+	const where: Where = { agent };
 	return (
-		<Trace>
-			<Call tool={entry.tool ?? ""} subject={entry.subject ? oneLine(entry.subject) : ""} status={ok} ms={entry.ms} output={ok === "fail" ? undefined : result} error={ok === "fail" ? result : undefined} images={entry.images} />
-		</Trace>
+		<>
+			{items.map((item) => {
+				if (item.t === "user") return <OwnerTurn key={item.id} text={item.text} from={item.from} where={where} />;
+				if (item.t === "work") return <Work key={item.id} item={item} where={where} />;
+				return (
+					<Message key={item.id}>
+						<MessageContent>
+							<Markdown text={item.text} where={where} />
+						</MessageContent>
+					</Message>
+				);
+			})}
+		</>
 	);
 }
 
@@ -1684,8 +1692,6 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					<MarkerContent>{item.text}</MarkerContent>
 				</Marker>
 			);
-		case "entry":
-			return <Entry entry={item.entry} agent={tab.agent} />;
 	}
 }
 

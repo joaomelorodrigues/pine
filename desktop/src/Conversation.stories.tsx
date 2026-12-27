@@ -3,11 +3,12 @@ import { expect, waitFor } from "storybook/test";
 import { LightboxGalleryProvider } from "@/components/image-lightbox";
 import { MessageScrollArea, MessageScrollContent, MessageScrollViewport } from "@/components/message-scroll-area";
 import { MessageScrollerButton, MessageScrollerItem, MessageScrollerProvider } from "@/components/ui/message-scroller";
-import type { Approval } from "./api.ts";
+import type { Approval, TranscriptEntry } from "./api.ts";
 import { Composer } from "./Composer.tsx";
 import { ConversationSkeleton as ConversationSkeletonView, OwnerActions, OwnerTurn, resolveQuestionAnswers, Row, StatusLine, TaskFooter, Welcome } from "./Conversation.tsx";
 import { type Item, store, Tab } from "./model.ts";
 import { resolveSilentEventGroups } from "./silent-event-groups.ts";
+import { transcriptItems } from "./work-runs.ts";
 
 // A conversation as the app draws it: each item is a Row, the way the transcript lists them.
 // The items are made by hand, as the model would make them from what the daemon says.
@@ -618,5 +619,54 @@ export const SilentEventRuns: Story = {
 				parts: [{ p: "tool", key: "c3", tool: "bash", subject: "gh pr checks 653 --json name,state", status: "run", depth: 0 }],
 			},
 		],
+	},
+};
+
+const subagentEntries: TranscriptEntry[] = [
+	{ kind: "user", text: "Check chat-titles tests, run tsc and unit tests, and report results." },
+	{ kind: "thinking", text: "Let me inspect git status, read TESTS.md, and locate all TitleSuggestion references." },
+	{ kind: "tool", tool: "bash", subject: "git status && git fetch origin next", ok: true, ms: 811, result: "On branch refactor/auto-titles\nnothing to commit, working tree clean" },
+	{ kind: "tool", tool: "grep", subject: "TitleSuggestion", ok: true, ms: 1100, result: "desktop/src/TitleSuggestionToast.tsx:14" },
+	{ kind: "tool", tool: "read", subject: "TESTS.md", ok: true, ms: 4, result: "# Tests\nDefault to zero new tests." },
+	{ kind: "thinking", text: "Now run the typecheck and unit suite." },
+	{ kind: "tool", tool: "bash", subject: "cd desktop && npm run check && npm run test:unit", ok: true, ms: 3420, result: "ok 184/184" },
+	{ kind: "text", text: "All checks are green (184/184 unit tests passed)." },
+];
+
+/** Sub-agent / ephemeral task transcripts group thoughts and tool calls into the same Work rail as normal chats, collapsed when finished. */
+export const TaskTranscript: Story = {
+	args: {
+		items: [
+			{ t: "note", tone: "muted", text: "sub-agent of dev · task #912 · done" },
+			...transcriptItems(subagentEntries, { taskId: 912, agent: "dev", live: false, startedAt: now - 12_000, finishedAt: now, ms: 12_000 }),
+			{ t: "divider", text: "done · 12.0 s" },
+		],
+	},
+	play: async ({ canvasElement }) => {
+		const work = await waitFor(() => canvasElement.querySelector<HTMLElement>('[data-item="work"]')!);
+		await expect(work.getAttribute("data-tools")).toBe("4");
+		await expect(work.getAttribute("data-open")).toBeNull();
+		const trigger = work.querySelector<HTMLButtonElement>('[data-slot="trace-collapsible-trigger"]')!;
+		trigger.click();
+		await waitFor(() => expect(work.getAttribute("data-open")).toBe("true"));
+		await expect(work.querySelectorAll('[data-part="tool"]')).toHaveLength(4);
+		await expect(work.querySelectorAll('[data-part="thought"]')).toHaveLength(2);
+	},
+};
+
+/** Running sub-agent task transcript shows the live grouped Work rail before finishing. */
+export const TaskTranscriptRunning: Story = {
+	args: {
+		running: [913],
+		items: [
+			{ t: "note", tone: "muted", text: "sub-agent of dev · task #913 · running" },
+			...transcriptItems(subagentEntries.slice(0, -1), { taskId: 913, agent: "dev", live: true, startedAt: now - 8_000 }),
+		],
+	},
+	play: async ({ canvasElement }) => {
+		const work = await waitFor(() => canvasElement.querySelector<HTMLElement>('[data-item="work"]')!);
+		await expect(work.getAttribute("data-tools")).toBe("4");
+		await expect(work.textContent).toContain("4 tool calls so far");
+		await expect(work.querySelectorAll('[data-part="tool"]')).toHaveLength(4);
 	},
 };
