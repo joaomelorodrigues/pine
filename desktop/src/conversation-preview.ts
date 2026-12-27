@@ -51,6 +51,16 @@ export interface PreviewMetadata {
 	messageCount?: number;
 }
 
+/** Unsent composer draft summary shown at the bottom of a conversation hover preview. */
+export interface PreviewDraft {
+	text: string;
+	attachments?: number;
+	quotes?: number;
+	references?: number;
+	designRefs?: number;
+	stashes?: number;
+}
+
 /** Optional compact header shown when the preview is not anchored to a sidebar row or tab (inline ConversationChip). */
 export interface PreviewHeader {
 	title: string;

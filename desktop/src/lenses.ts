@@ -27,16 +27,16 @@ export type GroupBy = (typeof GROUP_BY)[Lens][number];
 
 const GROUP_BY_LABEL: Record<GroupBy, string> = { agent: "Agent", time: "Time", none: "None", folder: "Folder", kind: "Kind" };
 
-/** What each lens can be filtered by. Several at once: the state ones (unread, working) widen each other, the others narrow. */
+/** What each lens can be filtered by. Several at once: the state ones (unread, working, drafts) widen each other, the others narrow. */
 export const FILTERS = {
-	all: ["unread", "working", "pinned"],
+	all: ["unread", "working", "drafts", "pinned"],
 	work: ["active", "needs"],
 	automations: ["errors"],
 } as const satisfies Record<Lens, readonly string[]>;
 
 export type Filter = (typeof FILTERS)[Lens][number];
 
-export const FILTER_LABEL: Record<Filter, string> = { unread: "Unread", working: "Working", pinned: "Pinned", active: "Active", needs: "Needs you", errors: "With errors" };
+export const FILTER_LABEL: Record<Filter, string> = { unread: "Unread", working: "Working", drafts: "Drafts", pinned: "Pinned", active: "Active", needs: "Needs you", errors: "With errors" };
 
 /**
  * What each lens keeps of its own: the group-by the owner chose (none chosen means the default for the scope) and the
@@ -379,15 +379,20 @@ export function dayOf(ts: number, now: number): Day {
 }
 
 /**
- * Whether a conversation passes the filters. Unread and Working widen each other (a conversation that calls for
- * something other than work counts as unread); Pinned narrows. `pinned` is the row's own pin, or its project's.
+ * Whether a conversation passes the filters. Unread, Working, and Drafts widen each other (waits/failed/unread count
+ * as unread, working/queued count as working, and unsent drafts count as drafts regardless of higher live standing);
+ * Pinned narrows. `pinned` is the row's own pin, or its project's.
  */
-export function passes(filters: readonly Filter[], pinned: boolean, standing: Standing | undefined): boolean {
+export function passes(filters: readonly Filter[], pinned: boolean, standing: Standing | undefined, draft = false): boolean {
 	if (filters.includes("pinned") && !pinned) return false;
 	const unread = filters.includes("unread");
 	const working = filters.includes("working");
-	if (!unread && !working) return true;
-	return standing === "working" || standing === "queued" ? working : standing !== undefined && unread;
+	const drafts = filters.includes("drafts");
+	if (!unread && !working && !drafts) return true;
+	if (drafts && (draft || standing === "draft")) return true;
+	if (working && (standing === "working" || standing === "queued")) return true;
+	if (unread && (standing === "waits" || standing === "failed" || standing === "unread")) return true;
+	return false;
 }
 
 /** A section of conversation rows across agents: Pinned, a day by time, or the one list. */
@@ -685,9 +690,9 @@ function pinnedFirst<T>(rows: T[], key: (row: T) => string, pins: ReadonlySet<st
  * The filters applied to a project's rows: a project stays while one of its rows passes.
  * Pinned keeps every row of a pinned project.
  */
-export function filterProjects(list: Project[], filters: readonly Filter[], standing: (e: Entry) => Standing | undefined, pins: ReadonlySet<string>): Project[] {
+export function filterProjects(list: Project[], filters: readonly Filter[], standing: (e: Entry) => Standing | undefined, pins: ReadonlySet<string>, hasDraft?: (e: Entry) => boolean): Project[] {
 	if (!filters.length) return list;
-	const keep = (e: Entry, held: boolean) => passes(filters, e.c.pinned || held, standing(e));
+	const keep = (e: Entry, held: boolean) => passes(filters, e.c.pinned || held, standing(e), hasDraft?.(e) ?? false);
 	return list.flatMap((p) => {
 		const held = pins.has(projectKey(p.folder));
 		const entries = p.entries.filter((e) => keep(e, held));
@@ -706,16 +711,16 @@ export interface FolderView {
  * their parent repository), pinned ones first, with the filters applied (`filterProjects`); then what works in no
  * folder and passes the filters, the newest first.
  */
-export function folderView(entries: Entry[], input: { filters: readonly Filter[]; standing: (e: Entry) => Standing | undefined; pins: ReadonlySet<string>; sort?: Sort; titleOf?: (e: Entry) => string; nameOf?: (folder: string) => string }): FolderView {
-	const { filters, standing, pins, sort = DEFAULT_SORT, titleOf = (e) => e.c.session, nameOf = (folder) => folder } = input;
+export function folderView(entries: Entry[], input: { filters: readonly Filter[]; standing: (e: Entry) => Standing | undefined; hasDraft?: (e: Entry) => boolean; pins: ReadonlySet<string>; sort?: Sort; titleOf?: (e: Entry) => string; nameOf?: (folder: string) => string }): FolderView {
+	const { filters, standing, hasDraft, pins, sort = DEFAULT_SORT, titleOf = (e) => e.c.session, nameOf = (folder) => folder } = input;
 	// The side bar's order, for the folders and the conversations in each; what is pinned still comes first.
 	const rows = compareBy<Entry>(sort, (e) => e.c.last, titleOf, (e) => standingWeight(standing(e)));
 	const folders = compareBy<Project>(sort, (p) => p.last, (p) => nameOf(p.folder), (p) => standingWeight(mostStanding(p.entries.map(standing))));
 	const trees = compareBy<WorktreeGroup>(sort, (w) => w.last, (w) => w.branch, (w) => standingWeight(mostStanding(w.entries.map(standing))));
-	const inOrder = filterProjects(projects(entries), filters, standing, pins)
+	const inOrder = filterProjects(projects(entries), filters, standing, pins, hasDraft)
 		.map((p) => ({ ...p, entries: [...p.entries].sort(rows), worktrees: [...p.worktrees].sort(trees).map((w) => ({ ...w, entries: [...w.entries].sort(rows) })) }))
 		.sort(folders);
-	const loose = entries.filter((e) => !e.c.folder && !e.c.worktree && passes(filters, e.c.pinned, standing(e))).sort(rows);
+	const loose = entries.filter((e) => !e.c.folder && !e.c.worktree && passes(filters, e.c.pinned, standing(e), hasDraft?.(e) ?? false)).sort(rows);
 	return { projects: pinnedFirst(inOrder, (p) => projectKey(p.folder), pins), loose };
 }
 

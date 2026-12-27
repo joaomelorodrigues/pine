@@ -195,6 +195,7 @@
 	--color-warn-ink: var(--warn-ink);
 	--color-warn-soft: var(--warn-soft);
 	--color-info: var(--info);
+	--color-on-info: var(--on-info);
 	--color-faint: var(--faint);
 	--color-select: var(--select);
 	--color-line-soft: var(--line-soft);
@@ -231,6 +232,7 @@
 	--positive-shift: var(--foreground);
 	--danger-ink: color-mix(in srgb, var(--bad) 75%, white);
 	--on-warn: var(--bg);
+	--on-info: var(--bg);
 	--on-merged: var(--bg);
 	--warn-ink: var(--warn);
 	/* Transcript Find highlights keep the theme's warn hue while lifting chroma so pale pastel yellows

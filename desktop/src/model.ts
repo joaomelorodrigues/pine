@@ -38,7 +38,7 @@ import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.
 import { agentSectionKey, clampSectionColor, zoneSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
 import { EMPTY_TILE_STATUS, isWorkingBackground, STANDING_WEIGHT, type Standing, type TileStatus } from "./standing.ts";
-import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewMetadata } from "./conversation-preview.ts";
+import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewDraft, type PreviewMetadata } from "./conversation-preview.ts";
 import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isEphemeral, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 import { composeQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
@@ -690,6 +690,13 @@ export class Tab extends Model {
 	stashes: Stash[] = [];
 	inputs: string[] = [];
 	files = new Set<string>();
+	private lastHasDraft = false;
+	/** Notified when composer draft content changes; `flipped` is true only when `hasDraft` transitions false <-> true. */
+	onDraftChange?: (tab: Tab, flipped: boolean) => void;
+
+	syncDraftState(): void {
+		this.lastHasDraft = this.hasDraft;
+	}
 
 	touchDraft(): void {
 		if (this.preview) {
@@ -697,6 +704,11 @@ export class Tab extends Model {
 			this.touch();
 		}
 		this.draftModel.touch();
+		const now = this.hasDraft;
+		const flipped = now !== this.lastHasDraft;
+		this.lastHasDraft = now;
+		if (flipped) this.touch();
+		this.onDraftChange?.(this, flipped);
 	}
 
 	// the event log
@@ -753,6 +765,11 @@ export class Tab extends Model {
 
 	get drafted(): boolean {
 		return !!(this.draft.trim() || this.attachments.length || this.quotes.length || this.references.length || this.designRefs.length);
+	}
+
+	/** Whether this tab holds any unsent draft content (active composer input or stashed drafts). */
+	get hasDraft(): boolean {
+		return this.drafted || this.stashes.length > 0;
 	}
 
 	/** Add a referenced Design artboard chip to this tab's composer, rejecting duplicates and over-limit additions. */
@@ -970,11 +987,107 @@ const storedSideView = (): SideView => localJson("pine.sideView", {} as SideView
 
 const ENV_SIDEBARS_KEY = "pine.envSidebars";
 const MAX_ENV_SIDEBARS_BYTES = 12_000;
+const ENV_DRAFTS_KEY = "pine.envDrafts";
+const MAX_PERSISTED_DRAFTS_PER_ENV = 100;
+const MAX_PERSISTED_DRAFT_CHARS = 16_384;
 
 /** Per-environment sidebar configs kept in localStorage outside desktop Electron (`host ?? ""` -> `EnvSidebar`). */
 const storedEnvSidebars = (): Record<string, unknown> => localJson(ENV_SIDEBARS_KEY, {} as Record<string, unknown>, isPlainObject);
 
-type KeptDraft = { draft: string; attachments: Attachment[]; quotes: Quote[]; references?: SentReference[]; designRefs?: SentDesignChip[]; stashes?: Stash[] };
+type KeptDraft = { draft: string; attachments: Attachment[]; quotes: Quote[]; references?: SentReference[]; designRefs?: SentDesignChip[]; stashes?: Stash[]; at?: number };
+type StoredStash = { at: number; draft: string; quotes?: Quote[]; references?: SentReference[]; designRefs?: SentDesignChip[] };
+type StoredDraft = { draft: string; quotes?: Quote[]; references?: SentReference[]; designRefs?: SentDesignChip[]; stashes?: StoredStash[]; at: number };
+
+function hasDraftContent(d?: { draft?: string; attachments?: readonly unknown[]; quotes?: readonly unknown[]; references?: readonly unknown[]; designRefs?: readonly unknown[]; stashes?: readonly unknown[] }): boolean {
+	if (!d) return false;
+	return Boolean(d.draft?.trim() || d.attachments?.length || d.quotes?.length || d.references?.length || d.designRefs?.length || d.stashes?.length);
+}
+
+function trimDraftText(text: string): string {
+	return text.length > MAX_PERSISTED_DRAFT_CHARS ? text.slice(0, MAX_PERSISTED_DRAFT_CHARS) : text;
+}
+
+function serializeKeptDraft(d: KeptDraft, fallbackAt: number): StoredDraft | undefined {
+	const draft = trimDraftText(d.draft ?? "");
+	const quotes = d.quotes?.length ? d.quotes.map((q) => ({ ...q })) : undefined;
+	const references = d.references?.length ? d.references.map((r) => ({ ...r })) : undefined;
+	const designRefs = d.designRefs?.length ? d.designRefs.map((r) => ({ ...r })) : undefined;
+	const stashes: StoredStash[] = [];
+	for (const s of d.stashes ?? []) {
+		const sDraft = trimDraftText(s.draft ?? "");
+		const sQuotes = s.quotes?.length ? s.quotes.map((q) => ({ ...q })) : undefined;
+		const sRefs = s.references?.length ? s.references.map((r) => ({ ...r })) : undefined;
+		const sDesign = s.designRefs?.length ? s.designRefs.map((r) => ({ ...r })) : undefined;
+		if (sDraft.trim() || sQuotes?.length || sRefs?.length || sDesign?.length) {
+			stashes.push({
+				at: typeof s.at === "number" ? s.at : fallbackAt,
+				draft: sDraft,
+				...(sQuotes ? { quotes: sQuotes } : {}),
+				...(sRefs ? { references: sRefs } : {}),
+				...(sDesign ? { designRefs: sDesign } : {}),
+			});
+		}
+	}
+	if (!draft.trim() && !quotes?.length && !references?.length && !designRefs?.length && !stashes.length) return undefined;
+	return {
+		draft,
+		...(quotes ? { quotes } : {}),
+		...(references ? { references } : {}),
+		...(designRefs ? { designRefs } : {}),
+		...(stashes.length ? { stashes } : {}),
+		at: typeof d.at === "number" ? d.at : fallbackAt,
+	};
+}
+
+function hydrateStoredDrafts(): Map<string, Map<string, KeptDraft>> {
+	const out = new Map<string, Map<string, KeptDraft>>();
+	if (typeof localStorage === "undefined") return out;
+	const raw = localJson(ENV_DRAFTS_KEY, {} as Record<string, unknown>, isPlainObject);
+	for (const [env, entries] of Object.entries(raw)) {
+		if (!isPlainObject(entries)) continue;
+		const map = new Map<string, KeptDraft>();
+		for (const [key, value] of Object.entries(entries)) {
+			if (!key.includes(":") || !isPlainObject(value)) continue;
+			const draft = typeof value.draft === "string" ? value.draft : "";
+			const quotes = Array.isArray(value.quotes) ? (value.quotes.filter((q) => isPlainObject(q) && typeof q.text === "string") as Quote[]) : [];
+			const references = Array.isArray(value.references) ? (value.references.filter((r) => isPlainObject(r) && typeof r.agent === "string" && typeof r.session === "string") as SentReference[]) : [];
+			const designRefs = Array.isArray(value.designRefs) ? (value.designRefs.filter((r) => isPlainObject(r) && typeof r.file === "string") as SentDesignChip[]) : [];
+			const stashes: Stash[] = [];
+			if (Array.isArray(value.stashes)) {
+				for (const item of value.stashes) {
+					if (!isPlainObject(item)) continue;
+					const sDraft = typeof item.draft === "string" ? item.draft : "";
+					const sQuotes = Array.isArray(item.quotes) ? (item.quotes.filter((q) => isPlainObject(q) && typeof q.text === "string") as Quote[]) : [];
+					const sRefs = Array.isArray(item.references) ? (item.references.filter((r) => isPlainObject(r) && typeof r.agent === "string" && typeof r.session === "string") as SentReference[]) : [];
+					const sDesign = Array.isArray(item.designRefs) ? (item.designRefs.filter((r) => isPlainObject(r) && typeof r.file === "string") as SentDesignChip[]) : [];
+					if (sDraft.trim() || sQuotes.length || sRefs.length || sDesign.length) {
+						stashes.push({
+							id: ++stashIds,
+							at: typeof item.at === "number" ? item.at : Date.now(),
+							draft: sDraft,
+							attachments: [],
+							quotes: sQuotes,
+							references: sRefs,
+							designRefs: sDesign,
+						});
+					}
+				}
+			}
+			const kept: KeptDraft = {
+				draft,
+				attachments: [],
+				quotes,
+				...(references.length ? { references } : {}),
+				...(designRefs.length ? { designRefs } : {}),
+				...(stashes.length ? { stashes } : {}),
+				...(typeof value.at === "number" ? { at: value.at } : {}),
+			};
+			if (hasDraftContent(kept)) map.set(key, kept);
+		}
+		if (map.size) out.set(env, map);
+	}
+	return out;
+}
 
 /** The page of the web client and the mobile app, whose way to pine is often slow: it reads what is in front first, and the rest one after another. */
 const SPARING = typeof bridge.windowLayout !== "function";
@@ -1320,8 +1433,11 @@ export class Store extends Model {
 	private badged = -1;
 	/** The tabs of last time are open (there may be none): until then the window shows that pine is starting. */
 	opened = false;
-	/** Unsent composer drafts and stashes, kept per environment (`host ?? ""`) then conversation key (`agent:session`). */
-	private drafts = new Map<string, Map<string, KeptDraft>>();
+	/** Unsent composer drafts and stashes, kept per environment (`host ?? ""`) then conversation key (`agent:session`) and persisted across restarts. */
+	private drafts = hydrateStoredDrafts();
+	/** Incremented whenever the set of drafted sessions changes, so memoized sidebar selectors stay O(1) while typing. */
+	private draftsV = 0;
+	private draftPersistTimer?: ReturnType<typeof setTimeout>;
 	private ephemeralMeta = new Map<string, { origin?: string; last: number; tasks: number }>();
 	private ephemeralOriginPending = new Set<string>();
 	/** Closed conversations cache history; open ones share a snapshot until the tab or its stream changes. */
@@ -1468,6 +1584,16 @@ export class Store extends Model {
 			this.stateRead = true;
 			if (initial.state.status === "error") this.stayInGate = true;
 		}
+		if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+			const flush = () => this.persistDraftsNow();
+			window.addEventListener("pagehide", flush);
+			window.addEventListener("beforeunload", flush);
+			if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+				document.addEventListener("visibilitychange", () => {
+					if (document.visibilityState === "hidden") flush();
+				});
+			}
+		}
 	}
 
 	private applyAppState(first: AppState): void {
@@ -1514,10 +1640,106 @@ export class Store extends Model {
 	private saveOpenDrafts(env = this.activeEnv ?? this.envKey()): void {
 		const kept = this.envDrafts(env);
 		for (const tab of this.tabs) {
-			if (tab.kind !== "chat") continue;
-			if (tab.drafted || tab.stashes.length) kept.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes });
+			if (tab.kind !== "chat" || tab.draftSetup) continue;
+			if (tab.hasDraft) kept.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes, at: Date.now() });
 			else kept.delete(tab.key);
 		}
+		this.draftsV++;
+		this.persistDraftsNow();
+	}
+
+	private attachDraftHook(tab: Tab): void {
+		tab.syncDraftState();
+		tab.onDraftChange = (_t, flipped) => {
+			this.schedulePersistDrafts();
+			if (flipped) {
+				this.draftsV++;
+				this.touch();
+			}
+		};
+	}
+
+	private schedulePersistDrafts(): void {
+		if (this.draftPersistTimer !== undefined) clearTimeout(this.draftPersistTimer);
+		this.draftPersistTimer = setTimeout(() => {
+			this.draftPersistTimer = undefined;
+			this.persistDraftsNow();
+		}, 350);
+	}
+
+	private persistDraftsNow(): void {
+		if (this.draftPersistTimer !== undefined) {
+			clearTimeout(this.draftPersistTimer);
+			this.draftPersistTimer = undefined;
+		}
+		if (typeof localStorage === "undefined") return;
+		const now = Date.now();
+		const activeEnv = this.activeEnv ?? this.envKey();
+		const out: Record<string, Record<string, StoredDraft>> = {};
+		const envKeys = new Set<string>([...this.drafts.keys(), activeEnv]);
+		for (const env of envKeys) {
+			const merged = new Map<string, KeptDraft>(this.drafts.get(env) ?? []);
+			if (env === activeEnv) {
+				for (const tab of this.tabs) {
+					if (tab.kind !== "chat" || tab.draftSetup) continue;
+					if (tab.hasDraft) {
+						merged.set(tab.key, {
+							draft: tab.draft,
+							attachments: tab.attachments,
+							quotes: tab.quotes,
+							references: tab.references,
+							designRefs: tab.designRefs,
+							stashes: tab.stashes,
+							at: merged.get(tab.key)?.at ?? now,
+						});
+					} else {
+						merged.delete(tab.key);
+					}
+				}
+			}
+			const list: Array<[string, StoredDraft]> = [];
+			for (const [key, kept] of merged) {
+				const serialized = serializeKeptDraft(kept, now);
+				if (serialized) list.push([key, serialized]);
+			}
+			if (!list.length) continue;
+			list.sort((a, b) => b[1].at - a[1].at);
+			if (list.length > MAX_PERSISTED_DRAFTS_PER_ENV) list.length = MAX_PERSISTED_DRAFTS_PER_ENV;
+			out[env] = Object.fromEntries(list);
+		}
+		try {
+			if (Object.keys(out).length) localStorage.setItem(ENV_DRAFTS_KEY, JSON.stringify(out));
+			else localStorage.removeItem(ENV_DRAFTS_KEY);
+		} catch {
+			// Quota exceeded or unavailable storage: keep drafts in memory for the current session.
+		}
+	}
+
+	/** Permanently clears any unsent draft or stashed drafts for `(agent, session)` across open tabs and persisted storage. */
+	discardDraft(agent: string, session: string): void {
+		const key = `${agent}:${session}`;
+		let changed = this.envDrafts().delete(key);
+		for (const tab of this.tabs) {
+			if (tab.kind !== "chat" || tab.agent !== agent || tab.session !== session) continue;
+			if (!tab.hasDraft) continue;
+			for (const file of tab.attachments) if (file.preview) URL.revokeObjectURL(file.preview);
+			for (const stash of tab.stashes) for (const file of stash.attachments) if (file.preview) URL.revokeObjectURL(file.preview);
+			tab.draft = "";
+			tab.attachments = [];
+			tab.quotes = [];
+			tab.references = [];
+			tab.designRefs = [];
+			tab.stashes = [];
+			tab.replying = undefined;
+			tab.syncDraftState();
+			tab.draftModel.touch();
+			changed = true;
+		}
+		if (!changed) return;
+		this.draftsV++;
+		this.persistDraftsNow();
+		PREVIEWS.touch();
+		this.touch();
 	}
 
 	private savedZoneViews(): Record<string, ZoneViewSaved> | undefined {
@@ -2091,7 +2313,12 @@ export class Store extends Model {
 		for (const key of [...this.codeFiles.keys()]) if (key.startsWith(`${id}:`)) this.codeFiles.delete(key);
 		for (const key of [...this.scrolls.keys()]) if (key.startsWith(`chat:${id}:`) || key.startsWith(`file:${id}:`)) this.scrolls.delete(key);
 		const drafts = this.envDrafts();
-		for (const key of [...drafts.keys()]) if (key.startsWith(`${id}:`)) drafts.delete(key);
+		let draftRemoved = false;
+		for (const key of [...drafts.keys()]) if (key.startsWith(`${id}:`)) ((drafts.delete(key)), (draftRemoved = true));
+		if (draftRemoved) {
+			this.draftsV++;
+			this.persistDraftsNow();
+		}
 		this.sectionColors.delete(agentSectionKey(id));
 		this.scope = this.scope.filter((x) => x !== id);
 		this.dropAgentViews((agent) => agent === id);
@@ -2122,6 +2349,8 @@ export class Store extends Model {
 				map.set(moved(key), value);
 			}
 		}
+		this.draftsV++;
+		this.persistDraftsNow();
 		for (const key of [...this.titledTabs]) {
 			const nextKey = moved(key);
 			if (nextKey === key) continue;
@@ -2811,6 +3040,8 @@ export class Store extends Model {
 		const prefs = await this.attempt(() => (options ? bridge.forgetHost(host, options) : bridge.forgetHost(host)));
 		if (prefs) {
 			this.drafts.delete(host);
+			this.draftsV++;
+			this.persistDraftsNow();
 			this.envSidebars.delete(host);
 			if (typeof bridge.windowLayout !== "function") this.persistEnvSidebars();
 			this.prefs = prefs;
@@ -4868,6 +5099,7 @@ export class Store extends Model {
 	/** Filter match counts scoped to the conversations inside a single zone (`"pinned"`, `"archive"`, or custom zone id). */
 	zoneFilterCounts(id: string): Partial<Record<Filter, number>> {
 		const standing = this.entryStandings();
+		const hasDraft = this.entryDrafts();
 		const q = this.searchQuery.trim().toLowerCase();
 		const matches = this.conversationMatcher(q);
 		const raw = this.zoneRawEntries(id).filter((e) => matches(e.agent, e.c));
@@ -4877,7 +5109,7 @@ export class Store extends Model {
 			out[f] = raw.filter((e) => {
 				const folder = e.c.worktree?.repo ?? e.c.folder;
 				const pinned = id === "pinned" || e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
-				return passes([f], pinned, standing(e));
+				return passes([f], pinned, standing(e), hasDraft(e));
 			}).length;
 		}
 		return out;
@@ -4918,8 +5150,10 @@ export class Store extends Model {
 		queuedSize: number;
 		subtasksSize: number;
 		backgroundsV: number;
+		draftsV: number;
 		standingBySession?: Map<string, Standing>;
 		standingByAgent?: Map<string, Standing>;
+		draftSessions?: Set<string>;
 		allEntries?: Entry[];
 		scopedEntries?: Entry[];
 		pinnedEntries?: Entry[];
@@ -4956,6 +5190,7 @@ export class Store extends Model {
 			m.queuedSize === this.queued.size &&
 			m.subtasksSize === this.subtasks.size &&
 			m.backgroundsV === this.backgroundsV &&
+			m.draftsV === this.draftsV &&
 			m.convRefs.every(([id, ref, len]) => {
 				const cur = this.conversations.get(id);
 				return cur === ref && cur.length === len;
@@ -4980,18 +5215,20 @@ export class Store extends Model {
 			queuedSize: this.queued.size,
 			subtasksSize: this.subtasks.size,
 			backgroundsV: this.backgroundsV,
+			draftsV: this.draftsV,
 		};
 		this.sideMemo = next;
 		return next;
 	}
 
-	private standingMaps(m = this.sideState()): { bySession: Map<string, Standing>; byAgent: Map<string, Standing> } {
-		if (m.standingBySession && m.standingByAgent) return { bySession: m.standingBySession, byAgent: m.standingByAgent };
+	private standingMaps(m = this.sideState()): { bySession: Map<string, Standing>; byAgent: Map<string, Standing>; draftSessions: Set<string> } {
+		if (m.standingBySession && m.standingByAgent && m.draftSessions) return { bySession: m.standingBySession, byAgent: m.standingByAgent, draftSessions: m.draftSessions };
 		const bySession = new Map<string, Standing>();
 		const byAgent = new Map<string, Standing>();
-		// Within a single conversation, active work always supersedes an earlier unread or failed mark:
-		// a green "done" dot must never appear on a conversation that is still running.
-		const sessionWeight: Record<Standing, number> = { waits: 5, working: 4, queued: 3, failed: 2, unread: 1 };
+		const draftSessions = new Set<string>();
+		// Within a single conversation, active work always supersedes an earlier unread or failed mark,
+		// and an unsent draft sits below all live agent states while remaining independently tracked in `draftSessions`.
+		const sessionWeight: Record<Standing, number> = { waits: 6, working: 5, queued: 4, failed: 3, unread: 2, draft: 1 };
 		const raiseSession = (key: string, s: Standing) => {
 			const prev = bySession.get(key);
 			if (!prev || sessionWeight[s] > sessionWeight[prev]) bySession.set(key, s);
@@ -5026,6 +5263,7 @@ export class Store extends Model {
 		for (const c of this.peerChats) {
 			if (c.running) raiseSession(`${c.target}:${c.session}`, "working");
 		}
+		const openChatKeys = new Set<string>();
 		for (const t of this.tabs) {
 			if (t.kind === "peer-chat") {
 				const key = `${t.agent}:${t.session}`;
@@ -5035,6 +5273,7 @@ export class Store extends Model {
 			}
 			if (t.kind !== "chat") continue;
 			const key = `${t.agent}:${t.session}`;
+			openChatKeys.add(key);
 			if (this.openQuestions(t)) raiseSession(key, "waits");
 			for (const item of t.approvals.values()) {
 				const a = item.req.agent;
@@ -5045,6 +5284,22 @@ export class Store extends Model {
 			if (t.isQueued) raiseSession(key, "queued");
 			if (!t.busy && !t.isQueued && (t.goal?.status === "active" || t.swarm?.status === "active")) raiseSession(key, "working");
 			if (t.unread) raiseSession(key, "unread");
+			if (t.hasDraft) {
+				draftSessions.add(key);
+				raiseSession(key, "draft");
+			}
+		}
+		for (const [key, kept] of this.envDrafts()) {
+			if (openChatKeys.has(key) || !hasDraftContent(kept)) continue;
+			const sep = key.indexOf(":");
+			if (sep <= 0) continue;
+			const agent = key.slice(0, sep);
+			const session = key.slice(sep + 1);
+			if (!this.agent(agent)) continue;
+			const convs = this.conversations.get(agent);
+			if (convs && session !== "main" && !convs.some((c) => c.session === session)) continue;
+			draftSessions.add(key);
+			raiseSession(key, "draft");
 		}
 		for (const [key, s] of bySession) {
 			const sep = key.indexOf(":");
@@ -5052,7 +5307,8 @@ export class Store extends Model {
 		}
 		m.standingBySession = bySession;
 		m.standingByAgent = byAgent;
-		return { bySession, byAgent };
+		m.draftSessions = draftSessions;
+		return { bySession, byAgent, draftSessions };
 	}
 
 	allEntries(): Entry[] {
@@ -5390,12 +5646,14 @@ export class Store extends Model {
 			const m = this.sideState();
 			if (m.allFilterCounts) return m.allFilterCounts;
 			const standing = this.entryStandings();
-			const out = { unread: 0, working: 0, pinned: 0 };
+			const hasDraft = this.entryDrafts();
+			const out = { unread: 0, working: 0, drafts: 0, pinned: 0 };
 			const singles = FILTERS.all.map((f) => [f] as const);
 			for (const e of this.scopedEntries()) {
 				if (!this.showEphemeral && isEphemeral(e.c) && !isPinned(e.c) && !this.zoneOf(e.agent, e.c.session, m) && !this.isArchived(e.agent, e.c.session)) continue;
 				const state = standing(e);
-				for (const filter of singles) if (passes(filter, e.c.pinned, state)) out[filter[0]]++;
+				const drafted = hasDraft(e);
+				for (const filter of singles) if (passes(filter, e.c.pinned, state, drafted)) out[filter[0]]++;
 			}
 			return (m.allFilterCounts = out);
 		}
@@ -5418,18 +5676,24 @@ export class Store extends Model {
 
 	/** Full status counts across every active conversation (or a filtered subset `sessions`) for one agent. */
 	agentTileStatus(agent: string, sessions?: string[], m = this.sideState()): TileStatus {
-		const { bySession } = this.standingMaps(m);
+		const { bySession, draftSessions } = this.standingMaps(m);
 		const out: TileStatus = { ...EMPTY_TILE_STATUS };
 		if (sessions) {
 			for (const session of sessions) {
-				const st = bySession.get(conversationKey(agent, session));
-				if (st) out[st]++;
+				const key = conversationKey(agent, session);
+				const st = bySession.get(key);
+				if (st && st !== "draft") out[st]++;
+				if (draftSessions.has(key)) out.draft++;
 			}
 			return out;
 		}
 		for (const [key, st] of bySession) {
 			const sep = key.indexOf(":");
-			if (sep > 0 && key.slice(0, sep) === agent) out[st]++;
+			if (sep > 0 && key.slice(0, sep) === agent && st !== "draft") out[st]++;
+		}
+		for (const key of draftSessions) {
+			const sep = key.indexOf(":");
+			if (sep > 0 && key.slice(0, sep) === agent) out.draft++;
 		}
 		for (const t of this.tabs) {
 			if (t.kind !== "chat" || t.agent === agent) continue;
@@ -5442,11 +5706,13 @@ export class Store extends Model {
 
 	/** Full status counts across a concrete list of sidebar entries (e.g. an agent group inside a folder or zone). */
 	entriesTileStatus(entries: Entry[]): TileStatus {
-		const { bySession } = this.standingMaps();
+		const { bySession, draftSessions } = this.standingMaps();
 		const out: TileStatus = { ...EMPTY_TILE_STATUS };
 		for (const e of entries) {
-			const st = bySession.get(conversationKey(e.agent, e.c.session));
-			if (st) out[st]++;
+			const key = conversationKey(e.agent, e.c.session);
+			const st = bySession.get(key);
+			if (st && st !== "draft") out[st]++;
+			if (draftSessions.has(key)) out.draft++;
 		}
 		return out;
 	}
@@ -5527,6 +5793,17 @@ export class Store extends Model {
 	private entryStandings(): (e: Entry) => Standing | undefined {
 		const { bySession } = this.standingMaps();
 		return (e) => bySession.get(conversationKey(e.agent, e.c.session));
+	}
+
+	/** Check the sidebar snapshot once per list for orthogonal unsent draft membership. */
+	private entryDrafts(): (e: Entry) => boolean {
+		const { draftSessions } = this.standingMaps();
+		return (e) => draftSessions.has(conversationKey(e.agent, e.c.session));
+	}
+
+	/** Whether `(agent, session)` currently holds an unsent draft (open tab or persisted closed-tab draft). */
+	hasDraft(agent: string, session: string, m = this.sideState()): boolean {
+		return this.standingMaps(m).draftSessions.has(conversationKey(agent, session));
 	}
 
 	/** What a list of lens entries calls for: the weightiest standing among them. */
@@ -5629,8 +5906,8 @@ export class Store extends Model {
 		// gets a row so expanding the agent always reveals whatever raised the collapsed agent's badge.
 		const prefix = `${id}:`;
 		const { bySession } = this.standingMaps(memo);
-		for (const key of bySession.keys()) {
-			if (!key.startsWith(prefix)) continue;
+		for (const [key, st] of bySession) {
+			if (st === "draft" || !key.startsWith(prefix)) continue;
 			const session = key.slice(prefix.length);
 			if (rows.has(session)) continue;
 			const eph = session.startsWith("_t") ? this.ephemeralMeta.get(key) : undefined;
@@ -5705,11 +5982,12 @@ export class Store extends Model {
 			return (this.showEphemeral || !isEphemeral(c)) && !(pinnedOnly && isPinned(c)) && !hiddenZones.has(`${id}:${c.session}`);
 		});
 		const filters = this.lensView("all").filters;
-		const { bySession } = this.standingMaps(m);
+		const { bySession, draftSessions } = this.standingMaps(m);
 		const standing = (c: Conversation) => bySession.get(conversationKey(id, c.session));
+		const hasDraft = (c: Conversation) => draftSessions.has(conversationKey(id, c.session));
 		const q = this.searchQuery.trim().toLowerCase();
 		const matches = this.conversationMatcher(q);
-		const keep = filters.length || q ? (c: Conversation) => passes(filters, c.pinned, standing(c)) && matches(id, c) : undefined;
+		const keep = filters.length || q ? (c: Conversation) => passes(filters, c.pinned, standing(c), hasDraft(c)) && matches(id, c) : undefined;
 		const body = agentBody(rows, (session) => this.titleOf(id, session), keep, this.sort(), standing);
 		m.agentBodies.set(id, body);
 		return body;
@@ -5722,6 +6000,7 @@ export class Store extends Model {
 			const filters = this.lensView("all").filters;
 			const byFolder = levels.includes("folder");
 			const standing = this.entryStandings();
+			const hasDraft = this.entryDrafts();
 			const q = this.searchQuery.trim().toLowerCase();
 			const matches = this.conversationMatcher(q);
 			const hiddenZones = this.hiddenByZoneKeys();
@@ -5732,7 +6011,7 @@ export class Store extends Model {
 				if (hiddenZones.has(`${e.agent}:${e.c.session}`)) return false;
 				const folder = e.c.worktree?.repo ?? e.c.folder;
 				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
-				return (!filters.length || passes(filters, pinned, standing(e))) && matches(e.agent, e.c);
+				return (!filters.length || passes(filters, pinned, standing(e), hasDraft(e))) && matches(e.agent, e.c);
 			});
 			return conversationTree(levels, entries, {
 				now: ts,
@@ -5770,8 +6049,9 @@ export class Store extends Model {
 		const filters = this.zoneFilters("pinned");
 		const sort = this.zoneSort("pinned");
 		const standing = this.entryStandings();
+		const hasDraft = this.entryDrafts();
 		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
-		m.pinnedEntries = this.scopedEntries().filter((e) => isPinned(e.c) && passes(filters, true, standing(e)) && matches(e.agent, e.c)).sort(this.entryOrder(standing, sort));
+		m.pinnedEntries = this.scopedEntries().filter((e) => isPinned(e.c) && passes(filters, true, standing(e), hasDraft(e)) && matches(e.agent, e.c)).sort(this.entryOrder(standing, sort));
 		return m.pinnedEntries;
 	}
 
@@ -5790,13 +6070,14 @@ export class Store extends Model {
 		const sort = this.zoneSort(zoneId);
 		const byFolder = this.zoneGroupBys(zoneId).includes("folder");
 		const standing = this.entryStandings();
+		const hasDraft = this.entryDrafts();
 		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
 		const list = this.scopedEntries()
 			.filter((e) => {
 				if (this.zoneOf(e.agent, e.c.session, m) !== zoneId) return false;
 				const folder = e.c.worktree?.repo ?? e.c.folder;
 				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
-				return passes(filters, pinned, standing(e)) && matches(e.agent, e.c);
+				return passes(filters, pinned, standing(e), hasDraft(e)) && matches(e.agent, e.c);
 			})
 			.sort(this.entryOrder(standing, sort));
 		m.zoneEntries.set(zoneId, list);
@@ -5812,13 +6093,14 @@ export class Store extends Model {
 		const sort = this.zoneSort("archive");
 		const byFolder = this.zoneGroupBys("archive").includes("folder");
 		const standing = this.entryStandings();
+		const hasDraft = this.entryDrafts();
 		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
 		m.archiveEntries = this.scopedEntries()
 			.filter((e) => {
 				if (!this.archived.has(`${e.agent}:${e.c.session}`)) return false;
 				const folder = e.c.worktree?.repo ?? e.c.folder;
 				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
-				return passes(filters, pinned, standing(e)) && matches(e.agent, e.c);
+				return passes(filters, pinned, standing(e), hasDraft(e)) && matches(e.agent, e.c);
 			})
 			.sort(this.entryOrder(standing, sort));
 		return m.archiveEntries;
@@ -5909,7 +6191,7 @@ export class Store extends Model {
 			const q = this.searchQuery.trim().toLowerCase();
 			const matches = this.conversationMatcher(q);
 			const entries = q ? this.scopedEntries().filter((e) => matches(e.agent, e.c)) : this.scopedEntries();
-			m.folderView = folderView(entries, { filters: this.lensView("all").filters, standing: this.entryStandings(), pins: this.lensPins, sort: this.sort(), titleOf: (e) => this.titleOf(e.agent, e.c.session), nameOf: (folder) => this.projectName(folder) });
+			m.folderView = folderView(entries, { filters: this.lensView("all").filters, standing: this.entryStandings(), hasDraft: this.entryDrafts(), pins: this.lensPins, sort: this.sort(), titleOf: (e) => this.titleOf(e.agent, e.c.session), nameOf: (folder) => this.projectName(folder) });
 		}
 		return m.folderView;
 	}
@@ -5919,6 +6201,7 @@ export class Store extends Model {
 		if (this.showEphemeral) return false;
 		const filters = this.lensView("all").filters;
 		const standing = this.entryStandings();
+		const hasDraft = this.entryDrafts();
 		const q = this.searchQuery.trim().toLowerCase();
 		const matches = this.conversationMatcher(q);
 		const hiddenZones = this.hiddenByZoneKeys();
@@ -5927,7 +6210,7 @@ export class Store extends Model {
 			if (!isEphemeral(e.c)) return false;
 			if (pinnedOnly && isPinned(e.c)) return false;
 			if (hiddenZones.has(`${e.agent}:${e.c.session}`)) return false;
-			return (!filters.length || passes(filters, e.c.pinned, standing(e))) && matches(e.agent, e.c);
+			return (!filters.length || passes(filters, e.c.pinned, standing(e), hasDraft(e))) && matches(e.agent, e.c);
 		});
 	}
 
@@ -6070,7 +6353,8 @@ export class Store extends Model {
 	calling(agent: string): { agent: string; session: string; standing: Standing } | undefined {
 		const sessions = new Set<string>();
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === agent) sessions.add(t.session);
-		for (const key of [...this.busy.keys(), ...this.backgrounds.keys(), ...this.queued.keys(), ...this.ended.keys()]) if (key.startsWith(`${agent}:`)) sessions.add(key.slice(agent.length + 1));
+		const { draftSessions } = this.standingMaps();
+		for (const key of [...this.busy.keys(), ...this.backgrounds.keys(), ...this.queued.keys(), ...this.ended.keys(), ...draftSessions]) if (key.startsWith(`${agent}:`)) sessions.add(key.slice(agent.length + 1));
 		for (const sub of this.subtasks.values()) if (sub.origin.agent === agent) sessions.add(sub.origin.session);
 		let most: { agent: string; session: string; standing: Standing } | undefined;
 		for (const session of sessions) {
@@ -7975,6 +8259,7 @@ export class Store extends Model {
 		const drafts = this.envDrafts();
 		const kept = drafts.get(tab.key);
 		if (kept) ((tab.draft = kept.draft), (tab.attachments = kept.attachments), (tab.quotes = kept.quotes), (tab.references = kept.references ?? []), (tab.designRefs = kept.designRefs ?? []), (tab.stashes = kept.stashes ?? []), drafts.delete(tab.key));
+		this.attachDraftHook(tab);
 		const prev = tab.preview ? this.replaceablePreview() : undefined;
 		if (prev) this.replacePreview(prev, tab);
 		else this.tabs.push(tab);
@@ -9131,6 +9416,22 @@ export class Store extends Model {
 		});
 	}
 
+	/** Unsent composer draft summary for `(agent, session)` (open tab or closed-tab persisted draft), for hover previews. */
+	previewDraft(agent: string, session: string): PreviewDraft | undefined {
+		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+		const src = tab ? (tab.hasDraft ? tab : undefined) : this.envDrafts().get(`${agent}:${session}`);
+		if (!src || !hasDraftContent(src)) return undefined;
+		const text = src.draft.trim() || src.stashes?.[0]?.draft?.trim() || "";
+		return {
+			text,
+			...(src.attachments?.length ? { attachments: src.attachments.length } : {}),
+			...(src.quotes?.length ? { quotes: src.quotes.length } : {}),
+			...(src.references?.length ? { references: src.references.length } : {}),
+			...(src.designRefs?.length ? { designRefs: src.designRefs.length } : {}),
+			...(src.stashes?.length ? { stashes: src.stashes.length } : {}),
+		};
+	}
+
 	/** Compact non-redundant footer metadata for `(agent, session)`. */
 	previewMetadata(agent: string, session: string, opts?: { hideContextLabel?: boolean }): PreviewMetadata {
 		const conv = this.convOf(agent, session);
@@ -9172,9 +9473,13 @@ export class Store extends Model {
 		const draft = got.draft;
 		if (tab) {
 			// Open here already: the draft comes along only where this one has none.
-			if (draft && !(tab.draft.trim() || tab.attachments.length || tab.quotes.length || tab.references.length)) ((tab.draft = draft.draft), (tab.attachments = draft.attachments), (tab.quotes = draft.quotes ?? []), (tab.references = draft.references ?? []), tab.touch());
+			if (draft && !(tab.draft.trim() || tab.attachments.length || tab.quotes.length || tab.references.length)) ((tab.draft = draft.draft), (tab.attachments = draft.attachments), (tab.quotes = draft.quotes ?? []), (tab.references = draft.references ?? []), tab.touchDraft(), tab.touch());
 		} else {
-			if (draft) this.envDrafts().set(key, { draft: draft.draft, attachments: draft.attachments, quotes: draft.quotes ?? [], references: draft.references ?? [] });
+			if (draft) {
+				this.envDrafts().set(key, { draft: draft.draft, attachments: draft.attachments, quotes: draft.quotes ?? [], references: draft.references ?? [], at: Date.now() });
+				this.draftsV++;
+				this.persistDraftsNow();
+			}
 			await this.openTab(agent, session, true, false);
 			tab = this.tabs.find((t) => t.kind === "chat" && t.key === key);
 			if (!tab) return;
@@ -9288,7 +9593,14 @@ export class Store extends Model {
 					this.navHistory.removeSession(tab.agent, tab.session);
 					continue;
 				}
-				if (tab.drafted || tab.stashes.length) this.envDrafts().set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes });
+				if (tab.hasDraft) {
+					this.envDrafts().set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes, at: Date.now() });
+					this.draftsV++;
+					this.persistDraftsNow();
+				} else if (this.envDrafts().delete(tab.key)) {
+					this.draftsV++;
+					this.persistDraftsNow();
+				}
 				// The conversation's terminal ends with its last tab.
 				if (!this.tabs.some((t) => t.kind === "chat" && t.key === tab.key)) void bridge.termClose(tab.key).catch(() => {});
 				// What a conversation was subscribed to on its own ends when its tab closes (not for an agent's main one).
@@ -11603,6 +11915,14 @@ export class Store extends Model {
 			this.archived = new Map(this.archived);
 		}
 		if (this.selected.delete(fromKey)) this.selected.add(toKey);
+		const drafts = this.envDrafts();
+		const keptDraft = drafts.get(fromKey);
+		if (keptDraft) {
+			drafts.delete(fromKey);
+			drafts.set(toKey, keptDraft);
+			this.draftsV++;
+			this.persistDraftsNow();
+		}
 	}
 
 	async rename(agent: string, session: string, to: string): Promise<string | undefined> {
@@ -11684,7 +12004,10 @@ export class Store extends Model {
 			this.pins.delete(key);
 			this.taints.delete(key);
 			this.sessionModes.delete(key);
-			this.envDrafts().delete(key);
+			if (this.envDrafts().delete(key)) {
+				this.draftsV++;
+				this.persistDraftsNow();
+			}
 			this.codeFiles.delete(key);
 			this.scrolls.delete(`chat:${key}`);
 			if (this.conversationPreviews.delete(key)) PREVIEWS.touch();
@@ -12916,12 +13239,13 @@ export class Store extends Model {
 		if (this.waitingForDaemon || this.lens !== "all") return;
 		const filters = this.lensView("all").filters;
 		const standing = this.entryStandings();
+		const hasDraft = this.entryDrafts();
 		const q = this.searchQuery.trim().toLowerCase();
 		const matches = this.conversationMatcher(q);
 		const candidates = this.scopedEntries().filter((e) => {
 			if (this.isArchived(e.agent, e.c.session)) return false;
 			if (!this.showEphemeral && isEphemeral(e.c)) return false;
-			if (filters.length && !passes(filters, e.c.pinned, standing(e))) return false;
+			if (filters.length && !passes(filters, e.c.pinned, standing(e), hasDraft(e))) return false;
 			return matches(e.agent, e.c);
 		});
 
@@ -13025,14 +13349,16 @@ export class Store extends Model {
 		if (fav.kind === "ask") return { ...EMPTY_TILE_STATUS };
 		const m = this.sideState();
 		if (fav.kind === "agent") return this.agentTileStatus(fav.agent, undefined, m);
-		const { bySession } = this.standingMaps(m);
+		const { bySession, draftSessions } = this.standingMaps(m);
 		const out: TileStatus = { ...EMPTY_TILE_STATUS };
 		if (fav.kind === "folder") {
 			for (const e of this.allEntries()) {
 				const dir = e.c.worktree?.repo ?? e.c.folder;
 				if (dir !== fav.folder) continue;
-				const st = bySession.get(conversationKey(e.agent, e.c.session));
-				if (st) out[st]++;
+				const key = conversationKey(e.agent, e.c.session);
+				const st = bySession.get(key);
+				if (st && st !== "draft") out[st]++;
+				if (draftSessions.has(key)) out.draft++;
 			}
 			return out;
 		}
@@ -13042,9 +13368,12 @@ export class Store extends Model {
 			for (const e of this.allEntries()) {
 				if (!inScope(scope, e.agent)) continue;
 				if (fav.folder && (e.c.worktree?.repo ?? e.c.folder) !== fav.folder) continue;
-				const st = bySession.get(conversationKey(e.agent, e.c.session));
-				if (filters.length && !passes(filters, e.c.pinned, st)) continue;
-				if (st) out[st]++;
+				const key = conversationKey(e.agent, e.c.session);
+				const st = bySession.get(key);
+				const drafted = draftSessions.has(key);
+				if (filters.length && !passes(filters, e.c.pinned, st, drafted)) continue;
+				if (st && st !== "draft") out[st]++;
+				if (drafted) out.draft++;
 			}
 			return out;
 		}

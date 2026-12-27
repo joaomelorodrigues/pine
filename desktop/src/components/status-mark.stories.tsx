@@ -22,7 +22,10 @@ export const StatusMarkUnread: Story = { args: { standing: "unread" } };
 /** The last run failed, and the owner has not looked at it. */
 export const StatusMarkFailed: Story = { args: { standing: "failed" } };
 
-const ALL: Standing[] = ["waits", "working", "queued", "failed", "unread"];
+/** The owner left an unsent draft in the composer. */
+export const StatusMarkDraft: Story = { args: { standing: "draft" } };
+
+const ALL: Standing[] = ["waits", "working", "queued", "failed", "unread", "draft"];
 
 /** Every state in one column, as the side bar stacks them: each mark is the same box, and their centres line up. */
 export const StatusMarkColumn: Story = {

@@ -366,7 +366,7 @@ export interface UiSidebar {
 
 const UI_FAV_ICONS = new Set(["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"]);
 const UI_FAV_GROUPS = new Set(["agent", "folder", "time", "none", "kind"]);
-const UI_FAV_FILTERS = new Set(["unread", "working", "pinned", "active", "needs", "errors"]);
+const UI_FAV_FILTERS = new Set(["unread", "working", "drafts", "pinned", "active", "needs", "errors"]);
 const uiFavGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function cleanUiFolderCode(raw: unknown): string | undefined {

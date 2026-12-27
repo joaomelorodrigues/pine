@@ -417,7 +417,7 @@ function cloneZoneViews(views?: Record<string, ZoneViewSaved>): Record<string, Z
 
 const FAV_HEX = /^#[0-9a-f]{6}$/i;
 const FAV_GROUPS = new Set(["agent", "folder", "time", "none", "kind"]);
-const FAV_FILTERS = new Set(["unread", "working", "pinned", "active", "needs", "errors"]);
+const FAV_FILTERS = new Set(["unread", "working", "drafts", "pinned", "active", "needs", "errors"]);
 const favGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /**

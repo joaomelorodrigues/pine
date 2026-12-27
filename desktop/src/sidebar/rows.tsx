@@ -1,5 +1,5 @@
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
-import { EllipsisIcon, GitBranchIcon, Link2Icon, type LucideIcon, MessageSquareIcon, RadioIcon, StarIcon, TimerIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
+import { EllipsisIcon, GitBranchIcon, Link2Icon, type LucideIcon, MessageSquareIcon, PencilIcon, RadioIcon, StarIcon, TimerIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
 import { type ComponentProps, createContext, type CSSProperties, memo, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
@@ -292,6 +292,7 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 	const activeChat = store.active?.kind === "chat" ? store.active : undefined;
 	const canRefHere = Boolean(shareable && activeChat && !(activeChat.agent === agent && activeChat.session === c.session));
 	const canShare = Boolean(agent && c.tasks && canShareText());
+	const hasDraft = Boolean(agent && store.hasDraft(agent, c.session));
 	const hasCopySection = Boolean(dir || branch || shareable || canShare);
 	return [
 		{ id: "open", label: "Open" },
@@ -315,6 +316,7 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 		{ id: "sep", label: "", separator: true },
 		{ id: "pin", label: c.pinned ? "Unpin" : "Pin", warn: !c.pinned },
 		...(agent ? [{ id: "archive", label: archived ? "Unarchive" : "Archive", positive: !archived }] : []),
+		...(hasDraft ? [{ id: "discard-draft", label: "Discard Draft", danger: true }] : []),
 		{ id: "remove", label: "Remove…", danger: true },
 	];
 }
@@ -351,6 +353,7 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 	}
 	if (picked === "regenerate-title") await s.regenerateConversationTitle(agent, c.session);
 	if (picked === "archive") await s.archiveMany([{ agent, session: c.session }], !s.isArchived(agent, c.session));
+	if (picked === "discard-draft") s.discardDraft(agent, c.session);
 	if (picked === "remove") {
 		const sure = await s.pick({ title: `Remove the conversation ${s.titleOf(agent, c.session)} with ${agent}?`, items: [{ value: "yes", label: "Remove permanently", about: "This deletes the messages, the permissions you gave the agent here, the conversation's subscriptions, and anything set up only for this conversation.", tone: "bad" }, { value: "no", label: "Cancel" }] });
 		if (sure === "yes") await s.removeConversation(agent, c.session);
@@ -525,6 +528,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const ephemeral = isEphemeral(c);
 	const kept = c.archived !== undefined ? (c.expires ? `archived · removed ${until(c.expires)}` : "archived") : c.pinned ? "pinned" : ephemeral ? "ephemeral session" : c.open ? "open in a tab" : c.expires ? `removed ${until(c.expires)}` : "kept";
 	const standing = s.standing(agent, [c.session]);
+	const hasDraft = s.hasDraft(agent, c.session);
 	useStatusIndicator(item, { agent, sessions: [c.session], enabled: Boolean(standing) });
 	const on = Boolean(tab && tab === s.active);
 	const mutedRow = (ephemeral || inArchive) && !on;
@@ -622,11 +626,22 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				onDragEnd={endDrag}
 			>
 				{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
-				<SidebarMenuButton isActive={on} aria-description={gitSummary || undefined} data-preview-trigger="sidebar" data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={canHover && s.hoverPreviews ? undefined : `${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
+				<SidebarMenuButton isActive={on} aria-description={gitSummary || undefined} data-preview-trigger="sidebar" data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} data-draft={hasDraft || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={canHover && s.hoverPreviews ? undefined : `${agent} · ${title} · ${kept}${hasDraft ? " · unsent draft" : ""}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
 					{mark}
 					{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className="hidden max-md:flex [@media(hover:none)]:flex" aria-label={agent} /> : null}
 					<span className="@container/details flex min-w-0 flex-1 items-center gap-2">
-						<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", mutedRow && "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground")}><Title agent={agent} session={c.session} /></span>
+						<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", mutedRow ? "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground" : hasDraft && "text-sidebar-accent-foreground")}><Title agent={agent} session={c.session} /></span>
+						{hasDraft ? (
+							<Badge
+								variant="secondary"
+								data-slot="row-draft"
+								aria-label="Unsent draft"
+								className="h-4 shrink-0 gap-0.5 rounded-[4px] bg-info/12 px-1.5 text-[10.5px] leading-4 font-medium text-info"
+							>
+								{standing !== "draft" ? <PencilIcon className="size-2.5! shrink-0" aria-hidden="true" /> : null}
+								<span>Draft</span>
+							</Badge>
+						) : null}
 						{shareLive > 0 ? (
 							<HoverTooltip>
 								<TooltipTrigger

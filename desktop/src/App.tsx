@@ -955,6 +955,7 @@ function TabFace({ item, trackVisibility = false }: { item: string; trackVisibil
 				unread: tab.unread ? 1 : 0,
 				working: s.isWorking(tab) ? 1 : 0,
 				queued: !s.isWorking(tab) && tab.isQueued ? 1 : 0,
+				draft: tab.kind === "chat" && tab.hasDraft ? 1 : 0,
 			}
 		: undefined;
 	useStatusIndicator(iconRef, {
@@ -1283,6 +1284,7 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 				unread: openTab?.unread ? 1 : 0,
 				working: openTab && s.isWorking(openTab) ? 1 : 0,
 				queued: !(openTab && s.isWorking(openTab)) && openTab?.isQueued ? 1 : 0,
+				draft: openTab ? (openTab.hasDraft ? 1 : 0) : s.hasDraft(entry.agent, entry.session) ? 1 : 0,
 			}
 		: undefined;
 	return (

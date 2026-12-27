@@ -1,4 +1,4 @@
-import { CheckCheckIcon } from "lucide-react";
+import { CheckCheckIcon, PencilIcon } from "lucide-react";
 import { type ComponentProps, useCallback, useEffect, useState } from "react";
 import { AvatarBadge, AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -32,6 +32,7 @@ const STANDING_TEXT: Record<Standing, string> = {
 	unread: "text-primary",
 	working: "text-muted-foreground",
 	queued: "text-muted-foreground",
+	draft: "text-info",
 };
 
 type AttentionItem = { kind: "waits" | "failed" | "unread"; text: string };
@@ -52,11 +53,12 @@ function attentionItems(status: TileStatus): AttentionItem[] {
 }
 
 /**
- * Unified two-corner status badges for every avatar/tile that carries live status (Favorites Rail, top-bar ActivityRow,
+ * Unified three-corner status badges for every avatar/tile that carries live status (Favorites Rail, top-bar ActivityRow,
  * AgentPicker rows, Sidebar agent headers, and Dock Tabs):
  * - Top-right: cycling attention ticker (`waits` amber `!`, `failed` rose-red `×`, `unread` mint count).
  *   Static when a single attention type is active; smoothly cycles through all active types when mixed (pauses on hover).
  * - Bottom-right: live work dot (`working` stepped pulsing grey, `queued` steady muted), always independent of top-right.
+ * - Bottom-left: unsent owner draft (`draft` sky-blue pencil badge at `default`/`sm`, crisp dot at `xs`), orthogonal to agent status.
  */
 export function TileBadges({
 	status,
@@ -70,6 +72,7 @@ export function TileBadges({
 	const [animationDelay] = useState(() => pulseDelay());
 	const items = attentionItems(status);
 	const work: "working" | "queued" | undefined = status.working > 0 ? "working" : status.queued > 0 ? "queued" : undefined;
+	const hasDraft = status.draft > 0;
 	const xs = size === "xs";
 	const sm = size === "sm";
 
@@ -142,6 +145,20 @@ export function TileBadges({
 					)}
 				/>
 			) : null}
+			{hasDraft ? (
+				<span
+					data-slot="tile-draft"
+					data-standing="draft"
+					aria-hidden
+					className={cn(
+						"pointer-events-none absolute z-20 flex items-center justify-center rounded-full bg-info text-on-info ring-2 select-none",
+						ringClass,
+						xs ? "-bottom-px -left-px size-[7px]" : sm ? "-bottom-[3px] -left-[3px] size-[13px]" : "-bottom-1 -left-1 size-[15px]",
+					)}
+				>
+					{!xs ? <PencilIcon className={cn(sm ? "size-2!" : "size-[9px]!", "stroke-[2.6]")} /> : null}
+				</span>
+			) : null}
 		</>
 	);
 }
@@ -180,6 +197,9 @@ export function StandingBadge({ standing, size = "sm", className }: { standing: 
 				)}
 			/>
 		);
+	}
+	if (standing === "draft") {
+		return <AvatarBadge data-standing={standing} className={cn("bg-info text-on-info", className)} />;
 	}
 	return <AvatarBadge data-standing={standing} className={cn("bg-faint", className)} />;
 }

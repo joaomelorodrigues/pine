@@ -11,7 +11,6 @@ import { useCanHover } from "@/components/hover-tooltip";
 import { contextMenu } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
 import { SubscriptionPill } from "@/components/subscription-pill";
-import { tileStatusOf } from "@/standing";
 import { hasTileStatus, useStatusIndicator } from "../status-visibility.tsx";
 import type { AgentInfo } from "../api.ts";
 import { sectionStanding, type Threaded } from "../lenses.ts";
@@ -116,8 +115,7 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 	const searching = s.isSearching();
 	const only = children ? undefined : s.soleConversation(a.id);
 	const open = searching || s.sectionOpen(key);
-	const standing = s.standing(a.id, sessions);
-	const status = only ? tileStatusOf(standing) : s.agentTileStatus(a.id, sessions);
+	const status = s.agentTileStatus(a.id, only ? [only.session] : sessions);
 	const liveCount = s.agentLiveCount(a.id, sessions);
 	const liveTitle = liveCount > 0 ? `\nLive · ${plural(liveCount, "participant")} connected` : "";
 	const liveMark = liveCount > 0 ? <RadioIcon data-slot="agent-live" aria-label={`Live (${plural(liveCount, "participant")} connected)`} className="size-3.5! shrink-0 text-info" /> : null;
