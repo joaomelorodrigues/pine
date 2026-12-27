@@ -163,6 +163,47 @@ const sessionCostOf = (session: any, acp?: AcpHost): CostUse | undefined => {
 	return { total, currency };
 };
 
+/**
+ * Return a continuation `<pine-note>` when the last assistant turn stopped mid-work
+ * without emitting a tool call: hit the output token limit (mid-reasoning or mid-reply),
+ * leaked unclosed internal reasoning verbatim as reply text, or ended with a dangling
+ * raw tool-call tag. Returns `undefined` for normal completions.
+ */
+export function continuationPrompt(lastMsg: any): string | undefined {
+	if (!lastMsg || lastMsg.role !== "assistant") return undefined;
+	const blocks: any[] = Array.isArray(lastMsg.content) ? lastMsg.content : [];
+	if (blocks.some((c) => c?.type === "toolCall")) return undefined;
+	const replyText = blocks
+		.filter((c) => c?.type === "text" && typeof c.text === "string")
+		.map((c) => c.text as string)
+		.join("")
+		.trim();
+	const thinkingText = blocks
+		.filter((c) => c?.type === "thinking" && typeof c.thinking === "string")
+		.map((c) => c.thinking as string)
+		.join("")
+		.trim();
+
+	if (lastMsg.stopReason === "length") {
+		if (!replyText) {
+			return "<pine-note>\nYour previous turn spent the entire output token limit on internal reasoning without emitting a tool call or reply, so that reasoning was cut off. Keep your reasoning brief and take one concrete tool call or give a concise answer now.\n</pine-note>";
+		}
+		return "<pine-note>\nYour previous response hit the output token limit before finishing. Continue directly from where you stopped and take the next concrete step.\n</pine-note>";
+	}
+
+	if (lastMsg.stopReason === "stop") {
+		// Some servers dump an unclosed <think> stream verbatim into content on stop/EOS.
+		if (thinkingText.length >= 200 && replyText === thinkingText) {
+			return "<pine-note>\nYour previous turn ended inside internal reasoning without producing a final reply or tool call. Keep your reasoning brief and take one concrete tool call or give your final answer now.\n</pine-note>";
+		}
+		// Malformed/truncated XML tool call leaked into text without any parsed toolCall.
+		if (/<\/parameter>\s*<\/function>\s*<\/tool_call>\s*$/.test(replyText) || (/<tool_call\b/.test(replyText) && /<\/tool_call>\s*$/.test(replyText))) {
+			return "<pine-note>\nYour previous turn emitted a malformed tool call as text instead of invoking a tool. Call the tool properly now.\n</pine-note>";
+		}
+	}
+	return undefined;
+}
+
 /** Tools that only look. In manual mode everything else waits for approval. */
 // The last ones change pine's setup and ask the owner themselves, each where it matters.
 const LOOK_ONLY = [...LOOK_TOOLS, ...SETUP_TOOLS];
@@ -216,7 +257,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
 - Answer directly when you can; call tools now instead of saying "I will". Verify results against actual files and requirements, then stop — no unrequested extra tasks.${ownerTurn ? "\n- Use question for owner choices instead of plain text (one call each)." : ""}
 - Be warm, plain, and concise unless SOUL.md or AGENTS.md says otherwise. Unless asked for detail, use 1–2 sentences for simple questions and stay under ~10–15 lines. No filler or recaps. Show file paths clearly.
 - Use read/edit/write for files (edit: one call per file with exact unique matches; write: new files or rewrites). Use web tools over curl when available.
-- Maintain these workspace files (create as needed; changes apply ${ownerTurn ? "via <pine-note> on later turns" : "on the next turn"}):
+- Maintain these files in your own workspace (never in an opened project folder; create as needed; changes apply ${ownerTurn ? "via <pine-note> on later turns" : "on the next turn"}):
   - AGENTS.md: purpose and standing workflow rules.
   - SOUL.md: character and tone.
   - TOOLS.md: your own tool defaults and setup notes (overrides shared TOOLS.md).
@@ -8236,17 +8277,21 @@ export class AgentManager {
 						const frame = `<pine-note>\nYour owner stopped your work for ${said ? "the message below" : "their message above"}. A step you were taking was cut off: take it again if it is still needed. Answer the message first. Then go on with your work, unless the message says otherwise.\n</pine-note>`;
 						await live.session.prompt(said ? `${frame}\n\n${said}` : frame, { expandPromptTemplates: false, images: loadImages(now.flatMap((x) => x.images ?? [])) }).catch(stoppedForNow);
 					}
-					// If the model hit the output token limit without emitting a tool call (for example
-					// mid-reasoning or mid-answer), continue automatically instead of stopping cleanly
-					// with an empty or cut-off turn.
-					const MAX_LENGTH_CONTINUATIONS = 3;
-					for (let cont = 0; cont < MAX_LENGTH_CONTINUATIONS && !ctx.cancelled && !ctx.timedOut && !ctx.interrupted && !streamStalled && !compacted; cont++) {
+					// If the model stopped mid-work without emitting a tool call (output token limit,
+					// unclosed reasoning leaked verbatim as reply text, or dangling raw tool-call XML),
+					// continue automatically instead of stopping cleanly with an empty or cut-off turn.
+					// Reset the consecutive counter whenever a continuation produces tool calls so long
+					// tasks don't abort early, while capping both consecutive stalls and total retries.
+					const MAX_CONSEC_CONTINUATIONS = 3;
+					const MAX_TOTAL_CONTINUATIONS = 12;
+					let consecCont = 0;
+					for (let totalCont = 0; totalCont < MAX_TOTAL_CONTINUATIONS && consecCont < MAX_CONSEC_CONTINUATIONS && !ctx.cancelled && !ctx.timedOut && !ctx.interrupted && !streamStalled && !compacted; totalCont++) {
 						const lastMsg = live.session.messages.findLast((m: any) => m.role === "assistant");
-						const hasToolCall = Array.isArray(lastMsg?.content) && lastMsg.content.some((c: any) => c?.type === "toolCall");
-						if (!lastMsg || lastMsg.stopReason !== "length" || hasToolCall) break;
-						await live.session
-							.prompt("<pine-note>\nYour previous response hit the output token limit before finishing. Continue directly from where you stopped and take the next concrete step.\n</pine-note>", { expandPromptTemplates: false })
-							.catch(stoppedForNow);
+						const note = continuationPrompt(lastMsg);
+						if (!note) break;
+						const toolsBefore = stats.tools.length;
+						await live.session.prompt(note, { expandPromptTemplates: false }).catch(stoppedForNow);
+						consecCont = stats.tools.length > toolsBefore ? 0 : consecCont + 1;
 					}
 				}
 			} finally {

@@ -48,9 +48,10 @@ export async function runHeadless(opts: HeadlessRunOptions): Promise<HeadlessRun
 	const session = opts.session?.trim() || `run-${crypto.randomUUID().slice(0, 8)}`;
 
 	// Clone only the top-level config and target agent so in-memory overrides do not mutate caller state.
+	// Keep the agent's own workspace separate from `--cwd` so workspace files (e.g. MEMORY.md)
+	// never pollute an opened project directory; open `cwd` as the session's folder below instead.
 	const agentCfg = {
 		...origAgent,
-		workspace: cwd,
 		...(opts.mode ? { mode: opts.mode } : {}),
 		...(opts.model ? { model: opts.model } : {}),
 		...(opts.thinking ? { thinking: opts.thinking } : {}),
@@ -136,6 +137,9 @@ export async function runHeadless(opts: HeadlessRunOptions): Promise<HeadlessRun
 		if (interrupted) {
 			flushTrajectory();
 			return { status: "interrupted", text: "", session, ...(trajectoryPath ? { trajectory: trajectoryPath } : {}), exitCode: 143 };
+		}
+		if (path.resolve(cwd) !== path.resolve(origAgent.workspace)) {
+			await pine.agents.setFolder(agentId, session, cwd);
 		}
 		const task = pine.agents.submit({
 			agent: agentId,
