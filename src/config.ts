@@ -518,7 +518,19 @@ export interface AgentConfig {
 	 * written, for what the agent makes again and again and nobody needs for long (sound files, exports),
 	 * and `protect`: files and folders of its workspace that nothing pine does ever removes.
 	 */
+	/** Opt-in A2A v1.0 over WebRTC P2P configuration for this agent (`agent.json`: `a2a`). */
+	a2a?: A2AConfig;
 	cleanup: Partial<Cleanup> & { folders: Record<string, number>; protect: string[] };
+}
+
+export const BUILTIN_TOOLS: readonly string[] = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+
+export interface A2AConfig {
+	enabled: boolean;
+	/** Optional machine or agent capability tags advertised on the P2P A2A v1.0 AgentCard. */
+	capabilities: string[];
+	/** Explicit opt-in allowlist of built-in tools for isolated `a2a-<taskId>~u` tasks (defaults to `[]`). */
+	tools: string[];
 }
 
 export interface PineConfig {
@@ -743,6 +755,29 @@ function loadMcp(raw: unknown, where: string, problems: string[]): Record<string
 	return raw as Record<string, McpServerConfig>;
 }
 
+function loadA2A(raw: unknown, where: string, problems: string[]): A2AConfig | undefined {
+	if (raw === undefined || raw === false) return undefined;
+	if (raw === true) return { enabled: true, capabilities: [], tools: [] };
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+		problems.push(`${where}: a2a must be a boolean or an object`);
+		return undefined;
+	}
+	const o = raw as Record<string, unknown>;
+	if (o.enabled !== undefined && typeof o.enabled !== "boolean") problems.push(`${where}: a2a.enabled must be true or false`);
+	if (o.capabilities !== undefined && !stringList(o.capabilities)) problems.push(`${where}: a2a.capabilities must be a list of strings`);
+	let tools: string[] = [];
+	if (o.tools !== undefined) {
+		if (!stringList(o.tools)) {
+			problems.push(`${where}: use a list of tool names for a2a.tools`);
+		} else {
+			const unknown = o.tools.filter((t) => !BUILTIN_TOOLS.includes(t));
+			if (unknown.length) problems.push(`${where}: a2a.tools has unknown tool${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")} (valid: ${BUILTIN_TOOLS.join(", ")})`);
+			tools = [...new Set(o.tools.filter((t) => BUILTIN_TOOLS.includes(t)))];
+		}
+	}
+	return { enabled: o.enabled === true, capabilities: strings(o.capabilities, []), tools };
+}
+
 function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems: string[]): AgentConfig {
 	const where = `agents/${id}/agent.json`;
 	noPlugins(raw.plugins, `${where}: plugins`, problems);
@@ -847,6 +882,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		taskTimeoutSec: raw.taskTimeoutSec ?? cfg.defaults.taskTimeoutSec,
 		idleMs: raw.idleMs !== undefined ? parseDuration(raw.idleMs) : cfg.defaults.idleMs,
 		settings: { ...cfg.defaults.settings, ...(raw.settings ?? {}) },
+		a2a: loadA2A(raw.a2a, where, problems),
 	};
 }
 

@@ -781,6 +781,11 @@ export function isGuestShareSession(session: string): boolean {
 	return session.startsWith("share-") && session.endsWith("~u");
 }
 
+/** Whether a session key belongs to an isolated P2P A2A v1.0 task (`a2a-<taskId>~u`). */
+export function isA2ASession(session: string): boolean {
+	return session.startsWith("a2a-") && session.endsWith("~u");
+}
+
 /** Whether a session key is an internal ephemeral backing session for a live shared room (`share-*~u` or `room-live-*`). */
 export function isInternalRoomSession(session: string): boolean {
 	return isGuestShareSession(session) || session.startsWith("room-live-");
@@ -2198,8 +2203,6 @@ export class AgentManager {
 		const parentTrust = o.parent?.meta.trust;
 		const own: Trust = o.trust ?? o.event?.trust ?? (o.parent ? "owner" : "untrusted");
 		const trust: Trust = parentTrust === "untrusted" || own === "untrusted" ? "untrusted" : "owner";
-		if (trust === "untrusted" && agent.untrusted === false) throw new Error(`agent ${agent.id} does not accept tasks from untrusted sources`);
-
 		const wanted = o.session ?? "main";
 		const ephemeral = wanted === "new";
 		// Handed on from a run at a stricter level: held to that level. A run from outside is held to "safe" anyway.
@@ -2210,6 +2213,9 @@ export class AgentManager {
 		// at that agent's level ("~safe"; a name of the owner's or a model's never has a "~").
 		// A leading underscore is reserved for one-off sessions ("_t<task id>").
 		const session = ephemeral ? "pending" : `${sessionKey(wanted)}${level ? `~${level}` : ""}${trust === "untrusted" ? "~u" : ""}`;
+		if (trust === "untrusted" && agent.untrusted === false && !(!ephemeral && isA2ASession(session) && agent.a2a?.enabled)) {
+			throw new Error(`agent ${agent.id} does not accept tasks from untrusted sources`);
+		}
 		const kind = o.kind ?? (o.event ? "event" : "prompt");
 		const isBg = isBgEvent(kind, o.reply, o.answers);
 		const sourceKey = bgSourceKey(o.event, o.label);
@@ -10737,6 +10743,19 @@ export class AgentManager {
 		if (task?.meta.guestShare || (task && isGuestShareSession(task.session))) {
 			return guestShareProfile();
 		}
+		// Isolated P2P A2A v1.0 tasks (`a2a-<taskId>~u`): safe-by-default zero tools, explicit opt-in via `a2a.tools`,
+		// never inheriting `agent.untrusted.*` and never escalating beyond the agent's own configured tools.
+		if (task && isA2ASession(task.session)) {
+			const allowed = agent.tools ?? DEFAULT_TOOLS;
+			const requested = agent.a2a?.enabled ? agent.a2a.tools : [];
+			let tools = [...new Set(requested.filter((t) => allowed.includes(t)))];
+			if (!sandboxAvailable() && tools.includes("bash")) {
+				if (!this.warnedNoSandbox.has(agent.id)) this.log.warn(`agent ${agent.id}: no OS sandbox on this machine, so runs that events from outside start get no shell`);
+				this.warnedNoSandbox.add(agent.id);
+				tools = tools.filter((t) => t !== "bash");
+			}
+			return { tools, mcp: {}, delegates: [], subagents: false, publish: [], stateWrite: false, board: false, leaf: true };
+		}
 		// Servers added for one conversation reach that conversation and what it starts, nothing else.
 		const all = effectiveMcp(this.cfg, agent, task ? this.permSession(task).replace(/~u$/, "") : "main");
 		const pick = (names: string[]) => Object.fromEntries(Object.entries(all).filter(([n]) => names.includes(n)));
@@ -10820,6 +10839,20 @@ export class AgentManager {
 		fs.mkdirSync(sessionDir, { recursive: true });
 		const profile = this.profileFor(agent, trust, task);
 		const roots = rootsFor(cfg, agent);
+		// Isolated external A2A sessions (`a2a-<taskId>~u`) must never read owner-private USER.md,
+		// shared home instruction files, or workspace MEMORY.md (even when the main agent opts in).
+		if (isA2ASession(task.session)) {
+			const blocked = new Set(roots.shared.map(realish));
+			const dropBlocked = (list: string[]) => list.filter((p) => !blocked.has(realish(p)));
+			roots.ownedRead = dropBlocked(roots.ownedRead);
+			roots.ownedWrite = dropBlocked(roots.ownedWrite);
+			roots.read = dropBlocked(roots.read);
+			roots.write = dropBlocked(roots.write);
+			for (const f of [...roots.shared, path.join(roots.workspace, "MEMORY.md")]) {
+				const r = realish(f);
+				if (!roots.secrets.includes(r)) roots.secrets.push(r);
+			}
+		}
 		// Session-scoped designs live under `conversations/<session>/designs/` and are writable only by that conversation.
 		if (trust === "owner") {
 			const sessDesigns = realish(sessionDesignsDir(agent, this.permSession(task)));
@@ -10856,6 +10889,7 @@ export class AgentManager {
 		const persistTaint = !ephemeral && cfg.security.taint === "session";
 
 		const guestShare = Boolean(task.meta.guestShare || isGuestShareSession(task.session));
+		const isA2A = isA2ASession(task.session);
 		const live: Live = {
 			agent,
 			key: task.session,
@@ -10920,7 +10954,7 @@ export class AgentManager {
 		// ACP sessions normalize `deferred` MCP servers to `direct` family routers (bridge advertises `listChanged: false`), so omit `tool_search` there.
 		const extensionFactories: any[] = [...(fam ? [fam.extension] : []), ...(hasMcp ? [createCodemodeExtension(), ...(acpModel ? [] : [createToolSearchExtension()]), createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }), openUrl: () => {} } as any)] : []), core, ...patchExtensions];
 		const excludeTools = BUILTIN_TOOLS.filter((t) => !profile.tools.includes(t));
-		const own = guestShare ? [] : pineTools(this, agent, live, profile);
+		const own = guestShare || isA2A ? [] : pineTools(this, agent, live, profile);
 		// A sub-agent is declared what its conversation is declared (steady()), so that the model server
 		// reads on from what it has kept. What it does not have answers for itself: never declared by
 		// the sub-agent's own session, and no more than a sentence when it is called.
@@ -11003,7 +11037,7 @@ export class AgentManager {
 					// prompt that defeats cache-preserving mid-session tool changes.
 					systemPromptOverride: (base: string | undefined) => `${base ?? basePrompt(this.cfg, agent, trust)}\n\n${fixed}`,
 					extensionFactories,
-					additionalExtensionPaths: guestShare ? [] : [...cfg.extensions, ...agent.extensions, ...installed.extensions],
+					additionalExtensionPaths: guestShare || isA2A ? [] : [...cfg.extensions, ...agent.extensions, ...installed.extensions],
 					// Disable pi's ambient skill walking (parent dirs, ~/.pi, unconditional ~/.agents/skills)
 					// and supply pine's exact ordered, validated skill paths instead.
 					noSkills: true,
@@ -11012,7 +11046,7 @@ export class AgentManager {
 					skillsOverride: (base: any) => ({ ...base, skills: base.skills.filter((sk: any) => isOwned(realish(sk.filePath))) }),
 					// Exactly the files pine names, read safely with symlink containment: pi's own search would also take what lies in
 					// the folders above.
-					agentsFilesOverride: () => ({ agentsFiles: this.instructionFiles(agent, folder, guestShare).flatMap((f) => { const content = this.readInstructionFile(agent, folder, f); return content === undefined ? [] : [{ path: f, content }]; }) }),
+					agentsFilesOverride: () => ({ agentsFiles: this.instructionFiles(agent, folder, guestShare || isA2A).flatMap((f) => { const content = this.readInstructionFile(agent, folder, f); return content === undefined ? [] : [{ path: f, content }]; }) }),
 				},
 			});
 			const thinkingLevel = (live.thinking ?? (trust === "owner" ? this.sessionThinking(agent.id, this.permSession(task)) : undefined) ?? agent.thinking) as any;
@@ -12930,7 +12964,7 @@ export class AgentManager {
 		// and <cwd> move to the opening message.
 		const own: string[] = [];
 		const stripped = stripSystemContext(topLevel ? payload.system : text(payload.messages[at].content));
-		const nowFiles = this.fileTexts(agent, live.folder);
+		const nowFiles = this.fileTexts(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key)));
 		const files = Object.entries(nowFiles);
 		const ownMemory = topLevel ? realish(path.join(agent.workspace, "MEMORY.md")) : "";
 		const staticNow = topLevel ? formatContext(files.filter(([f]) => realish(f) !== ownMemory)) : "";
@@ -13412,7 +13446,7 @@ export class AgentManager {
 		if (!kept?.files) return;
 		const target = given.startsWith("~/") ? path.join(os.homedir(), given.slice(2)) : given;
 		const file = realish(path.isAbsolute(target) ? target : path.join(live.folder ?? agent.workspace, target));
-		for (const f of this.instructionFiles(agent, live.folder, live.guestShare)) {
+		for (const f of this.instructionFiles(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key)))) {
 			if (realish(f) !== file) continue;
 			const content = this.readInstructionFile(agent, live.folder, f);
 			if (content !== undefined) this.kv.set(name, { ...kept, files: { ...kept.files, [f]: content } });
@@ -13450,9 +13484,9 @@ export class AgentManager {
 		return lines.filter((l) => !cur.has(l.trim())).length;
 	}
 
-	private fileTexts(agent: AgentConfig, folder?: string): Record<string, string> {
+	private fileTexts(agent: AgentConfig, folder?: string, isolated = false): Record<string, string> {
 		const out: Record<string, string> = {};
-		for (const f of this.instructionFiles(agent, folder)) {
+		for (const f of this.instructionFiles(agent, folder, isolated)) {
 			const text = this.readInstructionFile(agent, folder, f);
 			if (text !== undefined) out[f] = text;
 		}
@@ -13468,7 +13502,7 @@ export class AgentManager {
 	private seedFiles(agent: AgentConfig, live: Live): void {
 		const name = `prefix:${agent.id}:${live.key}`;
 		if (this.kv.get<{ files?: Record<string, string> }>(name)?.files) return;
-		this.kv.set(name, { files: this.fileTexts(agent, live.folder) });
+		this.kv.set(name, { files: this.fileTexts(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key))) });
 	}
 
 	/** The conversation has been told what its instruction files gained: from here on, only what comes after that is news. */
@@ -13477,7 +13511,7 @@ export class AgentManager {
 		const name = `prefix:${agent.id}:${live.key}`;
 		const kept = this.kv.get<{ files: Record<string, string> }>(name);
 		if (!kept?.files) return;
-		const now = this.fileTexts(agent, live.folder);
+		const now = this.fileTexts(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key)));
 		const acp = this.isAcp(live);
 		// What was told is what the conversation knows from now on: a file as it reads now, and one that is gone as gone.
 		// A file the instructions are taken anew for was not told: steady() sees to it (on ACP steady() never runs, so all changes are told).
@@ -13493,7 +13527,7 @@ export class AgentManager {
 		const acp = this.isAcp(live);
 		// On HTTP, a missing `head` (e.g. after setFolder or switching from ACP) means steady() will send fresh files anew.
 		if (!kept?.files || (!acp && typeof kept.head !== "string")) return [];
-		const now = this.fileTexts(agent, live.folder);
+		const now = this.fileTexts(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key)));
 		const lines: string[] = [];
 		const shared = sharedFiles(this.cfg);
 		const ownDirs = [realish(agent.workspace), realish(agent.dir)];

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Agent, type Dispatcher, getGlobalDispatcher, Pool, setGlobalDispatcher } from "undici";
+import { A2AWebRTCHost } from "./a2a-webrtc.ts";
 import { AgentManager, NO_MODEL } from "./agents.ts";
 import { DaemonAccess } from "./access/daemon.ts";
 import { Boards } from "./boards.ts";
@@ -216,6 +217,16 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	agents.notices = notices;
 	agents.router = router;
 	agents.peers = peers;
+	const a2aHost = new A2AWebRTCHost({
+		cfg,
+		manager: agents,
+		bus,
+		tasks,
+		peerId: peers.identity.peerId,
+		redact: (text) => redactor.text(text),
+		log: log.child("a2a"),
+	});
+	startup.defer(() => a2aHost.stop());
 	const shares = new ShareManager({
 		dataDir: cfg.dataDir,
 		bus,
@@ -315,6 +326,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			},
 			onGrantRevoked: (grantId) => void agents.cleanupGrantSessions(grantId),
 			askGuestAgent: (o) => agents.askGuestAgent(o),
+			a2a: a2aHost,
 		},
 	});
 	startup.defer(() => shares.stop());
