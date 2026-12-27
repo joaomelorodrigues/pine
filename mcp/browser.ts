@@ -633,8 +633,6 @@ export interface BrowserView {
 	inspect?(x: unknown, y: unknown): Promise<BrowserInspectResult | undefined>;
 	/** The owner's own window shows this browser from now on (or no longer). */
 	embed(on: boolean): void;
-	/** The agent finished its reply: close agent-opened tabs in Pine in Chrome and detach, leaving owner tabs untouched. */
-	release?(): Promise<void>;
 }
 
 /** A page's own words (a title, an address) for a line in the owner's window: one line, and not endless. */
@@ -861,7 +859,6 @@ export async function startViewDoor(view: BrowserView, file: string): Promise<{ 
 				return json({ element: (await view.inspect?.(b.x, b.y)) ?? null });
 			}
 			if (at === "POST /embed") return view.embed((await body(req)).on === true), json({ ok: true });
-			if (at === "POST /release") return await view.release?.(), json({ ok: true });
 			json({ error: "not found" }, 404);
 		} catch (e) {
 			json({ error: e instanceof Error ? e.message : String(e) }, 400);
@@ -1011,8 +1008,6 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	let embedded = false;
 	/** The owner's hand was in the browser since the agent last looked. */
 	let shared = false;
-	/** Whether the agent has called any browser tool (other than browser_to_chrome itself) in the current Chrome session. */
-	let chromeUsed = false;
 	/** Whether the standalone headed window currently has the steering glow painted on it. */
 	let glowShown = false;
 	/** Whether the glow was masked for the in-flight screenshot and must be restored afterwards. */
@@ -1053,7 +1048,6 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		lastTabs = undefined;
 		seen = undefined;
 		shared = false;
-		chromeUsed = false;
 		glowShown = false;
 		maskedGlow = false;
 		navigating = undefined;
@@ -1226,15 +1220,13 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			if (inFlight !== msg || child !== startedChild) return;
 			if (liveChrome !== undefined && liveChrome.length === 0) {
 				resetState();
-				if (toolName === "browser_close" || (toolName === "browser_tabs" && msg.params?.arguments?.action === "close")) {
+				if (toolName === "browser_close" || (toolName === "browser_tabs" && (msg.params?.arguments?.action === "close" || msg.params?.arguments?.action === "list"))) {
 					if (!waiting.length) retireChild();
-					if (hosted) void io.bye?.(hosted).catch(() => {});
+					if (hosted && msg.params?.arguments?.action !== "list") void io.bye?.(hosted).catch(() => {});
 					return answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: toolName === "browser_close" ? "No open page." : "No open tabs." }] } }, msg);
 				}
-				if (inChrome) chromeUsed = true;
 				return void forward(msg);
 			}
-			if (inChrome) chromeUsed = true;
 			// Never block browser_close on owner-tab changes.
 			if (toolName === "browser_close") return void forward(msg);
 			const now = seen ? await tabsNow(10_000) : undefined;
@@ -1572,14 +1564,6 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	let stating: Promise<ViewState> | undefined;
 	const view: BrowserView = {
 		embed: (on) => void (embedded = on),
-		release: () =>
-			between(async () => {
-				if (!inChrome || !hosted || (page === undefined && !chromeUsed)) return;
-				const left = hosted;
-				resetState();
-				retireChild();
-				await io.bye?.(left).catch(() => {});
-			}),
 		state: () => {
 			if (inChrome) {
 				if (page === undefined || !child) return Promise.resolve(pack(undefined));
