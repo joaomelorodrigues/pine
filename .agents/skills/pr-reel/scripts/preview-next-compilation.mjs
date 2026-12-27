@@ -88,6 +88,135 @@ export function predictNextReleaseTag(tags = []) {
 	return { latestStableTag: null, predictedTag: "v0.1.0", basis: "initial" };
 }
 
+/**
+ * Returns valid stable tags (`vX.Y.Z`) sorted ascending by semver (deduplicated).
+ * @param {string[]} tags
+ * @returns {string[]}
+ */
+export function sortStableTagsAscending(tags = []) {
+	const seen = new Map();
+	for (const raw of tags) {
+		const tag = String(raw || "").trim();
+		const m = tag.match(STABLE_TAG_RE);
+		if (!m || seen.has(tag)) continue;
+		seen.set(tag, [Number(m[1]), Number(m[2]), Number(m[3])]);
+	}
+	return [...seen.entries()]
+		.sort((a, b) => compareSemver(a[1], b[1]))
+		.map(([tag]) => tag);
+}
+
+/**
+ * Resolves queued unposted stable releases from `release-social-state.json` (`pendingReleases`)
+ * that already exist as git tags, ordered oldest-first by semver along with each tag's
+ * immediately preceding stable tag.
+ * @param {string[]} tags
+ * @param {{ pendingReleases?: string[] } | null | undefined} socialState
+ * @returns {Array<{ tag: string; prevStableTag: string | null; targetKind: "pending-release" }>}
+ */
+export function resolvePendingReleaseTargets(tags = [], socialState = null) {
+	const rawPending = Array.isArray(socialState?.pendingReleases) ? socialState.pendingReleases : [];
+	if (rawPending.length === 0) return [];
+	const stableAsc = sortStableTagsAscending(tags);
+	const stableIndex = new Map(stableAsc.map((t, idx) => [t, idx]));
+	const pendingSet = new Set();
+	for (const raw of rawPending) {
+		const tag = String(raw || "").trim();
+		if (stableIndex.has(tag)) pendingSet.add(tag);
+	}
+	return stableAsc
+		.filter((tag) => pendingSet.has(tag))
+		.map((tag) => {
+			const idx = stableIndex.get(tag);
+			return {
+				tag,
+				prevStableTag: idx > 0 ? stableAsc[idx - 1] : null,
+				targetKind: /** @type {const} */ ("pending-release"),
+			};
+		});
+}
+
+/**
+ * Selects which release range `--list-pending-upgrades` and compile mode should target.
+ * Prioritizes the oldest tagged release still queued in `socialState.pendingReleases` that has
+ * at least one done reel so `01-next.md` previews and P2b `1080p60` upgrades never stall or jump
+ * ahead to a newer release while an earlier release is still waiting to publish.
+ * @param {{
+ *   repoDir: string;
+ *   tags: string[];
+ *   socialState?: { pendingReleases?: string[] } | null;
+ *   state?: any;
+ *   perfDb?: any;
+ *   explicitTag?: string | null;
+ *   ref?: string;
+ * }} opts
+ */
+export function resolveCompilationTarget({
+	repoDir,
+	tags = [],
+	socialState = null,
+	state = {},
+	perfDb = null,
+	explicitTag = null,
+	ref = "origin/next",
+}) {
+	const predicted = predictNextReleaseTag(tags);
+	const stableAsc = sortStableTagsAscending(tags);
+	const pendingTargets = resolvePendingReleaseTargets(tags, socialState);
+	const pendingReleaseTags = pendingTargets.map((t) => t.tag);
+
+	if (explicitTag) {
+		const idx = stableAsc.indexOf(explicitTag);
+		if (idx >= 0) {
+			const prevStableTag = idx > 0 ? stableAsc[idx - 1] : null;
+			const { refSha, commits } = listUnreleasedPrCommits(repoDir, prevStableTag, explicitTag);
+			const collected = collectUnreleasedReels({ state, commits, perfDb });
+			const isPending = pendingReleaseTags.includes(explicitTag);
+			return {
+				tag: explicitTag,
+				targetKind: isPending ? "pending-release" : "tagged-release",
+				rangeStartTag: prevStableTag,
+				latestStableTag: predicted.latestStableTag,
+				refSha,
+				commits,
+				collected,
+				pendingReleaseTags,
+			};
+		}
+	} else if (pendingTargets.length > 0) {
+		for (const target of pendingTargets) {
+			const { refSha, commits } = listUnreleasedPrCommits(repoDir, target.prevStableTag, target.tag);
+			const collected = collectUnreleasedReels({ state, commits, perfDb });
+			if (collected.clips.length > 0) {
+				return {
+					tag: target.tag,
+					targetKind: "pending-release",
+					rangeStartTag: target.prevStableTag,
+					latestStableTag: predicted.latestStableTag,
+					refSha,
+					commits,
+					collected,
+					pendingReleaseTags,
+				};
+			}
+		}
+	}
+
+	const tag = explicitTag || predicted.predictedTag;
+	const { refSha, commits } = listUnreleasedPrCommits(repoDir, predicted.latestStableTag, ref);
+	const collected = collectUnreleasedReels({ state, commits, perfDb });
+	return {
+		tag,
+		targetKind: "next-draft",
+		rangeStartTag: predicted.latestStableTag,
+		latestStableTag: predicted.latestStableTag,
+		refSha,
+		commits,
+		collected,
+		pendingReleaseTags,
+	};
+}
+
 const PRESERVE_UPPER_PREFIX_RE = /^(?:iOS|iPadOS|macOS|Android|Linux|Windows|TUI|MCP|API|CLI|SSH|PR|UI|UX|AI|TTS|PDF|PNG|GIF|MP4|JSON|HTTP|URL|USB|NFC|BLE|GPS|SMS|OTP|2FA|3D|4K|W3C|DTCG|OAuth|GitHub|Pine|YouTube|LinkedIn)\b/;
 
 /**
@@ -735,15 +864,20 @@ export function formatCompilationPreviewMarkdown({ meta, gifUrl, mp4Url, gistUrl
 		: (Array.isArray(meta?.clips)
 			? meta.clips.filter((c) => c?.quality === "preview").map((c) => c.prNumber)
 			: []);
+	const isPendingRelease = meta?.targetKind === "pending-release";
 	const quality = meta?.quality === "preview" || pendingPrs.length > 0 ? "preview" : "max";
 	const qualityNote =
 		quality === "preview"
 			? `\`preview\` (${pendingPrs.length} P2 upgrade${pendingPrs.length === 1 ? "" : "s"} pending)`
 			: "`max` (release-ready)";
 	const leadQuote =
-		quality === "preview"
-			? `> pre-release rolling compilation preview — assembled from P1 preview clips while ${pendingPrs.length} P2 1080p60 ${pendingPrs.length === 1 ? "upgrade runs" : "upgrades run"} in idle; auto-rebuilds at max 1080p60 once all reels finish.`
-			: "> pre-release rolling compilation preview — rebuilt automatically when `origin/next` is idle and reused on release cut if unchanged.";
+		isPendingRelease
+			? (quality === "preview"
+				? `> pending release compilation preview — assembled from P1 preview clips while ${pendingPrs.length} P2 1080p60 ${pendingPrs.length === 1 ? "upgrade runs" : "upgrades run"} in idle; auto-rebuilds at max 1080p60 and publishes once all reels finish.`
+				: "> pending release compilation preview — ready at max 1080p60 and reused automatically on release publish.")
+			: (quality === "preview"
+				? `> pre-release rolling compilation preview — assembled from P1 preview clips while ${pendingPrs.length} P2 1080p60 ${pendingPrs.length === 1 ? "upgrade runs" : "upgrades run"} in idle; auto-rebuilds at max 1080p60 once all reels finish.`
+				: "> pre-release rolling compilation preview — rebuilt automatically when `origin/next` is idle and reused on release cut if unchanged.");
 	const dur = meta?.durationSec != null ? `${Number(meta.durationSec).toFixed(2)}s` : "—";
 	const prList = prs.map((n) => `[#${n}](https://github.com/pmndre/pine/pull/${n})`).join(" · ") || "—";
 	const gistRow = gistUrl ? `| **Gist** | [${gistUrl.split("/").pop().slice(0, 7)}](${gistUrl}) |` : null;
@@ -753,15 +887,19 @@ export function formatCompilationPreviewMarkdown({ meta, gifUrl, mp4Url, gistUrl
 
 	return [
 		PREVIEW_BLOCK_OPEN,
-		`## Compilation preview (draft \`${tag}\`)`,
+		isPendingRelease
+			? `## Compilation preview (pending release \`${tag}\`)`
+			: `## Compilation preview (draft \`${tag}\`)`,
 		"",
-		`[![Draft ${tag} compilation preview — click to watch ${resLabel} MP4](${gifUrl})](${mp4Url})`,
+		isPendingRelease
+			? `[![Pending ${tag} compilation preview — click to watch ${resLabel} MP4](${gifUrl})](${mp4Url})`
+			: `[![Draft ${tag} compilation preview — click to watch ${resLabel} MP4](${gifUrl})](${mp4Url})`,
 		"",
 		leadQuote,
 		"",
 		"| Parameter | Value |",
 		"| --- | --- |",
-		`| **Draft tag** | \`${tag}\` |`,
+		isPendingRelease ? `| **Pending release** | \`${tag}\` |` : `| **Draft tag** | \`${tag}\` |`,
 		`| **Included PRs** | ${prList} |`,
 		...(gistRow ? [gistRow] : []),
 		`| **Direction** | ${dirLabel} · \`${meta?.directionMode || "full"}\` |`,
@@ -834,6 +972,7 @@ export async function runWorkerCompile(spec) {
 		metaPath,
 		tmpDir,
 		tag,
+		targetKind,
 		latestStableTag,
 		refSha,
 		clips,
@@ -928,6 +1067,7 @@ export async function runWorkerCompile(spec) {
 	const meta = {
 		version: 1,
 		tag,
+		targetKind: targetKind || "next-draft",
 		latestStableTag: latestStableTag || null,
 		refSha: refSha || null,
 		quality,
@@ -982,6 +1122,7 @@ Options (compile mode):
   --repo-dir <dir>         Git worktree directory (default: cwd)
   --ref <git-ref>          Target git ref for unreleased PRs (default: origin/next)
   --tag <vX.Y.Z>           Override predicted next release tag
+  --social-state <path>    Optional release-social-state.json; prioritizes oldest queued pendingReleases tag before next draft
   --perf-db <path>         Optional reel-performance.json for fallback metadata
   --allow-preview          Compile fast preview (default 16:9 720p30, 16 samples) while unreleased reels await P2 max upgrades
   --lock <path>            Lockfile path for preemption (e.g. next-compilation.lock)
@@ -1075,16 +1216,26 @@ async function main() {
 		const repoDir = path.resolve(argValue(args, "--repo-dir") || process.cwd());
 		const ref = argValue(args, "--ref") || "origin/next";
 		const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+		const socialStatePath = argValue(args, "--social-state");
+		const socialState = socialStatePath && fs.existsSync(socialStatePath)
+			? JSON.parse(fs.readFileSync(socialStatePath, "utf8"))
+			: null;
 		const perfDbPath = argValue(args, "--perf-db");
 		const perfDb = perfDbPath && fs.existsSync(perfDbPath) ? JSON.parse(fs.readFileSync(perfDbPath, "utf8")) : null;
 		const metaPath = argValue(args, "--meta");
 		const meta = metaPath && fs.existsSync(metaPath) ? JSON.parse(fs.readFileSync(metaPath, "utf8")) : null;
 		const brandDir = argValue(args, "--brand-dir") || null;
 		const tags = listGitTags(repoDir);
-		const predicted = predictNextReleaseTag(tags);
-		const tag = argValue(args, "--tag") || predicted.predictedTag;
-		const { refSha, commits } = listUnreleasedPrCommits(repoDir, predicted.latestStableTag, ref);
-		const collected = collectUnreleasedReels({ state, commits, perfDb });
+		const target = resolveCompilationTarget({
+			repoDir,
+			tags,
+			socialState,
+			state,
+			perfDb,
+			explicitTag: argValue(args, "--tag"),
+			ref,
+		});
+		const { tag, targetKind, latestStableTag, refSha, collected, pendingReleaseTags } = target;
 		const status = evaluatePreviewCompilationStatus(meta, { tag, collected, brandDir });
 		const pending = collected.clips
 			.filter((c) => c.quality === "preview")
@@ -1099,7 +1250,9 @@ async function main() {
 			JSON.stringify(
 				{
 					tag,
-					latestStableTag: predicted.latestStableTag,
+					targetKind,
+					pendingReleaseTags,
+					latestStableTag,
 					refSha,
 					clipsCount: collected.clips.length,
 					pendingMaxUpgradePrs: collected.pendingMaxUpgradePrs,
@@ -1124,21 +1277,33 @@ async function main() {
 	const lockPath = argValue(args, "--lock") ? path.resolve(argValue(args, "--lock")) : null;
 	const allowPreview = args.includes("--allow-preview");
 	const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+	const socialStatePath = argValue(args, "--social-state");
+	const socialState = socialStatePath && fs.existsSync(socialStatePath)
+		? JSON.parse(fs.readFileSync(socialStatePath, "utf8"))
+		: null;
 	const perfDbPath = argValue(args, "--perf-db");
 	const perfDb = perfDbPath && fs.existsSync(perfDbPath) ? JSON.parse(fs.readFileSync(perfDbPath, "utf8")) : null;
 
 	const tags = listGitTags(repoDir);
-	const predicted = predictNextReleaseTag(tags);
-	const tag = argValue(args, "--tag") || predicted.predictedTag;
-	const { refSha, commits } = listUnreleasedPrCommits(repoDir, predicted.latestStableTag, ref);
-	const collected = collectUnreleasedReels({ state, commits, perfDb });
+	const target = resolveCompilationTarget({
+		repoDir,
+		tags,
+		socialState,
+		state,
+		perfDb,
+		explicitTag: argValue(args, "--tag"),
+		ref,
+	});
+	const { tag, targetKind, latestStableTag, refSha, collected, pendingReleaseTags } = target;
 
 	if (collected.clips.length === 0) {
 		const emptyResult = {
 			compiled: false,
 			reason: "no-unreleased-reels",
 			tag,
-			latestStableTag: predicted.latestStableTag,
+			targetKind,
+			pendingReleaseTags,
+			latestStableTag,
 			refSha,
 			prs: [],
 		};
@@ -1151,7 +1316,9 @@ async function main() {
 			compiled: false,
 			reason: "pending-max-upgrades",
 			tag,
-			latestStableTag: predicted.latestStableTag,
+			targetKind,
+			pendingReleaseTags,
+			latestStableTag,
 			refSha,
 			prs: collected.clips.map((c) => c.prNumber),
 			pendingMaxUpgradePrs: collected.pendingMaxUpgradePrs,
@@ -1185,7 +1352,8 @@ async function main() {
 		metaPath,
 		tmpDir,
 		tag,
-		latestStableTag: predicted.latestStableTag,
+		targetKind,
+		latestStableTag,
 		refSha,
 		clips: collected.clips,
 		direction: argValue(args, "--direction") || collected.direction || null,
