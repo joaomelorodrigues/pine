@@ -410,6 +410,33 @@ function resolveImportText(text: string, workspace: string, home: string): strin
 	return text.split("${PINE_WORKSPACE}").join(workspace).split("${PINE_HOME}").join(home);
 }
 
+const PATH_PLACEHOLDER_RE = /\$\{(PINE_WORKSPACE|PINE_HOME|PLUGIN_ROOT|PLUGIN_DATA)\}((?:[/\\](?:(?!\$\{)[^\s"'`/\\])*)*)/g;
+
+/**
+ * Resolve built-in path placeholders (`${PINE_WORKSPACE}`, `${PINE_HOME}`, `${PLUGIN_ROOT}`,
+ * `${PLUGIN_DATA}`) and normalize any following path separators to `sep` (default `path.sep`),
+ * so bundles authored with POSIX `/` or Windows `\` resolve to native paths on every OS.
+ */
+export function resolvePathPlaceholders(text: string, vars: Record<string, string>, sep = path.sep): string {
+	const joinResolved = (base: string, tail: string): string => {
+		if (!tail) return base;
+		const normalizedTail = tail.replace(/[/\\]+/g, sep);
+		return base.endsWith("/") || base.endsWith("\\") ? `${base}${normalizedTail.slice(1)}` : `${base}${normalizedTail}`;
+	};
+	for (const [name, base] of Object.entries(vars)) {
+		const token = `\${${name}}`;
+		if (text === token) return base;
+		if (text.startsWith(token) && (text[token.length] === "/" || text[token.length] === "\\")) {
+			const tail = text.slice(token.length);
+			if (!tail.includes("${")) return joinResolved(base, tail);
+		}
+	}
+	return text.replace(PATH_PLACEHOLDER_RE, (match, name: string, tail: string) => {
+		const base = vars[name];
+		return base === undefined ? match : joinResolved(base, tail);
+	});
+}
+
 /** Extract env variable names from `${VAR}` / `$VAR` references and normalize bare `$VAR` to `${VAR}`. */
 function collectAndNormalizeEnvRefs(value: unknown, required: Set<string>): unknown {
 	if (typeof value === "string") {
@@ -1528,14 +1555,16 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 
 			// Resolve MCP servers and disabled sources into agent.json.
 			let usesPluginData = false;
+			const placeholderVars = {
+				PINE_WORKSPACE: workspace,
+				PINE_HOME: cfg.home,
+				PLUGIN_ROOT: pluginRoot,
+				PLUGIN_DATA: pluginData,
+			};
 			const resolvePlaceholders = (v: unknown): unknown =>
 				mapStrings(v, (s) => {
 					if (s.includes("${PLUGIN_DATA}")) usesPluginData = true;
-					return resolveImportText(s, workspace, cfg.home)
-						.split("${PLUGIN_ROOT}")
-						.join(pluginRoot)
-						.split("${PLUGIN_DATA}")
-						.join(pluginData);
+					return resolvePathPlaceholders(s, placeholderVars);
 				});
 
 			const importedMcp: Record<string, McpServerConfig> = {};
@@ -1774,15 +1803,17 @@ export async function attachPluginToAgent(cfg: PineConfig, source: string, optio
 			// Merge mcp.json servers into agent.json.
 			let usesPluginRoot = false;
 			let usesPluginData = false;
+			const placeholderVars = {
+				PINE_WORKSPACE: agent.workspace,
+				PINE_HOME: cfg.home,
+				PLUGIN_ROOT: pluginRoot,
+				PLUGIN_DATA: pluginData,
+			};
 			const resolvePlaceholders = (v: unknown): unknown =>
 				mapStrings(v, (s) => {
 					if (s.includes("${PLUGIN_ROOT}")) usesPluginRoot = true;
 					if (s.includes("${PLUGIN_DATA}")) usesPluginData = true;
-					return resolveImportText(s, agent.workspace, cfg.home)
-						.split("${PLUGIN_ROOT}")
-						.join(pluginRoot)
-						.split("${PLUGIN_DATA}")
-						.join(pluginData);
+					return resolvePathPlaceholders(s, placeholderVars);
 				});
 
 			const attachedMcp: Record<string, McpServerConfig> = {};

@@ -17,11 +17,12 @@ import {
 	ORIGIN_FILE,
 	PINE_EXTENSION_KEY,
 	PINE_TEMPLATE_REL,
+	resolvePathPlaceholders,
 	validateAgentBundle,
 } from "../src/agent-bundle.ts";
 import { agentSkillsDir, loadConfig } from "../src/config.ts";
 import { describe, install, listExtensions, loadedFor, propose } from "../src/extensions.ts";
-import { harness, mockMsg } from "./support/harness.ts";
+import { assertPrivate, harness, mockMsg } from "./support/harness.ts";
 
 function makeTempDir(t: { after: (fn: () => void) => void }, prefix: string): string {
 	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -907,7 +908,7 @@ test("import secrets via HTTP API and import_agent tool: saved to .env (0600), r
 	const impJson = JSON.parse(impBodyText) as { id: string; missingEnv: string[] };
 	assert.equal(impJson.id, "vault-http");
 	assert.deepEqual(impJson.missingEnv, []);
-	assert.equal(fs.statSync(envFile).mode & 0o777, 0o600);
+	assertPrivate(envFile, 0o600);
 	const envText = fs.readFileSync(envFile, "utf8");
 	assert.match(envText, new RegExp(`VAULT_API_KEY=${httpSecret}`));
 	assert.ok(!envText.includes("UNRELATED_KEY"), "non-required env key must be ignored");
@@ -936,7 +937,7 @@ test("import secrets via HTTP API and import_agent tool: saved to .env (0600), r
 	assert.equal(seenInputs[0]?.[0].name, "VAULT_API_KEY");
 	assert.equal(seenInputs[0]?.[0].secret, true);
 	assert.equal(seenInputs[0]?.[0].optional, true);
-	assert.equal(fs.statSync(envFile).mode & 0o777, 0o600);
+	assertPrivate(envFile, 0o600);
 	assert.match(fs.readFileSync(envFile, "utf8"), new RegExp(`VAULT_API_KEY=${toolSecret}`));
 	assert.ok(h.pine.cfg.secrets.includes(toolSecret));
 	assert.equal(h.pine.cfg.agents["vault-tool"].mcp.docs.headers?.Authorization, `Bearer ${toolSecret}`);
@@ -1000,6 +1001,31 @@ test("Agent Plugins 1.0.0 minimal plugin without version imports, discovers skil
 	const exported = await exportAgentBundle(cfg, "minimal-v100", reExportDir);
 	assert.equal(exported.manifest.$schema, AGENT_PLUGIN_SCHEMA);
 	assert.equal(exported.manifest.version, "1.0.0");
+});
+
+test("resolvePathPlaceholders normalizes separators for Windows and POSIX targets", () => {
+	const winVars = {
+		PINE_HOME: "C:\\Users\\runner\\pine-home",
+		PINE_WORKSPACE: "C:\\Users\\runner\\pine-home\\agents\\dev\\workspace",
+		PLUGIN_ROOT: "C:\\Users\\runner\\pine-home\\packages\\local\\reviewer",
+		PLUGIN_DATA: "C:\\Users\\runner\\pine-home\\data\\plugins\\reviewer-v2\\reviewer",
+	};
+	assert.equal(
+		resolvePathPlaceholders("${PINE_HOME}/tools/server.mjs", winVars, "\\"),
+		"C:\\Users\\runner\\pine-home\\tools\\server.mjs",
+	);
+	assert.equal(
+		resolvePathPlaceholders("${PLUGIN_ROOT}/My Tools/server.mjs", winVars, "\\"),
+		"C:\\Users\\runner\\pine-home\\packages\\local\\reviewer\\My Tools\\server.mjs",
+	);
+	assert.equal(
+		resolvePathPlaceholders("--config=${PLUGIN_DATA}/sub/cache.db", winVars, "\\"),
+		"--config=C:\\Users\\runner\\pine-home\\data\\plugins\\reviewer-v2\\reviewer\\sub\\cache.db",
+	);
+	assert.equal(
+		resolvePathPlaceholders("${PINE_HOME}\\tools\\server.mjs", { PINE_HOME: "/tmp/pine-home" }, "/"),
+		"/tmp/pine-home/tools/server.mjs",
+	);
 });
 
 test("importAgentBundle writes origin.json provenance and origin-base/ clean snapshot (skipped on dryRun)", async (t) => {
