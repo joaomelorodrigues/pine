@@ -4,6 +4,7 @@ import {
 	CheckIcon,
 	ChevronLeftIcon,
 	DownloadIcon,
+	ExternalLinkIcon,
 	FolderIcon,
 	PackageIcon,
 	PlusIcon,
@@ -21,7 +22,7 @@ import { AgentAvatar } from "@/components/agent-avatar";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -35,7 +36,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { a2aCardToProfileFields, ParticipantAvatar, ParticipantHovercard, type ParticipantProfile } from "@/components/participant-hovercard";
 import { A2ATaskCardView } from "./A2ACards.tsx";
-import { formatBytesCompact } from "../../src/a2a-sanitize.ts";
+import { formatBytesCompact, sanitizeA2AExternalHref } from "../../src/a2a-sanitize.ts";
 import {
 	type A2ATask,
 	type AgentImportAutomations,
@@ -101,12 +102,22 @@ function formatAutomationsSummary(a?: AgentImportAutomations): string {
 	return parts.length ? parts.join(" · ") : "None";
 }
 
+function ardMediaLabel(mediaType?: string): string | undefined {
+	if (!mediaType) return undefined;
+	if (mediaType === "application/a2a-agent-card+json" || mediaType === "application/agent-card+json") return "A2A Card";
+	if (mediaType === "application/mcp-server-card+json") return "MCP";
+	if (mediaType.startsWith("application/agent-skills")) return "Skill";
+	if (mediaType.startsWith("application/agent-plugins")) return "Plugin";
+	return mediaType.replace(/^application\//, "");
+}
+
 function formatEntryMeta(catalog: CatalogView, entry: CatalogPluginEntry): string {
 	const parts: string[] = [];
 	if (entry.skills.length === 1) parts.push(`skill ${entry.skills[0]}`);
 	else if (entry.skills.length > 1) parts.push(plural(entry.skills.length, "skill"));
 	if (entry.mcpServers.length === 1) parts.push(`MCP ${entry.mcpServers[0]}`);
 	else if (entry.mcpServers.length > 1) parts.push(`${entry.mcpServers.length} MCP servers`);
+	if (entry.capabilities && entry.capabilities.length > 0) parts.push(entry.capabilities.slice(0, 3).join(", "));
 	if (entry.requiredEnv.length > 0) parts.push(`${plural(entry.requiredEnv.length, ".env var")}`);
 	parts.push(`source ${catalog.id}`);
 	return parts.join(" · ");
@@ -381,7 +392,7 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 			{adding ? (
 				<Section
 					title="Add catalog source"
-					about="Add a Git repository URL or local folder containing a marketplace.json manifest."
+					about="Add a Git repository, local folder (marketplace.json), or federated ARD / AI Catalog URL (https://…/.well-known/ai-catalog.json)."
 					actions={
 						<Button variant="ghost" size="sm" disabled={addBusy} onClick={closeAdd}>
 							Cancel
@@ -392,9 +403,9 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 					<SettingsRows>
 						<Field orientation="responsive" data-disabled={addBusy || undefined}>
 							<FieldContent className="min-w-0">
-								<FieldLabel htmlFor={`${addField}-source`}>Git URL or local folder</FieldLabel>
+								<FieldLabel htmlFor={`${addField}-source`}>Git URL, ARD URL, or local folder</FieldLabel>
 								<FieldDescription>
-									Repository (<span className="font-mono">https://…</span>, <span className="font-mono">git:…</span>) or local directory path.
+									Git repo (<span className="font-mono">https://…</span>, <span className="font-mono">git:…</span>), ARD/AI Catalog (<span className="font-mono">ard:https://…</span> or <span className="font-mono">.json</span>), or local directory.
 								</FieldDescription>
 							</FieldContent>
 							<div className="w-full shrink-0 @md/field-group:w-80">
@@ -687,8 +698,9 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 										<>
 											<span className="font-mono">{entry.name}</span>
 											<Badge variant={entry.kind === "agent" ? "secondary" : "outline"}>
-												{entry.kind === "agent" ? "Pine agent" : "Plugin"}
+												{ardMediaLabel(entry.mediaType) ?? (entry.kind === "agent" ? "Pine agent" : "Plugin")}
 											</Badge>
+											{entry.sourceType === "ard" ? <Badge variant="outline">ARD</Badge> : null}
 											{entry.version ? (
 												<Badge variant="secondary" className="font-mono">
 													{`v${entry.version}`}
@@ -699,18 +711,37 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 									}
 									description={entry.error ? entry.error : entry.description || "No description provided."}
 									actions={
-										<Button
-											variant="outline"
-											size="sm"
-											disabled={Boolean(entry.error)}
-											data-action="catalog-install-open"
-											onClick={() => {
-												setCompleted(undefined);
-												setInstalling({ catalog, entry });
-											}}
-										>
-											Install…
-										</Button>
+										entry.installable === false ? (
+											(() => {
+												const safeHref = sanitizeA2AExternalHref(entry.source);
+												return safeHref ? (
+													<a
+														href={safeHref}
+														target="_blank"
+														rel="noopener noreferrer"
+														className={buttonVariants({ variant: "outline", size: "sm" })}
+													>
+														<ExternalLinkIcon data-icon="inline-start" />
+														Open
+													</a>
+												) : (
+													<Badge variant="outline">Discovery only</Badge>
+												);
+											})()
+										) : (
+											<Button
+												variant="outline"
+												size="sm"
+												disabled={Boolean(entry.error)}
+												data-action="catalog-install-open"
+												onClick={() => {
+													setCompleted(undefined);
+													setInstalling({ catalog, entry });
+												}}
+											>
+												Install…
+											</Button>
+										)
 									}
 								>
 									<ItemDescription className="truncate">

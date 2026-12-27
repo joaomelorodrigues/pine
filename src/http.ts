@@ -1139,17 +1139,21 @@ export class HttpServer {
 				const made = await this.manager.addAgent(spec);
 				return send(200, { id: made.id, workspace: made.workspace });
 			}
-			// Decentralized Git/local agent & plugin catalogs.
+			// Decentralized Git/local/ARD agent & plugin catalogs.
 			if (url.pathname === "/catalogs") {
 				if (typeof body.source !== "string" || !body.source.trim()) throw new HttpError(400, "source required");
 				if (body.id !== undefined && typeof body.id !== "string") throw new HttpError(400, "id must be a string");
 				if (body.name !== undefined && typeof body.name !== "string") throw new HttpError(400, "name must be a string");
+				if (body.format !== undefined && body.format !== "marketplace" && body.format !== "ard") {
+					throw new HttpError(400, 'format must be "marketplace" or "ard"');
+				}
 				if (body.enabled !== undefined && typeof body.enabled !== "boolean") throw new HttpError(400, "enabled must be a boolean");
 				if (body.refresh !== undefined && typeof body.refresh !== "boolean") throw new HttpError(400, "refresh must be a boolean");
 				try {
 					const catalog = await addCatalog(this.cfg, {
 						...(typeof body.id === "string" && body.id.trim() ? { id: body.id.trim() } : {}),
 						...(typeof body.name === "string" && body.name.trim() ? { name: body.name.trim() } : {}),
+						...(body.format === "marketplace" || body.format === "ard" ? { format: body.format } : {}),
 						source: body.source.trim(),
 						...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
 						refresh: body.refresh === true,

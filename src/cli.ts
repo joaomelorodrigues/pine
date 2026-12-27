@@ -292,13 +292,14 @@ async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown)
 		}
 		case "add": {
 			const source = rest[0];
-			if (!source) throw new Error("usage: pine catalog add <dir-or-git> [--id <id>] [--name <name>] [--refresh] [--json]");
+			if (!source) throw new Error("usage: pine catalog add <dir-or-git-or-ard> [--id <id>] [--name <name>] [--ard] [--refresh] [--json]");
 			if (flags.id === true) throw new Error("--id takes a catalog id");
 			if (flags.name === true) throw new Error("--name takes a display name");
 			const payload = {
 				source,
 				...(typeof flags.id === "string" ? { id: flags.id } : {}),
 				...(typeof flags.name === "string" ? { name: flags.name } : {}),
+				...(flags.ard === true ? { format: "ard" as const } : {}),
 				refresh: flags.refresh === true,
 			};
 			const api = await daemon();
@@ -539,8 +540,33 @@ async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown)
 			}
 			throw new Error("usage: pine catalog p2p [list | refresh | invoke <kind:source/agent> <prompt> | clone <kind:source/agent> [--id <id>] [--dry-run]]");
 		}
+		case "export-ard": {
+			const dir = rest[0] ?? ".";
+			const publisher = typeof flags.publisher === "string" ? flags.publisher : "";
+			const bundleBaseUrl = typeof flags["bundle-base-url"] === "string" ? flags["bundle-base-url"] : "";
+			if (!publisher || !bundleBaseUrl) {
+				throw new Error("usage: pine catalog export-ard [dir] --publisher <domain> --bundle-base-url <https://...> [--out <file>]");
+			}
+			const { inspectCatalogDir } = await import("./agent-catalog.ts");
+			const { generateAiCatalogDocument } = await import("./ard-catalog.ts");
+			const snap = inspectCatalogDir(path.resolve(dir));
+			const doc = generateAiCatalogDocument({
+				publisher,
+				...(typeof flags.host === "string" ? { host: flags.host } : {}),
+				bundleBaseUrl,
+				entries: snap.entries.filter((e) => !e.error),
+			});
+			const serialized = `${JSON.stringify(doc, null, 2)}\n`;
+			if (typeof flags.out === "string" && flags.out.trim()) {
+				const outPath = path.resolve(flags.out.trim());
+				fs.mkdirSync(path.dirname(outPath), { recursive: true });
+				fs.writeFileSync(outPath, serialized, "utf8");
+				return out(`Wrote AI Catalog v${doc.specVersion} (${doc.entries.length} entries) to ${outPath}.`);
+			}
+			return out(doc);
+		}
 		default:
-			throw new Error("usage: pine catalog list | add <source> [--id <id>] [--name <name>] [--refresh] | remove <id> | enable|disable <id> | refresh [id] | install <catalog> <plugin> [--mode agent|attach] [--id <id>] [--agent <id>] [--dry-run] | status <agent> [--refresh] [--diff] | sync-base <agent> [--refresh] [--sync-skills] | stage-upstream <agent> --out <dir> | p2p [list|refresh|invoke|clone]");
+			throw new Error("usage: pine catalog list | add <source> [--id <id>] [--name <name>] [--ard] [--refresh] | remove <id> | enable|disable <id> | refresh [id] | install <catalog> <plugin> [--mode agent|attach] [--id <id>] [--agent <id>] [--dry-run] | status <agent> [--refresh] [--diff] | sync-base <agent> [--refresh] [--sync-skills] | stage-upstream <agent> --out <dir> | p2p [list|refresh|invoke|clone] | export-ard [dir] --publisher <domain> --bundle-base-url <https://...>");
 	}
 }
 

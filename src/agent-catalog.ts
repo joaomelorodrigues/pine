@@ -9,6 +9,7 @@
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
 	type AttachPluginResult,
@@ -26,10 +27,26 @@ import {
 	tryGitHead,
 	validateAgentBundle,
 } from "./agent-bundle.ts";
-import { CATALOG_ID_RE, type CatalogSourceConfig, type PineConfig } from "./config.ts";
+import {
+	type ArdEntry,
+	ardEntrySlug,
+	assertSafeArdUrl,
+	inspectLocalArdCatalog,
+	isArdCatalogSource,
+	MEDIA_A2A_AGENT_CARD,
+	MEDIA_AGENT_CARD,
+	MEDIA_AGENT_PLUGINS_ZIP,
+	resolveRemoteArdCatalog,
+	unwrapArdSource,
+} from "./ard-catalog.ts";
+import { CATALOG_ID_RE, type CatalogFormat, type CatalogSourceConfig, type PineConfig } from "./config.ts";
 import { editJson } from "./mcp-config.ts";
+import { fetchToFile } from "./net.ts";
 import { isInside, realish } from "./security.ts";
 import { errText, expandHome } from "./util.ts";
+import { extractZipToDir } from "./zip.ts";
+
+const MAX_ARD_BUNDLE_BYTES = 25 * 1024 * 1024; // 25 MiB cap for downloaded ARD plugin zips
 
 export const MARKETPLACE_PATHS = [
 	"marketplace.json",
@@ -55,8 +72,16 @@ export interface CatalogPluginEntry {
 	description?: string;
 	version?: string;
 	source: string;
-	sourceType: "local" | "git";
+	sourceType: "local" | "git" | "ard";
 	kind: BundleKind;
+	/** IANA media type for ARD / AI Catalog entries (e.g. `application/agent-plugins+zip`, `application/a2a-agent-card+json`). */
+	mediaType?: string;
+	/** Canonical ARD discovery URI (e.g. `urn:air:pmndre.dev:pine-social:plugin`). */
+	identifier?: string;
+	capabilities?: string[];
+	representativeQueries?: string[];
+	/** False for read-only discovery entries (A2A/MCP/skill references) that are not downloadable #663 bundles. */
+	installable?: boolean;
 	tags?: string[];
 	author?: CatalogAuthor;
 	skills: string[];
@@ -89,6 +114,7 @@ export interface AddCatalogOptions {
 	id?: string;
 	name?: string;
 	source: string;
+	format?: CatalogFormat;
 	enabled?: boolean;
 	refresh?: boolean;
 }
@@ -97,7 +123,7 @@ export interface ResolvedCatalogPlugin {
 	catalog: CatalogSourceConfig;
 	entry: CatalogPluginEntry;
 	bundleSource: string;
-	sourceType: "local" | "git";
+	sourceType: "local" | "git" | "ard";
 	kind: BundleKind;
 	commit?: string;
 	version?: string;
@@ -164,10 +190,25 @@ function isBareGitRepo(dir: string): boolean {
 	}
 }
 
-function validateCatalogSource(source: string): string {
+function isArdSource(catalog: Pick<CatalogSourceConfig, "source" | "format">): boolean {
+	if (catalog.format === "ard") return true;
+	if (catalog.format === "marketplace") return false;
+	return isArdCatalogSource(catalog.source);
+}
+
+function validateCatalogSource(source: string, format?: CatalogFormat): string {
 	const s = typeof source === "string" ? source.trim() : "";
 	if (!s || s.startsWith("-") || /[\u0000-\u001f]/.test(s) || s.startsWith("ext::") || s.startsWith("fd::")) {
 		throw new Error(`unsafe or invalid catalog source: "${source}"`);
+	}
+	if (format === "ard" || isArdCatalogSource(s)) {
+		const inner = unwrapArdSource(s);
+		if (/^https?:\/\//i.test(inner)) {
+			const safe = assertSafeArdUrl(inner, "ARD catalog source");
+			return s.startsWith("ard:") ? `ard:${safe}` : safe;
+		}
+		if (/\s/.test(inner) && inner.startsWith("git:")) throw new Error(`invalid ARD catalog source: "${source}"`);
+		return s.startsWith("ard:") ? `ard:${path.resolve(expandHome(inner))}` : path.resolve(expandHome(inner));
 	}
 	if (isGitSource(s)) {
 		if (/\s/.test(s)) throw new Error(`git catalog source cannot contain whitespace: "${source}"`);
@@ -251,6 +292,7 @@ function persistCatalogs(cfg: PineConfig, catalogs: CatalogSourceConfig[]): void
 		id: c.id,
 		name: c.name,
 		source: c.source,
+		...(c.format ? { format: c.format } : {}),
 		...(c.builtin === true ? { builtin: true } : {}),
 		enabled: c.enabled,
 	}));
@@ -517,8 +559,10 @@ export function listCatalogs(cfg: PineConfig): CatalogView[] {
 
 /** Add a new catalog source to `pine.json` (and optionally refresh its cache). */
 export async function addCatalog(cfg: PineConfig, options: AddCatalogOptions): Promise<CatalogView> {
-	const source = validateCatalogSource(options.source);
-	const id = (options.id ? options.id.trim() : deriveCatalogId(source, options.name)).trim();
+	const source = validateCatalogSource(options.source, options.format);
+	const format: CatalogFormat | undefined =
+		options.format ?? (isArdCatalogSource(source) ? "ard" : undefined);
+	const id = (options.id ? options.id.trim() : deriveCatalogId(unwrapArdSource(source), options.name)).trim();
 	if (!CATALOG_ID_RE.test(id) || Object.hasOwn(Object.prototype, id) || RESERVED_CATALOG_IDS.has(id)) {
 		throw new Error(`invalid catalog id "${id}": use lowercase letters, digits, "-" and "_" (reserved: p2p, agents)`);
 	}
@@ -530,6 +574,7 @@ export async function addCatalog(cfg: PineConfig, options: AddCatalogOptions): P
 		id,
 		name,
 		source,
+		...(format ? { format } : {}),
 		enabled: options.enabled !== false,
 	};
 	persistCatalogs(cfg, [...cfg.catalogs, entry]);
@@ -568,9 +613,60 @@ export function setCatalogEnabled(cfg: PineConfig, id: string, enabled: boolean)
 	return toCatalogView(cfg, updated);
 }
 
-/** Fetch/reload a catalog's marketplace manifest, inspect all entries, and update its cache. */
+function ardEntriesToCatalogEntries(entries: ArdEntry[]): CatalogPluginEntry[] {
+	const used = new Set<string>();
+	return entries.map((e) => {
+		const baseSlug = ardEntrySlug(e);
+		let name = baseSlug;
+		let suffix = 2;
+		while (used.has(name)) {
+			name = `${baseSlug.slice(0, 58)}-${suffix++}`;
+		}
+		used.add(name);
+		const isAgentCard = e.type === MEDIA_A2A_AGENT_CARD || e.type === MEDIA_AGENT_CARD;
+		return {
+			name,
+			...(e.description ? { description: e.description } : {}),
+			...(e.version ? { version: e.version } : {}),
+			source: e.url ?? e.identifier,
+			sourceType: "ard",
+			kind: isAgentCard ? "agent" : "plugin",
+			mediaType: e.type,
+			identifier: e.identifier,
+			...(e.capabilities ? { capabilities: e.capabilities } : {}),
+			...(e.representativeQueries ? { representativeQueries: e.representativeQueries } : {}),
+			installable: e.installable,
+			...(e.tags ? { tags: e.tags } : {}),
+			skills: [],
+			mcpServers: [],
+			requiredEnv: [],
+		};
+	});
+}
+
+async function refreshArdCatalog(cfg: PineConfig, catalog: CatalogSourceConfig): Promise<CatalogCacheSnapshot> {
+	const inner = unwrapArdSource(catalog.source);
+	const resolved = /^https?:\/\//i.test(inner)
+		? await resolveRemoteArdCatalog(catalog.source)
+		: inspectLocalArdCatalog(catalog.source);
+	const snapshot: CatalogCacheSnapshot = {
+		manifestPath: resolved.manifestPath,
+		...(resolved.host ? { catalogName: resolved.host } : {}),
+		...(resolved.specVersion ? { catalogDescription: `ARD / AI Catalog v${resolved.specVersion}` } : {}),
+		refreshedAt: new Date().toISOString(),
+		entries: ardEntriesToCatalogEntries(resolved.entries),
+	};
+	writeCacheSnapshot(cfg, catalog.id, snapshot);
+	return snapshot;
+}
+
+/** Fetch/reload a catalog's manifest (Git marketplace or ARD/AI Catalog), inspect all entries, and update its cache. */
 export async function refreshCatalog(cfg: PineConfig, id: string): Promise<CatalogView> {
 	const catalog = findCatalog(cfg, id);
+	if (isArdSource(catalog)) {
+		const snapshot = await refreshArdCatalog(cfg, catalog);
+		return toCatalogView(cfg, catalog, snapshot);
+	}
 	let root: string;
 	let commit: string | undefined;
 	if (isGitCatalogSource(catalog.source)) {
@@ -586,11 +682,32 @@ export async function refreshCatalog(cfg: PineConfig, id: string): Promise<Catal
 	return toCatalogView(cfg, catalog, snapshot);
 }
 
-/** Resolve a named plugin inside a configured catalog (refreshing git cache on first access if absent). */
+/** Resolve a named plugin inside a configured catalog (refreshing cache on first access if absent). */
 export async function resolveCatalogPlugin(cfg: PineConfig, catalogId: string, pluginName: string): Promise<ResolvedCatalogPlugin> {
 	const catalog = findCatalog(cfg, catalogId);
 	const targetName = pluginName.trim();
 	if (!targetName) throw new Error("plugin name required");
+
+	if (isArdSource(catalog)) {
+		const snapshot = readCacheSnapshot(cfg, catalog.id) ?? (await refreshArdCatalog(cfg, catalog));
+		const entry = snapshot.entries.find((e) => e.name === targetName || e.identifier === targetName);
+		if (!entry) {
+			throw new CatalogNotFoundError(`entry "${targetName}" not found in ARD catalog "${catalogId}"`);
+		}
+		if (entry.installable === false || entry.mediaType !== MEDIA_AGENT_PLUGINS_ZIP) {
+			throw new Error(
+				`entry "${entry.name}" (${entry.mediaType ?? "unknown type"}) is discovery-only and cannot be installed as an agent bundle`,
+			);
+		}
+		return {
+			catalog,
+			entry,
+			bundleSource: entry.source,
+			sourceType: "ard",
+			kind: entry.kind,
+			...(entry.version ? { version: entry.version } : {}),
+		};
+	}
 
 	let root: string;
 	let commit: string | undefined;
@@ -667,6 +784,8 @@ export async function installFromCatalog(
 	}
 	const resolved = await resolveCatalogPlugin(cfg, catalogId, pluginName);
 	let clonedExternalDir: string | undefined;
+	let ardTempDir: string | undefined;
+	let downloadedZipFile: string | undefined;
 	let effectiveBundleDir = resolved.bundleSource;
 	let effectiveKind: BundleKind = resolved.kind;
 	let effectiveCommit = resolved.commit;
@@ -680,12 +799,45 @@ export async function installFromCatalog(
 			effectiveKind = validated.pineExtension !== undefined ? "agent" : "plugin";
 			effectiveCommit = tryGitHead(clonedExternalDir);
 			effectiveVersion = validated.manifest.version ?? resolved.version;
+		} else if (resolved.sourceType === "ard") {
+			let zipBuf: Buffer;
+			if (/^https?:\/\//i.test(resolved.bundleSource)) {
+				const safeZipUrl = assertSafeArdUrl(resolved.bundleSource, "ARD plugin bundle URL");
+				const fetched = await fetchToFile({
+					url: safeZipUrl,
+					trusted: new Set(),
+					open: true,
+					allowPrivate: false,
+					maxBytes: MAX_ARD_BUNDLE_BYTES,
+					timeoutMs: 30_000,
+				});
+				downloadedZipFile = fetched.file;
+				zipBuf = fs.readFileSync(fetched.file);
+			} else {
+				const catalogPath = realish(path.resolve(expandHome(unwrapArdSource(resolved.catalog.source))));
+				const catalogRoot = fs.statSync(catalogPath).isDirectory() ? catalogPath : path.dirname(catalogPath);
+				const localZip = resolveConfined(catalogRoot, resolved.bundleSource, `ARD entry "${resolved.entry.name}"`);
+				if (!isInside(catalogRoot, realish(localZip))) {
+					throw new Error(`ARD bundle "${resolved.bundleSource}" escapes catalog root`);
+				}
+				const stat = fs.statSync(localZip);
+				if (stat.size > MAX_ARD_BUNDLE_BYTES) {
+					throw new Error(`ARD bundle exceeds ${MAX_ARD_BUNDLE_BYTES} byte limit`);
+				}
+				zipBuf = fs.readFileSync(localZip);
+			}
+			ardTempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-ard-bundle-"));
+			const extracted = extractZipToDir(zipBuf, ardTempDir, { maxArchiveBytes: MAX_ARD_BUNDLE_BYTES });
+			effectiveBundleDir = extracted.rootDir;
+			const validated = validateAgentBundle(effectiveBundleDir);
+			effectiveKind = validated.pineExtension !== undefined ? "agent" : "plugin";
+			effectiveVersion = validated.manifest.version ?? resolved.version;
 		}
 
 		const mode: CatalogInstallMode = options.mode ?? (effectiveKind === "agent" ? "agent" : "attach");
 		const provenance: BundleProvenance = {
 			catalog: catalogId,
-			source: resolved.sourceType === "git" ? resolved.bundleSource : resolved.catalog.source,
+			source: resolved.sourceType === "git" || resolved.sourceType === "ard" ? resolved.bundleSource : resolved.catalog.source,
 			plugin: resolved.entry.name,
 			...(effectiveVersion ? { version: effectiveVersion } : {}),
 			...(effectiveCommit ? { commit: effectiveCommit } : {}),
@@ -714,5 +866,7 @@ export async function installFromCatalog(
 		return { mode: "attach", catalog: catalogId, plugin: resolved.entry.name, provenance, result };
 	} finally {
 		if (clonedExternalDir) fs.rmSync(clonedExternalDir, { recursive: true, force: true });
+		if (ardTempDir) fs.rmSync(ardTempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+		if (downloadedZipFile) fs.rmSync(downloadedZipFile, { force: true });
 	}
 }
