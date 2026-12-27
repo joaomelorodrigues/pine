@@ -12742,7 +12742,15 @@ export class Store extends Model {
 			return false;
 		}
 		this.quickAsk = false;
-		this.touch();
+		// Switch the sidebar to main with no filters (same as picking the main agent tile, even if unpinned)
+		// so the new conversation is immediately visible instead of hidden behind an unrelated folder or filter.
+		this.lens = "all";
+		this.scope = [main.id];
+		this.folderFilter = undefined;
+		this.searchOpen = false;
+		this.searchQuery = "";
+		this.selected = new Set();
+		this.patchLens("all", { filters: [] }, [main.id]);
 		const tab = await this.openDraft({ agent: main.id, folder: "", reuse: false });
 		if (!tab) return false;
 		await this.submit(tab, text, "steer", true);
