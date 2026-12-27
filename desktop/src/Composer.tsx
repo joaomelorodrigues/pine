@@ -1,12 +1,13 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ArrowUpRightIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, ListEndIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Combobox, ComboboxContent, ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxList, ComboboxSeparator, useComboboxAnchor } from "@/components/ui/combobox";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
 import { Pulse } from "@/components/pulse";
@@ -17,10 +18,9 @@ import { ComposerShareButton } from "@/components/share-popover";
 import { ConversationChip } from "@/components/conversation-chip";
 import { DesignChip, sentDesignChipProps } from "@/components/design-chip";
 import { fileIconOf } from "@/components/file-icon";
-import { HoverTooltip } from "@/components/hover-tooltip";
+import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { INLINE_BAR_COUNT, InlineSoundBars, ZERO_INLINE_BARS } from "@/components/inline-meter";
 import { LightboxDialog, type LightboxSlideEntry } from "@/components/image-lightbox";
-import { FooterTipOffset } from "@/components/model-effort-picker";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
 import { ReadAloudComposerButton } from "@/components/read-aloud-control";
 import { ScrollContent } from "@/components/scroll-content";
@@ -42,12 +42,48 @@ import { questionLabel } from "./questions.ts";
 import { readAloud, supportsSpeech } from "./read-aloud.ts";
 import { downsampleBars } from "./voice-speech.ts";
 import { heldDrag, isFolderDrag, takeDrag } from "./sidebar/drag.ts";
-import { enterInsertsNewline, errText, shortcut, size, submitsOnEnter } from "./text.ts";
+import { enterInsertsNewline, errText, macKeys, shortcut, size, submitsOnEnter } from "./text.ts";
 import { isUntrustedSession } from "../../src/references.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, slashTokenAt, suggestSkills } from "../../src/skill-suggest.ts";
 
 const PTT_HOLD_MS = 300;
+const QUEUE_HOLD_MS = 100;
+const BTW_HOLD_MS = 160;
 const REAL_MIC_BAR_PLATFORMS = new Set(["darwin", "android", "ios"]);
+
+type SendMode = "send" | "queue" | "btw";
+type ModifierState = { altKey: boolean; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean };
+
+/** Whether the Queue modifier is held (`⌥` on desktop; `⌥⌘`/`Ctrl+Alt` on touch). */
+function isQueueModifier(e: ModifierState, mac: boolean, newlineByDefault: boolean): boolean {
+	if (newlineByDefault) return e.altKey && !e.shiftKey && (mac ? e.metaKey : e.ctrlKey);
+	return e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey;
+}
+
+/** Whether the `/btw` side-question modifier is held (`⌘` on Mac, `Ctrl` on Win/Linux; `⇧⌘`/`Ctrl+Shift` on touch). */
+function isBtwModifier(e: ModifierState, mac: boolean, newlineByDefault: boolean): boolean {
+	const primary = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+	if (newlineByDefault) return primary && e.shiftKey && !e.altKey;
+	return primary && !e.shiftKey && !e.altKey;
+}
+
+function SendHintRow({ dot, title, code, about, keys }: { dot: string; title: string; code?: string; about: string; keys: string }) {
+	return (
+		<div className="flex items-start justify-between gap-3">
+			<div className="flex min-w-0 items-start gap-2">
+				<span className={cn("mt-1 size-2 shrink-0 rounded-full", dot)} aria-hidden="true" />
+				<div className="min-w-0">
+					<div className="flex items-baseline gap-1 font-medium text-popover-foreground">
+						<span>{title}</span>
+						{code ? <code className="font-mono font-normal text-muted-foreground">{code}</code> : null}
+					</div>
+					<div className="text-muted-foreground">{about}</div>
+				</div>
+			</div>
+			<Kbd className="shrink-0">{keys}</Kbd>
+		</div>
+	);
+}
 
 /** Strip lightweight markdown markers (`**Snatch**`, `` `code` ``, `[text](url)`) for clean single-line picker descriptions. */
 function plainAbout(raw: string | undefined): string {
@@ -312,16 +348,6 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 	const area = useRef<HTMLTextAreaElement>(null);
 	const ghostRef = useRef<HTMLDivElement>(null);
 	const anchor = useComboboxAnchor();
-	// The other action hints need room beyond the footer or, when flipped, above the visible requests.
-	const toolOffset = ({ side, anchor: button }: { side: string; anchor: { height: number } }) => {
-		const input = anchor.current;
-		if (side === "top" && input) {
-			const dock = input.closest('[data-slot="scroll-area-viewport"]') ?? input;
-			return input.getBoundingClientRect().bottom - dock.getBoundingClientRect().top - button.height + 4;
-		}
-		// Clear the input's bottom inset and border, the gap and the 24px footer.
-		return 9 + 4 + 24 + 4;
-	};
 	const trustMark = useRef<HTMLDivElement>(null);
 	const draftGrid = useRef<HTMLDivElement>(null);
 	const [beside, setBeside] = useState(false);
@@ -477,6 +503,14 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 	// page and pushes it under the status bar: there the owner taps into the input when they write.
 	const touch = useMediaQuery("(pointer: coarse)");
 	const newlineByDefault = enterInsertsNewline(touch, store.platform);
+	const mac = macKeys(store.platform);
+	const canHover = useCanHover();
+	const [composerFocused, setComposerFocused] = useState(false);
+	const [sendHovered, setSendHovered] = useState(false);
+	const [sendHoverOpen, setSendHoverOpen] = useState(false);
+	const [heldMode, setHeldMode] = useState<"queue" | "btw" | null>(null);
+	const holdTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const holdSuppressed = useRef(false);
 	const autoFocusing = useRef(false);
 	useEffect(() => {
 		if (!touch && store.active === tab) {
@@ -1079,7 +1113,103 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 	};
 	const disconnected = store.opened && !store.connected;
 	const sendPaused = Boolean(store.connectionNotice);
-	const send = async (whenBusy: "steer" | "queue") => {
+	const canQueue = tab.busy;
+	const canBtw = !isPeer && tab.kind === "chat" && !tab.draftSetup;
+	const typedBtw = canBtw && /^\s*\/btw(?:\s|$)/i.test(text);
+	const sendDisabled = tab.starting || !hasMessage || sendPaused;
+	const showingSend = !((tab.busy || tab.isQueued) && !hasMessage);
+	const sendMode: SendMode = sendDisabled
+		? "send"
+		: heldMode === "queue" && canQueue
+			? "queue"
+			: (heldMode === "btw" || typedBtw) && canBtw
+				? "btw"
+				: "send";
+	const liveModifierOpen = !sendDisabled && showingSend && ((heldMode === "queue" && canQueue) || (heldMode === "btw" && canBtw));
+	const sendCardOpen = liveModifierOpen || (canHover && sendHoverOpen);
+
+	// Track held modifier keys (`⌥` for Queue while busy, `⌘`/`Ctrl` for `/btw`) so the Send button
+	// shifts color/icon and pops its confirmation card without flickering on quick `⌘C`/`⌥⌫` chords.
+	useEffect(() => {
+		const clear = () => {
+			clearTimeout(holdTimer.current);
+			holdTimer.current = undefined;
+			setHeldMode(null);
+		};
+		const active = showingSend && !sendDisabled && (composerFocused || sendHovered) && (canQueue || canBtw);
+		if (!active) {
+			holdSuppressed.current = false;
+			clear();
+			return;
+		}
+		const targetFor = (e: ModifierState): "queue" | "btw" | null => {
+			if (canQueue && isQueueModifier(e, mac, newlineByDefault)) return "queue";
+			if (canBtw && isBtwModifier(e, mac, newlineByDefault)) return "btw";
+			return null;
+		};
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Enter") return;
+			const isModKey = e.key === "Alt" || e.key === "Meta" || e.key === "Control" || e.key === "Shift";
+			if (!isModKey) {
+				// Any shortcut combo (`⌘C`, `⌘V`, `⌥⌫`, `⌥←`) suppresses the preview until modifiers release.
+				if (e.altKey || e.metaKey || e.ctrlKey) {
+					holdSuppressed.current = true;
+					clear();
+				}
+				return;
+			}
+			if (holdSuppressed.current || e.repeat) return;
+			const next = targetFor(e);
+			if (!next) {
+				clear();
+				return;
+			}
+			clearTimeout(holdTimer.current);
+			const delay = sendHovered ? 0 : next === "queue" ? QUEUE_HOLD_MS : BTW_HOLD_MS;
+			if (delay === 0) {
+				holdTimer.current = undefined;
+				setHeldMode(next);
+			} else {
+				holdTimer.current = setTimeout(() => {
+					holdTimer.current = undefined;
+					if (!holdSuppressed.current) setHeldMode(next);
+				}, delay);
+			}
+		};
+		const onKeyUp = (e: KeyboardEvent) => {
+			if (!e.altKey && !e.metaKey && !e.ctrlKey) holdSuppressed.current = false;
+			const next = targetFor(e);
+			if (!next) clear();
+			else if (!holdSuppressed.current) setHeldMode(next);
+		};
+		const onHide = () => {
+			if (document.visibilityState === "hidden") {
+				holdSuppressed.current = false;
+				clear();
+			}
+		};
+		const onBlur = () => {
+			holdSuppressed.current = false;
+			clear();
+		};
+		window.addEventListener("keydown", onKeyDown, true);
+		window.addEventListener("keyup", onKeyUp, true);
+		window.addEventListener("blur", onBlur);
+		document.addEventListener("visibilitychange", onHide);
+		return () => {
+			clearTimeout(holdTimer.current);
+			holdTimer.current = undefined;
+			window.removeEventListener("keydown", onKeyDown, true);
+			window.removeEventListener("keyup", onKeyUp, true);
+			window.removeEventListener("blur", onBlur);
+			document.removeEventListener("visibilitychange", onHide);
+		};
+	}, [tab, showingSend, sendDisabled, composerFocused, sendHovered, canQueue, canBtw, mac, newlineByDefault]);
+
+	const send = async (whenBusy: "steer" | "queue" | "btw") => {
+		clearTimeout(holdTimer.current);
+		holdTimer.current = undefined;
+		setHeldMode(null);
 		if (tab.starting || !hasMessage) return;
 		if (disconnected) {
 			store.revealReconnecting();
@@ -1097,6 +1227,13 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			set("");
 			return store.flash("Paste the key into the card above. Text typed here is not saved.", "warn", 7000);
 		}
+		if (whenBusy === "btw" && canBtw) {
+			const question = value.replace(/^\/btw\b\s*/i, "").trim();
+			if (!question) return store.flash("Type a question to ask /btw.");
+			tab.inputs.push(value.startsWith("/btw") ? value : `/btw ${value}`);
+			set("");
+			return store.askBtw(tab, question);
+		}
 		if (isSkillSubmenu(value)) {
 			// An unfinished `/skill:` or `/skill:<pack>:`: open its sub-menu instead of discarding what was typed.
 			if (area.current) void suggest(text, area.current.selectionStart ?? text.length);
@@ -1110,7 +1247,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		// The card above takes what is typed (pine's own step in "Onboarding" before a model answers): it does
 		// not wait behind the work, and is the card's. An agent's questions take nothing: what is typed is a message.
 		if (value && above?.type?.(value)) return set("");
-		await store.submit(tab, value, whenBusy);
+		await store.submit(tab, value, whenBusy === "queue" ? "queue" : "steer");
 	};
 
 	const onKey = (e: ListKeyEvent) => {
@@ -1130,7 +1267,8 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		// highlight, pick it (`take`) and close the list. Everything else is the composer's.
 		// The list highlights its first line by itself, a moment after it shows: a Tab in that moment takes that line too.
 		const s = currentItem(highlighted.current) ?? (e.key === "Tab" ? items.find((x) => !x.disabled) : undefined);
-		if (items.length && s && !e.altKey) {
+		const altOrBtwMod = e.altKey || isBtwModifier(e, mac, newlineByDefault);
+		if (items.length && s && !altOrBtwMod) {
 			if (e.key === "Tab" && !e.shiftKey) {
 				e.preventBaseUIHandler();
 				e.preventDefault();
@@ -1174,6 +1312,11 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		if (e.code === "KeyS" && e.shiftKey && (e.metaKey || e.ctrlKey) && !e.altKey) {
 			e.preventDefault();
 			return stash();
+		}
+		if (e.key === "Enter" && isBtwModifier(e, mac, newlineByDefault)) {
+			e.preventDefault();
+			if (e.repeat) return;
+			return void send(canBtw ? "btw" : "steer");
 		}
 		if (submitsOnEnter(e, newlineByDefault)) {
 			e.preventDefault();
@@ -1314,7 +1457,13 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 				data-drop={dropState || undefined}
 				className={cn("@container/bar relative flex flex-col gap-2", draggedReferences().length > 0 && "z-30")}
 				onPointerDownCapture={() => tab.preview && store.keepTab(tab)}
-				onFocusCapture={() => !autoFocusing.current && tab.preview && store.keepTab(tab)}
+				onFocusCapture={() => {
+					setComposerFocused(true);
+					if (!autoFocusing.current && tab.preview) store.keepTab(tab);
+				}}
+				onBlurCapture={(e) => {
+					if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setComposerFocused(false);
+				}}
 				onDragOver={(e) => {
 					if (draggedReferences().length) {
 						e.preventDefault();
@@ -1743,9 +1892,8 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 								>
 									<PlusIcon />
 								</TooltipTrigger>
-								{/* Keep the hint between the controls, clear of both the draft and the footer. */}
-								<TooltipContent side="right" sideOffset={() => trustMark.current ? trustMark.current.offsetWidth + 12 : 4}>
-									{tainted ? "Attach" : "Attach or drop files"}
+								<TooltipContent side="top" align="start">
+									Attach or drop files
 								</TooltipContent>
 							</HoverTooltip>
 							{!isPeer && tab.kind === "chat" && !untrusted ? <ComposerShareButton tab={tab} /> : null}
@@ -1809,19 +1957,19 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 										<ArrowRightToLineIcon data-icon="inline-start" />
 										Tab
 									</TooltipTrigger>
-									<TooltipContent side="bottom" sideOffset={toolOffset}>
+									<TooltipContent side="top">
 										{ghost.source === "reply" && !text ? "Use suggested reply" : "Accept suggestion"}
 									</TooltipContent>
 								</HoverTooltip>
 							) : null}
 							<HoverTooltip>
 								<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7 aria-disabled:opacity-50" onClick={stash} aria-disabled={!tab.drafted || undefined} aria-label="Stash the message to bring it back later" />}><ArchiveIcon /></TooltipTrigger>
-								<TooltipContent side="bottom" sideOffset={toolOffset}>
+								<TooltipContent side="top">
 									Stash the message to bring it back later
 									<Kbd>{shortcut("⇧⌘S")}</Kbd>
 								</TooltipContent>
 							</HoverTooltip>
-							<ReadAloudComposerButton tab={tab} toolOffset={toolOffset} />
+							<ReadAloudComposerButton tab={tab} />
 							{supportsSpeech(store.platform) ? (
 								<HoverTooltip>
 									<TooltipTrigger
@@ -1844,7 +1992,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 									>
 										{voice !== "off" ? <DictationMicBars active={voice === "listening"} stopOnHover={dictateMode === "tap"} /> : <MicIcon />}
 									</TooltipTrigger>
-									<TooltipContent side="bottom" sideOffset={toolOffset}>
+									<TooltipContent side="top">
 										{voice === "off" ? "Tap to dictate, or hold to talk" : dictateMode === "ptt" ? "Release to stop" : "Stop listening"}
 										{voice === "off" ? <Kbd>{shortcut("⌃R")}</Kbd> : null}
 									</TooltipContent>
@@ -1853,51 +2001,119 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 							{(tab.busy || tab.isQueued) && !hasMessage ? (
 								<HoverTooltip>
 									<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="destructive" className="rounded-full @max-sm/bar:size-7" onClick={() => void store.stop(tab)} data-action="stop" aria-label={tab.busy ? "Stop" : "Cancel queued"} />}><SquareIcon /></TooltipTrigger>
-									<TooltipContent side="bottom" sideOffset={toolOffset}>
+									<TooltipContent side="top">
 										{tab.busy ? "Stop" : "Cancel queued"}
 										<Kbd>esc</Kbd>
 									</TooltipContent>
 								</HoverTooltip>
 							) : (
-								<HoverTooltip>
+								<HoverCard open={sendCardOpen} onOpenChange={(next) => setSendHoverOpen(canHover ? next : false)}>
 									{/* Said as disabled, not disabled: a disabled button inside an InputGroup dims the whole
 									    composer (`has-disabled:`). With nothing to send, `send` does nothing. */}
-									<TooltipTrigger
+									<HoverCardTrigger
+										delay={250}
+										closeDelay={80}
 										render={
 											<InputGroupButton
 												size="icon-sm"
 												variant="default"
 												className="rounded-full @max-sm/bar:size-7 aria-disabled:opacity-50"
-												onClick={() => void send("steer")}
+												onMouseEnter={() => setSendHovered(true)}
+												onMouseLeave={() => setSendHovered(false)}
+												onClick={(e) => {
+													const mode =
+														canQueue && (e.altKey || sendMode === "queue")
+															? "queue"
+															: canBtw && (isBtwModifier(e, mac, newlineByDefault) || sendMode === "btw")
+																? "btw"
+																: "steer";
+													void send(mode);
+												}}
 												data-action="send"
-												aria-disabled={tab.starting || !hasMessage || sendPaused || undefined}
-												aria-label={tab.starting ? "Starting conversation…" : sendPaused ? "Waiting to reconnect…" : tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
+												data-send-mode={sendMode !== "send" ? sendMode : undefined}
+												aria-disabled={sendDisabled || undefined}
+												aria-label={
+													tab.starting
+														? "Starting conversation…"
+														: sendPaused
+															? "Waiting to reconnect…"
+															: sendMode === "queue"
+																? `Queue until the agent finishes (${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")})`
+																: sendMode === "btw"
+																	? `Side question (/btw) (${shortcut(typedBtw ? (newlineByDefault ? "⌘↩" : "↩") : newlineByDefault ? "⇧⌘↩" : "⌘↩")})`
+																	: tab.busy
+																		? `Send now while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues${canBtw ? ` · ${shortcut(newlineByDefault ? "⇧⌘↩" : "⌘↩")} side question` : ""}`
+																		: `Send${canBtw ? ` · ${shortcut(newlineByDefault ? "⇧⌘↩" : "⌘↩")} side question` : ""}`
+												}
 											/>
 										}
 									>
-										{tab.starting ? <Spinner /> : <ArrowUpIcon />}
-									</TooltipTrigger>
-									<TooltipContent side="bottom" sideOffset={toolOffset}>
-										{tab.starting ? (
-											"Starting conversation…"
-										) : sendPaused ? (
-											"Waiting to reconnect…"
-										) : (
-											<>
-												{tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
-												<Kbd>{shortcut(newlineByDefault ? "⌘↩" : "↩")}</Kbd>
-											</>
+										{tab.starting ? <Spinner /> : sendMode === "queue" ? <ListEndIcon /> : sendMode === "btw" ? <ArrowUpRightIcon /> : <ArrowUpIcon />}
+									</HoverCardTrigger>
+									<HoverCardContent
+										side="top"
+										align="end"
+										alignOffset={0}
+										sideOffset={8}
+										className={cn(
+											"pointer-events-none w-auto text-xs",
+											tab.starting || sendPaused ? "px-2.5 py-1.5" : "min-w-56 max-w-80",
 										)}
-									</TooltipContent>
-								</HoverTooltip>
+									>
+										{tab.starting ? (
+											<span className="text-muted-foreground">Starting conversation…</span>
+										) : sendPaused ? (
+											<span className="text-muted-foreground">Waiting to reconnect…</span>
+										) : liveModifierOpen && sendMode === "queue" ? (
+											<SendHintRow
+												dot="bg-warn"
+												title="Queue"
+												about="Hold until the agent finishes"
+												keys={shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")}
+											/>
+										) : (liveModifierOpen || typedBtw) && sendMode === "btw" ? (
+											<SendHintRow
+												dot="bg-merged"
+												title="Side question"
+												code="/btw"
+												about="Quick answer, no history or pause"
+												keys={shortcut(typedBtw && !liveModifierOpen ? (newlineByDefault ? "⌘↩" : "↩") : newlineByDefault ? "⇧⌘↩" : "⌘↩")}
+											/>
+										) : (
+											<div className="flex flex-col gap-2">
+												<SendHintRow
+													dot="bg-primary"
+													title={tab.busy ? "Send now" : "Send"}
+													about={tab.busy ? "Steer the agent at its next step" : "Send to the agent"}
+													keys={shortcut(newlineByDefault ? "⌘↩" : "↩")}
+												/>
+												{tab.busy ? (
+													<SendHintRow
+														dot="bg-warn"
+														title="Queue"
+														about="Hold until the agent finishes"
+														keys={shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")}
+													/>
+												) : null}
+												{canBtw ? (
+													<SendHintRow
+														dot="bg-merged"
+														title="Side question"
+														code="/btw"
+														about="Quick answer, no history or pause"
+														keys={shortcut(newlineByDefault ? "⇧⌘↩" : "⌘↩")}
+													/>
+												) : null}
+											</div>
+										)}
+									</HoverCardContent>
+								</HoverCard>
 							)}
 						</div>
 					</InputGroupAddon>
 				</InputGroup>
 			</div>
-			<FooterTipOffset.Provider value={({ side }) => side === "top" && anchor.current ? anchor.current.offsetHeight + 8 : 4}>
-				<ComposerFooterBar tab={tab} />
-			</FooterTipOffset.Provider>
+			<ComposerFooterBar tab={tab} />
 			<input ref={picker} type="file" multiple hidden onChange={(e) => (void attach(tab, [...(e.target.files ?? [])]), (e.target.value = ""))} />
 			{lightboxSlides.length > 0 ? (
 				<LightboxDialog

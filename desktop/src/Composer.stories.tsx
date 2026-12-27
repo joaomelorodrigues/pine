@@ -7,9 +7,10 @@ const samplePreview = (label: string, accent: string) =>
 
 // The message box as a conversation shows it, without a daemon: what the agent runs on reads
 // "model" and "auto" here, as for an agent the app does not know yet.
-function Box({ draft = "", files = false, images = false, quotes = false, references = false, replying = false, outside = false, paused = false, swarm = false, stashed = false, skillHints = false, history = [], suggestedReply }: { draft?: string; files?: boolean; images?: boolean; quotes?: boolean; references?: boolean; replying?: boolean; outside?: boolean; paused?: boolean; swarm?: boolean; stashed?: boolean; skillHints?: boolean; history?: string[]; suggestedReply?: string }) {
+function Box({ draft = "", busy = false, files = false, images = false, quotes = false, references = false, replying = false, outside = false, paused = false, swarm = false, stashed = false, skillHints = false, history = [], suggestedReply }: { draft?: string; busy?: boolean; files?: boolean; images?: boolean; quotes?: boolean; references?: boolean; replying?: boolean; outside?: boolean; paused?: boolean; swarm?: boolean; stashed?: boolean; skillHints?: boolean; history?: string[]; suggestedReply?: string }) {
 	const tab = new Tab("chat", "main", "main");
 	tab.draft = draft;
+	if (busy) tab.running.add(1);
 	if (suggestedReply) tab.suggestedReply = suggestedReply;
 	if (history.length) tab.inputs.push(...history);
 	if (skillHints) {
@@ -64,6 +65,18 @@ export const Empty: Story = { args: {} };
 /** A message being written, with files attached, in a conversation that has read outside content. */
 export const Written: Story = {
 	args: { draft: "Sum up the invoice and say what is missing from @notes.md", files: true, outside: true },
+	decorators: [(Story) => <div className="flex min-h-[calc(100dvh-2rem)] flex-col justify-end"><Story /></div>],
+};
+
+/** Agent working with a drafted message: hold ⌥ to preview Queue, hold ⌘ (or Ctrl) to preview /btw, or hover Send. */
+export const BusyDraft: Story = {
+	args: { busy: true, draft: "Check the failing snapshot in Composer.tsx" },
+	decorators: [(Story) => <div className="flex min-h-[calc(100dvh-2rem)] flex-col justify-end"><Story /></div>],
+};
+
+/** Explicit `/btw` draft shifts the Send button to the violet side-question state automatically. */
+export const BtwDraft: Story = {
+	args: { busy: true, draft: "/btw Which file resolves the theme colors?" },
 	decorators: [(Story) => <div className="flex min-h-[calc(100dvh-2rem)] flex-col justify-end"><Story /></div>],
 };
 

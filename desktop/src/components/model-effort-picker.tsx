@@ -37,7 +37,7 @@ export function FooterTooltip({ menuOpen, tip, children }: { menuOpen: boolean; 
 			returning.current = false;
 		}}>
 			{children}
-			<TooltipContent side="bottom" sideOffset={offset}>{tip}</TooltipContent>
+			<TooltipContent side="top" sideOffset={offset}>{tip}</TooltipContent>
 		</HoverTooltip>
 	);
 }

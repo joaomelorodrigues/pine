@@ -1,5 +1,5 @@
 import { ArrowUpRightIcon, SquareIcon, Volume2Icon } from "lucide-react";
-import { type ComponentProps, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { InlineSoundBars } from "@/components/inline-meter";
@@ -28,13 +28,7 @@ export function ReadAloudInlineBars({ loading = false, stopOnHover = true, class
 }
 
 /** Continuous Read Aloud toggle in `Composer` beside `Mic` (exclusive to one conversation across tabs & windows). */
-export function ReadAloudComposerButton({
-	tab,
-	toolOffset,
-}: {
-	tab: Tab;
-	toolOffset?: ComponentProps<typeof TooltipContent>["sideOffset"];
-}) {
+export function ReadAloudComposerButton({ tab }: { tab: Tab }) {
 	const snap = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
 	if (!supportsSpeech(store.platform) || (tab.kind !== "chat" && tab.kind !== "peer-chat")) return null;
 	const on = snap.continuousTab === tab;
@@ -152,7 +146,7 @@ export function ReadAloudComposerButton({
 			>
 				{speaking ? <ReadAloudInlineBars loading={snap.speakingPhase === "loading"} /> : <Volume2Icon />}
 			</TooltipTrigger>
-			<TooltipContent side="bottom" sideOffset={toolOffset}>
+			<TooltipContent side="top">
 				{label}
 			</TooltipContent>
 		</HoverTooltip>

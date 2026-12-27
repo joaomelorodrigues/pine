@@ -2241,6 +2241,7 @@ function Help({ close }: { close: () => void }) {
 	const keys: Array<[string, string]> = [
 		["↩", "Send. If the agent is working, it reads the message at the next step"],
 		["⌥↩", "Send, but hold the message until the agent is done"],
+		["⌘↩", "Ask a quick side question (/btw) without interrupting or saving to history"],
 		["⇧↩", "New line"],
 		["↑ ↓", "Earlier messages, while the message box is empty"],
 		["esc", "Stop what the agent is doing"],

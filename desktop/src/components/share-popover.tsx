@@ -470,7 +470,7 @@ export function ComposerShareButton({ tab }: { tab: Tab }) {
 		<Popover open={open} onOpenChange={setOpen}>
 			<HoverTooltip>
 				<TooltipTrigger render={<PopoverTrigger render={trigger} />} />
-				<TooltipContent side="bottom">Share this chat</TooltipContent>
+				<TooltipContent side="top">Share this chat</TooltipContent>
 			</HoverTooltip>
 			<PopoverContent side="top" align="start" className="w-80 p-0">
 				<ShareCreateBody

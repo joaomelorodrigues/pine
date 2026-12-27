@@ -203,6 +203,7 @@
 	--color-add: var(--add);
 	--color-del: var(--del);
 	--color-merged: var(--merged);
+	--color-on-merged: var(--on-merged);
 	--color-code-tag: var(--code-tag);
 	--radius-sm: calc(var(--radius) * 0.6);
 	--radius-md: calc(var(--radius) * 0.8);
@@ -230,6 +231,7 @@
 	--positive-shift: var(--foreground);
 	--danger-ink: color-mix(in srgb, var(--bad) 75%, white);
 	--on-warn: var(--bg);
+	--on-merged: var(--bg);
 	--warn-ink: var(--warn);
 	/* Transcript Find highlights keep the theme's warn hue while lifting chroma so pale pastel yellows
 	   (like pmndre's #fffac2 over #1b1e28) stay luminous gold instead of cancelling into gray, and dark
@@ -1224,6 +1226,22 @@ button.group\/tile:enabled:active > [data-slot="card"],
 		background-color: transparent;
 		box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent);
 	}
+}
+
+.group\/button:not(.text-destructive)[data-action="send"][data-send-mode="queue"] {
+	--action-hover: color-mix(in srgb, var(--warn) 88%, var(--on-warn));
+	--action-press: color-mix(in srgb, var(--warn) 78%, var(--on-warn));
+	background-color: var(--warn);
+	color: var(--on-warn);
+	border-color: transparent;
+}
+
+.group\/button:not(.text-destructive)[data-action="send"][data-send-mode="btw"] {
+	--action-hover: color-mix(in srgb, var(--merged) 88%, var(--on-merged));
+	--action-press: color-mix(in srgb, var(--merged) 78%, var(--on-merged));
+	background-color: var(--merged);
+	color: var(--on-merged);
+	border-color: transparent;
 }
 
 /* Colored sidebar collapsibles (folders, zones, agent sections): no box, border, or
