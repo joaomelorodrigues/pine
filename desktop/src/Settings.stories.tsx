@@ -5,7 +5,7 @@ import { store } from "./model.ts";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { SettingsDialog } from "./settings-parts.tsx";
-import { NewRoute, NewSchedule, Routes, Schedules, Settings, SettingsItem, ThemePicker, ThingDialog } from "./Settings.tsx";
+import { AgentExportTab, ImportAgentTab, NewRoute, NewSchedule, Routes, Schedules, Settings, SettingsItem, ThemePicker, ThingDialog } from "./Settings.tsx";
 import { THEMES } from "../.storybook/themes.ts";
 import type { ThemeEntry } from "./theme.ts";
 
@@ -545,6 +545,124 @@ window.pine.prefs = async (change) => ({ ...store.prefs, ...change });
 // `pine` for a terminal, as General asks about it on this computer: not set up. (Without this the stand-in's answer
 // is a function and no promise, and the page of every story with a local machine throws.)
 window.pine.command = async () => ({ state: "none", text: "" });
+
+/** Export agent tab: configure format, version, workspace files, fine-grained skills/MCP/automations, and live required env vars. */
+export const ExportAgent: Story = {
+	args: { section: "agents" },
+	beforeEach: () => {
+		const prev = window.pine.call;
+		window.pine.call = async (method, url, body) => {
+			if (method === "GET" && url === "/agents/pine-social/export") {
+				return {
+					ok: true,
+					status: 200,
+					data: {
+						agentId: "pine-social",
+						filename: "pine-social.pine-agent.zip",
+						description: "Publishes release reels and announcements.",
+						workspaceFiles: [
+							{ name: "AGENTS.md", exists: true, bytes: 3480, required: true, defaultIncluded: true },
+							{ name: "SOUL.md", exists: true, bytes: 1840, required: false, defaultIncluded: true },
+							{ name: "TOOLS.md", exists: true, bytes: 920, required: false, defaultIncluded: true },
+							{ name: "MEMORY.md", exists: true, bytes: 4300, required: false, defaultIncluded: false },
+						],
+						skills: ["pr-reel", "release-notes"],
+						mcpServers: [
+							{ name: "github", requiredEnv: ["GITHUB_TOKEN"] },
+							{ name: "linear", requiredEnv: ["LINEAR_API_KEY"] },
+						],
+						automations: [
+							{ kind: "source", name: "pr-merged", requiredEnv: [] },
+							{ kind: "route", name: "reel-trigger", requiredEnv: [] },
+							{ kind: "schedule", name: "weekly-recap", requiredEnv: ["X_API_TOKEN"] },
+						],
+						defaults: {
+							model: "anthropic/claude-sonnet",
+							mode: "auto",
+							thinking: "medium",
+							toolCount: 8,
+						},
+					},
+				};
+			}
+			return prev(method, url, body);
+		};
+		return () => void (window.pine.call = prev);
+	},
+	render: () => (
+		<div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-4">
+			<AgentExportTab agent={{ id: "pine-social" }} />
+		</div>
+	),
+	play: async ({ userEvent }) => {
+		const body = within(document.body);
+		const toolsCheckbox = await body.findByLabelText("TOOLS.md");
+		const memoryCheckbox = await body.findByLabelText("MEMORY.md");
+		await expect(toolsCheckbox).toHaveAttribute("aria-checked", "true");
+		await expect(memoryCheckbox).toHaveAttribute("aria-checked", "false");
+		await expect(body.getByText("LINEAR_API_KEY")).toBeInTheDocument();
+		await userEvent.click(body.getByLabelText("linear"));
+		await waitFor(async () => {
+			await expect(body.queryByText("LINEAR_API_KEY")).toBeNull();
+		});
+		await userEvent.click(memoryCheckbox);
+		await expect(document.body.querySelector("[data-find=agent-export-memory-warning]")).not.toBeNull();
+		await userEvent.type(body.getByLabelText(/Extra workspace files/i), "templates/brief.md");
+		await userEvent.click(body.getByRole("button", { name: "Add" }));
+		await expect(body.getByText("templates/brief.md")).toBeInTheDocument();
+		await expect(body.getByRole("button", { name: /Export \.zip/i })).toBeInTheDocument();
+	},
+};
+
+/** Import agent tab: paste a bundle source, preview skills, MCP servers, disabled automations, and missing .env variables inline. */
+export const ImportAgent: Story = {
+	args: { section: "agents" },
+	beforeEach: () => {
+		const prev = window.pine.call;
+		window.pine.call = async (method, url, body) => {
+			if (method === "POST" && url === "/agents/import") {
+				const req = (body ?? {}) as { id?: string; dryRun?: boolean; env?: Record<string, string> };
+				const disabled = { sources: ["release-feed"], routes: ["notify-release"], schedules: ["weekly-digest"] };
+				const missingEnv = req.env?.R2_API_KEY ? [] : ["R2_API_KEY"];
+				return {
+					ok: true,
+					status: 200,
+					data: {
+						id: req.id || "pine-social",
+						description: "Publishes release reels and announcements.",
+						version: "1.0.0",
+						workspace: "/Users/owner/.pine/agents/pine-social/workspace",
+						skills: ["pr-reel", "release-notes"],
+						mcpServers: ["github", "r2-upload"],
+						requiredEnv: ["GITHUB_TOKEN", "R2_API_KEY"],
+						missingEnv,
+						automations: disabled,
+						disabledItems: disabled,
+						dryRun: req.dryRun === true,
+					},
+				};
+			}
+			return prev(method, url, body);
+		};
+		return () => void (window.pine.call = prev);
+	},
+	render: () => (
+		<div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-4">
+			<ImportAgentTab imported={fn()} />
+		</div>
+	),
+	play: async ({ userEvent }) => {
+		const body = within(document.body);
+		await userEvent.type(await body.findByLabelText("Source"), "https://github.com/pmndre/pine-social-bundle");
+		await userEvent.click(body.getByRole("button", { name: "Preview bundle" }));
+		await waitFor(async () => {
+			await expect(document.body.querySelector("[data-find=agent-import-preview]")).not.toBeNull();
+		});
+		const secretInput = await body.findByLabelText("R2_API_KEY");
+		await expect(secretInput).toHaveAttribute("type", "password");
+		await expect(body.getByRole("button", { name: "Import pine-social" })).toBeInTheDocument();
+	},
+};
 
 /** The theme picker of General: pine's themes, pmndre in force, and a file in the folder that is not a theme. */
 export const Theme: Story = {

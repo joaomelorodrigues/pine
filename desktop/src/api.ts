@@ -423,7 +423,7 @@ export interface Approval {
 	remember?: string;
 	holds?: string;
 	persist?: { action: string; target: string; label: string };
-	inputs?: Array<{ name: string; label: string; secret?: boolean }>;
+	inputs?: Array<{ name: string; label: string; secret?: boolean; optional?: boolean }>;
 	choices?: string[];
 }
 
@@ -622,6 +622,92 @@ export interface Setting {
 	labels?: Record<string, string>;
 	now: string;
 	live: boolean;
+}
+
+export interface AgentImportAutomations {
+	sources: string[];
+	routes: string[];
+	schedules: string[];
+}
+
+export interface AgentImportResult {
+	id: string;
+	description?: string;
+	version?: string;
+	workspace: string;
+	skills: string[];
+	mcpServers: string[];
+	requiredEnv: string[];
+	missingEnv: string[];
+	automations: AgentImportAutomations;
+	disabledItems: AgentImportAutomations;
+	dryRun: boolean;
+}
+
+export interface AgentExportOptions {
+	include?: string[];
+	includeSoul?: boolean;
+	includeTools?: boolean;
+	includeMemory?: boolean;
+	includeAutomations?: boolean;
+	includeDefaults?: boolean;
+	skills?: string[];
+	mcpServers?: string[];
+	automations?: {
+		sources?: string[];
+		routes?: string[];
+		schedules?: string[];
+	};
+	version?: string;
+}
+
+export interface ExportWorkspaceFileInfo {
+	name: "AGENTS.md" | "SOUL.md" | "TOOLS.md" | "MEMORY.md";
+	exists: boolean;
+	bytes: number;
+	required: boolean;
+	defaultIncluded: boolean;
+}
+
+export interface ExportMcpItem {
+	name: string;
+	requiredEnv: string[];
+}
+
+export interface ExportAutomationItem {
+	kind: "source" | "route" | "schedule";
+	name: string;
+	requiredEnv: string[];
+}
+
+export interface AgentExportInventory {
+	agentId: string;
+	filename: string;
+	description?: string;
+	workspaceFiles: ExportWorkspaceFileInfo[];
+	skills: string[];
+	mcpServers: ExportMcpItem[];
+	automations: ExportAutomationItem[];
+	defaults: {
+		model?: string;
+		mode: string;
+		thinking: string;
+		toolCount: number;
+	};
+}
+
+export interface AgentExportPreview {
+	agentId: string;
+	filename: string;
+	description?: string;
+	version: string;
+	skills: string[];
+	mcpServers: string[];
+	workspaceFiles: string[];
+	includedFiles: string[];
+	automations: AgentImportAutomations;
+	requiredEnv: string[];
+	dryRun: true;
 }
 
 export interface AgentDetail {
@@ -1481,6 +1567,12 @@ export const api = {
 	agentDetail: (agent: string, brief = false) => get<AgentDetail>(`${a(agent)}/detail${brief ? "?brief=1" : ""}`),
 	// What it is for is the first paragraph of `instructions` (the daemon's `purposeOf`).
 	createAgent: (body: { id: string; instructions: string; model?: string; tools?: string[] }) => post<{ id: string; workspace: string }>("/agents", body),
+	importAgent: (body: { source: string; id?: string; dryRun?: boolean; env?: Record<string, string> }) => post<AgentImportResult>("/agents/import", body),
+	agentExportInfo: (agent: string) => get<AgentExportInventory>(`${a(agent)}/export`),
+	exportAgentPreview: (agent: string, body: AgentExportOptions = {}) =>
+		post<AgentExportPreview>(`${a(agent)}/export`, { dryRun: true, ...body }),
+	exportAgent: (agent: string, body: AgentExportOptions & { outDir: string }) =>
+		post<{ agentId: string; outDir: string; skills: string[]; mcpServers: string[]; automations: AgentImportAutomations; requiredEnv: string[] }>(`${a(agent)}/export`, { format: "dir", ...body }),
 	updateAgent: (agent: string, change: Record<string, unknown>) => post<{ lines: string[]; warnings: string[] }>(`${a(agent)}/update`, change),
 	setSubscriptionsPaused: (agent: string, paused: boolean) => post<{ subscriptions: number; schedules?: number; subscriptionsPaused: boolean }>(`${a(agent)}/subscriptions`, { paused }),
 	// Another id for an agent: its own address, with the agent's name once more ("rename" is a conversation's).
