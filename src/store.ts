@@ -600,6 +600,16 @@ export class TaskStore {
 		return Number(row?.n ?? 0);
 	}
 
+	/** Timestamp of the previous top-level owner prompt before `beforeTaskId`, if any (used to detect idle gaps for title refresh). */
+	prevOwnerMessageAt(agent: string, session: string, beforeTaskId: number): number | undefined {
+		const row = this.db
+			.prepare(
+				"SELECT COALESCE(finished, created) AS at FROM tasks WHERE agent = ? AND session = ? AND id < ? AND kind = 'prompt' AND depth = 0 AND COALESCE(json_extract(meta, '$.compact'), 0) != 1 ORDER BY id DESC LIMIT 1",
+			)
+			.get(agent, session, beforeTaskId) as { at?: number } | undefined;
+		return typeof row?.at === "number" ? row.at : undefined;
+	}
+
 	/** Owner-written prompts in a conversation (oldest first) with attached file names; excludes model/tool output. */
 	ownerMessages(agent: string, session: string): string[] {
 		const rows = this.db

@@ -1726,26 +1726,13 @@ export class HttpServer {
 					throw new HttpError(409, errText(e));
 				}
 			}
-			// Auto-title suggestions & on-demand title regeneration: owner-only via the control API.
-			if (parts[0] === "agents" && parts[2] === "title" && parts.length === 3) {
+			// On-demand title regeneration: owner-only via the control API.
+			if (parts[0] === "agents" && parts[2] === "title" && parts[3] === "regenerate" && parts.length === 4) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				if (typeof body.session !== "string" || !body.session) throw new HttpError(400, "session: the conversation's name");
 				try {
-					if (body.action === "accept") {
-						const out = this.manager.acceptChatTitle(parts[1], body.session, typeof body.title === "string" ? body.title : undefined);
-						if (body.alwaysAuto === true) {
-							await this.owner.post(["settings"], { key: "defaults.chatTitles", value: "auto" }, () => {});
-						}
-						return send(200, { ...out, chatTitles: this.cfg.defaults.chatTitles });
-					}
-					if (body.action === "dismiss") {
-						return send(200, this.manager.dismissChatTitle(parts[1], body.session));
-					}
-					if (body.action === "regenerate") {
-						res.setTimeout(0);
-						return send(200, await this.manager.regenerateChatTitle(parts[1], body.session, { apply: body.apply === true }));
-					}
-					throw new HttpError(400, 'action: "accept", "dismiss", or "regenerate"');
+					res.setTimeout(0);
+					return send(200, await this.manager.regenerateChatTitle(parts[1], body.session));
 				} catch (e) {
 					if (e instanceof HttpError) throw e;
 					throw new HttpError(400, errText(e));

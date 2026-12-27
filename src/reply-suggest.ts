@@ -19,19 +19,38 @@ const MAX_RAW_TITLE_CHARS = 90;
 const MAX_OPEN_HOLD_CHARS = 260;
 
 export interface StoredTitle {
-	/** Active applied title (empty while only tracking cadence or a pending suggestion). */
+	/** Active applied title (empty while only tracking initial-attempt misses). */
 	text: string;
 	/** How many top-level owner prompts existed when this entry was recorded. */
 	of: number;
-	/** Proposed title awaiting owner approval when `defaults.chatTitles === "ask"`. */
-	pending?: string;
-	/** Recently dismissed or replaced titles to avoid repeating on regenerate. */
+	/** Epoch ms when the title was last applied or checked for a topic-shift refresh. */
+	at?: number;
+	/** Recently replaced titles to avoid repeating on regenerate. */
 	avoid?: string[];
 }
 
-/** Per-turn `<pine-note>` line appended only when a conversation title is due. */
+/** Owner prompts between sparing topic-shift title checks. */
+export const TITLE_REFRESH_MESSAGES = 6;
+/** Idle gap between owner prompts that triggers a sparing topic-shift title check. */
+export const TITLE_REFRESH_IDLE_MS = 30 * 60_000;
+
+export type TitleAction = "initial" | "refresh" | false;
+
+/** Per-turn `<pine-note>` line appended when an unnamed conversation needs its first title. */
 export const CHAT_TITLE_NOTE =
 	"Also end your reply with `<pine-title>2 to 6 word title</pine-title>` naming what this conversation is about as a whole (owner's language, plain text, no quotes or period).";
+
+/** Per-turn `<pine-note>` line appended on sparing refresh checks so the model updates only on a clear topic shift. */
+export function chatTitleRefreshNote(currentTitle: string): string {
+	const safe = currentTitle
+		.replace(/[\p{Cc}\p{Cf}]+/gu, " ")
+		.replace(/[<>]/g, "")
+		.replace(/"/g, "'")
+		.replace(/\s+/g, " ")
+		.trim()
+		.slice(0, MAX_TITLE_CHARS);
+	return `The current conversation title is "${safe}". Only if the conversation has clearly moved to a new subject, end your reply with \`<pine-title>2 to 6 word title</pine-title>\` (owner's language, plain text, no quotes or period); otherwise omit it.`;
+}
 
 const REGENERATE_TITLE_SYSTEM = [
 	"You name conversations. You are given the messages a person wrote in one, oldest first.",
@@ -55,12 +74,20 @@ export function buildRegenerateTitlePrompt(messages: readonly string[], avoid: r
 }
 
 /**
- * Whether an auto-title is due: on the first message, with one retry on the second if nothing was
- * written yet. Once a title was written, proposed or dismissed, none is asked for again: a
- * conversation keeps the name its owner knows it by until they rename it or regenerate the title.
+ * Whether an auto-title should be requested on this turn:
+ * - `"initial"`: never asked yet, or at most one retry when the first ask omitted `<pine-title>`.
+ * - `"refresh"`: already titled, and either 6+ owner prompts have passed since the last check or
+ *   the owner returned after at least 30 minutes idle.
+ * - `false`: keep the current title as is.
  */
-export const titleDue = (messages: number, was?: StoredTitle): boolean =>
-	messages > 0 && (!was || (!was.text && !was.pending && !was.avoid?.length && messages < 2));
+export function titleCheck(messages: number, was?: StoredTitle, opts?: { idleMs?: number }): TitleAction {
+	if (messages <= 0) return false;
+	if (!was) return "initial";
+	if (!was.text) return !was.avoid?.length && messages <= (was.of || 1) + 1 ? "initial" : false;
+	if (messages - was.of >= TITLE_REFRESH_MESSAGES) return "refresh";
+	if (opts?.idleMs !== undefined && opts.idleMs >= TITLE_REFRESH_IDLE_MS) return "refresh";
+	return false;
+}
 
 const TRIVIAL_GREETING =
 	/^(?:hi|hey|hello|yo|sup|hiya|howdy|heya|hola|bonjour|salut|coucou|hallo|moin|servus|oi|ol[aá]|ciao|aloha|ping|test|testing|ok|okay|k|yes|no|yep|nope|sure|thanks|thank you|thx|ty|cool|nice|great|good (?:morning|afternoon|evening|night)|(?:hi|hey|hello) (?:there|pine|again|everyone)|how are you|what'?s up|are you there|guten (?:morgen|tag|abend)|bom dia|boa (?:tarde|noite)|buenos d[ií]as|buenas (?:tardes|noches)|你好|您好|早上好|晚上好|こんにちは|こんばんは|おはよう|안녕하세요)[!?.…,\s]*$/iu;
@@ -69,7 +96,7 @@ const CJK_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Scri
 /**
  * Whether an owner prompt carries enough subject matter to ask for a conversation title.
  * Short greetings and single-word check-ins defer titling until a real topic arrives, so
- * conversations don't burn their one-shot title on "Greeting" or pester with a toast after "hi".
+ * conversations don't burn their title on "Greeting" or refresh on "ok" / "thanks".
  */
 export function hasTitleSubstance(text: string, hasAttachments = false): boolean {
 	if (hasAttachments) return true;

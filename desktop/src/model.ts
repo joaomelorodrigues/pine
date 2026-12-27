@@ -196,12 +196,6 @@ const uid = () => ids++;
 
 export type Tone = "muted" | "warn" | "bad" | "good" | "accent";
 
-export interface TitleSuggestion {
-	agent: string;
-	session: string;
-	title: string;
-}
-
 export type Part =
 	| { p: "tool"; key: string; tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; preview?: string; depth: number }
 	| { p: "thought"; text: string; done: boolean; ms?: number; speed?: string; startedAt: number }
@@ -1022,10 +1016,8 @@ export class Store extends Model {
 	toolCalls: ToolCallsMode = "standard";
 	/** Whether ghost follow-up reply suggestions are enabled (`defaults.replySuggestions`). */
 	replySuggestions = true;
-	/** How conversation titles are generated (`defaults.chatTitles`: "ask" | "auto" | "off"). */
-	chatTitles: "ask" | "auto" | "off" = "ask";
-	/** Pending auto-title suggestions waiting for owner confirmation (`agent:session` -> proposal). */
-	titleSuggestions = new Map<string, TitleSuggestion>();
+	/** Whether unnamed owner conversations are auto-titled (`defaults.chatTitles`). */
+	chatTitles = true;
 	/** Embedded Electron browser audio/mute state per conversation (`"agent:session"`), local pine only. */
 	browserAudio: BrowserAudioMap = {};
 	platform = "darwin";
@@ -3004,7 +2996,6 @@ export class Store extends Model {
 		this.said = [];
 		this.titles = new Map();
 		this.titledTabs.clear();
-		this.titleSuggestions = new Map();
 		this.ephemeralMeta.clear();
 		this.titled = false;
 		this.themesRead = false;
@@ -3446,7 +3437,7 @@ export class Store extends Model {
 		const replyNow = list.find((s) => s.key === "defaults.replySuggestions")?.now;
 		const replySuggestions = replyNow !== "false";
 		const titlesNow = list.find((s) => s.key === "defaults.chatTitles")?.now;
-		const chatTitles = titlesNow === "auto" || titlesNow === "off" ? titlesNow : "ask";
+		const chatTitles = titlesNow !== "false" && titlesNow !== "off";
 		if (mode === this.toolCalls && replySuggestions === this.replySuggestions && chatTitles === this.chatTitles) return;
 		this.toolCalls = mode;
 		this.replySuggestions = replySuggestions;
@@ -10029,19 +10020,10 @@ export class Store extends Model {
 				if (!had || list) this.conversations.set(id, list ?? []);
 				if (list) {
 					// A conversation with nothing said yet is not in the list: its pin, kept by the daemon, stays as it was.
-					const seenPending = new Set<string>();
 					for (const c of list) {
 						const key = `${id}:${c.session}`;
 						if (c.pinned) this.pins.add(key);
 						else this.pins.delete(key);
-						if (c.pendingTitle) {
-							seenPending.add(key);
-							this.titleSuggestions.set(key, { agent: id, session: c.session, title: c.pendingTitle });
-						}
-					}
-					const prefix = `${id}:`;
-					for (const key of [...this.titleSuggestions.keys()]) {
-						if (key.startsWith(prefix) && !seenPending.has(key)) this.titleSuggestions.delete(key);
 					}
 					// Older daemons omitted `topic` on /sessions; fall back to `refreshSaid` only when needed.
 					if (!this.titled && list.some((c) => c.tasks > 0 && !c.name && !c.topic && !c.session.endsWith("~u") && !c.session.startsWith("_t"))) void this.refreshSaid();
@@ -11586,7 +11568,6 @@ export class Store extends Model {
 			this.archived = new Map(this.archived);
 		}
 		if (this.selected.delete(fromKey)) this.selected.add(toKey);
-		this.titleSuggestions.delete(fromKey);
 	}
 
 	async rename(agent: string, session: string, to: string): Promise<string | undefined> {
@@ -11595,8 +11576,7 @@ export class Store extends Model {
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === agent && t.session === session) ((t.session = done.session), t.touch());
 		this.navHistory.renameSession(agent, session, done.session);
 		const list = this.conversations.get(agent);
-		if (list) this.conversations.set(agent, list.map((c) => c.session === session ? { ...c, session: done.session, name: done.name, pendingTitle: undefined } : c));
-		this.titleSuggestions.delete(`${agent}:${session}`);
+		if (list) this.conversations.set(agent, list.map((c) => c.session === session ? { ...c, session: done.session, name: done.name } : c));
 		this.remapConversationKey(`${agent}:${session}`, `${agent}:${done.session}`);
 		if (this.conversationPreviews.delete(`${agent}:${session}`)) PREVIEWS.touch();
 		this.saveTabs();
@@ -11607,65 +11587,11 @@ export class Store extends Model {
 		return done.session;
 	}
 
-	async acceptTitleSuggestion(agent: string, session: string, alwaysAuto = false): Promise<void> {
-		const key = `${agent}:${session}`;
-		const proposal = this.titleSuggestions.get(key);
-		const out = await api.acceptTitle(agent, session, {
-			...(proposal?.title ? { title: proposal.title } : {}),
-			...(alwaysAuto ? { alwaysAuto: true } : {}),
-		});
-		this.titleSuggestions.delete(key);
-		if (out.chatTitles === "auto" || out.chatTitles === "ask" || out.chatTitles === "off") this.chatTitles = out.chatTitles;
-		this.touch();
+	async regenerateConversationTitle(agent: string, session: string): Promise<void> {
+		const out = await this.attempt(() => api.regenerateTitle(agent, session));
+		if (!out) return;
 		await this.refreshConversations(agent);
-	}
-
-	async dismissTitleSuggestion(agent: string, session: string): Promise<void> {
-		const key = `${agent}:${session}`;
-		await api.dismissTitle(agent, session);
-		this.titleSuggestions.delete(key);
 		this.touch();
-		void this.refreshConversations(agent);
-	}
-
-	async regenerateConversationTitle(agent: string, session: string, opts?: { fromToast?: boolean }): Promise<void> {
-		const key = `${agent}:${session}`;
-		const apply = !opts?.fromToast && this.chatTitles === "auto";
-		const loadingId = opts?.fromToast
-			? undefined
-			: toast.add({
-					title: "Regenerating title…",
-					description: this.titleOf(agent, session),
-					type: "loading",
-					timeout: 0,
-				});
-		try {
-			const out = await api.regenerateTitle(agent, session, { apply });
-			if (loadingId) toast.close(loadingId);
-			if (out.applied) {
-				this.titleSuggestions.delete(key);
-				this.touch();
-				await this.refreshConversations(agent);
-				toast.add({
-					title: "Title updated",
-					description: out.title,
-					type: "success",
-					timeout: 5000,
-					actionProps: {
-						children: "Regenerate",
-						onClick: () => void this.regenerateConversationTitle(agent, session),
-					},
-				});
-			} else {
-				this.titleSuggestions.set(key, { agent, session, title: out.title });
-				this.touch();
-				void this.refreshConversations(agent);
-			}
-		} catch (e) {
-			if (loadingId) toast.close(loadingId);
-			if (opts?.fromToast) throw e;
-			toast.add({ title: "Could not regenerate title", description: errText(e), type: "error", timeout: 6000 });
-		}
 	}
 
 	async askRename(tab: Tab): Promise<void> {
@@ -11720,7 +11646,6 @@ export class Store extends Model {
 			this.ephemeralMeta.delete(key);
 			this.titles.delete(key);
 			this.titledTabs.delete(key);
-			this.titleSuggestions.delete(key);
 			this.pins.delete(key);
 			this.taints.delete(key);
 			this.sessionModes.delete(key);
@@ -14343,14 +14268,8 @@ export class Store extends Model {
 			}
 			void this.refreshZones();
 			void this.refreshTaints();
-		} else if (p.change === "title-suggestion" && typeof p.to === "string" && p.to) {
-			this.titleSuggestions.set(`${agent}:${session}`, { agent, session, title: p.to });
-			void this.refreshConversations(agent || undefined);
-			this.touch();
-			return;
 		} else if (p.change === "remove") {
 			const key = `${agent}:${session}`;
-			this.titleSuggestions.delete(key);
 			this.pendingCodeViews.delete(key);
 			if (this.backgrounds.delete(key)) this.backgroundsV++;
 			const queue = this.ownRemoves.get(key);

@@ -62,7 +62,7 @@ export async function runHeadless(opts: HeadlessRunOptions): Promise<HeadlessRun
 			...base.defaults,
 			introduce: false,
 			replySuggestions: false,
-			chatTitles: "off",
+			chatTitles: false,
 			...(opts.model ? { model: opts.model } : {}),
 		},
 		agents: {
