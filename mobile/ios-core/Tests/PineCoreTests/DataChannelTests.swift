@@ -38,7 +38,7 @@ private func until(_ ready: () -> Bool) async throws {
 
 // The WebRTC library the paired path runs on (libdatachannel, HaishinKit's xcframework) on the Mac,
 // as DataChannelTest.kt proves it on the JVM: two peers of this computer, no STUN server, the offer
-// and the answer handed across by hand as the meeting service would carry them, one channel `ssh`.
+// and the answer handed across by hand as the meeting service would carry them, one channel `pine-control`.
 struct DataChannelTests {
 	@Test("two peers on this computer open a channel and bytes cross it both ways")
 	func loopback() async throws {
@@ -74,7 +74,7 @@ struct DataChannelTests {
 			peer.with { $0.channel = dc; $0.label = label }
 			hear(dc)
 		}
-		let dc = rtcCreateDataChannel(offerer.pc, "ssh")
+		let dc = rtcCreateDataChannel(offerer.pc, "pine-control")
 		#expect(dc >= 0)
 		offerer.with { $0.channel = dc }
 		rtcSetUserPointer(dc, Unmanaged.passUnretained(offerer).toOpaque())
@@ -82,15 +82,15 @@ struct DataChannelTests {
 		hear(dc)
 
 		try await until { offerer.with { $0.opened } && answerer.with { $0.channel >= 0 } }
-		#expect(answerer.with { $0.label } == "ssh")
+		#expect(answerer.with { $0.label } == "pine-control")
 
-		let sent = Array("SSH-2.0-pine".utf8)
+		let sent = Array("pine-access-v2".utf8)
 		sent.withUnsafeBufferPointer { bytes in
 			bytes.withMemoryRebound(to: CChar.self) { _ = rtcSendMessage(dc, $0.baseAddress, Int32($0.count)) }
 		}
 		try await until { offerer.with { $0.heard.count } == sent.count }
 		#expect(answerer.with { $0.heard } == Data(sent))
-		#expect(String(decoding: offerer.with { $0.heard }, as: UTF8.self) == "enip-0.2-HSS")
+		#expect(String(decoding: offerer.with { $0.heard }, as: UTF8.self) == "2v-ssecca-enip")
 	}
 }
 

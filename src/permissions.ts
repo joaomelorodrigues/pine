@@ -69,6 +69,19 @@ export function matchPermission(rules: readonly PermissionRule[], action: string
 	return rules.findLast((rule) => ruleMatches(rule, action, target))?.effect;
 }
 
+/**
+ * Whether a `browser:local` rule names a concrete host or domain suffix (e.g. "app.ts.net:443",
+ * "*.home.arpa:*", "intranet:8080") rather than a catch-all host wildcard ("*", "*:*", "*:443").
+ */
+export function isExplicitBrowserLocalRule(rule: PermissionRule): boolean {
+	if (rule.action.toLowerCase() !== "browser:local") return false;
+	const raw = rule.target.trim();
+	const host = raw.startsWith("[")
+		? raw.slice(1, raw.indexOf("]") >= 0 ? raw.indexOf("]") : undefined)
+		: raw.includes(":") ? raw.slice(0, raw.lastIndexOf(":")) : raw;
+	return /[a-z0-9-]/i.test(host);
+}
+
 /** Validate a single raw permission rule, pushing clear problems on error. */
 export function parsePermissionRule(raw: unknown, where: string, problems: string[]): PermissionRule | undefined {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {

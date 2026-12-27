@@ -9,8 +9,8 @@ import type { ServiceState } from "../../desktop/src/bridge.ts";
 import { frameBridge } from "../src/frame-bridge.ts";
 import { webBridge, type Store, type WebBridgeDeps } from "../src/host.ts";
 import { firstScreen, machineName, pairingEnded } from "../../desktop/src/machines.ts";
+import { PairDroppedBeforeHello, type NativeAccessClient } from "../src/native-access.ts";
 import { pairedFingerprint, type PairLink } from "../src/pairing.ts";
-import { REMOTE_COMMAND } from "../src/remote-command.ts";
 import { serve } from "../src/serve.ts";
 import { connect as sshConnect, generateKey, PeerClosed, type Channel, type Connection, type Transport } from "../src/ssh.ts";
 import { callDaemon } from "../src/tunnel.ts";
@@ -53,7 +53,9 @@ function client(machine: Machine, options: { store?: ReturnType<typeof memorySto
 		connect: machine.connect,
 		store,
 		relay: (host, port) => fakeStream(`wss://relay.test/ssh?host=${host}&port=${port}`),
-		peer: machine.peer,
+		peerNative: (id) => machine.peerNative(id),
+		connectNative: (opts) => machine.connectNative(opts),
+		pairNative: (opts) => machine.pairNative(opts),
 		pairLink: options.pairLink,
 		userAgent: ANDROID,
 		config: options.config,
@@ -144,7 +146,6 @@ test("Allow: the computer is kept under its computer's name with the key its lin
 	assert.deepEqual(s.prefs.names, { [PAIRED]: "Studio Mac" });
 	assert.deepEqual(c.store.kept.get("hostKeys"), { [PAIRED]: pairedFingerprint(ID) });
 	assert.deepEqual(c.machine.connects.at(-1), { url: `peer:${ID}`, user: "pine", hostFingerprint: pairedFingerprint(ID) });
-	assert.deepEqual(c.machine.commands.at(-1), REMOTE_COMMAND);
 	const ready = s.state as { mode: string; from: string };
 	assert.deepEqual({ ...(s.state as object), version: undefined, mode: undefined, from: undefined }, { status: "ready", mode: undefined, started: true, home: "Studio Mac:~/.pine", version: undefined, from: undefined, host: PAIRED, label: "Studio Mac" });
 	assert.ok(ready.mode.includes("Studio Mac") && ready.from.includes("Studio Mac") && !`${ready.mode} ${ready.from}`.includes(ID), "where it runs and how it is reached are said by the computer's name, never its id");
@@ -196,24 +197,19 @@ test("Refuse, or a pairing that expired or was used, is said and keeps nothing",
 });
 
 /**
- * The first sessions end as the SSH library's does when the channel closed under it: "silent",
- * before the computer sent a byte; "heard", after it did. Returns how many sessions were tried.
+ * The first pairing attempts end early: "silent", before the computer sent `hello` (code unused);
+ * "heard", after it did. Returns how many attempts were tried.
  */
 function endsEarly(machine: Machine, firsts: Array<"silent" | "heard">) {
-	const { connect, peer } = machine;
-	let current: "silent" | "heard" | undefined;
+	const { pairNative } = machine;
 	let tries = 0;
-	machine.peer = (id) => async () => {
-		const transport = await peer(id)();
-		return { ...transport, onData: (next) => void (current === "heard" && next(new TextEncoder().encode("SSH-2.0-"))) };
-	};
-	machine.connect = async (options) => {
+	machine.pairNative = async (options) => {
 		tries++;
-		current = firsts.shift();
-		if (!current) return connect(options);
-		const transport = await options.open();
-		transport.onData(() => {});
-		throw new Error("Failed to read the protocol version");
+		const kind = firsts.shift();
+		if (!kind) return pairNative(options);
+		await options.open();
+		if (kind === "silent") throw new PairDroppedBeforeHello();
+		throw new Error("The pairing with your computer ended early.");
 	};
 	return () => tries;
 }
@@ -482,9 +478,9 @@ test("'Open Pine on this computer' is offered where the bridge can open pine://p
 
 /** Counts peer dials on `machine`, optionally running `intercept` before each attempt. */
 function trackPeer(machine: Machine, intercept?: (call: number) => Promise<void> | void) {
-	const orig = machine.peer;
+	const orig = machine.peerNative;
 	const peer = { calls: 0 };
-	machine.peer = (id) => async () => {
+	machine.peerNative = (id) => async () => {
 		const call = ++peer.calls;
 		await intercept?.(call);
 		return orig(id)();
@@ -778,44 +774,44 @@ test("ssh connect preserves transport open errors like PeerClosed and times out 
 	assert.equal(silentClosed, true, "silent transport closed on handshake timeout");
 });
 
-test("wake probes a half-open connection via /health and reconnects on both hidden->visible and visible wake", async () => {
+test("wake probes a half-open connection via probe() and reconnects on both hidden->visible and visible wake", async () => {
 	let hidden = false;
 	let clock = 10_000;
 	let zombieConn = 0;
 	const machine = computer();
-	const baseConnect = machine.connect;
+	const baseConnect = machine.connectNative;
 	let connections = 0;
-	machine.connect = async (opts) => {
+	machine.connectNative = async (opts) => {
 		const conn = await baseConnect(opts);
 		const n = ++connections;
-		const origForward = conn.forward.bind(conn);
+		const origProbe = conn.probe.bind(conn);
 		return {
 			...conn,
-			forward: (host, port) => {
-				if (n === zombieConn) return new Promise(() => {});
-				return origForward(host, port);
+			probe: (ms) => {
+				if (n === zombieConn) return Promise.resolve(false);
+				return origProbe(ms);
 			},
 		};
 	};
 	const c = await paired(machine, memoryStore(), { hidden: () => hidden, probeMs: 50, probeCooldownMs: 5000, now: () => clock });
 	await until(() => c.connected(), "initial stream up");
-	assert.equal(connections, 2, "pairing + first paired connection");
+	assert.equal(connections, 1, "first paired connection");
 
-	// Part 1: hidden -> visible wake detects zombie socket (forward hangs) and reconnects cleanly.
+	// Part 1: hidden -> visible wake detects zombie socket (probe fails) and reconnects cleanly.
 	hidden = true;
 	c.wake();
 	clock += 1000;
-	zombieConn = 2;
+	zombieConn = 1;
 	hidden = false;
 	c.wake();
-	await until(() => connections === 3 && c.connected(), "reconnected after half-open health probe timed out");
+	await until(() => connections === 2 && c.connected(), "reconnected after half-open probe failed");
 	assert.equal((await c.page.call("GET", "/agents")).status, 200);
 
 	// Part 2: visible wake (e.g. laptop lid open without visibilitychange) after probeCooldownMs also probes and recovers.
-	zombieConn = 3;
+	zombieConn = 2;
 	clock += 5000;
 	c.wake();
-	await until(() => connections === 4 && c.connected(), "reconnected on visible wake after probe cooldown");
+	await until(() => connections === 3 && c.connected(), "reconnected on visible wake after probe cooldown");
 	assert.equal((await c.page.call("GET", "/agents")).status, 200);
 	c.stop();
 });
@@ -826,12 +822,12 @@ test("wake replaces a dial after prolonged sleep, spares dials on quick tab swit
 	const machine = computer();
 	let hangNextConnect = false;
 	let dialCount = 0;
-	const baseConnect = machine.connect;
-	machine.connect = async (opts) => {
+	const baseConnect = machine.connectNative;
+	machine.connectNative = async (opts) => {
 		dialCount++;
 		if (hangNextConnect) {
 			hangNextConnect = false;
-			return new Promise<Connection>(() => {});
+			return new Promise<NativeAccessClient>(() => {});
 		}
 		return baseConnect(opts);
 	};

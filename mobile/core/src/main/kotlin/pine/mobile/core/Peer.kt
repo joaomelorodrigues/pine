@@ -1,10 +1,10 @@
-// The way to a paired computer: a WebRTC data channel, through the computer's meeting service, as
-// the web client opens it (web/src/peer.ts). The phone joins the meeting under the computer's
-// machine id, makes the offer and one channel labelled `ssh`, and the two exchange the offer, the
-// answer and their candidates as the service's signal messages; once the channel is open the
-// meeting is left. The channel is then SSH's byte stream (Remote.kt), end to end, checked against
-// the machine id's host key. The WebRTC library below is handed in (WebRtc.kt): Google's libwebrtc in
-// the Android app, libdatachannel in the tests.
+// The way to a paired computer: two WebRTC data channels (`pine-control` + `pine-bulk`), through
+// the computer's meeting service, as the web client opens them (web/src/peer.ts). The phone joins
+// the meeting under the computer's machine id, makes the offer and the two channels, and the two
+// exchange the offer, the answer and their candidates as the service's signal messages; once both
+// channels are open the meeting is left. The channels then carry `pine-access-v2` (NativeAccess.kt),
+// end to end, checked against the machine id's Ed25519 host key. The WebRTC library below is handed
+// in (WebRtc.kt): Google's libwebrtc in the Android app, libdatachannel in the tests.
 package pine.mobile.core
 
 import okhttp3.Call
@@ -27,15 +27,45 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.concurrent.thread
 
-/** The channel the phone makes and the paired computer takes. */
-const val LABEL = "ssh"
+/** Native access control channel (auth, pairing, heartbeat, RPC headers/small responses, events). */
+const val CONTROL_LABEL = "pine-control"
+/** Native access bulk channel (large API payloads, uploads, media, downloads). */
+const val BULK_LABEL = "pine-bulk"
 
 /** Writes are cut to this: the size every data channel carries without trouble. */
 const val PIECE = 16 * 1024
 
 /** A writer waits while more than this waits in the channel, and goes on once it fell to `LOW`. */
-const val HIGH = 1024 * 1024
-const val LOW = 256 * 1024
+const val HIGH = 128 * 1024
+const val LOW = 32 * 1024
+
+/** Cooperative cancellation token for in-flight connection attempts (pause, network switch, host switch, retry). */
+class ConnectCancel {
+	private val lock = Any()
+	@Volatile
+	var isCancelled: Boolean = false
+		private set
+	private val hooks = mutableListOf<() -> Unit>()
+
+	fun onCancel(fn: () -> Unit) {
+		val fireNow = synchronized(lock) {
+			if (isCancelled) true else {
+				hooks.add(fn)
+				false
+			}
+		}
+		if (fireNow) runCatching { fn() }
+	}
+
+	fun cancel() {
+		val list = synchronized(lock) {
+			if (isCancelled) return
+			isCancelled = true
+			hooks.toList().also { hooks.clear() }
+		}
+		list.forEach { runCatching { it() } }
+	}
+}
 
 /**
  * Why the way to a paired computer could not be opened: the meeting service could not be reached
@@ -71,11 +101,8 @@ class PairedWords(val label: String) {
 	/** The computer did not take the phone's key: it was removed there. */
 	val notKnown: String get() = "This phone is no longer known to $label. Open Pine on $label and add this device again."
 
-	/** The channel closed before SSH let the phone in. */
-	val cut: String get() = "Could not connect to $label. The connection to the computer closed before SSH let this phone in."
-
-	/** The channel went while `pine service` was asked. */
-	val lost: String get() = "The connection to $label was lost while pine there was asked to start."
+	/** The channel closed before authentication finished. */
+	val cut: String get() = "Could not connect to $label. The connection to the computer closed before authentication finished."
 }
 
 /** The servers that help a connection, as the service's configuration names them (`GET /meet/config`); anything that is not a STUN or TURN address is left out. */
@@ -94,7 +121,7 @@ fun iceOf(config: JSONObject?): List<URI> {
 }
 
 private const val OVERLAY_TYPE_PREF = 50L
-private const val OVERLAY_DELAY_MS = 1_200L
+private const val OVERLAY_DELAY_MS = 2_500L
 private val HOST_CANDIDATE = Regex("^((?:a=)?candidate:\\S+\\s+\\d+\\s+\\S+\\s+)(\\d+)(\\s+(\\S+)\\s+\\d+\\s+typ\\s+host(?:\\s|$).*)$", RegexOption.IGNORE_CASE)
 private val SDP_CANDIDATE_LINE = Regex("^a=candidate:[^\\r\\n]+", setOf(RegexOption.MULTILINE, RegexOption.IGNORE_CASE))
 private val IPV4_ADDR = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.\\d{1,3}\\.\\d{1,3}$")
@@ -153,71 +180,87 @@ private fun whyClosed(code: Int): PeerClosed = PeerClosed(
 fun meetingService(service: String): String? = httpsOrigin(service)?.first?.takeIf { it == service }
 
 /**
- * The data channel, open, as SSH's byte stream: what arrives is read from `input` in order, bytes
- * that came before anybody read included, and the channel's end is its end (-1), so that SSH does
- * not hang on a channel that closed. `output` cuts writes into pieces of `PIECE` and waits while
- * more than `HIGH` is buffered. Closing either closes the channel and the connection.
- *
- * `make` makes the connection and its channel (`WebRtc.offer`) with the events this stream listens
- * to; `around` hears them too, for the signals and the channel's end. The library calls back on
- * threads of its own, where a throw is lost without a word, and where its own calls must not be made
- * (closing there can wait on itself): the callbacks only copy bytes and set flags, and the connection
- * is closed on a thread of its own.
+ * Two open native WebRTC channels (`pine-control` byte stream + `pine-bulk` framed channel).
+ * Control messages arrive in `controlInput` in order; bulk messages are delivered via `onBulkMessage`
+ * (buffering any frames that arrived before a handler was registered).
  */
-class ChannelStream internal constructor(make: (PeerEvents) -> PeerChannel, private val around: PeerEvents? = null) : AutoCloseable {
-	private val lock = Object()
-	private val arrived = LinkedBlockingQueue<ByteArray>()
+class NativeChannelPair internal constructor(
+	private val channel: NativePeerChannel,
+) : AutoCloseable {
+	private val controlLock = Object()
+	private val bulkLock = Object()
+	private val controlArrived = LinkedBlockingQueue<ByteArray>()
+	private val bulkPending = mutableListOf<ByteArray>()
+	@Volatile
+	private var bulkHandler: ((ByteArray) -> Unit)? = null
 	@Volatile
 	private var ended = false
 	private var closing = false
 
-	/** Done once the channel is open. */
-	internal val opened = CompletableFuture<Unit>()
+	internal val controlOpened = CompletableFuture<Unit>()
+	internal val bulkOpened = CompletableFuture<Unit>()
+	internal val bothOpened: CompletableFuture<Unit> = CompletableFuture.allOf(controlOpened, bulkOpened).thenApply { }
 
-	private val channel: PeerChannel = make(object : PeerEvents {
-		override fun description(type: String, sdp: String) {
-			around?.description(type, sdp)
+	internal fun onControlOpen() {
+		controlOpened.complete(Unit)
+	}
+
+	internal fun onBulkOpen() {
+		bulkOpened.complete(Unit)
+	}
+
+	internal fun onControlMessage(bytes: ByteArray) {
+		if (!ended) controlArrived.add(bytes)
+	}
+
+	internal fun onBulkMessage(bytes: ByteArray) {
+		if (ended) return
+		val h = synchronized(bulkLock) {
+			val fn = bulkHandler
+			if (fn == null) {
+				bulkPending.add(bytes)
+				null
+			} else fn
 		}
+		h?.invoke(bytes)
+	}
 
-		override fun candidate(candidate: String, mid: String) {
-			around?.candidate(candidate, mid)
+	fun setBulkHandler(fn: (ByteArray) -> Unit) {
+		val queued = synchronized(bulkLock) {
+			bulkHandler = fn
+			bulkPending.toList().also { bulkPending.clear() }
 		}
+		queued.forEach { if (!ended) fn(it) }
+	}
 
-		override fun open() {
-			opened.complete(Unit)
-			around?.open()
-		}
+	internal fun onControlDrained() {
+		synchronized(controlLock) { controlLock.notifyAll() }
+	}
 
-		override fun message(bytes: ByteArray) {
-			if (!ended) arrived.add(bytes)
-		}
+	internal fun onBulkDrained() {
+		synchronized(bulkLock) { bulkLock.notifyAll() }
+	}
 
-		override fun drained() {
-			synchronized(lock) { lock.notifyAll() }
-		}
-
-		override fun ended() {
-			end()
-			around?.ended()
-		}
-	})
-
-	/** The computer's answer, and its candidates after it. */
 	internal fun answer(sdp: String) = channel.answer(sdp)
 	internal fun candidate(candidate: String, mid: String) = channel.candidate(candidate, mid)
 
-	/** Whether the channel still stands. */
 	val isOpen: Boolean get() = !ended
 
-	/** The channel ended (from either side): readers get its end, writers an error. */
-	private fun end() {
+	/** How many bytes wait in `pine-control` to be sent. */
+	internal fun controlBuffered(): Long = if (ended) 0 else runCatching { channel.controlBuffered() }.getOrDefault(0)
+
+	internal fun markEnded() {
 		if (ended) return
 		ended = true
-		arrived.add(END)
-		synchronized(lock) { lock.notifyAll() }
+		controlArrived.add(END)
+		synchronized(controlLock) { controlLock.notifyAll() }
+		synchronized(bulkLock) {
+			bulkPending.clear()
+			bulkLock.notifyAll()
+		}
 	}
 
-	val input: InputStream = object : InputStream() {
+	val controlInput: InputStream = object : InputStream() {
 		private var piece: ByteArray = ByteArray(0)
 		private var at = 0
 
@@ -229,10 +272,9 @@ class ChannelStream internal constructor(make: (PeerEvents) -> PeerChannel, priv
 		override fun read(b: ByteArray, off: Int, len: Int): Int {
 			if (len == 0) return 0
 			while (at >= piece.size) {
-				val next = arrived.take()
+				val next = controlArrived.take()
 				if (next === END) {
-					// Every reader after this one hears the end too.
-					arrived.add(END)
+					controlArrived.add(END)
 					return -1
 				}
 				piece = next
@@ -244,64 +286,72 @@ class ChannelStream internal constructor(make: (PeerEvents) -> PeerChannel, priv
 			return n
 		}
 
-		override fun close() = this@ChannelStream.close()
+		override fun close() = this@NativeChannelPair.close()
 	}
 
-	val output: OutputStream = object : OutputStream() {
+	val controlOutput: OutputStream = object : OutputStream() {
 		override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
 
-		// One write at a time, so that the pieces of two writes never interleave while one waits for room.
 		override fun write(b: ByteArray, off: Int, len: Int) = synchronized(this) {
 			var at = off
 			while (at < off + len) {
-				synchronized(lock) {
-					while (!ended && this@ChannelStream.buffered() > HIGH) lock.wait(50)
+				synchronized(controlLock) {
+					while (!ended && runCatching { channel.controlBuffered() }.getOrDefault(0L) > HIGH) controlLock.wait(50)
 				}
 				if (ended) throw IOException("The connection to the computer is closed.")
 				val n = minOf(PIECE, off + len - at)
 				try {
-					channel.send(b, at, n)
+					channel.sendControl(b, at, n)
 				} catch (e: Exception) {
-					end()
+					markEnded()
 					throw IOException("The connection to the computer is closed.", e)
 				}
 				at += n
 			}
 		}
 
-		override fun close() = this@ChannelStream.close()
+		override fun close() = this@NativeChannelPair.close()
 	}
 
-	/** How many bytes wait in the channel to be sent. */
-	fun buffered(): Long = if (ended) 0 else runCatching { channel.buffered() }.getOrDefault(0)
+	/** Sends one framed binary packet (`<= PIECE` bytes) on `pine-bulk` with bounded SCTP pacing. */
+	fun sendBulkFrame(frame: ByteArray) = synchronized(bulkLock) {
+		while (!ended && runCatching { channel.bulkBuffered() }.getOrDefault(0L) > HIGH) bulkLock.wait(50)
+		if (ended) throw IOException("The connection to the computer is closed.")
+		try {
+			channel.sendBulk(frame, 0, frame.size)
+		} catch (e: Exception) {
+			markEnded()
+			throw IOException("The connection to the computer is closed.", e)
+		}
+	}
 
 	override fun close() {
-		end()
-		synchronized(lock) {
+		markEnded()
+		synchronized(controlLock) {
 			if (closing) return
 			closing = true
 		}
-		thread(isDaemon = true, name = "pine-peer-close") { runCatching { channel.close() } }
+		thread(isDaemon = true, name = "pine-native-peer-close") { runCatching { channel.close() } }
 	}
 
 	private companion object {
-		/** The end of the stream, in the queue of what arrived. */
 		val END = ByteArray(0)
 	}
 }
 
 /**
- * Opens the way to the paired computer `id` through the meeting service at `base` (an origin
- * `Remote` checked to be https, then routed) on the library `webrtc`: its configuration (the ICE
- * servers), the join socket, the offer and the `ssh` channel, the computer's answer and candidates
- * (kept until its answer is set). Throws `PeerClosed` when there is no way to it, and when no
- * channel opened within `openMs`.
- *
- * The library's calls may wait for its own threads (libwebrtc's do), so its callbacks here take no
- * lock that is held while one of its calls is made: they only send signals and complete futures.
+ * Opens the native two-channel (`pine-control` + `pine-bulk`) WebRTC peer to a paired computer.
+ * Throws `PeerClosed` when there is no way to it, or when both channels do not open within `openMs`.
  */
-internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebRtc, openMs: Long = 20_000): ChannelStream {
-	// Fetch ICE config in parallel with opening the join WebSocket; it is only needed once "ready" arrives.
+internal fun openNativePeer(
+	base: String,
+	id: String,
+	http: OkHttpClient,
+	webrtc: WebRtc,
+	openMs: Long = 20_000,
+	cancel: ConnectCancel? = null,
+): NativeChannelPair {
+	if (cancel?.isCancelled == true) throw PeerClosed("no-path")
 	val configTimeoutMs = minOf(5_000L, openMs)
 	val iceFuture = CompletableFuture<List<URI>>()
 	val configCall = http.newBuilder().callTimeout(configTimeoutMs, TimeUnit.MILLISECONDS).build()
@@ -318,12 +368,12 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 			iceFuture.complete(servers)
 		}
 	})
-	val result = CompletableFuture<ChannelStream>()
+
+	val result = CompletableFuture<NativeChannelPair>()
 	val lock = Any()
-	var stream: ChannelStream? = null
+	var pair: NativeChannelPair? = null
 	var answered = false
 	val pending = mutableListOf<Pair<String, String>>()
-	// Hold overlay host candidates until `overlayDeadline` so LAN/STUN `srflx` candidates get checked first.
 	var overlayDeadline = 0L
 	val deferredRemote = mutableListOf<Pair<String, String>>()
 	val deferredLocal = mutableListOf<Pair<String, String>>()
@@ -345,7 +395,7 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 							deferredRemote.clear()
 							emptyList()
 						}
-						Triple(stream, l, r)
+						Triple(pair, l, r)
 					}
 					locals.forEach { (c, mid) ->
 						runCatching { webSocket.send(JSONObject().put("t", "signal").put("d", JSONObject().put("ice", JSONObject().put("candidate", c).put("sdpMid", mid).put("sdpMLineIndex", 0))).toString()) }
@@ -367,10 +417,10 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 				if (message.optString("t") == "ready") {
 					val ice = runCatching { iceFuture.get(configTimeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
 					synchronized(lock) {
-						if (stream != null || result.isDone) return
+						if (pair != null || result.isDone) return
 						overlayDeadline = System.currentTimeMillis() + OVERLAY_DELAY_MS
-						// Made before the channel opens, so that the bytes the computer sends at once (SSH's banner) are kept.
-						val made = ChannelStream({ events -> webrtc.offer(ice, LABEL, events) }, object : PeerEvents {
+						lateinit var built: NativeChannelPair
+						val events = object : NativePeerEvents {
 							override fun description(type: String, sdp: String) {
 								signal(JSONObject().put("sdp", JSONObject().put("type", type).put("sdp", deprioritizeOverlaySdp(sdp))))
 							}
@@ -390,22 +440,27 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 								signal(JSONObject().put("ice", JSONObject().put("candidate", clean).put("sdpMid", mid).put("sdpMLineIndex", 0)))
 							}
 
-							override fun open() = Unit
-							override fun message(bytes: ByteArray) = Unit
-							override fun drained() = Unit
+							override fun controlOpen() = built.onControlOpen()
+							override fun bulkOpen() = built.onBulkOpen()
+							override fun controlMessage(bytes: ByteArray) = built.onControlMessage(bytes)
+							override fun bulkMessage(bytes: ByteArray) = built.onBulkMessage(bytes)
+							override fun controlDrained() = built.onControlDrained()
+							override fun bulkDrained() = built.onBulkDrained()
 
-							// Before the channel opened there is no way this time; after, it is the stream's own end.
 							override fun ended() {
-								result.completeExceptionally(PeerClosed("no-path"))
+								if (!result.isDone) result.completeExceptionally(PeerClosed("no-path"))
+								built.markEnded()
 							}
-						})
-						stream = made
-						made.opened.thenRun {
+						}
+						val ch = webrtc.offerNative(ice, events)
+						built = NativeChannelPair(ch)
+						pair = built
+						built.bothOpened.thenRun {
 							synchronized(lock) {
 								overlayTimer?.cancel()
 								overlayTimer = null
 							}
-							if (result.complete(made)) webSocket.close(1000, "The channel is open.")
+							if (result.complete(built)) webSocket.close(1000, "Native channels open.")
 						}
 					}
 					return
@@ -413,11 +468,12 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 				if (message.optString("t") != "signal") return
 				val d = message.optJSONObject("d") ?: return
 				synchronized(lock) {
-					val peer = stream ?: return
+					val peer = pair ?: return
 					val sdp = d.optJSONObject("sdp")
 					val ice = d.optJSONObject("ice")
 					if (sdp != null && sdp.optString("type") == "answer" && sdp.opt("sdp") is String) {
 						if (answered) return
+						overlayDeadline = System.currentTimeMillis() + OVERLAY_DELAY_MS
 						peer.answer(deprioritizeOverlaySdp(sdp.getString("sdp")))
 						answered = true
 						pending.forEach { (c, mid) -> peer.candidate(c, mid) }
@@ -436,7 +492,7 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 					}
 				}
 			} catch (e: Exception) {
-				// A message that does not fit this connection changes nothing: the time limit ends the attempt.
+				// Malformed signal ignored; openMs deadline bounds the attempt.
 			}
 		}
 
@@ -446,17 +502,22 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 		}
 
 		override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-			// A socket that never reached the meeting: the service could not be reached, or refused it outright.
-			result.completeExceptionally(if (synchronized(lock) { stream == null }) PeerClosed("unreachable") else PeerClosed("no-path"))
+			result.completeExceptionally(if (synchronized(lock) { pair == null }) PeerClosed("unreachable") else PeerClosed("no-path"))
 		}
 	})
+
+	cancel?.onCancel {
+		result.completeExceptionally(PeerClosed("no-path"))
+		socket.cancel()
+		synchronized(lock) { pair?.close() }
+	}
 
 	try {
 		return result.get(openMs, TimeUnit.MILLISECONDS)
 	} catch (e: Exception) {
 		result.completeExceptionally(PeerClosed("no-path"))
 		socket.cancel()
-		synchronized(lock) { stream?.close() }
+		synchronized(lock) { pair?.close() }
 		throw when (e) {
 			is ExecutionException -> e.cause as? Exception ?: PeerClosed("no-path")
 			is TimeoutException -> PeerClosed("no-path")

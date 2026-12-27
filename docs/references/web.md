@@ -86,7 +86,7 @@ One Cloudflare Worker serves all three parts from one origin with `observability
 | SSH relay (`/ssh`) | Proxies raw SSH bytes (verifies `SSH-2.0-` / `SSH-` handshake) to checked public IPs and Tailscale Funnel `.ts.net` hosts only. SSH runs inside the browser, so the relay sees neither keys nor tokens. Rate limit: **20 connections/minute** per IP (shared with `/meet/*`). No state or logs |
 | Meeting service (`/meet/*`) | One Durable Object per machine ID (verified by host-key challenge signature). Relays at most **64 messages** of **16 KiB** within **30 seconds** per handshake; no storage, no logs. Serves STUN URLs only (`ICE`, default `stun:stun.cloudflare.com:3478`); TURN relays live only in the Pine desktop app |
 
-For paired computers, SSH runs end to end inside a WebRTC data channel; the Pine desktop app accepts only paired keys, runs only `pine service`, and forwards only to its own daemon's loopback port. Pine's control API stays closed to the network.
+For paired computers, Pine uses its native two-channel WebRTC protocol (`pine-control` for multiplexed API calls/events + `pine-bulk` for streaming media and large payloads with `bulk_ack` flow control, mutual Ed25519 authentication, and zero daemon tokens on the client; see [ADR 0014](../adr/0014-native-webrtc-access.md)), falling back automatically to the legacy SSH-over-WebRTC channel against older hosts. The Remote Access host runs inside the Pine daemon itself (`<home>/data/access/`), so paired phones and browsers stay connected even when Pine Desktop is closed; Pine's control API stays closed to the network.
 
 ## Deploying it
 

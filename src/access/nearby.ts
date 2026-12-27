@@ -10,6 +10,7 @@
 // that a test hands in a stand-in for the library.
 import { Bonjour } from "bonjour-service";
 import type { Announcement } from "./control.ts";
+export { isPairAddress, pairAddress } from "./prefs.ts";
 
 /** The service type: `_pine._tcp`. */
 export const NEARBY_TYPE = "pine";
@@ -113,31 +114,4 @@ export function createAnnouncer(make: () => Mdns = () => new Bonjour({}, () => {
 		},
 		stop: () => later(end),
 	};
-}
-
-/**
- * Whether an address the system handed the app is `pine://pair`, the web client's "Open Pine on this
- * computer": exactly that, with or without a slash, and with the address of the web client that asked
- * as its one parameter (`?service=`). Anything else under `pine:` (the mobile app's
- * `pine://pair?service=...&id=...&code=...` among them) is not the desktop app's, and is ignored.
- */
-export function isPairAddress(url: string): boolean {
-	return pairAddress(url) !== undefined;
-}
-
-/**
- * `pine://pair` as the web client opens it, read: none when it is not one; with `service`, the
- * address of the web client that asked (`pine://pair?service=<percent-encoded origin>`, its one
- * parameter), as it was written. Whether that address is used is browser access's to decide
- * (`AccessControl.testPairing`): only with Test services on, and only for a test service.
- */
-export function pairAddress(url: string): { service?: string } | undefined {
-	const m = /^pine:\/\/pair\/?(?:\?service=([^&#=]+))?$/i.exec(url.trim());
-	if (!m) return undefined;
-	if (m[1] === undefined) return {};
-	try {
-		return { service: decodeURIComponent(m[1]).slice(0, 200) };
-	} catch {
-		return {};
-	}
 }

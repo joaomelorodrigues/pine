@@ -24,6 +24,14 @@ const chat = (tab: Tab | undefined): Tab | undefined => (tab?.kind === "chat" ? 
 const menu = (name: string) => () => store.command(name);
 
 export const COMMANDS: Command[] = [
+	{
+		name: "ask",
+		title: "Quick ask",
+		about: "Ask the main agent a quick question in a new conversation",
+		hint: "[question]",
+		keys: "⌘J",
+		run: (args) => (args.trim() ? void store.submitQuickAsk(args) : store.openQuickAsk(true)),
+	},
 	{ name: "new", title: "New conversation", about: "A new conversation with this agent, in a new tab", hint: "[name]", keys: "⌘T", run: (args, tab) => (args.trim() && tab ? store.openTab(tab.agent, args.trim()) : store.newConversation()) },
 	{ name: "new-goal", title: "New goal", about: "Start a new conversation in Goal mode (runs until a judge confirms the goal is met)", run: () => store.openGoalDraft() },
 	{ name: "new-swarm", title: "New swarm", about: "Start a new conversation in Swarm mode (splits work across sub-agents on a board)", run: () => store.openSwarmDraft() },
@@ -143,7 +151,7 @@ export const COMMANDS: Command[] = [
 	},
 	{ name: "view", title: "View", about: "All of pine at a glance in a panel on the right, drawn by the view in pine's views folder", keys: "⇧⌘O", run: menu("view") },
 	{ name: "goal", title: "Goal", about: "Keep the agent working until a goal is met", hint: "[objective|pause|resume|clear]", chat: true, run: (args, tab) => (chat(tab) ? (args.trim() ? store.setGoal(tab!, args) : store.askGoal(tab!)) : undefined) },
-	{ name: "btw", title: "Side question", about: "Ask a quick question without steering, pausing a goal, or adding to the conversation", hint: "<question>", chat: true, run: (args, tab) => (chat(tab) ? store.askBtw(tab!, args) : undefined) },
+	{ name: "btw", title: "Side question", about: "Ask a quick question without steering, pausing a goal, or adding to the conversation", hint: "<question>", keys: "⌘↩", chat: true, run: (args, tab) => (chat(tab) ? store.askBtw(tab!, args) : undefined) },
 	{ name: "swarm", title: "Swarm", about: "Have the agent lead a job. Sub-agents work through it on the board, and the answer is checked", hint: "[what is to be done|pause|resume|clear]", chat: true, run: (args, tab) => (chat(tab) ? store.setSwarm(tab!, args) : undefined) },
 	{ name: "stop", title: "Stop", about: "Stop what the agent is doing", keys: "⌘.", run: (_a, tab) => (tab?.busy ? store.stop(tab) : store.flash("Nothing is running.")) },
 	{

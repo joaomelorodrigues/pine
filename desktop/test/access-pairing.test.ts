@@ -1,31 +1,61 @@
-// Pairing (electron/access/pairing.ts) through the door a browser comes through: a real SSH client
-// (ssh2's) over an in-memory stream to the real access server, the store with a memory vault, and
-// the owner's decision answered by the test. No network, no window.
+// Native pairing (src/access/pairing.ts + src/access/native.ts) over in-memory streams with the
+// real native access server, the store with a memory vault, and the owner's decision answered by
+// the test. No network, no window, no ssh2.
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import ssh2 from "ssh2";
-import type { Client, ClientChannel, ConnectConfig } from "ssh2";
-import { remoteCommand } from "../../src/remote.ts";
-import { type AccessServer, createAccessServer } from "../electron/access/server.ts";
-import { AccessStore, memoryVault, newEd25519Key } from "../electron/access/store.ts";
-import { type Ask, createPairing, NEARBY_GAP_MS, NEARBY_PAUSE_MS, NEARBY_REQUEST_MS, NEARBY_SUSPEND_MS, NEARBY_USER, NEARBY_WINDOW_MS, type Pairing, type PairingOptions } from "../electron/access/pairing.ts";
-import { duplexPair } from "../electron/access/stand-in.ts";
+import {
+	createNativeAccessServer,
+	type NativeAccessServer,
+	type NativeBackend,
+} from "../../src/access/native.ts";
+import { encodeControlFrame, type NativePairMode } from "../../src/access/native-codec.ts";
+import {
+	type Ask,
+	createPairing,
+	NEARBY_GAP_MS,
+	NEARBY_PAUSE_MS,
+	NEARBY_SUSPEND_MS,
+	NEARBY_WINDOW_MS,
+	type Pairing,
+	type PairingOptions,
+} from "../../src/access/pairing.ts";
+import { AccessStore, memoryVault } from "../../src/access/store.ts";
+import {
+	connectNativeAccess,
+	newNativeClientKey,
+	pairNativeAccess,
+	type NativeAccessClient,
+	type NativeClientKey,
+	type NativePairClientResult,
+} from "./support/native-client.ts";
+import { bulkPair, duplexPair } from "./support/stand-in.ts";
 
 const SERVICE = "https://pine.example.workers.dev";
-const serviceLine = JSON.stringify({ base: "http://127.0.0.1:1", token: "the-token" });
+
+const fakeBackend: NativeBackend = {
+	info: async () => ({ mode: "safe", version: "0.0.0" }),
+	request: async () => ({ status: 200, type: "application/json", body: Buffer.from(JSON.stringify({ ok: true })) }),
+	subscribe: (_after, h) => {
+		h.open();
+		return () => {};
+	},
+};
+
+interface PairSession {
+	codeInfo: Promise<{ code: string; computer?: string; service?: string }>;
+	result: Promise<NativePairClientResult>;
+	close(): Promise<void>;
+}
 
 interface Setup {
 	store: AccessStore;
-	server: AccessServer;
+	server: NativeAccessServer;
 	pairing: Pairing;
-	browser: { private: string; public: Buffer };
-	/** What the owner was asked, in order. */
+	browser: NativeClientKey;
 	asked: Array<{ name: string; code: string; kind?: string; signal: AbortSignal }>;
-	/** Answers the owner's next question (or the pending one). */
 	answer(yes: boolean): void;
-	connect(username: string, privateKey?: string): Promise<Client>;
-	/** Closes a client and waits deterministically until its server-side stream has closed and settled. */
-	close(client: Client): Promise<void>;
+	pair(mode: NativePairMode, secret: string, name?: string, key?: NativeClientKey): PairSession;
+	connect(key?: NativeClientKey): Promise<NativeAccessClient>;
 }
 
 const live: Setup[] = [];
@@ -39,56 +69,85 @@ after(() => {
 async function setup(options: Partial<PairingOptions> = {}): Promise<Setup> {
 	const store = await AccessStore.open(memoryVault());
 	const asked: Setup["asked"] = [];
-	const answers: Array<(yes: boolean) => void> = [];
+	const answers: Array<{ resolve: (yes: boolean) => void; signal: AbortSignal }> = [];
 	const ask: Ask = (request, signal) =>
 		new Promise((resolve) => {
 			asked.push({ ...request, signal });
-			answers.push(resolve);
+			answers.push({ resolve, signal });
 		});
-	const ends = new WeakMap<Client, Promise<void>>();
-	let server!: AccessServer;
-	const pairing = createPairing({ store, service: SERVICE, ask, computerName: () => "Studio Mac", cut: (id) => server.cut(id), ...options });
-	server = createAccessServer({ hostKey: store.hostKey(), admit: pairing.admit, daemon: async () => serviceLine });
+	let server!: NativeAccessServer;
+	const pairing = createPairing({
+		store,
+		service: SERVICE,
+		ask,
+		computerName: () => "Studio Mac",
+		cut: (id) => server.cut(id),
+		...options,
+	});
+	server = createNativeAccessServer({ store, backend: fakeBackend, pairing: pairing.handler });
 	const s: Setup = {
 		store,
 		server,
 		pairing,
-		browser: newEd25519Key(),
+		browser: newNativeClientKey(),
 		asked,
 		answer(yes) {
 			const next = answers.shift();
 			assert.ok(next, "the owner was asked");
-			next(yes);
+			next.resolve(yes);
 		},
-		connect(username, privateKey = s.browser.private) {
-			const [sock, end] = duplexPair();
-			const endClosed = new Promise<void>((resolve) => {
-				if (end.destroyed || end.closed) resolve();
-				else end.once("close", () => resolve());
+		pair(mode, secret, name = "Safari on iPhone", key = s.browser) {
+			const [clientCtrl, serverCtrl] = duplexPair();
+			const [clientBulk, serverBulk] = bulkPair();
+			const serverClosed = new Promise<void>((resolve) => {
+				if (serverCtrl.destroyed || serverCtrl.closed) resolve();
+				else serverCtrl.once("close", () => resolve());
 			});
-			server.accept(end);
-			const client = new ssh2.Client();
-			ends.set(client, endClosed);
-			return new Promise<Client>((resolve, reject) => {
-				client.once("ready", () => resolve(client));
-				client.once("error", reject);
-				client.once("close", () => reject(new Error("closed before it was ready")));
-				client.connect({ sock, username, privateKey, readyTimeout: 5000 } as ConnectConfig);
+			server.accept(serverCtrl, serverBulk);
+			let resolveCode!: (info: { code: string; computer?: string; service?: string }) => void;
+			let rejectCode!: (err: Error) => void;
+			const codeInfo = new Promise<{ code: string; computer?: string; service?: string }>((res, rej) => {
+				resolveCode = res;
+				rejectCode = rej;
 			});
+			codeInfo.catch(() => {});
+			const ac = new AbortController();
+			const result = pairNativeAccess(clientCtrl, {
+				machineId: store.machineId(),
+				mode,
+				secret,
+				name,
+				key,
+				signal: ac.signal,
+				onCode: (info) => resolveCode(info),
+			}).then((r) => {
+				clientBulk.close();
+				rejectCode(new Error(`ended before pair_code: ${JSON.stringify(r)}`));
+				return r;
+			});
+			return {
+				codeInfo,
+				result,
+				async close() {
+					ac.abort();
+					clientCtrl.destroy();
+					clientBulk.close();
+					await Promise.all([result, serverClosed]);
+					await tick();
+				},
+			};
 		},
-		async close(client) {
-			const done = ends.get(client);
-			const clientClosed = new Promise<void>((resolve) => client.once("close", () => resolve()));
-			client.end();
-			await Promise.all([done, clientClosed].filter(Boolean));
-			await tick();
+		async connect(key = s.browser) {
+			const [clientCtrl, serverCtrl] = duplexPair();
+			const [clientBulk, serverBulk] = bulkPair();
+			server.accept(serverCtrl, serverBulk);
+			return connectNativeAccess(clientCtrl, clientBulk, { machineId: store.machineId(), key });
 		},
 	};
 	live.push(s);
 	return s;
 }
 
-/** The code of a pairing link, checked to be of the link's form. */
 const codeOf = (link: string, machineId: string) => {
 	const match = link.match(/^(.+)\/#pair=([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{22})$/);
 	assert.ok(match, `a pairing link: ${link}`);
@@ -97,46 +156,6 @@ const codeOf = (link: string, machineId: string) => {
 	return match[3];
 };
 
-const exec = (client: Client, command: string) =>
-	new Promise<ClientChannel>((resolve, reject) => client.exec(command, (err, channel) => (err ? reject(err) : resolve(channel))));
-
-const request = (name: unknown) => `pine-pair ${Buffer.from(JSON.stringify({ name })).toString("base64url")}`;
-
-/** Reads a channel's JSON lines as they come, and its exit code. */
-function lines(channel: ClientChannel) {
-	const got: any[] = [];
-	const waiting: Array<() => void> = [];
-	let text = "";
-	let code: number | undefined;
-	channel.on("data", (data: Buffer) => {
-		text += data.toString();
-		let end: number;
-		while ((end = text.indexOf("\n")) >= 0) {
-			got.push(JSON.parse(text.slice(0, end)));
-			text = text.slice(end + 1);
-		}
-		for (const w of waiting.splice(0)) w();
-	});
-	const closed = new Promise<void>((resolve) => channel.once("close", () => resolve()));
-	channel.once("exit", (c: number) => (code = c));
-	return {
-		async next(): Promise<any> {
-			while (got.length === 0) {
-				const more = new Promise<void>((r) => waiting.push(r));
-				const gone = closed.then(() => {
-					if (got.length === 0) throw new Error("the channel closed");
-				});
-				await Promise.race([more, gone]);
-			}
-			return got.shift();
-		},
-		async exit() {
-			await closed;
-			return code;
-		},
-	};
-}
-
 const tick = () => new Promise<void>((r) => setImmediate(r));
 const until = async (what: () => boolean) => {
 	const deadline = Date.now() + 2000;
@@ -144,15 +163,14 @@ const until = async (what: () => boolean) => {
 	assert.ok(what());
 };
 
-test("pairing: the link's code lets a new key ask; the browser and the owner see the same four digits; Allow pairs it and it connects as pine", async () => {
+test("pairing: the link's code lets a new key ask; the browser and the owner see the same four digits; Allow pairs it and it connects", async () => {
 	const s = await setup();
 	const opened = s.pairing.open();
 	const code = codeOf(opened.link, s.store.machineId());
 	assert.ok(opened.expires instanceof Date);
 
-	const client = await s.connect(`pair.${code}`);
-	const answers = lines(await exec(client, request("Chrome on Android")));
-	const shown = await answers.next();
+	const session = s.pair("code", code, "Chrome on Android");
+	const shown = await session.codeInfo;
 	assert.match(shown.code, /^\d{4}$/);
 	await until(() => s.asked.length === 1);
 	assert.equal(s.asked[0].name, "Chrome on Android");
@@ -160,40 +178,38 @@ test("pairing: the link's code lets a new key ask; the browser and the owner see
 	assert.equal(s.store.devices().length, 0, "nothing is stored before the owner's yes");
 
 	s.answer(true);
-	assert.deepEqual(await answers.next(), { ok: true, name: "Studio Mac" });
-	assert.equal(await answers.exit(), 0);
+	assert.deepEqual(await session.result, { ok: true, name: "Studio Mac" });
 	const devices = s.store.devices();
 	assert.equal(devices.length, 1);
 	assert.equal(devices[0].name, "Chrome on Android");
-	assert.equal(devices[0].key, s.browser.public.toString("base64"));
+	assert.equal(devices[0].key, s.browser.publicBlob.toString("base64"));
 	assert.ok(Math.abs(Date.parse(devices[0].paired) - Date.now()) < 10_000);
-	client.end();
 
-	const paired = await s.connect("pine");
-	const service = lines(await exec(paired, remoteCommand()));
-	assert.deepEqual(await service.next(), JSON.parse(serviceLine));
-	paired.end();
+	const paired = await s.connect();
+	const res = await paired.request({ method: "GET", url: "/status" });
+	assert.equal(res.status, 200);
+	paired.close();
 });
 
-/** A request made on a new pairing session, up to the four digits. */
 async function asking(s: Setup, name = "Safari on iPhone") {
-	const client = await s.connect(`pair.${codeOf(s.pairing.open().link, s.store.machineId())}`);
-	const answers = lines(await exec(client, request(name)));
-	const shown = await answers.next();
+	const code = codeOf(s.pairing.open().link, s.store.machineId());
+	const session = s.pair("code", code, name);
+	const shown = await session.codeInfo;
 	await until(() => s.asked.length > 0);
-	return { client, answers, shown, question: s.asked[s.asked.length - 1] };
+	return { session, shown, question: s.asked[s.asked.length - 1] };
 }
 
 test("pairing: a code works for one connection only; a second one with it is refused", async () => {
 	const s = await setup();
 	const code = codeOf(s.pairing.open().link, s.store.machineId());
-	const first = await s.connect(`pair.${code}`);
+	const first = s.pair("code", code, "phone");
+	const shown = await first.codeInfo;
+	assert.match(shown.code, /^\d{4}$/);
 	assert.equal(s.pairing.current(), undefined, "the link no longer works once used");
-	await assert.rejects(s.connect(`pair.${code}`, newEd25519Key().private));
-	// The first one is still there and can ask.
-	const answers = lines(await exec(first, request("phone")));
-	assert.match((await answers.next()).code, /^\d{4}$/);
-	first.end();
+
+	const second = s.pair("code", code, "second", newNativeClientKey());
+	assert.deepEqual(await second.result, { ok: false, reason: "expired" });
+	await first.close();
 });
 
 test("pairing: a code stops working when its time is over", async () => {
@@ -201,7 +217,8 @@ test("pairing: a code stops working when its time is over", async () => {
 	const opened = s.pairing.open();
 	assert.ok(opened.expires.getTime() - Date.now() <= 50);
 	await until(() => s.pairing.current() === undefined);
-	await assert.rejects(s.connect(`pair.${codeOf(opened.link, s.store.machineId())}`));
+	const res = await s.pair("code", codeOf(opened.link, s.store.machineId())).result;
+	assert.deepEqual(res, { ok: false, reason: "expired" });
 });
 
 test("pairing: one pairing is open at a time; opening another makes the first link worthless", async () => {
@@ -209,130 +226,90 @@ test("pairing: one pairing is open at a time; opening another makes the first li
 	const first = codeOf(s.pairing.open().link, s.store.machineId());
 	const second = codeOf(s.pairing.open().link, s.store.machineId());
 	assert.notEqual(first, second);
-	await assert.rejects(s.connect(`pair.${first}`));
-	(await s.connect(`pair.${second}`)).end();
+	assert.deepEqual(await s.pair("code", first).result, { ok: false, reason: "expired" });
+	const ok = s.pair("code", second);
+	await ok.codeInfo;
+	await ok.close();
 });
 
-test("pairing: a user name with a pairing code but no pairing open is refused", async () => {
+test("pairing: a pairing code with no pairing open is refused", async () => {
 	const s = await setup();
-	await assert.rejects(s.connect(`pair.${"A".repeat(22)}`));
+	assert.deepEqual(await s.pair("code", "A".repeat(22)).result, { ok: false, reason: "expired" });
 	const code = codeOf(s.pairing.open().link, s.store.machineId());
 	s.pairing.cancel();
 	assert.equal(s.pairing.current(), undefined);
-	await assert.rejects(s.connect(`pair.${code}`));
+	assert.deepEqual(await s.pair("code", code).result, { ok: false, reason: "expired" });
 });
 
-test("pairing: a wrong code closes the connection, so that it gets no second guess", async () => {
+test("pairing: a wrong code closes the connection without consuming the open pairing", async () => {
 	const s = await setup();
 	const code = codeOf(s.pairing.open().link, s.store.machineId());
-	const [sock, end] = duplexPair();
-	s.server.accept(end);
-	const client = new ssh2.Client();
-	let tried = 0;
-	const closed = new Promise<string>((resolve) => {
-		client.once("ready", () => resolve("ready"));
-		client.once("close", () => resolve("closed"));
-	});
-	client.on("error", () => {});
-	client.connect({
-		sock,
-		username: "pine",
-		// One wrong code, and then a client that stays and says nothing more: only the server can end it.
-		authHandler: (_methods: unknown, _partial: unknown, next: (m: unknown) => void) => {
-			if (tried++ === 0) next({ type: "publickey", username: `pair.${"B".repeat(22)}`, key: s.browser.private });
-		},
-	} as any);
-	// (The wait is for the close itself; the ten seconds only bound a server that never ends it.)
-	const timer = new Promise<string>((resolve) => {
-		const id = setTimeout(() => resolve("still open"), 10_000);
-		closed.then(() => clearTimeout(id));
-	});
-	const outcome = await Promise.race([closed, timer]);
-	assert.equal(outcome, "closed");
-	// And it did not use up the code: the pairing is still open for the next connection.
-	assert.ok(s.pairing.current());
-	(await s.connect(`pair.${code}`)).end();
+	assert.deepEqual(await s.pair("code", "B".repeat(22)).result, { ok: false, reason: "expired" });
+	assert.ok(s.pairing.current(), "the pairing is still open for the next connection");
+	const ok = s.pair("code", code);
+	await ok.codeInfo;
+	await ok.close();
 });
 
 test("pairing: five wrong codes close the pairing; four do not", async () => {
 	const s = await setup();
 	let code = codeOf(s.pairing.open().link, s.store.machineId());
-	for (let i = 0; i < 4; i++) await assert.rejects(s.connect(`pair.${"C".repeat(22)}`));
-	(await s.connect(`pair.${code}`)).end();
+	for (let i = 0; i < 4; i++) assert.deepEqual(await s.pair("code", "C".repeat(22)).result, { ok: false, reason: "expired" });
+	const ok = s.pair("code", code);
+	await ok.codeInfo;
+	await ok.close();
 
 	code = codeOf(s.pairing.open().link, s.store.machineId());
-	for (let i = 0; i < 5; i++) await assert.rejects(s.connect(`pair.${"D".repeat(22)}`));
+	for (let i = 0; i < 5; i++) assert.deepEqual(await s.pair("code", "D".repeat(22)).result, { ok: false, reason: "expired" });
 	assert.equal(s.pairing.current(), undefined);
-	await assert.rejects(s.connect(`pair.${code}`));
+	assert.deepEqual(await s.pair("code", code).result, { ok: false, reason: "expired" });
 });
 
-/** What a pairing session asks for that it must not get. */
-const NOT_FOR_PAIRING: Array<[string, (client: Client) => Promise<unknown>]> = [
-	["the remote command", (client) => exec(client, remoteCommand())],
-	["another command", (client) => exec(client, "ls")],
-	["a pairing request that is not one", (client) => exec(client, "pine-pair not-json!")],
-	["a pairing request without a name", (client) => exec(client, `pine-pair ${Buffer.from("{}").toString("base64url")}`)],
-	["a shell", (client) => new Promise((resolve, reject) => client.shell((err, ch) => (err ? reject(err) : resolve(ch))))],
-	["sftp", (client) => new Promise((resolve, reject) => client.sftp((err, sftp) => (err ? reject(err) : resolve(sftp))))],
-	["a channel to the daemon", (client) => new Promise((resolve, reject) => client.forwardOut("127.0.0.1", 0, "127.0.0.1", 1, (err, ch) => (err ? reject(err) : resolve(ch))))],
-	["remote forwarding", (client) => new Promise((resolve, reject) => client.forwardIn("127.0.0.1", 0, (err, port) => (err ? reject(err) : resolve(port))))],
-];
-
-for (const [what, ask] of NOT_FOR_PAIRING) {
-	test(`pairing: on a pairing session, ${what} is refused`, async () => {
-		const s = await setup();
-		const client = await s.connect(`pair.${codeOf(s.pairing.open().link, s.store.machineId())}`);
-		await assert.rejects(ask(client));
-		client.end();
-	});
-}
-
-test("pairing: a pairing session makes one request, not two", async () => {
+test("pairing: a pairing connection is never authenticated for API requests or event streams", async () => {
 	const s = await setup();
-	const { client } = await asking(s);
-	await assert.rejects(exec(client, request("again")));
-	assert.equal(s.asked.length, 1);
-	client.end();
+	const [clientCtrl, serverCtrl] = duplexPair();
+	const [clientBulk, serverBulk] = bulkPair();
+	s.server.accept(serverCtrl, serverBulk);
+	const closed = new Promise<void>((r) => clientCtrl.once("close", r));
+	// Sending `req` before auth/pair must close immediately without hitting the backend.
+	clientCtrl.write(encodeControlFrame({ t: "req", id: 1, method: "GET", url: "/status" }));
+	await closed;
+	clientBulk.close();
 });
 
 test("pairing: the device's name reaches the owner as plain text of at most 60 characters", async () => {
 	const s = await setup();
-	const { client, question } = await asking(s, `\u001b[31mRed\u001b[0m\u0007 Phone‮${"x".repeat(100)}`);
+	const { session, question } = await asking(s, `\u001b[31mRed\u001b[0m\u0007 Phone\u202e${"x".repeat(100)}`);
 	assert.equal(question.name, `Red Phone${"x".repeat(51)}`);
 	s.answer(true);
-	await until(() => s.store.devices().length === 1);
+	await session.result;
 	assert.equal(s.store.devices()[0].name, question.name);
-	client.end();
 });
 
 test("pairing: Refuse stores nothing and tells the browser why", async () => {
 	const s = await setup();
-	const { client, answers } = await asking(s);
+	const { session } = await asking(s);
 	s.answer(false);
-	assert.deepEqual(await answers.next(), { ok: false, reason: "refused" });
-	assert.equal(await answers.exit(), 1);
+	assert.deepEqual(await session.result, { ok: false, reason: "refused" });
 	assert.deepEqual(s.store.devices(), []);
-	await assert.rejects(s.connect("pine"));
-	client.end();
+	await assert.rejects(s.connect());
 });
 
 test("pairing: an owner who does not answer in time stores nothing; the browser and the question are told it expired", async () => {
 	const s = await setup({ answerMs: 60 });
-	const { client, answers, question } = await asking(s);
-	assert.deepEqual(await answers.next(), { ok: false, reason: "expired" });
-	assert.equal(await answers.exit(), 1);
+	const { session, question } = await asking(s);
+	assert.deepEqual(await session.result, { ok: false, reason: "expired" });
 	assert.equal(question.signal.aborted, true);
 	assert.equal(question.signal.reason, "expired");
 	s.answer(true);
 	await tick();
 	assert.deepEqual(s.store.devices(), [], "a yes after the time is over pairs nothing");
-	await s.close(client);
 });
 
 test("pairing: a device that leaves before the answer withdraws the question and stores nothing", async () => {
 	const s = await setup();
-	const { client, question } = await asking(s);
-	await s.close(client);
+	const { session, question } = await asking(s);
+	await session.close();
 	await until(() => question.signal.aborted);
 	assert.equal(question.signal.reason, "closed");
 	s.answer(true);
@@ -342,10 +319,10 @@ test("pairing: a device that leaves before the answer withdraws the question and
 
 test("pairing: cancelling it withdraws the question and closes its session", async () => {
 	const s = await setup();
-	const { client, question } = await asking(s);
-	const gone = new Promise<void>((resolve) => client.once("close", () => resolve()));
+	const { session, question } = await asking(s);
 	s.pairing.cancel();
-	await gone;
+	const res = await session.result;
+	assert.equal(res.ok, false);
 	assert.equal(question.signal.reason, "cancelled");
 	s.answer(true);
 	await tick();
@@ -355,64 +332,52 @@ test("pairing: cancelling it withdraws the question and closes its session", asy
 test("pairing: the caller hears of a device that was paired, and the used pairing is over", async () => {
 	const added: string[] = [];
 	const s = await setup({ paired: (device) => added.push(device.name) });
-	const { client, answers } = await asking(s, "Firefox on Linux");
+	const { session } = await asking(s, "Firefox on Linux");
 	s.answer(true);
-	assert.equal((await answers.next()).ok, true);
+	assert.equal((await session.result).ok, true);
 	assert.deepEqual(added, ["Firefox on Linux"]);
 	assert.equal(s.pairing.current(), undefined);
-	client.end();
 });
 
 // ---- codeless requests from the network (ADR 0005) ----------------------------------------------
 
-/** A clock the test moves: the pause, the suspension and the gap between sessions are counted on it. */
 function clockAt(start = 1_000_000) {
 	let now = start;
 	return { now: () => now, move: (ms: number) => void (now += ms) };
 }
 
-/** A pairing that takes codeless requests, on a clock of the test's own. */
 async function nearbySetup(options: Partial<PairingOptions> = {}) {
 	const clock = clockAt();
 	const s = await setup({ nearby: () => true, now: clock.now, ...options });
 	return { s, clock };
 }
 
-/** The user name of a codeless request with the announcement's nonce. */
-const nearbyUser = (s: Setup, nonce = s.pairing.nearbyNonce()) => `${NEARBY_USER}.${nonce}`;
-
-/** A new codeless session, past the gap after the one before. */
-function nearbyConnect(n: { s: Setup; clock: ReturnType<typeof clockAt> }, user = nearbyUser(n.s)) {
+function nearbyStart(n: { s: Setup; clock: ReturnType<typeof clockAt> }, nonce = n.s.pairing.nearbyNonce(), name = "Pine on Pixel 9") {
 	n.clock.move(NEARBY_GAP_MS);
-	return n.s.connect(user, newEd25519Key().private);
+	return n.s.pair("nearby", nonce, name, newNativeClientKey());
 }
 
-/** A codeless request on a new session, up to the four digits; rejects when the session is refused. */
-async function nearbyAsking(n: { s: Setup; clock: ReturnType<typeof clockAt> }, name = "Pine on Pixel 9") {
+async function nearbyAsking(n: { s: Setup; clock: ReturnType<typeof clockAt> }, name = "Pine on Pixel 9", nonce = n.s.pairing.nearbyNonce()) {
 	const before = n.s.asked.length;
-	const client = await nearbyConnect(n);
-	const answers = lines(await exec(client, request(name)));
-	const shown = await answers.next();
+	const session = nearbyStart(n, nonce, name);
+	const shown = await session.codeInfo;
 	await until(() => n.s.asked.length > before);
-	return { client, answers, shown, question: n.s.asked[n.s.asked.length - 1] };
+	return { session, shown, question: n.s.asked[n.s.asked.length - 1] };
 }
 
-/** A codeless request the owner refuses, to its end. */
 async function refusedNearby(n: { s: Setup; clock: ReturnType<typeof clockAt> }) {
 	const r = await nearbyAsking(n);
 	n.s.answer(false);
-	assert.deepEqual(await r.answers.next(), { ok: false, reason: "refused" });
-	await n.s.close(r.client);
+	assert.deepEqual(await r.session.result, { ok: false, reason: "refused" });
 }
 
-/** A codeless request whose requester hangs up once the owner is asked. */
 async function hungUp(n: { s: Setup; clock: ReturnType<typeof clockAt> }) {
 	const r = await nearbyAsking(n);
-	await n.s.close(r.client);
+	await r.session.close();
 	await until(() => r.question.signal.aborted);
 }
 
-test("nearby: with the announcement's nonce, a device asks while visible; the owner sees its name and the digits; the device is told this computer's name and its service; Allow pairs it", async () => {
+test("nearby: with the announcement's nonce, a device asks while visible; the owner sees its name and the digits; Allow pairs it", async () => {
 	const n = await nearbySetup();
 	const r = await nearbyAsking(n, "Pine on iPhone");
 	assert.match(r.shown.code, /^\d{4}$/);
@@ -422,109 +387,98 @@ test("nearby: with the announcement's nonce, a device asks while visible; the ow
 	assert.equal(r.question.code, r.shown.code);
 	assert.equal(r.question.kind, "nearby");
 	n.s.answer(true);
-	assert.deepEqual(await r.answers.next(), { ok: true, name: "Studio Mac" });
+	assert.deepEqual(await r.session.result, { ok: true, name: "Studio Mac" });
 	assert.equal(n.s.store.devices().length, 1);
-	r.client.end();
 });
 
-test("nearby: only the nonce of the announcement lets a device ask: none, a wrong one, or one two changes old is refused; the one before the last change still works", async () => {
+test("nearby: only the nonce of the announcement lets a device ask; previous nonce after one rotation still works, two rotations old is refused", async () => {
 	const n = await nearbySetup();
 	const old = n.s.pairing.nearbyNonce();
-	await assert.rejects(nearbyConnect(n, NEARBY_USER), "the machine id alone, from an old link, is not enough");
-	await assert.rejects(nearbyConnect(n, `${NEARBY_USER}.${"A".repeat(22)}`));
-	await assert.rejects(nearbyConnect(n, `${NEARBY_USER}.`));
-	n.s.pairing.rotateNearbyNonce();
-	await n.s.close(await nearbyConnect(n, nearbyUser(n.s, old)));
-	n.s.pairing.rotateNearbyNonce();
-	await assert.rejects(nearbyConnect(n, nearbyUser(n.s, old)));
-	await n.s.close(await nearbyConnect(n));
+	assert.deepEqual(await nearbyStart(n, "").result, { ok: false, reason: "not_let_in" });
+	assert.deepEqual(await nearbyStart(n, "A".repeat(22)).result, { ok: false, reason: "not_let_in" });
 	assert.equal(n.s.asked.length, 0);
+
+	n.s.pairing.rotateNearbyNonce();
+	const r1 = await nearbyAsking(n, "Device 1", old);
+	n.s.answer(true);
+	assert.equal((await r1.session.result).ok, true);
+
+	n.s.pairing.rotateNearbyNonce();
+	assert.deepEqual(await nearbyStart(n, old).result, { ok: false, reason: "not_let_in" });
+	const r2 = await nearbyAsking(n, "Device 2");
+	n.s.answer(true);
+	assert.equal((await r2.session.result).ok, true);
 });
 
 test("nearby: refused while this computer is not visible, without asking the owner", async () => {
 	let visible = false;
 	const n = await nearbySetup({ nearby: () => visible });
-	await assert.rejects(nearbyConnect(n));
+	assert.deepEqual(await nearbyStart(n).result, { ok: false, reason: "not_let_in" });
 	assert.equal(n.s.asked.length, 0);
 	visible = true;
-	await n.s.close(await nearbyConnect(n));
+	const r = await nearbyAsking(n);
+	n.s.answer(true);
+	assert.equal((await r.session.result).ok, true);
 });
 
 test("nearby: one request at a time; another while one is pending is refused without being shown", async () => {
 	const n = await nearbySetup();
 	const first = await nearbyAsking(n);
-	await assert.rejects(nearbyConnect(n));
+	assert.deepEqual(await nearbyStart(n).result, { ok: false, reason: "not_let_in" });
 	assert.equal(n.s.asked.length, 1, "the second was never shown");
 	n.s.answer(true);
-	await first.answers.next();
-	await n.s.close(first.client);
-	await n.s.close((await nearbyAsking(n)).client);
+	assert.equal((await first.session.result).ok, true);
+	const second = await nearbyAsking(n);
+	n.s.answer(true);
+	assert.equal((await second.session.result).ok, true);
 });
 
-test("nearby: no request while the owner is asked about a pairing's code", async () => {
+test("nearby: no request while the owner is asked about a pairing's code, nor the reverse", async () => {
 	const n = await nearbySetup();
 	const coded = await asking(n.s);
-	await assert.rejects(nearbyConnect(n));
+	assert.deepEqual(await nearbyStart(n).result, { ok: false, reason: "not_let_in" });
 	assert.equal(n.s.asked.length, 1);
-	await n.s.close(coded.client);
-});
+	await coded.session.close();
 
-test("nearby: a codeless session let in before a code's request cannot ask while that one is asked, nor the reverse", async () => {
-	const n = await nearbySetup();
-	// Let in first, asking later: by then the owner is asked about a code's request.
-	const early = await nearbyConnect(n);
-	const coded = await asking(n.s);
-	await assert.rejects(exec(early, request("Pine on Pixel 9")));
-	assert.equal(n.s.asked.length, 1);
-	n.s.answer(false);
-	await coded.answers.next();
-	await n.s.close(coded.client);
-	await n.s.close(early);
-	// The reverse: a codeless question stands, and a code's session asks.
 	const near = await nearbyAsking(n);
-	const client = await n.s.connect(`pair.${codeOf(n.s.pairing.open().link, n.s.store.machineId())}`);
-	await assert.rejects(exec(client, request("Safari on iPhone")));
+	const code = codeOf(n.s.pairing.open().link, n.s.store.machineId());
+	assert.deepEqual(await n.s.pair("code", code, "Safari on iPhone").result, { ok: false, reason: "expired" });
 	assert.equal(n.s.asked.length, 2);
-	await n.s.close(client);
-	await n.s.close(near.client);
+	await near.session.close();
 });
 
-test("nearby: a session that leaves without asking gives its place back", async () => {
+test("nearby: codeless sessions are let in no closer than NEARBY_GAP_MS apart", async () => {
 	const n = await nearbySetup();
-	await n.s.close(await nearbyConnect(n));
-	await n.s.close((await nearbyAsking(n)).client);
-});
-
-test("nearby: codeless sessions are let in no closer than a few seconds apart, so that one that never asks cannot hold the place", async () => {
-	const n = await nearbySetup();
-	await n.s.close(await nearbyConnect(n));
+	const first = await nearbyAsking(n);
+	n.s.answer(true);
+	assert.equal((await first.session.result).ok, true);
+	// Move back so the next start is strictly within NEARBY_GAP_MS.
 	n.clock.move(-NEARBY_GAP_MS + 1);
-	await assert.rejects(nearbyConnect(n), "too soon after the last one");
-	await n.s.close(await nearbyConnect(n));
-	// And one that never asks loses its place after a few seconds.
-	const quiet = await nearbySetup({ answerMs: 50 });
-	assert.ok(NEARBY_REQUEST_MS <= 10_000);
-	const held = await nearbyConnect(quiet);
-	await assert.rejects(nearbyConnect(quiet), "the place is held");
-	await quiet.s.close(held);
+	assert.deepEqual(await nearbyStart(n).result, { ok: false, reason: "not_let_in" });
+	// Next start advances by NEARBY_GAP_MS and succeeds.
+	const second = await nearbyAsking(n);
+	n.s.answer(true);
+	assert.equal((await second.session.result).ok, true);
 });
 
 test("nearby: after a refusal every codeless request is refused for 30 seconds", async () => {
 	const n = await nearbySetup();
 	await refusedNearby(n);
-	await assert.rejects(nearbyConnect(n));
+	assert.deepEqual(await nearbyStart(n).result, { ok: false, reason: "not_let_in" });
 	n.clock.move(NEARBY_PAUSE_MS - 2 * NEARBY_GAP_MS - 1);
-	await assert.rejects(nearbyConnect(n));
+	assert.deepEqual(await nearbyStart(n).result, { ok: false, reason: "not_let_in" });
 	assert.equal(n.s.asked.length, 1);
 	n.clock.move(1);
-	(await nearbyAsking(n)).client.end();
+	const r = await nearbyAsking(n);
+	n.s.answer(true);
+	assert.equal((await r.session.result).ok, true);
 });
 
 test("nearby: a requester that asks and hangs up is paused as a refused one, and three hang-ups in ten minutes suspend visibility", async () => {
 	const said: Date[] = [];
 	const n = await nearbySetup({ suspended: (until) => said.push(until) });
 	await hungUp(n);
-	await assert.rejects(nearbyConnect(n), "paused after a hang-up");
+	assert.deepEqual(await nearbyStart(n).result, { ok: false, reason: "not_let_in" });
 	assert.equal(n.s.asked.length, 1);
 	for (let i = 0; i < 2; i++) {
 		n.clock.move(NEARBY_PAUSE_MS);
@@ -532,18 +486,20 @@ test("nearby: a requester that asks and hangs up is paused as a refused one, and
 	}
 	assert.equal(said.length, 1, "suspended after three hang-ups");
 	n.clock.move(NEARBY_PAUSE_MS);
-	await assert.rejects(nearbyConnect(n));
+	assert.deepEqual(await nearbyStart(n).result, { ok: false, reason: "not_let_in" });
 	assert.equal(n.s.asked.length, 3, "no toast after that");
 });
 
 test("nearby: a request the owner lets expire counts as a refusal", async () => {
 	const n = await nearbySetup({ answerMs: 50 });
 	const r = await nearbyAsking(n);
-	assert.deepEqual(await r.answers.next(), { ok: false, reason: "expired" });
-	await n.s.close(r.client);
-	await assert.rejects(nearbyConnect(n));
+	assert.deepEqual(await r.session.result, { ok: false, reason: "expired" });
+	n.s.answer(false); // drain the expired question's resolver
+	assert.deepEqual(await nearbyStart(n).result, { ok: false, reason: "not_let_in" });
 	n.clock.move(NEARBY_PAUSE_MS);
-	await n.s.close((await nearbyAsking(n)).client);
+	const r2 = await nearbyAsking(n);
+	n.s.answer(true);
+	assert.equal((await r2.session.result).ok, true);
 });
 
 test("nearby: three refusals within ten minutes suspend visibility for an hour, said once; resume ends it", async () => {
@@ -555,13 +511,15 @@ test("nearby: three refusals within ten minutes suspend visibility for an hour, 
 	}
 	assert.equal(said.length, 1);
 	assert.equal(n.s.pairing.suspendedUntil()?.getTime(), said[0].getTime());
-	await assert.rejects(nearbyConnect(n));
+	assert.deepEqual(await nearbyStart(n).result, { ok: false, reason: "not_let_in" });
 	n.clock.move(NEARBY_SUSPEND_MS - 2 * NEARBY_PAUSE_MS);
-	await assert.rejects(nearbyConnect(n));
+	assert.deepEqual(await nearbyStart(n).result, { ok: false, reason: "not_let_in" });
 	assert.equal(n.s.asked.length, 3);
 	n.s.pairing.resume();
 	assert.equal(n.s.pairing.suspendedUntil(), undefined);
-	(await nearbyAsking(n)).client.end();
+	const r = await nearbyAsking(n);
+	n.s.answer(true);
+	assert.equal((await r.session.result).ok, true);
 });
 
 test("nearby: refusals further apart than ten minutes do not suspend", async () => {
@@ -573,17 +531,4 @@ test("nearby: refusals further apart than ten minutes do not suspend", async () 
 	}
 	assert.equal(said.length, 0);
 	assert.equal(n.s.pairing.suspendedUntil(), undefined);
-});
-
-test("pairing: code-pairing client disconnecting before exec closes the pairing immediately", async () => {
-	const s = await setup();
-	const code = codeOf(s.pairing.open().link, s.store.machineId());
-	const client = await s.connect(`pair.${code}`);
-	const closed = new Promise<void>((resolve) => client.once("close", () => resolve()));
-	client.end();
-	await closed;
-	// Wait briefly for server close callback to fire and clear `open`.
-	for (let i = 0; i < 50 && s.pairing.current() !== undefined; i++) await new Promise((r) => setTimeout(r, 10));
-	assert.equal(s.pairing.current(), undefined);
-	assert.equal(s.asked.length, 0);
 });

@@ -7,6 +7,7 @@ package pine.mobile.core
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
@@ -39,6 +40,7 @@ private fun failure(status: Int, error: String) = CallResult(false, status, JSON
  */
 fun callDaemon(daemon: Daemon?, method: String, url: String, body: Any?): CallResult {
 	if (daemon == null) return failure(503, "pine is not running yet")
+	if (daemon is RemoteService && daemon.native != null) return daemon.call(method, url, body)
 	if ((method != "GET" && method != "POST") || !url.startsWith("/") || url.startsWith("//") || url.any { it.isWhitespace() || it.isISOControl() }) return failure(400, "not a call of the control API")
 	return try {
 		daemon.open().use { conn ->
@@ -46,9 +48,12 @@ fun callDaemon(daemon: Daemon?, method: String, url: String, body: Any?): CallRe
 			val res = readResponse(conn.input)
 			val type = res.headers["content-type"] ?: ""
 			val ok = res.status in 200..299
-			if (type.startsWith("application/json")) CallResult(ok, res.status, parsed(res.body))
+			val bytes = if (res.headers["content-encoding"]?.lowercase()?.contains("gzip") == true && res.body.isNotEmpty()) {
+				GZIPInputStream(ByteArrayInputStream(res.body)).use { readBounded(it) }
+			} else res.body
+			if (type.startsWith("application/json")) CallResult(ok, res.status, parsed(bytes))
 			// A picture: bytes and their kind.
-			else CallResult(ok, res.status, JSONObject().put("mime", type).put("base64", Base64.getEncoder().encodeToString(res.body)))
+			else CallResult(ok, res.status, JSONObject().put("mime", type).put("base64", Base64.getEncoder().encodeToString(bytes)))
 		}
 	} catch (e: Exception) {
 		failure(0, "pine does not answer (${e.message ?: e.javaClass.simpleName})")
@@ -61,12 +66,25 @@ fun callDaemon(daemon: Daemon?, method: String, url: String, body: Any?): CallRe
  * checked to hold no space or control character by the caller. `packed`: the answer may come as gzip,
  * which `readResponse` unpacks.
  */
-internal fun send(daemon: Daemon, conn: Duplex, method: String, url: String, payload: ByteArray? = null, authorized: Boolean = true, range: String? = null, packed: Boolean = false) {
+internal fun send(
+	daemon: Daemon,
+	conn: Duplex,
+	method: String,
+	url: String,
+	payload: ByteArray? = null,
+	authorized: Boolean = true,
+	range: String? = null,
+	packed: Boolean = false,
+	acceptGzip: Boolean = false,
+	lastEventId: String? = null,
+) {
 	val head = buildString {
 		append("$method $url HTTP/1.1\r\n")
 		append("Host: ${daemon.end.hostHeader}\r\n")
 		if (authorized) append("Authorization: Bearer ${daemon.token}\r\n")
 		append("Connection: close\r\n")
+		if (acceptGzip) append("Accept-Encoding: gzip\r\n")
+		if (lastEventId != null) append("Last-Event-ID: $lastEventId\r\n")
 		if (range != null) append("Range: $range\r\n")
 		if (packed) append("Accept-Encoding: gzip\r\n")
 		if (payload != null) append("Content-Type: application/json\r\nContent-Length: ${payload.size}\r\n")
@@ -77,7 +95,7 @@ internal fun send(daemon: Daemon, conn: Duplex, method: String, url: String, pay
 	conn.output.flush()
 }
 
-private fun json(value: Any): String = when (value) {
+internal fun json(value: Any): String = when (value) {
 	is JSONObject, is JSONArray -> value.toString()
 	is String -> JSONObject.quote(value)
 	is Number, is Boolean -> JSONObject.wrap(value).toString()
@@ -85,7 +103,7 @@ private fun json(value: Any): String = when (value) {
 }
 
 /** The answer's JSON, or `{}` when it is none, as `res.json().catch(() => ({}))`. */
-private fun parsed(bytes: ByteArray): Any = try {
+internal fun parsed(bytes: ByteArray): Any = try {
 	val tokener = JSONTokener(bytes.toString(Charsets.UTF_8))
 	val value = tokener.nextValue()
 	if (tokener.more()) JSONObject() else value

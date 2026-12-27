@@ -1,11 +1,11 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, fn, waitFor, within } from "storybook/test";
-import type { AgentDetail, AgentInfo, McpServer, Overview, OwnBrowser, PermissionsList, Route, Schedule, Setting, WebSearch } from "./api.ts";
+import type { AgentDetail, AgentInfo, CatalogView, McpServer, Overview, OwnBrowser, PermissionsList, Route, Schedule, Setting, WebSearch } from "./api.ts";
 import { store } from "./model.ts";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { SettingsDialog } from "./settings-parts.tsx";
-import { NewRoute, NewSchedule, Routes, Schedules, Settings, SettingsItem, ThemePicker, ThingDialog } from "./Settings.tsx";
+import { AgentExportTab, CatalogsTab, ImportAgentTab, NewRoute, NewSchedule, Routes, Schedules, Settings, SettingsItem, ThemePicker, ThingDialog } from "./Settings.tsx";
 import { THEMES } from "../.storybook/themes.ts";
 import type { ThemeEntry } from "./theme.ts";
 
@@ -32,6 +32,7 @@ const settings: Setting[] = [
 	{ key: "ui.messageTimes", title: "Date and time on messages", about: "When on, the Pine app shows the date and time under every message in a conversation.", kind: "boolean", now: "false", live: true },
 	{ key: "ui.toolCalls", title: "Tool calls in conversations", about: "How tool calls are shown while an agent works.", kind: { one: ["compact", "standard", "extended"] }, now: "standard", live: true },
 	{ key: "defaults.replySuggestions", title: "Ghost reply suggestions", about: "When on (the default), agents suggest a short follow-up reply at the end of their answer with no extra turn, shown as Tab-acceptable ghost text in the composer.", kind: "boolean", now: "true", live: true },
+	{ key: "defaults.chatTitles", title: "Auto-title conversations", about: "When on (the default), agents name unnamed conversations at the end of their answer with no extra turn, and update the title sparingly if the topic shifts. Names you set yourself are never changed.", kind: "boolean", now: "true", live: true },
 	{ key: "defaults.search", title: "Web search", about: "Agents use this search engine by default. They can pick a different one for a single search.", kind: { one: ["brave", "keenable", "duckduckgo"] }, now: "keenable", live: true },
 	{ key: "defaults.browser", title: "Browser", about: "Which web browser agents use in your conversations.", kind: { one: ["pine", "chrome"] }, now: "pine", live: true },
 	{ key: "limits.taskTimeout", title: "Time for a task", about: "How long one task may run before pine stops it.", kind: "duration", now: "10m", live: true },
@@ -173,6 +174,64 @@ const answers: Record<string, unknown> = {
 		],
 		pine: { database: 2_400_000, log: 900_000, media: 1_000_000, snapshots: 400_000, sources: 100_000 },
 		orphans: [],
+	},
+	"/catalogs": {
+		catalogs: [
+			{
+				id: "pmndre",
+				name: "Pine Official Agents",
+				source: "https://github.com/pmndre/pine-agents.git",
+				builtin: true,
+				enabled: true,
+				commit: "8b6851f9c2e3a4b5d6e7f8091a2b3c4d5e6f7a8b",
+				refreshedAt: new Date(Date.now() - 4 * 60_000).toISOString(),
+				entries: [
+					{
+						name: "pine-social",
+						description: "Drafts and publishes release announcements and reels for X, LinkedIn, and YouTube.",
+						version: "1.0.0",
+						source: "./agents/pine-social",
+						sourceType: "local",
+						kind: "agent",
+						skills: ["release-announcement"],
+						mcpServers: ["r2-upload"],
+						requiredEnv: ["GITHUB_TOKEN", "LINKEDIN_TOKEN", "YOUTUBE_CLIENT_ID"],
+					},
+					{
+						name: "ops-hygiene",
+						description: "Audits daemon status, logs, and scheduled maintenance tasks.",
+						version: "1.0.0",
+						source: "./agents/ops-hygiene",
+						sourceType: "local",
+						kind: "agent",
+						skills: ["daemon-hygiene"],
+						mcpServers: [],
+						requiredEnv: [],
+					},
+				],
+			},
+			{
+				id: "stackone",
+				name: "StackOne Agent Plugins",
+				source: "https://github.com/StackOneHQ/agent-plugins.git",
+				enabled: true,
+				commit: "a4f91c23d4e5f6a7b8c9d0e1f2a3b4c5d6e7f809",
+				refreshedAt: new Date(Date.now() - 60 * 60_000).toISOString(),
+				entries: [
+					{
+						name: "bigquery-toolkit",
+						description: "Read-only BigQuery SQL queries and table schema inspection.",
+						version: "1.0.0",
+						source: "./plugins/bigquery-toolkit",
+						sourceType: "local",
+						kind: "plugin",
+						skills: ["bq-query-runner", "bq-schema-inspector"],
+						mcpServers: ["bigquery-mcp"],
+						requiredEnv: ["BIGQUERY_PROJECT_ID"],
+					},
+				],
+			},
+		] satisfies CatalogView[],
 	},
 };
 
@@ -545,6 +604,434 @@ window.pine.prefs = async (change) => ({ ...store.prefs, ...change });
 // `pine` for a terminal, as General asks about it on this computer: not set up. (Without this the stand-in's answer
 // is a function and no promise, and the page of every story with a local machine throws.)
 window.pine.command = async () => ({ state: "none", text: "" });
+
+/** Export agent tab: configure format, version, workspace files, fine-grained skills/MCP/automations, and live required env vars. */
+export const ExportAgent: Story = {
+	args: { section: "agents" },
+	beforeEach: () => {
+		const prev = window.pine.call;
+		window.pine.call = async (method, url, body) => {
+			if (method === "GET" && url === "/agents/pine-social/export") {
+				return {
+					ok: true,
+					status: 200,
+					data: {
+						agentId: "pine-social",
+						filename: "pine-social.pine-agent.zip",
+						description: "Publishes release reels and announcements.",
+						workspaceFiles: [
+							{ name: "AGENTS.md", exists: true, bytes: 3480, required: true, defaultIncluded: true },
+							{ name: "SOUL.md", exists: true, bytes: 1840, required: false, defaultIncluded: true },
+							{ name: "TOOLS.md", exists: true, bytes: 920, required: false, defaultIncluded: true },
+							{ name: "MEMORY.md", exists: true, bytes: 4300, required: false, defaultIncluded: false },
+						],
+						skills: ["pr-reel", "release-notes"],
+						mcpServers: [
+							{ name: "github", requiredEnv: ["GITHUB_TOKEN"] },
+							{ name: "linear", requiredEnv: ["LINEAR_API_KEY"] },
+						],
+						automations: [
+							{ kind: "source", name: "pr-merged", requiredEnv: [] },
+							{ kind: "route", name: "reel-trigger", requiredEnv: [] },
+							{ kind: "schedule", name: "weekly-recap", requiredEnv: ["X_API_TOKEN"] },
+						],
+						defaults: {
+							model: "anthropic/claude-sonnet",
+							mode: "auto",
+							thinking: "medium",
+							toolCount: 8,
+						},
+					},
+				};
+			}
+			return prev(method, url, body);
+		};
+		return () => void (window.pine.call = prev);
+	},
+	render: () => (
+		<div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-4">
+			<AgentExportTab agent={{ id: "pine-social" }} />
+		</div>
+	),
+	play: async ({ userEvent }) => {
+		const body = within(document.body);
+		const toolsCheckbox = await body.findByLabelText("TOOLS.md");
+		const memoryCheckbox = await body.findByLabelText("MEMORY.md");
+		await expect(toolsCheckbox).toHaveAttribute("aria-checked", "true");
+		await expect(memoryCheckbox).toHaveAttribute("aria-checked", "false");
+		await expect(body.getByText("LINEAR_API_KEY")).toBeInTheDocument();
+		await userEvent.click(body.getByLabelText("linear"));
+		await waitFor(async () => {
+			await expect(body.queryByText("LINEAR_API_KEY")).toBeNull();
+		});
+		await userEvent.click(memoryCheckbox);
+		await expect(document.body.querySelector("[data-find=agent-export-memory-warning]")).not.toBeNull();
+		await userEvent.type(body.getByLabelText(/Extra workspace files/i), "templates/brief.md");
+		await userEvent.click(body.getByRole("button", { name: "Add" }));
+		await expect(body.getByText("templates/brief.md")).toBeInTheDocument();
+		await expect(body.getByRole("button", { name: /Export \.zip/i })).toBeInTheDocument();
+	},
+};
+
+/** Import agent tab: paste a bundle source, preview skills, MCP servers, disabled automations, and missing .env variables inline. */
+export const ImportAgent: Story = {
+	args: { section: "agents" },
+	beforeEach: () => {
+		const prev = window.pine.call;
+		window.pine.call = async (method, url, body) => {
+			if (method === "POST" && url === "/agents/import") {
+				const req = (body ?? {}) as { id?: string; dryRun?: boolean; env?: Record<string, string> };
+				const disabled = { sources: ["release-feed"], routes: ["notify-release"], schedules: ["weekly-digest"] };
+				const missingEnv = req.env?.R2_API_KEY ? [] : ["R2_API_KEY"];
+				return {
+					ok: true,
+					status: 200,
+					data: {
+						id: req.id || "pine-social",
+						description: "Publishes release reels and announcements.",
+						version: "1.0.0",
+						workspace: "/Users/owner/.pine/agents/pine-social/workspace",
+						skills: ["pr-reel", "release-notes"],
+						mcpServers: ["github", "r2-upload"],
+						requiredEnv: ["GITHUB_TOKEN", "R2_API_KEY"],
+						missingEnv,
+						automations: disabled,
+						disabledItems: disabled,
+						dryRun: req.dryRun === true,
+					},
+				};
+			}
+			return prev(method, url, body);
+		};
+		return () => void (window.pine.call = prev);
+	},
+	render: () => (
+		<div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-4">
+			<ImportAgentTab imported={fn()} />
+		</div>
+	),
+	play: async ({ userEvent }) => {
+		const body = within(document.body);
+		await userEvent.type(await body.findByLabelText("Source"), "https://github.com/pmndre/pine-social-bundle");
+		await userEvent.click(body.getByRole("button", { name: "Preview bundle" }));
+		await waitFor(async () => {
+			await expect(document.body.querySelector("[data-find=agent-import-preview]")).not.toBeNull();
+		});
+		const secretInput = await body.findByLabelText("R2_API_KEY");
+		await expect(secretInput).toHaveAttribute("type", "password");
+		await expect(body.getByRole("button", { name: "Import pine-social" })).toBeInTheDocument();
+	},
+};
+
+function mockCatalogCalls() {
+	const prev = window.pine.call;
+	window.pine.call = async (method, url, body) => {
+		if (method === "GET" && url === "/catalogs/p2p") {
+			const scoutEntry = {
+				sourceKind: "peer",
+				sourceId: "mm",
+				sourceName: "mm",
+				hostName: "mm",
+				peerId: "peer-mm-1234",
+				online: true,
+				canInvoke: true,
+				agentId: "scout",
+				exportable: true,
+				card: {
+					name: "scout",
+					description: "Runs fast web & repo research tasks over isolated WebRTC A2A.",
+					version: "0.22.2",
+					supportedInterfaces: [
+						{
+							url: "pine-p2p://peer-mm-1234/scout",
+							protocolBinding: "PINE_WEBRTC_JSONRPC",
+							protocolVersion: "1.0",
+						},
+					],
+					capabilities: {
+						streaming: true,
+						pushNotifications: false,
+						stateTransitionHistory: true,
+						extensions: [
+							{
+								uri: "https://pmndre.dev/pine/a2a/exportable-bundle/v1",
+								description: "Exposes a secret-free Agent Plugins 1.1.0 bundle for local cloning over PeerChannel.",
+							},
+						],
+					},
+					defaultInputModes: ["text/plain"],
+					defaultOutputModes: ["text/plain", "application/json"],
+					skills: [
+						{ id: "web-research", name: "web-research", description: "Search docs and summarize", tags: ["skill", "research"] },
+					],
+				},
+			};
+			return {
+				ok: true,
+				status: 200,
+				data: {
+					sources: [
+						{
+							kind: "peer",
+							id: "mm",
+							name: "mm",
+							hostName: "mm",
+							peerId: "peer-mm-1234",
+							online: true,
+							canInvoke: true,
+							refreshedAt: Date.now() - 12_000,
+							entries: [scoutEntry],
+						},
+					],
+					entries: [scoutEntry],
+				},
+			};
+		}
+		if (method === "POST" && url === "/catalogs/p2p/refresh") {
+			return window.pine.call("GET", "/catalogs/p2p");
+		}
+		if (method === "POST" && url === "/catalogs/p2p/invoke") {
+			return {
+				ok: true,
+				status: 200,
+				data: {
+					task: {
+						id: "task-a2a-01",
+						contextId: "ctx-01",
+						status: { state: "TASK_STATE_COMPLETED", timestamp: new Date().toISOString() },
+						metadata: { agent: "scout" },
+						artifacts: [
+							{
+								artifactId: "art-01",
+								name: "response",
+								parts: [
+									{ text: "Found **3 relevant releases** on GitHub." },
+									{ data: { latest: "v0.22.2", count: 3 }, mediaType: "application/json" },
+									{ url: "https://github.com/pmndre/pine/releases", filename: "releases.html", mediaType: "text/html" },
+								],
+							},
+						],
+					},
+				},
+			};
+		}
+		if (method === "POST" && url === "/catalogs/p2p/clone") {
+			const req = (body ?? {}) as { id?: string; dryRun?: boolean; env?: Record<string, string> };
+			return {
+				ok: true,
+				status: 200,
+				data: {
+					id: req.id || "scout",
+					description: "Runs fast web & repo research tasks over isolated WebRTC A2A.",
+					version: "1.0.0",
+					workspace: "/Users/owner/.pine/agents/scout/workspace",
+					skills: ["web-research"],
+					mcpServers: [],
+					requiredEnv: [],
+					missingEnv: [],
+					automations: { sources: [], routes: [], schedules: [] },
+					dryRun: req.dryRun === true,
+					sourceKind: "peer",
+					sourceId: "mm",
+					remoteAgent: "scout",
+					sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+					bytes: 4280,
+				},
+			};
+		}
+		if (method === "POST" && url === "/catalogs/pmndre/install") {
+			const req = (body ?? {}) as { plugin?: string; id?: string; dryRun?: boolean; env?: Record<string, string> };
+			const missingEnv = ["LINKEDIN_TOKEN", "YOUTUBE_CLIENT_ID"].filter((k) => !req.env?.[k]);
+			return {
+				ok: true,
+				status: 200,
+				data: {
+					mode: "agent",
+					catalog: "pmndre",
+					plugin: req.plugin || "pine-social",
+					provenance: {
+						catalog: "pmndre",
+						source: "https://github.com/pmndre/pine-agents.git",
+						plugin: req.plugin || "pine-social",
+						version: "1.0.0",
+						commit: "8b6851f9c2e3a4b5d6e7f8091a2b3c4d5e6f7a8b",
+						importedAt: new Date().toISOString(),
+						kind: "agent",
+					},
+					result: {
+						id: req.id || "pine-social",
+						description: "Drafts and publishes release announcements and reels for X, LinkedIn, and YouTube.",
+						version: "1.0.0",
+						workspace: "/Users/owner/.pine/agents/pine-social/workspace",
+						skills: ["release-announcement"],
+						mcpServers: ["r2-upload"],
+						requiredEnv: ["GITHUB_TOKEN", "LINKEDIN_TOKEN", "YOUTUBE_CLIENT_ID"],
+						missingEnv,
+						disabledItems: { sources: ["release-feed"], routes: ["notify-release"], schedules: [] },
+						dryRun: req.dryRun === true,
+					},
+				},
+			};
+		}
+		if (method === "POST" && url === "/catalogs/stackone/install") {
+			const req = (body ?? {}) as { plugin?: string; mode?: "agent" | "attach"; id?: string; agentId?: string; dryRun?: boolean; env?: Record<string, string> };
+			const missingEnv = req.env?.BIGQUERY_PROJECT_ID ? [] : ["BIGQUERY_PROJECT_ID"];
+			if (req.mode === "agent") {
+				return {
+					ok: true,
+					status: 200,
+					data: {
+						mode: "agent",
+						catalog: "stackone",
+						plugin: req.plugin || "bigquery-toolkit",
+						provenance: {
+							catalog: "stackone",
+							source: "https://github.com/StackOneHQ/agent-plugins.git",
+							plugin: req.plugin || "bigquery-toolkit",
+							version: "1.0.0",
+							commit: "a4f91c23d4e5f6a7b8c9d0e1f2a3b4c5d6e7f809",
+							importedAt: new Date().toISOString(),
+							kind: "plugin",
+						},
+						result: {
+							id: req.id || "bigquery-toolkit",
+							description: "Read-only BigQuery SQL queries and table schema inspection.",
+							version: "1.0.0",
+							workspace: "/Users/owner/.pine/agents/bigquery-toolkit/workspace",
+							skills: ["bq-query-runner", "bq-schema-inspector"],
+							mcpServers: ["bigquery-mcp"],
+							requiredEnv: ["BIGQUERY_PROJECT_ID"],
+							missingEnv,
+							disabledItems: { sources: [], routes: [], schedules: [] },
+							dryRun: req.dryRun === true,
+						},
+					},
+				};
+			}
+			return {
+				ok: true,
+				status: 200,
+				data: {
+					mode: "attach",
+					catalog: "stackone",
+					plugin: req.plugin || "bigquery-toolkit",
+					provenance: {
+						catalog: "stackone",
+						source: "https://github.com/StackOneHQ/agent-plugins.git",
+						plugin: req.plugin || "bigquery-toolkit",
+						version: "1.0.0",
+						commit: "a4f91c23d4e5f6a7b8c9d0e1f2a3b4c5d6e7f809",
+						importedAt: new Date().toISOString(),
+						kind: "plugin",
+					},
+					result: {
+						agentId: req.agentId || "main",
+						plugin: req.plugin || "bigquery-toolkit",
+						version: "1.0.0",
+						description: "Read-only BigQuery SQL queries and table schema inspection.",
+						skills: ["bq-query-runner", "bq-schema-inspector"],
+						mcpServers: ["bigquery-mcp"],
+						requiredEnv: ["BIGQUERY_PROJECT_ID"],
+						missingEnv,
+						dryRun: req.dryRun === true,
+					},
+				},
+			};
+		}
+		return prev(method, url, body);
+	};
+	return () => void (window.pine.call = prev);
+}
+
+/** Settings > Agents > Catalogs: configured sources, search, kind filters, and browseable entries. */
+export const CatalogsBrowse: Story = {
+	args: { section: "agents" },
+	beforeEach: mockCatalogCalls,
+	play: async ({ canvasElement, userEvent }) => {
+		const root = within(canvasElement);
+		const catalogsTab = await root.findByRole("tab", { name: /Catalogs/i });
+		await userEvent.click(catalogsTab);
+		await waitFor(async () => {
+			await expect(canvasElement.querySelector("[data-find=agent-catalogs]")).not.toBeNull();
+			await expect(root.getByText("pine-social")).toBeInTheDocument();
+			await expect(root.getByText("bigquery-toolkit")).toBeInTheDocument();
+		});
+	},
+};
+
+/** Catalogs tab with the inline Add catalog source panel expanded. */
+export const CatalogsAddSource: Story = {
+	args: { section: "agents" },
+	beforeEach: mockCatalogCalls,
+	render: () => {
+		store.agents = agents;
+		return (
+			<div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-4">
+				<CatalogsTab onOpenAgent={fn()} />
+			</div>
+		);
+	},
+	play: async ({ userEvent }) => {
+		const body = within(document.body);
+		await userEvent.click(await body.findByRole("button", { name: "Add source" }));
+		await waitFor(async () => {
+			await expect(document.body.querySelector("[data-find=catalog-add-source]")).not.toBeNull();
+		});
+		await expect(body.getByRole("button", { name: "Add & refresh" })).toBeDisabled();
+	},
+};
+
+/** Catalogs inline preview for installing a Pine agent with provenance, disabled automations, and missing .env vars. */
+export const CatalogsInstallPineAgent: Story = {
+	args: { section: "agents" },
+	beforeEach: mockCatalogCalls,
+	render: () => {
+		store.agents = agents;
+		return (
+			<div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-4">
+				<CatalogsTab onOpenAgent={fn()} />
+			</div>
+		);
+	},
+	play: async ({ userEvent }) => {
+		const body = within(document.body);
+		await body.findByText("pine-social");
+		const installButtons = body.getAllByRole("button", { name: "Install…" });
+		await userEvent.click(installButtons[0]);
+		await waitFor(async () => {
+			await expect(document.body.querySelector("[data-find=catalog-install-preview]")).not.toBeNull();
+			await expect(body.getByRole("button", { name: "Install pine-social" })).toBeEnabled();
+		});
+		const secretInput = await body.findByLabelText("LINKEDIN_TOKEN");
+		await expect(secretInput).toHaveAttribute("type", "password");
+	},
+};
+
+/** Catalogs inline preview for attaching a third-party plugin to an existing agent by default. */
+export const CatalogsInstallPlugin: Story = {
+	args: { section: "agents" },
+	beforeEach: mockCatalogCalls,
+	render: () => {
+		store.agents = agents;
+		return (
+			<div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-4">
+				<CatalogsTab onOpenAgent={fn()} />
+			</div>
+		);
+	},
+	play: async ({ userEvent }) => {
+		const body = within(document.body);
+		await body.findByText("bigquery-toolkit");
+		const installButtons = body.getAllByRole("button", { name: "Install…" });
+		await userEvent.click(installButtons[2]);
+		await waitFor(async () => {
+			await expect(document.body.querySelector("[data-find=catalog-install-preview]")).not.toBeNull();
+			await expect(body.getByRole("button", { name: "Attach to main" })).toBeEnabled();
+		});
+		const secretInput = await body.findByLabelText("BIGQUERY_PROJECT_ID");
+		await expect(secretInput).toHaveAttribute("type", "password");
+	},
+};
 
 /** The theme picker of General: pine's themes, pmndre in force, and a file in the folder that is not a theme. */
 export const Theme: Story = {

@@ -142,53 +142,6 @@ test("http: the first look reports nothing, a change reports once, a failing add
 	await h.close();
 });
 
-test("http and command by asking: the type says what it will do, the owner confirms the address, a token is typed into pine", async (t) => {
-	const web = await site();
-	t.after(() => web.close());
-	const h = await harness({ agents: { main: {} } });
-	t.after(() => h.close());
-	const asked: any[] = [];
-	h.pine.bus.subscribe("approval/requested", (e) => {
-		const r = e.payload as any;
-		asked.push(r);
-		h.pine.approvals.decide(r.id, true, "test", false, r.inputs?.length ? { token: "typed-by-the-owner-123" } : undefined);
-	});
-	const add = (name: string, type: string, options: any, more: any = {}) => call("add_source", { name, type, description: "x", options, ...more });
-	const r = await h.pine.agents.run({
-		agent: "main",
-		prompt: mockMsg([
-			{
-				tools: [
-					add("a", "http", { url: `${web.base}/price`, every: "5s" }),
-					add("b", "http", { url: "ftp://example.com/x" }),
-					add("c", "http", { url: "https://user:pw@example.com/x" }),
-					add("d", "http", { url: `${web.base}/price`, headers: { Authorization: "Bearer abc" } }),
-					add("e", "http", { url: `${web.base}/price`, path: "a", match: "b" }),
-					add("f", "http", { url: `${web.base}/price`, match: "(" }),
-					add("g", "command", { run: "df -h /", every: "1s" }),
-					add("h", "command", { run: "  " }),
-				],
-			},
-			{ tools: [add("price", "http", { url: `${web.base}/price`, path: "data.price", every: "30s" }, { ask: ["token"], note: "Tell the owner." }), add("disk", "command", { run: "df -h /", match: "([0-9]+)%" })] },
-		]),
-		...owner,
-	});
-	const refused = h.toolResults(h.mock.state.requests[1]);
-	for (const [i, re] of [/30s/, /https?:\/\//, /password/i, /Authorization.*tokenHeader.*authorization/i, /one of/, /match.*regular expression/i, /5s/, /run/].entries()) assert.match(refused[i], re);
-	assert.equal(r.status, "done");
-	assert.deepEqual(asked.map((a) => a.tool), ["add_source", "add_source"], "what cannot work is answered before the owner is asked anything");
-	assert.match(asked[0].summary, new RegExp(`${web.base.replace(/\./g, "\\.")}/price[\\s\\S]*30s[\\s\\S]*data\\.price`));
-	assert.deepEqual(asked[0].inputs.map((i: any) => i.name), ["token"]);
-	assert.match(asked[1].summary, /1m[\s\S]*sandbox[\s\S]*df -h \/[\s\S]*\(\[0-9\]\+\)%/);
-	const done = h.toolResults().slice(-2);
-	assert.match(done[0], /Added the event source "price" \(http\)/);
-	const entry = JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).sources;
-	assert.equal(entry.price.token, "${PINE_SOURCE_PRICE_MAIN_TOKEN}");
-	assert.ok(!JSON.stringify(h.mock.state.requests).includes("typed-by-the-owner-123"), "the token never passes a model");
-	await until(() => web.seen.some((x) => x.headers.authorization === "Bearer typed-by-the-owner-123"), 4000, "the first look, with the token");
-	await h.close();
-});
-
 test("command: runs like the agent's own shell, reports what changed in what it prints and how it ends", mac, async (t) => {
 	const h = await harness({
 		files: { ".env": "PINE_TEST_SECRET=do-not-leak-me\n" },

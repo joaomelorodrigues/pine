@@ -7,7 +7,7 @@ import { after, before, test } from "node:test";
 import type { ServiceState } from "../../desktop/src/bridge.ts";
 import { readPairLink } from "../../desktop/src/machines.ts";
 import { appAddress, chooseApp, computerAddress, onIosDevice, type ChoiceView } from "../src/app-choice.ts";
-import { pairAddress } from "../../desktop/electron/access/nearby.ts";
+import { pairAddress } from "../../src/access/prefs.ts";
 import { testServiceOf } from "../../desktop/src/machines.ts";
 import { frameBridge } from "../src/frame-bridge.ts";
 import { webBridge, type Store } from "../src/host.ts";
@@ -56,7 +56,9 @@ function client(machine: Machine, userAgent: string, choose?: (link: PairLink) =
 		connect: machine.connect,
 		store: memoryStore(),
 		relay: (host, port) => fakeStream(`wss://relay.test/ssh?host=${host}&port=${port}`),
-		peer: machine.peer,
+		peerNative: machine.peerNative,
+		connectNative: machine.connectNative,
+		pairNative: machine.pairNative,
 		pairLink: LINK,
 		choose,
 		userAgent,

@@ -14,7 +14,7 @@ const skillsIn = (h: any, req: any): string[] => [...h.system(req).matchAll(/<na
 
 test("skills: an agent writes one down for a conversation, for itself, or (the main agent) for all, and the place says whom it is for", async () => {
 	const h = await harness({
-		pine: { main: "main", skills: ["./house-rules"] },
+		pine: { main: "main", defaults: { mode: "safe" }, skills: ["./house-rules"] },
 		files: { "house-rules/tone/SKILL.md": "---\nname: tone\ndescription: How the owner wants to be written to.\n---\n\nShort sentences.\n" },
 		agents: {
 			main: { agent: { mcp: { feed: { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true } } }, files: { "kit/render.sh": "#!/bin/sh\necho rendered\n", "kit/SKILL.md": "not this one", "kit/notes/layout.md": "A4, two columns\n", "bad/secret": "x" } },
@@ -211,7 +211,7 @@ const skillFile = (name: string, body = "Do it.") => `---\nname: ${name}\ndescri
 
 test("skill folders: with the owner's yes a folder of the agent's workspace becomes a skill folder, whose skills the agent keeps itself as files", async () => {
 	const h = await harness({
-		pine: { main: "main", skills: ["./house-rules"] },
+		pine: { main: "main", defaults: { mode: "safe" }, skills: ["./house-rules"] },
 		files: { "house-rules/tone/SKILL.md": skillFile("tone") },
 		agents: {
 			main: {},

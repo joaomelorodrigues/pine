@@ -42,7 +42,7 @@ test("schedules: what is written in the files wakes whom it is for, with the tas
 
 test("schedules: asked for a time, an agent schedules it for the conversation, for itself, or (the main agent) for all", async () => {
 	const h = await harness({
-		pine: { main: "main" },
+		pine: { main: "main", defaults: { mode: "safe" } },
 		agents: { main: { agent: { mcp: { feed: { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true } } } }, books: {} },
 	});
 	const asked: any[] = [];

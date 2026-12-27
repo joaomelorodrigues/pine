@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { stripDesignRefsNote } from "./design.ts";
 import { attachedFiles } from "./attached.ts";
+import { stripDesignRefsNote } from "./design.ts";
 import { stripReferencesNote } from "./references.ts";
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));

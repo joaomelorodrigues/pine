@@ -1,7 +1,5 @@
 import CryptoKit
 import Foundation
-import NIOCore
-import NIOPosix
 import Testing
 @testable import PineCore
 
@@ -71,34 +69,6 @@ func pattern(_ count: Int) -> [UInt8] {
 	return out
 }
 
-/** What arrives on a NIO channel, kept. */
-private final class Collected: ChannelInboundHandler, @unchecked Sendable {
-	typealias InboundIn = ByteBuffer
-	private let lock = NSLock()
-	private var bytes: [UInt8] = []
-
-	var heard: [UInt8] { lock.withLock { bytes } }
-
-	func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-		let more = Array(unwrapInboundIn(data).readableBytesView)
-		lock.withLock { bytes += more }
-	}
-}
-
-/** A stand-in for the data channel: what was sent, piece by piece, and how much it says waits. */
-private final class Sink: PieceSink {
-	var buffered = 0
-	var pieces: [[UInt8]] = []
-	var refuse = false
-
-	func send(_ piece: UnsafeRawBufferPointer) -> Bool {
-		if refuse { return false }
-		pieces.append(Array(piece))
-		buffered += piece.count
-		return true
-	}
-}
-
 struct PeerTests {
 	@Test("a paired computer is reached through the meeting: the service line, a call and a media range")
 	func reach() async throws {
@@ -119,7 +89,7 @@ struct PeerTests {
 			#expect(s.paired)
 			#expect(s.host == "paired:\(rig.host.machineId)")
 			#expect(s.label == "Test Mac")
-			#expect(s.token == "secret-token")
+			#expect(s.token == "")
 			#expect(s.version == "0.40.0")
 			#expect(s.isOpen)
 			#expect(rig.host.saw("connected", rig.device), "signed in as the device the computer knows")
@@ -172,25 +142,6 @@ struct PeerTests {
 			#expect(up["length"] as? Int == sent.count)
 			#expect(up["sha"] as? String == SHA256.hash(data: sent).map { String(format: "%02x", $0) }.joined())
 			await s.stop()
-		}
-	}
-
-	@Test("bytes the computer sends before SSH listens are kept for it")
-	func early() async throws {
-		try await withPeer { rig in
-			let link = try await openPeer(service: TEST_SERVICE, id: rig.host.machineId, within: .seconds(15), route: rig.remote.route)
-			// The access host sends its SSH banner as soon as the channel opens; nothing reads it yet.
-			try await Task.sleep(for: .milliseconds(500))
-			let collected = Collected()
-			let channel = try await link.bridge(group: MultiThreadedEventLoopGroup.singleton) { channel in
-				channel.eventLoop.makeCompletedFuture { try channel.pipeline.syncOperations.addHandler(collected) }
-			}
-			try await eventually("the computer's banner") { String(decoding: collected.heard, as: UTF8.self).hasPrefix("SSH-2.0-") }
-			// The data channel's end is the end of the stream SSH reads.
-			let closed = ContinuousClock.now
-			link.close()
-			try await eventually("the NIO channel closed with the data channel") { !channel.isActive }
-			#expect(ContinuousClock.now - closed < .seconds(2))
 		}
 	}
 
@@ -304,34 +255,6 @@ struct PeerTests {
 		#expect(e.message.contains("pair it again"))
 		let other = PairedComputer(id: String(repeating: "C", count: 43), service: TEST_SERVICE, name: nil)
 		#expect(try await #require(throws: RemoteError.self) { try await remote.connect("paired:\(id)", paired: other) }.message.contains("pair it again"))
-	}
-
-	@Test("writes are cut into pieces of 16 KiB, wait while more than 1 MiB waits, and go on once there is room")
-	func pieces() {
-		var out = Outgoing()
-		let sink = Sink()
-		let bytes = pattern(3 * 1024 * 1024 + 5)
-		out.add(ByteBuffer(bytes: bytes))
-		#expect(out.drain(sink) == .paused)
-		#expect(sink.pieces.allSatisfy { $0.count == PEER_PIECE })
-		// It stops at the first piece that finds more than 1 MiB waiting.
-		#expect(sink.buffered > PEER_HIGH && sink.buffered <= PEER_HIGH + PEER_PIECE)
-		#expect(out.drain(sink) == .paused, "no room yet")
-		let before = sink.pieces.count
-		#expect(sink.pieces.count == before)
-		sink.buffered = PEER_LOW
-		#expect(out.drain(sink) == .paused)
-		sink.buffered = 0
-		while out.drain(sink) == .paused { sink.buffered = 0 }
-		#expect(out.isEmpty)
-		#expect(sink.pieces.allSatisfy { $0.count <= PEER_PIECE })
-		#expect(Array(sink.pieces.joined()) == bytes, "whole and in order")
-
-		let refusing = Sink()
-		refusing.refuse = true
-		var more = Outgoing()
-		more.add(ByteBuffer(bytes: [1, 2, 3]))
-		#expect(more.drain(refusing) == .failed)
 	}
 
 	@Test("only STUN and TURN servers of the service's configuration are used")

@@ -85,6 +85,14 @@ Peers
   pine peer update <name> [--rename <new>] [--ssh <host>] [--trust ...] [--agents ...] [--auto|--ask] [--rate N] [--files|--no-files]
   pine peer remove <name>         revoke a peer immediately
   pine peer stdio                 bridge stdin/stdout to the local daemon peer channel (used over SSH)
+  pine share a2a card <share-id> [--agent <id>] [--json]
+                                  fetch A2A v1.0 AgentCard(s) over a remote share's WebRTC PeerChannel
+  pine share a2a send <share-id> <prompt...> [--agent <id>] [--async] [--json]
+                                  send an A2A v1.0 task over a remote share's WebRTC PeerChannel
+  pine share a2a get <share-id> <task-id> [--json]
+                                  fetch an A2A v1.0 task over WebRTC PeerChannel
+  pine share a2a cancel <share-id> <task-id> [--json]
+                                  cancel an A2A v1.0 task over WebRTC PeerChannel
   pine state [key-pattern]        shared state
   pine approvals                  open approval requests
   pine approve <id> [--always] [--persist] | pine deny <id>
@@ -136,6 +144,23 @@ Agents (the main agent does the same when you ask it: create_agent, update_agent
                                   remove an agent with everything it has: conversations, sources,
                                   schedules, servers, skills, routes that wake it, the agent's folder and
                                   private home. --keep-files moves the folder to removed/ instead
+  pine agent export <id> <out-dir> [--include <path...>] [--include-memory] [--json]
+                                  export an agent as a portable, secret-free Agent Plugins 1.1.0 bundle
+  pine agent import <dir-or-git> [--id <id>] [--dry-run] [--json]
+                                  import an Agent Plugins 1.1.0 bundle from a folder or git repository
+
+Catalogs
+  pine catalog list [--json]      configured agent/plugin catalogs and cached entries
+  pine catalog add <source> [--id <id>] [--name <name>] [--refresh] [--json]
+                                  add a Git or local directory catalog source
+  pine catalog remove <id> [--json]
+                                  remove a catalog (persists removal for built-in catalogs too)
+  pine catalog enable|disable <id> [--json]
+                                  enable or disable a configured catalog
+  pine catalog refresh [id] [--json]
+                                  fetch and inspect marketplace.json entries (one catalog or all enabled)
+  pine catalog install <catalog> <plugin> [--mode agent|attach] [--id <id>] [--agent <id>] [--dry-run] [--json]
+                                  install a catalog entry as a new agent or attach a plugin to an agent
 
 Agent Client Protocol (another vendor's agent program as the model, signed in with your plan)
   pine acp available [--any]      what the ACP Registry offers that pine runs (--any: every program it lists)
@@ -162,7 +187,9 @@ Options
 
 function parseArgs(argv: string[]) {
 	const flags: Record<string, string | boolean> = {};
+	const multi: Record<string, string[]> = {};
 	const rest: string[] = [];
+	const boolFlags = ["follow", "json", "api-key", "oauth", "taints", "offline", "always", "separate", "fresh", "global", "yes", "keep-files", "network", "keep", "detach-stdin", "next", "release", "check", "images", "reasoning", "any", "scripts", "include-memory", "dry-run"];
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
 		if (a === "--") {
@@ -171,10 +198,18 @@ function parseArgs(argv: string[]) {
 		}
 		if (a === "-f") flags.follow = true;
 		else if (a.startsWith("--no-")) flags[a.slice(5)] = false;
-		else if (a.startsWith("--")) flags[a.slice(2)] = argv[i + 1] !== undefined && !argv[i + 1].startsWith("--") && !["follow", "json", "api-key", "oauth", "taints", "offline", "always", "separate", "fresh", "global", "yes", "keep-files", "network", "keep", "detach-stdin", "next", "release", "check", "images", "reasoning", "any", "scripts"].includes(a.slice(2)) ? argv[++i] : true;
-		else rest.push(a);
+		else if (a.startsWith("--")) {
+			const name = a.slice(2);
+			if (argv[i + 1] !== undefined && !argv[i + 1].startsWith("--") && !boolFlags.includes(name)) {
+				const val = argv[++i];
+				flags[name] = val;
+				(multi[name] ??= []).push(val);
+			} else {
+				flags[name] = true;
+			}
+		} else rest.push(a);
 	}
-	return { flags, rest };
+	return { flags, rest, multi };
 }
 
 function copyDir(from: string, to: string, skip: (dst: string) => boolean = () => false): string[] {
@@ -210,7 +245,329 @@ function client(cfg: PineConfig) {
 		if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
 		return json;
 	};
-	return { base, token, get: (u: string, signal?: AbortSignal) => call("GET", u, undefined, signal), post: (u: string, b: unknown = {}) => call("POST", u, b) };
+	return {
+		base,
+		token,
+		get: (u: string, signal?: AbortSignal) => call("GET", u, undefined, signal),
+		post: (u: string, b: unknown = {}) => call("POST", u, b),
+		patch: (u: string, b: unknown = {}) => call("PATCH", u, b),
+		del: (u: string) => call("DELETE", u),
+	};
+}
+
+/** pine catalog list | add | remove | enable | disable | refresh | install */
+async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown) => void): Promise<void> {
+	const { addCatalog, installFromCatalog, listCatalogs, refreshCatalog, removeCatalog, setCatalogEnabled } = await import("./agent-catalog.ts");
+	const { flags, rest } = parseArgs(argv.filter((a, i, all) => !(a === "--home" || all[i - 1] === "--home")));
+	const sub = rest.shift() ?? "list";
+	const some = (list: string[]) => list.join(", ") || "none";
+	const daemon = async () => {
+		try {
+			const api = client(cfg);
+			if (!(await reachable(`${api.base}/health`, 5000))) return undefined;
+			await api.get("/status");
+			return api;
+		} catch {
+			return undefined;
+		}
+	};
+	switch (sub) {
+		case "list": {
+			const api = await daemon();
+			const catalogs = api ? ((await api.get("/catalogs")) as { catalogs: any[] }).catalogs : listCatalogs(cfg);
+			if (flags.json === true) return out({ catalogs });
+			if (!catalogs.length) return out("no catalogs configured. Add one with: pine catalog add <dir-or-git>");
+			for (const c of catalogs) {
+				const badges = [c.builtin ? "builtin" : undefined, c.enabled ? undefined : "disabled", c.commit ? c.commit.slice(0, 7) : undefined].filter(Boolean);
+				out(`${c.id}  ${c.name}${badges.length ? `  [${badges.join(", ")}]` : ""}`);
+				out(`    source: ${c.source}${c.refreshedAt ? ` · refreshed ${c.refreshedAt}` : " · not refreshed yet"}`);
+				if (c.error) out(`    error: ${c.error}`);
+				if (c.entries?.length) {
+					for (const e of c.entries) {
+						out(`    - ${e.name}${e.version ? `@${e.version}` : ""} (${e.kind})${e.description ? ` — ${e.description}` : ""}${e.error ? ` [invalid: ${e.error}]` : ""}`);
+					}
+				}
+			}
+			return;
+		}
+		case "add": {
+			const source = rest[0];
+			if (!source) throw new Error("usage: pine catalog add <dir-or-git-or-ard> [--id <id>] [--name <name>] [--ard] [--refresh] [--json]");
+			if (flags.id === true) throw new Error("--id takes a catalog id");
+			if (flags.name === true) throw new Error("--name takes a display name");
+			const payload = {
+				source,
+				...(typeof flags.id === "string" ? { id: flags.id } : {}),
+				...(typeof flags.name === "string" ? { name: flags.name } : {}),
+				...(flags.ard === true ? { format: "ard" as const } : {}),
+				refresh: flags.refresh === true,
+			};
+			const api = await daemon();
+			const catalog = api ? ((await api.post("/catalogs", payload)) as { catalog: any }).catalog : await addCatalog(cfg, payload);
+			if (flags.json === true) return out({ catalog });
+			return out(
+				`Added catalog "${catalog.id}" (${catalog.source})${catalog.refreshedAt ? ` — ${catalog.entries?.length ?? 0} entries` : ""}.${catalog.error ? ` Refresh error: ${catalog.error}` : ""}`,
+			);
+		}
+		case "remove": {
+			const id = rest[0];
+			if (!id) throw new Error("usage: pine catalog remove <id> [--json]");
+			const api = await daemon();
+			const res = api ? await api.del(`/catalogs/${encodeURIComponent(id)}`) : removeCatalog(cfg, id);
+			if (flags.json === true) return out(res);
+			return out(`Removed catalog "${id}".`);
+		}
+		case "enable":
+		case "disable": {
+			const id = rest[0];
+			if (!id) throw new Error(`usage: pine catalog ${sub} <id> [--json]`);
+			const enabled = sub === "enable";
+			const api = await daemon();
+			const catalog = api ? ((await api.patch(`/catalogs/${encodeURIComponent(id)}`, { enabled })) as { catalog: any }).catalog : setCatalogEnabled(cfg, id, enabled);
+			if (flags.json === true) return out({ catalog });
+			return out(`${enabled ? "Enabled" : "Disabled"} catalog "${catalog.id}".`);
+		}
+		case "refresh": {
+			const id = rest[0];
+			const api = await daemon();
+			if (id) {
+				const catalog = api ? ((await api.post(`/catalogs/${encodeURIComponent(id)}/refresh`, {})) as { catalog: any }).catalog : await refreshCatalog(cfg, id);
+				if (flags.json === true) return out({ catalog });
+				return out(`Refreshed catalog "${catalog.id}" (${catalog.entries?.length ?? 0} entries${catalog.commit ? `, commit ${catalog.commit.slice(0, 7)}` : ""}).`);
+			}
+			const all = api ? ((await api.get("/catalogs")) as { catalogs: any[] }).catalogs : listCatalogs(cfg);
+			const targets = all.filter((c) => c.enabled);
+			const refreshed: any[] = [];
+			for (const c of targets) {
+				const res = api ? ((await api.post(`/catalogs/${encodeURIComponent(c.id)}/refresh`, {})) as { catalog: any }).catalog : await refreshCatalog(cfg, c.id);
+				refreshed.push(res);
+			}
+			if (flags.json === true) return out({ catalogs: refreshed });
+			if (!refreshed.length) return out("no enabled catalogs to refresh");
+			for (const c of refreshed) {
+				out(`Refreshed catalog "${c.id}" (${c.entries?.length ?? 0} entries${c.commit ? `, commit ${c.commit.slice(0, 7)}` : ""}).`);
+			}
+			return;
+		}
+		case "install": {
+			let catalogId = rest[0];
+			let pluginName = rest[1];
+			if (catalogId && !pluginName && catalogId.includes("/")) {
+				const idx = catalogId.indexOf("/");
+				pluginName = catalogId.slice(idx + 1);
+				catalogId = catalogId.slice(0, idx);
+			}
+			const usage = "usage: pine catalog install <catalog> <plugin> [--mode agent|attach] [--id <id>] [--agent <id>] [--dry-run] [--json]";
+			if (!catalogId || !pluginName) throw new Error(usage);
+			if (flags.mode !== undefined && flags.mode !== "agent" && flags.mode !== "attach") {
+				throw new Error('--mode must be "agent" or "attach"');
+			}
+			if (flags.id === true) throw new Error("--id takes an agent id");
+			if (flags.agent === true) throw new Error("--agent takes an existing agent id");
+			const payload = {
+				plugin: pluginName,
+				...(typeof flags.mode === "string" ? { mode: flags.mode as "agent" | "attach" } : {}),
+				...(typeof flags.id === "string" ? { id: flags.id } : {}),
+				...(typeof flags.agent === "string" ? { agentId: flags.agent } : {}),
+				dryRun: flags["dry-run"] === true,
+			};
+			const api = await daemon();
+			const installed = api
+				? ((await api.post(`/catalogs/${encodeURIComponent(catalogId)}/install`, payload)) as any)
+				: await installFromCatalog(cfg, catalogId, pluginName, payload);
+			if (flags.json === true) return out(installed);
+			if (installed.mode === "agent") {
+				const r = installed.result;
+				return out(
+					[
+						`${r.dryRun ? "Dry run: would import" : "Installed"} agent ${r.id} from ${catalogId}/${pluginName} (workspace: ${r.workspace}).`,
+						`  skills: ${some(r.skills)} · MCP servers: ${some(r.mcpServers)}`,
+						...(r.missingEnv?.length ? [`  missing .env keys: ${r.missingEnv.join(", ")}`] : []),
+					].join("\n"),
+				);
+			}
+			const r = installed.result;
+			return out(
+				[
+					`${r.dryRun ? "Dry run: would attach" : "Attached"} plugin ${r.plugin} from ${catalogId} to agent ${r.agentId}.`,
+					`  skills: ${some(r.skills)} · MCP servers: ${some(r.mcpServers)}`,
+					...(r.missingEnv?.length ? [`  missing .env keys: ${r.missingEnv.join(", ")}`] : []),
+				].join("\n"),
+			);
+		}
+		case "status": {
+			const agentId = rest[0];
+			if (!agentId) throw new Error("usage: pine catalog status <agent> [--refresh] [--diff] [--contents] [--files a,b] [--json]");
+			const { inspectCatalogSync } = await import("./catalog-sync.ts");
+			const files = typeof flags.files === "string" ? flags.files.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+			const api = await daemon();
+			let st: any;
+			if (api) {
+				const qs = new URLSearchParams();
+				if (flags.refresh === true) qs.set("refresh", "1");
+				if (flags.diff === true) qs.set("diff", "1");
+				if (flags.contents === true) qs.set("contents", "1");
+				if (files?.length) qs.set("files", files.join(","));
+				const suffix = qs.toString() ? `?${qs.toString()}` : "";
+				st = await api.get(`/catalogs/agents/${encodeURIComponent(agentId)}/status${suffix}`);
+			} else {
+				st = await inspectCatalogSync(cfg, agentId, {
+					refresh: flags.refresh === true,
+					includeDiff: flags.diff === true,
+					includeContents: flags.contents === true,
+					...(files?.length ? { files } : {}),
+				});
+			}
+			if (flags.json === true) return out(st);
+			const lines = [
+				`Agent: ${st.agentId}`,
+				`Origin: ${st.origin.catalog ? `${st.origin.catalog}/` : ""}${st.origin.plugin}${st.origin.version ? `@${st.origin.version}` : ""} (${st.origin.source})`,
+				`Commits: base ${st.origin.commit ? st.origin.commit.slice(0, 7) : "none"} · upstream ${st.upstreamCommit ? st.upstreamCommit.slice(0, 7) : "unknown"}${st.upToDate ? " (up to date)" : ""}`,
+				...(st.upstreamError ? [`Upstream error: ${st.upstreamError}`] : []),
+			];
+			const changed = (st.files ?? []).filter((f: any) => f.state !== "unchanged" || files?.length);
+			if (!changed.length) {
+				lines.push("Tracked files: all unchanged.");
+			} else {
+				for (const f of changed) {
+					lines.push(`  ${f.state.padEnd(16)} ${f.path} [${f.area}]`);
+					if (f.localDiff) lines.push(f.localDiff.trimEnd());
+					if (f.upstreamDiff) lines.push(f.upstreamDiff.trimEnd());
+				}
+			}
+			if (st.untrackedWorkspaceFiles?.length) {
+				lines.push(`Untracked workspace candidates: ${st.untrackedWorkspaceFiles.join(", ")}`);
+			}
+			return out(lines.join("\n"));
+		}
+		case "sync-base": {
+			const agentId = rest[0];
+			if (!agentId) throw new Error("usage: pine catalog sync-base <agent> [--refresh] [--sync-skills] [--json]");
+			const { advanceCatalogBase } = await import("./catalog-sync.ts");
+			const payload = { refresh: flags.refresh === true, syncSkills: flags["sync-skills"] === true };
+			const api = await daemon();
+			const res = api
+				? ((await api.post(`/catalogs/agents/${encodeURIComponent(agentId)}/sync-base`, payload)) as any)
+				: await advanceCatalogBase(cfg, agentId, payload);
+			if (flags.json === true) return out(res);
+			return out(
+				`Advanced origin-base for "${res.agentId}" (${res.previousCommit ? res.previousCommit.slice(0, 7) : "none"} -> ${res.origin.commit ? res.origin.commit.slice(0, 7) : "latest"})${res.skillsUpdated ? " and synced skills/" : ""}.`,
+			);
+		}
+		case "stage-upstream": {
+			const agentId = rest[0];
+			const outDir = typeof flags.out === "string" ? flags.out : undefined;
+			if (!agentId || !outDir) throw new Error("usage: pine catalog stage-upstream <agent> --out <dir> [--no-local] [--files a,b] [--json]");
+			const { stageUpstreamBundle } = await import("./catalog-sync.ts");
+			const files = typeof flags.files === "string" ? flags.files.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+			const payload = {
+				outDir,
+				includeLocal: flags["no-local"] !== true,
+				...(files?.length ? { files } : {}),
+			};
+			const api = await daemon();
+			const res = api
+				? ((await api.post(`/catalogs/agents/${encodeURIComponent(agentId)}/stage-upstream`, payload)) as any)
+				: await stageUpstreamBundle(cfg, agentId, outDir, payload);
+			if (flags.json === true) return out(res);
+			return out(
+				[
+					`Staged upstream bundle for "${res.agentId}" (${res.pluginName}${res.version ? `@${res.version}` : ""}) at ${res.outDir}.`,
+					`  files (${res.files.length}): ${res.files.join(", ")}`,
+					`  overlayed local: ${res.overlayedLocal.join(", ") || "none"}`,
+				].join("\n"),
+			);
+		}
+		case "p2p": {
+			const action = rest.shift() ?? "list";
+			const api = await daemon();
+			if (!api) throw new Error("pine daemon is not running; start pine first to query P2P catalogs");
+			if (action === "list" || action === "refresh") {
+				const body: Record<string, unknown> = {};
+				if (typeof flags.kind === "string") body.sourceKind = flags.kind;
+				if (typeof flags.source === "string") body.sourceId = flags.source;
+				const snap = (action === "refresh" || flags.refresh === true
+					? await api.post("/catalogs/p2p/refresh", body)
+					: await api.get("/catalogs/p2p")) as any;
+				if (flags.json === true) return out(snap);
+				if (!snap.sources?.length) return out("No paired peers or active shared rooms.");
+				const lines: string[] = [];
+				for (const s of snap.sources) {
+					const status = s.online ? "online" : "offline";
+					lines.push(`${s.kind}:${s.id} (${s.name}) [${status}]${s.error ? ` — ${s.error}` : ""}`);
+					for (const e of s.entries ?? []) {
+						const caps = [e.canInvoke ? "invoke" : "read-only", ...(e.exportable ? ["exportable"] : [])].join(", ");
+						lines.push(`  - ${e.agentId} (${caps}): ${e.card?.description || ""}`);
+					}
+				}
+				return out(lines.join("\n"));
+			}
+			if (action === "invoke") {
+				const target = rest.shift();
+				const prompt = rest.join(" ").trim();
+				if (!target || !prompt) throw new Error("usage: pine catalog p2p invoke <peer|share>:<sourceId>/<agentId> <prompt> [--json]");
+				const m = /^(peer|share):([^/]+)\/(.+)$/.exec(target);
+				if (!m) throw new Error('target must be "<peer|share>:<sourceId>/<agentId>"');
+				const res = (await api.post("/catalogs/p2p/invoke", {
+					sourceKind: m[1],
+					sourceId: m[2],
+					agentId: m[3],
+					prompt,
+				})) as any;
+				if (flags.json === true) return out(res);
+				const parts = (res.task?.artifacts ?? []).flatMap((a: any) => a.parts ?? []);
+				const text = parts.map((p: any) => p.text ?? (p.data !== undefined ? JSON.stringify(p.data, null, 2) : "")).filter(Boolean).join("\n\n");
+				return out(`[${res.task?.status?.state ?? "unknown"}] ${text || "(no output)"}`);
+			}
+			if (action === "clone") {
+				const target = rest.shift();
+				if (!target) throw new Error("usage: pine catalog p2p clone <peer|share>:<sourceId>/<agentId> [--id <id>] [--dry-run] [--json]");
+				const m = /^(peer|share):([^/]+)\/(.+)$/.exec(target);
+				if (!m) throw new Error('target must be "<peer|share>:<sourceId>/<agentId>"');
+				const res = (await api.post("/catalogs/p2p/clone", {
+					sourceKind: m[1],
+					sourceId: m[2],
+					agentId: m[3],
+					...(typeof flags.id === "string" ? { id: flags.id } : {}),
+					dryRun: flags["dry-run"] === true,
+				})) as any;
+				if (flags.json === true) return out(res);
+				return out(
+					res.dryRun
+						? `Dry run: would clone "${res.remoteAgent}" as "${res.id}" (${res.bytes} bytes, sha256 ${res.sha256.slice(0, 12)}).`
+						: `Cloned "${res.remoteAgent}" from ${res.sourceKind}:${res.sourceId} as "${res.id}" (${res.workspace}).`,
+				);
+			}
+			throw new Error("usage: pine catalog p2p [list | refresh | invoke <kind:source/agent> <prompt> | clone <kind:source/agent> [--id <id>] [--dry-run]]");
+		}
+		case "export-ard": {
+			const dir = rest[0] ?? ".";
+			const publisher = typeof flags.publisher === "string" ? flags.publisher : "";
+			const bundleBaseUrl = typeof flags["bundle-base-url"] === "string" ? flags["bundle-base-url"] : "";
+			if (!publisher || !bundleBaseUrl) {
+				throw new Error("usage: pine catalog export-ard [dir] --publisher <domain> --bundle-base-url <https://...> [--out <file>]");
+			}
+			const { inspectCatalogDir } = await import("./agent-catalog.ts");
+			const { generateAiCatalogDocument } = await import("./ard-catalog.ts");
+			const snap = inspectCatalogDir(path.resolve(dir));
+			const doc = generateAiCatalogDocument({
+				publisher,
+				...(typeof flags.host === "string" ? { host: flags.host } : {}),
+				bundleBaseUrl,
+				entries: snap.entries.filter((e) => !e.error),
+			});
+			const serialized = `${JSON.stringify(doc, null, 2)}\n`;
+			if (typeof flags.out === "string" && flags.out.trim()) {
+				const outPath = path.resolve(flags.out.trim());
+				fs.mkdirSync(path.dirname(outPath), { recursive: true });
+				fs.writeFileSync(outPath, serialized, "utf8");
+				return out(`Wrote AI Catalog v${doc.specVersion} (${doc.entries.length} entries) to ${outPath}.`);
+			}
+			return out(doc);
+		}
+		default:
+			throw new Error("usage: pine catalog list | add <source> [--id <id>] [--name <name>] [--ard] [--refresh] | remove <id> | enable|disable <id> | refresh [id] | install <catalog> <plugin> [--mode agent|attach] [--id <id>] [--agent <id>] [--dry-run] | status <agent> [--refresh] [--diff] | sync-base <agent> [--refresh] [--sync-skills] | stage-upstream <agent> --out <dir> | p2p [list|refresh|invoke|clone] | export-ard [dir] --publisher <domain> --bundle-base-url <https://...>");
+	}
 }
 
 const when = (ts: number) => new Date(ts).toLocaleString("sv-SE");
@@ -220,7 +577,7 @@ const line = (e: any) => `${when(e.ts)}  #${String(e.id).padEnd(5)} ${e.topic.pa
 async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) => void): Promise<void> {
 	const { applyAgentChange, checkAgentChange, eraseAgent, holdingsOf, renameAgent } = await import("./admin.ts");
 	const { AGENT_TOOLS, checkNewAgent, createAgent, instructionsWith } = await import("./agent-admin.ts");
-	const { flags, rest } = parseArgs(argv.filter((a, i, all) => !(a === "--home" || all[i - 1] === "--home")));
+	const { flags, rest, multi } = parseArgs(argv.filter((a, i, all) => !(a === "--home" || all[i - 1] === "--home")));
 	const sub = rest.shift() ?? "list";
 	const some = (list: string[]) => list.join(", ") || "none";
 	// A running daemon does it at once, for the sessions and sources that are live. Without one the files are changed.
@@ -371,8 +728,55 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 			if (done.problem) throw new Error(`the agent ${id} is called ${to} now, but the configuration does not load: ${done.problem}\nRun "pine check".`);
 			return out(`Renamed the agent ${id} to ${to}.${done.routes.length ? ` Routes that name it: ${done.routes.join(", ")}.` : ""}${done.addresses.length ? ` The webhook address${done.addresses.length === 1 ? " is" : "es are"} now ${done.addresses.join(", ")}: give ${done.addresses.length === 1 ? "it" : "them"} to whoever calls ${done.addresses.length === 1 ? "it" : "them"}.` : ""}`);
 		}
+		case "export": {
+			const [id, outDir, ...extra] = rest;
+			const usage = "usage: pine agent export <id> <out-dir> [--include <path...>] [--include-memory] [--json]";
+			if (!id || !outDir) throw new Error(usage);
+			if (flags.include === true) throw new Error("--include takes one or more workspace-relative paths");
+			const includeFromFlags = (multi.include ?? []).flatMap((v) => v.split(",").map((s) => s.trim()).filter(Boolean));
+			if (extra.length && !includeFromFlags.length) throw new Error(usage);
+			const include = [...includeFromFlags, ...extra];
+			const { exportAgentBundle } = await import("./agent-bundle.ts");
+			const res = await exportAgentBundle(cfg, id, outDir, {
+				include: include.length ? include : undefined,
+				includeMemory: flags["include-memory"] === true,
+			});
+			if (flags.json === true) return out(res);
+			return out(
+				[
+					`Exported agent ${res.agentId} to ${res.outDir} (${res.manifest.name}@${res.manifest.version}).`,
+					`  skills: ${some(res.skills)} · MCP servers: ${some(res.mcpServers)} · workspace files: ${res.workspaceFiles.length}${res.includedFiles.length ? ` · included files: ${res.includedFiles.length}` : ""}`,
+					...(res.requiredEnv.length ? [`  required env: ${res.requiredEnv.join(", ")}`] : []),
+				].join("\n"),
+			);
+		}
+		case "import": {
+			const source = rest[0];
+			const usage = "usage: pine agent import <dir-or-git> [--id <id>] [--dry-run] [--json]";
+			if (!source) throw new Error(usage);
+			if (flags.id === true) throw new Error("--id takes an agent id");
+			const { importAgentBundle } = await import("./agent-bundle.ts");
+			const res = await importAgentBundle(cfg, source, {
+				id: typeof flags.id === "string" ? flags.id : undefined,
+				dryRun: flags["dry-run"] === true,
+			});
+			if (flags.json === true) return out(res);
+			const disabledParts = [
+				...(res.disabledItems.sources.length ? [`sources: ${res.disabledItems.sources.join(", ")}`] : []),
+				...(res.disabledItems.routes.length ? [`routes: ${res.disabledItems.routes.join(", ")}`] : []),
+				...(res.disabledItems.schedules.length ? [`schedules: ${res.disabledItems.schedules.join(", ")}`] : []),
+			];
+			return out(
+				[
+					`${res.dryRun ? "Dry run: would import" : "Imported"} agent ${res.id} (workspace: ${res.workspace}).`,
+					`  skills: ${some(res.skills)} · MCP servers: ${some(res.mcpServers)}`,
+					...(res.missingEnv.length ? [`  missing .env keys: ${res.missingEnv.join(", ")}`] : []),
+					...(disabledParts.length ? [`  imported disabled: ${disabledParts.join(" · ")}`] : []),
+				].join("\n"),
+			);
+		}
 		default:
-			throw new Error("usage: pine agent list | add <id> --instructions ... | update <id> --model ... | rename <id> <new-id> | remove <id> [--keep-files] [--yes]");
+			throw new Error("usage: pine agent list | add <id> --instructions ... | update <id> --model ... | rename <id> <new-id> | remove <id> [--keep-files] [--yes] | export <id> <out-dir> [--include <path...>] [--include-memory] | import <dir-or-git> [--id <id>] [--dry-run]");
 	}
 }
 
@@ -792,6 +1196,7 @@ async function main(): Promise<void> {
 	if (cmd === "acp") return acpCommand(cfg, rest, flags, out);
 	if (cmd === "mcp") return mcpCommand(cfg, process.argv.slice(process.argv.indexOf("mcp") + 1), out);
 	if (cmd === "agent") return agentCommand(cfg, process.argv.slice(process.argv.indexOf("agent") + 1), out);
+	if (cmd === "catalog") return catalogCommand(cfg, process.argv.slice(process.argv.indexOf("catalog") + 1), out);
 
 	if (cmd === "model") {
 		const { addModelServer, checkServerName, listModelServers, lookAt, modelKeyName, removeModelServer, serverUrl, setDefaultLimits } = await import("./models.ts");
@@ -1312,6 +1717,69 @@ async function main(): Promise<void> {
 				return out(`Remote agents on "${name}": ${(r.agents ?? []).map((a: any) => `${a.id}@${name}`).join(", ") || "none"}.`);
 			}
 			throw new Error("usage: pine peer [list | status | add | invite | join | update | remove | refresh | stdio]");
+		}
+		case "share": {
+			const group = rest[0];
+			if (group !== "a2a") {
+				throw new Error("usage: pine share a2a <card|send|get|cancel> ...");
+			}
+			const sub = rest[1];
+			const shareId = rest[2];
+			if (!shareId) {
+				throw new Error("usage: pine share a2a <card|send|get|cancel> <share-id> ...");
+			}
+			if (sub === "card") {
+				const agent = typeof flags.agent === "string" && flags.agent.trim() ? flags.agent.trim() : undefined;
+				const q = agent ? `?agent=${encodeURIComponent(agent)}` : "";
+				const r = (await api.get(`/shares/remote/${encodeURIComponent(shareId)}/a2a/card${q}`)) as any;
+				if (flags.json) return out(r);
+				const cards = Array.isArray(r.cards) ? r.cards : r.card ? [r.card] : [];
+				if (!cards.length) return out("No opt-in A2A agents in this shared room.");
+				for (const c of cards) {
+					const iface = c.supportedInterfaces?.[0];
+					const tags = [...new Set((c.skills ?? []).flatMap((s: any) => s.tags ?? []))].join(", ");
+					out(`${c.name} (v${c.version}) — ${c.description}\n  interface: ${iface?.url ?? "?"} [${iface?.protocolBinding ?? "?"} v${iface?.protocolVersion ?? "?"}]${tags ? `\n  tags: ${tags}` : ""}`);
+				}
+				return;
+			}
+			if (sub === "send") {
+				const promptText = rest.slice(3).join(" ").trim();
+				if (!promptText) throw new Error("usage: pine share a2a send <share-id> <prompt...> [--agent <id>] [--async] [--json]");
+				const agent = typeof flags.agent === "string" && flags.agent.trim() ? flags.agent.trim() : undefined;
+				const body = {
+					...(agent ? { agent } : {}),
+					message: {
+						messageId: `cli-${Date.now()}`,
+						role: "ROLE_USER",
+						parts: [{ text: promptText }],
+					},
+					...(flags.async ? { configuration: { returnImmediately: true } } : {}),
+				};
+				const r = (await api.post(`/shares/remote/${encodeURIComponent(shareId)}/a2a/send`, body)) as any;
+				if (flags.json) return out(r);
+				const task = r.task;
+				const text = task?.artifacts?.[0]?.parts?.find((p: any) => typeof p.text === "string")?.text;
+				out(`task ${task?.id ?? "?"} [${task?.status?.state ?? "?"}]${text ? `\n${text}` : ""}`);
+				return;
+			}
+			if (sub === "get") {
+				const taskId = rest[3];
+				if (!taskId) throw new Error("usage: pine share a2a get <share-id> <task-id> [--json]");
+				const task = (await api.post(`/shares/remote/${encodeURIComponent(shareId)}/a2a/get`, { id: taskId })) as any;
+				if (flags.json) return out(task);
+				const text = task?.artifacts?.[0]?.parts?.find((p: any) => typeof p.text === "string")?.text;
+				out(`task ${task?.id ?? "?"} [${task?.status?.state ?? "?"}]${text ? `\n${text}` : ""}`);
+				return;
+			}
+			if (sub === "cancel") {
+				const taskId = rest[3];
+				if (!taskId) throw new Error("usage: pine share a2a cancel <share-id> <task-id> [--json]");
+				const task = (await api.post(`/shares/remote/${encodeURIComponent(shareId)}/a2a/cancel`, { id: taskId })) as any;
+				if (flags.json) return out(task);
+				out(`task ${task?.id ?? "?"} [${task?.status?.state ?? "?"}]`);
+				return;
+			}
+			throw new Error("usage: pine share a2a <card|send|get|cancel> <share-id> ...");
 		}
 		case "reset":
 			if (!rest[0]) throw new Error("usage: pine reset <agent> [session]");

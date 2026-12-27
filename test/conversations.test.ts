@@ -105,7 +105,7 @@ test("conversations: main lists, reads without tool output, pins, renames and ma
 
 test("conversations: removing or closing a subscribed tab asks the owner; active conversation stays", async () => {
 	let yes = false;
-	const { h, asked, told, main, as, talk, conv, tabs } = await pine(() => yes);
+	const { h, asked, told, main, as, talk, conv, tabs } = await pine(() => yes, { defaults: { mode: "safe" } });
 	await talk("notes", "Read.");
 	await talk("main", "Helper main.");
 	h.pine.agents.saveUiTabs([{ agent: "main", session: "main" }, { agent: "helper", session: "notes" }], 0);

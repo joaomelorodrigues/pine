@@ -134,7 +134,7 @@ export function rootsFor(cfg: PineConfig, agent: AgentConfig): Roots {
 	// Write access always implies read access, both in path checks and in the OS sandbox.
 	const ownedWrite = [...new Set([workspace, designsDir, realish(sandboxHome), ...agent.sandbox.write.map(realish), ...keepsUser])];
 	// And pine's `open` for the sandbox (SANDBOX_BIN), which hands a web address to the owner's browser through pine.
-	const ownedRead = [...new Set([...ownedWrite, realish(path.join(PINE_ROOT, "docs")), SANDBOX_BIN, ...skills, ...agent.sandbox.read.map(realish)])];
+	const ownedRead = [...new Set([...ownedWrite, realish(path.join(PINE_ROOT, "docs")), realish(path.join(PINE_ROOT, "skills")), SANDBOX_BIN, ...skills, ...agent.sandbox.read.map(realish)])];
 	return {
 		ownDirs: skillFolders(cfg, agent),
 		workspace,
@@ -1036,7 +1036,7 @@ export interface ApprovalRequest {
 	 * Values only the owner has and that must not pass through a model: a password, a token. The
 	 * owner types them where the question is shown. A yes without them is not a yes.
 	 */
-	inputs?: Array<{ name: string; label: string; secret?: boolean }>;
+	inputs?: Array<{ name: string; label: string; secret?: boolean; optional?: boolean }>;
 	/** A choice of a sign-in's (`sign_in`) rather than a permission: the one picked comes back as the input `answer`. */
 	choices?: string[];
 }
@@ -1045,6 +1045,8 @@ export interface ApprovalRequest {
 export interface QuestionOption {
 	label: string;
 	description?: string;
+	/** Local image, video, or audio path inside the agent's workspace, designs, or conversation folder (never a URL). */
+	media?: string;
 }
 
 export interface ApprovalDecision {
@@ -1145,7 +1147,7 @@ export class Approvals {
 
 	/** The fields of an open request that a yes has to come with and that `values` does not have. */
 	missing(id: string, values?: Record<string, string>): string[] {
-		return (this.open.get(id)?.req.inputs ?? []).filter((i) => !String(values?.[i.name] ?? "").trim()).map((i) => i.name);
+		return (this.open.get(id)?.req.inputs ?? []).filter((i) => !i.optional && !String(values?.[i.name] ?? "").trim()).map((i) => i.name);
 	}
 
 	/** Returns false when the id is unknown or already answered, or when a yes lacks what the request asks the owner to type. */

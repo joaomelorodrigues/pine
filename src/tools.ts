@@ -5,6 +5,8 @@ import { Type } from "typebox";
 import { calledOf } from "./agent-name.ts";
 import { type AgentConfig, AVATAR_SHAPES, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegateTargets, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownBoardEvent, ownListens, ownText, parsePeerTarget, PINE_ROOT, purposeOf, RESERVED_TOPICS, sessionDesignsDir, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
 import { checkNewAgent, createAgent } from "./agent-admin.ts";
+import { exportAgentBundle, type ImportAgentResult } from "./agent-bundle.ts";
+import { advanceCatalogBase, type CatalogSyncStatus, hasCatalogOrigin, inspectCatalogSync, readAgentOrigin, stageUpstreamBundle } from "./catalog-sync.ts";
 import { addRoute, AGENT_TOOLS, type AgentChange, applyAgentChange, applySetting, checkAgentChange, checkAgentId, checkRoute, checkSetting, CLEANUP_TITLES, cleanupValue, clearBrokenMainModel, dropRoute, namedBy, planModelAdd, planModelChange, planModelRemove, routesText, SETTINGS, settingsText, settleModel } from "./admin.ts";
 import { type AgentManager, type Live, parseSessionKey, type Profile, type ReviewEntry, reviewTask, subtaskReport, THINKING_LEVELS } from "./agents.ts";
 import { HAND_BYTES, HAND_FILES, HAND_TOTAL, type HandedFile, handedText, handList, placeFiles } from "./handover.ts";
@@ -30,7 +32,7 @@ import { agoText, sizeText } from "./cleanup.ts";
 import { cleanDesignFile, type DesignPreset, type DesignScope, formatDesignStatus, isDesignPreset, isDesignScope, slugifyWorkspaceName } from "./design.ts";
 import { isDesignExportFormat } from "./design-export.ts";
 import { copyDesignWorkspace, ensureDesignWorkspace, exportWorkspaceFrameFile, listDesignWorkspaces, moveDesignWorkspace, readDesignWorkspace, resolveWorkspaceDir, saveWorkspaceExport, syncWorkspaceFrames } from "./design-store.ts";
-import { cleanName, errText, matchesAny, parseDuration, programName, safeName, since, truncate } from "./util.ts";
+import { cleanName, errText, expandHome, matchesAny, parseDuration, programName, safeName, since, truncate } from "./util.ts";
 
 const ok = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
 
@@ -115,12 +117,27 @@ function readOwn(file: string, max: number): string | undefined {
 /** A conversation named as the owner names the one they are in. */
 const THIS_ONE = /^(this|current|here|the same|this[ _-]?(one|conversation|chat|thread|session)|current[ _-]?(conversation|chat|thread|session)|the[ _-]?current[ _-]?(conversation|chat|thread|session)|same[ _-]?(conversation|chat))$/i;
 
+const QUESTION_MEDIA_EXT = /\.(?:png|jpe?g|gif|webp|mp4|mov|webm|m4v|wav|mp3|m4a|ogg|flac|aiff?)$/i;
+const QUESTION_MEDIA_URI = /^(?:[a-z][a-z0-9+.-]+:|\/\/)/i;
+
+/**
+ * Clean a `question` option's optional local media path: non-empty path ending in a supported
+ * raster image, video, or audio extension, without control characters, query/fragment, or URI
+ * schemes (never a remote or `data:` URL — UIs serve it only through `/agents/:id/image`).
+ */
+function questionMedia(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const clean = raw.trim();
+	if (!clean || clean.length > 500 || /[\x00-\x1f\x7f?#]/.test(clean) || QUESTION_MEDIA_URI.test(clean)) return undefined;
+	return QUESTION_MEDIA_EXT.test(clean) ? clean : undefined;
+}
+
 /**
  * The answers a `question` offers: its options, or the plain `choices` of the old shape, each label
- * on one line, the same label once, six at most. One alone is no choice, and is dropped.
+ * on one line, the same label once. One alone is no choice, and is dropped.
  */
 export function questionOptions(options: unknown, choices: unknown): QuestionOption[] {
-	const given: Array<{ label?: unknown; description?: unknown }> = Array.isArray(options) && options.length ? options.map((o: any) => (typeof o === "string" ? { label: o } : { label: o?.label, description: o?.description })) : Array.isArray(choices) ? choices.map((c) => ({ label: c })) : [];
+	const given: Array<{ label?: unknown; description?: unknown; media?: unknown }> = Array.isArray(options) && options.length ? options.map((o: any) => (typeof o === "string" ? { label: o } : { label: o?.label, description: o?.description, media: o?.media ?? o?.image })) : Array.isArray(choices) ? choices.map((c) => ({ label: c })) : [];
 	const seen = new Set<string>();
 	const out: QuestionOption[] = [];
 	for (const o of given) {
@@ -128,9 +145,10 @@ export function questionOptions(options: unknown, choices: unknown): QuestionOpt
 		if (!label || seen.has(label)) continue;
 		seen.add(label);
 		const description = truncate(String(o.description ?? "").replace(/\s+/g, " ").trim(), 200);
-		out.push(description ? { label, description } : { label });
+		const media = questionMedia(o.media);
+		out.push({ label, ...(description ? { description } : {}), ...(media ? { media } : {}) });
 	}
-	return out.length < 2 ? [] : out.slice(0, 6);
+	return out.length < 2 ? [] : out;
 }
 
 /**
@@ -152,7 +170,8 @@ export function askedOf(p: any): AskedQuestion | undefined {
  * `n` is the question's number in its turn, counted from 1 in call order, as the owner's UI shows it
  * ("Q2 · ...") and as an answer to several names it ("Q2: ...").
  */
-export const askedAs = (n: number) => `Asked as Q${n}. Your owner already sees the question and options, and answers in their next message (by number when several, like "Q${n}: ..."). "Skipped" leaves it to you: go on with the best choice and say which, or leave that part undone and say so where a wrong guess would do harm. It approves nothing. Don't repeat the question in your reply. Reply with NO_REPLY unless you have other context or work to report.`;
+export const askedAs = (n: number, goalPaused = false) =>
+	`Asked as Q${n}. Your owner already sees the question and options, and answers in their next message (by number when several, like "Q${n}: ..."). "Skipped" leaves it to you: go on with the best choice and say which, or leave that part undone and say so where a wrong guess would do harm. It approves nothing. Don't repeat the question in your reply.${goalPaused ? " Goal mode is paused while waiting for your owner's answer. Stop calling other tools (you may still call question if you have another question) and end your turn now with NO_REPLY unless you have brief context to report." : " Reply with NO_REPLY unless you have other context or work to report."}`;
 
 /** What a run that nobody answers is told when it asks: go on, and say in its answer what it needs. */
 const NOT_ASKED = "Go on with the most reasonable assumption and say in your answer which one you made, or say there what you need to know: your answer goes back to whoever handed you the task.";
@@ -1030,6 +1049,145 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			}),
 		);
 	}
+	// Catalog 3-way sync: offered to any agent installed from a catalog (`origin.json`), and to the main agent whenever
+	// at least one agent has an `origin.json`. Agents may never read `<home>/agents/<id>/origin*` directly; this tool
+	// mediates read-only 3-way diffs, advancing `origin-base/` after an owner-approved pull, and staging secret-free
+	// upstream bundles for PRs.
+	if (live.trust === "owner" && !profile.leaf && (hasCatalogOrigin(agent) || (isMain && Object.values(cfg.agents).some(hasCatalogOrigin)))) {
+		tools.push(
+			defineTool({
+				name: "catalog_sync",
+				label: "Catalog sync",
+				description:
+					'Synchronize a catalog-installed agent with its upstream source via origin.json and origin-base/. op: "status" (default, read-only 3-way diff between origin-base/, local workspace, and upstream), "advance_base" (update origin.json and origin-base/ after the owner approves and applies a 3-way merge pull), or "stage_upstream" (stage a secret-free, validated Agent Plugins bundle for contributing local improvements back via PR). Non-main agents can only target themselves.',
+				parameters: Type.Object({
+					op: Type.Optional(Type.Union([Type.Literal("status"), Type.Literal("advance_base"), Type.Literal("stage_upstream")], { description: 'Operation: "status" (default), "advance_base", or "stage_upstream"' })),
+					agent: Type.Optional(Type.String({ description: "Target agent id (defaults to yourself; only main may target another agent)" })),
+					refresh: Type.Optional(Type.Boolean({ description: "true to fetch the latest upstream commit from the catalog source first" })),
+					diff: Type.Optional(Type.Boolean({ description: 'For "status": true to include unified diffs (base -> local and base -> upstream)' })),
+					contents: Type.Optional(Type.Boolean({ description: 'For "status": true to include base, local, and upstream text for 3-way merging' })),
+					files: Type.Optional(Type.Array(Type.String(), { description: 'Optional sync paths to inspect or overlay (e.g. ["AGENTS.md", "files/runbook.md"])' })),
+					outDir: Type.Optional(Type.String({ description: 'For "stage_upstream": output directory (defaults to <workspace>/<plugin>-upstream)' })),
+					includeLocal: Type.Optional(Type.Boolean({ description: 'For "stage_upstream": overlay modified local files onto origin-base/ (default true)' })),
+					syncSkills: Type.Optional(Type.Boolean({ description: 'For "advance_base": also reinstall updated upstream skills/ into the agent' })),
+				}),
+				execute: async (_id, p, signal) => {
+					const r = run();
+					const op = p.op ?? "status";
+					const targetId = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : agent.id;
+					if (targetId !== agent.id && !isMain) {
+						throw new Error(`only the main agent may run catalog_sync for another agent (you are "${agent.id}")`);
+					}
+					const target = cfg.agents[targetId];
+					if (!target) throw new Error(`there is no agent "${targetId}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
+
+					if (op === "status") {
+						const st: CatalogSyncStatus = await inspectCatalogSync(cfg, target.id, {
+							refresh: p.refresh === true,
+							includeDiff: p.diff === true,
+							includeContents: p.contents === true,
+							...(p.files?.length ? { files: p.files } : {}),
+						});
+						const lines: string[] = [
+							`Agent: ${st.agentId}`,
+							`Origin: ${st.origin.catalog ? `${st.origin.catalog}/` : ""}${st.origin.plugin}${st.origin.version ? `@${st.origin.version}` : ""} (${st.origin.source})`,
+							`Commits: base ${st.origin.commit ? st.origin.commit.slice(0, 7) : "none"} · upstream ${st.upstreamCommit ? st.upstreamCommit.slice(0, 7) : "unknown"}${st.upToDate ? " (up to date)" : ""}`,
+							...(st.upstreamError ? [`Upstream check error: ${st.upstreamError}`] : []),
+							`Changes: local=${st.hasLocalChanges ? "yes" : "no"} · upstream=${st.hasUpstreamChanges ? "yes" : "no"}`,
+						];
+						const changed = st.files.filter((f) => f.state !== "unchanged" || p.files?.length);
+						if (!changed.length) {
+							lines.push("Tracked files: all unchanged.");
+						} else {
+							lines.push("Tracked files:");
+							for (const f of changed) {
+								lines.push(`- ${f.path} [${f.area}] ${f.state}${f.binary ? " (binary)" : ""}`);
+								if (f.localDiff) lines.push(`  base -> local:\n${f.localDiff.trimEnd()}`);
+								if (f.upstreamDiff) lines.push(`  base -> upstream:\n${f.upstreamDiff.trimEnd()}`);
+								if (f.baseContent !== undefined) lines.push(`  === BASE ${f.path} ===\n${f.baseContent}`);
+								if (f.localContent !== undefined) lines.push(`  === LOCAL ${f.path} ===\n${f.localContent}`);
+								if (f.upstreamContent !== undefined) lines.push(`  === UPSTREAM ${f.path} ===\n${f.upstreamContent}`);
+							}
+						}
+						if (st.untrackedWorkspaceFiles.length) {
+							lines.push(`Untracked workspace candidates (excluding MEMORY.md/.env): ${st.untrackedWorkspaceFiles.join(", ")}`);
+						}
+						return ok(lines.join("\n"));
+					}
+
+					if (op === "advance_base") {
+						const needAsk = live.mode() !== "bypass" && (live.mode() === "manual" || Boolean(live.tainted));
+						if (needAsk) {
+							const unattended = Boolean(manager.tasks.get(r.task.meta.root ?? r.task.id)?.meta.unattended ?? r.task.meta.unattended);
+							if (unattended) throw new Error("Not changed: advancing origin-base requires your owner's confirmation, and nobody is there now.");
+							const why = [
+								live.mode() === "manual" && "manual mode: actions wait for your go-ahead",
+								live.tainted && `this conversation has read outside content (${live.tainted}): check that this is what you asked for`,
+							].filter(Boolean).join("; ");
+							const asked = await confirmIf(
+								true,
+								"catalog_sync",
+								`advance catalog origin-base for "${target.id}" to the latest upstream revision${p.syncSkills ? " and sync skills/" : ""}`,
+								why,
+								signal,
+								(by) => `not advanced (${by}). Do not retry; tell your owner.`,
+							);
+							if (!asked) throw new Error("not advanced");
+						}
+						const res = await advanceCatalogBase(cfg, target.id, {
+							refresh: p.refresh === true,
+							syncSkills: p.syncSkills === true,
+						});
+						if (res.skillsUpdated) manager.agentsChanged(target.id);
+						return ok(
+							`Advanced origin-base for "${res.agentId}" (${res.previousCommit ? res.previousCommit.slice(0, 7) : "none"} -> ${res.origin.commit ? res.origin.commit.slice(0, 7) : "latest"})${res.skillsUpdated ? " and reinstalled upstream skills/" : ""}.`,
+						);
+					}
+
+					if (op === "stage_upstream") {
+						const origin = readAgentOrigin(target);
+						if (!origin) throw new Error(`agent "${target.id}" has no origin.json`);
+						const rawOut = typeof p.outDir === "string" && p.outDir.trim() ? p.outDir.trim() : path.join(agent.workspace, `${origin.plugin}-upstream`);
+						const resolvedOut = rawOut.startsWith("~") || path.isAbsolute(rawOut) ? path.resolve(expandHome(rawOut)) : path.resolve(agent.workspace, rawOut);
+						const outsideWorkspace = !isInside(realish(agent.workspace), realish(resolvedOut));
+						const needAsk = live.mode() !== "bypass" && (live.mode() === "manual" || Boolean(live.tainted) || outsideWorkspace);
+						if (needAsk) {
+							const unattended = Boolean(manager.tasks.get(r.task.meta.root ?? r.task.id)?.meta.unattended ?? r.task.meta.unattended);
+							if (unattended) throw new Error("Not staged: staging an upstream bundle requires your owner's confirmation, and nobody is there now.");
+							const why = outsideWorkspace
+								? "this writes a staged upstream bundle outside your workspace"
+								: live.tainted
+									? `this conversation has read outside content (${live.tainted})`
+									: "manual mode: actions wait for your go-ahead";
+							const asked = await confirmIf(
+								true,
+								"catalog_sync",
+								`stage secret-free upstream bundle for "${target.id}" at ${resolvedOut}`,
+								why,
+								signal,
+								(by) => `not staged (${by}). Do not retry; tell your owner.`,
+							);
+							if (!asked) throw new Error("not staged");
+						}
+						const res = await stageUpstreamBundle(cfg, target.id, resolvedOut, {
+							includeLocal: p.includeLocal !== false,
+							...(p.files?.length ? { files: p.files } : {}),
+						});
+						return ok(
+							[
+								`Staged validated, secret-free upstream bundle for "${res.agentId}" (${res.pluginName}${res.version ? `@${res.version}` : ""}) at ${res.outDir}.`,
+								`Files (${res.files.length}): ${res.files.join(", ")}`,
+								`Overlayed local changes: ${res.overlayedLocal.join(", ") || "none"}`,
+								`Skills: ${res.skills.join(", ") || "none"} · requiredEnv: ${res.requiredEnv.join(", ") || "none"}`,
+							].join("\n"),
+						);
+					}
+
+					throw new Error(`unknown catalog_sync op "${String(op)}"`);
+				},
+			}),
+		);
+	}
 	// What an agent says of its own files: which it no longer needs, which it relies on. pine notes it under the
 	// agent's name (`AgentManager.releaseFiles`) and deletes nothing here; it is what a tidying of the workspace goes by
 	// later (clean_workspace), so that the main agent's word that "the agent agreed" is never taken for the agent's own.
@@ -1368,13 +1526,23 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				name: "question",
 				label: "Ask the owner",
 				description:
-					"Ask your owner one question when you cannot go on without their decision: which of two ways, which file, yes or no. Give two to six options to pick from when you can, each a short label with a line that says what it means, the one you recommend first; they can also answer in their own words. multiSelect when several may be picked. One question per call: for several, call it several times in one turn. It returns at once. Then end your turn, unless you can go on with what does not need the answer: do not guess what your owner would say. The answer comes as your owner's next message. Not for permission to do something: that is asked by itself when it is needed.",
+					"Ask your owner one question when you cannot go on without their decision: which of two ways, which file, which image/video/audio take, yes or no. Give two or more options to pick from when you can, each a short label with an optional line that says what it means and an optional local media path (image, video, or audio inside your workspace, designs, or conversation folder — never a remote URL), the one you recommend first; they can also answer in their own words. multiSelect when several may be picked. One question per call: for several, call it several times in one turn. It returns at once. Then end your turn, unless you can go on with what does not need the answer: do not guess what your owner would say. The answer comes as your owner's next message. Not for permission to do something: that is asked by itself when it is needed.",
 				parameters: Type.Object({
 					question: Type.String({ description: "The question, in one or two sentences" }),
 					header: Type.Optional(Type.String({ description: 'A few words over the question, 12 characters at most, such as "Database"' })),
 					options: Type.Optional(
 						// A plain label is taken too (`questionOptions`): a small model often gives one, and the call then still runs.
-						Type.Array(Type.Union([Type.Object({ label: Type.String({ description: "The answer, in a few words" }), description: Type.Optional(Type.String({ description: "What it means or costs, in one line" })) }), Type.String()]), { description: "Two to six answers to pick from. The one you recommend first." }),
+						Type.Array(
+							Type.Union([
+								Type.Object({
+									label: Type.String({ description: "The answer, in a few words" }),
+									description: Type.Optional(Type.String({ description: "What it means or costs, in one line" })),
+									media: Type.Optional(Type.String({ description: "Local image, video, or audio path to preview with this option (workspace, designs, or open folder — never a URL)" })),
+								}),
+								Type.String(),
+							]),
+							{ description: "Two or more answers to pick from. The one you recommend first." },
+						),
 					),
 					multiSelect: Type.Optional(Type.Boolean({ description: "true: several options may be picked" })),
 					choices: Type.Optional(Type.Array(Type.String(), { description: "Answers as plain labels, instead of options" })),
@@ -1389,7 +1557,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					const noted = manager.noteQuestion(r.task, p, id);
 					if (!noted) return ok(`Your owner is not asked from this run: nobody waits for an answer on your behalf. ${NOT_ASKED}`);
 					// Its place in the turn's record, which is how every UI numbers it.
-					return ok(askedAs(noted.at + 1));
+					return ok(askedAs(noted.at + 1, noted.goalPaused));
 				},
 			}),
 		);
@@ -1830,7 +1998,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 		return v === "local" && inMain ? "agent" : v;
 	};
 	/** Put something to the owner. With `inputs` they also type values that must not pass through a model, which come back in the decision. */
-	const confirm = (tool: string, summary: string, why: string, signal: AbortSignal | undefined, inputs?: Array<{ name: string; label: string; secret?: boolean }>, details?: ApprovalDetails): Promise<ApprovalDecision> => {
+	const confirm = (tool: string, summary: string, why: string, signal: AbortSignal | undefined, inputs?: Array<{ name: string; label: string; secret?: boolean; optional?: boolean }>, details?: ApprovalDetails): Promise<ApprovalDecision> => {
 		const r = run();
 		// A sub-agent never waits for the owner (the gate in coreExtension says the same).
 		if (profile.leaf) throw new Error(SUBAGENT_CANNOT_ASK);
@@ -3300,7 +3468,7 @@ ${found.description}`,
 					description: 'List pine\'s agents: what each is for, the model, mode and reach, and what each has (conversations, event sources, MCP servers, schedules, skills). With "id": one agent in full, with the workspace and instructions. Use it when your owner asks which agents there are, and before you change or remove one. Do not look for this in files: pine\'s files are closed to you.',
 					parameters: Type.Object({ id: Type.Optional(Type.String({ description: "One agent, in full. Leave out for all of them" })) }),
 					execute: async (_id, p) => {
-						if (!p.id) return ok(`${Object.keys(cfg.agents).length} agent${Object.keys(cfg.agents).length === 1 ? "" : "s"}.\n${[cfg.agents[mainId], ...Object.values(cfg.agents).filter((a) => a.id !== mainId)].map(about).join("\n")}\n\ncreate_agent makes one, update_agent changes one, rename_agent gives one another id, remove_agent takes one out. For what one agent has: sources, mcp_servers, schedules, skills and their add_ and remove_ tools, each with "agent".`);
+						if (!p.id) return ok(`${Object.keys(cfg.agents).length} agent${Object.keys(cfg.agents).length === 1 ? "" : "s"}.\n${[cfg.agents[mainId], ...Object.values(cfg.agents).filter((a) => a.id !== mainId)].map(about).join("\n")}\n\ncreate_agent makes one, update_agent changes one, rename_agent gives one another id, remove_agent takes one out, export_agent packages one as a secret-free bundle, import_agent installs one from a bundle or git URL. For what one agent has: sources, mcp_servers, schedules, skills and their add_ and remove_ tools, each with "agent".`);
 						const a = cfg.agents[p.id];
 						if (!a) throw new Error(`there is no agent "${p.id}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
 						const text = readOwn(path.join(a.workspace, "AGENTS.md"), 6000);
@@ -3406,6 +3574,108 @@ ${found.description}`,
 						const gone = await manager.removeAgent(target.id, p.keep_files === true);
 						return ok(
 							`Your owner confirmed it. The agent ${target.id} is removed: it is stopped, and the agent's conversations, sources, schedules, servers and skills are gone, and so is what pine kept under the agent's name.${gone.routes.length ? ` The route${gone.routes.length === 1 ? "" : "s"} that woke it went with it: ${gone.routes.join(", ")}.` : ""}${gone.unsubscribed.length ? ` It was subscribed to: ${gone.unsubscribed.join(", ")}.` : ""} ${gone.kept ? `The agent's folder is kept at ${gone.kept}.` : "The agent's folder is deleted."}${gone.workspaceLeft ? ` The agent's workspace ${gone.workspaceLeft} lies outside pine's home and was left as it is.` : ""}${gone.problem ? ` WARNING, tell your owner: what is left of pine's configuration does not load (${gone.problem}), so the folder was kept and pine may not start again until that is corrected.` : ""} The other agents no longer see it from their next message on.`,
+						);
+					},
+				}),
+				defineTool({
+					name: "export_agent",
+					label: "Export agent",
+					description: `Export an agent as a portable, secret-free Agent Plugins 1.1.0 bundle directory (plugin.json, skills/, optional mcp.json, and dev.pmndre.pine/). Never exports .env, USER.md, sessions, keys, or detected secrets; MEMORY.md is excluded unless includeMemory is true. Only you, the main agent, can do this.`,
+					parameters: Type.Object({
+						id: Type.String({ description: `The agent to export. Agents: ${Object.keys(cfg.agents).join(", ")}` }),
+						outDir: Type.Optional(Type.String({ description: "Destination directory path. Defaults to <your workspace>/<id>.pine-agent" })),
+						include: Type.Optional(Type.Array(Type.String(), { description: "Extra workspace-relative files or folders to copy into the bundle (never .env, USER.md, keys, or sessions)" })),
+						includeMemory: Type.Optional(Type.Boolean({ description: "Include the agent's MEMORY.md in the exported bundle (default false)" })),
+						version: Type.Optional(Type.String({ description: 'Semver version for plugin.json (default "1.0.0")' })),
+					}),
+					execute: async (_id, p, signal) => {
+						run();
+						notHere("exporting an agent");
+						const target = cfg.agents[p.id];
+						if (!target) throw new Error(`there is no agent "${p.id}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
+						const rawOut = typeof p.outDir === "string" ? p.outDir.trim() : "";
+						if (rawOut.includes("\0")) throw new Error("invalid outDir");
+						const targetOut = rawOut
+							? rawOut.startsWith("~") || path.isAbsolute(rawOut)
+								? path.resolve(expandHome(rawOut))
+								: path.resolve(agent.workspace, rawOut)
+							: path.join(agent.workspace, `${target.id}.pine-agent`);
+						if (isInside(realish(cfg.home), realish(targetOut)) && !isInside(realish(agent.workspace), realish(targetOut))) {
+							throw new Error("cannot export into pine's home directory outside your workspace");
+						}
+						const outsideWorkspace = !isInside(realish(agent.workspace), realish(targetOut));
+						const includeMemory = p.includeMemory === true;
+						const ask = live.mode() !== "bypass" && (routineAsks() || includeMemory || outsideWorkspace);
+						const summary = `export the agent "${target.id}" to ${targetOut}\nExcluded: .env, USER.md, sessions, secrets${includeMemory ? " (MEMORY.md INCLUDED)" : ", MEMORY.md"}${p.include?.length ? `\nExtra workspace paths: ${p.include.join(", ")}` : ""}`;
+						const why = includeMemory
+							? "this exports the agent bundle including its MEMORY.md"
+							: outsideWorkspace
+								? "this writes an exported agent bundle outside your workspace"
+								: `this exports an agent bundle to disk${careful()}`;
+						const asked = await confirmIf(ask, "export_agent", summary, why, signal, (by) => `not exported (${by}). Do not retry; tell your owner.`);
+						const res = await exportAgentBundle(cfg, target.id, targetOut, {
+							...(p.include ? { include: p.include } : {}),
+							includeMemory,
+							...(p.version ? { version: p.version } : {}),
+						});
+						return ok(
+							`${asked ? "Your owner confirmed it. " : ""}Exported "${res.agentId}" (${res.manifest.name}@${res.manifest.version}) to ${res.outDir}.\nSkills: ${some(res.skills)} · MCP servers: ${some(res.mcpServers)} · required env: ${some(res.requiredEnv)}\nWorkspace files: ${some(res.workspaceFiles)}${res.includedFiles.length ? ` · included: ${res.includedFiles.join(", ")}` : ""}\nExcluded: .env, USER.md, sessions, secrets${includeMemory ? "" : ", MEMORY.md"}.`,
+						);
+					},
+				}),
+				defineTool({
+					name: "import_agent",
+					label: "Import agent",
+					description: `Import an Agent Plugins 1.1.0 bundle from a git URL or local directory into pine, creating and loading the agent live without a restart. With dryRun: true, previews id, description, skills, MCP servers, disabled automations, and requiredEnv/missingEnv without writing anything. Without dryRun, always previews first and asks your owner to confirm before importing (never silent, even in auto mode). Only you, the main agent, can do this.`,
+					parameters: Type.Object({
+						source: Type.String({ description: 'Git URL ("https://...", "git:github.com/owner/repo") or local path to a bundle folder' }),
+						id: Type.Optional(Type.String({ description: "Override the target agent id (defaults to plugin.json name)" })),
+						dryRun: Type.Optional(Type.Boolean({ description: "true to preview what would be imported without creating the agent" })),
+					}),
+					execute: async (_id, p, signal) => {
+						run();
+						notHere("importing an agent");
+						const source = String(p.source ?? "").trim();
+						if (!source) throw new Error("source required");
+						const targetId = typeof p.id === "string" && p.id.trim() ? p.id.trim() : undefined;
+						const formatImport = (r: ImportAgentResult) => {
+							const autoParts = [
+								r.disabledItems.sources.length ? `sources: ${r.disabledItems.sources.join(", ")}` : "",
+								r.disabledItems.routes.length ? `routes: ${r.disabledItems.routes.join(", ")}` : "",
+								r.disabledItems.schedules.length ? `schedules: ${r.disabledItems.schedules.join(", ")}` : "",
+							].filter(Boolean);
+							return [
+								`Source: ${source}`,
+								`Agent id: ${r.id}${r.version ? ` (v${r.version})` : ""}`,
+								...(r.description ? [`Description: ${r.description}`] : []),
+								`Skills: ${some(r.skills)}`,
+								`MCP servers: ${some(r.mcpServers)}`,
+								`Automations (kept disabled): ${autoParts.join(" · ") || "none"}`,
+								`Required env: ${some(r.requiredEnv)}`,
+								`Missing env in .env: ${some(r.missingEnv)}`,
+							].join("\n");
+						};
+						const preview = await manager.importAgent(source, { ...(targetId ? { id: targetId } : {}), dryRun: true });
+						const detailsText = formatImport(preview);
+						if (p.dryRun === true) {
+							return ok(`Dry-run preview (nothing written):\n${detailsText}`);
+						}
+						const inputs = preview.missingEnv.length
+							? preview.missingEnv.map((name) => ({ name, label: `${name} (optional: leave blank to set in .env later)`, secret: true, optional: true }))
+							: undefined;
+						const decision = await confirm(
+							"import_agent",
+							`import the agent "${preview.id}" from ${source}\n${detailsText}`,
+							"this imports an agent bundle with its instructions, skills, and MCP servers into pine (automations stay disabled)",
+							signal,
+							inputs,
+						);
+						if (!decision.allow) throw new Error(`not imported (${decision.by}). Do not retry; tell your owner what the bundle contains.`);
+						const env = Object.fromEntries(Object.entries(decision.values ?? {}).filter(([, v]) => typeof v === "string" && v.trim() !== ""));
+						const imported = await manager.importAgent(source, { ...(targetId ? { id: targetId } : {}), dryRun: false, ...(Object.keys(env).length ? { env } : {}) });
+						await manager.showTab(imported.id, "main", true).catch(() => undefined);
+						return ok(
+							`Your owner confirmed it. Imported the agent "${imported.id}" live at ${imported.workspace}.\n${formatImport(imported)}${imported.missingEnv.length ? `\n\nTell your owner to add these missing variables to pine's .env file: ${imported.missingEnv.join(", ")}.` : ""}\nYou can delegate tasks to ${imported.id} from your next message on.`,
 						);
 					},
 				}),

@@ -37,6 +37,9 @@ interface Following : AutoCloseable {
  * `batchMs`. A lost stream is opened again `retryMs` later.
  */
 fun followEvents(daemon: Daemon, on: EventHandlers, retryMs: Long = 1_000, batchMs: Long = 24): Following {
+	if (daemon is RemoteService && daemon.native != null) {
+		return daemon.native.follow(on, onDead = { on.lost(1) })
+	}
 	val lock = Any()
 	val stopped = CountDownLatch(1)
 	var conn: Duplex? = null
@@ -44,6 +47,7 @@ fun followEvents(daemon: Daemon, on: EventHandlers, retryMs: Long = 1_000, batch
 	var timer: ScheduledFuture<*>? = null
 	// Losses in a row: an opened stream starts the count again.
 	var down = 0
+	var lastEventId: String? = null
 	val clock = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "pine-events-batch").apply { isDaemon = true } }
 
 	fun flush() {
@@ -73,9 +77,19 @@ fun followEvents(daemon: Daemon, on: EventHandlers, retryMs: Long = 1_000, batch
 		on.connection(true)
 		while (stopped.count > 0L) {
 			val block = frame(body) ?: return
-			if (!block.startsWith("data: ")) continue
+			var dataLine: String? = null
+			for (line in block.split('\n')) {
+				when {
+					line.startsWith("id: ") -> {
+						val id = line.substring(4).trim()
+						if (id.isNotEmpty() && id.all { it in '0'..'9' }) lastEventId = id
+					}
+					line.startsWith("data: ") -> dataLine = line.substring(6)
+				}
+			}
+			if (dataLine == null) continue
 			try {
-				val tokener = JSONTokener(block.substring(6))
+				val tokener = JSONTokener(dataLine)
 				val value = tokener.nextValue()
 				if (tokener.more()) continue
 				add(value)
@@ -94,7 +108,7 @@ fun followEvents(daemon: Daemon, on: EventHandlers, retryMs: Long = 1_000, batch
 							if (stopped.count == 0L) return@thread
 							conn = c
 						}
-						send(daemon, c, "GET", "/events/stream?topic=%23")
+						send(daemon, c, "GET", "/events/stream?topic=%23&ids=1", lastEventId = lastEventId)
 						read(c.input)
 					}
 				} catch (e: Exception) {

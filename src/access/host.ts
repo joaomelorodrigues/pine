@@ -1,18 +1,20 @@
 // The access host: what joins the meeting service, the peer connection and the access server.
 // It waits at the meeting service under the host key's fingerprint, proves it owns that key,
-// answers each browser's offer with a peer connection, and hands the data channel to the access
+// answers each browser's offer with a peer connection, and hands the data channels to the access
 // server, which is the only thing that speaks to the browser. The meeting service only passes the
-// few messages that set up the connection; what crosses after is SSH, end to end. No Electron
-// here, so that it runs under plain Node in tests and in the web client's smoke: the app's main
-// process hands it its own daemon, a vault that encrypts, and the admission that adds pairing.
+// few messages that set up the connection; what crosses after is `pine-access-v2` over DTLS/SCTP,
+// end to end. No Electron here, so that it runs under plain Node in tests and in the daemon.
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import ssh2 from "ssh2";
-import { verifyPushAction } from "../../../src/push-crypto.ts";
+import { verifyPushAction } from "../push-crypto.ts";
+import { createNativeAccessServer, httpDaemonBackend, MAX_CONNECTIONS, type NativeAccessServer, type NativeBackend, type SessionEvent } from "./native.ts";
+import type { NativePairingHandler } from "./pairing.ts";
 import { answer, type IceServer, type Peer, type PeerPath, type RelayServer, type Signal } from "./peer.ts";
-import { type AccessServer, type Admit, createAccessServer, MAX_CONNECTIONS, pairedKeys, type SessionEvent } from "./server.ts";
+import { ACCESS_FILE } from "./prefs.ts";
 import { AccessStore, type Vault } from "./store.ts";
+
+export { ACCESS_FILE };
 
 /** The text the computer signs before the challenge and the service's address (the meeting's `PROOF_PREFIX`). */
 const PROOF_PREFIX = "pine-meet-v1";
@@ -34,6 +36,19 @@ export interface Cipher {
 	open(bytes: Buffer): string;
 }
 
+/** Atomically writes a private file (`0600`) inside a `0700` parent folder. */
+export function writeAtomic(file: string, data: string | Buffer): void {
+	mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+	const temp = `${file}.${randomBytes(4).toString("hex")}.tmp`;
+	try {
+		writeFileSync(temp, data, { mode: 0o600 });
+		renameSync(temp, file);
+	} catch (e) {
+		rmSync(temp, { force: true });
+		throw e;
+	}
+}
+
 /** The file of browser access in a data folder: written whole, readable by this user only. */
 export function fileVault(file: string, cipher?: Cipher): Vault {
 	return {
@@ -48,28 +63,17 @@ export function fileVault(file: string, cipher?: Cipher): Vault {
 			return cipher ? cipher.open(bytes) : bytes.toString("utf8");
 		},
 		async save(text) {
-			mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-			const temp = `${file}.${randomBytes(4).toString("hex")}.tmp`;
-			try {
-				writeFileSync(temp, cipher ? cipher.seal(text) : text, { mode: 0o600 });
-				renameSync(temp, file);
-			} catch (e) {
-				rmSync(temp, { force: true });
-				throw e;
-			}
+			writeAtomic(file, cipher ? cipher.seal(text) : text);
 		},
 	};
 }
 
-/** The name of the file in the data folder: one name for each form, so that one is never read as the other. */
-export const ACCESS_FILE = { plain: "access.json", sealed: "access.bin" };
-
-/** What a decision of who may authenticate is made from. */
-export interface AdmitContext {
+/** What a pairing handler is constructed from (`createPairing`). */
+export interface PairingContext {
 	store: AccessStore;
 	/** The service's origin, which a pairing link starts with. */
 	service: string;
-	/** Ends every live session of an id (`AccessServer.cut`). */
+	/** Ends every live session of an id (`NativeAccessServer.cut`). */
 	cut(id: string): number;
 }
 
@@ -86,11 +90,10 @@ export interface AccessHostOptions {
 	store?: AccessStore;
 	/** This computer's daemon: `pine service`'s one line of JSON. */
 	daemon: () => Promise<string>;
-	/**
-	 * Who may authenticate: paired keys by default (`pairedKeys`); paired keys and pairing in the
-	 * app (`createPairing(...).admit`, which is handed the same store, the service's origin and `cut`).
-	 */
-	admit?: (host: AdmitContext) => Admit;
+	/** Optional custom native access backend (defaults to `httpDaemonBackend(daemon)`). */
+	backend?: NativeBackend;
+	/** Optional native pairing handler (`createPairing(...).handler`), constructed with this host's store, service origin, and `cut`. */
+	pairing?: (host: PairingContext) => NativePairingHandler;
 	onStatus?: (status: HostStatus) => void;
 	/** Sessions that began or ended (the access server's events); `tag` is `{ path }` of the connection. */
 	report?: (event: SessionEvent) => void;
@@ -100,8 +103,6 @@ export interface AccessHostOptions {
 	retry?: { firstMs?: number; maxMs?: number };
 	/** How long a browser may take to open its channel. */
 	peerTimeoutMs?: number;
-	/** Optional handler for verified, paired-device `push_action` frames (falls back to POST /ui/push/action on `daemon`). */
-	onPushAction?: (action: { deviceId: string; sealed: string; machineId: string }) => Promise<{ status: number; body: Record<string, unknown> }>;
 	/**
 	 * The owner's relay server, without its password, which the host reads from its own store (the
 	 * sealed file): every peer connection reserves an address on it, beside the service's STUN servers.
@@ -115,7 +116,7 @@ export interface AccessHost {
 	/** The service's origin. */
 	service: string;
 	store: AccessStore;
-	server: AccessServer;
+	server: NativeAccessServer;
 	status(): HostStatus;
 	/** The devices connected now, and the kind of path each connection took. */
 	connected(): Array<{ id: string; path?: PeerPath }>;
@@ -153,26 +154,32 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 		store = await AccessStore.open(vault);
 	}
 	const machineId = store.machineId();
-	const parsed = ssh2.utils.parseKey(store.hostKey());
-	if (parsed instanceof Error) throw parsed;
-	const hostKey: ssh2.ParsedKey = parsed;
-	const publicBlob = hostKey.getPublicSSH();
+	const publicBlob = store.publicKey();
 	const relay: RelayServer | undefined = options.relay && { ...options.relay, password: store.relayPassword() ?? "" };
 	const maxPeers = options.maxPeers ?? MAX_CONNECTIONS;
 	const firstMs = options.retry?.firstMs ?? 1000;
 	const maxMs = options.retry?.maxMs ?? 60_000;
 
-	const admit = options.admit ? options.admit({ store, service: origin, cut: (id) => server.cut(id) }) : pairedKeys(store);
-	const server: AccessServer = createAccessServer({
-		hostKey: store.hostKey(),
-		admit,
-		daemon: options.daemon,
-		maxConnections: maxPeers,
-		report: (event) => {
-			if (event.kind === "connected") void store.seen(event.id, event.at).catch(() => {});
-			options.report?.(event);
+	const reportSession = (event: SessionEvent) => {
+		if (event.kind === "connected") void store.seen(event.id, event.at).catch(() => {});
+		options.report?.(event);
+	};
+
+	const pairingRef: { current?: NativePairingHandler } = {};
+	const server: NativeAccessServer = createNativeAccessServer({
+		store,
+		backend: options.backend ?? httpDaemonBackend(options.daemon),
+		pairing: {
+			handle(req, onCode, signal) {
+				return pairingRef.current ? pairingRef.current.handle(req, onCode, signal) : false;
+			},
 		},
+		maxConnections: maxPeers,
+		report: reportSession,
 	});
+	if (options.pairing) {
+		pairingRef.current = options.pairing({ store, service: origin, cut: (id) => server.cut(id) });
+	}
 
 	let status: HostStatus = "connecting";
 	const say = (next: HostStatus) => {
@@ -279,9 +286,7 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 			return send({ t: "push_action_ack", r, status: 403, body: { ok: false, error: "invalid signature" } });
 		}
 		try {
-			const res = options.onPushAction
-				? await options.onPushAction({ deviceId, sealed, machineId })
-				: await callLocalDaemon("/ui/push/action", { deviceId, sealed, machineId });
+			const res = await callLocalDaemon("/ui/push/action", { deviceId, sealed, machineId });
 			send({ t: "push_action_ack", r, status: res.status, body: res.body });
 		} catch {
 			send({ t: "push_action_ack", r, status: 503, body: { ok: false, error: "daemon unreachable" } });
@@ -297,8 +302,12 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 		}
 		const send = (value: unknown) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(value));
 		if (message?.t === "challenge" && typeof message.nonce === "string") {
-			const sig = hostKey.sign(Buffer.from(`${PROOF_PREFIX}\n${message.nonce}\n${origin}`));
-			if (sig instanceof Error) return ws.close();
+			let sig: Buffer;
+			try {
+				sig = store.sign(Buffer.from(`${PROOF_PREFIX}\n${message.nonce}\n${origin}`));
+			} catch {
+				return ws.close();
+			}
 			return send({ t: "proof", key: publicBlob.toString("base64"), sig: sig.toString("base64") });
 		}
 		if (message?.t === "waiting") {
@@ -327,15 +336,12 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 				peers.delete(peer);
 				if (meeting.get(s) === peer) meeting.delete(s);
 			});
-			peer.channel.then(
-				(stream) => {
-					// The meeting has done its part, and SSH takes the channel. The browser ends the
-					// meeting once its own end of the channel is open: ended from here, it could close
-					// before the browser saw the channel open.
+			peer.native.then(
+				({ control, bulk }) => {
 					if (meeting.get(s) === peer) meeting.delete(s);
-					if (lifetime.signal.aborted || stream.destroyed) return peer.close();
+					if (lifetime.signal.aborted || control.destroyed) return peer.close();
 					const tag: Tag = { path: peer.path(), peer };
-					if (!server.accept(stream, tag)) peer.close();
+					if (!server.accept(control, bulk, tag)) peer.close();
 				},
 				() => {},
 			);

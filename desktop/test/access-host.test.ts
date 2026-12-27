@@ -1,34 +1,45 @@
-// The access host (electron/access/host.ts) under plain Node, through the doors its users come
+// The access host (src/access/host.ts) under plain Node, through the doors its users come
 // through: the Worker's meeting module served on a loopback port, a Node peer that plays the
-// browser and runs a real SSH client over the data channel, and a stand-in for this computer's
-// daemon on a port of the test's own. No network, no window.
+// browser and runs `pine-access-v2` over WebRTC data channels, and a stand-in HTTP daemon on a
+// loopback port of the test's own. No network, no window.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
-import net from "node:net";
+import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { remoteCommand } from "../../src/remote.ts";
-import { ACCESS_FILE, type AccessHost, fileVault, type HostStatus, startAccessHost } from "../electron/access/host.ts";
-import { type AccessPrefs, createAccessControl } from "../electron/access/control.ts";
-import { createPairing, type Pairing, type PairingRequest } from "../electron/access/pairing.ts";
-import { offer, type Peer, type Signal } from "../electron/access/peer.ts";
-import { pairedKeys } from "../electron/access/server.ts";
-import { AccessStore, newEd25519Key } from "../electron/access/store.ts";
-import { exec, firstLine, join, type Meeting, serveMeeting, sshOver, tunnel, until } from "./support/meeting.ts";
+import { type AccessPrefs, createAccessControl } from "../../src/access/control.ts";
+import { ACCESS_FILE, type AccessHost, fileVault, type HostStatus, startAccessHost } from "../../src/access/host.ts";
+import { createPairing, type Pairing, type PairingRequest } from "../../src/access/pairing.ts";
+import { offerNative, type Peer, type Signal } from "../../src/access/peer.ts";
+import { AccessStore } from "../../src/access/store.ts";
+import {
+	connectNativeAccess,
+	join,
+	type Meeting,
+	newNativeClientKey,
+	pairNativeAccess,
+	serveMeeting,
+	until,
+} from "./support/meeting.ts";
 import { startTurn, TURN_PASSWORD, TURN_USER } from "./support/turn.ts";
 
-let daemon: net.Server;
+let daemon: http.Server;
 let daemonPort: number;
 const folders: string[] = [];
 const hosts: AccessHost[] = [];
 const meetings: Meeting[] = [];
 
 before(async () => {
-	daemon = net.createServer((socket) => {
-		socket.write("daemon:");
-		socket.pipe(socket);
+	daemon = http.createServer((req, res) => {
+		if (req.headers.authorization !== "Bearer the-token") {
+			res.writeHead(401, { "content-type": "application/json" });
+			res.end(JSON.stringify({ error: "unauthorized" }));
+			return;
+		}
+		res.writeHead(200, { "content-type": "application/json" });
+		res.end(JSON.stringify({ ok: true, path: req.url }));
 	});
 	await new Promise<void>((r) => daemon.listen(0, "127.0.0.1", r));
 	daemonPort = (daemon.address() as AddressInfo).port;
@@ -67,79 +78,91 @@ async function setup(service: string, more: Partial<Parameters<typeof startAcces
 		...more,
 	});
 	hosts.push(host);
-	const phone = newEd25519Key();
-	await host.store.add({ key: phone.public, name: "phone" });
+	const phone = newNativeClientKey();
+	await host.store.add({ key: phone.publicBlob, name: "phone" });
 	return { host, phone, statuses };
 }
 
-test("access host: a browser that joins by machine id runs the remote command over SSH over the data channel and reaches the daemon", async () => {
+test("access host: a browser that joins by machine id connects over pine-access-v2 and reaches the daemon", async () => {
 	const m = await meeting();
 	const { host, phone, statuses } = await setup(m.url);
 	await until(() => host.status() === "waiting", "the host waits");
 	assert.ok(statuses.includes("waiting"));
 
 	const browser = join(m.url, host.machineId);
-	const ssh = sshOver(await browser.channel, host.machineId, phone.private);
-	const client = await ssh.ready;
-	assert.equal(await firstLine(await exec(client, remoteCommand())), serviceLine());
-	const channel = await tunnel(client, "127.0.0.1", daemonPort);
-	channel.write("hello");
-	let text = "";
-	await new Promise<void>((resolve) => channel.on("data", (d: Buffer) => ((text += d), text.length >= "daemon:hello".length && resolve())));
-	assert.equal(text, "daemon:hello");
-	client.end();
+	const ch = await browser.native;
+	const client = await connectNativeAccess(ch.control, ch.bulk, { machineId: host.machineId, key: phone });
+	assert.equal(client.info.mode, "safe");
+	assert.equal((client.info as Record<string, unknown>).token, undefined, "daemon token never crosses wire");
+	const res = await client.request({ method: "GET", url: "/status" });
+	assert.equal(res.status, 200);
+	assert.deepEqual(JSON.parse(res.body.toString("utf8")), { ok: true, path: "/status" });
+	client.close();
 	browser.close();
 });
 
-test("access host: with pairing as its admission, a browser pairs over the data channel and then connects as a paired device", async () => {
+test("access host: with pairing as its handler, a browser pairs natively over pine-control and then connects as a paired device", async () => {
 	const m = await meeting();
 	let pairing: Pairing | undefined;
 	const asked: PairingRequest[] = [];
 	const { host } = await setup(m.url, {
-		admit: ({ store, service, cut }) => (pairing = createPairing({ store, service, cut, ask: async (request) => (asked.push(request), true), computerName: () => "Studio Mac" })).admit,
+		pairing: ({ store, service, cut }) =>
+			(pairing = createPairing({ store, service, cut, ask: async (request) => (asked.push(request), true), computerName: () => "Studio Mac" })).handler,
 	});
 	await until(() => host.status() === "waiting", "the host waits");
 	const { link } = pairing!.open();
 	assert.ok(link.startsWith(`${m.url}/#pair=${host.machineId}.`), link);
 	const code = link.slice(link.lastIndexOf(".") + 1);
 
-	const browserKey = newEd25519Key();
+	const browserKey = newNativeClientKey();
 	const first = join(m.url, host.machineId);
-	const pairingSession = await sshOver(await first.channel, host.machineId, browserKey.private, { username: `pair.${code}` }).ready;
-	const request = await exec(pairingSession, `pine-pair ${Buffer.from(JSON.stringify({ name: "Chrome on Android" })).toString("base64url")}`);
-	let said = "";
-	await new Promise<void>((resolve) => request.on("data", (d: Buffer) => ((said += d), said.includes('"ok"') && resolve())));
-	const [digits, answer] = said.trim().split("\n").map((l) => JSON.parse(l));
-	assert.match(digits.code, /^\d{4}$/);
-	assert.deepEqual(asked.map(({ id: _id, ...rest }) => rest), [{ name: "Chrome on Android", code: digits.code, kind: "code" }]);
+	const ch1 = await first.native;
+	let shownCode = "";
+	const answer = await pairNativeAccess(ch1.control, {
+		machineId: host.machineId,
+		mode: "code",
+		secret: code,
+		name: "Chrome on Android",
+		key: browserKey,
+		onCode: ({ code: c }) => {
+			shownCode = c;
+		},
+	});
+	assert.match(shownCode, /^\d{4}$/);
+	assert.deepEqual(asked.map(({ id: _id, ...rest }) => rest), [{ name: "Chrome on Android", code: shownCode, kind: "code" }]);
 	assert.match(asked[0].id, /^[A-Za-z0-9_-]{12}$/, "each question has an id the answer names");
 	assert.deepEqual(answer, { ok: true, name: "Studio Mac" });
-	pairingSession.end();
+	ch1.bulk.close();
 	first.close();
 
 	const second = join(m.url, host.machineId);
-	const client = await sshOver(await second.channel, host.machineId, browserKey.private).ready;
-	assert.equal(await firstLine(await exec(client, remoteCommand())), serviceLine());
-	client.end();
+	const ch2 = await second.native;
+	const client = await connectNativeAccess(ch2.control, ch2.bulk, { machineId: host.machineId, key: browserKey });
+	const res = await client.request({ method: "GET", url: "/status" });
+	assert.equal(res.status, 200);
+	client.close();
 	second.close();
 });
 
-test("access host: a meeting service that puts the browser through to another computer is caught by the pinned host key, before the browser's key is offered", async () => {
-	// Two computers wait, each proven under its own id; the service sends a browser that asks for the
-	// first to the second.
+test("access host: a meeting service that puts the browser through to another computer is caught by the pinned host key, before the browser's key is sent", async () => {
 	let other = "";
 	const m = await meeting({ swap: () => other });
 	const asked: string[] = [];
 	const { host: mine } = await setup(m.url);
-	const { host: theirs } = await setup(m.url, { admit: ({ store }) => (user, key) => (asked.push(user), pairedKeys(store)(user, key)) });
+	const { host: theirs } = await setup(m.url, {
+		pairing: () => ({
+			handle(req) {
+				asked.push(req.name);
+				return false;
+			},
+		}),
+	});
 	other = theirs.machineId;
 	await until(() => mine.status() === "waiting" && theirs.status() === "waiting", "both hosts wait");
 
 	const browser = join(m.url, mine.machineId);
-	const ssh = sshOver(await browser.channel, mine.machineId, newEd25519Key().private);
-	await assert.rejects(ssh.ready);
-	assert.deepEqual(ssh.seen, [theirs.machineId], "the host key the browser was shown is the other computer's");
-	assert.equal(ssh.offered(), 0, "the browser offered no key");
+	const ch = await browser.native;
+	await assert.rejects(connectNativeAccess(ch.control, ch.bulk, { machineId: mine.machineId, key: newNativeClientKey() }), /host key mismatch/i);
 	assert.deepEqual(asked, [], "the other computer was asked about nobody");
 	browser.close();
 });
@@ -180,16 +203,16 @@ test("access host: at most eight browsers at a time; the ninth is turned away by
 	const { host } = await setup(m.url);
 	await until(() => host.status() === "waiting", "the host waits");
 	const browsers = Array.from({ length: 8 }, () => join(m.url, host.machineId));
-	await Promise.all(browsers.map((b) => b.channel));
+	await Promise.all(browsers.map((b) => b.native));
 	await Promise.all(browsers.map((b) => b.closed));
 	const ninth = join(m.url, host.machineId);
 	assert.equal(await ninth.closed, 1000, "the computer ended the ninth's meeting");
-	await assert.rejects(ninth.channel);
+	await assert.rejects(ninth.native);
 	for (const b of browsers) b.close();
 	// Once they left, there is room again.
 	await until(() => host.peers() === 0, "the eight are gone");
 	const tenth = join(m.url, host.machineId);
-	await tenth.channel;
+	await tenth.native;
 	tenth.close();
 });
 
@@ -216,7 +239,7 @@ function joinAndLeave(service: string, id: string, andLeave = false) {
 	};
 	ws.addEventListener("message", (e) => {
 		const message = JSON.parse(String(e.data));
-		if (message.t === "ready") peer = offer({ ice: [], send });
+		if (message.t === "ready") peer = offerNative({ ice: [], send });
 		else if (message.t === "signal") {
 			peer?.signal(message.d);
 			if ("sdp" in message.d) answered = true;
@@ -228,15 +251,17 @@ function joinAndLeave(service: string, id: string, andLeave = false) {
 	return { closed, peer: () => peer! };
 }
 
-test("access host: a browser whose meeting ends before its data channel reaches the computer is still connected", async () => {
+test("access host: a browser whose meeting ends before its data channels reach the computer is still connected", async () => {
 	const m = await meeting();
 	const { host, phone } = await setup(m.url);
 	await until(() => host.status() === "waiting", "the host waits");
 	const browser = joinAndLeave(m.url, host.machineId);
 	await browser.closed;
-	const client = await sshOver(await browser.peer().channel, host.machineId, phone.private).ready;
-	assert.equal(await firstLine(await exec(client, remoteCommand())), serviceLine());
-	client.end();
+	const ch = await browser.peer().native;
+	const client = await connectNativeAccess(ch.control, ch.bulk, { machineId: host.machineId, key: phone });
+	const res = await client.request({ method: "GET", url: "/status" });
+	assert.equal(res.status, 200);
+	client.close();
 	browser.peer().close();
 });
 
@@ -264,9 +289,10 @@ test("access host: with a relay saved without a user name or password, a browser
 	const { host, phone } = await setup(m.url, { relay: { hostname: "127.0.0.1", port: 9, username: "" } });
 	await until(() => host.status() === "waiting", "the host waits");
 	const browser = join(m.url, host.machineId);
-	const client = await sshOver(await browser.channel, host.machineId, phone.private).ready;
-	assert.equal(await firstLine(await exec(client, remoteCommand())), serviceLine());
-	client.end();
+	const ch = await browser.native;
+	const client = await connectNativeAccess(ch.control, ch.bulk, { machineId: host.machineId, key: phone });
+	assert.equal((await client.request({ method: "GET", url: "/status" })).status, 200);
+	client.close();
 	browser.close();
 });
 
@@ -276,16 +302,16 @@ test("access host: each connected device is listed with the kind of path its con
 	const { host, phone } = await setup(m.url, { report: (e) => events.push(e) });
 	await until(() => host.status() === "waiting", "the host waits");
 	const browser = join(m.url, host.machineId);
-	const client = await sshOver(await browser.channel, host.machineId, phone.private).ready;
+	const ch = await browser.native;
+	const client = await connectNativeAccess(ch.control, ch.bulk, { machineId: host.machineId, key: phone });
 	const id = host.store.devices()[0].id;
-	// On this computer the pair is usually "lan"; an interface of a VPN can make it "ipv4".
 	const [device] = host.connected();
 	assert.equal(device.id, id);
 	assert.ok(["lan", "ipv4", "ipv6"].includes(device.path!), `path ${device.path}`);
 	assert.equal(events[0].kind, "connected");
 	assert.equal(events[0].tag.path, device.path);
 	await until(() => host.store.devices()[0].seen !== undefined, "the device was seen");
-	client.end();
+	client.close();
 	browser.close();
 });
 
@@ -294,18 +320,16 @@ test("access host: with the owner's relay, the computer offers an address on it,
 	try {
 		const m = await meeting();
 		const dir = folder();
-		// The password is kept in the store's file, as the app keeps it; the host is told the rest.
 		const vault = fileVault(path.join(dir, ACCESS_FILE.plain));
 		await (await AccessStore.open(vault)).setRelayPassword(TURN_PASSWORD);
 		const { host, phone } = await setup(m.url, { folder: dir, relay: { hostname: "127.0.0.1", port: turn.port, username: TURN_USER } });
 		await until(() => host.status() === "waiting", "the host waits");
 		const browser = join(m.url, host.machineId);
-		const client = await sshOver(await browser.channel, host.machineId, phone.private).ready;
-		// The relay gave the computer an address, which it takes only with the right password. (Its candidate
-		// may come after the direct path opened and the meeting ended, so it is not looked for in the signals.)
+		const ch = await browser.native;
+		const client = await connectNativeAccess(ch.control, ch.bulk, { machineId: host.machineId, key: phone });
 		await until(() => turn.allocations() > 0, "the computer reserved an address on the relay");
 		assert.ok(!JSON.stringify(browser.received).includes(TURN_PASSWORD), "the password crossed nowhere");
-		client.end();
+		client.close();
 		browser.close();
 	} finally {
 		await turn.close();
@@ -317,10 +341,10 @@ test("access host: removing a device cuts its connection at once", async () => {
 	const { host, phone } = await setup(m.url);
 	await until(() => host.status() === "waiting", "the host waits");
 	const browser = join(m.url, host.machineId);
-	const client = await sshOver(await browser.channel, host.machineId, phone.private).ready;
-	const gone = new Promise<void>((resolve) => client.once("close", () => resolve()));
+	const ch = await browser.native;
+	const client = await connectNativeAccess(ch.control, ch.bulk, { machineId: host.machineId, key: phone });
 	assert.equal(await host.remove(host.store.devices()[0].id), true);
-	await gone;
+	await client.closed;
 	assert.deepEqual(host.connected(), []);
 	browser.close();
 });
@@ -330,10 +354,10 @@ test("access host: stopping it closes the meeting socket and every connection", 
 	const { host, phone } = await setup(m.url);
 	await until(() => host.status() === "waiting", "the host waits");
 	const browser = join(m.url, host.machineId);
-	const client = await sshOver(await browser.channel, host.machineId, phone.private).ready;
-	const gone = new Promise<void>((resolve) => client.once("close", () => resolve()));
+	const ch = await browser.native;
+	const client = await connectNativeAccess(ch.control, ch.bulk, { machineId: host.machineId, key: phone });
 	await host.stop();
-	await gone;
+	await client.closed;
 	await browser.peer.closed;
 	// No computer waits there any more.
 	assert.equal(await join(m.url, host.machineId).closed, 4404);
@@ -374,69 +398,71 @@ test("access host + control: a real browser paired through Test services stays c
 		await until(() => latest?.status === "waiting", "primary host waits");
 		assert.equal(primary.hosts(), 1);
 
-		// Pair a real browser over WebRTC + SSH on the preview meeting service.
+		// Pair a real browser natively over WebRTC on the preview meeting service.
 		const opened = await control.testPairing(preview.url);
 		assert.ok(opened?.link.startsWith(`${preview.url}/#pair=`));
 		await until(() => preview.hosts() === 1, "secondary test host waits at preview");
 		assert.equal(primary.hosts(), 1, "primary host stayed waiting at its own service");
 
 		const [machineId, code] = opened!.link.slice(opened!.link.indexOf("#pair=") + "#pair=".length).split(".");
-		const browserKey = newEd25519Key();
+		const browserKey = newNativeClientKey();
 		const pairPeer = join(preview.url, machineId);
-		const pairClient = await sshOver(await pairPeer.channel, machineId, browserKey.private, { username: `pair.${code}` }).ready;
-		const reqName = Buffer.from(JSON.stringify({ name: "Chrome on Mac" })).toString("base64url");
-		const pairCh = await exec(pairClient, `pine-pair ${reqName}`);
-		const lines: string[] = [];
-		pairCh.on("data", (d: Buffer) => lines.push(d.toString("utf8")));
+		const pairCh = await pairPeer.native;
+		const pairPromise = pairNativeAccess(pairCh.control, {
+			machineId,
+			mode: "code",
+			secret: code,
+			name: "Chrome on Mac",
+			key: browserKey,
+		});
 		await until(() => latest?.request !== undefined, "owner asked for test pairing");
 		const { request, testService } = await control.state();
 		assert.equal(testService, preview.url);
 		await control.answer(true, request!.id, request!.code);
-		await until(() => lines.join("").includes('"ok":true'), "browser receives ok:true");
-		pairClient.end();
+		const pairRes = await pairPromise;
+		assert.deepEqual(pairRes, { ok: true, name: "Studio Mac" });
+		pairCh.bulk.close();
 		pairPeer.close();
 		await pairPeer.peer.closed;
 
-		// Browser immediately connects as a paired device on the preview service and tunnels to the daemon.
+		// Browser immediately connects as a paired device on the preview service and reaches the daemon.
 		const live1 = join(preview.url, machineId);
-		const client1 = await sshOver(await live1.channel, machineId, browserKey.private).ready;
-		const line1 = await firstLine(await exec(client1, remoteCommand()));
-		assert.equal(JSON.parse(line1).token, "the-token");
-		const sock1 = await tunnel(client1, "127.0.0.1", daemonPort);
+		const ch1 = await live1.native;
+		const client1 = await connectNativeAccess(ch1.control, ch1.bulk, { machineId, key: browserKey });
+		assert.equal((await client1.request({ method: "GET", url: "/status" })).status, 200);
 		let closed1 = false;
-		client1.once("close", () => void (closed1 = true));
+		void client1.closed.then(() => void (closed1 = true));
 
-		// Wait well past testReturnMs: the connection must stay open (this used to drop after TEST_RETURN_MS).
+		// Wait well past testReturnMs: the connection must stay open.
 		await new Promise((r) => setTimeout(r, 250));
-		assert.equal(closed1, false, "preview WebRTC/SSH session stayed open past testReturnMs");
+		assert.equal(closed1, false, "preview native session stayed open past testReturnMs");
 		assert.equal(preview.hosts(), 1, "secondary test host stayed waiting at preview");
 		assert.equal(primary.hosts(), 1, "primary host stayed waiting at primary");
 		assert.ok((await control.state()).devices[0]?.connected, "preview browser shows as connected");
-		sock1.destroy();
 
 		// Simulate a browser page reload: close first connection and reconnect on the preview service.
-		client1.end();
+		client1.close();
 		live1.close();
 		await live1.peer.closed;
 		const live2 = join(preview.url, machineId);
-		const client2 = await sshOver(await live2.channel, machineId, browserKey.private).ready;
-		const line2 = await firstLine(await exec(client2, remoteCommand()));
-		assert.equal(JSON.parse(line2).token, "the-token", "reconnected on preview after reload");
+		const ch2 = await live2.native;
+		const client2 = await connectNativeAccess(ch2.control, ch2.bulk, { machineId, key: browserKey });
+		assert.equal((await client2.request({ method: "GET", url: "/status" })).status, 200);
 
 		// Meanwhile the primary service still serves paired devices independently.
 		const onPrimary = join(primary.url, machineId);
-		const primaryClient = await sshOver(await onPrimary.channel, machineId, browserKey.private).ready;
-		assert.equal(JSON.parse(await firstLine(await exec(primaryClient, remoteCommand()))).token, "the-token");
+		const chPrimary = await onPrimary.native;
+		const primaryClient = await connectNativeAccess(chPrimary.control, chPrimary.bulk, { machineId, key: browserKey });
+		assert.equal((await primaryClient.request({ method: "GET", url: "/status" })).status, 200);
 
 		// Turning Test services off cuts the preview session and leaves the preview meeting, while primary stays up.
-		const previewCut = new Promise<void>((resolve) => client2.once("close", () => resolve()));
 		await control.set({ testServices: false });
-		await previewCut;
+		await client2.closed;
 		live2.close();
 		await live2.peer.closed;
 		assert.equal(await join(preview.url, machineId).closed, 4404, "secondary host left the preview service");
 		assert.equal(primary.hosts(), 1, "primary host still waiting");
-		primaryClient.end();
+		primaryClient.close();
 		onPrimary.close();
 		await onPrimary.peer.closed;
 	} finally {

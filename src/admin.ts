@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { agentNameTaken, isAgentName, MAX_AGENT_NAME, tidyAgentName } from "./agent-name.ts";
 import { askProblem, type AskQuestions } from "./ask.ts";
+import { relocateCatalogFilesOnRename } from "./agent-bundle.ts";
 import { whereIs } from "./decisions.ts";
 import { removeTrashAgent, renameTrashAgent } from "./cleanup.ts";
 import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, AVATAR_SHAPES, CLEANUP_KEYS, cleanupOf, DEFAULT_MODE, RUN_LIMITS, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, PHONE_ALERTS, TOOL_CALLS, trashDir, trashMetaFile, UNATTENDED_APPROVALS, unsandboxed } from "./config.ts";
@@ -928,7 +929,10 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	}
 
 	// Its folder and its private home.
+	const oldWorkspaces = [...new Set([agent.workspace, realish(agent.workspace)])];
+	const newWorkspace = moved(agent.workspace);
 	fs.renameSync(before, after);
+	relocateCatalogFilesOnRename(after, oldWorkspaces, newWorkspace, from, to);
 	if (fs.existsSync(path.join(cfg.home, "sandbox", from))) fs.renameSync(path.join(cfg.home, "sandbox", from), path.join(cfg.home, "sandbox", to));
 	const addresses = Object.entries(agent.sources).filter(([, s]) => s.type === "webhook").map(([name]) => `/hook/${name}@${to}`);
 	delete cfg.agents[from];
@@ -1725,7 +1729,7 @@ export async function planModelAdd(cfg: PineConfig, manager: AgentManager, ref: 
 	const key = serverKey(cfg.home, name);
 	const server = listModelServers(cfg.home).find((s) => s.name === name)!;
 	if (server.models.some((m) => m.id === id)) throw new Error(`"${name}/${id}" is there already. To change how it is set up: configure_model`);
-	const look = await lookAt(server.baseUrl, key);
+	const look = await lookAt(server, key);
 	if (look.locked) throw new Error(`the model server "${name}" did not accept the key pine has for it. Nothing was added. Your owner removes the server and adds it again with the right key`);
 	const model = look.models.find((m) => m.id === id);
 	if (!model) throw new Error(`"${name}" serves no model "${id}". It serves: ${look.models.map((m) => m.id).join(", ")}. A model the server does not list is set up on the server first (loaded, or given a name with --alias)`);

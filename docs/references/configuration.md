@@ -200,7 +200,7 @@ Every key is optional (`{}` is valid). Dotted keys are nested objects. Edit via 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `tools` | `read`, `bash`, `edit`, `write` | pi built-in tools from `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`. `pine init` and `create_agent` enable all seven. |
+| `tools` | `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls` | pi built-in tools enabled for owner turns (all seven by default). |
 | `mcp` | `{}` | Per-agent MCP servers (overrides same-named global server). Optional `"session"` scopes to one conversation. |
 | `globalMcp` | `true` | Global MCP servers inherited: `true` (all listing this agent), `false` (none), or array of server names (must exist in `pine.json`). |
 | `sources` | `{}` | Per-agent event sources; optional `"session"` scopes to one conversation ([sources.md](sources.md)). |
@@ -275,6 +275,7 @@ pi's model file, passed through by pine. Holds custom model servers and newly ad
 ```
 
 - **Naming**: `provider/model-id` (e.g. `studio/deepseek-v4.1-flash`).
+- For a custom provider with `"api": "anthropic-messages"`, set `baseUrl` to the server root (e.g. `https://example.org/gateway`). Pine reads `/v1/models` under that address when listing, adding or refreshing models. The Anthropic SDK appends `/v1/messages` for chat.
 - **Hot reload**: changes to `models.json`, `auth.json`, and model keys in `.env` apply on the next turn without restarting pine.
 - **Fields**: `contextWindow` (`512`–`10000000`) must match per-slot context (`-c / slots`); `maxTokens` defaults to `min(8192, floor(contextWindow / 2))` and must be `< contextWindow`; add `"image"` to `input` only for vision models; `compat` suppresses fields plain llama.cpp servers reject.
 - Full schema: `node_modules/@earendil-works/pi-coding-agent/docs/models-configuration.md`.

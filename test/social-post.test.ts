@@ -10,6 +10,7 @@ import { linkedinFetch, xFetch, youtubeFetch } from "../scripts/social-auth.mjs"
 import {
 	chaptersSidecarPath,
 	ensureH264UploadCopy,
+	formatErrorWithCause,
 	loadState,
 	postToX,
 	probeVideoCodec,
@@ -364,3 +365,112 @@ test(
 	assert.equal(second.transcoded, false);
 	assert.equal(second.path, first.path);
 });
+
+test("social-post: formatErrorWithCause unwraps nested network cause details", () => {
+	const root = Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+	const wrapped = new TypeError("fetch failed", { cause: root });
+	assert.equal(formatErrorWithCause(wrapped), "fetch failed (ECONNRESET: socket hang up)");
+	assert.equal(formatErrorWithCause(new Error("plain error")), "plain error");
+});
+
+test(
+	"social-post: postToX retries transient network errors and 503 during X v2 chunked video upload",
+	{ skip: !hasFfmpeg && "needs ffmpeg (libx264) and ffprobe on PATH" },
+	async (t) => {
+		const dir = makeTempDir(t);
+		const h264Path = path.join(dir, "clip.mp4");
+		execFileSync(
+			"ffmpeg",
+			[
+				"-y",
+				"-loglevel",
+				"error",
+				"-f",
+				"lavfi",
+				"-i",
+				"color=c=#1c1e24:s=320x180:d=0.2:r=30",
+				"-c:v",
+				"libx264",
+				"-preset",
+				"ultrafast",
+				"-pix_fmt",
+				"yuv420p",
+				h264Path,
+			],
+			{ stdio: "ignore" },
+		);
+
+		const env = {
+			X_API_KEY: "key",
+			X_API_SECRET: "secret",
+			X_ACCESS_TOKEN: "token",
+			X_ACCESS_TOKEN_SECRET: "token-secret",
+		};
+
+		const originalFetch = globalThis.fetch;
+		let appendAttempts = 0;
+		let finalizeAttempts = 0;
+		let tweetAttempts = 0;
+		globalThis.fetch = (async (url: string | URL | Request, _init?: RequestInit) => {
+			const href = String(url);
+			if (href.endsWith("/2/media/upload/initialize")) {
+				return new Response(JSON.stringify({ data: { id: "999001" } }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			if (href.endsWith("/2/media/upload/999001/append")) {
+				appendAttempts++;
+				if (appendAttempts === 1) {
+					const cause = Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" });
+					throw new TypeError("fetch failed", { cause });
+				}
+				if (appendAttempts === 2) {
+					return new Response("upstream unavailable", { status: 503 });
+				}
+				return new Response(null, { status: 204 });
+			}
+			if (href.endsWith("/2/media/upload/999001/finalize")) {
+				finalizeAttempts++;
+				if (finalizeAttempts === 1) {
+					const cause = Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+					throw new TypeError("fetch failed", { cause });
+				}
+				return new Response(JSON.stringify({ data: { id: "999001", processing_info: { state: "succeeded" } } }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			if (href.endsWith("/2/tweets")) {
+				tweetAttempts++;
+				return new Response(JSON.stringify({ data: { id: "555001" } }), {
+					status: 201,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			throw new Error(`Unexpected fetch URL: ${href}`);
+		}) as typeof fetch;
+		t.after(() => {
+			globalThis.fetch = originalFetch;
+		});
+
+		const res = await postToX(
+			{
+				posts: [{ text: "video upload retry test", videoPath: h264Path, prNumber: 731 }],
+			},
+			{
+				env,
+				tmpDir: dir,
+				dryRun: false,
+				tweetDelayMs: 0,
+				uploadRetryDelayMs: 1,
+			},
+		);
+
+		assert.equal(res.ok, true, `expected ok=true, got error: ${res.error}`);
+		assert.equal(appendAttempts, 3, "append should retry transient socket error + 503 then succeed");
+		assert.equal(finalizeAttempts, 2, "finalize should retry transient ECONNRESET then succeed");
+		assert.equal(tweetAttempts, 1, "POST /2/tweets should run once");
+		assert.deepEqual(res.tweetIds, ["555001"]);
+	},
+);

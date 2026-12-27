@@ -195,6 +195,7 @@
 	--color-warn-ink: var(--warn-ink);
 	--color-warn-soft: var(--warn-soft);
 	--color-info: var(--info);
+	--color-on-info: var(--on-info);
 	--color-faint: var(--faint);
 	--color-select: var(--select);
 	--color-line-soft: var(--line-soft);
@@ -204,6 +205,7 @@
 	--color-del: var(--del);
 	--color-changed: var(--changed, var(--warn));
 	--color-merged: var(--merged);
+	--color-on-merged: var(--on-merged);
 	--color-code-tag: var(--code-tag);
 	--radius-sm: calc(var(--radius) * 0.6);
 	--radius-md: calc(var(--radius) * 0.8);
@@ -231,7 +233,16 @@
 	--positive-shift: var(--foreground);
 	--danger-ink: color-mix(in srgb, var(--bad) 75%, white);
 	--on-warn: var(--bg);
+	--on-info: var(--bg);
+	--on-merged: var(--bg);
 	--warn-ink: var(--warn);
+	/* Transcript Find highlights keep the theme's warn hue while lifting chroma so pale pastel yellows
+	   (like pmndre's #fffac2 over #1b1e28) stay luminous gold instead of cancelling into gray, and dark
+	   light-theme warnings (like github-light's #4d2d00) stay bright highlighter fills. */
+	--find-match: oklch(from var(--warn) 0.88 max(c, 0.16) h / 0.58);
+	--find-match-ink: oklch(from var(--warn) 0.24 min(c, 0.06) h);
+	--find-current: oklch(from var(--warn) 0.78 max(c, 0.17) h);
+	--find-current-ink: oklch(from var(--warn) 0.18 min(c, 0.05) h);
 	--hunk-ink: var(--info);
 	--secondary: var(--raised);
 	--secondary-foreground: var(--text);
@@ -266,6 +277,13 @@
 	--sidebar-accent-foreground: var(--text);
 	--sidebar-border: var(--line);
 	--sidebar-ring: var(--ring);
+}
+
+:root.dark {
+	--find-match: oklch(from var(--warn) 0.74 max(c, 0.16) h / 0.42);
+	--find-match-ink: oklch(from var(--warn) max(l, 0.93) min(c, 0.09) h);
+	--find-current: var(--warn);
+	--find-current-ink: var(--on-warn);
 }
 
 /* When a native backdrop material is active (Settings > General), thin the outer chrome (`--sidebar`) by
@@ -337,14 +355,15 @@ html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
 	}
 	/* What find in a conversation matches (the CSS Highlight API: no element to put a class on). */
 	::highlight(pine-find) {
-		background-color: color-mix(in srgb, var(--warn) 32%, transparent);
+		background-color: var(--find-match);
+		color: var(--find-match-ink);
 	}
 	::highlight(pine-bookmark) {
 		background-color: color-mix(in oklab, var(--primary) 30%, transparent);
 	}
 	::highlight(pine-find-at) {
-		background-color: var(--warn);
-		color: var(--on-warn);
+		background-color: var(--find-current);
+		color: var(--find-current-ink);
 	}
 	/* What moves the window on a Mac takes the clicks in its place whatever is drawn over it: a menu, a popover or a
 	   dialog that opens over the side bar would move the window instead of being chosen from. What Base UI puts in
@@ -1228,6 +1247,22 @@ button.group\/tile:enabled:active > [data-slot="card"],
 	}
 }
 
+.group\/button:not(.text-destructive)[data-action="send"][data-send-mode="queue"] {
+	--action-hover: color-mix(in srgb, var(--warn) 88%, var(--on-warn));
+	--action-press: color-mix(in srgb, var(--warn) 78%, var(--on-warn));
+	background-color: var(--warn);
+	color: var(--on-warn);
+	border-color: transparent;
+}
+
+.group\/button:not(.text-destructive)[data-action="send"][data-send-mode="btw"] {
+	--action-hover: color-mix(in srgb, var(--merged) 88%, var(--on-merged));
+	--action-press: color-mix(in srgb, var(--merged) 78%, var(--on-merged));
+	background-color: var(--merged);
+	color: var(--on-merged);
+	border-color: transparent;
+}
+
 /* Unified menus: comfortable spacing and one gray highlight (`--accent`) across every menu kind
    (dropdowns, right-click context menus, selects, comboboxes, and searchable command pickers).
    Destructive items keep `--destructive` and its soft highlight tint. Outside any layer so it wins
@@ -1636,6 +1671,92 @@ button.group\/tile:enabled:active > [data-slot="card"],
 [data-slot="attention-drawer-shell"] {
 	transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+[data-slot="sidebar-list-shell"] {
+	will-change: transform;
+	transform: translate3d(0, 0, 0);
+	transition:
+		width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="sidebar-list-shell"][data-rail-offset] {
+	transform: translate3d(52px, 0, 0);
+}
+[data-slot="favorites-rail-shell"][data-rail-composited] {
+	width: 52px;
+	will-change: transform, opacity;
+	backface-visibility: hidden;
+	transition:
+		transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 160ms ease;
+}
+[data-slot="favorites-rail-shell"][data-rail-composited][data-state="closed"] {
+	opacity: 0;
+	pointer-events: none;
+	transform: translate3d(-100%, 0, 0);
+}
+[data-slot="favorites-rail-shell"][data-rail-composited][data-state="open"] {
+	opacity: 1;
+	transform: translate3d(0, 0, 0);
+}
+/* Mobile sidebar Sheet keeps a constant width (52px favorites rail + list, clamped so a tappable
+   backdrop strip remains on narrow phones) and slides via GPU `translate3d(-52px, 0, 0) <-> (0, 0, 0)`
+   so toggling the rail never animates `width` or reflows the conversation list. The outer popup is
+   visually transparent so the left 52px rail column and right 284px drawer surface can animate
+   independently: when the rail is already open (`3 <-> 2`), the rail stays completely stationary at
+   `x = 0` while only the right drawer glides out from behind its edge (`clip-path`). */
+[data-slot="sidebar"][data-mobile="true"] {
+	width: min(21rem, calc(100vw - 3rem));
+	background: transparent;
+	border-right: 0;
+	box-shadow: none;
+	overflow: visible;
+	transform: translate3d(-52px, 0, 0);
+	will-change: transform, opacity;
+	backface-visibility: hidden;
+	transition:
+		transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		translate 200ms ease-in-out,
+		opacity 200ms ease-in-out;
+}
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"]) {
+	transform: translate3d(0, 0, 0);
+}
+/* When opening or dismissing the Sheet while the favorites rail stays open (`3 -> 2` / `2 -> 3`),
+   keep the outer popup (and its left 52px rail + toggle) pinned at `x = 0` with an imperceptible
+   opacity transition (`0.999 <-> 1`) so Base UI waits the full 200ms while only the right drawer
+   slides in/out behind the rail — preventing any duplicated rail sliding over the standalone rail. */
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-starting-style],
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-ending-style] {
+	translate: 0 0;
+	opacity: 0.999;
+}
+[data-slot="mobile-sidebar-drawer-clip"] {
+	clip-path: polygon(-14px 0, calc(100% + 32px) 0, calc(100% + 32px) 100%, 0 100%, 0 48px, -14px 48px);
+}
+[data-slot="mobile-sidebar-drawer"] {
+	will-change: transform, opacity;
+	backface-visibility: hidden;
+	transform: translate3d(0, 0, 0);
+	opacity: 1;
+	transition:
+		transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 160ms ease;
+}
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-starting-style] [data-slot="mobile-sidebar-drawer"],
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-ending-style] [data-slot="mobile-sidebar-drawer"] {
+	transform: translate3d(-100%, 0, 0);
+	opacity: 0;
+}
+/* Counter-translate the mobile header toggle by +52px while the Sheet sits at -52px so the cycle
+   button stays pinned to the exact same screen coordinate on every frame. */
+[data-slot="mobile-sidebar-lead"] {
+	will-change: transform;
+	transform: translate3d(52px, 0, 0);
+	transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="mobile-sidebar-lead"][data-rail-state="open"] {
+	transform: translate3d(0, 0, 0);
+}
 [data-slot="sidebar-shell"][data-resizing],
 [data-slot="sidebar-list-shell"][data-resizing] {
 	transition: none;
@@ -1673,6 +1794,7 @@ button.group\/tile:enabled:active > [data-slot="card"],
 [data-slot="sidebar-list-inner"],
 [data-slot="attention-drawer-inner"] {
 	will-change: transform, opacity;
+	backface-visibility: hidden;
 	transition:
 		transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
 		opacity 160ms ease;

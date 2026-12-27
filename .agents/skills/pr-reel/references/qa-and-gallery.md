@@ -90,6 +90,7 @@ Keep the main gallery Gist fast and permanently bounded by splitting shipped rel
      Use `> — X draft` before publication, and preserve existing social links on re-renders.
   4. **Compact 2-column parameter table (`| Parameter | Value |`)** containing:
      - `Date` *(only in `01-next.md`)*
+     - `Stack` *(only when `combinedPrs.length > 1`: e.g. `#736` → `#737` → `#738` → `#739`)*
      - `Author` / `Authors` (linking `[@<login>](https://github.com/<login>)`, excluding bots/AI co-authors)
      - `Gist` (short-id link)
      - `Prompt` (concise beat-by-beat English scenario driving `/pr-reel`)
@@ -109,9 +110,19 @@ Keep the main gallery Gist fast and permanently bounded by splitting shipped rel
 
 ---
 
-## 4. Intra-release reconciliation (upcoming release only)
+## 4. Stacked PRs & intra-release reconciliation (upcoming release only)
 
 Applies **only** to PRs within `<latest-stable-tag>..origin/next`. Never touch PRs already shipped in past stable releases.
+
+### Stacked PRs (forge-agnostic `base === head` chaining)
+
+Group stacked PRs in the current merge batch using standard branch refs (`scripts/group-stacked-prs.mjs` — pure JSON in/out, no forge-specific stack API):
+
+1. Whenever `pr[i+1].baseRefName === pr[i].headRefName`, chain `[#A -> #B -> ... -> #top]` into one group (unless a PR carries `<!-- pr-reel-standalone -->`).
+2. Evaluate eligibility on the **union** of titles, bodies, files, and skip markers across the chain:
+   - If the chain has no demonstrable UI change (or all PRs carry skip markers), skip every PR in the chain.
+   - If eligible, mark lower PRs `skipped` (`stacked -> #<top>`) and film **1 unified reel** on `<top>`'s merge commit using the aggregated context (`combinedPrs` + union of `files` persisted in `pr-reels-state.json`).
+3. Attach `<!-- pr-reel -->` on `<top>` only (zero duplicates in `scripts/changelog.mjs`). For stacks merged progressively across separate batches, let the **Refilm / Retire** rules below reconcile any earlier UI reel when upper PRs land.
 
 ### Retire
 

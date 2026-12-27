@@ -1,7 +1,7 @@
 // Pure unit & security tests for peer addressing and TURN/ICE configuration (electron/access/peer.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { iceServerOf, iceServersOf, pathOf, pathOfPair, type RelayServer } from "../electron/access/peer.ts";
+import { iceServerOf, iceServersOf, pathOf, pathOfPair, type RelayServer } from "../../src/access/peer.ts";
 import { TURN_PASSWORD, TURN_USER } from "./support/turn.ts";
 
 const relayOn = (port: number, more: Partial<RelayServer> = {}): RelayServer => ({ hostname: "127.0.0.1", port, username: TURN_USER, password: TURN_PASSWORD, ...more });

@@ -83,11 +83,7 @@ public final class DeviceKey: @unchecked Sendable {
 
 	/** Stable device identifier: SHA-256 base64url of the OpenSSH public key blob (matches AccessStore.keyId). */
 	public func deviceId() throws -> String {
-		let digest = Data(SHA256.hash(data: try publicKeyBlob()))
-		return digest.base64EncodedString()
-			.replacingOccurrences(of: "+", with: "-")
-			.replacingOccurrences(of: "/", with: "_")
-			.replacingOccurrences(of: "=", with: "")
+		base64UrlEncode(Data(SHA256.hash(data: try publicKeyBlob())))
 	}
 
 	/** Raw 64-byte Ed25519 signature over `message` (used for signed background push actions). */
@@ -154,6 +150,14 @@ public struct KnownHosts: Sendable {
 	}
 
 	private static func name(_ host: String, _ port: Int) -> String { "host-key:\(host.lowercased()):\(port)" }
+}
+
+/** Unpadded RFC 4648 base64url encoding. */
+func base64UrlEncode(_ data: Data) -> String {
+	data.base64EncodedString()
+		.replacingOccurrences(of: "+", with: "-")
+		.replacingOccurrences(of: "/", with: "_")
+		.replacingOccurrences(of: "=", with: "")
 }
 
 /** A host key's fingerprint as OpenSSH prints it: SHA256 of the key's wire blob, in base64 without padding. */

@@ -85,6 +85,17 @@ export const InlineChipHeader: Story = {
 	},
 };
 
+export const WithDraft: Story = {
+	args: {
+		data: LONG_DATA,
+		draft: {
+			text: "Wait — check if refresh retries on 401 when two tabs hit the endpoint at once, and compare against the auth log I pasted.",
+			attachments: 1,
+		},
+		metadata: PR_METADATA,
+	},
+};
+
 export const WithSteps: Story = {
 	args: {
 		data: {

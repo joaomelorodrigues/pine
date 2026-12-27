@@ -1,26 +1,50 @@
-// The way to a paired computer: a WebRTC data channel made through the meeting service, as
-// web/src/peer.ts makes it in the web client, on libdatachannel (the library the Pine app's access
-// host runs on), whose C interface is wrapped here. The meeting service only passes the few messages
-// that set the connection up; what crosses the channel is SSH, end to end, checked against the
-// machine id's host key (PeerRemote.swift).
-//
-// swift-nio-ssh runs on a NIO channel, and NIO has none over a data channel. So the channel is
-// bridged through a socket pair: one end is the SSH session's channel, an ordinary NIO socket
-// channel; the other end is pumped by `Pump`, which writes what the data channel brings into it and
-// sends what SSH writes onto the data channel, cut into pieces, holding back while too much waits.
+// The way to a paired computer: two ordered, reliable WebRTC data channels (`pine-control` +
+// `pine-bulk`, ADR 0014) made through the meeting service, on libdatachannel (the library the Pine
+// app's access host runs on), whose C interface is wrapped here. The meeting service only passes
+// the few messages that set the connection up; what crosses the channels is `pine-access-v2`
+// (NativeAccess.swift), authenticated end to end with Ed25519 against the computer's machine id.
 import Foundation
-import NIOCore
-import NIOPosix
 import libdatachannel
-import os
 
-/** The channel the phone makes and the paired computer takes. */
-let PEER_LABEL = "ssh"
+/** Native access control channel (auth, pairing, heartbeat, RPC headers/small responses, events). */
+let CONTROL_LABEL = "pine-control"
+/** Native access bulk channel (large API payloads, uploads, media, downloads). */
+let BULK_LABEL = "pine-bulk"
 /** Writes are cut to this: the size every data channel carries without trouble. */
 let PEER_PIECE = 16 * 1024
-/** Writing waits while more than this waits in the channel, and goes on once it fell to `PEER_LOW`. */
-let PEER_HIGH = 1024 * 1024
-let PEER_LOW = 256 * 1024
+/** Native SCTP pacing thresholds (`pine-access-v2`). */
+let HIGH = 128 * 1024
+let LOW = 32 * 1024
+
+/** Cooperative cancellation token for in-flight connection attempts (pause, network switch, host switch, retry). */
+public final class ConnectCancel: @unchecked Sendable {
+	private let lock = NSLock()
+	private var _cancelled = false
+	private var hooks: [@Sendable () -> Void] = []
+
+	public init() {}
+
+	public var isCancelled: Bool { lock.withLock { _cancelled } }
+
+	public func onCancel(_ fn: @escaping @Sendable () -> Void) {
+		let fireNow = lock.withLock { () -> Bool in
+			if _cancelled { return true }
+			hooks.append(fn)
+			return false
+		}
+		if fireNow { fn() }
+	}
+
+	public func cancel() {
+		let list = lock.withLock { () -> [@Sendable () -> Void] in
+			if _cancelled { return [] }
+			_cancelled = true
+			defer { hooks.removeAll() }
+			return hooks
+		}
+		for fn in list { fn() }
+	}
+}
 
 /** The meeting's close codes (web/relay/src/meet.ts `CLOSE`) that say why a meeting ended. */
 private let ABSENT = 4404
@@ -74,7 +98,8 @@ func iceServers(_ config: Any?) -> [String] {
 }
 
 private let OVERLAY_TYPE_PREF: UInt32 = 50
-private let OVERLAY_DELAY: Duration = .milliseconds(1200)
+let OVERLAY_DELAY_MS = 2_500
+private let OVERLAY_DELAY: Duration = .milliseconds(OVERLAY_DELAY_MS)
 
 /**
  * Tailscale/CGNAT overlay addresses (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`) are virtual VPN
@@ -137,67 +162,103 @@ func deprioritizeOverlaySdp(_ sdp: String) -> String {
 	return out
 }
 
-/** What the data channel says besides its bytes. */
-enum PeerEvent: Sendable {
-	case open
-	/** What waits in the channel fell to `PEER_LOW`. */
-	case low
-	/** The channel or the peer connection closed or failed: the end of the stream. Said once. */
+/** `body` with `strings` as an array of C strings that lives as long as the call. */
+private func withCStrings<T>(_ strings: [String], _ body: (UnsafeMutablePointer<UnsafePointer<CChar>?>?) -> T) -> T {
+	let copies = strings.map { strdup($0) }
+	defer { copies.forEach { free($0) } }
+	var pointers = copies.map { UnsafePointer<CChar>($0) }
+	return pointers.isEmpty ? body(nil) : pointers.withUnsafeMutableBufferPointer { body($0.baseAddress) }
+}
+
+/** The service's configuration (`GET /meet/config`), read within a few seconds; nil when it cannot be. */
+private func meetConfig(_ service: URL) async -> Any? {
+	var request = URLRequest(url: service.appendingPathComponent("meet/config"))
+	request.timeoutInterval = 5
+	let session = URLSession(configuration: .ephemeral)
+	defer { session.finishTasksAndInvalidate() }
+	guard let (data, response) = try? await session.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+	return try? JSONSerialization.jsonObject(with: data)
+}
+
+/** Lifecycle events reported by `NativeChannelPair` during meeting setup. */
+private enum NativePairEvent: Sendable {
+	case bothOpen
 	case ended
 }
 
-/**
- * The links that are alive, by a number of their own: libdatachannel calls back through C function
- * pointers, which capture nothing, with the number as the user pointer. A callback that comes after
- * its link went finds nothing, instead of an object that is gone.
- */
-private final class Links: @unchecked Sendable {
-	static let shared = Links()
+/** Registry mapping opaque C user pointers to live `NativeChannelPair` instances. */
+private final class NativeLinks: @unchecked Sendable {
+	static let shared = NativeLinks()
 	private let lock = NSLock()
 	private var next = 1
-	private var all: [Int: PeerLink] = [:]
+	private var all: [Int: NativeChannelPair] = [:]
 
-	func add(_ link: PeerLink) -> Int {
+	func add(_ pair: NativeChannelPair) -> Int {
 		lock.withLock {
 			defer { next += 1 }
-			all[next] = link
+			all[next] = pair
 			return next
 		}
 	}
 
 	func remove(_ token: Int) { _ = lock.withLock { all.removeValue(forKey: token) } }
 
-	func find(_ ptr: UnsafeMutableRawPointer?) -> PeerLink? {
+	func find(_ ptr: UnsafeMutableRawPointer?) -> NativeChannelPair? {
 		guard let ptr else { return nil }
-		let token = Int(bitPattern: ptr)
-		return lock.withLock { all[token] }
+		return lock.withLock { all[Int(bitPattern: ptr)] }
 	}
 }
 
+/** Internal transport seam for `NativeChannelPair`, enabling deterministic unit tests of `pairNative`. */
+protocol NativeChannels: Sendable {
+	var controlStream: AsyncStream<[UInt8]> { get }
+	func sendControl(_ bytes: [UInt8]) async throws
+	func close()
+}
+
 /**
- * One peer connection with its one channel `ssh`, ordered and reliable. Bytes that arrive before
- * anyone listens are kept for the listener (SSH's banner comes as soon as the channel opens).
- * Callbacks run on libdatachannel's threads; nothing is ever deleted from one of them.
+ * Two ordered, reliable WebRTC data channels (`pine-control` + `pine-bulk`) over one libdatachannel
+ * PeerConnection. Incoming frames from libdatachannel's C callbacks are immediately copied and
+ * yielded into FIFO `AsyncStream`s so application logic (including sending `bulk_ack` on
+ * `pine-control`) never executes synchronously inside a libdatachannel callback.
  */
-final class PeerLink: @unchecked Sendable {
+final class NativeChannelPair: NativeChannels, @unchecked Sendable {
 	private let lock = NSLock()
 	private var token = 0
 	private var pc: Int32 = -1
-	private var dc: Int32 = -1
-	private var early: [[UInt8]] = []
-	private var listener: (([UInt8]) -> Void)?
-	private var handler: ((PeerEvent) -> Void)?
+	private var controlDc: Int32 = -1
+	private var bulkDc: Int32 = -1
+	private var controlOpened = false
+	private var bulkOpened = false
 	private var over = false
 	private var inFlight = 0
-	private typealias Handles = (pc: Int32, dc: Int32, token: Int)
+	private typealias Handles = (pc: Int32, controlDc: Int32, bulkDc: Int32, token: Int)
 	private var pendingDelete: Handles?
+	private var handler: ((NativePairEvent) -> Void)?
 	private let signal: @Sendable ([String: Any]) -> Void
+	private var controlDrainWaiters: [CheckedContinuation<Void, Never>] = []
+	private var bulkDrainWaiters: [CheckedContinuation<Void, Never>] = []
+	private let controlWriteTurn = Turn()
+	private let bulkWriteTurn = Turn()
 
-	/** A connection that offers itself through `signal` (the offer, then its candidates) and tells `events` what happens. */
-	init(ice: [String], signal: @escaping @Sendable ([String: Any]) -> Void, events: @escaping (PeerEvent) -> Void) throws {
+	let controlStream: AsyncStream<[UInt8]>
+	let bulkStream: AsyncStream<[UInt8]>
+	private let controlContinuation: AsyncStream<[UInt8]>.Continuation
+	private let bulkContinuation: AsyncStream<[UInt8]>.Continuation
+
+	var isOpen: Bool { lock.withLock { !over } }
+
+	fileprivate init(ice: [String], signal: @escaping @Sendable ([String: Any]) -> Void, events: @escaping (NativePairEvent) -> Void) throws {
 		self.signal = signal
-		handler = events
-		token = Links.shared.add(self)
+		self.handler = events
+		var cCont: AsyncStream<[UInt8]>.Continuation!
+		var bCont: AsyncStream<[UInt8]>.Continuation!
+		self.controlStream = AsyncStream { cCont = $0 }
+		self.bulkStream = AsyncStream { bCont = $0 }
+		self.controlContinuation = cCont
+		self.bulkContinuation = bCont
+
+		token = NativeLinks.shared.add(self)
 		let user = UnsafeMutableRawPointer(bitPattern: token)
 		var config = rtcConfiguration()
 		let made: Int32 = withCStrings(ice) { servers in
@@ -206,63 +267,124 @@ final class PeerLink: @unchecked Sendable {
 			return rtcCreatePeerConnection(&config)
 		}
 		guard made >= 0 else {
-			Links.shared.remove(token)
+			NativeLinks.shared.remove(token)
+			token = 0
+			controlContinuation.finish()
+			bulkContinuation.finish()
 			throw PeerClosed(.noPath, "No connection could be offered to the computer.")
 		}
 		pc = made
 		rtcSetUserPointer(pc, user)
 		rtcSetLocalDescriptionCallback(pc) { _, sdp, type, ptr in
-			guard let link = Links.shared.find(ptr), let sdp, let type else { return }
-			link.signal(["sdp": ["type": String(cString: type), "sdp": deprioritizeOverlaySdp(String(cString: sdp))]])
+			guard let pair = NativeLinks.shared.find(ptr), let sdp, let type else { return }
+			pair.signal(["sdp": ["type": String(cString: type), "sdp": deprioritizeOverlaySdp(String(cString: sdp))]])
 		}
 		rtcSetLocalCandidateCallback(pc) { _, candidate, mid, ptr in
-			guard let link = Links.shared.find(ptr), let candidate else { return }
+			guard let pair = NativeLinks.shared.find(ptr), let candidate else { return }
 			let text = String(cString: candidate)
-			// The web client's form: the candidate line without SDP's "a=".
 			let clean = deprioritizeOverlayCandidate(text.hasPrefix("a=") ? String(text.dropFirst(2)) : text)
-			link.signal(["ice": ["candidate": clean, "sdpMid": mid.map { String(cString: $0) } ?? "0", "sdpMLineIndex": 0]])
+			pair.signal(["ice": ["candidate": clean, "sdpMid": mid.map { String(cString: $0) } ?? "0", "sdpMLineIndex": 0]])
 		}
 		rtcSetStateChangeCallback(pc) { _, state, ptr in
-			if state == RTC_FAILED || state == RTC_CLOSED { Links.shared.find(ptr)?.close() }
+			guard let pair = NativeLinks.shared.find(ptr) else { return }
+			if state == RTC_FAILED || state == RTC_CLOSED {
+				pair.close()
+			}
 		}
-		dc = rtcCreateDataChannel(pc, PEER_LABEL)
-		guard dc >= 0 else {
+
+		controlDc = rtcCreateDataChannel(pc, CONTROL_LABEL)
+		bulkDc = rtcCreateDataChannel(pc, BULK_LABEL)
+		guard controlDc >= 0, bulkDc >= 0 else {
 			close()
 			throw PeerClosed(.noPath, "No connection could be offered to the computer.")
 		}
-		rtcSetUserPointer(dc, user)
-		rtcSetBufferedAmountLowThreshold(dc, Int32(PEER_LOW))
-		rtcSetOpenCallback(dc) { _, ptr in Links.shared.find(ptr)?.tell(.open) }
-		rtcSetClosedCallback(dc) { _, ptr in Links.shared.find(ptr)?.close() }
-		rtcSetErrorCallback(dc) { _, _, ptr in Links.shared.find(ptr)?.close() }
-		rtcSetBufferedAmountLowCallback(dc) { _, ptr in Links.shared.find(ptr)?.tell(.low) }
-		rtcSetMessageCallback(dc) { _, message, size, ptr in
-			// A negative size is a text message: the paired path carries bytes only.
-			guard let message, size >= 0, let link = Links.shared.find(ptr) else { return }
-			link.heard(Array(UnsafeRawBufferPointer(start: message, count: Int(size))))
+
+		for dc in [controlDc, bulkDc] {
+			rtcSetUserPointer(dc, user)
+			rtcSetBufferedAmountLowThreshold(dc, Int32(LOW))
+			rtcSetOpenCallback(dc) { id, ptr in
+				NativeLinks.shared.find(ptr)?.channelOpened(id)
+			}
+			rtcSetClosedCallback(dc) { _, ptr in
+				NativeLinks.shared.find(ptr)?.close()
+			}
+			rtcSetErrorCallback(dc) { _, _, ptr in
+				NativeLinks.shared.find(ptr)?.close()
+			}
+			rtcSetBufferedAmountLowCallback(dc) { id, ptr in
+				NativeLinks.shared.find(ptr)?.channelDrained(id)
+			}
+			rtcSetMessageCallback(dc) { id, message, size, ptr in
+				guard let message, size >= 0, let pair = NativeLinks.shared.find(ptr) else { return }
+				let bytes = Array(UnsafeRawBufferPointer(start: message, count: Int(size)))
+				pair.channelMessage(id, bytes)
+			}
 		}
 	}
 
-	private func tell(_ event: PeerEvent) {
-		let to = lock.withLock { over ? nil : handler }
-		to?(event)
+	private func channelOpened(_ id: Int32) {
+		let fire: ((NativePairEvent) -> Void)? = lock.withLock {
+			if over { return nil }
+			if id == controlDc { controlOpened = true }
+			if id == bulkDc { bulkOpened = true }
+			return (controlOpened && bulkOpened) ? handler : nil
+		}
+		fire?(.bothOpen)
 	}
 
-	private func heard(_ bytes: [UInt8]) {
-		// Under the lock, so that what was kept and what comes next reach the listener in order.
-		lock.withLock {
-			if over { return }
-			if let listener { listener(bytes) } else { early.append(bytes) }
+	private func channelDrained(_ id: Int32) {
+		let isBulk = lock.withLock { id == bulkDc }
+		wakeDrain(isBulk: isBulk)
+	}
+
+	private func channelMessage(_ id: Int32, _ bytes: [UInt8]) {
+		// Copy was done in callback; yield dispatches asynchronously off libdatachannel's C thread.
+		let target: AsyncStream<[UInt8]>.Continuation? = lock.withLock {
+			if over { return nil }
+			if id == controlDc { return controlContinuation }
+			if id == bulkDc { return bulkContinuation }
+			return nil
+		}
+		target?.yield(bytes)
+	}
+
+	private func wakeDrain(isBulk: Bool) {
+		let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+			if isBulk {
+				defer { bulkDrainWaiters.removeAll() }
+				return bulkDrainWaiters
+			} else {
+				defer { controlDrainWaiters.removeAll() }
+				return controlDrainWaiters
+			}
+		}
+		for w in waiters { w.resume() }
+	}
+
+	private func waitDrain(isBulk: Bool) async {
+		await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+			let immediate = lock.withLock { () -> Bool in
+				if over { return true }
+				if isBulk { bulkDrainWaiters.append(c) } else { controlDrainWaiters.append(c) }
+				return false
+			}
+			if immediate {
+				c.resume()
+				return
+			}
+			DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self] in
+				self?.wakeDrain(isBulk: isBulk)
+			}
 		}
 	}
 
-	private func withHandles<T>(_ fallback: T, _ body: (Int32, Int32) -> T) -> T {
-		let handles: (Int32, Int32)? = lock.withLock {
+	private func withHandles<T>(_ fallback: T, _ body: (Int32, Int32, Int32) -> T) -> T {
+		let handles: (Int32, Int32, Int32)? = lock.withLock {
 			if over { return nil }
 			inFlight += 1
-			return (pc, dc)
+			return (pc, controlDc, bulkDc)
 		}
-		guard let (pc, dc) = handles else { return fallback }
+		guard let (pc, controlDc, bulkDc) = handles else { return fallback }
 		defer {
 			let toDelete: Handles? = lock.withLock {
 				inFlight -= 1
@@ -274,105 +396,121 @@ final class PeerLink: @unchecked Sendable {
 			}
 			if let toDelete { Self.dispose(toDelete) }
 		}
-		return body(pc, dc)
+		return body(pc, controlDc, bulkDc)
 	}
 
-	/** The computer's answer. */
 	func answer(_ sdp: String) -> Bool {
 		let clean = deprioritizeOverlaySdp(sdp)
-		return withHandles(false) { pc, _ in pc >= 0 && rtcSetRemoteDescription(pc, clean, "answer") >= 0 }
+		return withHandles(false) { pc, _, _ in pc >= 0 && rtcSetRemoteDescription(pc, clean, "answer") >= 0 }
 	}
 
-	/** One of the computer's candidates. */
 	func candidate(_ line: String, mid: String?) {
 		let clean = deprioritizeOverlayCandidate(line)
-		withHandles(()) { pc, _ in if pc >= 0 { _ = rtcAddRemoteCandidate(pc, clean, mid ?? "0") } }
+		withHandles(()) { pc, _, _ in if pc >= 0 { _ = rtcAddRemoteCandidate(pc, clean, mid ?? "0") } }
 	}
 
-	/**
-	 * From now on bytes go to `listener` (what was kept first) and events to `events`. False when the
-	 * link has ended already; `events` then hears nothing.
-	 */
-	func attach(listener: @escaping ([UInt8]) -> Void, events: @escaping (PeerEvent) -> Void) -> Bool {
-		lock.withLock {
-			if over { return false }
-			handler = events
-			self.listener = listener
-			for bytes in early { listener(bytes) }
-			early.removeAll()
-			return true
+	var controlBuffered: Int {
+		withHandles(0) { _, dc, _ in dc >= 0 ? Int(max(0, rtcGetBufferedAmount(dc))) : 0 }
+	}
+
+	var bulkBuffered: Int {
+		withHandles(0) { _, _, dc in dc >= 0 ? Int(max(0, rtcGetBufferedAmount(dc))) : 0 }
+	}
+
+	/** Sends bytes on `pine-control`, serialized and split into `PEER_PIECE` chunks with bounded SCTP pacing. */
+	func sendControl(_ bytes: [UInt8]) async throws {
+		try await controlWriteTurn.run {
+			var offset = 0
+			while offset < bytes.count {
+				while self.isOpen && self.controlBuffered > HIGH {
+					await self.waitDrain(isBulk: false)
+				}
+				guard self.isOpen else { throw HTTPTrouble("Native access connection is closed.") }
+				let n = min(PEER_PIECE, bytes.count - offset)
+				let ok = bytes[offset..<(offset + n)].withUnsafeBytes { raw in
+					self.withHandles(false) { _, dc, _ in
+						dc >= 0 && rtcSendMessage(dc, raw.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(raw.count)) >= 0
+					}
+				}
+				if !ok {
+					self.close()
+					throw HTTPTrouble("Native access connection is closed.")
+				}
+				offset += n
+			}
 		}
 	}
 
-	/** How many bytes wait in the channel to be sent. */
-	var buffered: Int {
-		withHandles(0) { _, dc in dc >= 0 ? Int(max(0, rtcGetBufferedAmount(dc))) : 0 }
-	}
-
-	/** Sends one piece; false when the channel took it not. */
-	func send(_ bytes: UnsafeRawBufferPointer) -> Bool {
-		withHandles(false) { _, dc in
-			dc >= 0 && rtcSendMessage(dc, bytes.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(bytes.count)) >= 0
+	/** Sends one framed binary packet (`<= PEER_PIECE` bytes) on `pine-bulk` with bounded SCTP pacing. */
+	func sendBulkFrame(_ frame: [UInt8]) async throws {
+		try await bulkWriteTurn.run {
+			while self.isOpen && self.bulkBuffered > HIGH {
+				await self.waitDrain(isBulk: true)
+			}
+			guard self.isOpen else { throw HTTPTrouble("Native access connection is closed.") }
+			let ok = frame.withUnsafeBytes { raw in
+				self.withHandles(false) { _, _, dc in
+					dc >= 0 && rtcSendMessage(dc, raw.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(raw.count)) >= 0
+				}
+			}
+			if !ok {
+				self.close()
+				throw HTTPTrouble("Native access connection is closed.")
+			}
 		}
 	}
 
-	/** Ends the channel and the connection; `ended` is said once. Safe from any thread, a callback's included. */
 	func close() {
-		let (to, del) = lock.withLock { () -> (((PeerEvent) -> Void)?, Handles?) in
-			if over { return (nil, nil) }
+		let (cb, del, cWaiters, bWaiters) = lock.withLock { () -> (((NativePairEvent) -> Void)?, Handles?, [CheckedContinuation<Void, Never>], [CheckedContinuation<Void, Never>]) in
+			if over { return (nil, nil, [], []) }
 			over = true
-			listener = nil
-			early.removeAll()
-			let cb = handler
+			let fn = handler
 			handler = nil
-			let info = (pc: self.pc, dc: self.dc, token: self.token)
+			let cw = controlDrainWaiters
+			controlDrainWaiters.removeAll()
+			let bw = bulkDrainWaiters
+			bulkDrainWaiters.removeAll()
+			let info = (pc: self.pc, controlDc: self.controlDc, bulkDc: self.bulkDc, token: self.token)
 			self.pc = -1
-			self.dc = -1
+			self.controlDc = -1
+			self.bulkDc = -1
 			self.token = 0
-			guard info.token != 0 else { return (nil, nil) }
+			guard info.token != 0 else { return (fn, nil, cw, bw) }
 			if inFlight > 0 {
 				pendingDelete = info
-				return (cb, nil)
+				return (fn, nil, cw, bw)
 			}
-			return (cb, info)
+			return (fn, info, cw, bw)
 		}
-		to?(.ended)
+		controlContinuation.finish()
+		bulkContinuation.finish()
+		for w in cWaiters { w.resume() }
+		for w in bWaiters { w.resume() }
+		cb?(.ended)
 		if let del { Self.dispose(del) }
 	}
 
 	// libdatachannel's objects are never deleted from one of its own callbacks.
 	private static func dispose(_ handles: Handles) {
 		DispatchQueue.global().async {
-			if handles.dc >= 0 { rtcDelete(handles.dc) }
+			if handles.controlDc >= 0 { rtcDelete(handles.controlDc) }
+			if handles.bulkDc >= 0 { rtcDelete(handles.bulkDc) }
 			if handles.pc >= 0 { rtcDeletePeerConnection(handles.pc) }
-			Links.shared.remove(handles.token)
+			NativeLinks.shared.remove(handles.token)
 		}
 	}
 }
 
-/** `body` with `strings` as an array of C strings that lives as long as the call. */
-private func withCStrings<T>(_ strings: [String], _ body: (UnsafeMutablePointer<UnsafePointer<CChar>?>?) -> T) -> T {
-	let copies = strings.map { strdup($0) }
-	defer { copies.forEach { free($0) } }
-	var pointers = copies.map { UnsafePointer<CChar>($0) }
-	return pointers.isEmpty ? body(nil) : pointers.withUnsafeMutableBufferPointer { body($0.baseAddress) }
-}
-
-/**
- * The meeting for one machine id: the join socket of the meeting service, the offer and the `ssh`
- * channel, the computer's answer and the candidates both ways. The computer's candidates may come
- * before its answer is set: they wait for it. Once the channel is open the socket is closed: the
- * meeting has done its part.
- */
-private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+/** Signaling meeting for opening a two-channel native WebRTC `NativeChannelPair`. */
+private final class NativeMeeting: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
 	private let lock = NSLock()
 	private let url: URL
 	private let iceTask: Task<[String], Never>
 	private var session: URLSession!
 	private var task: URLSessionWebSocketTask!
-	private var continuation: CheckedContinuation<PeerLink, Error>?
+	private var continuation: CheckedContinuation<NativeChannelPair, Error>?
 	private var timeout: Task<Void, Never>?
-	private var link: PeerLink?
+	private var pair: NativeChannelPair?
 	private var starting = false
 	private var opened = false
 	private var answered = false
@@ -388,8 +526,9 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 		self.iceTask = iceTask
 	}
 
-	func run(within limit: Duration) async throws -> PeerLink {
+	func run(within limit: Duration, cancel: ConnectCancel? = nil) async throws -> NativeChannelPair {
 		try Task.checkCancellation()
+		if cancel?.isCancelled == true { throw PeerClosed(.noPath) }
 		session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
 		task = session.webSocketTask(with: url)
 		return try await withTaskCancellationHandler {
@@ -401,8 +540,11 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 						self?.finish(.failure(PeerClosed(.noPath)))
 					}
 				}
-				// Cancellation can predate the continuation, while the plugin is still joining.
+				cancel?.onCancel { [weak self] in
+					self?.finish(.failure(PeerClosed(.noPath)))
+				}
 				if Task.isCancelled { return finish(.failure(CancellationError())) }
+				if cancel?.isCancelled == true { return finish(.failure(PeerClosed(.noPath))) }
 				task.resume()
 				receive()
 			}
@@ -411,8 +553,8 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 		}
 	}
 
-	private func finish(_ result: Result<PeerLink, Error>) {
-		let (c, link) = lock.withLock { () -> (CheckedContinuation<PeerLink, Error>?, PeerLink?) in
+	private func finish(_ result: Result<NativeChannelPair, Error>) {
+		let (c, pair) = lock.withLock { () -> (CheckedContinuation<NativeChannelPair, Error>?, NativeChannelPair?) in
 			guard continuation != nil else { return (nil, nil) }
 			timeout?.cancel()
 			timeout = nil
@@ -422,16 +564,16 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 			deferredLocal.removeAll()
 			earlySignals.removeAll()
 			defer { continuation = nil }
-			return (continuation, self.link)
+			return (continuation, self.pair)
 		}
 		guard let c else { return }
 		iceTask.cancel()
 		switch result {
 		case .success:
-			task.cancel(with: .normalClosure, reason: Data("The channel is open.".utf8))
+			task.cancel(with: .normalClosure, reason: Data("Native channels open.".utf8))
 		case .failure:
 			task.cancel()
-			link?.close()
+			pair?.close()
 		}
 		session.finishTasksAndInvalidate()
 		c.resume(with: result)
@@ -463,38 +605,44 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 
 	private func ended(code: Int) {
 		let wasOpen = lock.withLock { opened }
-		// A socket that never opened: the service could not be reached, or refused it outright.
 		if !wasOpen { return finish(.failure(PeerClosed(.noService))) }
 		finish(.failure(whyClosed(code == 0 ? 1006 : code)))
 	}
 
 	private func scheduleOverlayFlushLocked() {
-		guard overlayFlush == nil, continuation != nil, let deadline = overlayDeadline else { return }
+		guard overlayFlush == nil, continuation != nil, overlayDeadline != nil else { return }
 		overlayFlush = Task.detached { [weak self] in
-			let remaining = deadline - ContinuousClock.now
-			if remaining > .zero {
-				do { try await Task.sleep(for: remaining) } catch { return }
-			}
-			guard let self else { return }
-			let (link, locals, remotes) = self.lock.withLock { () -> (PeerLink?, [[String: Any]], [(String, String?)]) in
-				self.overlayFlush = nil
-				guard self.continuation != nil else { return (nil, [], []) }
-				let l = self.deferredLocal
-				self.deferredLocal.removeAll()
-				let r: [(String, String?)]
-				if self.answered {
-					r = self.deferredRemote
-					self.deferredRemote.removeAll()
-				} else {
-					self.pending += self.deferredRemote
-					self.deferredRemote.removeAll()
-					r = []
+			while let self {
+				let remaining: Duration? = self.lock.withLock {
+					guard self.continuation != nil, let deadline = self.overlayDeadline else { return nil }
+					return deadline - ContinuousClock.now
 				}
-				return (self.link, l, r)
-			}
-			for d in locals { self.send(d) }
-			if let link {
-				for (line, mid) in remotes { link.candidate(line, mid: mid) }
+				guard let remaining else { return }
+				if remaining > .zero {
+					do { try await Task.sleep(for: remaining) } catch { return }
+					continue
+				}
+				let (pair, locals, remotes) = self.lock.withLock { () -> (NativeChannelPair?, [[String: Any]], [(String, String?)]) in
+					self.overlayFlush = nil
+					guard self.continuation != nil else { return (nil, [], []) }
+					let l = self.deferredLocal
+					self.deferredLocal.removeAll()
+					let r: [(String, String?)]
+					if self.answered {
+						r = self.deferredRemote
+						self.deferredRemote.removeAll()
+					} else {
+						self.pending += self.deferredRemote
+						self.deferredRemote.removeAll()
+						r = []
+					}
+					return (self.pair, l, r)
+				}
+				for d in locals { self.send(d) }
+				if let pair {
+					for (line, mid) in remotes { pair.candidate(line, mid: mid) }
+				}
+				return
 			}
 		}
 	}
@@ -512,16 +660,18 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 		send(d)
 	}
 
-	private func applySignal(_ d: [String: Any], to link: PeerLink) {
-		// A message that does not fit this connection changes nothing: the time limit ends the attempt.
+	private func applySignal(_ d: [String: Any], to pair: NativeChannelPair) {
 		if let sdp = d["sdp"] as? [String: Any], sdp["type"] as? String == "answer", let text = sdp["sdp"] as? String {
-			guard link.answer(text) else { return }
+			let alreadyAnswered = lock.withLock { answered }
+			if alreadyAnswered { return }
+			guard pair.answer(text) else { return }
 			let waiting = lock.withLock {
 				answered = true
+				overlayDeadline = ContinuousClock.now + OVERLAY_DELAY
 				defer { pending.removeAll() }
 				return pending
 			}
-			for (line, mid) in waiting { link.candidate(line, mid: mid) }
+			for (line, mid) in waiting { pair.candidate(line, mid: mid) }
 		} else if let ice = d["ice"] as? [String: Any], let line = ice["candidate"] as? String, !line.isEmpty {
 			let mid = ice["sdpMid"] as? String
 			if isOverlayHostCandidate(line) {
@@ -537,7 +687,7 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 				if !answered { pending.append((line, mid)) }
 				return answered
 			}
-			if now { link.candidate(line, mid: mid) }
+			if now { pair.candidate(line, mid: mid) }
 		}
 	}
 
@@ -545,7 +695,7 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 		guard let message = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return }
 		if message["t"] as? String == "ready" {
 			let shouldStart = lock.withLock { () -> Bool in
-				if starting || link != nil || continuation == nil { return false }
+				if starting || pair != nil || continuation == nil { return false }
 				starting = true
 				return true
 			}
@@ -560,21 +710,17 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 				}
 				if !ok { return }
 				do {
-					let made = try PeerLink(ice: ice, signal: { [weak self] d in self?.sendOrDelay(d) }) { [weak self] event in
+					let made = try NativeChannelPair(ice: ice, signal: { [weak self] d in self?.sendOrDelay(d) }) { [weak self] event in
 						switch event {
-						case .open:
-							if let self, let link = self.lock.withLock({ self.link }) { self.finish(.success(link)) }
+						case .bothOpen:
+							if let self, let pair = self.lock.withLock({ self.pair }) { self.finish(.success(pair)) }
 						case .ended:
 							self?.finish(.failure(PeerClosed(.noPath)))
-						case .low:
-							break
 						}
 					}
-					// The time limit or the socket's end may have settled the attempt while the link was made:
-					// finish() closed no link then, so this one is closed here, or it stays registered for good.
 					let (kept, queued) = self.lock.withLock { () -> (Bool, [[String: Any]]) in
 						if self.continuation == nil { return (false, []) }
-						self.link = made
+						self.pair = made
 						let queued = self.earlySignals
 						self.earlySignals.removeAll()
 						return (true, queued)
@@ -591,12 +737,12 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 			return
 		}
 		guard message["t"] as? String == "signal", let d = message["d"] as? [String: Any] else { return }
-		let liveLink: PeerLink? = lock.withLock {
-			if let link = self.link { return link }
+		let livePair: NativeChannelPair? = lock.withLock {
+			if let pair = self.pair { return pair }
 			if starting && continuation != nil { earlySignals.append(d) }
 			return nil
 		}
-		if let liveLink { applySignal(d, to: liveLink) }
+		if let livePair { applySignal(d, to: livePair) }
 	}
 
 	func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
@@ -612,22 +758,11 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 	}
 }
 
-/** The service's configuration (`GET /meet/config`), read within a few seconds; nil when it cannot be. */
-private func meetConfig(_ service: URL) async -> Any? {
-	var request = URLRequest(url: service.appendingPathComponent("meet/config"))
-	request.timeoutInterval = 5
-	let session = URLSession(configuration: .ephemeral)
-	defer { session.finishTasksAndInvalidate() }
-	guard let (data, response) = try? await session.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-	return try? JSONSerialization.jsonObject(with: data)
-}
-
 /**
- * Opens the way to the paired computer `id` through the meeting service at `service` (an https
- * origin, and nothing else), within `limit` from the join to the open channel. Throws `PeerClosed`.
- * `route` is where that origin is reached: itself, except in a test (`Remote.route`).
+ * Opens the native two-channel (`pine-control` + `pine-bulk`) WebRTC peer to a paired computer.
  */
-func openPeer(service: String, id: String, within limit: Duration, route: (String) -> String = { $0 }) async throws -> PeerLink {
+func openNativePeer(service: String, id: String, within limit: Duration, route: (String) -> String = { $0 }, cancel: ConnectCancel? = nil) async throws -> NativeChannelPair {
+	if cancel?.isCancelled == true { throw PeerClosed(.noPath) }
 	guard httpsOrigin(service)?.origin == service else { throw PeerClosed(.noService, "A meeting service is an https address.") }
 	guard let base = URL(string: route(service) + "/"), var join = URLComponents(url: base.appendingPathComponent("meet/join"), resolvingAgainstBaseURL: false) else {
 		throw PeerClosed(.noService)
@@ -640,174 +775,5 @@ func openPeer(service: String, id: String, within limit: Duration, route: (Strin
 		iceTask.cancel()
 		throw PeerClosed(.noService)
 	}
-	return try await Meeting(url: url, iceTask: iceTask).run(within: limit)
-}
-
-/**
- * What SSH writes, on its way onto the data channel: pieces of at most `PEER_PIECE`, sent while no
- * more than `PEER_HIGH` waits in the channel; the rest waits for room.
- */
-struct Outgoing {
-	private var pending: [ByteBuffer] = []
-
-	var isEmpty: Bool { pending.isEmpty }
-
-	mutating func add(_ bytes: ByteBuffer) {
-		if bytes.readableBytes > 0 { pending.append(bytes) }
-	}
-
-	/**
-	 * Sends what it can into `sink`. `.paused` when bytes are left that wait for room, `.failed`
-	 * when the sink refused a piece.
-	 */
-	mutating func drain(_ sink: PieceSink) -> Drained {
-		while !pending.isEmpty {
-			if sink.buffered > PEER_HIGH { return .paused }
-			let n = min(PEER_PIECE, pending[0].readableBytes)
-			let ok = pending[0].readableBytesView.prefix(n).withUnsafeBytes { sink.send($0) }
-			if !ok { return .failed }
-			pending[0].moveReaderIndex(forwardBy: n)
-			if pending[0].readableBytes == 0 { pending.removeFirst() }
-		}
-		return .done
-	}
-
-	enum Drained: Equatable { case done, paused, failed }
-}
-
-/** Where `Outgoing` sends its pieces: the data channel, or a test's stand-in. */
-protocol PieceSink {
-	var buffered: Int { get }
-	func send(_ piece: UnsafeRawBufferPointer) -> Bool
-}
-
-extension PeerLink: PieceSink {}
-
-/**
- * The pumped end of the socket pair: what arrives from the data channel is written into it, what
- * SSH wrote at the other end is read from it and sent. While the channel has no room it is not
- * read, so that SSH's own writes wait. Either side's end closes the other.
- */
-private final class Pump: ChannelInboundHandler {
-	typealias InboundIn = ByteBuffer
-	typealias OutboundOut = ByteBuffer
-
-	private let link: PeerLink
-	private var outgoing = Outgoing()
-	private var context: ChannelHandlerContext?
-
-	init(_ link: PeerLink) {
-		self.link = link
-	}
-
-	func channelActive(context: ChannelHandlerContext) {
-		self.context = context
-		context.fireChannelActive()
-		let channel = context.channel
-		let me = NIOLoopBound(self, eventLoop: context.eventLoop)
-		let loop = context.eventLoop
-		let alive = link.attach(
-			listener: { bytes in channel.writeAndFlush(ByteBuffer(bytes: bytes), promise: nil) },
-			events: { event in
-				switch event {
-				case .low: loop.execute { me.value.room() }
-				case .ended: channel.close(promise: nil)
-				case .open: break
-				}
-			}
-		)
-		if !alive { context.close(promise: nil) }
-	}
-
-	func handlerRemoved(context: ChannelHandlerContext) {
-		self.context = nil
-	}
-
-	func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-		outgoing.add(unwrapInboundIn(data))
-		send()
-	}
-
-	/** The channel has room again. */
-	private func room() {
-		guard context != nil else { return }
-		send()
-	}
-
-	private func send() {
-		guard let context else { return }
-		switch outgoing.drain(link) {
-		case .done:
-			if context.channel.isActive, (try? context.channel.syncOptions?.getOption(.autoRead)) == false {
-				try? context.channel.syncOptions?.setOption(.autoRead, value: true)
-				context.read()
-			}
-		case .paused:
-			try? context.channel.syncOptions?.setOption(.autoRead, value: false)
-		case .failed:
-			link.close()
-			context.close(promise: nil)
-		}
-	}
-
-	func channelInactive(context: ChannelHandlerContext) {
-		link.close()
-		context.fireChannelInactive()
-	}
-
-	func errorCaught(context: ChannelHandlerContext, error: Error) {
-		link.close()
-		context.close(promise: nil)
-	}
-}
-
-extension PeerLink {
-	/**
-	 * The data channel as a NIO channel, made by `initializer` (swift-nio-ssh's handlers): the end of
-	 * a socket pair whose other end `Pump` feeds from the channel and empties onto it. Closing that
-	 * NIO channel ends the link, and the link's end closes it.
-	 */
-	func bridge(group: EventLoopGroup, _ initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws -> Channel {
-		var fds: [Int32] = [-1, -1]
-		guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else {
-			close()
-			throw PeerClosed(.noPath, "No socket pair for the connection (errno \(errno)).")
-		}
-		// Room for a few pieces each way, so that a write is not cut into tiny ones.
-		var size: Int32 = 256 * 1024
-		for fd in fds {
-			setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, socklen_t(MemoryLayout<Int32>.size))
-			setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, socklen_t(MemoryLayout<Int32>.size))
-		}
-		// The initializer runs on NIO's event loop. Once it starts, NIO closes the descriptor on failure.
-		func adopt(_ fd: Int32, _ initialize: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws -> Channel {
-			let adopted = OSAllocatedUnfairLock(initialState: false)
-			do {
-				return try await ClientBootstrap(group: group).channelInitializer { channel in
-					adopted.withLock { $0 = true }
-					return initialize(channel)
-				}.withConnectedSocket(fd).get()
-			} catch {
-				if !adopted.withLock({ $0 }) { Darwin.close(fd) }
-				throw error
-			}
-		}
-		let pumpChannel: Channel
-		do {
-			pumpChannel = try await adopt(fds[1]) { channel in
-				channel.eventLoop.makeCompletedFuture { try channel.pipeline.syncOperations.addHandler(Pump(self)) }
-			}
-		} catch {
-			Darwin.close(fds[0])
-			close()
-			throw error
-		}
-		do {
-			return try await adopt(fds[0], initializer)
-		} catch {
-			pumpChannel.close(promise: nil)
-			close()
-			throw error
-		}
-	}
+	return try await NativeMeeting(url: url, iceTask: iceTask).run(within: limit, cancel: cancel)
 }

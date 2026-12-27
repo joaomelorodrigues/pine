@@ -29,10 +29,17 @@ import kotlin.concurrent.thread
 /** Daemon pool for closing SSH channels off caller threads (e.g. WebView's Chrome_IOThread). */
 private val CHANNEL_CLOSER = Executors.newCachedThreadPool { r -> Thread(r, "pine-channel-close").apply { isDaemon = true } }
 
+/** Fast first-attempt ICE/signaling budget before retrying with the full `openMs`. */
+private const val FAST_OPEN_MS = 8_000L
+/** Fast first-attempt native Ed25519 handshake budget (normal handshakes complete in <300ms). */
+private const val FAST_HANDSHAKE_MS = 5_000L
+/** Retry native Ed25519 handshake budget (never reuse the 60s SSH `answerMs`). */
+private const val NATIVE_HANDSHAKE_MS = 10_000L
+
 /** What runs on the other machine: src/remote.ts's `remoteCommand()`, character for character. */
 val REMOTE_COMMAND: String = Remote::class.java.getResource("remote-command.txt")!!.readText()
 
-/** A daemon on another machine, held by one SSH session. */
+/** A daemon on another machine, held either by a native two-channel WebRTC session or an SSH session. */
 class RemoteService internal constructor(
 	/** The machine as the owner wrote it. */
 	val host: String,
@@ -45,20 +52,21 @@ class RemoteService internal constructor(
 	val home: String,
 	val version: String?,
 	override val end: Loopback,
-	private val ssh: SSHClient,
-	private val command: Session.Command,
-	private val session: Session,
-	/** What SSH runs on when it is not a socket of its own: the data channel to a paired computer. */
-	private val transport: AutoCloseable? = null,
+	private val ssh: SSHClient? = null,
+	private val command: Session.Command? = null,
+	private val session: Session? = null,
+	/** Native two-channel WebRTC access client (`pine-access-v2`); null for direct `user@host` SSH sessions. */
+	internal val native: NativeAccessClient? = null,
 ) : Daemon {
-	/** Whether it is a computer paired by its link, reached over a data channel. */
-	val paired: Boolean get() = transport != null
+	/** Whether it is a computer paired by its link, reached over native WebRTC channels. */
+	val paired: Boolean get() = native != null
 
 	/** Whether the session still stands. */
-	val isOpen: Boolean get() = ssh.isConnected && command.isOpen
+	val isOpen: Boolean get() = native?.isOpen ?: (ssh != null && ssh.isConnected && command?.isOpen == true)
 
 	override fun open(): Duplex {
-		val channel = ssh.newDirectConnection(end.host, end.port)
+		val client = ssh ?: throw IOException("Native access sessions do not expose raw TCP tunnels.")
+		val channel = client.newDirectConnection(end.host, end.port)
 		val closing = AtomicBoolean()
 		return object : Duplex {
 			// Buffered once here: what reads it (heads, bodies, the event stream) reads a byte at a time.
@@ -76,25 +84,37 @@ class RemoteService internal constructor(
 		}
 	}
 
-	/** One call of the control API: `callDaemon` with this daemon. */
-	fun call(method: String, url: String, body: Any?): CallResult = callDaemon(this, method, url, body)
+	/** One call of the control API: direct on native, `callDaemon` on SSH. */
+	fun call(method: String, url: String, body: Any?): CallResult =
+		native?.call(method, url, body) ?: callDaemon(this, method, url, body)
 
-	/** Ends the session: its stdin first, so that a daemon it started stops, then the connection. */
+	/** One media request: streaming over `pine-bulk` on native, `mediaFromDaemon` on SSH. */
+	fun media(method: String, path: String, search: String, range: String? = null): MediaAnswer =
+		native?.media(method, path, search, range) ?: mediaFromDaemon(this, method, path, search, range)
+
+	/** Fast liveness check: `ping`/`pong` on `pine-control` for native, `GET /health` for SSH. */
+	fun probe(timeoutMs: Long = 2_500L): Boolean =
+		native?.probe(timeoutMs) ?: answers(this, timeoutMs)
+
+	/** Ends the session: native channels directly, or SSH stdin + disconnect. */
 	fun stop(dead: Boolean = false) {
-		if (!dead && started && ssh.isConnected) {
-			runCatching { command.outputStream.close() }
-			runCatching { command.join(2, TimeUnit.SECONDS) }
+		val n = native
+		if (n != null) {
+			runCatching { n.close() }
+			return
+		}
+		val client = ssh ?: return
+		if (!dead && started && client.isConnected) {
+			runCatching { command?.outputStream?.close() }
+			runCatching { command?.join(2, TimeUnit.SECONDS) }
 			// If the command did not exit (dead link), skip session.close()'s 30s remote ACK wait
 			// and tear down the transport directly.
-			if (!command.isOpen) runCatching { session.close() }
+			if (command?.isOpen != true) runCatching { session?.close() }
 		}
 		if (dead) {
-			// Close the underlying transport first so sshj's reader/disconnect cannot block on a dead link.
-			runCatching { transport?.close() }
-			CHANNEL_CLOSER.execute { runCatching { ssh.disconnect() } }
+			CHANNEL_CLOSER.execute { runCatching { client.disconnect() } }
 		} else {
-			runCatching { ssh.disconnect() }
-			runCatching { transport?.close() }
+			runCatching { client.disconnect() }
 		}
 	}
 }
@@ -169,8 +189,8 @@ class Remote internal constructor(
 	 * The daemon of the machine `value` names (host, user@host, user@host:port, or `paired:<machine
 	 * id>` with what the list keeps beside it, `computer`), or a `RemoteError` that says what to do.
 	 */
-	fun connect(value: String, computer: PairedComputer? = null): RemoteService {
-		if (value.trim().startsWith(PAIRED)) return connectPaired(value.trim(), computer)
+	fun connect(value: String, computer: PairedComputer? = null, cancel: ConnectCancel? = null, fast: Boolean = false): RemoteService {
+		if (value.trim().startsWith(PAIRED)) return connectPaired(value.trim(), computer, cancel, fast)
 		val named = sshHost(value) ?: throw RemoteError("ssh", "Name the machine as you would after ssh: user@host, or user@host:port.")
 		val user = named.user ?: throw RemoteError("ssh", "Name the user too: user@${named.given}. A phone has no user name of its own to sign in with.")
 		val given = named.given
@@ -200,7 +220,7 @@ class Remote internal constructor(
 			} catch (e: IOException) {
 				throw RemoteError("ssh", "Could not connect to $given over SSH (${e.message ?: e.javaClass.simpleName}). Check that this phone reaches that machine (the same Wi-Fi, or a VPN such as Tailscale on both), that SSH runs there, and that the port is right.", passing = true)
 			}
-			return serve(ssh, given, named.label, null)
+			return serve(ssh, given, named.label)
 		} catch (e: Exception) {
 			runCatching { ssh.disconnect() }
 			throw e
@@ -208,47 +228,41 @@ class Remote internal constructor(
 	}
 
 	/**
-	 * A computer paired by its link, over a data channel opened through its meeting service. The
-	 * host key it presents has to be its machine id, checked during key exchange, before the phone's
-	 * key is offered; another one is refused for good. The session signs in as `pine`.
+	 * A computer paired by its link, reached through its meeting service over the native
+	 * two-channel `pine-access-v2` protocol (zero SSH framing, zero daemon token on the wire).
 	 */
-	private fun connectPaired(value: String, computer: PairedComputer?): RemoteService {
+	private fun connectPaired(value: String, computer: PairedComputer?, cancel: ConnectCancel?, fast: Boolean): RemoteService {
 		val id = (listed(value) as Listed.Paired).id
 		if (computer == null || computer.id != id) throw RemoteError("ssh", "This phone has nothing kept for that paired computer: pair it again from the Pine app.")
 		val label = computer.name ?: YOUR_COMPUTER
 		val words = PairedWords(label)
-		val expected = pairedFingerprint(id)!!
-		val stream = try {
-			openPeer(meeting(computer.service), id, http, webrtc, openMs)
+		val serviceUrl = meeting(computer.service)
+		val peerOpenMs = if (fast) minOf(openMs, FAST_OPEN_MS) else openMs
+		val nativeHandshakeMs = if (fast) minOf(answerMs, FAST_HANDSHAKE_MS) else minOf(answerMs, NATIVE_HANDSHAKE_MS)
+
+		val nativePair = try {
+			openNativePeer(serviceUrl, id, http, webrtc, peerOpenMs, cancel)
 		} catch (e: PeerClosed) {
 			throw RemoteError("ssh", words.peer(e.reason), passing = true)
 		}
-		val ssh = client()
-		// What the computer may send before the phone says it took it in: sshj's own, unless the library
-		// cannot take such a burst at once (`WebRtc.sshWindow`).
-		webrtc.sshWindow?.let { ssh.connection.windowSize = it }
-		val pinned = PinnedKey(expected)
-		ssh.addHostKeyVerifier(pinned)
-		try {
-			try {
-				ssh.connectVia(stream.input, stream.output)
-			} catch (e: IOException) {
-				pinned.seen?.let { throw HostKeyError(words.changed(expected, it), value, 0, it, changed = true) }
-				throw RemoteError("ssh", words.cut, passing = true)
-			}
-			try {
-				ssh.authPublickey(PAIRED_USER, key.provider())
-			} catch (e: UserAuthException) {
-				throw RemoteError("ssh", words.notKnown)
-			} catch (e: IOException) {
-				throw RemoteError("ssh", words.cut, passing = true)
-			}
-			return serve(ssh, value, label, stream)
-		} catch (e: Exception) {
-			runCatching { ssh.disconnect() }
-			stream.close()
-			throw e
+		val client = NativeAccessClient.connect(nativePair, id, value, label, key, readMs, nativeHandshakeMs, cancel)
+		val info = client.info
+		val started = when (val s = info.opt("started")) {
+			is Boolean -> s
+			is String -> s.isNotEmpty()
+			else -> false
 		}
+		return RemoteService(
+			host = value,
+			label = label,
+			// Daemon bearer token never crosses the wire in `pine-access-v2`.
+			token = "",
+			started = started,
+			home = info.optString("home").ifEmpty { "~/.pine" },
+			version = info.opt("version") as? String,
+			end = Loopback("127.0.0.1", 0),
+			native = client,
+		)
 	}
 
 	/**
@@ -259,34 +273,27 @@ class Remote internal constructor(
 	fun pair(link: PairLink, name: String, on: (PairingState) -> Unit): Pairing = pairAs(link.asked, name, on)
 
 	/**
-	 * Pairs with a computer found on the network, without a code: as `pair`, as user
-	 * `nearby.<nonce>`. The machine id it announced is checked as a link's is: only its host key is
-	 * taken; and the pairing ends when the computer names another meeting service than it announced.
+	 * Pairs with a computer found on the network, without a code: as `pair`, with `mode = "nearby"`
+	 * and the announced nonce. The machine id it announced is checked as a link's is: only its host
+	 * key is taken; and the pairing ends when the computer names another meeting service than it announced.
 	 */
 	fun pairNearby(computer: NearbyComputer, name: String, on: (PairingState) -> Unit): Pairing = pairAs(computer.asked, name, on)
 
 	private fun pairAs(asked: PairAs, name: String, on: (PairingState) -> Unit): Pairing =
-		startPairing(asked, name, on, key, open = { openPeer(meeting(asked.service), asked.id, http, webrtc, openMs) }, client = {
-			// The owner may take the computer's two minutes to answer: a read waits as long as the pairing does.
-			client(readMs = PAIR_WAIT_MS.toInt())
-		})
+		startPairing(asked, name, on, key, open = { openNativePeer(meeting(asked.service), asked.id, http, webrtc, openMs) })
 
-	/** Runs `pine service` in a session of `ssh`, which is signed in, and holds the daemon it names. */
-	private fun serve(ssh: SSHClient, given: String, label: String, transport: ChannelStream?): RemoteService {
-		// A paired computer is named by its name in what the owner reads, never by its machine id.
-		val shown = if (transport != null) label else given
+	/** Runs `pine service` in a direct `user@host` SSH session, which is signed in, and holds the daemon it names. */
+	private fun serve(ssh: SSHClient, given: String, label: String): RemoteService {
 		val session: Session
 		val command: Session.Command
 		try {
 			session = ssh.startSession()
 			command = session.exec(REMOTE_COMMAND)
 		} catch (e: IOException) {
-			val dropped = (transport != null && !transport.isOpen) || !ssh.isConnected
-			if (dropped) {
-				val message = if (transport != null) PairedWords(label).lost else "The connection to $shown was lost while pine there was asked to start."
-				throw RemoteError("ssh", message, passing = true)
+			if (!ssh.isConnected) {
+				throw RemoteError("ssh", "The connection to $given was lost while pine there was asked to start.", passing = true)
 			}
-			throw RemoteError("ssh", "Could not start pine on $shown (${e.message ?: e.javaClass.simpleName}).", passing = false)
+			throw RemoteError("ssh", "Could not start pine on $given (${e.message ?: e.javaClass.simpleName}).", passing = false)
 		}
 		val err = StringBuilder()
 		val reader = thread(isDaemon = true, name = "pine-ssh-stderr") {
@@ -314,16 +321,15 @@ class Remote internal constructor(
 			if (ended) runCatching { command.join(5, TimeUnit.SECONDS) }
 			reader.join(if (ended) 2_000 else 200)
 			val stderr = synchronized(err) { err.toString() }
-			if (transport != null && !transport.isOpen) throw RemoteError("ssh", PairedWords(label).lost, passing = true)
-			if (transport == null && !ssh.isConnected) throw RemoteError("ssh", "The connection to $shown was lost while pine there was asked to start.", passing = true)
-			if (Regex("unknown command \"service\"").containsMatchIn(stderr)) throw RemoteError("ssh", "The pine on $shown is too old to be reached this way: it has no \"service\" command. Update it there with \"pine update\", then try again.")
+			if (!ssh.isConnected) throw RemoteError("ssh", "The connection to $given was lost while pine there was asked to start.", passing = true)
+			if (Regex("unknown command \"service\"").containsMatchIn(stderr)) throw RemoteError("ssh", "The pine on $given is too old to be reached this way: it has no \"service\" command. Update it there with \"pine update\", then try again.")
 			val passing = !ended || (command.exitStatus != null && command.exitStatus != 127)
-			throw RemoteError("ssh", trouble(shown, if (ended) "exit" else "timeout", command.exitStatus?.toString() ?: "", stderr), passing = passing)
+			throw RemoteError("ssh", trouble(given, if (ended) "exit" else "timeout", command.exitStatus?.toString() ?: "", stderr), passing = passing)
 		}
 		val answer = try {
 			JSONObject(said)
 		} catch (e: Exception) {
-			throw RemoteError("ssh", trouble(shown, "garbage", said.take(200), ""))
+			throw RemoteError("ssh", trouble(given, "garbage", said.take(200), ""))
 		}
 		if (answer.has("error")) throw RemoteError("failed", "The pine on $label did not start: ${answer.opt("error")}")
 		val end = loopbackEnd(answer.optString("base"))
@@ -340,13 +346,7 @@ class Remote internal constructor(
 			ssh = ssh,
 			command = command,
 			session = session,
-			transport = transport,
 		)
-	}
-
-	private companion object {
-		/** The user a paired computer's access server takes the phone as, once it is paired. */
-		const val PAIRED_USER = "pine"
 	}
 }
 

@@ -1,15 +1,24 @@
 // The meeting service for tests of browser access: the Worker's own meeting module
 // (web/relay/src/meet.ts) behind an HTTP server and a WebSocket server on a loopback port, and a
-// Node peer that plays the browser: it joins by machine id, makes the offer and the `ssh` channel,
-// and runs an SSH client over it. Only tests import the Worker's source; the app never does.
+// Node peer that plays the browser: it joins by machine id, makes the offer and the two native
+// data channels (`pine-control` + `pine-bulk`), and runs `pine-access-v2` over them. Only tests
+// import the Worker's source; the app never does.
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { Duplex } from "node:stream";
-import ssh2 from "ssh2";
-import type { Client, ClientChannel, ConnectConfig } from "ssh2";
 import { WebSocketServer } from "ws";
-import { offer, type Peer, type Signal } from "../../electron/access/peer.ts";
-import { keyId } from "../../electron/access/store.ts";
+import {
+	connectNativeAccess,
+	newNativeClientKey,
+	pairNativeAccess,
+	type NativeAccessClient,
+	type NativeClientKey,
+	type NativePairClientOptions,
+	type NativePairClientResult,
+} from "./native-client.ts";
+import { type NativeChannels, offerNative, type Peer, type Signal } from "../../../src/access/peer.ts";
+
+export { connectNativeAccess, newNativeClientKey, pairNativeAccess };
+export type { NativeAccessClient, NativeClientKey, NativePairClientOptions, NativePairClientResult };
 
 /** The part of the Worker's meeting module a Node server uses (web/relay/src/meet.ts). */
 interface MeetModule {
@@ -103,14 +112,14 @@ export interface Browser {
 	peer: Peer;
 	/** The close code of the meeting socket, once it closed. */
 	closed: Promise<number>;
-	/** The data channel, once it is open. */
-	channel: Promise<Duplex>;
+	/** The two native data channels (`pine-control` + `pine-bulk`), once open. */
+	native: Promise<NativeChannels>;
 	/** What the computer sent through the meeting (its description and candidates), in order. */
 	received: Signal[];
 	close(): void;
 }
 
-/** Joins the meeting of a machine id and makes the offer, as the web client does. */
+/** Joins the meeting of a machine id and makes a native offer (`pine-control` + `pine-bulk`), as the web client does. */
 export function join(service: string, id: string): Browser {
 	const ws = new WebSocket(`${service.replace(/^http/, "ws")}/meet/join?id=${id}`);
 	const early: string[] = [];
@@ -134,25 +143,25 @@ export function join(service: string, id: string): Browser {
 	const opened = new Promise<Peer>((resolve, reject) => {
 		ws.addEventListener("message", (e) => {
 			if (JSON.parse(String(e.data)).t !== "ready") return;
-			peer = offer({ ice: [], send });
+			peer = offerNative({ ice: [], send });
 			resolve(peer);
 		});
 		closed.then((code) => reject(new Error(`the meeting closed with ${code}`)));
 	});
 	opened.catch(() => {});
-	const channel = opened.then((p) => p.channel);
-	channel.catch(() => {});
-	// A meeting that ends before the channel opened ends the attempt: nobody answers it any more.
-	// Once it is open, the meeting has done its part and the browser ends it.
+	const native = opened.then((p) => p.native);
+	native.catch(() => {});
+	// A meeting that ends before the channels opened ends the attempt: nobody answers it any more.
+	// Once they are open, the meeting has done its part and the browser ends it.
 	let open = false;
-	channel.then(() => ((open = true), ws.close()), () => {});
+	native.then(() => ((open = true), ws.close()), () => {});
 	closed.then(() => !open && peer?.close());
 	return {
 		get peer() {
 			return peer!;
 		},
 		closed,
-		channel,
+		native,
 		received,
 		close() {
 			ws.close();
@@ -160,55 +169,6 @@ export function join(service: string, id: string): Browser {
 		},
 	};
 }
-
-/**
- * An SSH client over a stream, which accepts only the host key whose fingerprint is `id` (the
- * machine id a pairing link names), as the web client does. `offered` counts the times it got as
- * far as offering its key.
- */
-export function sshOver(stream: Duplex, id: string, privateKey: string, config: Partial<ConnectConfig> = {}) {
-	const client = new ssh2.Client();
-	const seen: string[] = [];
-	const ready = new Promise<Client>((resolve, reject) => {
-		client.once("ready", () => resolve(client));
-		client.once("error", reject);
-		client.once("close", () => reject(new Error("closed before it was ready")));
-	});
-	ready.catch(() => {});
-	let offered = 0;
-	const username = config.username ?? "pine";
-	client.connect({
-		sock: stream as any,
-		username,
-		privateKey,
-		readyTimeout: 10_000,
-		hostVerifier: (key: Buffer) => (seen.push(keyId(key)), keyId(key) === id),
-		authHandler: (_methods: unknown, _partial: unknown, next: (m: unknown) => void) => {
-			offered++;
-			next(offered === 1 ? { type: "publickey", username, key: privateKey } : false);
-		},
-		...config,
-	} as ConnectConfig);
-	return { client, ready, seen, offered: () => offered };
-}
-
-export const exec = (client: Client, command: string) =>
-	new Promise<ClientChannel>((resolve, reject) => client.exec(command, (err, channel) => (err ? reject(err) : resolve(channel))));
-
-/** The first line a channel writes. */
-export const firstLine = (channel: ClientChannel) =>
-	new Promise<string>((resolve, reject) => {
-		let text = "";
-		channel.on("data", (data: Buffer) => {
-			text += data.toString();
-			const end = text.indexOf("\n");
-			if (end >= 0) resolve(text.slice(0, end));
-		});
-		channel.once("close", () => reject(new Error(`closed after ${JSON.stringify(text)}`)));
-	});
-
-export const tunnel = (client: Client, host: string, port: number) =>
-	new Promise<ClientChannel>((resolve, reject) => client.forwardOut("127.0.0.1", 0, host, port, (err, channel) => (err ? reject(err) : resolve(channel))));
 
 /** Waits until `check` is true, a little at a time. */
 export async function until(check: () => boolean, what: string, ms = 5000) {

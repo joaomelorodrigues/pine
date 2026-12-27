@@ -66,7 +66,7 @@ Unused conversations are removed after `cleanup.conversationDays` (default `7`; 
 
 Clicking elements in the top and bottom bars opens the same pickers: tabs, `+` (new tab), `×` (close tab), `▤ code` (code pane), agent name (agents + sub-tasks), conversation name (`/sessions`), folder/worktree, model, reasoning level, mode, `▸` fold lines, and `http(s)` links (opened in your browser, always printed in full). Lists filter as you type (`enter`/click picks, `esc` closes). Dragging selects text through the UI; hold Option (Terminal, iTerm) or Shift (most others) for native terminal selection.
 
-Bottom bar figures (hidden right-to-left on narrow terminals, keeping mode and `outside content` longest):
+Bottom bar figures (hidden right-to-left on narrow terminals, keeping mode longest):
 
 | Indicator | Meaning |
 |---|---|
@@ -74,7 +74,6 @@ Bottom bar figures (hidden right-to-left on narrow terminals, keeping mode and `
 | `$<amount>` | Reported session cost when supplied by the model or ACP program |
 | `cache <n>%` | Share of the last request served from prompt cache (yellow < 50%) |
 | `↑ <n> t/s ↓ <n> t/s` | Prompt-processing and generation speed over the last task |
-| `outside content` | Yellow warning when the conversation has read outside content ([security.md](security.md)) |
 
 ## Commands
 
@@ -91,8 +90,8 @@ Type `/` to open autocomplete; keep typing to filter.
 | `/rename <name>` | Rename this conversation and tab (works while busy) |
 | `/branch [--worktree\|-w] [name]` | Branch from a chosen message (or all of the conversation when named); `--worktree` (`-w`) gives the branch its own worktree ([agents.md](agents.md#branching-a-conversation)) |
 | `/pin`, `/unpin` | Keep this conversation indefinitely, or allow age cleanup |
-| `/reset` | Start this conversation fresh and clear `outside content` |
-| `/untaint` | Clear this conversation's `outside content` mark without resetting its history |
+| `/reset` | Start this conversation fresh |
+| `/untaint` | Legacy compatibility no-op (owner conversations no longer taint on outside content; [security.md](security.md)) |
 | `/undo`, `/redo` | Take back your last message and revert its file changes, or redo until you send a new message ([coding.md](coding.md#taking-a-message-back)) |
 | `/compact` | Queue compaction: summarises older history to free context. Shows an inline `⟲ … ▸ view summary` link once done; clicking opens the summary tab |
 | `/notify [on\|off]` | Terminal bell + OSC 9 notification when done, failed, or waiting for approval in the background (on by default; Terminal.app rings only; agents with `notify: false` stay silent) |
@@ -162,8 +161,6 @@ Change mode via bottom-bar click, `shift+tab`, or `/mode` ([security.md](securit
 
 Switching mode in the TUI stores a **per-conversation override** in pine's KV store (not `agent.json`): `auto`, `safe`, and `manual` persist across restarts for that conversation; `bypass` and `plan` last until pine restarts; other conversations of the agent keep theirs. `/mode default` reverts to the agent's default in `agent.json`.
 
-If a `bypass` conversation reads outside content, the bar shows `bypass (paused)` and it falls back to `auto` behaviour (unless `security.bypassWhenTainted` is enabled). Selecting `bypass` in a tainted conversation offers a clean new conversation (recommended) or bypassing there anyway; `/untaint` clears the mark.
-
 ## Approvals
 
 Waiting approvals show the agent, tool, summary, and reason ([security.md](security.md)). Approvals time out after `security.approvalTimeout` (default `5m`) and count as denied. Requests in background tabs mark the tab `!` and show in the status line. With Telegram paired, approvals go there too and the first answer wins (except secret-input dialogs).
@@ -203,7 +200,7 @@ Plain approvals waiting simultaneously in one conversation group into one expand
 
 ## Questions, todos, tool calls, and thoughts
 
-- **Questions (`question` tool):** Rendered numbered (`Q1`) with numbered options (recommended first). No modal dialog and no timeout — answer with a normal message when ready. While one question with options is open, typing a bare digit (`2`) sends that option's label; anything else sends literally. With multiple open questions, reply in your own words (`Q1: sqlite`). Unavailable in untrusted runs, sub-agents, `delegate`, or one-off sessions.
+- **Questions (`question` tool):** Rendered numbered (`Q1`) with numbered options (recommended first, showing `[path]` when an option carries a local `media` file). No modal dialog and no timeout — answer with a normal message when ready. While one question with options is open, typing a bare option number (`2`, `10`) sends that option's label; anything else sends literally. With multiple open questions, reply in your own words (`Q1: sqlite`). Unavailable in untrusted runs, sub-agents, `delegate`, or one-off sessions.
 - **Todo list (`todo` tool):** Shows `✓` done, `◐` in progress, `☐` pending, plus `step X of Y` in the status line and up to 6 steps at the top of the code pane. Persists across restarts; cleared by `/reset` or if left unchanged across an owner reply.
 - **Tool calls:** Fold into one clickable summary line. Live display follows global `ui.toolCalls` (`compact`: summary only; `standard`, default: summary + last 6 calls; `extended`: all calls expanded); turns fold when finished unless manually opened. Sub-agents and delegated tasks show indented with `↳`; click or `/task <id>` to open a live read-only tab (`esc` stops only that task).
 - **Thoughts and speed:** Reasoning streams under `▸ thinking <n>s` (last 4 lines) and folds to `▸ thought for <n>s · ↑ <n> t/s ↓ <n> t/s` (click to expand/collapse; not kept across restarts). `↑` measures uncached prompt processing (hidden below 200 new tokens); `↓` measures generation speed.

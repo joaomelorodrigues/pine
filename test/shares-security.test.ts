@@ -560,14 +560,16 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 		assert.equal(profile.board, false);
 		assert.equal(profile.leaf, true);
 
-		const paths = guestShareInstructionPaths({ dir: "/home/.pine/agents/social", workspace: "/home/.pine/agents/social/workspace" });
+		const dir = path.join("home", ".pine", "agents", "social");
+		const workspace = path.join(dir, "workspace");
+		const paths = guestShareInstructionPaths({ dir, workspace });
 		assert.deepEqual(paths, [
-			"/home/.pine/agents/social/AGENTS.md",
-			"/home/.pine/agents/social/workspace/AGENTS.md",
-			"/home/.pine/agents/social/workspace/SOUL.md",
-			"/home/.pine/agents/social/workspace/TOOLS.md",
+			path.join(dir, "AGENTS.md"),
+			path.join(workspace, "AGENTS.md"),
+			path.join(workspace, "SOUL.md"),
+			path.join(workspace, "TOOLS.md"),
 		]);
-		for (const forbidden of ["USER.md", "MEMORY.md", "/home/.pine/AGENTS.md", "/home/.pine/TOOLS.md"]) {
+		for (const forbidden of ["USER.md", "MEMORY.md", path.join("home", ".pine", "AGENTS.md"), path.join("home", ".pine", "TOOLS.md")]) {
 			assert.ok(!paths.some((p) => p.endsWith(forbidden)), `guestShareInstructionPaths must never include ${forbidden}`);
 		}
 

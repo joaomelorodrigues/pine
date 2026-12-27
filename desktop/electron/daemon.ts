@@ -44,7 +44,23 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 			...(wait > 0 ? { signal: AbortSignal.timeout(wait) } : {}),
 		});
 		const type = res.headers.get("content-type") ?? "";
-		if (type.startsWith("application/json")) return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };
+		if (res.status === 204 || res.status === 205) {
+			void res.body?.cancel().catch(() => {});
+			return { ok: res.ok, status: res.status, data: {} };
+		}
+		if (/^application\/(?:[^;\s]+\+)?json(?:\s*;|$)/i.test(type.trim())) {
+			const text = await res.text();
+			if (!text.trim()) return { ok: res.ok, status: res.status, data: {} };
+			try {
+				return { ok: res.ok, status: res.status, data: JSON.parse(text) };
+			} catch (e) {
+				return {
+					ok: false,
+					status: res.ok ? 502 : res.status,
+					data: { error: `invalid JSON from pine (${e instanceof Error ? e.message : e})` },
+				};
+			}
+		}
 		// A picture: bytes and their kind.
 		return { ok: res.ok, status: res.status, data: { mime: type, base64: Buffer.from(await res.arrayBuffer()).toString("base64") } };
 	} catch (e) {
@@ -72,6 +88,7 @@ export const MEDIA = [
 export const DOWNLOAD = [
 	new RegExp(`^${AGENT_PATH}\\/view\\/download$`),
 	new RegExp(`^${AGENT_PATH}\\/design\\/export$`),
+	new RegExp(`^${AGENT_PATH}\\/export$`),
 	/^\/home\/download$/,
 ];
 
@@ -298,6 +315,7 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandl
 	};
 	const loop = async () => {
 		let down = 0;
+		let lastEventId: string | undefined;
 		while (!signal.aborted) {
 			const attempt = new AbortController();
 			const onOuterAbort = () => attempt.abort();
@@ -309,7 +327,9 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandl
 			};
 			try {
 				armIdle();
-				const res = await fetch(`${daemon.base}/events/stream?topic=%23`, { headers: { authorization: `Bearer ${daemon.token}` }, signal: attempt.signal });
+				const headers: Record<string, string> = { authorization: `Bearer ${daemon.token}` };
+				if (lastEventId !== undefined) headers["last-event-id"] = lastEventId;
+				const res = await fetch(`${daemon.base}/events/stream?topic=%23&ids=1`, { headers, signal: attempt.signal });
 				if (!res.ok || !res.body) {
 					void res.body?.cancel().catch(() => {});
 					throw new Error(`HTTP ${res.status}`);
@@ -327,9 +347,18 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandl
 					for (let i = buf.indexOf("\n\n", start); i >= 0; i = buf.indexOf("\n\n")) {
 						const block = buf.slice(0, i);
 						buf = buf.slice(i + 2);
-						if (!block.startsWith("data: ")) continue;
+						let dataLine: string | undefined;
+						for (const line of block.split("\n")) {
+							if (line.startsWith("id: ")) {
+								const id = line.slice(4).trim();
+								if (/^\d+$/.test(id)) lastEventId = id;
+							} else if (line.startsWith("data: ")) {
+								dataLine = line.slice(6);
+							}
+						}
+						if (dataLine === undefined) continue;
 						try {
-							batch.push(JSON.parse(block.slice(6)));
+							batch.push(JSON.parse(dataLine));
 							timer ??= setTimeout(flush, 12);
 						} catch {
 							// A malformed frame is skipped; the stream goes on.

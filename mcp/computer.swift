@@ -1070,17 +1070,29 @@ final class LiveWindowStream: NSObject, SCStreamOutput, SCStreamDelegate {
 	private let stateLock = NSLock()
 	private var active = false
 
-	func start(windowId wid: Int, file: String, edge: Double, fps: Int) -> (ok: Bool, w: Int, h: Int) {
+	private func writeJpeg(_ cg: CGImage, to path: String) {
+		let tmp = URL(fileURLWithPath: path + ".tmp")
+		let dst = URL(fileURLWithPath: path)
+		guard let dest = CGImageDestinationCreateWithURL(tmp as CFURL, "public.jpeg" as CFString, 1, nil) else { return }
+		CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: 0.72] as CFDictionary)
+		guard CGImageDestinationFinalize(dest) else {
+			try? FileManager.default.removeItem(at: tmp)
+			return
+		}
+		_ = rename(tmp.path, dst.path)
+	}
+
+	func start(windowId wid: Int, pid: pid_t, expected: CGRect?, file: String, edge: Double, fps: Int) -> (ok: Bool, wid: Int, w: Int, h: Int) {
 		stateLock.lock()
-		let same = active && self.windowId == CGWindowID(wid) && self.filePath == file && stream != nil
-		let curW = outW, curH = outH
+		let same = active && wid > 0 && self.windowId == CGWindowID(wid) && self.filePath == file && stream != nil
+		let curW = outW, curH = outH, curWid = Int(self.windowId)
 		stateLock.unlock()
-		if same { return (true, curW, curH) }
+		if same { return (true, curWid, curW, curH) }
 		stop()
 
 		var shareDone = false
 		var shareContent: SCShareableContent?
-		SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, _ in
+		SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { content, _ in
 			shareContent = content
 			shareDone = true
 		}
@@ -1088,8 +1100,14 @@ final class LiveWindowStream: NSObject, SCStreamOutput, SCStreamDelegate {
 		while !shareDone && Date() < shareDeadline {
 			RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.005))
 		}
-		guard let scWin = shareContent?.windows.first(where: { $0.windowID == CGWindowID(wid) }) else {
-			return (false, 0, 0)
+		let pidWins = (shareContent?.windows ?? []).filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.width > 1 && $0.frame.height > 1 }
+		let scWin = (wid > 0 ? shareContent?.windows.first(where: { $0.windowID == CGWindowID(wid) }) : nil)
+			?? (expected != nil ? pidWins.first(where: { abs($0.frame.minX - expected!.minX) <= 4 && abs($0.frame.minY - expected!.minY) <= 4 && abs($0.frame.width - expected!.width) <= 4 && abs($0.frame.height - expected!.height) <= 4 }) : nil)
+			?? pidWins.first(where: { $0.isOnScreen && !($0.title ?? "").isEmpty })
+			?? pidWins.first(where: { $0.isOnScreen })
+			?? pidWins.first
+		guard let scWin = scWin else {
+			return (false, 0, 0, 0)
 		}
 
 		let scale = backingScale(for: scWin.frame)
@@ -1110,16 +1128,32 @@ final class LiveWindowStream: NSObject, SCStreamOutput, SCStreamDelegate {
 		cfg.ignoreShadowsSingleWindow = true
 		cfg.pixelFormat = kCVPixelFormatType_32BGRA
 
+		// Seed an immediate initial frame: SCStream on desktopIndependentWindow is damage-driven
+		// and may not deliver a sample buffer until the background window repaints.
+		var initDone = false
+		var initImg: CGImage?
+		SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) { cg, _ in
+			initImg = cg
+			initDone = true
+		}
+		let initDeadline = Date().addingTimeInterval(1.5)
+		while !initDone && Date() < initDeadline {
+			RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.005))
+		}
+		if let cg = initImg {
+			writeJpeg(cg, to: file)
+		}
+
 		let s = SCStream(filter: filter, configuration: cfg, delegate: self)
 		do {
 			try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
 		} catch {
-			return (false, 0, 0)
+			return (initImg != nil, Int(scWin.windowID), w, h)
 		}
 
 		stateLock.lock()
 		self.stream = s
-		self.windowId = CGWindowID(wid)
+		self.windowId = scWin.windowID
 		self.filePath = file
 		self.outW = w
 		self.outH = h
@@ -1138,9 +1172,9 @@ final class LiveWindowStream: NSObject, SCStreamOutput, SCStreamDelegate {
 		}
 		if !started || startErr != nil {
 			stop()
-			return (false, 0, 0)
+			return (initImg != nil, Int(scWin.windowID), w, h)
 		}
-		return (true, w, h)
+		return (true, Int(scWin.windowID), w, h)
 	}
 
 	func stop() {
@@ -1170,16 +1204,7 @@ final class LiveWindowStream: NSObject, SCStreamOutput, SCStreamDelegate {
 		let ci = CIImage(cvPixelBuffer: pb)
 		let rect = CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb))
 		guard let cg = ciContext.createCGImage(ci, from: rect) else { return }
-
-		let tmp = URL(fileURLWithPath: path + ".tmp")
-		let dst = URL(fileURLWithPath: path)
-		guard let dest = CGImageDestinationCreateWithURL(tmp as CFURL, "public.jpeg" as CFString, 1, nil) else { return }
-		CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: 0.72] as CFDictionary)
-		guard CGImageDestinationFinalize(dest) else {
-			try? FileManager.default.removeItem(at: tmp)
-			return
-		}
-		_ = rename(tmp.path, dst.path)
+		writeJpeg(cg, to: path)
 	}
 
 	func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -2362,25 +2387,29 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 				target = all.first(where: { (copy($0, "AXMain") as? Bool) == true && (copy($0, "AXMinimized") as? Bool) != true })
 					?? all.first(where: { (copy($0, "AXMinimized") as? Bool) != true })
 			}
-			guard let w = target, let f = frame(w), f.width > 1, f.height > 1, let wid = windowNumber(pid: pid, at: f) else {
-				return ["streaming": false]
-			}
+			let f = target.flatMap { frame($0) }
+			let wid = (f != nil && f!.width > 1 && f!.height > 1 ? windowNumber(pid: pid, at: f!) : nil) ?? 0
 			let edge = (p["edge"] as? NSNumber)?.doubleValue ?? 960
 			let fps = (p["fps"] as? NSNumber)?.intValue ?? 4
-			let res = getLiveStream().start(windowId: wid, file: file, edge: edge, fps: fps)
+			let res = getLiveStream().start(windowId: wid, pid: pid, expected: f, file: file, edge: edge, fps: fps)
 			guard res.ok else { return ["streaming": false] }
-			return [
+			var out: [String: Any] = [
 				"streaming": true,
-				"windowId": wid,
-				"ref": refFor(w),
-				"title": (copy(w, "AXTitle") as? String) ?? "",
+				"windowId": res.wid,
 				"width": res.w,
 				"height": res.h,
-				"wx": Double(f.minX),
-				"wy": Double(f.minY),
-				"ww": Double(f.width),
-				"wh": Double(f.height),
 			]
+			if let w = target {
+				out["ref"] = refFor(w)
+				out["title"] = (copy(w, "AXTitle") as? String) ?? ""
+			}
+			if let f = f, f.width > 1, f.height > 1 {
+				out["wx"] = Double(f.minX)
+				out["wy"] = Double(f.minY)
+				out["ww"] = Double(f.width)
+				out["wh"] = Double(f.height)
+			}
+			return out
 		}
 		return ["streaming": false]
 

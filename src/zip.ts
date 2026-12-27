@@ -1,6 +1,8 @@
 import { once } from "node:events";
 import { constants as fsConstants } from "node:fs";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import path from "node:path";
 import zlib from "node:zlib";
 
 // Minimal ZIP archive writer on Node's built-in zlib, for downloading folders and multi-file
@@ -345,9 +347,216 @@ export async function writeZip(entries: ZipEntry[], emit: (chunk: Buffer) => Pro
 	await push(eocd);
 }
 
-/** Build a ZIP archive in memory (handy for tests). */
-export async function zipBuffer(entries: ZipEntry[]): Promise<Buffer> {
+/** Build a ZIP archive in memory (handy for tests and P2P bundle transfers). */
+export async function zipBuffer(entries: ZipEntry[], maxBytes = Number.POSITIVE_INFINITY): Promise<Buffer> {
 	const chunks: Buffer[] = [];
-	await writeZip(entries, (c) => void chunks.push(c));
+	let total = 0;
+	await writeZip(
+		entries,
+		(c) => {
+			total += c.length;
+			if (total > maxBytes) throw new Error(`zip archive exceeds ${maxBytes} byte limit`);
+			chunks.push(c);
+		},
+		undefined,
+		maxBytes,
+	);
 	return Buffer.concat(chunks);
+}
+
+export interface ReadZipEntry {
+	name: string;
+	dir: boolean;
+	data: Buffer;
+}
+
+export interface ReadZipLimits {
+	maxArchiveBytes?: number;
+	maxEntries?: number;
+	maxEntryBytes?: number;
+	maxTotalBytes?: number;
+}
+
+const DEFAULT_READ_ZIP_LIMITS: Required<ReadZipLimits> = {
+	maxArchiveBytes: 10 * 1024 * 1024,
+	maxEntries: 500,
+	maxEntryBytes: 10 * 1024 * 1024,
+	maxTotalBytes: 25 * 1024 * 1024,
+};
+
+/**
+ * Pure-TS ZIP reader on Node's built-in `zlib` with strict security guards:
+ * - Rejects encrypted entries, unsupported compression methods, symlinks, zip-slip paths, and duplicate names
+ * - Enforces archive byte cap, entry count cap, per-entry uncompressed cap, and total uncompressed cap
+ * - Verifies CRC-32 checksums on every extracted entry
+ */
+export function readZipEntries(buf: Buffer, limits: ReadZipLimits = {}): ReadZipEntry[] {
+	const cfg: Required<ReadZipLimits> = { ...DEFAULT_READ_ZIP_LIMITS, ...limits };
+	if (buf.length > cfg.maxArchiveBytes) {
+		throw new Error(`zip archive exceeds ${cfg.maxArchiveBytes} byte limit`);
+	}
+	if (buf.length < 22) throw new Error("invalid zip archive: truncated");
+
+	// Locate End of Central Directory record (searching backward within max comment window).
+	const minEocd = Math.max(0, buf.length - 65_557);
+	let eocdOff = -1;
+	for (let i = buf.length - 22; i >= minEocd; i--) {
+		if (buf.readUInt32LE(i) === 0x06054b50) {
+			const commentLen = buf.readUInt16LE(i + 20);
+			if (i + 22 + commentLen === buf.length) {
+				eocdOff = i;
+				break;
+			}
+		}
+	}
+	if (eocdOff < 0) throw new Error("invalid zip archive: missing end of central directory");
+
+	const entryCount = buf.readUInt16LE(eocdOff + 10);
+	const cdSize = buf.readUInt32LE(eocdOff + 12);
+	const cdOffset = buf.readUInt32LE(eocdOff + 16);
+	if (entryCount === 0xffff || cdSize === ZIP64_LIMIT || cdOffset === ZIP64_LIMIT) {
+		throw new Error("zip64 archives are not supported for P2P agent bundles");
+	}
+	if (entryCount > cfg.maxEntries) {
+		throw new Error(`zip archive exceeds ${cfg.maxEntries} entry limit`);
+	}
+	if (cdOffset + cdSize > eocdOff) {
+		throw new Error("invalid zip archive: central directory out of bounds");
+	}
+
+	const entries: ReadZipEntry[] = [];
+	const seen = new Set<string>();
+	let totalUncompressed = 0;
+	let pos = cdOffset;
+	const cdEnd = cdOffset + cdSize;
+
+	for (let i = 0; i < entryCount; i++) {
+		if (pos + 46 > cdEnd || buf.readUInt32LE(pos) !== 0x02014b50) {
+			throw new Error("invalid zip archive: corrupt central directory header");
+		}
+		const versionMadeBy = buf.readUInt16LE(pos + 4);
+		const flags = buf.readUInt16LE(pos + 8);
+		const method = buf.readUInt16LE(pos + 10);
+		const expectedCrc = buf.readUInt32LE(pos + 16);
+		const compSize = buf.readUInt32LE(pos + 20);
+		const uncompSize = buf.readUInt32LE(pos + 24);
+		const nameLen = buf.readUInt16LE(pos + 28);
+		const extraLen = buf.readUInt16LE(pos + 30);
+		const commentLen = buf.readUInt16LE(pos + 32);
+		const extAttr = buf.readUInt32LE(pos + 38);
+		const localOffset = buf.readUInt32LE(pos + 42);
+
+		if (flags & 0x0001) throw new Error("encrypted zip entries are not allowed");
+		if (pos + 46 + nameLen + extraLen + commentLen > cdEnd) {
+			throw new Error("invalid zip archive: truncated central directory entry");
+		}
+		const rawName = buf.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
+		pos += 46 + nameLen + extraLen + commentLen;
+
+		// Reject POSIX symlinks (mode 0120000 in upper 16 bits of external attributes).
+		const hostOs = versionMadeBy >> 8;
+		const unixMode = (extAttr >>> 16) & 0o170000;
+		if ((hostOs === 3 || hostOs === 19 || unixMode !== 0) && unixMode === 0o120000) {
+			throw new Error(`symlink entry not allowed in zip: ${rawName}`);
+		}
+
+		const isDir = rawName.endsWith("/") || unixMode === 0o040000;
+		const safeName = cleanZipName(rawName, isDir);
+		const dedupeKey = safeName.replace(/\/$/, "");
+		if (seen.has(dedupeKey)) {
+			throw new Error(`duplicate zip entry: ${safeName}`);
+		}
+		seen.add(dedupeKey);
+
+		if (uncompSize > cfg.maxEntryBytes) {
+			throw new Error(`zip entry "${safeName}" exceeds ${cfg.maxEntryBytes} byte limit`);
+		}
+		totalUncompressed += uncompSize;
+		if (totalUncompressed > cfg.maxTotalBytes) {
+			throw new Error(`zip archive uncompressed size exceeds ${cfg.maxTotalBytes} byte limit`);
+		}
+
+		if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) {
+			throw new Error(`invalid zip archive: corrupt local header for ${safeName}`);
+		}
+		const lNameLen = buf.readUInt16LE(localOffset + 26);
+		const lExtraLen = buf.readUInt16LE(localOffset + 28);
+		const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+		const dataEnd = dataStart + compSize;
+		if (dataEnd > buf.length) {
+			throw new Error(`invalid zip archive: truncated entry data for ${safeName}`);
+		}
+
+		if (isDir) {
+			entries.push({ name: safeName, dir: true, data: Buffer.alloc(0) });
+			continue;
+		}
+
+		const compressed = buf.subarray(dataStart, dataEnd);
+		let data: Buffer;
+		if (method === 0) {
+			data = Buffer.from(compressed);
+		} else if (method === 8) {
+			data = zlib.inflateRawSync(compressed, { maxOutputLength: cfg.maxEntryBytes });
+		} else {
+			throw new Error(`unsupported zip compression method ${method} for ${safeName}`);
+		}
+
+		if (data.length !== uncompSize) {
+			throw new Error(`zip entry size mismatch for ${safeName}`);
+		}
+		if (data.length > cfg.maxEntryBytes) {
+			throw new Error(`zip entry "${safeName}" exceeds ${cfg.maxEntryBytes} byte limit`);
+		}
+		const actualCrc = zlib.crc32(data) >>> 0;
+		if (actualCrc !== expectedCrc) {
+			throw new Error(`zip CRC mismatch for ${safeName}`);
+		}
+
+		entries.push({ name: safeName, dir: false, data });
+	}
+
+	return entries;
+}
+
+/**
+ * Extract a validated ZIP buffer into `destDir` with strict path confinement and no symlinks.
+ * Strips a single common top-level wrapper folder when every entry shares it (standard `.pine-agent.zip` layout).
+ */
+export function extractZipToDir(buf: Buffer, destDir: string, limits?: ReadZipLimits): { rootDir: string; files: string[] } {
+	const entries = readZipEntries(buf, limits);
+	fsSync.mkdirSync(destDir, { recursive: true, mode: 0o700 });
+	const destReal = fsSync.realpathSync(destDir);
+
+	// Detect if every entry sits under a single common top-level folder (e.g. `agent-name/...`).
+	const nonEmpty = entries.map((e) => e.name.replace(/\/$/, "")).filter(Boolean);
+	const topSegments = new Set(nonEmpty.map((n) => n.split("/")[0]));
+	const stripPrefix =
+		topSegments.size === 1 && nonEmpty.every((n) => n.includes("/") || entries.find((e) => e.name === `${n}/`)?.dir)
+			? `${[...topSegments][0]}/`
+			: "";
+
+	const files: string[] = [];
+	for (const entry of entries) {
+		let rel = entry.name;
+		if (stripPrefix) {
+			if (rel === stripPrefix) continue;
+			if (!rel.startsWith(stripPrefix)) continue;
+			rel = rel.slice(stripPrefix.length);
+		}
+		if (!rel) continue;
+		const clean = cleanZipName(rel, entry.dir).replace(/\/$/, "");
+		const target = path.resolve(destReal, clean);
+		if (target !== destReal && !target.startsWith(destReal + path.sep)) {
+			throw new Error(`zip entry escapes target directory: ${entry.name}`);
+		}
+		if (entry.dir) {
+			fsSync.mkdirSync(target, { recursive: true, mode: 0o700 });
+		} else {
+			fsSync.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+			fsSync.writeFileSync(target, entry.data, { mode: 0o600 });
+			files.push(clean);
+		}
+	}
+	return { rootDir: destReal, files };
 }

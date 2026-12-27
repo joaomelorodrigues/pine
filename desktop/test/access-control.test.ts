@@ -6,13 +6,13 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { type AccessControl, type AccessPrefs, type AccessState, type Announcement, createAccessControl, type Host, readAccessPrefs, relayAddress } from "../electron/access/control.ts";
+import { type AccessControl, type AccessPrefs, type AccessState, type Announcement, createAccessControl, type Host, readAccessPrefs, relayAddress } from "../../src/access/control.ts";
 import { OFFICIAL_SERVICE } from "../src/machines.ts";
-import type { AccessHostOptions, Cipher } from "../electron/access/host.ts";
-import { type RelayServer, type RelayTry, tryRelay } from "../electron/access/peer.ts";
+import type { AccessHostOptions, Cipher } from "../../src/access/host.ts";
+import { type RelayServer, type RelayTry, tryRelay } from "../../src/access/peer.ts";
 import { silentUdpPort, startTurn, TURN_PASSWORD, TURN_USER } from "./support/turn.ts";
-import { startStandIn } from "../electron/access/stand-in.ts";
-import type { Device } from "../electron/access/store.ts";
+import { startStandIn } from "./support/stand-in.ts";
+import type { Device } from "../../src/access/store.ts";
 
 const folders: string[] = [];
 const controls: AccessControl[] = [];

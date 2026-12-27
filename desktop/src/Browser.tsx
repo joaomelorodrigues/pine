@@ -3,7 +3,7 @@
 // page that the daemon hands over again and again, and what is done in the picture (a click, the
 // wheel, keys, an address) goes back to it through the daemon. Nothing of a web page is loaded
 // into this window: the picture is drawn, and its address and title are text.
-import { ChevronLeftIcon, ChevronRightIcon, CrosshairIcon, EyeIcon, MapPinIcon, PlusIcon, RotateCwIcon, ShieldIcon, XIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, CrosshairIcon, EyeIcon, MapPinIcon, PlusIcon, RotateCwIcon, ShieldIcon, Volume2Icon, VolumeXIcon, XIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,7 +14,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type BrowserState, media } from "./api.ts";
 import type { DesignSelection } from "../../src/design.ts";
 import { bridge } from "./bridge.ts";
-import { store, type Tab, useModel } from "./model.ts";
+import { BROWSER_AUDIO, store, type Tab, useModel } from "./model.ts";
 import { errText, macKeys } from "./text.ts";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -45,6 +45,7 @@ function keyOf(e: React.KeyboardEvent): string | undefined {
 
 export function BrowserView({ tab }: { tab: Tab }) {
 	useModel(tab);
+	useModel(BROWSER_AUDIO);
 	const canvas = useRef<HTMLCanvasElement>(null);
 	const line = useRef<HTMLInputElement>(null);
 	const [state, setState] = useState<BrowserState>();
@@ -75,6 +76,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	/** The browser is the app's own, and this bridge lays its page over the panel: the page itself is there, not pictures. */
 	const inApp = tab.kind !== "peer-chat" && state?.open && state.room && bridge?.browserShow && !noPage && !inspecting ? state.room : undefined;
 	const hosted = Boolean(state?.room);
+	const roomAudio = tab.kind !== "peer-chat" ? store.browserRoomAudio(state?.room) : undefined;
 
 	const front = state?.tabs[state.current];
 	const tabList = useTabStrip(state?.current, true);
@@ -391,11 +393,34 @@ export function BrowserView({ tab }: { tab: Tab }) {
 								<TabsList ref={tabList} variant="line">
 									{state.tabs.map((t, i) => {
 										const title = t.title || (t.url === "about:blank" ? "New tab" : t.url);
+										const tabAudio = roomAudio?.tabs[i];
+										const showAudio = Boolean(state.room && tabAudio && (tabAudio.audible || tabAudio.muted));
 										return (
 											<div key={i} className="group/tab flex h-full min-w-15 flex-initial basis-44 items-center" title={t.url}>
 												<TabsTrigger value={i} className="min-w-0 justify-start">
 													<span className="min-w-0 flex-1 truncate text-left">{title}</span>
 												</TabsTrigger>
+												{showAudio && tabAudio ? (
+													<HoverTooltip>
+														<TooltipTrigger
+															render={
+																<Button
+																	variant="ghost"
+																	size="icon-xs"
+																	data-action="mute-tab"
+																	data-muted={tabAudio.muted || undefined}
+																	aria-label={tabAudio.muted ? `Unmute tab: ${title}` : `Mute tab: ${title}`}
+																	aria-pressed={tabAudio.muted}
+																	className={cn(tabAudio.muted ? "text-muted-foreground" : "text-info hover:text-info")}
+																	onClick={() => void store.setBrowserMuted(state.room!, !tabAudio.muted, i)}
+																/>
+															}
+														>
+															{tabAudio.muted ? <VolumeXIcon /> : <Volume2Icon />}
+														</TooltipTrigger>
+														<TooltipContent>{tabAudio.muted ? "Unmute tab" : "Mute tab"}</TooltipContent>
+													</HoverTooltip>
+												) : null}
 												<Button
 													variant="ghost"
 													size="icon-xs"
@@ -696,7 +721,8 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 			let wait = 0;
 			if (el) {
 				const r = el.getBoundingClientRect();
-				const box = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+				const snap = (n: number) => Math.round(n * 100) / 100;
+				const box = { x: snap(r.left), y: snap(r.top), width: snap(r.width), height: snap(r.height) };
 				const fs = fullscreenCovering(el);
 				const away = fs || box.width < 1 || box.height < 1 || covered(el, r);
 				const now = away ? "away" : `${index} ${box.x} ${box.y} ${box.width} ${box.height}`;
@@ -747,7 +773,7 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 		};
 	}, [room, index]);
 	return (
-		<div ref={place} data-slot="browser-page" title={title} className="relative min-h-0 flex-1 bg-white" onMouseDown={() => void bridge?.browserFocus?.().catch(() => {})}>
+		<div ref={place} data-slot="browser-page" title={title} className="relative min-h-0 flex-1 bg-background" onMouseDown={() => void bridge?.browserFocus?.().catch(() => {})}>
 			{still ? <img src={still} alt="" className="absolute inset-0 size-full object-cover object-left-top" /> : !attached ? <BrowserSkeleton className="absolute inset-0" /> : null}
 		</div>
 	);

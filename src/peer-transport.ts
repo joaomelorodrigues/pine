@@ -4,7 +4,6 @@
 // - Bonjour LAN discovery (`_pine-peer._tcp`, pure JS `bonjour-service`, ADR 0005)
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
-import { createRequire } from "node:module";
 import { Duplex } from "node:stream";
 import { Bonjour } from "bonjour-service";
 import WebSocket from "ws";
@@ -13,84 +12,53 @@ import { BONJOUR_PEER_TYPE, normalizeMeetService } from "./peer-pairing.ts";
 import { PeerError, type PeerIdentity, signMeetProof } from "./peer-protocol.ts";
 import { remotePineScript, sshArgs, sshHost } from "./remote.ts";
 import { errText, type Logger } from "./util.ts";
+import {
+	acquireNdc,
+	closePeer,
+	deprioritizeOverlayCandidate,
+	deprioritizeOverlaySdp,
+	DRAIN_POLL_MS,
+	HIGH,
+	isOverlayHostCandidate,
+	loadDatachannel,
+	LOW,
+	nextPeerId,
+	OVERLAY_DELAY_MS,
+	PEER_MTU,
+	PIECE,
+	releaseNdc,
+	webrtcAvailable,
+	webrtcReason,
+} from "./webrtc.ts";
+
+export { webrtcAvailable, webrtcReason };
 
 export type Signal =
 	| { sdp: { type: string; sdp: string } }
 	| { ice: { candidate: string; sdpMid: string | null; sdpMLineIndex: number | null } };
 
 const CHANNEL_LABEL = "pine-peer";
-const PIECE = 16 * 1024;
-const HIGH = 1024 * 1024;
-const LOW = 256 * 1024;
 const DEFAULT_STUN = ["stun:stun.cloudflare.com:3478"];
 const CONNECT_TIMEOUT_MS = 20_000;
-
-type NdcModule = typeof import("node-datachannel");
-let ndcCached: NdcModule | null | undefined;
-let ndcError: string | undefined;
-let ndcLive = 0;
-let ndcCount = 0;
-let ndcCleanupTimer: NodeJS.Immediate | undefined;
-
-/** Dynamically load `node-datachannel` from optionalDependencies. Returns undefined if unavailable. */
-function loadDatachannel(): NdcModule | undefined {
-	if (ndcCached !== undefined) return ndcCached ?? undefined;
-	try {
-		ndcCached = createRequire(import.meta.url)("node-datachannel") as NdcModule;
-		return ndcCached;
-	} catch (err) {
-		ndcCached = null;
-		ndcError = errText(err);
-		return undefined;
-	}
-}
-
-export function webrtcAvailable(): boolean {
-	return loadDatachannel() !== undefined;
-}
-
-export function webrtcReason(): string | undefined {
-	loadDatachannel();
-	return ndcError;
-}
-
-function acquireNdc() {
-	if (ndcCleanupTimer) {
-		clearImmediate(ndcCleanupTimer);
-		ndcCleanupTimer = undefined;
-	}
-	ndcLive++;
-}
-
-function releaseNdc(ndc: NdcModule) {
-	ndcLive = Math.max(0, ndcLive - 1);
-	if (ndcCleanupTimer) clearImmediate(ndcCleanupTimer);
-	ndcCleanupTimer = setImmediate(() => {
-		ndcCleanupTimer = undefined;
-		if (ndcLive === 0) {
-			try {
-				ndc.cleanup();
-			} catch {}
-		}
-	});
-	ndcCleanupTimer.unref?.();
-}
 
 /** Wrap an open node-datachannel DataChannel into a backpressure-aware Node Duplex byte stream. */
 function wrapDataChannel(pc: PeerConnection, dc: DataChannel, onClose: () => void): Duplex {
 	let resumeWrite: (() => void) | undefined;
+	let drainPoll: ReturnType<typeof setInterval> | undefined;
 	let closed = false;
+	const clearPoll = () => {
+		if (drainPoll) {
+			clearInterval(drainPoll);
+			drainPoll = undefined;
+		}
+	};
 	const endBoth = () => {
 		if (closed) return;
 		closed = true;
+		clearPoll();
 		resumeWrite?.();
 		resumeWrite = undefined;
-		try {
-			dc.close();
-		} catch {}
-		try {
-			pc.close();
-		} catch {}
+		closePeer(pc, [dc]);
 		onClose();
 	};
 
@@ -106,6 +74,17 @@ function wrapDataChannel(pc: PeerConnection, dc: DataChannel, onClose: () => voi
 						if (closed || !dc.isOpen()) return cb(new PeerError("offline", "peer data channel closed"));
 						if (dc.bufferedAmount() > HIGH) {
 							resumeWrite = pump;
+							if (!drainPoll) {
+								drainPoll = setInterval(() => {
+									if (closed || dc.bufferedAmount() <= LOW) {
+										clearPoll();
+										const fn = resumeWrite;
+										resumeWrite = undefined;
+										fn?.();
+									}
+								}, DRAIN_POLL_MS);
+								drainPoll.unref?.();
+							}
 							return;
 						}
 						const slice = buf.subarray(offset, Math.min(buf.length, offset + PIECE));
@@ -127,6 +106,7 @@ function wrapDataChannel(pc: PeerConnection, dc: DataChannel, onClose: () => voi
 
 	dc.setBufferedAmountLowThreshold(LOW);
 	dc.onBufferedAmountLow(() => {
+		clearPoll();
 		const fn = resumeWrite;
 		resumeWrite = undefined;
 		fn?.();
@@ -176,8 +156,8 @@ function createRtcPair(
 	timeoutMs = CONNECT_TIMEOUT_MS,
 ): { signal(d: Signal): void; stream: Promise<Duplex>; close(): void } {
 	const ndc = loadDatachannel();
-	if (!ndc) throw new PeerError("offline", `WebRTC is unavailable on this system (${ndcError || "node-datachannel missing"})`);
-	acquireNdc();
+	if (!ndc) throw new PeerError("offline", `WebRTC is unavailable on this system (${webrtcReason() || "node-datachannel missing"})`);
+	acquireNdc(ndc);
 	let released = false;
 	const doneRelease = () => {
 		if (released) return;
@@ -185,8 +165,14 @@ function createRtcPair(
 		releaseNdc(ndc);
 	};
 
-	const pc = new ndc.PeerConnection(`pine-peer-${++ndcCount}`, { iceServers });
+	const pc = new ndc.PeerConnection(nextPeerId("pine-peer"), { iceServers, mtu: PEER_MTU });
 	const queuedIce: Array<{ candidate: string; sdpMid: string | null }> = [];
+	const overlayTimers = new Set<ReturnType<typeof setTimeout>>();
+	let overlayDeadline = Date.now() + OVERLAY_DELAY_MS;
+	const clearOverlayTimers = () => {
+		for (const t of overlayTimers) clearTimeout(t);
+		overlayTimers.clear();
+	};
 	let remoteDescSet = false;
 	let settled = false;
 	let resolveStream!: (s: Duplex) => void;
@@ -199,6 +185,7 @@ function createRtcPair(
 	const timer = setTimeout(() => {
 		if (settled) return;
 		settled = true;
+		clearOverlayTimers();
 		try {
 			pc.close();
 		} catch {}
@@ -211,12 +198,14 @@ function createRtcPair(
 		if (settled) return;
 		settled = true;
 		clearTimeout(timer);
+		clearOverlayTimers();
 		resolveStream(wrapDataChannel(pc, dc, doneRelease));
 	};
 	const fail = (err: Error) => {
 		if (settled) return;
 		settled = true;
 		clearTimeout(timer);
+		clearOverlayTimers();
 		try {
 			pc.close();
 		} catch {}
@@ -225,10 +214,25 @@ function createRtcPair(
 	};
 
 	pc.onLocalDescription((sdp, type) => {
-		sendSignal({ sdp: { type, sdp } });
+		sendSignal({ sdp: { type, sdp: deprioritizeOverlaySdp(sdp) } });
 	});
 	pc.onLocalCandidate((candidate, sdpMid) => {
-		if (candidate) sendSignal({ ice: { candidate, sdpMid: sdpMid || "0", sdpMLineIndex: 0 } });
+		if (!candidate) return;
+		const clean = deprioritizeOverlayCandidate(candidate);
+		const send = () => !settled && sendSignal({ ice: { candidate: clean, sdpMid: sdpMid || "0", sdpMLineIndex: 0 } });
+		if (isOverlayHostCandidate(candidate)) {
+			const wait = overlayDeadline - Date.now();
+			if (wait <= 0) send();
+			else {
+				const t = setTimeout(() => {
+					overlayTimers.delete(t);
+					send();
+				}, wait);
+				overlayTimers.add(t);
+			}
+		} else {
+			send();
+		}
 	});
 	pc.onStateChange((state) => {
 		if (!settled && (state === "failed" || state === "closed")) {
@@ -256,11 +260,12 @@ function createRtcPair(
 		signal(d: Signal) {
 			try {
 				if ("sdp" in d && d.sdp) {
-					pc.setRemoteDescription(d.sdp.sdp, d.sdp.type as any);
+					overlayDeadline = Math.max(overlayDeadline, Date.now() + OVERLAY_DELAY_MS);
+					pc.setRemoteDescription(deprioritizeOverlaySdp(d.sdp.sdp), d.sdp.type as any);
 					remoteDescSet = true;
 					for (const c of queuedIce.splice(0)) {
 						try {
-							pc.addRemoteCandidate(c.candidate, c.sdpMid || "0");
+							pc.addRemoteCandidate(deprioritizeOverlayCandidate(c.candidate), c.sdpMid || "0");
 						} catch {}
 					}
 				} else if ("ice" in d && d.ice?.candidate) {

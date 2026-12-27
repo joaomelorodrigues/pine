@@ -5,174 +5,38 @@
 // the app's main process hands it the keychain as the cipher, its notifications, the login item
 // and the daemon of this computer.
 import path from "node:path";
-import { computerWord, OFFICIAL_SERVICE, testServiceOf } from "../../src/machines.ts";
-import { ACCESS_FILE, type AccessHost, type AccessHostOptions, type Cipher, fileVault, type HostStatus, startAccessHost } from "./host.ts";
-import { createPairing, type Pairing, PAIRING_ID, type PairingRequest } from "./pairing.ts";
+import {
+	ACCESS_FILE,
+	type AccessChange,
+	type AccessDevice,
+	type AccessPrefs,
+	type AccessProblem,
+	type AccessRelay,
+	type AccessState,
+	CREDENTIAL_LENGTH,
+	type PairingRequest,
+	readAccessPrefs,
+	relayAddress,
+	relayUser,
+	serviceAddress,
+} from "./prefs.ts";
+import { type AccessHost, type AccessHostOptions, type Cipher, fileVault, type HostStatus, startAccessHost } from "./host.ts";
+import type { NativeBackend } from "./native.ts";
+import { createPairing, type Pairing, PAIRING_ID } from "./pairing.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
-import net from "node:net";
 import { type PeerPath, type RelayServer, type RelayTry, tryRelay } from "./peer.ts";
 import { AccessStore, type Device } from "./store.ts";
 
-/**
- * The owner's choices, kept in the app's preferences. No `service`: the official one. `relay`: the
- * address and user name of the owner's relay (TURN) server; its password is never here, but in the
- * sealed file with the host key.
- */
-export interface AccessPrefs {
-	enabled: boolean;
-	/** Announced on the local network while browser access is on, so that a phone finds it (ADR 0005). Left out: on. */
-	visible?: boolean;
-	service?: string;
-	openAtLogin: boolean;
-	relay?: { address: string; username: string };
-	/**
-	 * "Test services": `pine://pair` from a preview of pine's web client (`testServiceOf`) may ask to
-	 * pair at that preview's service, once the owner confirmed it. For contributors. Left out: off.
-	 */
-	testServices?: boolean;
-}
+export { type AccessChange, type AccessDevice, type AccessPrefs, type AccessProblem, type AccessRelay, type AccessState, readAccessPrefs, relayAddress, serviceAddress };
 
-/** The longest address taken. */
-const ADDRESS_LENGTH = 200;
-/** The longest user name and password of a relay taken. */
-const CREDENTIAL_LENGTH = 200;
-
-const RELAY_FORM = "Write the relay's address as turn:host:port, for example turn:relay.example.com:3478. The user name and password go in their own fields.";
-
-/**
- * A relay server's address as the owner wrote it, checked: `turn:`, a host name or an IP address
- * (IPv6 in brackets), a port (3478 when none is written), and `?transport=udp` and nothing else.
- * TURN over TCP or TLS (`turns:`, `?transport=tcp`) is refused: the library pine connects with
- * (node-datachannel on libjuice) skips such a server without a word. The address as it is kept,
- * and what the library is handed.
- */
-export function relayAddress(value: string): { address: string; hostname: string; port: number } {
-	const text = value.trim();
-	const match = text.length <= ADDRESS_LENGTH ? /^(turns?):(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?(?:\?transport=(udp|tcp))?$/.exec(text) : null;
-	if (!match) throw new Error(RELAY_FORM);
-	const [, scheme, host, portText, transport] = match;
-	const hostname = host.startsWith("[") ? host.slice(1, -1) : host;
-	if (host.startsWith("[") && !net.isIPv6(hostname)) throw new Error(RELAY_FORM);
-	if (!host.startsWith("[") && (!/[A-Za-z0-9]/.test(hostname) || hostname.startsWith(".") || hostname.startsWith("-"))) throw new Error(RELAY_FORM);
-	const port = portText ? Number(portText) : 3478;
-	if (port < 1 || port > 65535) throw new Error(RELAY_FORM);
-	if (scheme === "turns" || transport === "tcp") throw new Error(`Browser access currently supports only turn: over UDP, not TCP or TLS. Write the relay's UDP address instead, for example turn:${host}:3478, without ?transport=tcp.`);
-	return { address: `turn:${host}:${port}${transport ? `?transport=${transport}` : ""}`, hostname, port };
-}
-
-/** A relay's user name as kept: plain text, short. */
-const relayUser = (value: unknown) => (typeof value === "string" ? value.replace(/[\p{Cc}\p{Cf}]/gu, "").trim().slice(0, CREDENTIAL_LENGTH) : "");
-
-/** A meeting service's address as the owner wrote it, checked: `http(s)`, a host, no name or password. Its origin. */
-export function serviceAddress(value: string): string {
-	const text = value.trim();
-	let url: URL;
-	try {
-		if (text.length > ADDRESS_LENGTH) throw new Error("too long");
-		url = new URL(text);
-	} catch {
-		throw new Error("Write the address of the service as it opens in a browser, starting with https://");
-	}
-	if ((url.protocol !== "https:" && url.protocol !== "http:") || !url.hostname || url.username || url.password) throw new Error("Write the address of the service as it opens in a browser, starting with https://");
-	return url.origin;
-}
-
-/** The preferences as prefs.json keeps them: what is not one of them is left out. Off by default. */
-export function readAccessPrefs(raw: unknown): AccessPrefs {
-	const said = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-	let service: string | undefined;
-	try {
-		service = typeof said.service === "string" && said.service ? serviceAddress(said.service) : undefined;
-	} catch {
-		// an address that is not one is not used
-	}
-	let relay: AccessPrefs["relay"];
-	const kept = said.relay && typeof said.relay === "object" ? (said.relay as Record<string, unknown>) : undefined;
-	try {
-		if (kept && typeof kept.address === "string") relay = { address: relayAddress(kept.address).address, username: relayUser(kept.username) };
-	} catch {
-		// nor a relay's
-	}
-	return { enabled: said.enabled === true, ...(said.visible === false ? { visible: false } : {}), service, openAtLogin: said.openAtLogin === true, ...(relay ? { relay } : {}), ...(said.testServices === true ? { testServices: true } : {}) };
-}
-
-/** A paired device as the page shows it. `connected`: it is connected now, by this kind of path (unknown while the path is being chosen). */
-export interface AccessDevice {
-	id: string;
-	name: string;
-	paired: string;
-	seen?: string;
-	connected?: { path?: PeerPath };
-}
-
-/**
- * Why browser access cannot be on: `keychain`, the system's keychain cannot encrypt the host key
- * here; `address`, no service address is known; `replaced`, another copy of this computer's key waits
- * at the service; `failed`, the host could not start (`message` says why).
- */
-export interface AccessProblem {
-	kind: "keychain" | "address" | "replaced" | "failed";
-	message: string;
-}
-
-/** What the page reads: the contract's state, and `problem` when there is one. */
-export interface AccessState {
-	enabled: boolean;
-	/** "Visible on this network": announced there while browser access is on, and codeless requests let in. */
-	visible: boolean;
-	/** Visibility is suspended after too many refusals, until then (an ISO date). */
-	paused?: string;
-	/** The address in use: the owner's, or the official one (empty while there is none). */
-	service: string;
-	/** This computer's machine id while the access host is running (used for daemon push binding). */
-	machineId?: string;
-	openAtLogin: boolean;
-	/** `off` while no host runs; `waiting` at the meeting service; `unreachable` otherwise (also while it first connects). */
-	status: "off" | "waiting" | "unreachable";
-	devices: AccessDevice[];
-	/** The open pairing: the link the QR code encodes, and when it stops working (an ISO date). */
-	pairing?: { link: string; expires: string };
-	/** The question to the owner: the device's name and the four digits its screen shows. */
-	request?: PairingRequest;
-	problem?: AccessProblem;
-	/** The owner's relay server: its address and user name, whether a password is kept (never the password), and what its last try found. */
-	relay?: AccessRelay;
-	/** "Test services" is on. Left out: off. */
-	testServices?: boolean;
-	/**
-	 * The test service of the pairing or question currently shown (`testPairing`), while it lasts
-	 * (not `service`, which stays the owner's). While it is there, Allow takes the four digits typed (`answer`).
-	 */
-	testService?: string;
-}
-
-/**
- * The relay as the page reads it. `check`: the try made when it was saved; `trying` while it runs,
- * `usable` when the relay gave this computer an address, `failed` otherwise, with the reason in
- * `message` for the owner and in `why` for a program (`refused`, `silent`, `unknown`, `unavailable`). A relay that failed is kept all the same.
- */
-export interface AccessRelay {
-	address: string;
-	username: string;
-	password: boolean;
-	check?: { result: "trying" | "usable" | "failed"; message: string; why?: RelayTry };
-}
-
-/**
- * A change the page asks for. `service`: an address, or empty for the official one. `relay`: an
- * address, a user name and a password; an empty address removes the relay and its password, and an
- * empty password keeps the one that is kept for the same address and user name, and forgets it for
- * another.
- */
-export interface AccessChange {
-	enabled?: boolean;
-	/** On: also ends a suspension after too many refusals. */
-	visible?: boolean;
-	service?: string;
-	openAtLogin?: boolean;
-	relay?: { address: string; username?: string; password?: string };
-	/** Turns "Test services" on or off. Off also drops a test pairing asked or under way. */
-	testServices?: boolean;
+const computerWord = (platform: string): "Mac" | "computer" => (platform === "darwin" ? "Mac" : "computer");
+export const OFFICIAL_SERVICE = "https://pine-main.drcmda.workers.dev";
+function testServiceOf(text: string): string | undefined {
+	const pr = /^https:\/\/pine-pr-([1-9][0-9]{0,6})\.drcmda\.workers\.dev$/.exec(text);
+	if (pr || text === "https://pine-next.drcmda.workers.dev") return text;
+	const local = /^http:\/\/(?:localhost|127\.0\.0\.1):([1-9][0-9]{0,4})$/.exec(text);
+	if (local && Number(local[1]) <= 65535) return text;
+	return undefined;
 }
 
 /**
@@ -195,8 +59,12 @@ export type Host = AccessHost & { opened?(link: string): void };
 export interface AccessControlOptions {
 	/** The app's data folder: the file of browser access lies there. */
 	folder: string;
-	/** The keychain's encryption, or undefined where it cannot be used. */
-	cipher: () => Cipher | undefined;
+	/** The keychain's encryption, or undefined where it cannot be used. Omit when `plain` is true (daemon mode, `0600` file). */
+	cipher?: () => Cipher | undefined;
+	/** When true (daemon mode), store `access.json` with mode `0600` directly without requiring an Electron keychain. */
+	plain?: boolean;
+	/** Optional custom native access backend (e.g. in-process `Bus` backend inside the Pine daemon). */
+	backend?: NativeBackend;
 	prefs: { read(): AccessPrefs; write(prefs: AccessPrefs): void };
 	/** The address used when the owner named none (`OFFICIAL_SERVICE`). */
 	official?: string;
@@ -288,8 +156,10 @@ const relayOf = (prefs: AccessPrefs): Omit<RelayServer, "password"> | undefined 
 
 export function createAccessControl(options: AccessControlOptions): AccessControl {
 	const official = options.official ?? OFFICIAL_SERVICE;
-	const file = path.join(options.folder, ACCESS_FILE.sealed);
+	const plain = options.plain === true;
+	const file = path.join(options.folder, plain ? ACCESS_FILE.plain : ACCESS_FILE.sealed);
 	const startHost = options.start ?? startAccessHost;
+	const getCipher = (): Cipher | undefined => (plain ? undefined : options.cipher?.());
 
 	let host: Host | undefined;
 	let pairing: Pairing | undefined;
@@ -362,15 +232,15 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 
 	/** What keeps browser access from being turned on, whatever the owner chose. */
 	const blocked = (prefs: AccessPrefs): AccessProblem | undefined => {
-		if (!options.cipher()) return { kind: "keychain", message: NO_KEYCHAIN };
+		if (!plain && !getCipher()) return { kind: "keychain", message: NO_KEYCHAIN };
 		if (!serviceOf(prefs)) return { kind: "address", message: NO_ADDRESS };
 		return undefined;
 	};
 
 	/** The kept devices while no host runs: read from the file when there is one; none is made. */
 	async function kept(): Promise<AccessStore | undefined> {
-		const cipher = options.cipher();
-		if (!cipher) return undefined;
+		const cipher = getCipher();
+		if (!plain && !cipher) return undefined;
 		const vault = fileVault(file, cipher);
 		// Read and decrypted once: the store opens on what was read, and still saves to the file.
 		const text = await vault.load();
@@ -422,8 +292,8 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 	 * host's own copy of the file is not written over. A file is made for it if there is none.
 	 */
 	async function keepPassword(password: string | undefined): Promise<void> {
-		const cipher = options.cipher();
-		if (!cipher) throw new Error(NO_KEYCHAIN);
+		const cipher = getCipher();
+		if (!plain && !cipher) throw new Error(NO_KEYCHAIN);
 		const store = password ? await AccessStore.open(fileVault(file, cipher)) : await kept();
 		await store?.setRelayPassword(password);
 	}
@@ -476,10 +346,11 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 		try {
 			host = await startHost({
 				service: serviceOf(prefs),
-				vault: fileVault(file, options.cipher()!),
+				vault: fileVault(file, getCipher()),
 				relay: relayOf(prefs),
 				daemon: options.daemon,
-				admit: ({ store, service, cut }) =>
+				...(options.backend ? { backend: options.backend } : {}),
+				pairing: ({ store, service, cut }) =>
 					(pairing = createPairing({
 						store,
 						service,
@@ -501,7 +372,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 							options.paired(device);
 							emit();
 						},
-					})).admit,
+					})).handler,
 				onStatus: (_status: HostStatus) => emit(),
 				report: () => emit(),
 			});
@@ -526,7 +397,8 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 				store: host.store,
 				relay: relayOf(prefs),
 				daemon: options.daemon,
-				admit: ({ store, service, cut }) =>
+				...(options.backend ? { backend: options.backend } : {}),
+				pairing: ({ store, service, cut }) =>
 					(testPairingObj = createPairing({
 						store,
 						service,
@@ -554,7 +426,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 							}
 							emit();
 						},
-					})).admit,
+					})).handler,
 				onStatus: () => emit(),
 				report: (event) => {
 					// A paired device connected on the test service: keep the test host alive.
@@ -661,7 +533,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 						delete prefs.relay;
 						password = { set: undefined };
 					}
-					if (!options.cipher()) throw new Error(NO_KEYCHAIN);
+					if (!plain && !getCipher()) throw new Error(NO_KEYCHAIN);
 				}
 				// Set every time it is asked: the owner may have taken the item out in the system's settings.
 				if (typeof change.openAtLogin === "boolean") {

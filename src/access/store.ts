@@ -1,9 +1,8 @@
-// What the access server keeps: this computer's SSH host key and the devices that were paired with it.
+// What the access server keeps: this computer's Ed25519 host key and the devices that were paired with it.
 // It is one JSON text handed to a vault the caller gives: the app's vault encrypts it with the
 // system's keychain and writes it into the app's own data folder; a test's keeps it in memory.
 // No Electron here, so that it runs under plain Node.
-import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
-import ssh2 from "ssh2";
+import { createHash, createPrivateKey, generateKeyPairSync, type KeyObject, randomBytes, sign as cryptoSign } from "node:crypto";
 
 /** Where the kept text lies. Encryption is the vault's business. */
 export interface Vault {
@@ -65,10 +64,8 @@ const uint32 = (n: number) => {
 };
 
 /**
- * A new Ed25519 key: the private key in OpenSSH's format, as ssh2 reads it, and the public key
- * blob. Made with Node's crypto and written out here, because ssh2's own generator drops a
- * leading zero byte of the public key (about one key in 128 comes out unreadable), and ssh2 does
- * not read Node's PKCS#8 export of an Ed25519 key.
+ * A new Ed25519 key: the private key in OpenSSH format (matching existing vaults) and its 51-byte
+ * `ssh-ed25519` public key blob.
  */
 export function newEd25519Key(): { private: string; public: Buffer } {
 	const jwk = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
@@ -92,19 +89,88 @@ function algorithmOf(blob: Buffer): string | undefined {
 	return blob.subarray(4, 4 + length).toString("latin1");
 }
 
+/** Parses an unencrypted OpenSSH `ssh-ed25519` private key into a Node `KeyObject` and its 51-byte SSH public blob. */
+export function parseOpenSshEd25519(pem: string): { privateKey: KeyObject; publicBlob: Buffer } {
+	const m = /-----BEGIN OPENSSH PRIVATE KEY-----([\s\S]+?)-----END OPENSSH PRIVATE KEY-----/.exec(pem);
+	if (!m) throw new Error("not an OpenSSH private key");
+	const buf = Buffer.from(m[1].replace(/\s+/g, ""), "base64");
+	const magic = "openssh-key-v1\0";
+	if (buf.length < magic.length || buf.subarray(0, magic.length).toString("latin1") !== magic) {
+		throw new Error("missing openssh-key-v1 header");
+	}
+	let at = magic.length;
+	const readU32 = (): number => {
+		if (at + 4 > buf.length) throw new Error("truncated OpenSSH key");
+		const v = buf.readUInt32BE(at);
+		at += 4;
+		return v;
+	};
+	const readStr = (): Buffer => {
+		const n = readU32();
+		if (at + n > buf.length) throw new Error("truncated OpenSSH string");
+		const out = buf.subarray(at, at + n);
+		at += n;
+		return out;
+	};
+	const cipher = readStr().toString("latin1");
+	const kdf = readStr().toString("latin1");
+	readStr(); // kdfoptions
+	if (cipher !== "none" || kdf !== "none") throw new Error("encrypted OpenSSH keys are not supported");
+	const numKeys = readU32();
+	if (numKeys < 1) throw new Error("no keys in OpenSSH key");
+	const publicBlob = Buffer.from(readStr());
+	const priv = readStr();
+
+	let pat = 0;
+	const pU32 = (): number => {
+		if (pat + 4 > priv.length) throw new Error("truncated private section");
+		const v = priv.readUInt32BE(pat);
+		pat += 4;
+		return v;
+	};
+	const pStr = (): Buffer => {
+		const n = pU32();
+		if (pat + n > priv.length) throw new Error("truncated private string");
+		const out = priv.subarray(pat, pat + n);
+		pat += n;
+		return out;
+	};
+	const c1 = pU32();
+	const c2 = pU32();
+	if (c1 !== c2) throw new Error("OpenSSH key checkint mismatch");
+	const algo = pStr().toString("latin1");
+	if (algo !== ED25519) throw new Error(`unsupported OpenSSH key type: ${algo}`);
+	const pub32 = pStr();
+	const priv64 = pStr();
+	if (pub32.length !== 32 || priv64.length !== 64 || !priv64.subarray(32, 64).equals(pub32)) {
+		throw new Error("invalid Ed25519 key material");
+	}
+	const seed = priv64.subarray(0, 32);
+	const privateKey = createPrivateKey({
+		key: { kty: "OKP", crv: "Ed25519", d: seed.toString("base64url"), x: pub32.toString("base64url") },
+		format: "jwk",
+	});
+	return { privateKey, publicBlob };
+}
+
 /** This computer's host key and its paired devices, read once and written through the vault on every change. */
 export class AccessStore {
 	private kept: Kept;
 	private vault: Vault;
+	private privateKey: KeyObject;
 	private publicBlob: Buffer;
 	private writing = Promise.resolve();
 
 	private constructor(vault: Vault, kept: Kept) {
 		this.vault = vault;
 		this.kept = kept;
-		const key = ssh2.utils.parseKey(kept.hostKey);
-		if (key instanceof Error) throw new Error(`The access server's host key cannot be read: ${key.message}`);
-		this.publicBlob = key.getPublicSSH();
+		try {
+			const parsed = parseOpenSshEd25519(kept.hostKey);
+			this.privateKey = parsed.privateKey;
+			this.publicBlob = parsed.publicBlob;
+		} catch (e) {
+			throw new Error(`The access server's host key cannot be read: ${e instanceof Error ? e.message : String(e)}`);
+		}
 	}
 
 	/** Reads what the vault holds; makes the host key the first time, and keeps it at once. */
@@ -119,9 +185,14 @@ export class AccessStore {
 		return store;
 	}
 
-	/** The host key in OpenSSH private key format, as ssh2's server takes it. */
-	hostKey(): string {
-		return this.kept.hostKey;
+	/** The host key's 51-byte RFC 8709 `ssh-ed25519` public key blob. */
+	publicKey(): Buffer {
+		return Buffer.from(this.publicBlob);
+	}
+
+	/** Signs `data` with the host's Ed25519 key, returning a raw 64-byte signature. */
+	sign(data: Uint8Array): Buffer {
+		return cryptoSign(null, data, this.privateKey);
 	}
 
 	/** The SHA-256 fingerprint of the host key's public blob, in base64url: what a pairing link names. */

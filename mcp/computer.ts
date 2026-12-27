@@ -547,7 +547,10 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 		}
 	};
 	const ensureStream = () => {
-		if (!o.viewFile || closed || !child || !live.pid || !isLiveActive()) return;
+		if (!o.viewFile || closed || !child || !live.pid) return;
+		const activeNow = isLiveActive();
+		const needSeed = !syncLiveFile();
+		if (!activeNow && !needSeed) return;
 		if (now() - live.lastFramePollAt > STREAM_POLL_TTL_MS) return;
 		if (facts?.capabilities.has("stream")) {
 			if (live.streamStarting) return;
@@ -557,7 +560,7 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 			void ask("stream_start", { pid, ...(ref ? { ref } : {}), file: liveFile, edge: 960, fps: 4 }, 4000, true)
 				.then((r) => {
 					if (r?.streaming) {
-						live.streamActive = true;
+						live.streamActive = activeNow;
 						live.streamPid = pid;
 						live.streamRef = (r.ref as string | undefined) ?? ref;
 						if (r.title) live.windowTitle = String(r.title);
@@ -565,6 +568,8 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 						if (typeof r.wx === "number" && typeof r.wy === "number" && typeof r.ww === "number" && typeof r.wh === "number" && r.ww > 0 && r.wh > 0) {
 							live.windowFrame = { x: r.wx, y: r.wy, w: r.ww, h: r.wh };
 						}
+						syncLiveFile();
+						if (!activeNow) stopStream();
 					} else {
 						live.streamActive = false;
 					}
@@ -1199,6 +1204,9 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 
 	const view: ComputerView = {
 		state() {
+			// Polling /state shows a UI is actively watching; kick off SCStream here too so /frame isn't deadlocked behind hasFrame.
+			live.lastFramePollAt = now();
+			ensureStream();
 			const hasFrame = syncLiveFile();
 			return {
 				active: isLiveActive(),

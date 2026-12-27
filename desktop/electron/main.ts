@@ -10,14 +10,14 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { csc } from "../../src/csharp.ts";
+import { parseNativeReferenceUrl } from "../../src/references.ts";
 import { handleReleaseFallback } from "../../src/releases.ts";
 import { buildVoice, buildVoiceWindows, Listening, NO_CSC, NOT_HERE, voiceTools } from "../../src/tui/voice.ts";
 import { findProgram, RECORDERS, thisComputer } from "../../src/tui/voice-linux.ts";
 import { BROWSER_SWITCHES, type Bounds, BrowserHost } from "./browser-host.ts";
-import { type AccessChange, type AccessControl, type AccessPrefs, type AccessState, createAccessControl, readAccessPrefs } from "./access/control.ts";
-import type { Cipher } from "./access/host.ts";
-import { createAnnouncer, pairAddress } from "./access/nearby.ts";
-import { startStandIn } from "./access/stand-in.ts";
+import type { AccessControl } from "../../src/access/control.ts";
+import type { Cipher } from "../../src/access/host.ts";
+import { ACCESS_FILE, type AccessChange, type AccessPrefs, type AccessState, pairAddress, parseAccessChange, readAccessPrefs } from "../../src/access/prefs.ts";
 import { fileClipboardEntries } from "./clipboard-file.ts";
 import { type Command, install, look, remove, said } from "./command.ts";
 import { callDaemon, cleanDownloadName, DESIGN_CSP, downloadFromDaemon, followEvents, isDownloadPath, mediaFromDaemon, pageCsp, pagePermits, VIEW_CSP } from "./daemon.ts";
@@ -76,7 +76,7 @@ const isWindows = process.platform === "win32";
  */
 const HEADLESS = Boolean(process.env.PINE_DESKTOP_HEADLESS);
 if (HEADLESS && isMac) app.setActivationPolicy("accessory");
-/**
+/*
  * Tests only: browser access runs on its stand-in (access/stand-in.ts), which needs no network;
  * the value is how long its phone waits before it uses a pairing's link, in milliseconds. The
  * keychain is Chromium's mock one then, so that a test never writes into the owner's keychain.
@@ -445,6 +445,11 @@ const browsers = new BrowserHost({
 	onPreempted: (win) => {
 		if (!win.isDestroyed()) win.webContents.send("pine:browser-preempted");
 	},
+	onAudioChanged: (audio) => {
+		for (const w of windowsForHost(undefined)) {
+			if (w.service) sendTo(w, "pine:browser-audio", audio);
+		}
+	},
 });
 let launch: Launch | undefined;
 let quitting = false;
@@ -699,12 +704,6 @@ async function refreshEmbeddedHost(): Promise<void> {
 	await browsers.start().catch(() => {});
 	if (quitting || held.get("") !== local || !browsers.url) return;
 	await callDaemon(local, "POST", "/browser/embedded", { host: browsers.url }).catch(() => {});
-	if (access) {
-		const s = await access.state().catch(() => undefined);
-		if (s?.enabled && s.machineId && s.service) {
-			await callDaemon(local, "POST", "/ui/push/host", { machineId: s.machineId, service: s.service }).catch(() => {});
-		}
-	}
 }
 
 let focusHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -970,11 +969,24 @@ function ensureStream(envKey: string, s: Service): ServiceStream {
 	followEvents(s, abort.signal, {
 		batch: (events) => {
 			let badgeChanged = false;
+			let refreshAccess = false;
+			let refreshAccessAsked = false;
 			const targets = windowsForHost(s.host).filter((w) => w.service === s);
 			const perWindow = new Map<ManagedWindow, unknown[]>();
 			for (const ev of events as Array<{ topic?: string; payload?: Record<string, unknown> }>) {
 				const p = ev?.payload ?? {};
 				const topic = ev?.topic;
+				if (envKey === "" && typeof topic === "string" && topic.startsWith("access/")) {
+					if (topic === "access/changed") refreshAccess = true;
+					else if (topic === "access/paired") {
+						notifyPaired(typeof p.name === "string" && p.name ? p.name : "Device");
+						refreshAccess = true;
+					} else if (topic === "access/asked") {
+						refreshAccess = true;
+						refreshAccessAsked = true;
+					}
+					continue;
+				}
 				if (typeof topic === "string" && topic.startsWith("agent/") && topic.endsWith("/started")) {
 					const agentFromTopic = topic.slice("agent/".length, -"/started".length);
 					const agent = typeof p.agent === "string" && p.agent ? p.agent : agentFromTopic;
@@ -1035,10 +1047,14 @@ function ensureStream(envKey: string, s: Service): ServiceStream {
 			}
 			for (const [w, list] of perWindow) sendTo(w, "pine:events", list);
 			if (badgeChanged) refreshBadges();
+			if (refreshAccess) void refreshDaemonAccessState(s, { notifyAsked: refreshAccessAsked });
 		},
 		connection: (up) => {
 			entry.connected = up;
 			for (const w of windowsForHost(s.host)) if (w.service === s) sendTo(w, "pine:connection", up);
+			if (up && envKey === "") {
+				void syncDaemonAccessOnConnect(s);
+			}
 		},
 		// A daemon this app started and that is gone will not come back by waiting: start it again.
 		// Nor does an SSH connection that broke: it is made again.
@@ -1138,12 +1154,8 @@ async function media(request: Request): Promise<Response> {
 
 // ---- browser access ----------------------------------------------------------------------------
 
-/** The keychain's encryption (Electron's safe storage), where it can be used. */
+/** The keychain's encryption (Electron's safe storage), where it can be used (legacy vault migration). */
 function keychain(): Cipher | undefined {
-	// Tests only: Linux without a keyring (a test runner's virtual screen) has the plain store Chromium
-	// falls back to, where a Mac's tests have the mock keychain. For the owner it stays refused: a key
-	// "encrypted" with a password everybody knows is not kept safe.
-	if (ACCESS_STAND_IN !== undefined && process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text") safeStorage.setUsePlainTextEncryption(true);
 	if (!safeStorage.isEncryptionAvailable()) return undefined;
 	return { seal: (text) => safeStorage.encryptString(text), open: (bytes) => safeStorage.decryptString(bytes) };
 }
@@ -1182,46 +1194,154 @@ function notifyAsked(request: { name: string; code: string }): void {
 	n.show();
 }
 
-/** This computer on the local network (access/nearby.ts); a test's stand-in host announces nothing. */
-const announcer = createAnnouncer();
-
 /**
- * Browser access (access/control.ts), made when the app is ready. Its daemon is this computer's,
- * held as the window holds it: it ends when the app quits, or goes on with "keep pine running".
+ * Browser access client (ADR 0014, Rule 10):
+ * The Pine daemon owns the AccessHost (`src/access/daemon.ts`) so mobile and web clients stay
+ * connected even when Pine Desktop quits; Electron is a thin control-API client over `/access/*`
+ * with one-time automatic migration of legacy `userData/access.bin`.
  */
 let access: AccessControl | undefined;
+let legacyAccessMigrated = false;
+let legacyAccessMigrating: Promise<void> | undefined;
 
-function startAccess(): void {
-	access = createAccessControl({
-		folder: app.getPath("userData"),
-		cipher: keychain,
-		prefs: {
-			read: () => prefs.access,
-			write: (next) => {
-				prefs.access = next;
-				savePrefs();
-			},
-		},
-		daemon: async () => {
-			const s = await hold(undefined);
-			return JSON.stringify({ base: s.base, token: s.token, mode: s.mode, started: s.started, home: s.home, version: s.version });
-		},
-		loginItem: (open) => app.setLoginItemSettings({ openAtLogin: open }),
-		paired: (device) => notifyPaired(device.name),
-		changed: (s) => {
-			for (const w of windows.values()) sendTo(w, "pine:access", accessForWindow(s, w));
-			// Tell the local daemon this machine's AccessHost id & relay service so mobile push registration & inline actions bind cleanly.
-			if (s.enabled && s.machineId && s.service) {
-				const local = held.get("");
-				if (local && !local.host) {
-					void callDaemon(local, "POST", "/ui/push/host", { machineId: s.machineId, service: s.service }).catch(() => {});
-				}
+function broadcastAccessState(s: AccessState): void {
+	for (const w of windows.values()) sendTo(w, "pine:access", accessForWindow(s, w));
+}
+
+function daemonAccessError(data: unknown, fallback: string): Error {
+	const msg = data && typeof data === "object" && typeof (data as { error?: unknown }).error === "string"
+		? (data as { error: string }).error
+		: fallback;
+	return new Error(msg);
+}
+
+/**
+ * One-time automatic migration of Electron's legacy `userData/access.bin` + `prefs.access`
+ * into the daemon's `<home>/data/access/` store so existing paired devices need zero re-pairing.
+ */
+async function migrateLegacyAccess(local: Service): Promise<void> {
+	if (legacyAccessMigrated) return;
+	if (legacyAccessMigrating) return legacyAccessMigrating;
+	const work = (async () => {
+		const sealedPath = path.join(app.getPath("userData"), ACCESS_FILE.sealed);
+		const hasSealed = fs.existsSync(sealedPath);
+		const hasPrefs = Boolean(prefs.access.enabled);
+		if (!hasSealed && !hasPrefs) {
+			legacyAccessMigrated = true;
+			return;
+		}
+		let vaultJson: string | undefined;
+		if (hasSealed) {
+			const c = keychain();
+			if (!c) return;
+			try {
+				vaultJson = c.open(fs.readFileSync(sealedPath));
+			} catch {
+				// Unreadable legacy blob; avoid blocking daemon-owned Remote Access.
+				legacyAccessMigrated = true;
+				return;
+			}
+		}
+		const r = await callDaemon(local, "POST", "/access/migrate", {
+			prefs: prefs.access,
+			...(vaultJson ? { vaultJson } : {}),
+		});
+		if (!r.ok) return;
+		if (hasSealed) {
+			try {
+				fs.renameSync(sealedPath, `${sealedPath}.migrated`);
+			} catch {}
+		}
+		legacyAccessMigrated = true;
+	})();
+	legacyAccessMigrating = work;
+	try {
+		await work;
+	} finally {
+		if (legacyAccessMigrating === work) legacyAccessMigrating = undefined;
+	}
+}
+
+async function refreshDaemonAccessState(local?: Service, opts?: { notifyAsked?: boolean }): Promise<AccessState | undefined> {
+	if (quitting) return undefined;
+	const svc = local ?? held.get("");
+	if (!svc || svc.host) return undefined;
+	const r = await callDaemon(svc, "GET", "/access/state");
+	if (!r.ok || !r.data || typeof r.data !== "object") return undefined;
+	const st = r.data as AccessState;
+	broadcastAccessState(st);
+	if (opts?.notifyAsked && st.request) notifyAsked(st.request);
+	return st;
+}
+
+async function syncDaemonAccessOnConnect(local: Service): Promise<void> {
+	try {
+		await migrateLegacyAccess(local);
+		await refreshDaemonAccessState(local);
+	} catch {}
+}
+
+/** Thin Electron client delegating Remote Access to the local Pine daemon over `/access/*`. */
+function createDaemonAccessProxy(): AccessControl {
+	const call = async <T>(method: "GET" | "POST", endpoint: string, body?: unknown): Promise<T> => {
+		const local = await hold(undefined);
+		await migrateLegacyAccess(local);
+		const r = await callDaemon(local, method, endpoint, body);
+		if (!r.ok) throw daemonAccessError(r.data, `Remote access request failed (${r.status}).`);
+		return r.data as T;
+	};
+	return {
+		async start(): Promise<void> {
+			try {
+				const local = await hold(undefined);
+				await migrateLegacyAccess(local);
+				await refreshDaemonAccessState(local);
+			} catch {
+				// Local daemon may not be installed/started yet; `ensureStream` retries on connect.
 			}
 		},
-		asked: notifyAsked,
-		announce: ACCESS_STAND_IN !== undefined ? undefined : (what) => announcer.announce(what),
-		start: ACCESS_STAND_IN !== undefined ? (options) => startStandIn({ ...options, waitMs: Number(ACCESS_STAND_IN) || undefined }) : undefined,
-	});
+		async stop(): Promise<void> {
+			// Never stop the daemon's AccessHost when Electron closes so phones stay connected.
+		},
+		async state(): Promise<AccessState> {
+			return call<AccessState>("GET", "/access/state");
+		},
+		async set(change: AccessChange): Promise<AccessState> {
+			if (typeof change.openAtLogin === "boolean") {
+				app.setLoginItemSettings({ openAtLogin: change.openAtLogin });
+			}
+			const st = await call<AccessState>("POST", "/access/set", change);
+			broadcastAccessState(st);
+			return st;
+		},
+		async openPairing(): Promise<{ link: string; expires: string }> {
+			const opened = await call<{ link: string; expires: string }>("POST", "/access/pair", {});
+			void refreshDaemonAccessState();
+			return opened;
+		},
+		async cancelPairing(): Promise<void> {
+			await call("POST", "/access/cancel", {});
+			void refreshDaemonAccessState();
+		},
+		async testPairing(service: string): Promise<{ link: string; expires: string } | undefined> {
+			const res = await call<{ pairing?: { link: string; expires: string } | null }>("POST", "/access/test-pair", { service });
+			void refreshDaemonAccessState();
+			return res.pairing ?? undefined;
+		},
+		async answer(yes: boolean, id?: string, digits?: string): Promise<void> {
+			await call("POST", "/access/answer", { yes, ...(id ? { id } : {}), ...(digits ? { digits } : {}) });
+			void refreshDaemonAccessState();
+		},
+		async remove(id: string): Promise<boolean> {
+			const res = await call<{ removed?: boolean }>("POST", "/access/remove", { id });
+			void refreshDaemonAccessState();
+			return Boolean(res.removed);
+		},
+	};
+}
+
+function startAccess(): void {
+	access = createDaemonAccessProxy();
 	accessStarted = access.start();
 }
 
@@ -1259,6 +1379,27 @@ async function pairFromAddress(url: string): Promise<void> {
 }
 /** Addresses the system handed the app before browser access existed (`open-url` on a cold start). */
 const pendingAddresses: string[] = [];
+/** Conversations handed via `pine://conversation/...` before initial windows are created. */
+const startupConversations: Array<{ agent: string; session: string }> = [];
+
+function openConversationFromAddress(ref: { agent: string; session: string }): void {
+	if (!appStarted) {
+		startupConversations.push(ref);
+		return;
+	}
+	const active = focusedWindow();
+	const target = active && !active.win.isDestroyed() ? showWindow(active) : ensureLocalWindow();
+	const cmd = `conversation:${encodeURIComponent(ref.agent)}/${encodeURIComponent(ref.session)}`;
+	if (target.ready) sendTo(target, "pine:menu", cmd);
+	else target.pendingCommands.push(cmd);
+}
+
+/** Dispatches an OS-handed `pine:` URL (`pine://pair` or `pine://conversation/<agent>/<session>`). */
+async function handleProtocolAddress(url: string): Promise<void> {
+	if (pairAddress(url)) return pairFromAddress(url);
+	const conv = parseNativeReferenceUrl(url);
+	if (conv) openConversationFromAddress(conv);
+}
 
 /** Where the app is the system's handler of `pine:`: a packed app, or a checkout that asks for it. Never in a test. */
 function registerScheme(): void {
@@ -1266,22 +1407,6 @@ function registerScheme(): void {
 	if (app.isPackaged) app.setAsDefaultProtocolClient("pine");
 	// From a checkout the program is Electron's, which is given the app's folder to open.
 	else if (process.env.PINE_DESKTOP_PROTOCOL) app.setAsDefaultProtocolClient("pine", process.execPath, [APP_ROOT]);
-}
-
-/** What the page may ask to change, value by value. */
-function accessChange(raw: unknown): AccessChange {
-	const said = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-	const relay = said.relay && typeof said.relay === "object" ? (said.relay as Record<string, unknown>) : undefined;
-	const text = (value: unknown) => (typeof value === "string" ? value.slice(0, 400) : undefined);
-	return {
-		...(typeof said.enabled === "boolean" ? { enabled: said.enabled } : {}),
-		...(typeof said.visible === "boolean" ? { visible: said.visible } : {}),
-		...(typeof said.openAtLogin === "boolean" ? { openAtLogin: said.openAtLogin } : {}),
-		...(typeof said.service === "string" ? { service: said.service.slice(0, 400) } : {}),
-		...(typeof said.testServices === "boolean" ? { testServices: said.testServices } : {}),
-		// The relay's password passes here once, to the sealed file, and is never sent back to the page.
-		...(relay && typeof relay.address === "string" ? { relay: { address: relay.address.slice(0, 400), username: text(relay.username), password: text(relay.password) } } : {}),
-	};
 }
 
 const accessOn = () => {
@@ -1837,7 +1962,6 @@ async function installUpdate(): Promise<void> {
 	streams.clear();
 	terminals.closeAll();
 	browsers.close();
-	announcer.stop();
 	const ours = [...held.entries()].filter(([, s]) => s.started && !isRemoteService(s));
 	const others = [...held.entries()].filter(([, s]) => !s.started || isRemoteService(s));
 	held.clear();
@@ -1918,6 +2042,7 @@ function buildMenu(): void {
 					},
 				},
 				{ type: "separator" },
+				item("Quick Ask…", "quick-ask", "CmdOrCtrl+J"),
 				item("New Conversation", "new", "CmdOrCtrl+T"),
 				item("New Conversation with…", "agent", "CmdOrCtrl+Shift+T"),
 				item("Open Folder…", "open-folder", "CmdOrCtrl+O"),
@@ -2155,15 +2280,31 @@ function wire(): void {
 	// Where the browser panel is, and which conversation's tab is in front there: its page is laid over the panel.
 	handle("pine:browser-show", (w, key: unknown, index: unknown, bounds: unknown) => {
 		const b = bounds as Partial<Bounds> | undefined;
+		const coord = (v: unknown, max: number): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= max;
 		const fine = (v: unknown, max: number): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= max;
-		const place = b && fine(b.x, 20_000) && fine(b.y, 20_000) && fine(b.width, 20_000) && fine(b.height, 20_000) && b.width >= 1 && b.height >= 1 ? { x: b.x, y: b.y, width: b.width, height: b.height } : undefined;
-		// (The page's places are in its own points, which the window's zoom makes larger or smaller.)
+		const place = b && coord(b.x, 20_000) && coord(b.y, 20_000) && coord(b.width, 20_000) && coord(b.height, 20_000) && b.width >= 1 && b.height >= 1 ? { x: b.x, y: b.y, width: b.width, height: b.height } : undefined;
+		// (The page's places are in its own points, which the window's zoom makes larger or smaller.
+		// Snap inward to integer DIPs once after scaling so fractional split widths never clip the panel border.)
 		const zoom = w.win.webContents.getZoomFactor() ?? 1;
-		const scaled = place && { x: Math.round(place.x * zoom), y: Math.round(place.y * zoom), width: Math.round(place.width * zoom), height: Math.round(place.height * zoom) };
+		let scaled: Bounds | undefined;
+		if (place) {
+			const x = Math.max(0, Math.ceil(place.x * zoom - 0.01));
+			const y = Math.max(0, Math.ceil(place.y * zoom - 0.01));
+			const width = Math.floor((place.x + place.width) * zoom + 0.01) - x;
+			const height = Math.floor((place.y + place.height) * zoom + 0.01) - y;
+			if (width >= 1 && height >= 1) scaled = { x, y, width, height };
+		}
 		return browsers.show(w.win, typeof key === "string" && !w.host && w.service ? key : undefined, fine(index, 99) ? index : 0, scaled);
 	});
 	handle("pine:browser-focus", (w) => browsers.focus(w.win));
 	handle("pine:browser-picture", (w) => browsers.picture(w.win));
+	handle("pine:browser-audio", (w) => (!w.host && w.service ? browsers.audioState() : {}));
+	handle("pine:browser-mute", (w, key: unknown, muted: unknown, index?: unknown) => {
+		if (w.host || !w.service) return {};
+		if (typeof key !== "string" || !key || key.length > 300 || typeof muted !== "boolean") return browsers.audioState();
+		const tabIndex = typeof index === "number" && Number.isInteger(index) && index >= 0 && index <= 99 ? index : undefined;
+		return browsers.setAudioMuted(key, muted, tabIndex);
+	});
 	handle("pine:retry", (w) => {
 		const inPlace = (w.state.status === "ready" || (w.state.status === "error" && w.state.passing === true)) && w.state.host === w.host;
 		if (w.service) {
@@ -2388,7 +2529,7 @@ function wire(): void {
 	});
 	// Browser access: its state, and the owner's changes to it.
 	handle("pine:access", async (w) => accessForWindow(await accessOn().state(), w));
-	handle("pine:access-set", async (w, change: unknown) => accessForWindow(await accessOn().set(accessChange(change)), w));
+	handle("pine:access-set", async (w, change: unknown) => accessForWindow(await accessOn().set(parseAccessChange(change)), w));
 	handle("pine:access-pair", () => accessOn().openPairing());
 	handle("pine:access-cancel", () => accessOn().cancelPairing());
 	// The link of the open pairing, put on the clipboard here: the page is never told the link, so it cannot copy it itself.
@@ -2869,7 +3010,7 @@ else {
 	app.on("second-instance", (_e, argv) => {
 		// On Windows and Linux an address the system opens the app with comes as an argument of a second start.
 		const address = argv.find((a) => a.toLowerCase().startsWith("pine:"));
-		if (address) return void pairFromAddress(address);
+		if (address) return void handleProtocolAddress(address);
 		const dir = folderIn(argv);
 		if (dir) return void openFolder(dir);
 		show();
@@ -2879,7 +3020,7 @@ else {
 		e.preventDefault();
 		// A cold start: the address comes before the app is ready, and is kept until browser access exists.
 		if (!accessStarted) pendingAddresses.push(url);
-		else void pairFromAddress(url);
+		else void handleProtocolAddress(url);
 	});
 	app.on("open-file", (e, file) => {
 		e.preventDefault();
@@ -2916,10 +3057,10 @@ else {
 		});
 		startAccess();
 		registerScheme();
-		for (const url of pendingAddresses.splice(0)) void pairFromAddress(url);
+		for (const url of pendingAddresses.splice(0)) void handleProtocolAddress(url);
 		// The first start on Windows and Linux: the address is an argument of this one.
 		const address = process.argv.find((a) => a.toLowerCase().startsWith("pine:"));
-		if (address) void pairFromAddress(address);
+		if (address) void handleProtocolAddress(address);
 		ipcMain.on("pine:ready", (e) => {
 			const w = windowFromEvent(e);
 			if (!w) return;
@@ -2951,6 +3092,7 @@ else {
 		ensureWakeWord().startIfEnabled();
 		appStarted = true;
 		for (const dir of startupFolders.splice(0)) openFolder(dir);
+		for (const ref of startupConversations.splice(0)) openConversationFromAddress(ref);
 		// Off a Mac a folder the app was started with comes as an argument of this first start, not as an event.
 		const dir = isMac ? undefined : folderIn(process.argv);
 		if (dir) openFolder(dir);
@@ -3007,15 +3149,11 @@ else {
 		voiceModels?.shutdown();
 		terminals.closeAll();
 		browsers.close();
-		announcer.stop();
 		cleanupSessionShareTemps();
 		for (const entry of streams.values()) entry.abort.abort();
 		streams.clear();
 		// The connections to other machines end with the app, and a pine one started there with it.
 		const going = [...held.values()].map(letGo);
-		// Browser access can still own peers when the app only attached to a daemon.
-		// `installUpdate()` already stopped it before calling `updater.install()` so `before-quit`
-		// never prevents `autoUpdater.quitAndInstall()`.
 		if (access && !installing) going.push(access.stop());
 		if (!going.length) return;
 		// A daemon this app started ends with it, as the terminal UI's does: its agents are stopped

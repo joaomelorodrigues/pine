@@ -1,10 +1,10 @@
 // The core's WebRTC (pine.mobile.core.WebRtc) on Google's libwebrtc, LiveKit's build without video
 // codecs (io.github.webrtc-sdk:android-prefixed-stripped, its classes under livekit.org.webrtc): a
-// peer connection with one data channel, and nothing else of the library is used. No track, no
-// capturer, no audio is ever made, so nothing asks for the camera or the microphone. The meeting,
-// the signals and the channel as SSH's stream are the core's (Peer.kt), which its tests prove on
-// libdatachannel; this file is proven on the emulator (androidTest/.../LibWebRtcTest.kt, run by
-// `npm run smoke -- --transport-only` in mobile/).
+// peer connection with two data channels (`pine-control` + `pine-bulk`), and nothing else of the
+// library is used. No track, no capturer, no audio is ever made, so nothing asks for the camera or
+// the microphone. The meeting, signals and channels are the core's (Peer.kt, NativeAccess.kt),
+// which its tests prove on libdatachannel; this file is proven on the emulator
+// (androidTest/.../LibWebRtcTest.kt, run by `npm run smoke -- --transport-only` in mobile/).
 package dev.pmndre.pine
 
 import android.content.Context
@@ -17,9 +17,11 @@ import livekit.org.webrtc.PeerConnectionFactory
 import livekit.org.webrtc.RtpReceiver
 import livekit.org.webrtc.SdpObserver
 import livekit.org.webrtc.SessionDescription
+import pine.mobile.core.BULK_LABEL
+import pine.mobile.core.CONTROL_LABEL
 import pine.mobile.core.LOW
-import pine.mobile.core.PeerChannel
-import pine.mobile.core.PeerEvents
+import pine.mobile.core.NativePeerChannel
+import pine.mobile.core.NativePeerEvents
 import pine.mobile.core.WebRtc
 import java.net.URI
 import java.nio.Buffer
@@ -36,15 +38,14 @@ class LibWebRtc(context: Context) : WebRtc {
 		PeerConnectionFactory.builder().createPeerConnectionFactory()
 	}
 
-	// libwebrtc takes the Pine app's bursts of several megabytes: sshj keeps its own window (null).
-
-	override fun offer(ice: List<URI>, label: String, events: PeerEvents): PeerChannel {
+	override fun offerNative(ice: List<URI>, events: NativePeerEvents): NativePeerChannel {
 		val config = PeerConnection.RTCConfiguration(ice.map(::server)).apply {
 			sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
 			continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
 		}
 		val ended = AtomicBoolean()
 		val end = { if (ended.compareAndSet(false, true)) events.ended() }
+
 		val pc = factory.createPeerConnection(config, object : PeerConnection.Observer {
 			override fun onIceCandidate(candidate: IceCandidate) = events.candidate(candidate.sdp.removePrefix("a="), candidate.sdpMid ?: "0")
 
@@ -62,35 +63,52 @@ class LibWebRtc(context: Context) : WebRtc {
 			override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit
 			override fun onAddStream(stream: MediaStream) = Unit
 			override fun onRemoveStream(stream: MediaStream) = Unit
-			// The computer opens no channel of its own: one that came would be closed with the connection.
 			override fun onDataChannel(channel: DataChannel) = Unit
 			override fun onRenegotiationNeeded() = Unit
 			override fun onAddTrack(receiver: RtpReceiver, streams: Array<out MediaStream>) = Unit
 		}) ?: throw IllegalStateException("libwebrtc made no peer connection.")
 
-		val dc = pc.createDataChannel(label, DataChannel.Init().apply { ordered = true })
-		dc.registerObserver(object : DataChannel.Observer {
+		val controlDc = pc.createDataChannel(CONTROL_LABEL, DataChannel.Init().apply { ordered = true })
+		val bulkDc = pc.createDataChannel(BULK_LABEL, DataChannel.Init().apply { ordered = true })
+
+		controlDc.registerObserver(object : DataChannel.Observer {
 			override fun onStateChange() {
-				when (dc.state()) {
-					DataChannel.State.OPEN -> events.open()
+				when (controlDc.state()) {
+					DataChannel.State.OPEN -> events.controlOpen()
 					DataChannel.State.CLOSING, DataChannel.State.CLOSED -> end()
 					else -> Unit
 				}
 			}
 
-			// The buffer is the library's, valid only during this call: copied out.
 			override fun onMessage(buffer: DataChannel.Buffer) {
 				if (!buffer.binary) return
-				events.message(ByteArray(buffer.data.remaining()).also { buffer.data.get(it) })
+				events.controlMessage(ByteArray(buffer.data.remaining()).also { buffer.data.get(it) })
 			}
 
-			// libwebrtc tells every change of the amount; the core waits for it to fall to LOW.
 			override fun onBufferedAmountChange(previous: Long) {
-				if (previous > LOW && dc.bufferedAmount() <= LOW) events.drained()
+				if (previous > LOW && controlDc.bufferedAmount() <= LOW) events.controlDrained()
 			}
 		})
 
-		// The offer: made, set as the phone's own, then told (with its candidates trickled after it).
+		bulkDc.registerObserver(object : DataChannel.Observer {
+			override fun onStateChange() {
+				when (bulkDc.state()) {
+					DataChannel.State.OPEN -> events.bulkOpen()
+					DataChannel.State.CLOSING, DataChannel.State.CLOSED -> end()
+					else -> Unit
+				}
+			}
+
+			override fun onMessage(buffer: DataChannel.Buffer) {
+				if (!buffer.binary) return
+				events.bulkMessage(ByteArray(buffer.data.remaining()).also { buffer.data.get(it) })
+			}
+
+			override fun onBufferedAmountChange(previous: Long) {
+				if (previous > LOW && bulkDc.bufferedAmount() <= LOW) events.bulkDrained()
+			}
+		})
+
 		pc.createOffer(object : Sdp() {
 			override fun onCreateSuccess(description: SessionDescription) {
 				pc.setLocalDescription(object : Sdp() {
@@ -99,28 +117,37 @@ class LibWebRtc(context: Context) : WebRtc {
 			}
 		}, MediaConstraints())
 
-		return object : PeerChannel {
+		return object : NativePeerChannel {
 			override fun answer(sdp: String) = pc.setRemoteDescription(Sdp(), SessionDescription(SessionDescription.Type.ANSWER, sdp))
 
 			override fun candidate(candidate: String, mid: String) {
 				pc.addIceCandidate(IceCandidate(mid, 0, candidate))
 			}
 
-			override fun send(bytes: ByteArray, offset: Int, length: Int) {
+			override fun sendControl(bytes: ByteArray, offset: Int, length: Int) {
 				val piece = ByteBuffer.allocateDirect(length).put(bytes, offset, length)
-				// Through Buffer: ByteBuffer's own flip() is Java 9's, which older Androids do not have.
 				(piece as Buffer).flip()
-				if (!dc.send(DataChannel.Buffer(piece, true))) throw IllegalStateException("The data channel took nothing.")
+				if (!controlDc.send(DataChannel.Buffer(piece, true))) throw IllegalStateException("The control channel took nothing.")
 			}
 
-			override fun buffered(): Long = dc.bufferedAmount()
+			override fun sendBulk(bytes: ByteArray, offset: Int, length: Int) {
+				val piece = ByteBuffer.allocateDirect(length).put(bytes, offset, length)
+				(piece as Buffer).flip()
+				if (!bulkDc.send(DataChannel.Buffer(piece, true))) throw IllegalStateException("The bulk channel took nothing.")
+			}
+
+			override fun controlBuffered(): Long = controlDc.bufferedAmount()
+			override fun bulkBuffered(): Long = bulkDc.bufferedAmount()
 
 			override fun close() {
-				runCatching { dc.unregisterObserver() }
-				runCatching { dc.close() }
+				runCatching { controlDc.unregisterObserver() }
+				runCatching { bulkDc.unregisterObserver() }
+				runCatching { controlDc.close() }
+				runCatching { bulkDc.close() }
 				runCatching { pc.close() }
 				end()
-				runCatching { dc.dispose() }
+				runCatching { controlDc.dispose() }
+				runCatching { bulkDc.dispose() }
 				runCatching { pc.dispose() }
 			}
 		}

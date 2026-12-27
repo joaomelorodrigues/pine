@@ -1,5 +1,51 @@
 import type { AskedQuestion } from "./api.ts";
 
+/**
+ * Whether a task or live turn event is an owner reply that closes earlier open questions,
+ * mirroring `ANSWERED_BY_MESSAGE` in `src/store.ts`: a top-level untainted owner `prompt`
+ * (or `event` with a `reply` target, such as Telegram), excluding single-question API answers
+ * (`answers`), `notify` turns (goal rounds, background completions), and non-reply events.
+ */
+export function isOwnerQuestionReply(t: {
+	parent?: number | null;
+	kind?: string;
+	reply?: unknown;
+	trust?: string;
+	tainted?: unknown;
+	answers?: unknown;
+	meta?: { trust?: string; tainted?: unknown; answers?: unknown };
+}): boolean {
+	if (t.parent !== undefined && t.parent !== null) return false;
+	const trust = t.trust ?? t.meta?.trust;
+	if (trust !== undefined && trust !== "owner") return false;
+	if ((t.tainted ?? t.meta?.tainted) != null) return false;
+	if ((t.answers ?? t.meta?.answers) != null) return false;
+	return t.kind === "prompt" || (t.kind === "event" && t.reply != null);
+}
+
+export type QuestionMediaKind = "image" | "video" | "audio";
+
+const QUESTION_IMAGE_EXT = /\.(?:png|jpe?g|gif|webp)$/i;
+const QUESTION_VIDEO_EXT = /\.(?:mp4|mov|webm|m4v)$/i;
+const QUESTION_AUDIO_EXT = /\.(?:wav|mp3|m4a|ogg|flac|aiff?)$/i;
+const QUESTION_MEDIA_URI = /^(?:[a-z][a-z0-9+.-]+:|\/\/)/i;
+
+/** Classifies a validated local option media path as `"image"`, `"video"`, or `"audio"` (never remote or `data:` URLs). */
+export function questionMediaKind(raw?: string): QuestionMediaKind | undefined {
+	if (!raw) return undefined;
+	const clean = raw.trim();
+	if (!clean || clean.length > 500 || /[\x00-\x1f\x7f?#]/.test(clean) || QUESTION_MEDIA_URI.test(clean)) return undefined;
+	if (QUESTION_IMAGE_EXT.test(clean)) return "image";
+	if (QUESTION_VIDEO_EXT.test(clean)) return "video";
+	if (QUESTION_AUDIO_EXT.test(clean)) return "audio";
+	return undefined;
+}
+
+/** Returns `raw` trimmed if it is a safe local image, video, or audio path (never a remote or `data:` URL). */
+export function safeQuestionMediaPath(raw?: string): string | undefined {
+	return questionMediaKind(raw) ? raw!.trim() : undefined;
+}
+
 /** A question's label in the thread and multi-question answers: its number in its turn. */
 export const questionLabel = (n: number) => `Q${n}`;
 

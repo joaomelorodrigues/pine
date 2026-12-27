@@ -37,6 +37,7 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 	const activeChat = store.active?.kind === "chat" ? store.active : undefined;
 	const canRefHere = Boolean(shareable && activeChat && !(activeChat.agent === agent && activeChat.session === c.session));
 	const canShare = Boolean(agent && c.tasks && canShareText());
+	const hasDraft = Boolean(agent && store.hasDraft(agent, c.session));
 	const hasCopySection = Boolean(dir || branch || shareable || canShare);
 	return [
 		{ id: "open", label: "Open" },
@@ -57,6 +58,7 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 		{ id: "sep", label: "", separator: true },
 		{ id: "pin", label: c.pinned ? "Unpin" : "Pin", warn: !c.pinned },
 		...(agent ? [{ id: "archive", label: archived ? "Unarchive" : "Archive", positive: !archived }] : []),
+		...(hasDraft ? [{ id: "discard-draft", label: "Discard Draft", danger: true }] : []),
 		{ id: "remove", label: "Remove…", danger: true },
 	];
 }
@@ -90,6 +92,7 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 		if (to?.trim()) await s.rename(agent, c.session, to.trim());
 	}
 	if (picked === "archive") await s.archiveMany([{ agent, session: c.session }], !s.isArchived(agent, c.session));
+	if (picked === "discard-draft") s.discardDraft(agent, c.session);
 	if (picked === "remove") {
 		const sure = await s.pick({ title: `Remove the conversation ${s.titleOf(agent, c.session)} with ${agentName(agent)}?`, items: [{ value: "yes", label: "Remove permanently", about: "This deletes the messages, the permissions you gave the agent here, the conversation's subscriptions, and anything set up only for this conversation.", tone: "bad" }, { value: "no", label: "Cancel" }] });
 		if (sure === "yes") await s.removeConversation(agent, c.session);

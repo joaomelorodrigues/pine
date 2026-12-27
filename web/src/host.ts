@@ -12,7 +12,16 @@ import { FUNNEL_PORTS, isFunnel } from "../relay/src/addresses.ts";
 import { CLOSE } from "../relay/src/relay.ts";
 import { daemonPath, type BridgeEvent } from "./protocol.ts";
 import { REMOTE_COMMAND } from "./remote-command.ts";
-import { askToPair, cleanName, deviceName, pairedFingerprint, PAIRED_USER, pairUser, type PairLink } from "./pairing.ts";
+import {
+	connectNativeAccess,
+	PairDroppedBeforeHello,
+	pairNativeAccess,
+	type NativeAccessClient,
+	type NativeConnectOptions,
+	type NativePairOptions,
+} from "./native-access.ts";
+import { cleanName, type ConversationLink, deviceName, pairedFingerprint, type PairAnswer, type PairLink } from "./pairing.ts";
+import type { OpenNativeStream } from "./peer.ts";
 import { generateKey, PeerClosed, publicKeyLine, RelayClosed, SshRefused, type Channel, type Connection, type ConnectOptions, type OpenStream } from "./ssh.ts";
 import { callDaemon, downloadOf, followEvents, loopbackEnd, mediaOf, runService, ServiceTrouble, type Daemon } from "./tunnel.ts";
 
@@ -29,19 +38,30 @@ export type WebBridgeDeps = {
 	/** The transport to a host and port through the relay: its WebSocket (ssh.ts `relayStream`). */
 	relay(host: string, port: number): OpenStream;
 	/**
-	 * The transport to a paired computer by its machine id: a data channel made through the meeting
-	 * service (peer.ts). Its opener throws `PeerClosed` when there is no way to it. None: a paired
-	 * computer cannot be reached from this browser, and saying so is all the bridge does.
+	 * The native two-channel transport (`pine-control` + `pine-bulk`) to a paired computer by its
+	 * machine id (`peer.ts` `offerNative`). None: a paired computer cannot be reached from this
+	 * browser, and saying so is all the bridge does.
 	 */
-	peer?(id: string): OpenStream;
+	peerNative?(id: string): OpenNativeStream;
+	/** Native `pine-access-v2` connector (`native-access.ts` `connectNativeAccess`), or a stand-in. */
+	connectNative?(options: NativeConnectOptions): Promise<NativeAccessClient>;
+	/** Native `pine-access-v2` pairer (`native-access.ts` `pairNativeAccess`), or a stand-in. */
+	pairNative?(options: NativePairOptions): Promise<PairAnswer>;
 	/** The pairing link the address carried when the document loaded, already taken out of it (pairing.ts `takePairLink`). */
 	pairLink?: PairLink;
+	/** A private conversation deep link the address carried (`#conversation=<agent>/<session>`), already stripped from the URL. */
+	conversationLink?: ConversationLink;
 	/**
 	 * On an iPhone or iPad: asks the owner whether the Pine app pairs with the link instead
 	 * (app-choice.ts `chooseApp`), and resolves once this browser is to pair. Until then the link's
 	 * code is not used. None: this browser pairs at once.
 	 */
 	choose?(link: PairLink): Promise<void>;
+	/**
+	 * For `#conversation=<agent>/<session>`: hands off to the native Pine app or waits for the owner
+	 * to continue in this browser (`app-choice.ts` `chooseConversationApp`). None: opens directly in this browser.
+	 */
+	chooseConversation?(ref: ConversationLink, hasMachine: boolean): Promise<void>;
 	/** The browser's user agent, of which the paired computer is told this browser's name ("Chrome on Android"). */
 	userAgent?: string;
 	/**
@@ -77,7 +97,7 @@ export type WebBridgeDeps = {
 	openApp?(): void;
 	/** Whether the document is currently hidden (a sleeping device or backgrounded tab); none: always visible. */
 	hidden?: () => boolean;
-	/** How long a wake-up liveness probe (`/health`) may wait before treating the connection as dead; none: 8 seconds. */
+	/** How long a wake-up liveness probe (`/health`) may wait before treating the connection as dead; none: 2 seconds. */
 	probeMs?: number;
 	/** Minimum interval between wake-up liveness probes when no hidden→visible transition occurred; none: 5 seconds. */
 	probeCooldownMs?: number;
@@ -94,7 +114,7 @@ const QUIET_TRIES = 3;
 /** Losses of the event stream in a row, with SSH still up, after which pine there is taken for gone and the connection is made again (as desktop/electron/main.ts does). */
 const STREAM_LOSSES = 5;
 /** Default timeout for a wake-up `/health` probe on an existing connection. */
-const PROBE_MS = 8000;
+const PROBE_MS = 2000;
 /** Default cooldown between visible wake-up probes without a hidden→visible transition. */
 const PROBE_COOLDOWN_MS = 5000;
 /** Default hidden duration before an in-flight dial is replaced on wake (avoids aborting dials on quick tab switches). */
@@ -297,10 +317,6 @@ export function webBridge(deps: WebBridgeDeps) {
 	/** What the owner calls a machine: the name kept for it, else for a paired computer "your computer", else for user@host its host's first label. */
 	const labelOf = (host: string) => kept.names[host] ?? (isPaired(host) ? YOUR_COMPUTER : parseHost(host).label);
 	const opener = (host: string): Pick<ConnectOptions, "open" | "user"> => {
-		if (isPaired(host)) {
-			if (!deps.peer) throw new Error(NO_PEER);
-			return { open: deps.peer(host.slice(PAIRED.length)), user: PAIRED_USER };
-		}
 		const { user, hostname, port } = parseHost(host);
 		return { open: deps.relay(hostname, port), user };
 	};
@@ -330,8 +346,15 @@ export function webBridge(deps: WebBridgeDeps) {
 	};
 
 	const now = () => (deps.now ?? Date.now)();
-	// The connection in use: its host, SSH, the channel that holds pine service, the daemon, the event stream.
-	let current: { host: string; connection: Connection; service?: Channel; daemon?: Daemon; events?: AbortController } | undefined;
+	// The connection in use: either native two-channel (`pine-access-v2`), an in-flight pairing (`cancel`), or direct SSH (`user@host`).
+	let current: { host: string; connection?: Connection; service?: Channel; daemon?: Daemon; native?: NativeAccessClient; events?: AbortController; cancel?: () => void } | undefined;
+	// Preserved SSE cursor across reconnects to the same host (cleared on host switch, disconnect, forget, or stop).
+	let lastEventHost: string | undefined;
+	let lastEventId: number | undefined;
+	const clearEventCursor = () => {
+		lastEventHost = undefined;
+		lastEventId = undefined;
+	};
 	// An in-flight dial (`connectTo`), so `wake()` can detect a dial that spanned prolonged sleep and replace it.
 	let dialing: { host: string; round: number } | undefined;
 	let hiddenAt: number | undefined = deps.hidden?.() ? now() : undefined;
@@ -355,11 +378,20 @@ export function webBridge(deps: WebBridgeDeps) {
 	const letGo = async () => {
 		const c = current;
 		current = undefined;
+		c?.cancel?.();
 		c?.events?.abort();
 		setConnected(false);
+		c?.native?.close();
 		await c?.service?.close().catch(() => {});
-		await c?.connection.close().catch(() => {});
+		await c?.connection?.close().catch(() => {});
 	};
+	const readyTarget = () => (state.status === "ready" ? current : undefined);
+	const apiCall = (held: NonNullable<typeof current> | undefined, method: string, url: string, body?: unknown, ms?: number) =>
+		held?.native ? held.native.call(method, url, body, ms) : callDaemon(held?.daemon, method, url, body, ms);
+	const fetchMedia = (held: NonNullable<typeof current>, target: string) =>
+		held.native ? held.native.media(target) : mediaOf(held.daemon!, target);
+	const fetchDownload = (held: NonNullable<typeof current>, url: string, body: unknown) =>
+		held.native ? held.native.download(url, body) : downloadOf(held.daemon!, url, body);
 
 	/**
 	 * Connects to `host`, runs pine service there and follows its events. `again`: the connection in
@@ -398,24 +430,68 @@ export function webBridge(deps: WebBridgeDeps) {
 		};
 		if (!again) setState({ status: "starting", host });
 		const known = hostKeys[host];
-		const paired = isPaired(host);
+		const identity = await key();
+		if (mine !== round) return "superseded";
+
+		// Paired computers always connect over native two-channel `pine-access-v2` (zero SSH framing,
+		// zero daemon bearer token on the wire). Direct `user@host` machines use SSH below.
+		if (isPaired(host)) {
+			const label = labelOf(host);
+			if (!deps.peerNative) return final({ status: "error", kind: "ssh", host, message: NO_PEER });
+			const machineId = host.slice(PAIRED.length);
+			const connectNative = deps.connectNative ?? connectNativeAccess;
+			let nativeClient: NativeAccessClient;
+			try {
+				nativeClient = await connectNative({
+					open: deps.peerNative(machineId),
+					machineId,
+					hostFingerprint: known ?? pairedFingerprint(machineId),
+					key: identity,
+				});
+			} catch (e) {
+				if (mine !== round) return "superseded";
+				if (e instanceof SshRefused && e.reason === "host-key")
+					return final({ status: "error", kind: "ssh", host, fingerprint: e.hostFingerprint, changed: true, message: `The host key of ${label} changed: it was ${known ?? "none"}, it is now ${e.hostFingerprint ?? "unknown"}. Someone may stand between this browser and ${label}. Forget it here, then open Pine on ${label} and add this device again.` });
+				if (e instanceof SshRefused) return final({ status: "error", kind: "ssh", host, message: notKnown(label) });
+				if (e instanceof PeerClosed) return passing(peerTrouble(label, e.reason));
+				return passing(`Could not connect to ${label}. ${e instanceof Error ? e.message : String(e)}`);
+			}
+			if (mine !== round) {
+				nativeClient.close();
+				return "superseded";
+			}
+			if (lastEventHost !== host) {
+				lastEventHost = host;
+				lastEventId = undefined;
+			}
+			if (deps.hidden?.()) nativeClient.setPaused?.(true);
+			const held: NonNullable<typeof current> = (current = { host, native: nativeClient });
+			const info = nativeClient.info;
+			const started = info.started === true || (typeof info.started === "string" && info.started.length > 0);
+			setState({ status: "ready", mode: `on ${label}`, started, home: `${label}:${String(info.home ?? "~/.pine")}`, version: typeof info.version === "string" ? info.version : undefined, from: `paired ${label}`, host, label });
+			const events = (held.events = new AbortController());
+			const lost = () => {
+				if (current === held) void reconnect(host);
+			};
+			void nativeClient.closed.then(lost);
+			nativeClient.events(events.signal, {
+				after: lastEventId,
+				onLastId: (id) => {
+					if (lastEventHost === host) lastEventId = id;
+				},
+				batch: (b) => emit("events", b),
+				connection: setConnected,
+				lost: (times) => (times >= STREAM_LOSSES ? (lost(), true) : false),
+			});
+			return "ready";
+		}
+
 		let connection: Connection;
 		try {
 			// With no key trusted yet, a fingerprint no key has: the core stops at the host key and says which it saw, before the browser's key is offered.
-			const identity = await key();
-			if (mine !== round) return "superseded";
 			connection = await deps.connect({ ...opener(host), key: identity, hostFingerprint: known ?? "none" });
 		} catch (e) {
 			if (mine !== round) return "superseded";
-			if (paired) {
-				// A paired computer's key came from its link and is never asked about: another one is refused for good.
-				if (e instanceof SshRefused && e.reason === "host-key")
-					return final({ status: "error", kind: "ssh", host, fingerprint: e.hostFingerprint, changed: true, message: `The host key of ${labelOf(host)} changed: it was ${known ?? "none"}, it is now ${e.hostFingerprint ?? "unknown"}. Someone may stand between this browser and ${labelOf(host)}. Forget it here, then open Pine on ${labelOf(host)} and add this device again.` });
-				if (e instanceof SshRefused) return final({ status: "error", kind: "ssh", host, message: notKnown(labelOf(host)) });
-				if (e instanceof PeerClosed) return passing(peerTrouble(labelOf(host), e.reason));
-				if (e instanceof Error && e.message === NO_PEER) return final({ status: "error", kind: "ssh", host, message: NO_PEER });
-				return passing(`Could not connect to ${labelOf(host)}. ${e instanceof Error ? e.message : String(e)}`);
-			}
 			if (e instanceof SshRefused && e.reason === "host-key" && e.hostFingerprint) {
 				const seen = e.hostFingerprint;
 				if (known)
@@ -448,7 +524,7 @@ export function webBridge(deps: WebBridgeDeps) {
 			if (said.error) throw new Error(`The pine on ${label} did not start: ${said.error}`);
 			const far = loopbackEnd(said.base);
 			held.daemon = { connection, host: far.host, port: far.port, token: String(said.token) };
-			setState({ status: "ready", mode: `on ${label}`, started: said.started === true, home: `${label}:${String(said.home ?? "~/.pine")}`, version: typeof said.version === "string" ? said.version : undefined, from: paired ? `paired ${label}` : `ssh ${host}`, host, label });
+			setState({ status: "ready", mode: `on ${label}`, started: said.started === true, home: `${label}:${String(said.home ?? "~/.pine")}`, version: typeof said.version === "string" ? said.version : undefined, from: `ssh ${host}`, host, label });
 			const events = (held.events = new AbortController());
 			// Lost: the connection ended, or pine there stopped answering with SSH still up. Either way it is made again.
 			const lost = () => {
@@ -462,10 +538,10 @@ export function webBridge(deps: WebBridgeDeps) {
 			const cut = dropped;
 			await letGo();
 			if (mine !== round) return "superseded";
-			if (e instanceof ServiceTrouble && e.message === "timeout") return passing(serviceTrouble(paired ? label : host, e));
+			if (e instanceof ServiceTrouble && e.message === "timeout") return passing(serviceTrouble(host, e));
 			// The connection went while pine service was asked: the network, not the machine.
-			if (cut) return passing(`The connection to ${paired ? label : host} was lost while pine there was asked to start.`);
-			if (e instanceof ServiceTrouble) return final({ status: "error", kind: "ssh", host, message: serviceTrouble(paired ? label : host, e) });
+			if (cut) return passing(`The connection to ${host} was lost while pine there was asked to start.`);
+			if (e instanceof ServiceTrouble) return final({ status: "error", kind: "ssh", host, message: serviceTrouble(host, e) });
 			return final({ status: "error", kind: "failed", host, message: e instanceof Error ? e.message : String(e) });
 		}
 	};
@@ -514,6 +590,7 @@ export function webBridge(deps: WebBridgeDeps) {
 	const leave = async () => {
 		const { use: _gone, ...rest } = kept;
 		kept = rest;
+		clearEventCursor();
 		const mine = nextRound();
 		await letGo();
 		if (mine === round) setState(noMachine());
@@ -534,46 +611,38 @@ export function webBridge(deps: WebBridgeDeps) {
 		const name = deviceName(deps.userAgent ?? "");
 		const stop = (message: string) => mine === round && setState({ status: "error", kind: "ssh", message });
 		setState({ status: "starting", pairing: { name } });
-		let connection: Connection;
+		const peerNative = deps.peerNative;
+		if (!peerNative) return stop(`Could not reach your computer to pair with it. ${NO_PEER}`);
+		const identity = await key();
+		if (mine !== round) return;
+		const ac = new AbortController();
+		const held = (current = { host, cancel: () => ac.abort() });
+		const runPair = deps.pairNative ?? pairNativeAccess;
+		const attempt = () =>
+			runPair({
+				open: peerNative(link.id),
+				machineId: link.id,
+				hostFingerprint: pairedFingerprint(link.id),
+				secret: link.code,
+				name,
+				key: identity,
+				signal: ac.signal,
+				onCode: (code, computer) => mine === round && setState({ status: "starting", pairing: { code, name, ...(computer ? { computer } : {}) } }),
+			});
+		let answer: PairAnswer;
 		try {
-			const peer = deps.peer;
-			if (!peer) throw new Error(NO_PEER);
-			// Whether the channel opened, and whether the computer sent a byte over it. One that ended
-			// before the computer said anything (it can let go of a channel that is slow to reach it)
-			// never got to authentication: the link's one-time code is unused, and one more session may try it.
-			let opened = false;
-			let heard = false;
-			const open: OpenStream = async () => {
-				const transport = await peer(link.id)();
-				opened = true;
-				return { ...transport, onData: (next) => transport.onData((bytes) => ((heard = true), next(bytes))) };
-			};
-			const identity = await key();
-			if (mine !== round) return;
-			const attempt = () => {
-				opened = heard = false;
-				return deps.connect({ open, user: pairUser(link.code), key: identity, hostFingerprint: pairedFingerprint(link.id) });
-			};
 			try {
-				connection = await attempt();
+				answer = await attempt();
 			} catch (e) {
-				if (!opened || heard || e instanceof SshRefused || mine !== round) throw e;
-				connection = await attempt();
+				// If the peer channel closed before `hello` arrived, the one-time code was never sent: retry once.
+				if (!(e instanceof PairDroppedBeforeHello) || mine !== round) throw e;
+				answer = await attempt();
 			}
 		} catch (e) {
 			if (e instanceof SshRefused && e.reason === "host-key") return stop("The computer that answered is not the one this pairing link names: nothing was trusted. Open Pine on your computer and add this device again.");
 			if (e instanceof SshRefused) return stop(PAIR_EXPIRED);
 			if (e instanceof PeerClosed) return stop(PAIR_TROUBLE[e.reason]);
 			return stop(`Could not reach your computer to pair with it. ${e instanceof Error ? e.message : String(e)}`);
-		}
-		if (mine !== round) return void connection.close().catch(() => {});
-		// An unanswered pairing is a live SSH session too. A disconnect or another dial must close it.
-		const held = (current = { host, connection });
-		let answer: Awaited<ReturnType<typeof askToPair>>;
-		try {
-			answer = await askToPair(connection, name, (code, computer) => mine === round && setState({ status: "starting", pairing: { code, name, ...(computer ? { computer } : {}) } }));
-		} catch (e) {
-			return stop(`The pairing with your computer did not go through. ${e instanceof Error ? e.message : String(e)}`);
 		} finally {
 			if (current === held) void letGo();
 		}
@@ -610,11 +679,20 @@ export function webBridge(deps: WebBridgeDeps) {
 			if (started) return;
 			started = true;
 			const link = deps.pairLink;
+			const conv = deps.conversationLink;
 			if (link) {
 				const mine = round;
 				void (deps.choose ? deps.choose(link) : Promise.resolve()).then(() => {
 					if (mine === round) return pairWith(link);
 				});
+			} else if (conv) {
+				const hasMachine = Boolean(kept.use || kept.hosts.length);
+				const openInBrowser = () => {
+					emit("menu", `conversation:${encodeURIComponent(conv.agent)}/${encodeURIComponent(conv.session)}`);
+					if (kept.use) void (deps.hidden?.() ? reconnect(kept.use, 0) : connectTo(kept.use));
+				};
+				if (deps.chooseConversation) void deps.chooseConversation(conv, hasMachine).then(openInBrowser);
+				else openInBrowser();
 			} else if (kept.use) void (deps.hidden?.() ? reconnect(kept.use, 0) : connectTo(kept.use));
 		},
 		async retry() {
@@ -632,7 +710,7 @@ export function webBridge(deps: WebBridgeDeps) {
 			}
 		},
 		async call(method: string, url: string, body?: unknown) {
-			return callDaemon(state.status === "ready" ? current?.daemon : undefined, method, url, body);
+			return apiCall(readyTarget(), method, url, body);
 		},
 		/** Checked as main.ts checks the owner's change; the machines change by their own methods only. */
 		async prefs(change: Record<string, unknown>) {
@@ -674,6 +752,7 @@ export function webBridge(deps: WebBridgeDeps) {
 			const { [host]: _name, ...names } = kept.names;
 			kept = { ...kept, hosts: kept.hosts.filter((h) => h !== host), names };
 			delete hostKeys[host];
+			if (lastEventHost === host) clearEventCursor();
 			if (kept.use === host) await leave();
 			await Promise.all([save(), saveKeys()]);
 			return prefsOut();
@@ -710,9 +789,9 @@ export function webBridge(deps: WebBridgeDeps) {
 		/** One of the daemon's pictures, videos or sounds, as bytes the page makes its own object URL of. */
 		async media(target: string) {
 			const checked = mediaTarget(target);
-			const daemon = state.status === "ready" ? current?.daemon : undefined;
-			if (!daemon) throw new Error("not found: pine is not connected. Wait until it is, or choose a machine in Settings > Environments.");
-			return mediaOf(daemon, checked);
+			const held = readyTarget();
+			if (!held?.daemon && !held?.native) throw new Error("not found: pine is not connected. Wait until it is, or choose a machine in Settings > Environments.");
+			return fetchMedia(held, checked);
 		},
 		/** The Pine app on this computer is asked to add this browser: it opens a pairing and sends its link here. */
 		async openApp() {
@@ -734,11 +813,11 @@ export function webBridge(deps: WebBridgeDeps) {
 		/** Streams a raw file or ZIP archive from an allowed daemon download endpoint straight into the browser's downloads. */
 		async download(url: string, body: unknown, suggestedName?: string) {
 			if (!isDownloadPath(url)) throw new Error("not a download endpoint");
-			const daemon = state.status === "ready" ? current?.daemon : undefined;
-			if (!daemon) throw new Error("pine is not connected. Wait until it is, or choose a machine in Settings > Environments.");
+			const held = readyTarget();
+			if (!held?.daemon && !held?.native) throw new Error("pine is not connected. Wait until it is, or choose a machine in Settings > Environments.");
 			if (!deps.saveBytes) throw new Error("This browser cannot download files.");
 			try {
-				const res = await downloadOf(daemon, url, body);
+				const res = await fetchDownload(held, url, body);
 				const named = dispositionName(res.disposition) ?? cleanDownloadName(suggestedName);
 				deps.saveBytes(named, res.bytes, res.type);
 				return named;
@@ -768,12 +847,12 @@ export function webBridge(deps: WebBridgeDeps) {
 				}
 				if (singlePath && mediaUrl && fileUrl) {
 					const named = cleanDownloadName(singlePath);
-					const media = await mediaOf(daemon, mediaUrl).catch(() => undefined);
+					const media = await fetchMedia(held, mediaUrl).catch(() => undefined);
 					if (media) {
 						deps.saveBytes(named, media.bytes, media.type);
 						return named;
 					}
-					const textRes = await callDaemon(daemon, "GET", fileUrl);
+					const textRes = await apiCall(held, "GET", fileUrl);
 					if (textRes.ok && textRes.data) {
 						if (textRes.data.secret) throw new Error(`${singlePath} holds secrets and is not downloaded`);
 						if (!textRes.data.binary && !textRes.data.truncated && typeof textRes.data.text === "string") {
@@ -792,9 +871,9 @@ export function webBridge(deps: WebBridgeDeps) {
 			const files: OutgoingShareFile[] = payload.files ? [...payload.files] : [];
 			if (payload.download) {
 				if (!deps.shareSupport?.files) throw new Error("This browser does not support sharing files.");
-				const daemon = state.status === "ready" ? current?.daemon : undefined;
-				if (!daemon) throw new Error("pine is not connected. Wait until it is, or choose a machine in Settings > Environments.");
-				const res = await downloadOf(daemon, payload.download.url, payload.download.body);
+				const held = readyTarget();
+				if (!held?.daemon && !held?.native) throw new Error("pine is not connected. Wait until it is, or choose a machine in Settings > Environments.");
+				const res = await fetchDownload(held, payload.download.url, payload.download.body);
 				if (res.bytes.byteLength > MAX_SHARE_TOTAL_BYTES) throw new Error("Shared file exceeds the 50 MB limit.");
 				const named = dispositionName(res.disposition) ?? cleanShareFileName(payload.download.name);
 				files.push({ name: named, mime: payload.download.mime || res.type || "application/octet-stream", data: res.bytes });
@@ -833,9 +912,11 @@ export function webBridge(deps: WebBridgeDeps) {
 		wake() {
 			if (deps.hidden?.()) {
 				if (hiddenAt === undefined) hiddenAt = now();
+				current?.native?.setPaused?.(true);
 				wakeNudge();
 				return;
 			}
+			current?.native?.setPaused?.(false);
 			const t = now();
 			const fromSleep = hiddenAt !== undefined;
 			const sleptMs = fromSleep ? t - hiddenAt! : 0;
@@ -847,12 +928,15 @@ export function webBridge(deps: WebBridgeDeps) {
 			}
 			const held = current;
 			const probeCooldownMs = deps.probeCooldownMs ?? PROBE_COOLDOWN_MS;
-			if (held?.daemon && probing !== held && (fromSleep || !connected || t - lastProbeAt >= probeCooldownMs)) {
+			if ((held?.daemon || held?.native) && probing !== held && (fromSleep || !connected || t - lastProbeAt >= probeCooldownMs)) {
 				probing = held;
 				lastProbeAt = t;
-				void callDaemon(held.daemon, "GET", "/health", undefined, deps.probeMs ?? PROBE_MS)
-					.then((res) => {
-						if (current === held && res.status === 0) void reconnect(held.host);
+				const probe = held.native
+					? held.native.probe(deps.probeMs ?? PROBE_MS)
+					: callDaemon(held.daemon, "GET", "/health", undefined, deps.probeMs ?? PROBE_MS).then((res) => res.status !== 0);
+				void probe
+					.then((ok) => {
+						if (current === held && !ok) void reconnect(held.host);
 					})
 					.finally(() => {
 						if (probing === held) probing = undefined;
@@ -862,6 +946,7 @@ export function webBridge(deps: WebBridgeDeps) {
 		},
 		/** Lets go of the connection (the tests; a closed tab ends it anyway). */
 		stop() {
+			clearEventCursor();
 			nextRound();
 			void letGo();
 		},

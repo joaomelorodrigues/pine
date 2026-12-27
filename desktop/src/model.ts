@@ -8,9 +8,9 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundChange, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar,  media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundChange, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar,  media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
-import { bridge, orderShareAgents, type AppState, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget,  type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { bridge, orderShareAgents, type AppState, type BrowserAudioMap, type BrowserRoomAudio, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget,  type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
 import {
 	parseLiveShareLink,
@@ -37,7 +37,8 @@ import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, i
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
 import * as dock from "./dock.ts";
 import { EMPTY_TILE_STATUS, isWorkingBackground, STANDING_WEIGHT, type Standing, type TileStatus } from "./standing.ts";
-import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewMetadata } from "./conversation-preview.ts";
+import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewDraft, type PreviewMetadata } from "./conversation-preview.ts";
+import { safeLocalFilePath } from "./markdown-clean.ts";
 import type { Background } from "./backgrounds.ts";
 import { type Brand, cleanBrand, keepBrand, keptBrand } from "./brand.ts";
 import { inOrder, placed } from "./order.ts";
@@ -208,7 +209,7 @@ const uid = () => ids++;
 export type Tone = "muted" | "warn" | "bad" | "good" | "accent";
 
 export type Part =
-	| { p: "tool"; key: string; tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; preview?: string; depth: number }
+	| { p: "tool"; key: string; tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; preview?: string; output?: string; images?: string[]; depth: number }
 	| { p: "thought"; text: string; done: boolean; ms?: number; speed?: string; startedAt: number }
 	| { p: "words"; text: string }
 	| { p: "child"; task: number; agent: string; kind: string; label: string; model?: string; thinking?: string; status: "run" | "done" | "failed" | "cancelled"; how?: string; depth: number; startedAt?: number; tools?: number; failed?: number };
@@ -235,7 +236,7 @@ export type Item = Base &
 		| { t: "guest"; task: number; text: string; name: string; grantId?: string; at?: number; images?: Array<{ name: string; url: string }> }
 		| { t: "join"; task: number; participant: ChatParticipantMeta; at?: number }
 		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** Participant metadata when an invited local or remote agent answered in this thread. */ responder?: ChatParticipantMeta; /** Tool-returned images forwarded from an invited local agent turn. */ images?: Array<{ name: string; url: string }>; /** Design artboards/zones/exports touched by this turn. */ designTouches?: DesignTouch[]; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
-		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
+		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; openGroups?: Record<string, boolean>; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
 		| { t: "compact"; task: number; status: "running" | "done" | "failed" | "cancelled"; text: string; summary?: string; tokensBefore?: number; tokensAfter?: number; /** True when a summary can be expanded (inline or fetched lazily via `/tasks/:id/transcript` for older compactions). */ hasSummary?: boolean; /** Set when a lazy fetch found no stored summary on disk. */ missing?: boolean; error?: string }
 		| { t: "event"; task?: number; label: string; body: string; /** Quiet trailing metadata tags (e.g. share access / expiry). */ meta?: string[]; /** A note of pine's to the agent (`notify`): what it reports, never the owner's words. */ pine?: boolean; /** Arrived while another turn was running and steered into it. */ steered?: boolean; /** When the event arrived (ms). */ at?: number }
@@ -537,7 +538,7 @@ function queuedTask(p: Partial<QueuedTask>, ts: number): QueuedTask {
 }
 
 /** Tools of the bundled app-control ("computer") server that inspect or operate an app/screen (excluding passive `apps` listing). */
-const COMPUTER_USE_TOOL = /(^|__|_)app_(open|snapshot|screenshot|press|set_text|menu|move|click|drag|scroll|type|key|input)$/;
+export const COMPUTER_USE_TOOL = /(^|__|_)app_(open|snapshot|screenshot|press|set_text|menu|move|click|drag|scroll|type|key|input)$/;
 /** Tools that always require frontmost focus / global HID input rather than background AX steering. */
 const COMPUTER_FOREGROUND_TOOL = /(^|__|_)app_(move|drag|scroll|key|input)$/;
 
@@ -589,6 +590,8 @@ export class Tab extends Model {
 	held?: PineEvent[];
 
 	roots = new Set<number>();
+	/** Non-steered top-level owner reply tasks, matching daemon `ANSWERED_BY_MESSAGE`. */
+	ownerTurns = new Set<number>();
 	running = new Set<number>();
 	/** Running ambient room turns whose Working indicator stays hidden until they actually stream text or call a tool. */
 	silentRunning = new Set<number>();
@@ -774,6 +777,11 @@ export class Tab extends Model {
 		return !!(this.draft.trim() || this.attachments.length || this.quotes.length || this.references.length || this.designRefs.length);
 	}
 
+	/** Whether this tab holds any unsent draft content (active composer input or stashed drafts). */
+	get hasDraft(): boolean {
+		return this.drafted || this.stashes.length > 0;
+	}
+
 	/** Add a referenced Design artboard chip to this tab's composer, rejecting duplicates and over-limit additions. */
 	addDesignRef(ref: SentDesignChip): boolean {
 		if (this.kind !== "chat") return false;
@@ -932,7 +940,7 @@ export class Tab extends Model {
 
 	clear(): void {
 		this.items = [];
-		for (const live of [this.roots, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals, this.designTouchesByTask]) live.clear();
+		for (const live of [this.roots, this.ownerTurns, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals, this.designTouchesByTask]) live.clear();
 		this.awaiting = [];
 		this.work = this.said = this.lastThought = this.steps = this.folded = this.questionDraft = this.suggestedReply = undefined;
 		this.thinking = false;
@@ -989,7 +997,104 @@ const MAX_ENV_SIDEBARS_BYTES = 12_000;
 /** Per-environment sidebar configs kept in localStorage outside desktop Electron (`host ?? ""` -> `EnvSidebar`). */
 const storedEnvSidebars = (): Record<string, unknown> => localJson(ENV_SIDEBARS_KEY, {} as Record<string, unknown>, isPlainObject);
 
-type KeptDraft = { draft: string; attachments: Attachment[]; quotes: Quote[]; references?: SentReference[]; designRefs?: SentDesignChip[]; stashes?: Stash[] };
+const ENV_DRAFTS_KEY = "pine.envDrafts";
+const MAX_PERSISTED_DRAFTS_PER_ENV = 100;
+const MAX_PERSISTED_DRAFT_CHARS = 16_384;
+
+type KeptDraft = { draft: string; attachments: Attachment[]; quotes: Quote[]; references?: SentReference[]; designRefs?: SentDesignChip[]; stashes?: Stash[]; at?: number };
+type StoredStash = { at: number; draft: string; quotes?: Quote[]; references?: SentReference[]; designRefs?: SentDesignChip[] };
+type StoredDraft = { draft: string; quotes?: Quote[]; references?: SentReference[]; designRefs?: SentDesignChip[]; stashes?: StoredStash[]; at: number };
+
+function hasDraftContent(d?: { draft?: string; attachments?: readonly unknown[]; quotes?: readonly unknown[]; references?: readonly unknown[]; designRefs?: readonly unknown[]; stashes?: readonly unknown[] }): boolean {
+	if (!d) return false;
+	return Boolean(d.draft?.trim() || d.attachments?.length || d.quotes?.length || d.references?.length || d.designRefs?.length || d.stashes?.length);
+}
+
+function trimDraftText(text: string): string {
+	return text.length > MAX_PERSISTED_DRAFT_CHARS ? text.slice(0, MAX_PERSISTED_DRAFT_CHARS) : text;
+}
+
+function serializeKeptDraft(d: KeptDraft, fallbackAt: number): StoredDraft | undefined {
+	const draft = trimDraftText(d.draft ?? "");
+	const quotes = d.quotes?.length ? d.quotes.map((q) => ({ ...q })) : undefined;
+	const references = d.references?.length ? d.references.map((r) => ({ ...r })) : undefined;
+	const designRefs = d.designRefs?.length ? d.designRefs.map((r) => ({ ...r })) : undefined;
+	const stashes: StoredStash[] = [];
+	for (const s of d.stashes ?? []) {
+		const sDraft = trimDraftText(s.draft ?? "");
+		const sQuotes = s.quotes?.length ? s.quotes.map((q) => ({ ...q })) : undefined;
+		const sRefs = s.references?.length ? s.references.map((r) => ({ ...r })) : undefined;
+		const sDesign = s.designRefs?.length ? s.designRefs.map((r) => ({ ...r })) : undefined;
+		if (sDraft.trim() || sQuotes?.length || sRefs?.length || sDesign?.length) {
+			stashes.push({
+				at: typeof s.at === "number" ? s.at : fallbackAt,
+				draft: sDraft,
+				...(sQuotes ? { quotes: sQuotes } : {}),
+				...(sRefs ? { references: sRefs } : {}),
+				...(sDesign ? { designRefs: sDesign } : {}),
+			});
+		}
+	}
+	if (!draft.trim() && !quotes?.length && !references?.length && !designRefs?.length && !stashes.length) return undefined;
+	return {
+		draft,
+		...(quotes ? { quotes } : {}),
+		...(references ? { references } : {}),
+		...(designRefs ? { designRefs } : {}),
+		...(stashes.length ? { stashes } : {}),
+		at: typeof d.at === "number" ? d.at : fallbackAt,
+	};
+}
+
+function hydrateStoredDrafts(): Map<string, Map<string, KeptDraft>> {
+	const out = new Map<string, Map<string, KeptDraft>>();
+	if (typeof localStorage === "undefined") return out;
+	const raw = localJson(ENV_DRAFTS_KEY, {} as Record<string, unknown>, isPlainObject);
+	for (const [env, entries] of Object.entries(raw)) {
+		if (!isPlainObject(entries)) continue;
+		const map = new Map<string, KeptDraft>();
+		for (const [key, value] of Object.entries(entries)) {
+			if (!key.includes(":") || !isPlainObject(value)) continue;
+			const draft = typeof value.draft === "string" ? value.draft : "";
+			const quotes = Array.isArray(value.quotes) ? (value.quotes.filter((q) => isPlainObject(q) && typeof q.text === "string") as Quote[]) : [];
+			const references = Array.isArray(value.references) ? (value.references.filter((r) => isPlainObject(r) && typeof r.agent === "string" && typeof r.session === "string") as SentReference[]) : [];
+			const designRefs = Array.isArray(value.designRefs) ? (value.designRefs.filter((r) => isPlainObject(r) && typeof r.file === "string") as SentDesignChip[]) : [];
+			const stashes: Stash[] = [];
+			if (Array.isArray(value.stashes)) {
+				for (const item of value.stashes) {
+					if (!isPlainObject(item)) continue;
+					const sDraft = typeof item.draft === "string" ? item.draft : "";
+					const sQuotes = Array.isArray(item.quotes) ? (item.quotes.filter((q) => isPlainObject(q) && typeof q.text === "string") as Quote[]) : [];
+					const sRefs = Array.isArray(item.references) ? (item.references.filter((r) => isPlainObject(r) && typeof r.agent === "string" && typeof r.session === "string") as SentReference[]) : [];
+					const sDesign = Array.isArray(item.designRefs) ? (item.designRefs.filter((r) => isPlainObject(r) && typeof r.file === "string") as SentDesignChip[]) : [];
+					if (sDraft.trim() || sQuotes.length || sRefs.length || sDesign.length) {
+						stashes.push({
+							id: ++stashIds,
+							at: typeof item.at === "number" ? item.at : Date.now(),
+							draft: sDraft,
+							attachments: [],
+							quotes: sQuotes,
+							references: sRefs,
+							designRefs: sDesign,
+						});
+					}
+				}
+			}
+			const kept: KeptDraft = {
+				draft,
+				attachments: [],
+				quotes,
+				...(references.length ? { references } : {}),
+				...(designRefs.length ? { designRefs } : {}),
+				...(stashes.length ? { stashes } : {}),
+				...(typeof value.at === "number" ? { at: value.at } : {}),
+			};
+			if (hasDraftContent(kept)) map.set(key, kept);
+		}
+		if (map.size) out.set(env, map);
+	}
+	return out;
+}
 
 /** The page of the web client and the mobile app, whose way to pine is often slow: it reads what is in front first, and the rest one after another. */
 const SPARING = typeof bridge.windowLayout !== "function";
@@ -1114,6 +1219,8 @@ export class Store extends Model {
 	private redeemingLiveLinks = new Map<string, Tab>();
 	/** Last connection error per remote share id. */
 	liveShareErrors = new Map<string, string>();
+	/** A2A tasks observed on a live share, by share id. */
+	liveShareA2ATasks = new Map<string, A2ATask[]>();
 	/** Ephemeral shared-room presence (`typing`, `seen`, `working` room agents) keyed by `"agent:session"` or `"live:<id>"`. */
 	roomPresence = new Map<
 		string,
@@ -1293,6 +1400,9 @@ export class Store extends Model {
 		return !window.matchMedia(ROOM).matches;
 	}
 	palette = false;
+	quickAsk = false;
+	/** Embedded Electron browser audio/mute state per conversation (`"agent:session"`), local pine only. */
+	browserAudio: BrowserAudioMap = {};
 	picker?: Picker;
 	confirmAsk?: { title: string; description: string; confirmLabel: string; confirmAction?: string; done: (ok: boolean) => void };
 	/** The form that publishes an event as the owner, while it is open. */
@@ -1315,7 +1425,7 @@ export class Store extends Model {
 	/** The tabs of last time are open (there may be none): until then the window shows that pine is starting. */
 	opened = false;
 	/** Unsent composer drafts and stashes, kept per environment (`host ?? ""`) then conversation key (`agent:session`). */
-	private drafts = new Map<string, Map<string, KeptDraft>>();
+	private drafts = hydrateStoredDrafts();
 	private ephemeralMeta = new Map<string, { origin?: string; last: number; tasks: number }>();
 	private ephemeralOriginPending = new Set<string>();
 	/** Closed conversations cache history; open ones share a snapshot until the tab or its stream changes. */
@@ -1510,8 +1620,32 @@ export class Store extends Model {
 		const kept = this.envDrafts(env);
 		for (const tab of this.tabs) {
 			if (tab.kind !== "chat") continue;
-			if (tab.drafted || tab.stashes.length) kept.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes });
+			if (tab.drafted || tab.stashes.length) kept.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes, at: Date.now() });
 			else kept.delete(tab.key);
+		}
+		this.persistDraftsNow();
+	}
+
+	private persistDraftsNow(): void {
+		if (typeof localStorage === "undefined") return;
+		const now = Date.now();
+		const out: Record<string, Record<string, StoredDraft>> = {};
+		for (const [env, merged] of this.drafts) {
+			const list: Array<[string, StoredDraft]> = [];
+			for (const [key, kept] of merged) {
+				const serialized = serializeKeptDraft(kept, now);
+				if (serialized) list.push([key, serialized]);
+			}
+			if (!list.length) continue;
+			list.sort((a, b) => b[1].at - a[1].at);
+			if (list.length > MAX_PERSISTED_DRAFTS_PER_ENV) list.length = MAX_PERSISTED_DRAFTS_PER_ENV;
+			out[env] = Object.fromEntries(list);
+		}
+		try {
+			if (Object.keys(out).length) localStorage.setItem(ENV_DRAFTS_KEY, JSON.stringify(out));
+			else localStorage.removeItem(ENV_DRAFTS_KEY);
+		} catch {
+			// Quota exceeded or unavailable storage: keep drafts in memory for the current session.
 		}
 	}
 
@@ -1683,6 +1817,7 @@ export class Store extends Model {
 			void this.onService(s);
 		});
 		bridge.onEvents((batch: PineEvent[]) => this.onEvents(batch));
+		bridge.onBrowserAudio?.((next: BrowserAudioMap) => this.applyBrowserAudio(next));
 		LISTS.subscribe(() => void this.skillsChanged());
 		bridge.onConnection((up: boolean) => {
 			const back = up && !this.connected;
@@ -2262,6 +2397,11 @@ export class Store extends Model {
 		// A reason the agents did not load is wiped only by a new attempt or another pine: never left in place of one, never wiped without one.
 		if (again || moved) this.loadError = undefined;
 		this.touch();
+		if (s.status === "ready" && !s.host) this.refreshBrowserAudio();
+		else if (s.host && Object.keys(this.browserAudio).length) {
+			this.browserAudio = {};
+			BROWSER_AUDIO.touch();
+		}
 		if (again) await this.load();
 	}
 
@@ -2732,6 +2872,7 @@ export class Store extends Model {
 		this.liveShareSnapshots.clear();
 		this.liveShareConnecting.clear();
 		this.liveShareErrors.clear();
+		this.liveShareA2ATasks.clear();
 		this.roomPresence.clear();
 		if (this.presenceCleanTimer !== undefined) {
 			clearInterval(this.presenceCleanTimer);
@@ -3765,6 +3906,32 @@ export class Store extends Model {
 		return this.remoteShares.find((r) => r.id === id);
 	}
 
+	liveShareA2ATasksOf(id: string): A2ATask[] {
+		return this.liveShareA2ATasks.get(id) ?? [];
+	}
+
+	upsertLiveShareA2ATask(shareId: string, task: A2ATask): void {
+		const list = [...(this.liveShareA2ATasks.get(shareId) ?? [])];
+		const idx = list.findIndex((t) => t.id === task.id);
+		if (idx >= 0) {
+			const prev = list[idx];
+			list[idx] = {
+				...prev,
+				...task,
+				artifacts: task.artifacts?.length ? task.artifacts : prev.artifacts,
+				history: task.history?.length ? task.history : prev.history,
+				metadata: { ...prev.metadata, ...task.metadata },
+			};
+		} else {
+			list.unshift(task);
+			if (list.length > 25) list.length = 25;
+		}
+		this.liveShareA2ATasks.set(shareId, list);
+		const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === shareId);
+		if (open) open.touch();
+		this.touch();
+	}
+
 	private ensureRoomPresence(key: string) {
 		let entry = this.roomPresence.get(key);
 		if (!entry) {
@@ -4558,7 +4725,7 @@ export class Store extends Model {
 		const byAgent = new Map<string, Standing>();
 		// Within a single conversation, active work always supersedes an earlier unread or failed mark:
 		// a green "done" dot must never appear on a conversation that is still running.
-		const sessionWeight: Record<Standing, number> = { waits: 5, working: 4, queued: 3, failed: 2, unread: 1 };
+		const sessionWeight: Record<Standing, number> = { waits: 5, working: 4, queued: 3, failed: 2, unread: 1, draft: 0 };
 		const raiseSession = (key: string, s: Standing) => {
 			const prev = bySession.get(key);
 			if (!prev || sessionWeight[s] > sessionWeight[prev]) bySession.set(key, s);
@@ -5887,6 +6054,36 @@ export class Store extends Model {
 	/** Open file path in the Files view for a conversation key ("agent:session") or "home" for the Files tab. */
 	codeFile(key: string): string | undefined {
 		return this.codeFiles.get(key);
+	}
+
+	/**
+	 * Opens a validated workspace-relative file link from an owner chat answer in the
+	 * conversation's side-panel Files view, bringing the conversation and CodePanel into view.
+	 */
+	openCodeFile(agent: string, session: string | undefined, file: string): void {
+		const clean = safeLocalFilePath(file);
+		const tab = clean ? this.answerTab(agent, session) : undefined;
+		if (!tab || !clean) return;
+		if (this.active !== tab) this.activate(tab);
+		else if (this.designFullscreen) this.setDesignFullscreen(false);
+		this.pendingCodeViews.delete(tab.key);
+		this.setCodeFile(tab.key, clean);
+		tab.codeTick++;
+		tab.touch();
+		this.setCodeView("files");
+		if (!this.shown("code")) this.open("code");
+		this.touch();
+	}
+
+	/** Toggles the side panel on the Participants tab. */
+	toggleParticipants(): void {
+		if (!this.codeTab) return;
+		if (this.shown("code") && this.codeView === "participants") {
+			this.close("code");
+			return;
+		}
+		this.setCodeView("participants");
+		if (!this.shown("code")) this.open("code");
 	}
 
 	/** Sets or clears the open file path in the Files view and persists it with the window layout. */
@@ -7473,6 +7670,49 @@ export class Store extends Model {
 			busySince: this.busySince.get(key) ?? (tab?.startedAt || undefined),
 			subtasks: this.subtasksOf(agent, session),
 		});
+	}
+
+	/** Whether `(agent, session)` currently holds an unsent draft (open tab or kept closed-tab draft). */
+	hasDraft(agent: string, session: string): boolean {
+		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+		if (tab) return tab.hasDraft;
+		const kept = this.envDrafts().get(`${agent}:${session}`);
+		return Boolean(kept && (kept.draft?.trim() || kept.attachments?.length || kept.quotes?.length || kept.references?.length || kept.designRefs?.length || kept.stashes?.length));
+	}
+
+	/** Throws away the unsent draft of `(agent, session)`, on the open tab and in the kept drafts. */
+	discardDraft(agent: string, session: string): void {
+		const key = `${agent}:${session}`;
+		this.envDrafts().delete(key);
+		this.persistDraftsNow();
+		for (const tab of this.tabs) {
+			if (tab.kind !== "chat" || tab.key !== key) continue;
+			tab.draft = "";
+			tab.attachments = [];
+			tab.quotes = [];
+			tab.references = [];
+			tab.designRefs = [];
+			tab.stashes = [];
+			tab.touchDraft();
+		}
+		this.touch();
+	}
+
+	/** Unsent composer draft summary for `(agent, session)` (open tab or closed-tab kept draft), for hover previews. */
+	previewDraft(agent: string, session: string): PreviewDraft | undefined {
+		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+		const src = tab ? (tab.hasDraft ? tab : undefined) : this.envDrafts().get(`${agent}:${session}`);
+		if (!src) return undefined;
+		const text = (src.draft ?? "").trim() || src.stashes?.[0]?.draft?.trim() || "";
+		if (!text && !src.attachments?.length && !src.quotes?.length && !src.references?.length && !src.designRefs?.length && !src.stashes?.length) return undefined;
+		return {
+			text,
+			...(src.attachments?.length ? { attachments: src.attachments.length } : {}),
+			...(src.quotes?.length ? { quotes: src.quotes.length } : {}),
+			...(src.references?.length ? { references: src.references.length } : {}),
+			...(src.designRefs?.length ? { designRefs: src.designRefs.length } : {}),
+			...(src.stashes?.length ? { stashes: src.stashes.length } : {}),
+		};
 	}
 
 	/** Compact non-redundant footer metadata for `(agent, session)`. */
@@ -10760,6 +11000,90 @@ export class Store extends Model {
 		this.touch();
 	}
 
+
+	/** Embedded browser audio/mute summary for one conversation, or undefined when silent & unmuted (or remote). */
+	browserAudioOf(agent: string, session: string): BrowserRoomAudio | undefined {
+		if (this.service.host || !agent || !session) return undefined;
+		return this.browserAudio[conversationKey(agent, session)];
+	}
+
+	/** Embedded browser audio/mute summary for a specific room key (e.g. `BrowserState.room`). */
+	browserRoomAudio(room: string | undefined): BrowserRoomAudio | undefined {
+		if (this.service.host || !room) return undefined;
+		return this.browserAudio[room];
+	}
+
+	/** Mute or unmute a conversation's embedded browser (all tabs when `index` is omitted, or one tab). */
+	async setBrowserMuted(room: string, muted: boolean, index?: number): Promise<void> {
+		if (this.service.host || !room || typeof bridge.browserMute !== "function") return;
+		const next = await bridge.browserMute(room, muted, index).catch(() => undefined);
+		if (next) this.applyBrowserAudio(next);
+	}
+
+	/** Toggle mute for a conversation's embedded browser: mutes if any tab is audible, otherwise unmutes. */
+	toggleConversationBrowserMute(agent: string, session: string): void {
+		const audio = this.browserAudioOf(agent, session);
+		if (!audio) return;
+		void this.setBrowserMuted(conversationKey(agent, session), audio.audible);
+	}
+
+	private applyBrowserAudio(next: BrowserAudioMap): void {
+		this.browserAudio = this.service.host ? {} : next;
+		BROWSER_AUDIO.touch();
+	}
+
+	private refreshBrowserAudio(): void {
+		if (this.service.host || typeof bridge.browserAudio !== "function") {
+			if (Object.keys(this.browserAudio).length) {
+				this.browserAudio = {};
+				BROWSER_AUDIO.touch();
+			}
+			return;
+		}
+		void bridge.browserAudio().then((next) => {
+			if (!this.service.host) this.applyBrowserAudio(next);
+		}).catch(() => {});
+	}
+
+	/** Primary agent used by Quick Ask. */
+	mainAgent(): AgentInfo | undefined {
+		return this.agents.find((a) => a.main) ?? this.agent("main") ?? this.agents[0];
+	}
+
+	/** Opens or closes the Quick Ask popup (`⌘J`). */
+	openQuickAsk(open = true): void {
+		if (this.quickAsk === open) return;
+		if (open && this.palette) this.palette = false;
+		this.quickAsk = open;
+		this.touch();
+	}
+
+	/** Toggles the Quick Ask popup (`⌘J`). */
+	toggleQuickAsk(): void {
+		this.openQuickAsk(!this.quickAsk);
+	}
+
+	/** Creates a fresh conversation for the main agent (with no inherited folder) and sends `raw`. */
+	async submitQuickAsk(raw: string): Promise<boolean> {
+		const text = raw.trim();
+		if (!text) return false;
+		if (this.service.status !== "ready") {
+			this.revealReconnecting();
+			return false;
+		}
+		if (!this.agents.length) this.agents = await this.askAgents().catch(() => this.agents);
+		const main = this.mainAgent();
+		if (!main) {
+			this.flash("No agent is available yet.", "bad");
+			return false;
+		}
+		this.quickAsk = false;
+		const tab = await this.openDraft({ agent: main.id, folder: "", reuse: false });
+		if (!tab) return false;
+		await this.submit(tab, text, "steer", true);
+		return true;
+	}
+
 	/** Pins an agent; one that is pinned already stays as it is. */
 	pinAgent(agent: string): void {
 		const list = this.ensureCustomFavorites();
@@ -10957,6 +11281,9 @@ export class Store extends Model {
 			case "settings":
 				// The same key opens the settings and puts them away again.
 				return tab?.kind === "settings" ? this.closeTab(tab) : this.openSettings();
+			case "quick-ask":
+				this.toggleQuickAsk();
+				return;
 			case "palette":
 				this.palette = !this.palette;
 				if (this.palette) void this.refreshSaid();
@@ -11421,6 +11748,44 @@ export class Store extends Model {
 				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
 				if (open) this.dirty.add(open);
 				this.dirty.add(this);
+				return;
+			}
+			if (p.kind === "a2a_status" && p.event && typeof p.event === "object") {
+				const ev = p.event as A2ATaskStatusUpdateEvent;
+				if (typeof ev.taskId === "string" && ev.status) {
+					const existing = (this.liveShareA2ATasks.get(id) ?? []).find((t) => t.id === ev.taskId);
+					this.upsertLiveShareA2ATask(id, {
+						id: ev.taskId,
+						contextId: ev.contextId || existing?.contextId || "",
+						status: ev.status,
+						...(existing?.artifacts ? { artifacts: existing.artifacts } : {}),
+						...(existing?.history ? { history: existing.history } : {}),
+						...(existing?.metadata || ev.metadata ? { metadata: { ...existing?.metadata, ...ev.metadata } } : {}),
+					});
+				}
+				return;
+			}
+			if (p.kind === "a2a_artifact" && p.event && typeof p.event === "object") {
+				const ev = p.event as A2ATaskArtifactUpdateEvent;
+				if (typeof ev.taskId === "string" && ev.artifact) {
+					const existing = (this.liveShareA2ATasks.get(id) ?? []).find((t) => t.id === ev.taskId);
+					const prevArtifacts = existing?.artifacts ? [...existing.artifacts] : [];
+					const aIdx = prevArtifacts.findIndex((a) => a.artifactId === ev.artifact.artifactId);
+					if (aIdx >= 0) {
+						const prev = prevArtifacts[aIdx];
+						prevArtifacts[aIdx] = ev.append ? { ...prev, parts: [...prev.parts, ...ev.artifact.parts] } : ev.artifact;
+					} else {
+						prevArtifacts.push(ev.artifact);
+					}
+					this.upsertLiveShareA2ATask(id, {
+						id: ev.taskId,
+						contextId: ev.contextId || existing?.contextId || "",
+						status: existing?.status ?? { state: "TASK_STATE_WORKING", timestamp: new Date().toISOString() },
+						artifacts: prevArtifacts,
+						...(existing?.history ? { history: existing.history } : {}),
+						...(existing?.metadata || ev.metadata ? { metadata: { ...existing?.metadata, ...ev.metadata } } : {}),
+					});
+				}
 				return;
 			}
 			if (p.event && typeof p.event === "object") {
@@ -12706,6 +13071,9 @@ export class Store extends Model {
 		}
 	}
 }
+
+/** Narrow signal for embedded browser audio/mute state so audio transitions only re-render affected tabs and rows. */
+export const BROWSER_AUDIO = new Model();
 
 export const store = new Store();
 

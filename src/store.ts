@@ -481,12 +481,21 @@ export class TaskStore {
 		return row ? this.fromRow(row) : undefined;
 	}
 
-	list(q: { status?: TaskStatus; agent?: string; session?: string; limit?: number } = {}): Task[] {
+	list(q: { status?: TaskStatus; agent?: string; session?: string; after?: number; before?: number; limit?: number } = {}): Task[] {
 		const where: string[] = [];
 		const args: any[] = [];
 		if (q.status) where.push("status = ?"), args.push(q.status);
 		if (q.agent) where.push("agent = ?"), args.push(q.agent);
 		if (q.session) where.push("session = ?"), args.push(q.session);
+		if (q.after !== undefined && Number.isFinite(q.after)) {
+			// Include active in-flight tasks alongside newer ids so delta catch-up never misses running turns.
+			where.push("(id > ? OR status IN ('pending', 'running'))");
+			args.push(Math.floor(q.after));
+		}
+		if (q.before !== undefined && Number.isFinite(q.before)) {
+			where.push("id < ?");
+			args.push(Math.floor(q.before));
+		}
 		const sql = `SELECT * FROM tasks ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`;
 		const raw = q.limit ?? 50;
 		const limit = Number.isFinite(raw) ? Math.min(Math.max(Math.floor(raw), 0), 1000) : 50;
@@ -585,6 +594,25 @@ export class TaskStore {
 		});
 	}
 
+	/** Count of top-level owner prompts in a conversation (used to pace auto-title updates). */
+	ownerMessageCount(agent: string, session: string): number {
+		const row = this.db
+			.prepare("SELECT COUNT(*) AS n FROM tasks WHERE agent = ? AND session = ? AND kind = 'prompt' AND depth = 0 AND COALESCE(json_extract(meta, '$.compact'), 0) != 1")
+			.get(agent, session) as { n?: number } | undefined;
+		return Number(row?.n ?? 0);
+	}
+
+	/** Timestamp of the previous top-level owner prompt before `beforeTaskId`, if any (used to detect idle gaps for title refresh). */
+	prevOwnerMessageAt(agent: string, session: string, beforeTaskId: number): number | undefined {
+		const row = this.db
+			.prepare(
+				"SELECT COALESCE(finished, created) AS at FROM tasks WHERE agent = ? AND session = ? AND id < ? AND kind = 'prompt' AND depth = 0 AND COALESCE(json_extract(meta, '$.compact'), 0) != 1 ORDER BY id DESC LIMIT 1",
+			)
+			.get(agent, session, beforeTaskId) as { at?: number } | undefined;
+		return typeof row?.at === "number" ? row.at : undefined;
+	}
+
+	/** Owner-written prompts in a conversation (oldest first) with attached file names; excludes model/tool output. */
 	/** What the owner wrote in a conversation, oldest first, with the names of the files they sent. */
 	ownerMessages(agent: string, session: string): string[] {
 		const rows = this.db

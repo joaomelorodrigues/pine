@@ -54,7 +54,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `GET /agents/<id>/thinking?session=` | Effective `thinking` level and per-conversation `override?` |
 | `POST /agents/<id>/thinking` | `{ level, session? }`: set conversation override (`null`/`""` resets) or agent default |
 | `GET /agents/<id>/mode?session=` | Effective `mode`, per-conversation `override?`, and security `level` |
-| `POST /agents/<id>/mode` | `{ mode, session?, anyway? }`: set conversation override (`auto`/`safe`/`manual` persist across restarts, `bypass`/`plan` until restart, `null`/`""` resets, `anyway: true` forces tainted bypass) or agent default |
+| `POST /agents/<id>/mode` | `{ mode, session? }`: set conversation override (`auto`/`safe`/`manual` persist across restarts, `bypass`/`plan` until restart, `null`/`""` resets) or agent default |
 | `GET /agents/<id>/todos?session=` | Agent's todo list for that conversation |
 | `GET /agents/<id>/quota?session=` | Provider quota windows (`{ quota: { provider, plan?, windows, binding, at } }`) for Claude/ChatGPT OAuth (cached 1 min); `{}` for others |
 
@@ -75,7 +75,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `POST /agents/<id>/branch` | `{ session?, at?, to?, worktree? }`: branch after owner task `at` (default all) into `to` (`409` while busy) |
 | `POST /agents/<id>/compact` | `{ session? }`: queue compaction (`202 { task }`) |
 | `POST /agents/<id>/reset` | `{ session? }`: reset history and end conversation-only subscriptions |
-| `POST /agents/<id>/untaint` | `{ session? }`: clear outside-content mark without resetting history (`{ untainted }`; `400` on `~u` untrusted runs) |
+| `POST /agents/<id>/untaint` | `{ session? }`: legacy compatibility no-op on owner chats (`{ untainted }`; owner conversations don't taint; `400` on `~u` untrusted runs) |
 | `POST /agents/<id>/undo` | `{ session?, to? }`: undo last owner message + file changes (or back through task `to`; `409` if unavailable) |
 | `POST /agents/<id>/redo` | `{ session? }`: redo last undone turn |
 | `GET /agents/<id>/goal?session=` | `{ goal }` (`objective`, `status`: `active\|paused\|met\|blocked\|limit`, round, note, judge reason) |

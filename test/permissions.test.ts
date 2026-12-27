@@ -671,9 +671,11 @@ test("untrusted (~u) runs stay strictly OS-sandboxed with capability-by-registra
 	assert.ok(extSession.tainted, "~u session carries taint mark");
 	assert.equal(asked.length, 0, "untrusted runs never prompt the owner");
 
-	// Capability-by-registration: only explicitly listed untrusted tools are offered.
+	// Capability-by-registration: only explicitly listed untrusted tools are offered
+	// (without an OS sandbox, pine strips bash from untrusted runs).
 	const offered = h.toolsOffered(h.mock.state.requests.at(-1));
-	for (const allowed of ["read", "bash", "write"]) assert.ok(offered.includes(allowed), `expected ${allowed} offered`);
+	for (const allowed of sandboxAvailable() ? ["read", "bash", "write"] : ["read", "write"]) assert.ok(offered.includes(allowed), `expected ${allowed} offered`);
+	if (!sandboxAvailable()) assert.ok(!offered.includes("bash"), "bash must be stripped from untrusted runs without a sandbox");
 	for (const withheld of ["send", "delegate", "ask_conversation", "add_mcp_server", "create_agent", "request_access", "mcp__feed__lookup"]) {
 		assert.ok(!offered.includes(withheld), `unlisted tool ${withheld} must not be registered`);
 	}

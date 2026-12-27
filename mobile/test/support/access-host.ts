@@ -3,10 +3,10 @@
 // It runs, on loopback ports and in a home of its own in a temp folder:
 //   - the Worker's meeting module (web/relay/src/meet.ts) behind an HTTP and WebSocket server, whose
 //     configuration names no STUN or TURN server, so that nothing leaves this computer;
-//   - the access host of the Pine app (desktop/electron/access/host.ts) waiting there, with pairing as
-//     its admission (desktop/electron/access/pairing.ts) and an owner who answers as the test says;
+//   - the access host of the Pine app (src/access/host.ts) waiting there, with native pairing
+//     (src/access/pairing.ts) and an owner who answers as the test says;
 //   - a stand-in daemon, which the access host's service line names.
-// It needs `npm install` in desktop/ (ssh2, node-datachannel, ws); without them it says what is missing.
+// It needs `npm install` in desktop/ (node-datachannel, ws); without them it says what is missing.
 //
 // Protocol. Every line it writes on its standard output is one JSON object, whose `t` says what it is.
 // Every line it reads on its standard input is one command: words separated by spaces.
@@ -82,11 +82,16 @@ function option(name: string): string | undefined {
 }
 
 const checkout = fileURLToPath(new URL("../../../", import.meta.url));
-const desktopFolder = path.resolve(option("desktop") ?? path.join(checkout, "desktop"));
-const NEEDED = ["ssh2", "node-datachannel", "ws"];
-const absent = NEEDED.filter((name) => !existsSync(path.join(desktopFolder, "node_modules", name, "package.json")));
-if (absent.length || !existsSync(path.join(desktopFolder, "electron", "access", "host.ts"))) {
-	const message = `The access host helper needs the desktop package with its dependencies (${NEEDED.join(", ")}; missing: ${absent.join(", ") || "the access host's sources"}) in ${desktopFolder}. Run \`npm install\` at the root of the checkout and in desktop/.`;
+const explicitDesktop = option("desktop");
+const desktopFolder = path.resolve(explicitDesktop ?? path.join(checkout, "desktop"));
+const accessFolder = path.join(checkout, "src", "access");
+const NEEDED = ["node-datachannel", "ws"];
+const hasPkg = (name: string) =>
+	existsSync(path.join(desktopFolder, "node_modules", name, "package.json")) ||
+	(!explicitDesktop && existsSync(path.join(checkout, "node_modules", name, "package.json")));
+const absent = NEEDED.filter((name) => !hasPkg(name));
+if (absent.length || !existsSync(path.join(accessFolder, "host.ts"))) {
+	const message = `The access host helper needs pine's dependencies (${NEEDED.join(", ")}; missing: ${absent.join(", ") || "the access host's sources"}) in ${checkout} / ${desktopFolder}. Run \`npm install\` at the root of the checkout and in desktop/.`;
 	write({ t: "missing", message });
 	process.stderr.write(`${message}\n`);
 	process.exit(2);
@@ -94,12 +99,10 @@ if (absent.length || !existsSync(path.join(desktopFolder, "electron", "access", 
 
 // The modules are loaded by address, so that the mobile type check does not compile the desktop's
 // main process or the Worker's source. These are the parts the helper uses.
-type Key = { algo: string; data: Buffer };
 type Device = { id: string; key: string; name: string; paired: string; seen?: string };
 type Store = { devices(): Device[]; add(device: { key: Buffer; name: string }): Promise<Device> };
 type SessionEvent = { kind: "connected" | "left"; id: string };
-type Admit = (user: string, key: Key) => unknown;
-type AdmitContext = { store: Store; service: string; cut(id: string): number };
+type PairingContext = { store: Store; service: string; cut(id: string): number };
 type AccessHost = {
 	machineId: string;
 	store: Store;
@@ -108,7 +111,7 @@ type AccessHost = {
 	remove(id: string): Promise<boolean>;
 	stop(): Promise<void>;
 };
-type Pairing = { open(): { link: string; expires: Date }; cancel(): void; admit: Admit; nearbyNonce(): string; rotateNearbyNonce(): void };
+type Pairing = { open(): { link: string; expires: Date }; cancel(): void; handler: unknown; nearbyNonce(): string; rotateNearbyNonce(): void };
 type Plain = { send(text: string): void; close(code: number, reason: string): void };
 type MeetModule = {
 	route(url: URL): { kind: "host" | "join"; id: string } | null;
@@ -121,9 +124,12 @@ type WsServer = {
 	close(): void;
 };
 
-const access = (file: string) => import(new URL(`file://${path.join(desktopFolder, "electron", "access", file)}`).href);
+const access = (file: string) => import(new URL(`file://${path.join(accessFolder, file)}`).href);
 const { startAccessHost } = (await access("host.ts")) as { startAccessHost(options: Record<string, unknown>): Promise<AccessHost> };
 const { createPairing } = (await access("pairing.ts")) as { createPairing(options: Record<string, unknown>): Pairing };
+const { httpSseDaemonBackend } = (await import(new URL(`file://${path.join(checkout, "desktop", "test", "support", "native-client.ts")}`).href)) as {
+	httpSseDaemonBackend(daemon: () => Promise<string>): unknown;
+};
 const { inMemory, route } = (await import(new URL("../../../web/relay/src/meet.ts", import.meta.url).href)) as MeetModule;
 const { WebSocketServer } = createRequire(path.join(desktopFolder, "package.json"))("ws") as { WebSocketServer: new (options: { noServer: true }) => WsServer };
 
@@ -192,8 +198,17 @@ let early: boolean | undefined;
 let pairing: Pairing | undefined;
 let visible = process.argv.includes("--nearby");
 
-async function waitingHost(folder: string, admit?: (context: AdmitContext) => Admit, report?: (event: SessionEvent) => void) {
-	const host = await startAccessHost({ service, folder, daemon: async () => serviceLine, admit, report, retry: { firstMs: 50, maxMs: 400 } });
+async function waitingHost(folder: string, pairing?: (context: PairingContext) => unknown, report?: (event: SessionEvent) => void) {
+	const daemonLine = async () => serviceLine ?? "";
+	const host = await startAccessHost({
+		service,
+		folder,
+		daemon: daemonLine,
+		backend: httpSseDaemonBackend(daemonLine),
+		pairing,
+		report,
+		retry: { firstMs: 50, maxMs: 400 },
+	});
 	const end = Date.now() + 10_000;
 	while (host.status() !== "waiting") {
 		if (Date.now() > end) throw new Error(`the access host never waited at the meeting (${host.status()})`);
@@ -228,7 +243,7 @@ const host = await waitingHost(
 				});
 			},
 		});
-		return pairing.admit;
+		return pairing.handler;
 	},
 	(event) => write({ t: event.kind, id: event.id }),
 );
