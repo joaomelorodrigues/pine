@@ -341,8 +341,9 @@ export interface UiZoneView {
 	layout?: "flush" | "tree" | "curved";
 }
 
-/** One pinned shortcut on the sidebar's favorites icon rail (agent, folder, or saved sidebar view). */
+/** One pinned shortcut on the sidebar's favorites icon rail (quick ask, agent, folder, or saved sidebar view). */
 export type UiSidebarFavorite =
+	| { id: string; kind: "ask"; label?: string; icon?: string; initials?: string; color?: string }
 	| { id: string; kind: "agent"; agent: string; label?: string }
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
 	| { id: string; kind: "view"; label: string; icon?: string; initials?: string; color?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
@@ -363,7 +364,7 @@ export interface UiSidebar {
 	favorites?: UiSidebarFavorite[];
 }
 
-const UI_FAV_ICONS = new Set(["inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"]);
+const UI_FAV_ICONS = new Set(["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"]);
 const UI_FAV_GROUPS = new Set(["agent", "folder", "time", "none", "kind"]);
 const UI_FAV_FILTERS = new Set(["unread", "working", "pinned", "active", "needs", "errors"]);
 const uiFavGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -385,7 +386,20 @@ function cleanUiFavorites(raw: unknown): UiSidebarFavorite[] | undefined {
 		const id = typeof r.id === "string" && r.id.trim() && r.id.length <= 80 && !r.id.includes("\0") ? r.id.trim() : undefined;
 		if (!id || seen.has(id)) continue;
 		const label = typeof r.label === "string" && r.label.trim() && !r.label.includes("\0") ? r.label.trim().slice(0, 60) : undefined;
-		if (r.kind === "agent") {
+		if (r.kind === "ask") {
+			const icon = typeof r.icon === "string" && UI_FAV_ICONS.has(r.icon) ? r.icon : undefined;
+			const initials = typeof r.initials === "string" && isInitials(r.initials.trim()) ? r.initials.trim() : undefined;
+			const color = typeof r.color === "string" && UI_HEX_COLOR.test(r.color) ? r.color.toLowerCase() : undefined;
+			seen.add(id);
+			out.push({
+				id,
+				kind: "ask",
+				...(label ? { label } : {}),
+				...(icon ? { icon } : {}),
+				...(initials ? { initials } : {}),
+				...(color ? { color } : {}),
+			});
+		} else if (r.kind === "agent") {
 			const agent = typeof r.agent === "string" && r.agent.trim() && r.agent.length <= 80 && !r.agent.includes("\0") ? r.agent.trim() : undefined;
 			if (!agent) continue;
 			seen.add(id);

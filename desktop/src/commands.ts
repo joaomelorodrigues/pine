@@ -23,6 +23,14 @@ const chat = (tab: Tab | undefined): Tab | undefined => (tab?.kind === "chat" ? 
 const menu = (name: string) => () => store.command(name);
 
 export const COMMANDS: Command[] = [
+	{
+		name: "ask",
+		title: "Quick ask",
+		about: "Ask the main agent a quick question in a new conversation",
+		hint: "[question]",
+		keys: "⌘J",
+		run: (args) => (args.trim() ? void store.submitQuickAsk(args) : store.openQuickAsk(true)),
+	},
 	{ name: "new", title: "New conversation", about: "A new conversation with this agent, in a new tab", hint: "[name]", keys: "⌘T", run: (args, tab) => (args.trim() && tab ? store.openTab(tab.agent, args.trim()) : store.newConversation()) },
 	{ name: "new-goal", title: "New goal", about: "Start a new conversation in Goal mode (runs until a judge confirms the goal is met)", run: () => store.openGoalDraft() },
 	{ name: "new-swarm", title: "New swarm", about: "Start a new conversation in Swarm mode (splits work across sub-agents on a board)", run: () => store.openSwarmDraft() },

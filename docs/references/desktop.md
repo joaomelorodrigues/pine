@@ -111,11 +111,12 @@ for you across connected machines.
   of the tab bar sits the **window menu (`☰`)** opening **Code panel** (`⌥⌘B`), **View** (`⇧⌘O`),
   **Events**, **Files**, **Settings** (`⌘,`), and **Manual** (plus app menus on Linux/Windows).
 - **Favorites rail**: A 52 px icon strip beside the conversation list (and inside the mobile drawer)
-  for one-click access to pinned **agents**, **folders**, and **saved sidebar views** (lens, scope,
-  folder, grouping, and filters). Tiles show unread counts and working dots, drag to reorder, and
-  open the sidebar if clicked from rail-only mode. Click an active tile again to clear the filter,
-  or right-click to edit, update a view, or unpin. Use `+` at the bottom to save the current view or
-  pin agents, folders, and presets — synced across devices via `/ui/sidebar`.
+  for one-click access to **Quick ask** (`⌘J`, pinned at position #1 above `main` by default),
+  **agents**, **folders**, and **saved sidebar views** (lens, scope, folder, grouping, and filters).
+  Tiles show unread counts and working dots, drag to reorder, and open the sidebar if clicked from
+  rail-only mode (Quick ask opens its popup directly). Click an active tile again to clear the
+  filter, or right-click to edit, update a view, or unpin. Use `+` at the bottom to save the current
+  view or pin agents, folders, Quick ask, and presets — synced across devices via `/ui/sidebar`.
 - **Sidebar footer**: Displays update notices, older-pine warnings, and the environment/machine
   switcher (adapts to sidebar width). View and Manual live in `☰`, not the footer.
 
@@ -344,6 +345,7 @@ All TUI commands ([tui.md](tui.md)) work in the composer and palette:
 | `/voice [lang]` / `⌃R` | Toggle local dictation. |
 | `/emit <topic> [json]` | Publish an event (`/emit` alone opens a form). |
 | `/new-goal`, `/new-swarm`, `/new-board-task` | Open a fresh unified draft in Goal, Swarm, or Board task mode (also in palette and Work lens `New work`). |
+| `/ask [question]` / `⌘J` | Open the Quick ask popup (`Enter` creates a new conversation with `main` and sends immediately; `/ask <question>` sends directly). |
 | `⌘T`, `⇧⌘T`, `⌘O`, `⌥⌘T` | New conversation draft (inherits active tab's folder/worktree and reuses untouched blank draft / pick agent upfront / pre-filled with folder / in worktree). |
 | `⌘[` / `⌘]` (`Alt+←` / `Alt+→`) | Go back / forward in navigation history (also `⌃-` / `⌃⇧-` on macOS and mouse side buttons). |
 | `⌘1`–`⌘9`, `⌃⇥`, `⌘K`, `⌘,` | Switch tabs, next tab, command palette, Settings. |

@@ -34,6 +34,7 @@ import { Manual } from "./Manual.tsx";
 import { computerWord, firstScreen, isLocalHome, isPaired, isPeerHost, localHomeOf, noMachineSaid, peerHostOf } from "./machines.ts";
 import { AttentionDrawer, AttentionTrigger } from "./Attention.tsx";
 import { Palette } from "./Palette.tsx";
+import { QuickAskDialog } from "./QuickAskDialog.tsx";
 import { PairConfirm } from "./Pairing.tsx";
 import { PickDialog } from "./PickDialog.tsx";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -2714,6 +2715,12 @@ function OwnerApp() {
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent) => {
 			if (e.defaultPrevented) return;
+			if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "j") {
+				if (!macKeys(s.platform) && e.target instanceof Element && e.target.closest(".xterm")) return;
+				e.preventDefault();
+				s.toggleQuickAsk();
+				return;
+			}
 			if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "n") {
 				e.preventDefault();
 				s.toggleAttention();
@@ -2826,6 +2833,7 @@ function OwnerApp() {
 			<ThingDialog />
 			{s.newAgent ? <NewAgent close={() => ((s.newAgent = false), s.touch())} made={(id) => ((s.newAgent = false), s.touch(), void s.openTab(id, "main"))} /> : null}
 			{s.palette ? <Palette /> : null}
+			{s.quickAsk ? <QuickAskDialog /> : null}
 			<ConversationPreviewHoverHost />
 			{help ? <Help close={() => setHelp(false)} /> : null}
 		</div>

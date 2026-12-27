@@ -92,3 +92,23 @@ export const BadgesAndSpacing: Story = {
 		await expect(attn2.top - work1.bottom).toBeGreaterThanOrEqual(4);
 	},
 };
+
+/** First-run default rail: Quick ask sits at #1 above main, and clicking it opens the Quick Ask popup. */
+export const DefaultWithQuickAsk: Story = {
+	beforeEach: () => {
+		const prev = store.favorites;
+		const prevAsk = store.quickAsk;
+		store.favorites = undefined;
+		store.quickAsk = false;
+		return () => {
+			store.favorites = prev;
+			store.quickAsk = prevAsk;
+		};
+	},
+	play: async ({ canvasElement }) => {
+		const tiles = [...canvasElement.querySelectorAll<HTMLElement>("[data-slot=favorite-tile]")];
+		await expect(tiles).toHaveLength(2);
+		await expect(tiles[0]).toHaveAttribute("data-favorite-kind", "ask");
+		await expect(tiles[1]).toHaveAttribute("data-favorite-kind", "agent");
+	},
+};

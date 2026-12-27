@@ -2030,6 +2030,7 @@ function buildMenu(): void {
 					},
 				},
 				{ type: "separator" },
+				item("Quick Ask…", "quick-ask", "CmdOrCtrl+J"),
 				item("New Conversation", "new", "CmdOrCtrl+T"),
 				item("New Conversation with…", "agent", "CmdOrCtrl+Shift+T"),
 				item("Open Folder…", "open-folder", "CmdOrCtrl+O"),

@@ -1297,6 +1297,8 @@ export class Store extends Model {
 		return !window.matchMedia(ROOM).matches;
 	}
 	palette = false;
+	/** Whether the Quick Ask popup (`⌘J`) is open. */
+	quickAsk = false;
 	picker?: Picker;
 	confirmAsk?: { title: string; description: string; confirmLabel: string; confirmAction?: string; done: (ok: boolean) => void };
 	/** The form that publishes an event as the owner, while it is open. */
@@ -2521,6 +2523,7 @@ export class Store extends Model {
 		if (this.sheet) this.sheet = undefined;
 		if (this.attentionOpen) this.attentionOpen = false;
 		if (this.palette) this.palette = false;
+		if (this.quickAsk) this.quickAsk = false;
 		if (this.active?.kind !== "chat") {
 			const existing = this.tabs.find((t) => t.kind === "chat");
 			if (existing) this.activate(existing);
@@ -12706,11 +12709,54 @@ export class Store extends Model {
 		return (letters.slice(0, 2) || name.slice(0, 2) || "FD").toUpperCase();
 	}
 
-	/** Favorites displayed in the icon rail: owner's persisted list, or just the main agent on first run until customized. */
+	/** Primary agent used by default shortcuts (Quick Ask, first-run favorites rail). */
+	mainAgent(): AgentInfo | undefined {
+		return this.agents.find((a) => a.main) ?? this.agent("main") ?? this.agents[0];
+	}
+
+	/** Opens or closes the Quick Ask popup (`⌘J`). */
+	openQuickAsk(open = true): void {
+		if (this.quickAsk === open) return;
+		if (open && this.palette) this.palette = false;
+		this.quickAsk = open;
+		this.touch();
+	}
+
+	/** Toggles the Quick Ask popup (`⌘J`). */
+	toggleQuickAsk(): void {
+		this.openQuickAsk(!this.quickAsk);
+	}
+
+	/** Creates a fresh conversation for the main agent (with no inherited folder) and sends `raw`. */
+	async submitQuickAsk(raw: string): Promise<boolean> {
+		const text = raw.trim();
+		if (!text) return false;
+		if (this.service.status !== "ready") {
+			this.revealReconnecting();
+			return false;
+		}
+		if (!this.agents.length) this.agents = await this.askAgents().catch(() => this.agents);
+		const main = this.mainAgent();
+		if (!main) {
+			this.flash("No agent is available yet.", "bad");
+			return false;
+		}
+		this.quickAsk = false;
+		this.touch();
+		const tab = await this.openDraft({ agent: main.id, folder: "", reuse: false });
+		if (!tab) return false;
+		await this.submit(tab, text, "steer", true);
+		return true;
+	}
+
+	/** Favorites displayed in the icon rail: owner's persisted list, or Quick ask + main agent on first run until customized. */
 	resolvedFavorites(): SidebarFavorite[] {
 		if (this.favorites !== undefined) return this.favorites;
 		const main = this.agents.find((a) => a.main) ?? this.agents[0];
-		return main ? [{ id: `agent:${main.id}`, kind: "agent", agent: main.id }] : [];
+		return [
+			{ id: "ask:main", kind: "ask", label: "Quick ask", icon: "message" },
+			...(main ? [{ id: `agent:${main.id}`, kind: "agent", agent: main.id } as const] : []),
+		];
 	}
 
 	/** Materializes the default list on first edit so pinning or unpinning persists cleanly. */
@@ -12725,10 +12771,13 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Pins a new agent, folder, or saved view shortcut to the favorites rail (deduplicating agent/folder targets). */
+	/** Pins a new quick ask, agent, folder, or saved view shortcut to the favorites rail (deduplicating single-target shortcuts). */
 	pinFavorite(input: SidebarFavorite extends infer F ? (F extends SidebarFavorite ? Omit<F, "id"> : never) : never): SidebarFavorite {
 		const list = this.ensureCustomFavorites();
-		if (input.kind === "agent") {
+		if (input.kind === "ask") {
+			const existing = list.find((f) => f.kind === "ask");
+			if (existing) return existing;
+		} else if (input.kind === "agent") {
 			const existing = list.find((f) => f.kind === "agent" && f.agent === input.agent);
 			if (existing) return existing;
 		} else if (input.kind === "folder") {
@@ -12897,8 +12946,12 @@ export class Store extends Model {
 		void this.openFromSidebar(best.agent, best.c.session, true);
 	}
 
-	/** Activates a favorites rail tile (opens the sidebar if clicked from rail-only mode; toggles back to All when already active with sidebar open). */
+	/** Activates a favorites rail tile (opens Quick Ask directly; opens the sidebar if clicked from rail-only mode; toggles back to All when already active with sidebar open). */
 	activateFavorite(fav: SidebarFavorite, opts?: { closed?: boolean }): void {
+		if (fav.kind === "ask") {
+			this.openQuickAsk(true);
+			return;
+		}
 		const wasClosed = opts?.closed ?? !this.sidebar;
 		if (wasClosed && !this.sidebar) {
 			this.sidebar = true;
@@ -12961,6 +13014,7 @@ export class Store extends Model {
 
 	/** Full per-state status counts (`waits`, `failed`, `unread`, `working`, `queued`) for a favorites rail tile. */
 	favoriteBadge(fav: SidebarFavorite): TileStatus {
+		if (fav.kind === "ask") return { ...EMPTY_TILE_STATUS };
 		const m = this.sideState();
 		if (fav.kind === "agent") return this.agentTileStatus(fav.agent, undefined, m);
 		const { bySession } = this.standingMaps(m);
@@ -13163,8 +13217,14 @@ export class Store extends Model {
 				return tab?.kind === "settings" ? this.closeTab(tab) : this.openSettings();
 			case "palette":
 				this.palette = !this.palette;
-				if (this.palette) void this.refreshSaid();
+				if (this.palette) {
+					this.quickAsk = false;
+					void this.refreshSaid();
+				}
 				return this.touch();
+			case "quick-ask":
+				this.toggleQuickAsk();
+				return;
 			case "sidebar":
 				// The stock side bar carries it out (`TitleBar` in App.tsx): in a narrow window it slides the list
 				// over the page for a moment and leaves the owner's choice as it is, in a wide one it calls `showSidebar`.
