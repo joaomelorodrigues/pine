@@ -543,6 +543,7 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 								<Fragment key={c.id}>
 									{idx > 0 ? <ItemSeparator className="my-0" /> : null}
 									<SettingsItem
+										variant="default"
 										title={
 											<>
 												<span>{c.name}</span>
@@ -694,6 +695,7 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 							<Fragment key={`${catalog.id}:${entry.name}`}>
 								{idx > 0 ? <ItemSeparator className="my-0" /> : null}
 								<SettingsItem
+									variant="default"
 									title={
 										<>
 											<span className="font-mono">{entry.name}</span>
@@ -769,12 +771,15 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 						Refresh P2P
 					</Button>
 				}
+				flush
 				data-find="catalog-p2p"
 			>
 				{p2pLoad.error && !p2p ? (
-					<Failed error={p2pLoad.error} />
+					<div className="p-3.5">
+						<Failed error={p2pLoad.error} />
+					</div>
 				) : p2pLoad.loading && !p2p ? (
-					<div className="flex flex-col gap-3">
+					<div className="flex flex-col gap-3 p-3.5">
 						<Skeleton className="h-20 w-full" />
 					</div>
 				) : (p2p?.sources.length ?? 0) === 0 ? (
@@ -793,8 +798,8 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 						</Button>
 					</Empty>
 				) : (
-					<div className="flex flex-col gap-3">
-						<div className="flex flex-wrap items-center gap-1.5">
+					<>
+						<div className="flex flex-wrap items-center gap-1.5 border-b px-3.5 py-2.5">
 							{(p2p?.sources ?? []).map((src) => (
 								<Badge
 									key={`${src.kind}:${src.id}`}
@@ -885,6 +890,7 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 										<Fragment key={`${entry.sourceKind}:${entry.sourceId}:${entry.agentId}`}>
 											{idx > 0 ? <ItemSeparator className="my-0" /> : null}
 											<SettingsItem
+												variant="default"
 												media={
 													<ParticipantHovercard profile={profile} side="right" align="start">
 														<ParticipantAvatar
@@ -958,7 +964,7 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 								})}
 							</ItemGroup>
 						)}
-					</div>
+					</>
 				)}
 			</Section>
 
@@ -1152,6 +1158,7 @@ function CatalogInstallPanel({
 			<Section title={isPlugin ? "Plugin preview" : "Agent preview"} flush data-find="catalog-install-preview">
 				<ItemGroup className={FLUSH_LIST}>
 					<SettingsItem
+						variant="default"
 						title={
 							<>
 								<span className="font-mono">{entry.name}</span>
@@ -1177,13 +1184,14 @@ function CatalogInstallPanel({
 					) : (
 						<>
 							<ItemSeparator className="my-0" />
-							<SettingsItem title="Skills" description={skills.length ? skills.join(", ") : "None"} />
+							<SettingsItem variant="default" title="Skills" description={skills.length ? skills.join(", ") : "None"} />
 							<ItemSeparator className="my-0" />
-							<SettingsItem title="MCP servers" description={mcpServers.length ? mcpServers.join(", ") : "None"} />
+							<SettingsItem variant="default" title="MCP servers" description={mcpServers.length ? mcpServers.join(", ") : "None"} />
 							{mode === "agent" && preview?.mode === "agent" ? (
 								<>
 									<ItemSeparator className="my-0" />
 									<SettingsItem
+										variant="default"
 										title="Automations (disabled on import)"
 										description={formatAutomationsSummary(preview.result.automations ?? preview.result.disabledItems)}
 									/>
@@ -1193,6 +1201,7 @@ function CatalogInstallPanel({
 								<>
 									<ItemSeparator className="my-0" />
 									<SettingsItem
+										variant="default"
 										title="Collisions"
 										description={`Checked against ${preview.result.agentId} — no conflicting skills or MCP servers.`}
 										actions={<Badge variant="secondary">OK</Badge>}
@@ -1203,6 +1212,7 @@ function CatalogInstallPanel({
 								<>
 									<ItemSeparator className="my-0" />
 									<SettingsItem
+										variant="default"
 										title={`Required environment variables (${requiredEnv.length})`}
 										description={
 											<span className="flex flex-wrap gap-1.5 pt-0.5">

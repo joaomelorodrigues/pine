@@ -2250,6 +2250,7 @@ export function ImportAgentTab({ imported }: { imported: (id: string) => void })
 					<Section title="Bundle preview" flush data-find="agent-import-preview">
 						<ItemGroup className={FLUSH_LIST}>
 							<SettingsItem
+								variant="default"
 								title={
 									<>
 										<span className="font-mono">{preview.id}</span>
@@ -2259,15 +2260,16 @@ export function ImportAgentTab({ imported }: { imported: (id: string) => void })
 								description={preview.description || "No description provided."}
 							/>
 							<ItemSeparator className="my-0" />
-							<SettingsItem title="Skills" description={preview.skills.length ? preview.skills.join(", ") : "None"} />
+							<SettingsItem variant="default" title="Skills" description={preview.skills.length ? preview.skills.join(", ") : "None"} />
 							<ItemSeparator className="my-0" />
-							<SettingsItem title="MCP servers" description={preview.mcpServers.length ? preview.mcpServers.join(", ") : "None"} />
+							<SettingsItem variant="default" title="MCP servers" description={preview.mcpServers.length ? preview.mcpServers.join(", ") : "None"} />
 							<ItemSeparator className="my-0" />
-							<SettingsItem title="Automations (disabled on import)" description={automationsSummary(preview)} />
+							<SettingsItem variant="default" title="Automations (disabled on import)" description={automationsSummary(preview)} />
 							{preview.requiredEnv.length ? (
 								<>
 									<ItemSeparator className="my-0" />
 									<SettingsItem
+										variant="default"
 										title="Required environment variables"
 										description={
 											<span className="flex flex-wrap gap-1.5 pt-0.5">
