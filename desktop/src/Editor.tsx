@@ -5,10 +5,12 @@ import { bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, type Range, RangeSet, StateEffect, StateField } from "@codemirror/state";
 import { drawSelection, EditorView, gutter, GutterMarker, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from "@codemirror/view";
-import { useEffect, useRef } from "react";
-import { colors, language } from "./code-highlight.ts";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { colors, language, proseColors } from "./code-highlight.ts";
 import type { LineMark } from "./lib/diff-rows.ts";
 import { lineBreakOf, textWith } from "./line-breaks.ts";
+import { type LiveHost, markdownLive } from "./markdown-live.tsx";
 
 // CodeMirror's own look, in pine's tokens. A theme of CodeMirror's comes after its base theme, so it
 // wins without `!important`; the focused selection repeats the base theme's longer selector.
@@ -79,12 +81,18 @@ const markField = StateField.define<RangeSet<GutterMarker>>({
 const findKeys = searchKeymap.map((binding) => binding.key === "Escape" ? { ...binding, stopPropagation: true } : binding);
 
 /** A text editor. `text` is what is on disk; what is typed is told with `onChange`, and ⌘S asks to save. */
-export function Editor({ file, text, marks, readOnly, scrollTop, onScroll, onChange, onSave }: { file: string; text: string; /** What differs from the last commit, for the text as it is on disk. */ marks?: LineMark[]; readOnly?: boolean; scrollTop?: number; onScroll?: (top: number) => void; onChange?: (text: string) => void; onSave?: () => void }) {
+export function Editor({ file, text, pretty, marks, readOnly, scrollTop, onScroll, onChange, onSave }: { file: string; text: string; /** Draws Markdown as it reads while it is typed in: how its tables and pictures are drawn, and where its links open. */ pretty?: Omit<LiveHost, "draw">; /** What differs from the last commit, for the text as it is on disk. */ marks?: LineMark[]; readOnly?: boolean; scrollTop?: number; onScroll?: (top: number) => void; onChange?: (text: string) => void; onSave?: () => void }) {
 	const host = useRef<HTMLDivElement>(null);
 	const view = useRef<EditorView>(undefined);
 	const lock = useRef(new Compartment());
 	const live = useRef({ onChange, onSave, onScroll });
 	live.current = { onChange, onSave, onScroll };
+	const page = useRef(pretty);
+	page.current = pretty;
+	/** What React draws inside the text, by the element CodeMirror made for it. */
+	const [drawn, setDrawn] = useState<ReadonlyMap<HTMLElement, ReactNode>>(new Map());
+	const drawnKeys = useRef(new WeakMap<HTMLElement, string>());
+	const drawnCount = useRef(0);
 	// The line break the file uses, which what is typed keeps (line-breaks.ts); and whether the text in the editor
 	// is being replaced by the one it was handed, which is no edit of the owner's and is not told as one.
 	const lineBreak = useRef<string>("\n");
@@ -109,21 +117,39 @@ export function Editor({ file, text, marks, readOnly, scrollTop, onScroll, onCha
 			state: EditorState.create({
 				doc: text,
 				extensions: [
-					lineNumbers(),
 					markField,
-					gutter({ class: "cm-changes", markers: (v) => v.state.field(markField) }),
+					pretty ? [] : [
+						lineNumbers(),
+						gutter({ class: "cm-changes", markers: (v) => v.state.field(markField) }),
+						highlightActiveLineGutter(),
+						highlightActiveLine(),
+					],
 					EditorState.tabSize.of(2),
-					highlightActiveLineGutter(),
-					highlightActiveLine(),
 					history(),
 					drawSelection(),
 					indentOnInput(),
 					bracketMatching(),
 					highlightSelectionMatches(),
 					search({ top: true }),
-					look,
-					syntaxHighlighting(colors),
-					language(file),
+					pretty
+						? [
+							markdownLive({
+								draw: (at, what) => {
+									if (!drawnKeys.current.has(at)) drawnKeys.current.set(at, String(drawnCount.current++));
+									setDrawn((was) => {
+										const now = new Map(was);
+										if (what === undefined) now.delete(at);
+										else now.set(at, what);
+										return now;
+									});
+								},
+								block: (text) => page.current?.block(text),
+								open: (url, outside) => page.current?.open(url, outside),
+							}),
+							look,
+							syntaxHighlighting(proseColors),
+						]
+						: [look, syntaxHighlighting(colors), language(file)],
 					EditorView.lineWrapping,
 					// A read-only document loses contenteditable. Keep it focusable for Find.
 					EditorView.contentAttributes.of({ tabindex: "0" }),
@@ -157,7 +183,7 @@ export function Editor({ file, text, marks, readOnly, scrollTop, onScroll, onCha
 		};
 		// A new file is a new editor; what it shows of the old one is replaced below.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [file]);
+	}, [file, Boolean(pretty)]);
 	useEffect(() => {
 		const v = view.current;
 		// Don't rebuild a CodeMirror document on every keystroke just to compare it with itself.
@@ -181,5 +207,10 @@ export function Editor({ file, text, marks, readOnly, scrollTop, onScroll, onCha
 	useEffect(() => {
 		view.current?.dispatch({ effects: lock.current.reconfigure([EditorState.readOnly.of(Boolean(readOnly)), EditorView.editable.of(!readOnly)]) });
 	}, [readOnly]);
-	return <div className="flex min-h-0 flex-1 overflow-hidden" ref={host} />;
+	return (
+		<>
+			<div className="flex min-h-0 flex-1 overflow-hidden" data-pretty={pretty ? "" : undefined} ref={host} />
+			{[...drawn].map(([at, what]) => createPortal(what, at, drawnKeys.current.get(at)))}
+		</>
+	);
 }
