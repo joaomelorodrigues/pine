@@ -1,5 +1,28 @@
 import type { AskedQuestion } from "./api.ts";
 
+/**
+ * Whether a task or live turn event is an owner reply that closes earlier open questions,
+ * mirroring `ANSWERED_BY_MESSAGE` in `src/store.ts`: a top-level untainted owner `prompt`
+ * (or `event` with a `reply` target, such as Telegram), excluding single-question API answers
+ * (`answers`), `notify` turns (goal rounds, background completions), and non-reply events.
+ */
+export function isOwnerQuestionReply(t: {
+	parent?: number | null;
+	kind?: string;
+	reply?: unknown;
+	trust?: string;
+	tainted?: unknown;
+	answers?: unknown;
+	meta?: { trust?: string; tainted?: unknown; answers?: unknown };
+}): boolean {
+	if (t.parent !== undefined && t.parent !== null) return false;
+	const trust = t.trust ?? t.meta?.trust;
+	if (trust !== undefined && trust !== "owner") return false;
+	if ((t.tainted ?? t.meta?.tainted) != null) return false;
+	if ((t.answers ?? t.meta?.answers) != null) return false;
+	return t.kind === "prompt" || (t.kind === "event" && t.reply != null);
+}
+
 export type QuestionMediaKind = "image" | "video" | "audio";
 
 const QUESTION_IMAGE_EXT = /\.(?:png|jpe?g|gif|webp)$/i;

@@ -41,7 +41,7 @@ import { EMPTY_TILE_STATUS, isWorkingBackground, STANDING_WEIGHT, type Standing,
 import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewDraft, type PreviewMetadata } from "./conversation-preview.ts";
 import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isEphemeral, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
-import { composeQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
+import { composeQuestionReply, isOwnerQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
 import { type NavEntry, NavHistory, type NavHistoryItem } from "./nav-history.ts";
 
 let questionDraftIds = 0;
@@ -572,6 +572,12 @@ export class Tab extends Model {
 	held?: PineEvent[];
 
 	roots = new Set<number>();
+	/** Non-steered top-level owner reply tasks (`isOwnerQuestionReply`), matching daemon `ANSWERED_BY_MESSAGE`. */
+	ownerTurns = new Set<number>();
+	/** Steered owner reply tasks (`isOwnerQuestionReply`), by steered task id, with target turn and timestamp. */
+	steeredOwnerReplies = new Map<number, { into: number; at: number }>();
+	/** Individual questions explicitly answered or cancelled via API/Attention during this session, by turn task id -> `at` indices. */
+	settledQuestions = new Map<number, Set<number>>();
 	running = new Set<number>();
 	/** Running ambient room turns whose Working indicator stays hidden until they actually stream text or call a tool. */
 	silentRunning = new Set<number>();
@@ -882,7 +888,7 @@ export class Tab extends Model {
 
 	clear(): void {
 		this.items = [];
-		for (const live of [this.roots, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals, this.designTouchesByTask]) live.clear();
+		for (const live of [this.roots, this.ownerTurns, this.steeredOwnerReplies, this.settledQuestions, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals, this.designTouchesByTask]) live.clear();
 		this.awaiting = [];
 		this.work = this.said = this.lastThought = this.steps = this.folded = this.questionDraft = this.suggestedReply = undefined;
 		this.thinking = false;
@@ -8462,6 +8468,7 @@ export class Store extends Model {
 		// What is still at work goes on live from here (marked first so `past` knows which steered messages are still unread).
 		for (const t of history) {
 			tab.roots.add(t.id);
+			this.trackOwnerTurn(tab, t);
 			if (t.status === "running") tab.running.add(t.id);
 			if (t.status !== "running" && t.status !== "pending") done.add(t.id);
 		}
@@ -8518,7 +8525,10 @@ export class Store extends Model {
 						tab.items.push(item);
 					}
 				} else if (item.t === "user" && !item.from && !item.steer && (item.task === undefined || !told.has(item.task)) && tab.awaiting.some((x) => ownMessage(said(item), x))) {
-					if (item.task !== undefined) tab.roots.add(item.task);
+					if (item.task !== undefined) {
+						tab.roots.add(item.task);
+						if (!item.roomOnly) tab.ownerTurns.add(item.task);
+					}
 					tab.items.push(item);
 				}
 			}
@@ -8662,6 +8672,7 @@ export class Store extends Model {
 					if (t.status !== "running" && t.status !== "pending") sync.done.add(t.id);
 					if (tab.roots.has(t.id)) continue;
 					tab.roots.add(t.id);
+					this.trackOwnerTurn(tab, t);
 					fresh.push(t);
 				}
 				if (fresh.length) {
@@ -8744,9 +8755,18 @@ export class Store extends Model {
 		if (changed) this.dirty.add(this);
 	}
 
+	/** Record a history task in `tab.ownerTurns` / `tab.steeredOwnerReplies` when it counts as an owner reply (`ANSWERED_BY_MESSAGE`). */
+	private trackOwnerTurn(tab: Tab, t: Task): void {
+		if (!isOwnerQuestionReply(t)) return;
+		if (t.meta?.steered === undefined) tab.ownerTurns.add(t.id);
+		else tab.steeredOwnerReplies.set(t.id, { into: t.meta.steered, at: t.created });
+	}
+
 	/** Remove a withdrawn message and its media. Returns whether the tab changed. */
 	private dropWaiting(tab: Tab, task: number): boolean {
 		const had = tab.roots.delete(task);
+		tab.ownerTurns.delete(task);
+		tab.steeredOwnerReplies.delete(task);
 		this.clearQueued(task);
 		const item = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && (x.steer?.task === task || x.task === task));
 		if (!item) return had;
@@ -11208,6 +11228,7 @@ export class Store extends Model {
 					const aside = this.openChoice(tab) ? undefined : this.hiddenChoice(tab);
 					if (aside) void this.decide(aside.req.id, false, false, undefined, true);
 					if (steered === undefined) {
+						tab.ownerTurns.add(task);
 						mine.task = task;
 						mine.v++;
 						// Queued: it goes on waiting, now as its task, until that starts.
@@ -11215,6 +11236,7 @@ export class Store extends Model {
 					} else {
 						// When it came, until the daemon's event says it on its own clock.
 						mine.steer ??= { task, into: steered, at: Date.now() };
+						tab.steeredOwnerReplies.set(task, { into: steered, at: mine.steer.at ?? Date.now() });
 						mine.v++;
 						tab.awaiting = tab.awaiting.filter((p) => p !== text);
 						// Steered: stays below the running work until read (or until that work ends without reading it).
@@ -11349,7 +11371,10 @@ export class Store extends Model {
 		if (!r) return;
 		tab.clear();
 		const history = (await api.history(tab.agent, tab.session).catch(() => [] as Task[])).filter((t) => isConversationTurn(t)).reverse();
-		for (const t of history) tab.roots.add(t.id);
+		for (const t of history) {
+			tab.roots.add(t.id);
+			this.trackOwnerTurn(tab, t);
+		}
 		this.pastHistory(tab, history);
 		const said = undoLines(r, redo);
 		// A redo puts the conversation back as it was, which says it by itself: only what it could not do is said
@@ -11788,6 +11813,7 @@ export class Store extends Model {
 	private firstRound(tab: Tab, mine: Of<"user">, task?: number): void {
 		if (task === undefined) return;
 		tab.roots.add(task);
+		tab.ownerTurns.add(task);
 		mine.task = task;
 		mine.v++;
 		this.sentAs(tab, mine, task);
@@ -12138,46 +12164,45 @@ export class Store extends Model {
 	}
 
 	private computeOpenQuestions(tab: Tab): Of<"questions"> | undefined {
-		let at = -1;
-		for (let i = tab.items.length - 1; i >= 0; i--) {
-			if (tab.items[i].t === "questions") {
-				at = i;
-				break;
-			}
-		}
-		if (at < 0) return undefined;
-		const item = tab.items[at] as Of<"questions">;
-		// The latest turn: a message steered into running work is no turn of its own.
-		let steered: Set<number> | undefined;
-		let told = -Infinity;
-		for (let i = 0; i < tab.items.length; i++) {
-			const it = tab.items[i];
-			if (it.t !== "user") continue;
-			if (it.steer) {
-				(steered ??= new Set()).add(it.steer.task);
-				if (it.steer.into === item.task) {
-					const t = it.steer.at ?? (i > at ? Infinity : -Infinity);
-					if (t > told) told = t;
-				} else if (i > at) {
-					return undefined;
+		for (let at = tab.items.length - 1; at >= 0; at--) {
+			if (tab.items[at].t !== "questions") continue;
+			const item = tab.items[at] as Of<"questions">;
+			// Only a subsequent owner reply turn (`ANSWERED_BY_MESSAGE`) closes earlier questions;
+			// `notify` turns (goal rounds, background completions) and non-reply events leave them open.
+			let answeredByLaterTurn = false;
+			for (const id of tab.ownerTurns) {
+				if (id > item.task) {
+					answeredByLaterTurn = true;
+					break;
 				}
-			} else if (i > at) {
-				// A message after them that is not steered into the turn answers them all: one on its way too (not a task yet).
-				return undefined;
 			}
+			if (answeredByLaterTurn) return undefined;
+			// An optimistic owner message typed here that does not have a task id yet closes them immediately.
+			for (let i = at + 1; i < tab.items.length; i++) {
+				const it = tab.items[i];
+				if (it.t === "user" && !it.roomOnly && !it.from && !it.steer && it.task === undefined) return undefined;
+			}
+			// Steered owner replies into this turn close questions asked at or before them;
+			// a steered owner reply into a later turn closes them all.
+			let told = -Infinity;
+			for (const [steerTask, info] of tab.steeredOwnerReplies) {
+				if (steerTask <= item.task) continue;
+				if (info.into !== item.task) return undefined;
+				if (info.at > told) told = info.at;
+			}
+			const settled = tab.settledQuestions.get(item.task);
+			const open: AskedQuestion[] = [];
+			let definedCount = 0;
+			for (let idx = 0; idx < item.asked.length; idx++) {
+				const q = item.asked[idx];
+				if (!q) continue;
+				definedCount++;
+				if (settled?.has(idx)) continue;
+				if ((q.when ?? 0) > told) open.push(q);
+			}
+			if (open.length) return open.length === definedCount ? item : { ...item, asked: open };
 		}
-		let latestRoot = -Infinity;
-		for (const id of tab.roots) if (!steered?.has(id) && id > latestRoot) latestRoot = id;
-		if (item.task !== latestRoot) return undefined;
-		const open: AskedQuestion[] = [];
-		let definedCount = 0;
-		for (const q of item.asked) {
-			if (!q) continue;
-			definedCount++;
-			if ((q.when ?? 0) > told) open.push(q);
-		}
-		if (!open.length) return undefined;
-		return open.length === definedCount ? item : { ...item, asked: open };
+		return undefined;
 	}
 
 	/** Whether a new conversation in a git repository starts in a worktree by default (Settings > General). */
@@ -13870,6 +13895,17 @@ export class Store extends Model {
 				}
 				this.dirty.add(this);
 			}
+			if (typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number" && typeof p.at === "number") {
+				const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
+				if (tab) {
+					let set = tab.settledQuestions.get(p.task);
+					if (!set) tab.settledQuestions.set(p.task, (set = new Set()));
+					set.add(p.at);
+					this.openQCache.delete(tab);
+					this.reconcileDock(tab);
+					this.dirty.add(tab).add(this);
+				}
+			}
 			return;
 		}
 		if (e.topic === "pine/conversation") return void (WORK.touch(), this.followed(p));
@@ -14515,6 +14551,9 @@ export class Store extends Model {
 			if (tab.said) tab.said = undefined;
 			// When it came, on the daemon's clock as a question's `when` is: what the turn asked before it, it answers.
 			const at = Number(e.ts) || Date.now();
+			if (isOwnerQuestionReply(p)) {
+				tab.steeredOwnerReplies.set(Number(p.by), { into: Number(p.task), at });
+			}
 			if (tab.roots.has(p.by)) {
 				// Ours, whose request came back first: it had only the page's clock until now.
 				const it = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && x.steer?.task === Number(p.by));
@@ -14619,6 +14658,7 @@ export class Store extends Model {
 					}
 				}
 				own.roots.add(p.task);
+				if (isOwnerQuestionReply(p)) own.ownerTurns.add(p.task);
 				own.running.add(p.task);
 				if (own.unread) own.unread = false;
 				if (own.running.size === 1) {

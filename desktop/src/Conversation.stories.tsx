@@ -17,7 +17,7 @@ type Made = Item extends infer I ? (I extends Item ? Omit<I, "id" | "v"> : never
 function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at work in the conversation. */ running?: number[]; /** The conversation's turns, the latest last. */ turns?: number[]; /** The turn whose questions' card the owner folded away. */ folded?: number }) {
 	const tab = new Tab("chat", "main", "main");
 	for (const id of running ?? []) tab.running.add(id);
-	for (const id of turns ?? []) tab.roots.add(id);
+	for (const id of turns ?? []) (tab.roots.add(id), tab.ownerTurns.add(id));
 	tab.folded = folded;
 	for (const item of items) tab.add(item as never);
 	const openQTask = store.openQuestions(tab)?.task;

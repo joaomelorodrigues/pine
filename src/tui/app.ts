@@ -610,6 +610,24 @@ const STOP_GRACE = 3000;
 const ownerWords = (prompt: unknown, x?: { quotes?: unknown; body?: unknown }) => String((Array.isArray(x?.quotes) && x.quotes.length) || typeof x?.body !== "string" ? (prompt ?? "") : x.body);
 const isGoalRound = (kind: unknown, label: unknown) => kind === "notify" && typeof label === "string" && (label.startsWith("goal: ") || label.startsWith("swarm: "));
 
+/** Mirrors daemon `ANSWERED_BY_MESSAGE` (`src/store.ts`): only an untainted owner `prompt` or reply-bearing `event` closes open questions. */
+const isOwnerQuestionReply = (t: {
+	parent?: number | null;
+	kind?: string;
+	reply?: unknown;
+	trust?: string;
+	tainted?: unknown;
+	answers?: unknown;
+	meta?: { trust?: string; tainted?: unknown; answers?: unknown };
+}): boolean => {
+	if (t.parent !== undefined && t.parent !== null) return false;
+	const trust = t.trust ?? t.meta?.trust;
+	if (trust !== undefined && trust !== "owner") return false;
+	if ((t.tainted ?? t.meta?.tainted) != null) return false;
+	if ((t.answers ?? t.meta?.answers) != null) return false;
+	return t.kind === "prompt" || (t.kind === "event" && t.reply != null);
+};
+
 /** The microphone and the room around it, in cells. */
 const MIC = " 🎤 ";
 const MIC_WIDTH = 4;
@@ -2670,12 +2688,15 @@ export class PineTui {
 			if (into !== undefined && t.meta?.read !== undefined && byId.has(into) && byId.get(into)!.status !== "running") lastReadSteer.set(into, t.id);
 		}
 		for (const t of history) this.renderPast(tab, t, byId, lastReadSteer);
-		const last = history.filter((t) => t.meta?.steered === undefined).at(-1);
-		const steered = history.filter((t) => last && t.meta?.steered === last.id).map((t) => t.created);
-		const told = steered.length ? Math.max(...steered) : undefined;
-		if (tab.asks && last && tab.asks.task === last.id) {
-			if (told !== undefined) tab.asks.questions = tab.asks.questions.filter(({ q }) => (q.when ?? last.started ?? last.created) > told);
-			if (tab.asks.questions.length) return this.hintAsks(tab);
+		if (tab.asks) {
+			const askedTask = byId.get(tab.asks.task);
+			const answered = history.some((t) => t.id > tab.asks!.task && t.meta?.steered === undefined && isOwnerQuestionReply(t));
+			if (!answered) {
+				const steered = history.filter((t) => t.id > tab.asks!.task && t.meta?.steered !== undefined && isOwnerQuestionReply(t)).map((t) => t.created);
+				const told = steered.length ? Math.max(...steered) : undefined;
+				if (told !== undefined) tab.asks.questions = tab.asks.questions.filter(({ q }) => (q.when ?? askedTask?.started ?? askedTask?.created ?? 0) > told);
+				if (tab.asks.questions.length) return this.hintAsks(tab);
+			}
 		}
 		tab.asks = undefined;
 	}
@@ -4073,8 +4094,8 @@ export class PineTui {
 			if (i >= 0) tab.awaiting.splice(i, 1);
 			else {
 				this.user(tab, ownerWords(p.prompt, p), p.kind === "prompt" ? "elsewhere" : p.kind);
-				// Written elsewhere into the turn that asked, after its questions: they are answered.
-				if (tab.asks?.task === Number(p.task)) this.closeAsks(tab);
+				// Only an owner reply steered after the questions answers them (`ANSWERED_BY_MESSAGE`).
+				if (tab.asks && isOwnerQuestionReply(p) && Number(p.by) > tab.asks.task) this.closeAsks(tab);
 			}
 			this.tui.requestRender();
 			return;
@@ -4120,6 +4141,7 @@ export class PineTui {
 					for (let n = 0; n < Number(p.images ?? 0); n++) this.picture(own, `picture ${n + 1}`, () => this.client.taskImage(p.task, n));
 				}
 				own.roots.add(p.task);
+				if (own.asks && own.asks.task !== p.task && isOwnerQuestionReply(p)) this.closeAsks(own);
 				own.running.add(p.task);
 				if (own.running.size === 1) {
 					own.startedAt = Date.now();
@@ -4317,8 +4339,8 @@ export class PineTui {
 		switch (kind) {
 			case "started": {
 				if (depth <= 0) {
-					// The agent's next turn: what the last one asked is no longer open.
-					if (tab.asks && tab.asks.task !== p.task) this.closeAsks(tab);
+					// Only a new owner reply turn closes earlier open questions (`ANSWERED_BY_MESSAGE`).
+					if (tab.asks && tab.asks.task !== p.task && isOwnerQuestionReply(p)) this.closeAsks(tab);
 					tab.running.add(p.task);
 					tab.startedAt = Date.now();
 					break;

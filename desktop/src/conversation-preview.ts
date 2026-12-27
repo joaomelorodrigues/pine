@@ -1,5 +1,6 @@
 import { attachedFiles, attachmentName } from "../../src/attached.ts";
 import { stripReferencesNote } from "../../src/references.ts";
+import { isOwnerQuestionReply } from "./questions.ts";
 import { silent } from "../../src/silent.ts";
 import type { AskedQuestion, Conversation, GitBrief, GitPrBrief, PineEvent, Task, Todo } from "./api.ts";
 import type { ActiveSubtask, Tab } from "./model.ts";
@@ -222,11 +223,18 @@ export function buildPreviewFromHistory(
 
 	const latest = turns.findLast((t) => t.meta?.steered === undefined);
 	const failed = latest?.status === "failed" ? { taskId: latest.id, error: latest.error?.trim() || "Turn failed" } : undefined;
+	const askedTurn = turns.findLast((t) => t.meta?.steered === undefined && Boolean(t.meta?.asked?.length));
 	let openQuestions: AskedQuestion[] | undefined;
-	if (latest?.meta?.asked?.length) {
-		const latestSteeredAt = turns.reduce((max, t) => (t.meta?.steered === latest.id && t.created > max ? t.created : max), -Infinity);
-		const unanswered = latest.meta.asked.filter((q) => Boolean(q) && (q.when ?? 0) > latestSteeredAt);
-		if (unanswered.length) openQuestions = unanswered;
+	if (askedTurn?.meta?.asked?.length) {
+		const answeredAfter = turns.some((t) => t.id > askedTurn.id && t.meta?.steered === undefined && isOwnerQuestionReply(t));
+		if (!answeredAfter) {
+			const latestSteeredAt = turns.reduce(
+				(max, t) => (t.id > askedTurn.id && t.meta?.steered !== undefined && isOwnerQuestionReply(t) && t.created > max ? t.created : max),
+				-Infinity,
+			);
+			const unanswered = askedTurn.meta.asked.filter((q) => Boolean(q) && (q.when ?? 0) > latestSteeredAt);
+			if (unanswered.length) openQuestions = unanswered;
+		}
 	}
 	const runningStep = latest?.status === "running" ? liveStepFromEvents(liveEvents) : undefined;
 

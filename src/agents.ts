@@ -923,6 +923,8 @@ export interface RunContext {
 	ownRefused?: boolean;
 	/** The run handed work off asynchronously (`wait: false` on delegate, subagent, or ask_conversation). */
 	handedOff?: boolean;
+	/** This run called `question` while a goal was active: pause further non-question tools until answered. */
+	goalPaused?: boolean;
 }
 
 /** What goes in front of a message of the owner's that is given to running work. */
@@ -2524,7 +2526,7 @@ export class AgentManager {
 				live.steering.push(entry);
 				if (pruned) this.resyncSteering(live);
 				else this.queueSteer(live, entry);
-				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, label: o.label, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), references, designChips, body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
+				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, trust, ...(o.reply ? { reply: o.reply } : {}), ...(o.tainted ? { tainted: true } : {}), ...(o.answers !== undefined ? { answers: o.answers } : {}), label: o.label, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), references, designChips, body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
 				told(steered.id);
 				return steered;
 			}
@@ -2859,6 +2861,7 @@ export class AgentManager {
 			if (active) {
 				active.ownRefused = false;
 				active.refused?.clear();
+				if (!t.meta.tainted && t.meta.answers === undefined && (t.kind === "prompt" || (t.kind === "event" && t.reply !== undefined))) active.goalPaused = false;
 			}
 		}
 		const at = Date.now();
@@ -7786,7 +7789,7 @@ export class AgentManager {
 		try {
 			this.tasks.update(task.id, { status: "running", started, meta: task.meta });
 			if (task.kind !== "subagent" && !task.session.startsWith("_t")) this.adoptBgClaims(`${agent.id}:${task.session}`, task.id);
-			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), ...(usedModel ? { model: usedModel } : {}), thinking: usedThinking, prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, designChips: task.meta.designChips, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000), ...(task.meta.ambient ? { silentStart: true } : {}) }, { source, cause: this.causeOf(task) });
+			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, trust: task.meta.trust, ...(task.meta.tainted ? { tainted: true } : {}), ...(task.meta.answers !== undefined ? { answers: task.meta.answers } : {}), label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), ...(usedModel ? { model: usedModel } : {}), thinking: usedThinking, prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, designChips: task.meta.designChips, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000), ...(task.meta.ambient ? { silentStart: true } : {}) }, { source, cause: this.causeOf(task) });
 		} catch (e) {
 			slot.release();
 			releaseBg();
@@ -8508,7 +8511,7 @@ export class AgentManager {
 	 * or could answer it: a run handed its task by another run (`delegate`, whose answer goes back to
 	 * that run), or a conversation the owner does not write in.
 	 */
-	noteQuestion(task: Task, args: unknown, call: string): (AskedQuestion & { at: number }) | undefined {
+	noteQuestion(task: Task, args: unknown, call: string): (AskedQuestion & { at: number; goalPaused?: boolean }) | undefined {
 		const cleaned = askedOf(args);
 		if (!cleaned || task.parent !== undefined || !ownerWrites(task.session)) return undefined;
 		const q: AskedQuestion = { ...cleaned, when: Date.now() };
@@ -8518,11 +8521,14 @@ export class AgentManager {
 		// Started from outside: the turn's work began with an event (a schedule, a source, a message on Telegram), not the owner in a UI.
 		const top = task.meta.root !== undefined && task.meta.root !== task.id ? this.tasks.get(task.meta.root) : task;
 		this.bus.publish("question/asked", { id, agent: task.agent, session: task.session, task: task.id, at, ...q, outside: (top ?? task).kind === "event" }, { source: `agent:${task.agent}` });
+		const active = this.running.get(task.id);
+		const goalPaused = this.goals.asked(task, Boolean(active?.goalPaused));
+		if (goalPaused && active) active.goalPaused = true;
 		let calls = this.askedBy.get(task);
 		if (!calls) this.askedBy.set(task, (calls = new Map()));
 		const noted = { ...q, at };
 		calls.set(call, noted);
-		return noted;
+		return goalPaused ? { ...noted, goalPaused: true } : noted;
 	}
 
 	/**
@@ -12460,6 +12466,14 @@ export class AgentManager {
 				// A tool of the bundled app control server, by its own name ("app_click").
 				const appServer = prefixes.find((p) => tool.startsWith(p.prefix) && profile.mcp[p.name]?.pine === "computer");
 				const appTool = appServer ? tool.slice(appServer.prefix.length) : undefined;
+				// Once a goal turn has asked the owner a question, pause further non-question tools
+				// until the question is answered (multi-question turns may still call `question`).
+				if (run.goalPaused && tool !== "question" && this.openQuestions(agent.id, run.task.session).length > 0) {
+					return {
+						block: true,
+						reason: "Goal mode is paused because you asked your owner a question. Stop calling other tools and end your turn now to wait for their answer (you may still call question if you have another question to ask).",
+					};
+				}
 				// Plan mode: the agent looks, reads, searches and asks. A call that would change, run or send
 				// something is not carried out, and is not put to the owner either: the plan is what they
 				// asked for. Decided by what the call is (classify), before any question below.
