@@ -208,6 +208,7 @@ export interface BundleProvenance {
 	version?: string;
 	commit?: string;
 	importedAt: string;
+	updatedAt?: string;
 	kind: BundleKind;
 }
 
@@ -347,7 +348,7 @@ function readEnvFile(file: string): Record<string, string> {
 	}
 }
 
-function collectEnvSecrets(cfg: PineConfig, agent: AgentConfig): Map<string, string> {
+export function collectEnvSecrets(cfg: PineConfig, agent: AgentConfig): Map<string, string> {
 	const secrets = new Map<string, string>();
 	for (const file of [path.join(cfg.home, ".env"), path.join(agent.dir, ".env"), path.join(agent.workspace, ".env")]) {
 		for (const [k, v] of Object.entries(readEnvFile(file))) {
@@ -367,7 +368,7 @@ export function scanTextForSecrets(text: string, label: string, envSecrets: Map<
 	}
 }
 
-function isBinaryBuffer(buf: Buffer): boolean {
+export function isBinaryBuffer(buf: Buffer): boolean {
 	const sample = buf.subarray(0, Math.min(buf.length, 8192));
 	return sample.includes(0);
 }
@@ -399,14 +400,14 @@ function replaceAllLongest(text: string, pairs: Array<[from: string, to: string]
 	return out;
 }
 
-function normalizeExportText(text: string, cfg: PineConfig, agent: AgentConfig): string {
+export function normalizeExportText(text: string, cfg: PineConfig, agent: AgentConfig): string {
 	const pairs: Array<[string, string]> = [];
 	for (const w of new Set([agent.workspace, realish(agent.workspace)])) pairs.push([w, "${PINE_WORKSPACE}"]);
 	for (const h of new Set([cfg.home, realish(cfg.home)])) pairs.push([h, "${PINE_HOME}"]);
 	return replaceAllLongest(text, pairs);
 }
 
-function resolveImportText(text: string, workspace: string, home: string): string {
+export function resolveImportText(text: string, workspace: string, home: string): string {
 	return text.split("${PINE_WORKSPACE}").join(workspace).split("${PINE_HOME}").join(home);
 }
 
@@ -723,7 +724,7 @@ function checkSensitiveObjectEntries(obj: Record<string, unknown>, label: string
 	}
 }
 
-function copyDirRecursive(from: string, to: string): void {
+export function copyDirRecursive(from: string, to: string): void {
 	fs.mkdirSync(to, { recursive: true, mode: 0o700 });
 	for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
 		const src = path.join(from, entry.name);
@@ -1335,7 +1336,7 @@ export function collectBundleRequiredEnv(validated: ValidatedAgentBundle): strin
 	return [...requiredEnvSet].sort();
 }
 
-function scanBundleForHardcodedSecrets(bundleRoot: string, validated: ValidatedAgentBundle): void {
+export function scanBundleForHardcodedSecrets(bundleRoot: string, validated: ValidatedAgentBundle): void {
 	const emptyEnv = new Map<string, string>();
 	const pluginPath = resolveConfined(bundleRoot, "plugin.json", "plugin.json");
 	if (fs.existsSync(pluginPath)) {
@@ -1366,14 +1367,14 @@ function scanBundleForHardcodedSecrets(bundleRoot: string, validated: ValidatedA
 	}
 }
 
-function writeAtomicJson(file: string, data: unknown): void {
+export function writeAtomicJson(file: string, data: unknown): void {
 	fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
 	const tmp = `${file}.${process.pid}.tmp`;
 	fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
 	fs.renameSync(tmp, file);
 }
 
-function copyTreeNoSymlinks(srcDir: string, dstDir: string, rootReal: string): void {
+export function copyTreeNoSymlinks(srcDir: string, dstDir: string, rootReal: string): void {
 	fs.mkdirSync(dstDir, { recursive: true, mode: 0o700 });
 	for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
 		const src = path.join(srcDir, entry.name);
@@ -1406,6 +1407,77 @@ function rewriteRouteAgentId(route: Record<string, unknown>, fromId: string | un
  * Validates the manifest and paths, installs skills so `loadedFor()` loads them, imports `mcp.json`,
  * keeps `sources`/`routes`/`schedules` disabled/paused by default, and reports missing `.env` keys.
  */
+/** Write a clean `origin-base/` snapshot from a validated bundle for future 3-way syncs. */
+export function snapshotOriginBase(
+	bundleRoot: string,
+	validated: ValidatedAgentBundle,
+	originBaseDir: string,
+	workspace: string,
+	home: string,
+	resolvedAgentsMd?: string,
+): void {
+	const bundleReal = realish(bundleRoot);
+	fs.mkdirSync(originBaseDir, { recursive: true, mode: 0o700 });
+	fs.writeFileSync(path.join(originBaseDir, "plugin.json"), fs.readFileSync(resolveConfined(bundleRoot, "plugin.json", "plugin.json")), { mode: 0o600 });
+
+	const agentsSrc = resolveConfined(bundleRoot, `${PINE_EXTENSION_KEY}/AGENTS.md`, "AGENTS.md");
+	if (resolvedAgentsMd !== undefined) {
+		fs.writeFileSync(path.join(originBaseDir, "AGENTS.md"), resolvedAgentsMd, { mode: 0o600 });
+	} else if (fs.existsSync(agentsSrc) && fs.statSync(agentsSrc).isFile()) {
+		fs.writeFileSync(path.join(originBaseDir, "AGENTS.md"), resolveImportText(fs.readFileSync(agentsSrc, "utf8"), workspace, home), { mode: 0o600 });
+	}
+
+	for (const name of ["SOUL.md", "TOOLS.md", "MEMORY.md"] as const) {
+		const src = resolveConfined(bundleRoot, `${PINE_EXTENSION_KEY}/${name}`, name);
+		if (fs.existsSync(src) && fs.statSync(src).isFile()) {
+			const text = resolveImportText(fs.readFileSync(src, "utf8"), workspace, home);
+			fs.writeFileSync(path.join(originBaseDir, name), text, { mode: 0o600 });
+		}
+	}
+
+	const tplRel = validated.pineExtension?.template ?? PINE_TEMPLATE_REL;
+	const tplSrc = resolveConfined(bundleRoot, tplRel, "agent-template.json");
+	if (fs.existsSync(tplSrc) && fs.statSync(tplSrc).isFile()) {
+		fs.writeFileSync(path.join(originBaseDir, "agent-template.json"), fs.readFileSync(tplSrc), { mode: 0o600 });
+	}
+
+	const mcpSrc = resolveConfined(bundleRoot, "mcp.json", "mcp.json");
+	if (fs.existsSync(mcpSrc) && fs.statSync(mcpSrc).isFile()) {
+		fs.writeFileSync(path.join(originBaseDir, "mcp.json"), fs.readFileSync(mcpSrc), { mode: 0o600 });
+	}
+
+	const extraDir = resolveConfined(bundleRoot, `${PINE_EXTENSION_KEY}/files`, `${PINE_EXTENSION_KEY}/files`);
+	if (fs.existsSync(extraDir) && fs.statSync(extraDir).isDirectory()) {
+		const baseFilesDir = path.join(originBaseDir, "files");
+		const walkBaseExtra = (dir: string, relPrefix = "") => {
+			for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+				const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+				assertRelativePath(rel, "files");
+				const src = path.join(dir, entry.name);
+				const dst = path.resolve(baseFilesDir, rel);
+				const st = fs.lstatSync(src);
+				if (st.isSymbolicLink()) throw new Error(`refused bundle file: "${rel}" is a symlink`);
+				if (!isInside(bundleReal, realish(src))) throw new Error(`refused bundle file: "${rel}" escapes bundle root`);
+				if (st.isDirectory()) {
+					fs.mkdirSync(dst, { recursive: true, mode: 0o700 });
+					walkBaseExtra(src, rel);
+				} else if (st.isFile()) {
+					fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 });
+					const buf = fs.readFileSync(src);
+					if (isBinaryBuffer(buf)) fs.writeFileSync(dst, buf, { mode: 0o600 });
+					else fs.writeFileSync(dst, resolveImportText(buf.toString("utf8"), workspace, home), { mode: 0o600 });
+				}
+			}
+		};
+		walkBaseExtra(extraDir);
+	}
+
+	const skillsDir = resolveConfined(bundleRoot, "skills", "skills");
+	if (fs.existsSync(skillsDir) && fs.statSync(skillsDir).isDirectory()) {
+		copyTreeNoSymlinks(skillsDir, path.join(originBaseDir, "skills"), bundleReal);
+	}
+}
+
 export async function importAgentBundle(cfg: PineConfig, source: string, options: ImportAgentOptions = {}): Promise<ImportAgentResult> {
 	const dryRun = options.dryRun === true;
 	let clonedDir: string | undefined;
@@ -1618,49 +1690,7 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 				kind: options.provenance?.kind ?? detectedKind,
 			};
 			writeAtomicJson(path.join(agentDir, ORIGIN_FILE), provenance);
-
-			const originBaseDir = path.join(agentDir, ORIGIN_BASE_DIR);
-			fs.mkdirSync(originBaseDir, { recursive: true, mode: 0o700 });
-			fs.writeFileSync(path.join(originBaseDir, "plugin.json"), fs.readFileSync(resolveConfined(bundleRoot, "plugin.json", "plugin.json")), { mode: 0o600 });
-			fs.writeFileSync(path.join(originBaseDir, "AGENTS.md"), rawAgentsMd, { mode: 0o600 });
-			for (const name of ["SOUL.md", "TOOLS.md", "MEMORY.md"] as const) {
-				const src = resolveConfined(bundleRoot, `${PINE_EXTENSION_KEY}/${name}`, name);
-				if (fs.existsSync(src) && fs.statSync(src).isFile()) {
-					const text = resolveImportText(fs.readFileSync(src, "utf8"), workspace, cfg.home);
-					fs.writeFileSync(path.join(originBaseDir, name), text, { mode: 0o600 });
-				}
-			}
-			const tplRel = validated.pineExtension?.template ?? PINE_TEMPLATE_REL;
-			const tplSrc = resolveConfined(bundleRoot, tplRel, "agent-template.json");
-			if (fs.existsSync(tplSrc) && fs.statSync(tplSrc).isFile()) {
-				fs.writeFileSync(path.join(originBaseDir, "agent-template.json"), fs.readFileSync(tplSrc), { mode: 0o600 });
-			}
-			const mcpSrc = resolveConfined(bundleRoot, "mcp.json", "mcp.json");
-			if (fs.existsSync(mcpSrc) && fs.statSync(mcpSrc).isFile()) {
-				fs.writeFileSync(path.join(originBaseDir, "mcp.json"), fs.readFileSync(mcpSrc), { mode: 0o600 });
-			}
-			if (fs.existsSync(extraDir) && fs.statSync(extraDir).isDirectory()) {
-				const baseFilesDir = path.join(originBaseDir, "files");
-				const walkBaseExtra = (dir: string, relPrefix = "") => {
-					for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-						const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-						assertRelativePath(rel, "files");
-						const src = path.join(dir, entry.name);
-						const dst = path.resolve(baseFilesDir, rel);
-						const st = fs.lstatSync(src);
-						if (st.isDirectory()) {
-							fs.mkdirSync(dst, { recursive: true, mode: 0o700 });
-							walkBaseExtra(src, rel);
-						} else if (st.isFile()) {
-							fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 });
-							const buf = fs.readFileSync(src);
-							if (isBinaryBuffer(buf)) fs.writeFileSync(dst, buf, { mode: 0o600 });
-							else fs.writeFileSync(dst, resolveImportText(buf.toString("utf8"), workspace, cfg.home), { mode: 0o600 });
-						}
-					}
-				};
-				walkBaseExtra(extraDir);
-			}
+			snapshotOriginBase(bundleRoot, validated, path.join(agentDir, ORIGIN_BASE_DIR), workspace, cfg.home, rawAgentsMd);
 
 			// Verify the imported agent passes Pine's real configuration loader.
 			const reloaded = reloadAgent(cfg, targetId);

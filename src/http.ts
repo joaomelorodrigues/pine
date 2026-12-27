@@ -12,6 +12,7 @@ import { checkAgentId } from "./admin.ts";
 import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
 import { exportAgentBundle, exportAgentBundleZipEntries, inspectAgentExport, previewExportAgentBundle } from "./agent-bundle.ts";
 import { addCatalog, CatalogNotFoundError, listCatalogs, refreshCatalog, removeCatalog, setCatalogEnabled } from "./agent-catalog.ts";
+import { advanceCatalogBase, inspectCatalogSync, stageUpstreamBundle } from "./catalog-sync.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
 import { MediaThumbs, parseThumbWidth } from "./media-thumbs.ts";
 import { latestRelease, recentReleases, releaseByTag, releaseMedia } from "./releases.ts";
@@ -738,6 +739,22 @@ export class HttpServer {
 					return send(200, await this.peers.syncDirectChat(peer, agent, session));
 				}
 				if (url.pathname === "/catalogs") return send(200, { catalogs: listCatalogs(this.cfg) });
+				if (parts[0] === "catalogs" && parts[1] === "agents" && parts[3] === "status" && parts.length === 4) {
+					const filesParam = q.get("files");
+					const files = filesParam ? filesParam.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+					try {
+						const status = await inspectCatalogSync(this.cfg, parts[2], {
+							refresh: q.get("refresh") === "1" || q.get("refresh") === "true",
+							includeDiff: q.get("diff") === "1" || q.get("diff") === "true",
+							includeContents: q.get("contents") === "1" || q.get("contents") === "true",
+							...(files?.length ? { files } : {}),
+						});
+						return send(200, status);
+					} catch (e) {
+						if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+						throw new HttpError(400, errText(e));
+					}
+				}
 				if (url.pathname === "/questions") {
 					const state = q.get("status") ?? "open";
 					if (!["open", "answered", "cancelled", "all"].includes(state)) throw new HttpError(400, 'status is "open" (the default), "answered", "cancelled" or "all"');
@@ -1183,6 +1200,38 @@ export class HttpServer {
 						...(env ? { env } : {}),
 					});
 					return send(200, installed);
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
+			}
+			if (parts[0] === "catalogs" && parts[1] === "agents" && parts[3] === "sync-base" && parts.length === 4) {
+				if (body.refresh !== undefined && typeof body.refresh !== "boolean") throw new HttpError(400, "refresh must be a boolean");
+				if (body.syncSkills !== undefined && typeof body.syncSkills !== "boolean") throw new HttpError(400, "syncSkills must be a boolean");
+				try {
+					const res = await advanceCatalogBase(this.cfg, parts[2], {
+						refresh: body.refresh === true,
+						syncSkills: body.syncSkills === true,
+					});
+					if (res.skillsUpdated) this.manager.agentsChanged(parts[2]);
+					return send(200, res);
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
+			}
+			if (parts[0] === "catalogs" && parts[1] === "agents" && parts[3] === "stage-upstream" && parts.length === 4) {
+				if (typeof body.outDir !== "string" || !body.outDir.trim()) throw new HttpError(400, "outDir required");
+				if (body.includeLocal !== undefined && typeof body.includeLocal !== "boolean") throw new HttpError(400, "includeLocal must be a boolean");
+				if (body.files !== undefined && (!Array.isArray(body.files) || body.files.some((v: unknown) => typeof v !== "string"))) {
+					throw new HttpError(400, "files must be an array of strings");
+				}
+				try {
+					const res = await stageUpstreamBundle(this.cfg, parts[2], body.outDir.trim(), {
+						includeLocal: body.includeLocal !== false,
+						...(Array.isArray(body.files) && body.files.length ? { files: body.files } : {}),
+					});
+					return send(200, res);
 				} catch (e) {
 					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
 					throw new HttpError(400, errText(e));

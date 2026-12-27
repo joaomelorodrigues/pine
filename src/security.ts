@@ -134,7 +134,7 @@ export function rootsFor(cfg: PineConfig, agent: AgentConfig): Roots {
 	// Write access always implies read access, both in path checks and in the OS sandbox.
 	const ownedWrite = [...new Set([workspace, designsDir, realish(sandboxHome), ...agent.sandbox.write.map(realish), ...keepsUser])];
 	// And pine's `open` for the sandbox (SANDBOX_BIN), which hands a web address to the owner's browser through pine.
-	const ownedRead = [...new Set([...ownedWrite, realish(path.join(PINE_ROOT, "docs")), SANDBOX_BIN, ...skills, ...agent.sandbox.read.map(realish)])];
+	const ownedRead = [...new Set([...ownedWrite, realish(path.join(PINE_ROOT, "docs")), realish(path.join(PINE_ROOT, "skills")), SANDBOX_BIN, ...skills, ...agent.sandbox.read.map(realish)])];
 	return {
 		ownDirs: skillFolders(cfg, agent),
 		workspace,

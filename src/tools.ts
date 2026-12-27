@@ -5,6 +5,7 @@ import { Type } from "typebox";
 import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegateTargets, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownBoardEvent, ownListens, ownText, parsePeerTarget, PINE_ROOT, purposeOf, RESERVED_TOPICS, sessionDesignsDir, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
 import { checkNewAgent, createAgent } from "./agent-admin.ts";
 import { exportAgentBundle, type ImportAgentResult } from "./agent-bundle.ts";
+import { advanceCatalogBase, type CatalogSyncStatus, hasCatalogOrigin, inspectCatalogSync, readAgentOrigin, stageUpstreamBundle } from "./catalog-sync.ts";
 import { addRoute, AGENT_TOOLS, type AgentChange, applyAgentChange, applySetting, checkAgentChange, checkAgentId, checkRoute, checkSetting, CLEANUP_TITLES, cleanupValue, clearBrokenMainModel, dropRoute, namedBy, planModelAdd, planModelChange, planModelRemove, routesText, SETTINGS, settingsText, settleModel } from "./admin.ts";
 import { type AgentManager, type Live, parseSessionKey, type Profile, type ReviewEntry, reviewTask, subtaskReport, THINKING_LEVELS } from "./agents.ts";
 import { HAND_BYTES, HAND_FILES, HAND_TOTAL, type HandedFile, handedText, handList, placeFiles } from "./handover.ts";
@@ -1042,6 +1043,145 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					manager.agentsChanged(agent.id);
 					manager.log.info(`${agent.id} set its own background notifications to ${p.enabled ? "on" : "off"}`);
 					return ok(`${needAsk ? "Your owner confirmed it. " : ""}Background notifications for ${agent.id} are now ${p.enabled ? "on" : "off"}. ${p.enabled ? "Pine will notify your owner when unfocused." : "Pine will no longer send unfocused OS/terminal alerts for you; unread indicators, in-app dialogs, and external channels still work."}`);
+				},
+			}),
+		);
+	}
+	// Catalog 3-way sync: offered to any agent installed from a catalog (`origin.json`), and to the main agent whenever
+	// at least one agent has an `origin.json`. Agents may never read `<home>/agents/<id>/origin*` directly; this tool
+	// mediates read-only 3-way diffs, advancing `origin-base/` after an owner-approved pull, and staging secret-free
+	// upstream bundles for PRs.
+	if (live.trust === "owner" && !profile.leaf && (hasCatalogOrigin(agent) || (isMain && Object.values(cfg.agents).some(hasCatalogOrigin)))) {
+		tools.push(
+			defineTool({
+				name: "catalog_sync",
+				label: "Catalog sync",
+				description:
+					'Synchronize a catalog-installed agent with its upstream source via origin.json and origin-base/. op: "status" (default, read-only 3-way diff between origin-base/, local workspace, and upstream), "advance_base" (update origin.json and origin-base/ after the owner approves and applies a 3-way merge pull), or "stage_upstream" (stage a secret-free, validated Agent Plugins bundle for contributing local improvements back via PR). Non-main agents can only target themselves.',
+				parameters: Type.Object({
+					op: Type.Optional(Type.Union([Type.Literal("status"), Type.Literal("advance_base"), Type.Literal("stage_upstream")], { description: 'Operation: "status" (default), "advance_base", or "stage_upstream"' })),
+					agent: Type.Optional(Type.String({ description: "Target agent id (defaults to yourself; only main may target another agent)" })),
+					refresh: Type.Optional(Type.Boolean({ description: "true to fetch the latest upstream commit from the catalog source first" })),
+					diff: Type.Optional(Type.Boolean({ description: 'For "status": true to include unified diffs (base -> local and base -> upstream)' })),
+					contents: Type.Optional(Type.Boolean({ description: 'For "status": true to include base, local, and upstream text for 3-way merging' })),
+					files: Type.Optional(Type.Array(Type.String(), { description: 'Optional sync paths to inspect or overlay (e.g. ["AGENTS.md", "files/runbook.md"])' })),
+					outDir: Type.Optional(Type.String({ description: 'For "stage_upstream": output directory (defaults to <workspace>/<plugin>-upstream)' })),
+					includeLocal: Type.Optional(Type.Boolean({ description: 'For "stage_upstream": overlay modified local files onto origin-base/ (default true)' })),
+					syncSkills: Type.Optional(Type.Boolean({ description: 'For "advance_base": also reinstall updated upstream skills/ into the agent' })),
+				}),
+				execute: async (_id, p, signal) => {
+					const r = run();
+					const op = p.op ?? "status";
+					const targetId = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : agent.id;
+					if (targetId !== agent.id && !isMain) {
+						throw new Error(`only the main agent may run catalog_sync for another agent (you are "${agent.id}")`);
+					}
+					const target = cfg.agents[targetId];
+					if (!target) throw new Error(`there is no agent "${targetId}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
+
+					if (op === "status") {
+						const st: CatalogSyncStatus = await inspectCatalogSync(cfg, target.id, {
+							refresh: p.refresh === true,
+							includeDiff: p.diff === true,
+							includeContents: p.contents === true,
+							...(p.files?.length ? { files: p.files } : {}),
+						});
+						const lines: string[] = [
+							`Agent: ${st.agentId}`,
+							`Origin: ${st.origin.catalog ? `${st.origin.catalog}/` : ""}${st.origin.plugin}${st.origin.version ? `@${st.origin.version}` : ""} (${st.origin.source})`,
+							`Commits: base ${st.origin.commit ? st.origin.commit.slice(0, 7) : "none"} · upstream ${st.upstreamCommit ? st.upstreamCommit.slice(0, 7) : "unknown"}${st.upToDate ? " (up to date)" : ""}`,
+							...(st.upstreamError ? [`Upstream check error: ${st.upstreamError}`] : []),
+							`Changes: local=${st.hasLocalChanges ? "yes" : "no"} · upstream=${st.hasUpstreamChanges ? "yes" : "no"}`,
+						];
+						const changed = st.files.filter((f) => f.state !== "unchanged" || p.files?.length);
+						if (!changed.length) {
+							lines.push("Tracked files: all unchanged.");
+						} else {
+							lines.push("Tracked files:");
+							for (const f of changed) {
+								lines.push(`- ${f.path} [${f.area}] ${f.state}${f.binary ? " (binary)" : ""}`);
+								if (f.localDiff) lines.push(`  base -> local:\n${f.localDiff.trimEnd()}`);
+								if (f.upstreamDiff) lines.push(`  base -> upstream:\n${f.upstreamDiff.trimEnd()}`);
+								if (f.baseContent !== undefined) lines.push(`  === BASE ${f.path} ===\n${f.baseContent}`);
+								if (f.localContent !== undefined) lines.push(`  === LOCAL ${f.path} ===\n${f.localContent}`);
+								if (f.upstreamContent !== undefined) lines.push(`  === UPSTREAM ${f.path} ===\n${f.upstreamContent}`);
+							}
+						}
+						if (st.untrackedWorkspaceFiles.length) {
+							lines.push(`Untracked workspace candidates (excluding MEMORY.md/.env): ${st.untrackedWorkspaceFiles.join(", ")}`);
+						}
+						return ok(lines.join("\n"));
+					}
+
+					if (op === "advance_base") {
+						const needAsk = live.mode() !== "bypass" && (live.mode() === "manual" || Boolean(live.tainted));
+						if (needAsk) {
+							const unattended = Boolean(manager.tasks.get(r.task.meta.root ?? r.task.id)?.meta.unattended ?? r.task.meta.unattended);
+							if (unattended) throw new Error("Not changed: advancing origin-base requires your owner's confirmation, and nobody is there now.");
+							const why = [
+								live.mode() === "manual" && "manual mode: actions wait for your go-ahead",
+								live.tainted && `this conversation has read outside content (${live.tainted}): check that this is what you asked for`,
+							].filter(Boolean).join("; ");
+							const asked = await confirmIf(
+								true,
+								"catalog_sync",
+								`advance catalog origin-base for "${target.id}" to the latest upstream revision${p.syncSkills ? " and sync skills/" : ""}`,
+								why,
+								signal,
+								(by) => `not advanced (${by}). Do not retry; tell your owner.`,
+							);
+							if (!asked) throw new Error("not advanced");
+						}
+						const res = await advanceCatalogBase(cfg, target.id, {
+							refresh: p.refresh === true,
+							syncSkills: p.syncSkills === true,
+						});
+						if (res.skillsUpdated) manager.agentsChanged(target.id);
+						return ok(
+							`Advanced origin-base for "${res.agentId}" (${res.previousCommit ? res.previousCommit.slice(0, 7) : "none"} -> ${res.origin.commit ? res.origin.commit.slice(0, 7) : "latest"})${res.skillsUpdated ? " and reinstalled upstream skills/" : ""}.`,
+						);
+					}
+
+					if (op === "stage_upstream") {
+						const origin = readAgentOrigin(target);
+						if (!origin) throw new Error(`agent "${target.id}" has no origin.json`);
+						const rawOut = typeof p.outDir === "string" && p.outDir.trim() ? p.outDir.trim() : path.join(agent.workspace, `${origin.plugin}-upstream`);
+						const resolvedOut = rawOut.startsWith("~") || path.isAbsolute(rawOut) ? path.resolve(expandHome(rawOut)) : path.resolve(agent.workspace, rawOut);
+						const outsideWorkspace = !isInside(realish(agent.workspace), realish(resolvedOut));
+						const needAsk = live.mode() !== "bypass" && (live.mode() === "manual" || Boolean(live.tainted) || outsideWorkspace);
+						if (needAsk) {
+							const unattended = Boolean(manager.tasks.get(r.task.meta.root ?? r.task.id)?.meta.unattended ?? r.task.meta.unattended);
+							if (unattended) throw new Error("Not staged: staging an upstream bundle requires your owner's confirmation, and nobody is there now.");
+							const why = outsideWorkspace
+								? "this writes a staged upstream bundle outside your workspace"
+								: live.tainted
+									? `this conversation has read outside content (${live.tainted})`
+									: "manual mode: actions wait for your go-ahead";
+							const asked = await confirmIf(
+								true,
+								"catalog_sync",
+								`stage secret-free upstream bundle for "${target.id}" at ${resolvedOut}`,
+								why,
+								signal,
+								(by) => `not staged (${by}). Do not retry; tell your owner.`,
+							);
+							if (!asked) throw new Error("not staged");
+						}
+						const res = await stageUpstreamBundle(cfg, target.id, resolvedOut, {
+							includeLocal: p.includeLocal !== false,
+							...(p.files?.length ? { files: p.files } : {}),
+						});
+						return ok(
+							[
+								`Staged validated, secret-free upstream bundle for "${res.agentId}" (${res.pluginName}${res.version ? `@${res.version}` : ""}) at ${res.outDir}.`,
+								`Files (${res.files.length}): ${res.files.join(", ")}`,
+								`Overlayed local changes: ${res.overlayedLocal.join(", ") || "none"}`,
+								`Skills: ${res.skills.join(", ") || "none"} · requiredEnv: ${res.requiredEnv.join(", ") || "none"}`,
+							].join("\n"),
+						);
+					}
+
+					throw new Error(`unknown catalog_sync op "${String(op)}"`);
 				},
 			}),
 		);

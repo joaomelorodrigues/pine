@@ -394,8 +394,91 @@ async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown)
 				].join("\n"),
 			);
 		}
+		case "status": {
+			const agentId = rest[0];
+			if (!agentId) throw new Error("usage: pine catalog status <agent> [--refresh] [--diff] [--contents] [--files a,b] [--json]");
+			const { inspectCatalogSync } = await import("./catalog-sync.ts");
+			const files = typeof flags.files === "string" ? flags.files.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+			const api = await daemon();
+			let st: any;
+			if (api) {
+				const qs = new URLSearchParams();
+				if (flags.refresh === true) qs.set("refresh", "1");
+				if (flags.diff === true) qs.set("diff", "1");
+				if (flags.contents === true) qs.set("contents", "1");
+				if (files?.length) qs.set("files", files.join(","));
+				const suffix = qs.toString() ? `?${qs.toString()}` : "";
+				st = await api.get(`/catalogs/agents/${encodeURIComponent(agentId)}/status${suffix}`);
+			} else {
+				st = await inspectCatalogSync(cfg, agentId, {
+					refresh: flags.refresh === true,
+					includeDiff: flags.diff === true,
+					includeContents: flags.contents === true,
+					...(files?.length ? { files } : {}),
+				});
+			}
+			if (flags.json === true) return out(st);
+			const lines = [
+				`Agent: ${st.agentId}`,
+				`Origin: ${st.origin.catalog ? `${st.origin.catalog}/` : ""}${st.origin.plugin}${st.origin.version ? `@${st.origin.version}` : ""} (${st.origin.source})`,
+				`Commits: base ${st.origin.commit ? st.origin.commit.slice(0, 7) : "none"} · upstream ${st.upstreamCommit ? st.upstreamCommit.slice(0, 7) : "unknown"}${st.upToDate ? " (up to date)" : ""}`,
+				...(st.upstreamError ? [`Upstream error: ${st.upstreamError}`] : []),
+			];
+			const changed = (st.files ?? []).filter((f: any) => f.state !== "unchanged" || files?.length);
+			if (!changed.length) {
+				lines.push("Tracked files: all unchanged.");
+			} else {
+				for (const f of changed) {
+					lines.push(`  ${f.state.padEnd(16)} ${f.path} [${f.area}]`);
+					if (f.localDiff) lines.push(f.localDiff.trimEnd());
+					if (f.upstreamDiff) lines.push(f.upstreamDiff.trimEnd());
+				}
+			}
+			if (st.untrackedWorkspaceFiles?.length) {
+				lines.push(`Untracked workspace candidates: ${st.untrackedWorkspaceFiles.join(", ")}`);
+			}
+			return out(lines.join("\n"));
+		}
+		case "sync-base": {
+			const agentId = rest[0];
+			if (!agentId) throw new Error("usage: pine catalog sync-base <agent> [--refresh] [--sync-skills] [--json]");
+			const { advanceCatalogBase } = await import("./catalog-sync.ts");
+			const payload = { refresh: flags.refresh === true, syncSkills: flags["sync-skills"] === true };
+			const api = await daemon();
+			const res = api
+				? ((await api.post(`/catalogs/agents/${encodeURIComponent(agentId)}/sync-base`, payload)) as any)
+				: await advanceCatalogBase(cfg, agentId, payload);
+			if (flags.json === true) return out(res);
+			return out(
+				`Advanced origin-base for "${res.agentId}" (${res.previousCommit ? res.previousCommit.slice(0, 7) : "none"} -> ${res.origin.commit ? res.origin.commit.slice(0, 7) : "latest"})${res.skillsUpdated ? " and synced skills/" : ""}.`,
+			);
+		}
+		case "stage-upstream": {
+			const agentId = rest[0];
+			const outDir = typeof flags.out === "string" ? flags.out : undefined;
+			if (!agentId || !outDir) throw new Error("usage: pine catalog stage-upstream <agent> --out <dir> [--no-local] [--files a,b] [--json]");
+			const { stageUpstreamBundle } = await import("./catalog-sync.ts");
+			const files = typeof flags.files === "string" ? flags.files.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+			const payload = {
+				outDir,
+				includeLocal: flags["no-local"] !== true,
+				...(files?.length ? { files } : {}),
+			};
+			const api = await daemon();
+			const res = api
+				? ((await api.post(`/catalogs/agents/${encodeURIComponent(agentId)}/stage-upstream`, payload)) as any)
+				: await stageUpstreamBundle(cfg, agentId, outDir, payload);
+			if (flags.json === true) return out(res);
+			return out(
+				[
+					`Staged upstream bundle for "${res.agentId}" (${res.pluginName}${res.version ? `@${res.version}` : ""}) at ${res.outDir}.`,
+					`  files (${res.files.length}): ${res.files.join(", ")}`,
+					`  overlayed local: ${res.overlayedLocal.join(", ") || "none"}`,
+				].join("\n"),
+			);
+		}
 		default:
-			throw new Error("usage: pine catalog list | add <source> [--id <id>] [--name <name>] [--refresh] | remove <id> | enable|disable <id> | refresh [id] | install <catalog> <plugin> [--mode agent|attach] [--id <id>] [--agent <id>] [--dry-run]");
+			throw new Error("usage: pine catalog list | add <source> [--id <id>] [--name <name>] [--refresh] | remove <id> | enable|disable <id> | refresh [id] | install <catalog> <plugin> [--mode agent|attach] [--id <id>] [--agent <id>] [--dry-run] | status <agent> [--refresh] [--diff] | sync-base <agent> [--refresh] [--sync-skills] | stage-upstream <agent> --out <dir>");
 	}
 }
 

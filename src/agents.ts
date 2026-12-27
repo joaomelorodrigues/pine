@@ -19,7 +19,7 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
-import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
+import { allUnreadSkills, bundledSkillDirsFor, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
 import { loadedFor } from "./extensions.ts";
 import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
@@ -11032,7 +11032,8 @@ export class AgentManager {
 		const trustedWorkspaceSkills = agent.trustWorkspace
 			? [path.join(roots.workspace, ".pi", "skills"), path.join(roots.workspace, ".agents", "skills")].filter((d) => fs.existsSync(d))
 			: [];
-		// Precedence order (nearest wins): conversation -> project -> agent -> global -> installed extensions -> ~/.agents/skills -> trusted workspace.
+		const bundledSkills = bundledSkillDirsFor(cfg, agent);
+		// Precedence order (nearest wins): conversation -> project -> agent -> global -> installed extensions -> ~/.agents/skills -> trusted workspace -> bundled pine skills.
 		const orderedSkillPaths = guestShare
 			? [...ownSkillsDir, ...agent.skills]
 			: [
@@ -11045,10 +11046,11 @@ export class AgentManager {
 					...installed.skills,
 					...(standard.userDir ? [standard.userDir] : []),
 					...trustedWorkspaceSkills,
+					...bundledSkills,
 				];
 		// What another conversation of this agent set up for itself lies in the agent's folder too, and is not this one's.
 		const others = realish(conversationsDir(agent));
-		const owned = [realish(agent.dir), ...cfg.skills.map(realish), ...agent.skills.map(realish), ...moreSkills.map(realish), ...installed.skills.map(realish), ...standard.ownedRoots, ...(agent.trustWorkspace ? [roots.workspace] : [])];
+		const owned = [realish(agent.dir), ...cfg.skills.map(realish), ...agent.skills.map(realish), ...moreSkills.map(realish), ...installed.skills.map(realish), ...standard.ownedRoots, ...(agent.trustWorkspace ? [roots.workspace] : []), ...bundledSkills.map(realish)];
 		const isOwned = (file: string) => owned.some((r) => isInside(r, file)) && (!isInside(others, file) || moreSkills.some((d) => isInside(realish(d), file)));
 		const createRuntime = async (o: any) => {
 			const settingsManager = SettingsManager.create(o.cwd, agent.dir, { projectTrusted: agent.trustWorkspace });
