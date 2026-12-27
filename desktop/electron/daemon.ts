@@ -34,7 +34,23 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 			...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
 		});
 		const type = res.headers.get("content-type") ?? "";
-		if (type.startsWith("application/json")) return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };
+		if (res.status === 204 || res.status === 205) {
+			void res.body?.cancel().catch(() => {});
+			return { ok: res.ok, status: res.status, data: {} };
+		}
+		if (/^application\/(?:[^;\s]+\+)?json(?:\s*;|$)/i.test(type.trim())) {
+			const text = await res.text();
+			if (!text.trim()) return { ok: res.ok, status: res.status, data: {} };
+			try {
+				return { ok: res.ok, status: res.status, data: JSON.parse(text) };
+			} catch (e) {
+				return {
+					ok: false,
+					status: res.ok ? 502 : res.status,
+					data: { error: `invalid JSON from pine (${e instanceof Error ? e.message : e})` },
+				};
+			}
+		}
 		// A picture: bytes and their kind.
 		return { ok: res.ok, status: res.status, data: { mime: type, base64: Buffer.from(await res.arrayBuffer()).toString("base64") } };
 	} catch (e) {

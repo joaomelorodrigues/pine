@@ -215,6 +215,22 @@ const ALLOWED_CONTROL_RES_HEADERS = new Set([
 	"cache-control",
 	"x-content-type-options",
 ]);
+
+/**
+ * Copy allowed response headers from a loopback Control API `fetch()` response.
+ * Node's `fetch()` transparently decompresses encoded bodies while keeping the original
+ * compressed `content-length`, so omit `content-length` whenever `content-encoding` is present.
+ */
+function filterControlResHeaders(headers: Headers): Record<string, string> {
+	const out: Record<string, string> = {};
+	const encoded = headers.has("content-encoding");
+	for (const [k, v] of headers.entries()) {
+		const lower = k.toLowerCase();
+		if (lower === "content-length" && encoded) continue;
+		if (ALLOWED_CONTROL_RES_HEADERS.has(lower)) out[lower] = v;
+	}
+	return out;
+}
 const MAX_CONTROL_BODY_BYTES = 60 * 1024 * 1024;
 const HTTP_STREAM_CHUNK_BYTES = 512 * 1024;
 const MAX_SERVER_HTTP_STREAMS = 16;
@@ -1454,15 +1470,11 @@ export class PeerManager {
 					}
 					const res = await fetch(target.base + checked.path, {
 						method: checked.method,
-						headers: { ...checked.headers, authorization: `Bearer ${target.token}` },
+						headers: { ...checked.headers, "accept-encoding": "identity", authorization: `Bearer ${target.token}` },
 						...(body && checked.method === "POST" ? { body: new Uint8Array(body) } : {}),
 						signal,
 					});
-					const outHeaders: Record<string, string> = {};
-					for (const [k, v] of res.headers.entries()) {
-						const lower = k.toLowerCase();
-						if (ALLOWED_CONTROL_RES_HEADERS.has(lower)) outHeaders[lower] = v;
-					}
+					const outHeaders = filterControlResHeaders(res.headers);
 					const buf = checked.method === "HEAD" ? Buffer.alloc(0) : Buffer.from(await res.arrayBuffer());
 					if (checked.method === "HEAD") void res.body?.cancel().catch(() => {});
 					if (buf.length > MAX_CONTROL_BODY_BYTES) {
@@ -1499,15 +1511,11 @@ export class PeerManager {
 					try {
 						const res = await fetch(target.base + checked.path, {
 							method: checked.method,
-							headers: { ...checked.headers, authorization: `Bearer ${target.token}` },
+							headers: { ...checked.headers, "accept-encoding": "identity", authorization: `Bearer ${target.token}` },
 							...(body && checked.method === "POST" ? { body: new Uint8Array(body) } : {}),
 							signal: ac.signal,
 						});
-						const outHeaders: Record<string, string> = {};
-						for (const [k, v] of res.headers.entries()) {
-							const lower = k.toLowerCase();
-							if (ALLOWED_CONTROL_RES_HEADERS.has(lower)) outHeaders[lower] = v;
-						}
+						const outHeaders = filterControlResHeaders(res.headers);
 						if (checked.method === "HEAD" || !res.body) {
 							void res.body?.cancel().catch(() => {});
 							const out: ControlHttpOpenResponse = { status: res.status, headers: outHeaders, done: true };
@@ -1614,7 +1622,7 @@ export class PeerManager {
 					let res: Response;
 					try {
 						res = await fetch(target.base + checked.path, {
-							headers: { ...checked.headers, authorization: `Bearer ${target.token}` },
+							headers: { ...checked.headers, "accept-encoding": "identity", authorization: `Bearer ${target.token}` },
 							signal: ac.signal,
 						});
 					} catch (err) {

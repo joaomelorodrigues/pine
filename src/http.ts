@@ -424,7 +424,20 @@ export class HttpServer {
 						out.close();
 						return;
 					}
-					res.writeHead(out.status, { "cache-control": "no-store", ...out.headers });
+					const proxyHeaders: Record<string, string> = { "cache-control": "no-store" };
+					let contentType = "";
+					for (const [k, v] of Object.entries(out.headers)) {
+						const lower = k.toLowerCase();
+						if (lower === "content-type") contentType = v;
+						proxyHeaders[lower] = v;
+					}
+					// Older peers forwarded the upstream gzip content-length alongside a decompressed JSON body.
+					// Omit content-length on JSON so Node uses chunked framing instead of truncating the body,
+					// while keeping exact lengths intact for media, Range requests, and file downloads.
+					if (/^application\/(?:[^;\s]+\+)?json(?:\s*;|$)/i.test(contentType.trim())) {
+						delete proxyHeaders["content-length"];
+					}
+					res.writeHead(out.status, proxyHeaders);
 					if (method === "HEAD") {
 						out.close();
 						res.end();
