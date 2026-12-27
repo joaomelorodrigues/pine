@@ -1390,12 +1390,21 @@ export function copyTreeNoSymlinks(srcDir: string, dstDir: string, rootReal: str
 	}
 }
 
-function rewriteRouteAgentId(route: Record<string, unknown>, fromId: string | undefined, toId: string): Record<string, unknown> {
+export function rewriteRouteAgentId(route: Record<string, unknown>, fromId: string | undefined, toId: string): Record<string, unknown> {
 	const out: Record<string, unknown> = { ...route, enabled: false };
 	if (out.of !== undefined) out.of = toId;
-	if (out.agent !== undefined) out.agent = toId;
+	if (out.agent !== undefined && (!fromId || out.agent === fromId)) out.agent = toId;
+	if (out.run && typeof out.run === "object" && !Array.isArray(out.run)) {
+		const run = { ...(out.run as Record<string, unknown>) };
+		if (run.agent !== undefined && (!fromId || run.agent === fromId)) run.agent = toId;
+		out.run = run;
+	}
 	if (fromId && fromId !== toId) {
-		const rewriteTopic = (t: string) => t.split("/").map((seg) => (seg.endsWith(`@${fromId}`) ? `${seg.slice(0, -fromId.length)}${toId}` : seg)).join("/");
+		const rewriteTopic = (t: string) => {
+			const segs = t.split("/");
+			if (segs[0] === "agent" && segs[1] === fromId) segs[1] = toId;
+			return segs.map((seg) => (seg.endsWith(`@${fromId}`) ? `${seg.slice(0, -fromId.length)}${toId}` : seg)).join("/");
+		};
 		if (Array.isArray(out.on)) out.on = out.on.map((t) => (typeof t === "string" ? rewriteTopic(t) : t));
 		else if (typeof out.on === "string") out.on = rewriteTopic(out.on);
 	}

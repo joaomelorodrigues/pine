@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { classify } from "../src/actions.ts";
-import { AGENT_PLUGIN_SCHEMA, PINE_EXTENSION_KEY, validateAgentBundle } from "../src/agent-bundle.ts";
+import { AGENT_PLUGIN_SCHEMA, PINE_EXTENSION_KEY, rewriteRouteAgentId, validateAgentBundle } from "../src/agent-bundle.ts";
 import { addCatalog, installFromCatalog } from "../src/agent-catalog.ts";
 import { inspectCatalogSync, stageUpstreamBundle } from "../src/catalog-sync.ts";
 import { loadConfig } from "../src/config.ts";
@@ -89,6 +89,28 @@ test("catalog-sync security: classify gates mutating ops as setup and status as 
 	} finally {
 		fx.cleanup();
 	}
+});
+
+test("agent-bundle import: rewriteRouteAgentId retargets agent/<id> topics and run.agent without touching other agents", () => {
+	const rewritten = rewriteRouteAgentId(
+		{
+			name: "cleanup-lock",
+			on: ["agent/pine-social/failed", "source/watch@pine-social", "agent/other/failed"],
+			of: "pine-social",
+			run: { command: "rm -f pr-reels.lock", agent: "pine-social" },
+			enabled: true,
+		},
+		"pine-social",
+		"pine-social-dogfood",
+	);
+	assert.equal(rewritten.enabled, false);
+	assert.equal(rewritten.of, "pine-social-dogfood");
+	assert.deepEqual(rewritten.on, [
+		"agent/pine-social-dogfood/failed",
+		"source/watch@pine-social-dogfood",
+		"agent/other/failed",
+	]);
+	assert.deepEqual(rewritten.run, { command: "rm -f pr-reels.lock", agent: "pine-social-dogfood" });
 });
 
 test("catalog-sync security: excludes private files, normalizes paths, blocks .env/secret leaks and outDir escapes", async () => {
