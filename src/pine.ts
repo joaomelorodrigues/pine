@@ -372,6 +372,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	agents.shares = shares;
 	agents.remoteShares = remoteShares;
 	peers.setShareManager(shares);
+	peers.setA2AProvider(a2aHost);
 	peers.setDelegateExecutor((call) => agents.runPeerDelegate(call));
 	let http: HttpServer | undefined;
 	let access: DaemonAccess | undefined;

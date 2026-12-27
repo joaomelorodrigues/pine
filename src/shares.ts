@@ -15,8 +15,13 @@ import path from "node:path";
 import type { Duplex } from "node:stream";
 import {
 	type A2AAgentCard,
+	type A2ATask,
+	DEFAULT_A2A_BUNDLE_RATE,
 	DEFAULT_A2A_SEND_RATE,
+	extractA2ATaskText,
 	MAX_A2A_PAYLOAD_BYTES,
+	parseA2ARoomChatMetadata,
+	parseA2ASendParams,
 	type ShareA2AProvider,
 } from "./a2a-webrtc.ts";
 import {
@@ -2187,11 +2192,169 @@ export class ShareManager {
 				}
 				return { ok: true, taskId: res.taskId, ts: res.ts };
 			}
+			const runHostRoomAsk = async (ask: {
+				entry: RoomAgentInfo;
+				roster: RoomAgentInfo[];
+				rawText: string;
+				a2aParams?: Record<string, unknown>;
+			}): Promise<{
+				answer: string;
+				taskId: number;
+				agentMeta: ShareAgentMeta;
+				a2aTask?: A2ATask;
+			}> => {
+				const { entry, roster, rawText } = ask;
+				const roomContext = this.provider?.roomContext?.(current.agent, current.session);
+				const rawLower = rawText.trimStart().toLowerCase();
+				const fullPromptText =
+					rawLower.startsWith(`@${entry.handle.toLowerCase()}`) || rawLower.startsWith(`@${entry.qualifiedHandle.toLowerCase()}`)
+						? rawText
+						: `@${entry.handle} ${rawText}`;
+				this.provider?.postGuestMessage?.({
+					agent: current.agent,
+					session: current.session,
+					grantId: current.id,
+					guestName: current.device,
+					text: fullPromptText,
+				});
+				const gen = this.provider?.resetRoomChain?.(current.agent, current.session);
+				const roomTitle = this.provider?.conversationInfo(current.agent, current.session)?.name ?? current.session;
+				const roomMediaRefs = this.provider?.roomImageRefs?.(current.agent, current.session) ?? [];
+				const roomInstruction = formatHotRoomInstruction({
+					myName: entry.id,
+					myOwner: entry.ownerName,
+					roomTitle,
+					hostName: hostNameOf(),
+					guests: this.guestNames(current.agent, current.session),
+					roomAgents: roster,
+					ambient: false,
+					directMention: true,
+					speakerName: current.device,
+				});
+				this.setRoomAgentWorking(current.agent, current.session, {
+					agentId: entry.id,
+					ownerName: hostNameOf(),
+					active: true,
+				});
+				try {
+					let rawAnswer: string;
+					let fallbackTaskId = 0;
+					let a2aTask: A2ATask | undefined;
+
+					// Unified A2A v1.0 execution path for opt-in A2A agents; non-A2A room agents keep legacy askGuestAgent.
+					const useA2A = Boolean(this.provider?.a2a?.agentCard(entry.id));
+					if (useA2A && this.provider?.a2a) {
+						const effectiveParams: Record<string, unknown> = ask.a2aParams ?? {
+							agent: entry.id,
+							message: {
+								messageId: crypto.randomUUID(),
+								role: "ROLE_USER",
+								parts: [{ text: rawText }],
+							},
+						};
+						const a2aRes = await this.provider.a2a.send({
+							grantId: current.id,
+							channelId: conn.channelId,
+							agentId: entry.id,
+							params: effectiveParams,
+							room: {
+								guestName: current.device,
+								...(roomContext ? { roomContext } : {}),
+								roomInstruction,
+							},
+							onStatus: (ev) => {
+								if (!channel.isClosed) channel.notify("a2a.status", ev);
+							},
+							onArtifact: (ev) => {
+								if (!channel.isClosed) channel.notify("a2a.artifact", ev);
+							},
+							signal,
+						});
+						a2aTask = a2aRes.task;
+						if (a2aTask.status.state !== "TASK_STATE_COMPLETED") {
+							const detail = extractA2ATaskText(a2aTask) || `a2a task ended with status ${a2aTask.status.state}`;
+							throw new PeerError(a2aTask.status.state === "TASK_STATE_CANCELED" ? "denied" : "internal", detail);
+						}
+						rawAnswer = extractA2ATaskText(a2aTask) || "(empty answer)";
+					} else {
+						if (!this.provider?.askGuestAgent) {
+							throw new PeerError("internal", "guest agent replies are not configured");
+						}
+						const res = await this.provider.askGuestAgent({
+							agent: entry.id,
+							grantId: current.id,
+							guestName: current.device,
+							text: rawText,
+							...(roomContext ? { roomContext } : {}),
+							roomInstruction,
+							...(roomMediaRefs.length ? { mediaRefs: roomMediaRefs } : {}),
+							signal,
+						});
+						rawAnswer = res.answer;
+						fallbackTaskId = res.taskId;
+					}
+
+					const answer = this.provider?.redact ? this.provider.redact(rawAnswer) : rawAnswer;
+					const agentMeta = this.provider?.agentMeta?.(entry.id) ?? { id: entry.id };
+					const posted = this.provider?.postRoomAgentTurn?.({
+						agent: current.agent,
+						session: current.session,
+						answer,
+						responder: {
+							kind: "local-agent",
+							name: entry.id,
+							agentId: entry.id,
+							hostName: hostNameOf(),
+							...(agentMeta.color ? { color: agentMeta.color } : {}),
+							...(agentMeta.initials ? { initials: agentMeta.initials } : {}),
+							sandboxed: true,
+						},
+						trust: "untrusted",
+					});
+					const speakerKey = `host::${entry.id}`;
+					const chained = this.provider?.onRoomAgentReplied?.({
+						agent: current.agent,
+						session: current.session,
+						text: answer,
+						speakerKey,
+						speakerName: `${entry.id} (${hostNameOf()}'s agent)`,
+						sourceTrust: "untrusted",
+						grantId: current.id,
+						...(gen !== undefined ? { generation: gen } : {}),
+					}) ?? new Set<string>();
+					const excludeKeys = new Set<string>([speakerKey, ...chained]);
+					try {
+						this.provider?.onGuestRoomMessage?.({
+							agent: current.agent,
+							session: current.session,
+							grantId: current.id,
+							guestName: current.device,
+							text: fullPromptText,
+							onlyMentioned: true,
+							excludeKeys,
+							allowOwnGrant: true,
+							...(gen !== undefined ? { generation: gen } : {}),
+						});
+					} catch {}
+					return {
+						answer,
+						taskId: posted?.taskId ?? fallbackTaskId,
+						agentMeta,
+						...(a2aTask ? { a2aTask } : {}),
+					};
+				} finally {
+					this.setRoomAgentWorking(current.agent, current.session, {
+						agentId: entry.id,
+						ownerName: hostNameOf(),
+						active: false,
+					});
+				}
+			};
 			if (method === "share.ask") {
 				if (current.role !== "chat") {
 					throw new PeerError("forbidden", "this shared conversation is read-only");
 				}
-				if (!this.provider?.askGuestAgent) {
+				if (!this.provider?.askGuestAgent && !this.provider?.a2a) {
 					throw new PeerError("internal", "guest agent replies are not configured");
 				}
 				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
@@ -2223,22 +2386,35 @@ export class ShareManager {
 				if (!entry) {
 					throw new PeerError("forbidden", `agent "${requestedAgent}" is not in this shared chat`);
 				}
-				const roomContext = this.provider.roomContext?.(current.agent, current.session);
+				if (entry.owner === "host") {
+					const hostRes = await runHostRoomAsk({ entry, roster, rawText });
+					return {
+						ok: true,
+						answer: hostRes.answer,
+						taskId: hostRes.taskId,
+						agent: entry.id,
+						hostName: hostNameOf(),
+						agentMeta: hostRes.agentMeta,
+						...(hostRes.a2aTask ? { a2aTask: hostRes.a2aTask } : {}),
+					};
+				}
+				// Symmetric hop: guest asking another guest's brought agent in the same room.
+				const roomContext = this.provider?.roomContext?.(current.agent, current.session);
 				const rawLower = rawText.trimStart().toLowerCase();
 				const fullPromptText =
 					rawLower.startsWith(`@${entry.handle.toLowerCase()}`) || rawLower.startsWith(`@${entry.qualifiedHandle.toLowerCase()}`)
 						? rawText
 						: `@${entry.handle} ${rawText}`;
-				this.provider.postGuestMessage?.({
+				this.provider?.postGuestMessage?.({
 					agent: current.agent,
 					session: current.session,
 					grantId: current.id,
 					guestName: current.device,
 					text: fullPromptText,
 				});
-				const gen = this.provider.resetRoomChain?.(current.agent, current.session);
-				const roomTitle = this.provider.conversationInfo(current.agent, current.session)?.name ?? current.session;
-				const roomMediaRefs = this.provider.roomImageRefs?.(current.agent, current.session) ?? [];
+				const gen = this.provider?.resetRoomChain?.(current.agent, current.session);
+				const roomTitle = this.provider?.conversationInfo(current.agent, current.session)?.name ?? current.session;
+				const roomMediaRefs = this.provider?.roomImageRefs?.(current.agent, current.session) ?? [];
 				const roomInstruction = formatHotRoomInstruction({
 					myName: entry.id,
 					myOwner: entry.ownerName,
@@ -2250,82 +2426,6 @@ export class ShareManager {
 					directMention: true,
 					speakerName: current.device,
 				});
-				if (entry.owner === "host") {
-					this.setRoomAgentWorking(current.agent, current.session, {
-						agentId: entry.id,
-						ownerName: hostNameOf(),
-						active: true,
-					});
-					try {
-						const res = await this.provider.askGuestAgent({
-							agent: entry.id,
-							grantId: current.id,
-							guestName: current.device,
-							text: rawText,
-							...(roomContext ? { roomContext } : {}),
-							roomInstruction,
-							...(roomMediaRefs.length ? { mediaRefs: roomMediaRefs } : {}),
-							signal,
-						});
-						const answer = this.provider.redact ? this.provider.redact(res.answer) : res.answer;
-						const agentMeta = this.provider.agentMeta?.(entry.id) ?? { id: entry.id };
-						const posted = this.provider.postRoomAgentTurn?.({
-							agent: current.agent,
-							session: current.session,
-							answer,
-							responder: {
-								kind: "local-agent",
-								name: entry.id,
-								agentId: entry.id,
-								hostName: hostNameOf(),
-								...(agentMeta.color ? { color: agentMeta.color } : {}),
-								...(agentMeta.initials ? { initials: agentMeta.initials } : {}),
-								sandboxed: true,
-							},
-							trust: "untrusted",
-						});
-						const speakerKey = `host::${entry.id}`;
-						const chained = this.provider.onRoomAgentReplied?.({
-							agent: current.agent,
-							session: current.session,
-							text: answer,
-							speakerKey,
-							speakerName: `${entry.id} (${hostNameOf()}'s agent)`,
-							sourceTrust: "untrusted",
-							grantId: current.id,
-							...(gen !== undefined ? { generation: gen } : {}),
-						}) ?? new Set<string>();
-						const excludeKeys = new Set<string>([speakerKey, ...chained]);
-						try {
-							this.provider.onGuestRoomMessage?.({
-								agent: current.agent,
-								session: current.session,
-								grantId: current.id,
-								guestName: current.device,
-								text: fullPromptText,
-								onlyMentioned: true,
-								excludeKeys,
-								allowOwnGrant: true,
-								...(gen !== undefined ? { generation: gen } : {}),
-							});
-						} catch {}
-						return {
-							ok: true,
-							answer,
-							taskId: posted?.taskId ?? res.taskId,
-							agent: entry.id,
-							hostName: hostNameOf(),
-							agentMeta,
-						};
-					} finally {
-						this.setRoomAgentWorking(current.agent, current.session, {
-							agentId: entry.id,
-							ownerName: hostNameOf(),
-							active: false,
-						});
-					}
-				}
-				// Symmetric hop: guest asking another guest's brought agent in the same room.
 				if (!entry.grantId) throw new PeerError("forbidden", `agent "${requestedAgent}" is unavailable`);
 				const remoteRes = await this.askGuestBroughtAgent({
 					agent: current.agent,
@@ -2339,7 +2439,7 @@ export class ShareManager {
 					...(roomMediaRefs.length ? { mediaRefs: roomMediaRefs } : {}),
 					signal,
 				});
-				const posted = this.provider.postRoomAgentTurn?.({
+				const posted = this.provider?.postRoomAgentTurn?.({
 					agent: current.agent,
 					session: current.session,
 					answer: remoteRes.answer,
@@ -2356,7 +2456,7 @@ export class ShareManager {
 					trust: "untrusted",
 				});
 				const speakerKey = `guest:${entry.grantId}:${entry.id}`;
-				const chained = this.provider.onRoomAgentReplied?.({
+				const chained = this.provider?.onRoomAgentReplied?.({
 					agent: current.agent,
 					session: current.session,
 					text: remoteRes.answer,
@@ -2368,7 +2468,7 @@ export class ShareManager {
 				}) ?? new Set<string>();
 				const excludeKeys = new Set<string>([speakerKey, ...chained]);
 				try {
-					this.provider.onGuestRoomMessage?.({
+					this.provider?.onGuestRoomMessage?.({
 						agent: current.agent,
 						session: current.session,
 						grantId: current.id,
@@ -2531,14 +2631,51 @@ export class ShareManager {
 					throw new PeerError("rate_limited", "a2a rate limit exceeded; try again later");
 				}
 				const targetAgent = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : current.agent;
-				const hostIds = this.roomAgents(current.agent, current.session)
-					.filter((a) => a.owner === "host")
-					.map((a) => a.id);
-				if (!hostIds.includes(targetAgent)) {
+				const roster = this.roomAgents(current.agent, current.session);
+				const hostEntry = roster.find((a) => a.owner === "host" && a.id === targetAgent);
+				if (!hostEntry) {
 					throw new PeerError("forbidden", `agent "${targetAgent}" is not in this shared room`);
 				}
 				if (!this.provider.a2a.agentCard(targetAgent)) {
 					throw new PeerError("forbidden", `agent "${targetAgent}" does not expose A2A`);
+				}
+				const roomMeta = parseA2ARoomChatMetadata(p);
+				if (roomMeta) {
+					const parsed = parseA2ASendParams(p);
+					if ("error" in parsed) {
+						throw new PeerError("bad_request", parsed.error);
+					}
+					if (parsed.returnImmediately) {
+						throw new PeerError("bad_request", "room-chat a2a.send does not support returnImmediately");
+					}
+					if (Buffer.byteLength(parsed.prompt, "utf8") > MAX_SHARE_MESSAGE_BYTES) {
+						throw new PeerError("bad_request", `message exceeds ${MAX_SHARE_MESSAGE_BYTES} byte limit`);
+					}
+					const guestName = roomMeta.guestName ? cleanDeviceName(roomMeta.guestName) : current.device;
+					if (guestName !== current.device) {
+						current.device = guestName;
+						this.save();
+						if (current.broughtAgents?.length) this.notifyAgentsChanged(current.agent, current.session);
+						else this.emitChanged(current.agent, current.session);
+					}
+					const hostRes = await runHostRoomAsk({
+						entry: hostEntry,
+						roster,
+						rawText: parsed.prompt,
+						a2aParams: p,
+					});
+					const task = hostRes.a2aTask!;
+					return {
+						task: {
+							...task,
+							metadata: {
+								...(task.metadata ?? {}),
+								roomTaskId: hostRes.taskId,
+								hostName: hostNameOf(),
+								agentMeta: hostRes.agentMeta,
+							},
+						},
+					};
 				}
 				return await this.provider.a2a.send({
 					grantId: current.id,
@@ -2573,6 +2710,24 @@ export class ShareManager {
 				}
 				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
 				return this.provider.a2a.cancel(current.id, p);
+			}
+			if (method === "a2a.bundle") {
+				if (!this.provider?.a2a) {
+					throw new PeerError("internal", "a2a is not configured");
+				}
+				const rate = this.rateLimiter.consume(`a2a-bundle:${current.id}`, DEFAULT_A2A_BUNDLE_RATE);
+				if (!rate.ok) {
+					throw new PeerError("rate_limited", "a2a bundle rate limit exceeded; try again later");
+				}
+				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+				const targetAgent = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : current.agent;
+				const hostIds = this.roomAgents(current.agent, current.session)
+					.filter((a) => a.owner === "host")
+					.map((a) => a.id);
+				if (!hostIds.includes(targetAgent)) {
+					throw new PeerError("forbidden", `agent "${targetAgent}" is not in this shared room`);
+				}
+				return await this.provider.a2a.exportBundle(targetAgent);
 			}
 			throw new PeerError("forbidden", `method "${method}" is not allowed on a shared conversation channel`);
 		}, (method, params) => {

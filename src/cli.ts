@@ -477,8 +477,70 @@ async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown)
 				].join("\n"),
 			);
 		}
+		case "p2p": {
+			const action = rest.shift() ?? "list";
+			const api = await daemon();
+			if (!api) throw new Error("pine daemon is not running; start pine first to query P2P catalogs");
+			if (action === "list" || action === "refresh") {
+				const body: Record<string, unknown> = {};
+				if (typeof flags.kind === "string") body.sourceKind = flags.kind;
+				if (typeof flags.source === "string") body.sourceId = flags.source;
+				const snap = (action === "refresh" || flags.refresh === true
+					? await api.post("/catalogs/p2p/refresh", body)
+					: await api.get("/catalogs/p2p")) as any;
+				if (flags.json === true) return out(snap);
+				if (!snap.sources?.length) return out("No paired peers or active shared rooms.");
+				const lines: string[] = [];
+				for (const s of snap.sources) {
+					const status = s.online ? "online" : "offline";
+					lines.push(`${s.kind}:${s.id} (${s.name}) [${status}]${s.error ? ` — ${s.error}` : ""}`);
+					for (const e of s.entries ?? []) {
+						const caps = [e.canInvoke ? "invoke" : "read-only", ...(e.exportable ? ["exportable"] : [])].join(", ");
+						lines.push(`  - ${e.agentId} (${caps}): ${e.card?.description || ""}`);
+					}
+				}
+				return out(lines.join("\n"));
+			}
+			if (action === "invoke") {
+				const target = rest.shift();
+				const prompt = rest.join(" ").trim();
+				if (!target || !prompt) throw new Error("usage: pine catalog p2p invoke <peer|share>:<sourceId>/<agentId> <prompt> [--json]");
+				const m = /^(peer|share):([^/]+)\/(.+)$/.exec(target);
+				if (!m) throw new Error('target must be "<peer|share>:<sourceId>/<agentId>"');
+				const res = (await api.post("/catalogs/p2p/invoke", {
+					sourceKind: m[1],
+					sourceId: m[2],
+					agentId: m[3],
+					prompt,
+				})) as any;
+				if (flags.json === true) return out(res);
+				const parts = (res.task?.artifacts ?? []).flatMap((a: any) => a.parts ?? []);
+				const text = parts.map((p: any) => p.text ?? (p.data !== undefined ? JSON.stringify(p.data, null, 2) : "")).filter(Boolean).join("\n\n");
+				return out(`[${res.task?.status?.state ?? "unknown"}] ${text || "(no output)"}`);
+			}
+			if (action === "clone") {
+				const target = rest.shift();
+				if (!target) throw new Error("usage: pine catalog p2p clone <peer|share>:<sourceId>/<agentId> [--id <id>] [--dry-run] [--json]");
+				const m = /^(peer|share):([^/]+)\/(.+)$/.exec(target);
+				if (!m) throw new Error('target must be "<peer|share>:<sourceId>/<agentId>"');
+				const res = (await api.post("/catalogs/p2p/clone", {
+					sourceKind: m[1],
+					sourceId: m[2],
+					agentId: m[3],
+					...(typeof flags.id === "string" ? { id: flags.id } : {}),
+					dryRun: flags["dry-run"] === true,
+				})) as any;
+				if (flags.json === true) return out(res);
+				return out(
+					res.dryRun
+						? `Dry run: would clone "${res.remoteAgent}" as "${res.id}" (${res.bytes} bytes, sha256 ${res.sha256.slice(0, 12)}).`
+						: `Cloned "${res.remoteAgent}" from ${res.sourceKind}:${res.sourceId} as "${res.id}" (${res.workspace}).`,
+				);
+			}
+			throw new Error("usage: pine catalog p2p [list | refresh | invoke <kind:source/agent> <prompt> | clone <kind:source/agent> [--id <id>] [--dry-run]]");
+		}
 		default:
-			throw new Error("usage: pine catalog list | add <source> [--id <id>] [--name <name>] [--refresh] | remove <id> | enable|disable <id> | refresh [id] | install <catalog> <plugin> [--mode agent|attach] [--id <id>] [--agent <id>] [--dry-run] | status <agent> [--refresh] [--diff] | sync-base <agent> [--refresh] [--sync-skills] | stage-upstream <agent> --out <dir>");
+			throw new Error("usage: pine catalog list | add <source> [--id <id>] [--name <name>] [--refresh] | remove <id> | enable|disable <id> | refresh [id] | install <catalog> <plugin> [--mode agent|attach] [--id <id>] [--agent <id>] [--dry-run] | status <agent> [--refresh] [--diff] | sync-base <agent> [--refresh] [--sync-skills] | stage-upstream <agent> --out <dir> | p2p [list|refresh|invoke|clone]");
 	}
 }
 

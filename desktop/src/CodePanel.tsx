@@ -18,6 +18,7 @@ import { Printed } from "@/components/printed";
 import { SideSheet } from "@/components/side-sheet";
 import { agentBasePath, api, type Change, type GitBrief, type GitPrBrief, media, mediaSrcSet } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
+import { hasParticipantsForTab, participantsCountForTab, ParticipantsPanel } from "@/components/participants-panel";
 import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
 import { Markdown, Video, type Where } from "./markdown.tsx";
@@ -1043,16 +1044,23 @@ export function CodePanel({ tab }: { tab: Tab }) {
 	useModel(BROWSER_AUDIO);
 	const [, redraw] = useState(0);
 	const isPeer = tab.kind === "peer-chat";
-	const browserAudio = !isPeer ? store.browserAudioOf(tab.agent, tab.session) : undefined;
+	const isLiveShare = tab.kind === "live-share";
+	const browserAudio = !isPeer && !isLiveShare ? store.browserAudioOf(tab.agent, tab.session) : undefined;
 	const rawView = store.codeView;
-	const view: CodeView = isPeer && (rawView === "design" || rawView === "running" || rawView === "board") ? "files" : rawView;
+	const view: CodeView = isLiveShare
+		? "participants"
+		: isPeer && (rawView === "design" || rawView === "running" || rawView === "board")
+			? "files"
+			: rawView;
 	const setView = (v: CodeView) => store.setCodeView(v);
-	const range = changesRange(view, tab);
+	const range = isLiveShare ? undefined : changesRange(view, tab);
 	const strip = useFileTabStrip(view, true);
 	const openFile = store.codeFile(tab.key);
 	const setFile = (file?: string) => (store.setCodeFile(tab.key, file), redraw((n) => n + 1));
 	// The tasks of its boards that are not settled yet: what the tab's number says.
 	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
+	const hasParticipants = hasParticipantsForTab(tab);
+	const participantsCount = participantsCountForTab(tab);
 	// In a window narrower than that there is no room beside the conversation: the panel is a stock sheet over it,
 	// from the right, and putting it away is closing the panel. The owner's choice (open or not) is the same either way.
 	const sheet = !useMediaQuery(ROOM);
@@ -1075,55 +1083,71 @@ export function CodePanel({ tab }: { tab: Tab }) {
 					{/* Since base and Last turn are ranges of Changes, chosen inside that view: one tab for all three. */}
 					<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => setView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
 						<TabsList ref={strip} variant="line" activateOnFocus>
-							<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
-							<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
-							{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
-							{remoteHost ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
-							<div className="flex h-full items-center">
-								<TabsTrigger value="browser" data-view="browser">Browser</TabsTrigger>
-								{browserAudio ? (
-									<HoverTooltip>
-										<TooltipTrigger
-											render={
-												<Button
-													variant="ghost"
-													size="icon-xs"
-													data-action="mute-browser"
-													data-muted={!browserAudio.audible || undefined}
-													aria-label={browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}
-													aria-pressed={!browserAudio.audible}
-													className={cn(browserAudio.audible ? "text-info hover:text-info" : "text-muted-foreground")}
-													onClick={() => store.toggleConversationBrowserMute(tab.agent, tab.session)}
-												/>
-											}
-										>
-											{browserAudio.audible ? <Volume2Icon /> : <VolumeXIcon />}
-										</TooltipTrigger>
-										<TooltipContent>{browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}</TooltipContent>
-									</HoverTooltip>
-								) : null}
-							</div>
-							{isPeer ? null : (
-								<TabsTrigger value="design" data-view="design" data-count={tab.design.pins.length || undefined}>
-									Design
-									{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
+							{isLiveShare ? (
+								<TabsTrigger value="participants" data-view="participants" data-count={participantsCount || undefined}>
+									Participants
+									{participantsCount ? <Badge variant="secondary">{participantsCount}</Badge> : null}
 								</TabsTrigger>
+							) : (
+								<>
+									<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
+									<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
+									{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
+									{remoteHost ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
+									<div className="flex h-full items-center">
+										<TabsTrigger value="browser" data-view="browser">Browser</TabsTrigger>
+										{browserAudio ? (
+											<HoverTooltip>
+												<TooltipTrigger
+													render={
+														<Button
+															variant="ghost"
+															size="icon-xs"
+															data-action="mute-browser"
+															data-muted={!browserAudio.audible || undefined}
+															aria-label={browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}
+															aria-pressed={!browserAudio.audible}
+															className={cn(browserAudio.audible ? "text-info hover:text-info" : "text-muted-foreground")}
+															onClick={() => store.toggleConversationBrowserMute(tab.agent, tab.session)}
+														/>
+													}
+												>
+													{browserAudio.audible ? <Volume2Icon /> : <VolumeXIcon />}
+												</TooltipTrigger>
+												<TooltipContent>{browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}</TooltipContent>
+											</HoverTooltip>
+										) : null}
+									</div>
+									{isPeer ? null : (
+										<TabsTrigger value="design" data-view="design" data-count={tab.design.pins.length || undefined}>
+											Design
+											{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
+										</TabsTrigger>
+									)}
+									<TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>
+									{/* Only while the conversation is shared, or the owner asked for the tab: right beside Agent. */}
+									{!isPeer && (hasParticipants || view === "participants") ? (
+										<TabsTrigger value="participants" data-view="participants" data-count={participantsCount || undefined}>
+											Participants
+											{participantsCount ? <Badge variant="secondary">{participantsCount}</Badge> : null}
+										</TabsTrigger>
+									) : null}
+									{/* Only while a command of the conversation's is still running, or the owner asked for the tab. */}
+									{!isPeer && (tab.programs.length || view === "running") ? (
+										<TabsTrigger value="running" data-view="running" data-count={tab.programs.length}>
+											Running
+											{tab.programs.length ? <Badge variant="secondary">{tab.programs.length}</Badge> : null}
+										</TabsTrigger>
+									) : null}
+									{/* Only while the conversation has a board, or the owner asked for the tab: most conversations have none. */}
+									{!isPeer && (tab.boards.length || view === "board") ? (
+										<TabsTrigger value="board" data-view="board" data-count={unsettled}>
+											Board
+											{unsettled ? <Badge variant="secondary">{unsettled}</Badge> : null}
+										</TabsTrigger>
+									) : null}
+								</>
 							)}
-							<TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>
-							{/* Only while a command of the conversation's is still running, or the owner asked for the tab. */}
-							{!isPeer && (tab.programs.length || view === "running") ? (
-								<TabsTrigger value="running" data-view="running" data-count={tab.programs.length}>
-									Running
-									{tab.programs.length ? <Badge variant="secondary">{tab.programs.length}</Badge> : null}
-								</TabsTrigger>
-							) : null}
-							{/* Only while the conversation has a board, or the owner asked for the tab: most conversations have none. */}
-							{!isPeer && (tab.boards.length || view === "board") ? (
-								<TabsTrigger value="board" data-view="board" data-count={unsettled}>
-									Board
-									{unsettled ? <Badge variant="secondary">{unsettled}</Badge> : null}
-								</TabsTrigger>
-							) : null}
 						</TabsList>
 					</Tabs>
 					</ScrollContent>
@@ -1136,6 +1160,8 @@ export function CodePanel({ tab }: { tab: Tab }) {
 		>
 			{view === "agent" ? (
 				<AgentView tab={tab} />
+			) : view === "participants" ? (
+				<ParticipantsPanel tab={tab} />
 			) : range ? (
 				<>
 					{/* Which changes: all the worktree's branch did since its base, uncommitted work since HEAD, or what the owner's last message changed. */}

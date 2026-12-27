@@ -725,6 +725,119 @@ export const ImportAgent: Story = {
 function mockCatalogCalls() {
 	const prev = window.pine.call;
 	window.pine.call = async (method, url, body) => {
+		if (method === "GET" && url === "/catalogs/p2p") {
+			const scoutEntry = {
+				sourceKind: "peer",
+				sourceId: "mm",
+				sourceName: "mm",
+				hostName: "mm",
+				peerId: "peer-mm-1234",
+				online: true,
+				canInvoke: true,
+				agentId: "scout",
+				exportable: true,
+				card: {
+					name: "scout",
+					description: "Runs fast web & repo research tasks over isolated WebRTC A2A.",
+					version: "0.22.2",
+					supportedInterfaces: [
+						{
+							url: "pine-p2p://peer-mm-1234/scout",
+							protocolBinding: "PINE_WEBRTC_JSONRPC",
+							protocolVersion: "1.0",
+						},
+					],
+					capabilities: {
+						streaming: true,
+						pushNotifications: false,
+						stateTransitionHistory: true,
+						extensions: [
+							{
+								uri: "https://pmndre.dev/pine/a2a/exportable-bundle/v1",
+								description: "Exposes a secret-free Agent Plugins 1.1.0 bundle for local cloning over PeerChannel.",
+							},
+						],
+					},
+					defaultInputModes: ["text/plain"],
+					defaultOutputModes: ["text/plain", "application/json"],
+					skills: [
+						{ id: "web-research", name: "web-research", description: "Search docs and summarize", tags: ["skill", "research"] },
+					],
+				},
+			};
+			return {
+				ok: true,
+				status: 200,
+				data: {
+					sources: [
+						{
+							kind: "peer",
+							id: "mm",
+							name: "mm",
+							hostName: "mm",
+							peerId: "peer-mm-1234",
+							online: true,
+							canInvoke: true,
+							refreshedAt: Date.now() - 12_000,
+							entries: [scoutEntry],
+						},
+					],
+					entries: [scoutEntry],
+				},
+			};
+		}
+		if (method === "POST" && url === "/catalogs/p2p/refresh") {
+			return window.pine.call("GET", "/catalogs/p2p");
+		}
+		if (method === "POST" && url === "/catalogs/p2p/invoke") {
+			return {
+				ok: true,
+				status: 200,
+				data: {
+					task: {
+						id: "task-a2a-01",
+						contextId: "ctx-01",
+						status: { state: "TASK_STATE_COMPLETED", timestamp: new Date().toISOString() },
+						metadata: { agent: "scout" },
+						artifacts: [
+							{
+								artifactId: "art-01",
+								name: "response",
+								parts: [
+									{ text: "Found **3 relevant releases** on GitHub." },
+									{ data: { latest: "v0.22.2", count: 3 }, mediaType: "application/json" },
+									{ url: "https://github.com/pmndre/pine/releases", filename: "releases.html", mediaType: "text/html" },
+								],
+							},
+						],
+					},
+				},
+			};
+		}
+		if (method === "POST" && url === "/catalogs/p2p/clone") {
+			const req = (body ?? {}) as { id?: string; dryRun?: boolean; env?: Record<string, string> };
+			return {
+				ok: true,
+				status: 200,
+				data: {
+					id: req.id || "scout",
+					description: "Runs fast web & repo research tasks over isolated WebRTC A2A.",
+					version: "1.0.0",
+					workspace: "/Users/owner/.pine/agents/scout/workspace",
+					skills: ["web-research"],
+					mcpServers: [],
+					requiredEnv: [],
+					missingEnv: [],
+					automations: { sources: [], routes: [], schedules: [] },
+					dryRun: req.dryRun === true,
+					sourceKind: "peer",
+					sourceId: "mm",
+					remoteAgent: "scout",
+					sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+					bytes: 4280,
+				},
+			};
+		}
 		if (method === "POST" && url === "/catalogs/pmndre/install") {
 			const req = (body ?? {}) as { plugin?: string; id?: string; dryRun?: boolean; env?: Record<string, string> };
 			const missingEnv = ["LINKEDIN_TOKEN", "YOUTUBE_CLIENT_ID"].filter((k) => !req.env?.[k]);

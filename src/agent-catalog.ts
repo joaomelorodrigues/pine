@@ -39,6 +39,7 @@ export const MARKETPLACE_PATHS = [
 
 const PLUGIN_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const COMMIT_RE = /^[0-9a-f]{40}$/;
+const RESERVED_CATALOG_IDS = new Set(["p2p", "agents"]);
 
 export class CatalogNotFoundError extends Error {
 	constructor(message: string) {
@@ -497,7 +498,7 @@ function deriveCatalogId(source: string, name?: string): string {
 		.replace(/[^a-z0-9_-]+/g, "-")
 		.replace(/^[-_]+|[-_]+$/g, "")
 		.slice(0, 64);
-	if (!slug || !CATALOG_ID_RE.test(slug) || Object.hasOwn(Object.prototype, slug)) {
+	if (!slug || !CATALOG_ID_RE.test(slug) || Object.hasOwn(Object.prototype, slug) || RESERVED_CATALOG_IDS.has(slug)) {
 		throw new Error(`could not derive a valid catalog id from "${source}"; pass an explicit id (lowercase letters, digits, "-" and "_")`);
 	}
 	return slug;
@@ -518,8 +519,8 @@ export function listCatalogs(cfg: PineConfig): CatalogView[] {
 export async function addCatalog(cfg: PineConfig, options: AddCatalogOptions): Promise<CatalogView> {
 	const source = validateCatalogSource(options.source);
 	const id = (options.id ? options.id.trim() : deriveCatalogId(source, options.name)).trim();
-	if (!CATALOG_ID_RE.test(id) || Object.hasOwn(Object.prototype, id)) {
-		throw new Error(`invalid catalog id "${id}": use lowercase letters, digits, "-" and "_"`);
+	if (!CATALOG_ID_RE.test(id) || Object.hasOwn(Object.prototype, id) || RESERVED_CATALOG_IDS.has(id)) {
+		throw new Error(`invalid catalog id "${id}": use lowercase letters, digits, "-" and "_" (reserved: p2p, agents)`);
 	}
 	if (cfg.catalogs.some((c) => c.id === id)) {
 		throw new Error(`catalog "${id}" already exists`);

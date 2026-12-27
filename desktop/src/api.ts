@@ -664,6 +664,165 @@ export interface CatalogPluginEntry {
 	error?: string;
 }
 
+export type A2ATaskState =
+	| "TASK_STATE_SUBMITTED"
+	| "TASK_STATE_WORKING"
+	| "TASK_STATE_COMPLETED"
+	| "TASK_STATE_FAILED"
+	| "TASK_STATE_CANCELED"
+	| "TASK_STATE_INPUT_REQUIRED"
+	| "TASK_STATE_REJECTED"
+	| "TASK_STATE_AUTH_REQUIRED";
+
+export type A2ARole = "ROLE_USER" | "ROLE_AGENT";
+
+export interface A2APart {
+	text?: string;
+	data?: unknown;
+	url?: string;
+	raw?: string;
+	filename?: string;
+	mediaType?: string;
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2AMessage {
+	messageId: string;
+	role: A2ARole;
+	parts: A2APart[];
+	contextId?: string;
+	taskId?: string;
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2AArtifact {
+	artifactId: string;
+	name?: string;
+	description?: string;
+	parts: A2APart[];
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2ATaskStatus {
+	state: A2ATaskState;
+	message?: A2AMessage;
+	timestamp: string;
+}
+
+export interface A2ATask {
+	id: string;
+	contextId: string;
+	status: A2ATaskStatus;
+	artifacts?: A2AArtifact[];
+	history?: A2AMessage[];
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2AAgentInterface {
+	url: string;
+	protocolBinding: string;
+	protocolVersion: string;
+}
+
+export interface A2AAgentExtension {
+	uri: string;
+	description?: string;
+	required?: boolean;
+	params?: Record<string, unknown>;
+}
+
+export interface A2ASkill {
+	id: string;
+	name: string;
+	description: string;
+	tags: string[];
+	inputModes?: string[];
+	outputModes?: string[];
+}
+
+export interface A2AAgentCard {
+	name: string;
+	description: string;
+	version: string;
+	supportedInterfaces: A2AAgentInterface[];
+	capabilities: {
+		streaming: boolean;
+		pushNotifications: boolean;
+		stateTransitionHistory?: boolean;
+		extensions?: A2AAgentExtension[];
+	};
+	defaultInputModes: string[];
+	defaultOutputModes: string[];
+	skills: A2ASkill[];
+}
+
+export interface A2ACardResponse {
+	cards: A2AAgentCard[];
+	card?: A2AAgentCard;
+}
+
+export interface A2ASendResponse {
+	task: A2ATask;
+}
+
+export interface A2ATaskStatusUpdateEvent {
+	taskId: string;
+	contextId: string;
+	status: A2ATaskStatus;
+	final?: boolean;
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2ATaskArtifactUpdateEvent {
+	taskId: string;
+	contextId: string;
+	artifact: A2AArtifact;
+	append?: boolean;
+	lastChunk?: boolean;
+	metadata?: Record<string, unknown>;
+}
+
+export type P2PSourceKind = "peer" | "share";
+
+export interface P2PCatalogEntry {
+	sourceKind: P2PSourceKind;
+	sourceId: string;
+	sourceName: string;
+	hostName: string;
+	peerId: string;
+	online: boolean;
+	canInvoke: boolean;
+	agentId: string;
+	card: A2AAgentCard;
+	exportable: boolean;
+}
+
+export interface P2PCatalogSource {
+	kind: P2PSourceKind;
+	id: string;
+	name: string;
+	hostName: string;
+	peerId: string;
+	online: boolean;
+	canInvoke: boolean;
+	refreshedAt?: number;
+	error?: string;
+	entries: P2PCatalogEntry[];
+}
+
+export interface P2PCatalogSnapshot {
+	sources: P2PCatalogSource[];
+	entries: P2PCatalogEntry[];
+}
+
+export interface P2PCloneResult extends AgentImportResult {
+	sourceKind: P2PSourceKind;
+	sourceId: string;
+	remoteAgent: string;
+	sha256: string;
+	bytes: number;
+}
+
 export interface CatalogView {
 	id: string;
 	name: string;
@@ -1656,6 +1815,25 @@ export const api = {
 		id: string,
 		body: { plugin: string; mode?: CatalogInstallMode; id?: string; agentId?: string; dryRun?: boolean; env?: Record<string, string> },
 	) => post<CatalogInstallResult>(`/catalogs/${e(id)}/install`, body),
+	p2pCatalogs: () => get<P2PCatalogSnapshot>("/catalogs/p2p"),
+	refreshP2PCatalogs: (body: { sourceKind?: P2PSourceKind; sourceId?: string } = {}) =>
+		post<P2PCatalogSnapshot>("/catalogs/p2p/refresh", body),
+	invokeP2PCatalogAgent: (body: {
+		sourceKind: P2PSourceKind;
+		sourceId: string;
+		agentId: string;
+		prompt?: string;
+		message?: A2AMessage;
+		configuration?: { returnImmediately?: boolean; historyLength?: number };
+	}) => post<A2ASendResponse>("/catalogs/p2p/invoke", body),
+	cloneP2PCatalogAgent: (body: {
+		sourceKind: P2PSourceKind;
+		sourceId: string;
+		agentId: string;
+		id?: string;
+		dryRun?: boolean;
+		env?: Record<string, string>;
+	}) => post<P2PCloneResult>("/catalogs/p2p/clone", body),
 	agentExportInfo: (agent: string) => get<AgentExportInventory>(`${a(agent)}/export`),
 	exportAgentPreview: (agent: string, body: AgentExportOptions = {}) =>
 		post<AgentExportPreview>(`${a(agent)}/export`, { dryRun: true, ...body }),
@@ -1775,6 +1953,14 @@ export const api = {
 	remoteShareSeen: (id: string, taskId: number) => post<{ ok: boolean }>("/shares/remote/seen", { id, taskId }),
 	remoteShareLeave: (id: string) => post<{ ok: boolean }>("/shares/remote/leave", { id }),
 	remoteShareProfile: (displayName: string) => post<{ displayName: string }>("/shares/remote/profile", { displayName }),
+	remoteShareA2ACards: (id: string, agent?: string) =>
+		get<A2ACardResponse>(`/shares/remote/${e(id)}/a2a/card${agent ? `?agent=${e(agent)}` : ""}`),
+	remoteShareA2ASend: (
+		id: string,
+		body: { agent?: string; message: A2AMessage; configuration?: { returnImmediately?: boolean; historyLength?: number } },
+	) => post<A2ASendResponse>(`/shares/remote/${e(id)}/a2a/send`, body),
+	remoteShareA2ACancel: (id: string, taskId: string) =>
+		post<A2ATask>(`/shares/remote/${e(id)}/a2a/cancel`, { id: taskId }),
 };
 
 export type PeerTrust = "owner" | "untrusted";

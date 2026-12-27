@@ -10,6 +10,8 @@ import {
 	type A2ATaskStatusUpdateEvent,
 	DEFAULT_A2A_SEND_RATE,
 	MAX_A2A_PAYLOAD_BYTES,
+	parseA2ARoomChatMetadata,
+	PINE_A2A_ROOM_CHAT_EXTENSION_URI,
 	redactSecrets,
 } from "../src/a2a-webrtc.ts";
 import { isA2ASession } from "../src/agents.ts";
@@ -128,6 +130,23 @@ describe("A2A v1.0 over WebRTC security invariants (pure)", () => {
 		assert.equal(isA2ASession("share-abc123~u"), false);
 		assert.equal(isA2ASession("main~u"), false);
 		assert.equal(redactSecrets("token=SUPER_SECRET_KEY_999 ok", ["SUPER_SECRET_KEY_999"]), "token=[redacted] ok");
+	});
+
+	it("sanitizes and bounds untrusted room-chat/v1 extension metadata", () => {
+		assert.equal(parseA2ARoomChatMetadata({}), undefined);
+		assert.equal(parseA2ARoomChatMetadata({ metadata: { [PINE_A2A_ROOM_CHAT_EXTENSION_URI]: false } }), undefined);
+		assert.equal(parseA2ARoomChatMetadata({ metadata: { [PINE_A2A_ROOM_CHAT_EXTENSION_URI]: ["bad"] } }), undefined);
+		assert.deepEqual(parseA2ARoomChatMetadata({ metadata: { [PINE_A2A_ROOM_CHAT_EXTENSION_URI]: true } }), {});
+		assert.deepEqual(
+			parseA2ARoomChatMetadata({
+				metadata: { [PINE_A2A_ROOM_CHAT_EXTENSION_URI]: { guestName: "  Alice\u0000\u001f  " } },
+			}),
+			{ guestName: "Alice" },
+		);
+		const longName = parseA2ARoomChatMetadata({
+			metadata: { [PINE_A2A_ROOM_CHAT_EXTENSION_URI]: { guestName: "x".repeat(200) } },
+		});
+		assert.equal(longName?.guestName?.length, 80);
 	});
 
 	it("parses a2a.tools with zero-tool default and rejects invalid or unknown tool entries", () => {

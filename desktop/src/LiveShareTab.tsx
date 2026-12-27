@@ -1,12 +1,14 @@
 // Live Guest Tab (`tab.kind === "live-share"`): renders a P2P-shared conversation hosted on
 // another Pine ("viewer" read-only or "chat" with unlocked guest composer and editable display name).
-import { ArrowUpIcon, CheckCheckIcon, CheckIcon, FilmIcon, ListChecksIcon, LogOutIcon, PlusIcon, RadioIcon, RefreshCwIcon, ShieldCheckIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, CheckCheckIcon, CheckIcon, FilmIcon, ListChecksIcon, LogOutIcon, PencilIcon, PlusIcon, RadioIcon, RefreshCwIcon, ShieldCheckIcon, UsersIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EventRow } from "@/components/event-row";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
+import { a2aCardToProfileFields, ParticipantAvatar, ParticipantHovercard, type ParticipantProfile } from "@/components/participant-hovercard";
+import { buildLiveShareParticipants } from "@/components/participants-panel";
 import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
@@ -20,7 +22,7 @@ import { Message, MessageContent, MessageFooter, MessageHeader } from "@/compone
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
-import { media, type RoomAgentInfo } from "./api.ts";
+import { type A2AAgentCard, api, media, type RoomAgentInfo } from "./api.ts";
 import type { GuestShareEntry, GuestShareTurn } from "./bridge.ts";
 import { formatJoinNotice } from "./event-format.ts";
 import { GUEST_MEDIA_ACCEPT, guestMediaKind, LinkedText, Markdown, MAX_GUEST_MEDIA_BYTES, SharedMedia } from "./markdown.tsx";
@@ -177,6 +179,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	const [editingName, setEditingName] = useState(false);
 	const [nameDraft, setNameDraft] = useState(s.guestDisplayName);
 	const [confirmLeave, setConfirmLeave] = useState(false);
+	const [a2aCards, setA2ACards] = useState<A2AAgentCard[]>([]);
 	const endRef = useRef<HTMLDivElement>(null);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
@@ -245,6 +248,42 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	useEffect(() => {
 		setNameDraft(s.guestDisplayName);
 	}, [s.guestDisplayName]);
+
+	// Allow CodePanel > Participants hovercards to insert @handle mentions into this composer.
+	useEffect(() => {
+		if (!share) return;
+		const onRoomMention = (event: Event) => {
+			const detail = (event as CustomEvent<{ shareId?: string; handle?: string }>).detail;
+			if (!detail || detail.shareId !== share.id || !detail.handle) return;
+			const prefix = `@${detail.handle} `;
+			setDraft((prev) => (prev.startsWith(prefix) ? prev : prev.trim() ? `${prev.trimEnd()} ${prefix}` : prefix));
+			requestAnimationFrame(() => inputRef.current?.focus());
+		};
+		window.addEventListener("pine:room-mention", onRoomMention);
+		return () => window.removeEventListener("pine:room-mention", onRoomMention);
+	}, [share?.id]);
+
+	// Quietly discover opt-in A2A v1.0 AgentCards exposed by host agents in this shared room.
+	useEffect(() => {
+		if (!share || !share.online || share.revoked) {
+			setA2ACards([]);
+			return;
+		}
+		let cancelled = false;
+		void api
+			.remoteShareA2ACards(share.id)
+			.then((res) => {
+				if (cancelled) return;
+				const list = Array.isArray(res?.cards) ? res.cards : [];
+				setA2ACards(list);
+			})
+			.catch(() => {
+				if (!cancelled) setA2ACards([]);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [share?.id, share?.online, share?.revoked]);
 
 	const turns: GuestShareTurn[] = snapshot?.turns ?? [];
 	const turnCount = turns.length;
@@ -516,6 +555,82 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 		await store.setGuestDisplayName(clean);
 	};
 
+	const insertMention = (handle: string) => {
+		if (!canChat) return;
+		setDraft((cur) => {
+			const trimmed = cur.trimEnd();
+			return trimmed ? `${trimmed} @${handle} ` : `@${handle} `;
+		});
+		setMentionDismissed(null);
+		requestAnimationFrame(() => inputRef.current?.focus());
+	};
+
+	const a2aTasks = s.liveShareA2ATasksOf(share.id);
+	const activeA2ATasks = a2aTasks.filter(
+		(t) => t.status.state === "TASK_STATE_SUBMITTED" || t.status.state === "TASK_STATE_WORKING",
+	);
+
+	const {
+		participants,
+		hostProfile,
+		otherHumans: otherHumanMap,
+		agentProfileMap,
+		a2aCardByAgent,
+	} = buildLiveShareParticipants({
+		share,
+		snapshot,
+		displayName,
+		canChat,
+		online,
+		a2aCards,
+		workingAgents,
+		onEditName: () => setEditingName(true),
+		onMention: insertMention,
+		onClone: () => store.openSettings("agents"),
+	});
+
+	const profileForSpeaker = (turn: GuestShareTurn): ParticipantProfile => {
+		const responder = turn.responder;
+		if (!responder) {
+			return agentProfileMap.get(`host::${agentInfo.id}`) ?? agentProfileMap.get(`by-id:${agentInfo.id}`) ?? {
+				id: `agent:host:${agentInfo.id}`,
+				name: agentInfo.id,
+				handle: agentInfo.id,
+				avatar: agentInfo,
+				online,
+				roleLabel: `${hostName}'s agent`,
+				hostLabel: hostName,
+				...a2aCardToProfileFields(a2aCardByAgent.get(agentInfo.id)),
+			};
+		}
+		const exact =
+			responder.kind === "remote-agent"
+				? agentProfileMap.get(`guest:${responder.grantId ?? ""}:${responder.name}`)
+				: agentProfileMap.get(`host::${responder.name}`);
+		if (exact) return exact;
+		const isMyBot = responder.kind === "remote-agent" && responder.grantId === share.grantId;
+		const localMatch = isMyBot ? s.agent(responder.name) : undefined;
+		const ownerLabel = responder.kind === "remote-agent" ? (responder.hostName || hostName) : hostName;
+		return {
+			id: `agent:${responder.grantId ?? "host"}:${responder.name}`,
+			name: responder.name,
+			handle: responder.name,
+			avatar: {
+				id: responder.name,
+				color: responder.color ?? localMatch?.color,
+				initials: responder.initials ?? localMatch?.initials,
+				main: isMyBot && Boolean(localMatch?.main),
+			},
+			online,
+			roleLabel: isMyBot ? "Your agent" : `${ownerLabel}'s agent`,
+			hostLabel: ownerLabel,
+			meta: responder.sandboxed ? ["Sandboxed"] : undefined,
+			...a2aCardToProfileFields(responder.kind !== "remote-agent" ? a2aCardByAgent.get(responder.name) : undefined),
+		};
+	};
+
+	const onlineParticipantsCount = participants.filter((p) => p.online !== false).length;
+
 	return (
 		<div data-slot="live-share-tab" className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
 			{/* Header bar */}
@@ -536,21 +651,29 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 				</Breadcrumb>
 
 				<div className="flex shrink-0 items-center gap-1.5">
-					<div
-						className="flex h-6 items-center gap-1.5 rounded-full border border-border/60 bg-muted/50 px-2 text-xs text-muted-foreground"
-						title={`Hosted on ${hostName}`}
+					<Button
+						variant={s.shown("code") && s.codeView === "participants" ? "secondary" : "ghost"}
+						size="xs"
+						data-slot="share-pill"
+						data-action="live-share-participants-toggle"
+						aria-expanded={s.shown("code") && s.codeView === "participants"}
+						aria-label={`Participants (${participants.length})`}
+						onClick={() => store.toggleParticipants()}
+						className="h-6 shrink-0 gap-1.5 rounded-full border border-border/60 bg-muted/50 px-2 text-xs text-muted-foreground hover:text-foreground"
 					>
 						<span className="flex items-center gap-0.5">
-							<span className="inline-flex size-4 items-center justify-center rounded-[4px] bg-secondary text-[9px] font-semibold text-secondary-foreground" aria-hidden="true">
-								{hostName.slice(0, 1).toUpperCase()}
-							</span>
-							<AgentAvatar agent={agentInfo} size="xs" />
+							{participants.slice(0, 3).map((p) => (
+								<ParticipantAvatar key={p.id} avatar={p.avatar} name={p.name} size="xs" />
+							))}
 						</span>
 						<span className={cn("size-1.5 rounded-full", online ? "bg-add" : "bg-muted-foreground/45")} aria-hidden="true" />
-						<span className="hidden truncate @sm:inline">
-							{hostName} · {agentInfo.id} · You
+						<span className="hidden items-center gap-1 @sm:inline-flex">
+							<UsersIcon className="size-3" aria-hidden="true" />
+							<span className="tabular-nums">{onlineParticipantsCount}</span>
 						</span>
-					</div>
+						<span className="tabular-nums @sm:hidden">{onlineParticipantsCount}</span>
+						{activeA2ATasks.length > 0 ? <Spinner className="size-2.5" /> : null}
+					</Button>
 					<Button
 						variant="ghost"
 						size="xs"
@@ -572,6 +695,8 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 				</div>
 			</div>
 
+			{/* Main body: clean chat stream (Participants lives in CodePanel > Participants) */}
+			<div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
 			{/* Transcript */}
 			<LightboxGalleryProvider>
 			<ScrollArea className="min-h-0 flex-1">
@@ -671,12 +796,22 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 										</LightboxGroupProvider>
 									);
 								}
+								const guestProfile =
+									otherHumanMap.get(`guest:${turn.participant?.grantId || senderName}`) ?? {
+										id: `guest:${turn.participant?.grantId || senderName}`,
+										name: senderName,
+										avatar: { id: senderName, neutral: true },
+										online,
+										roleLabel: "Guest",
+									};
 								return (
 									<LightboxGroupProvider key={`g:${turn.taskId}`} groupId={`live:${share.id}:g:${turn.taskId}`}>
 										<Message align="start">
 											<MessageContent>
 												<MessageHeader className="flex items-center gap-2">
-													<HostInitial name={senderName} />
+													<ParticipantHovercard profile={guestProfile} side="right" align="start">
+														<HostInitial name={senderName} />
+													</ParticipantHovercard>
 													<span className="font-medium text-foreground">{senderName}</span>
 													<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Guest</Badge>
 												</MessageHeader>
@@ -706,7 +841,9 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 										<Message align="start">
 											<MessageContent>
 												<MessageHeader className="flex items-center gap-2">
-													<HostInitial name={hostName} />
+													<ParticipantHovercard profile={hostProfile} side="right" align="start">
+														<HostInitial name={hostName} />
+													</ParticipantHovercard>
 													<span className="font-medium text-foreground">{hostName}</span>
 													<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Host</Badge>
 												</MessageHeader>
@@ -751,6 +888,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 							const lastTextIndex = segments.reduce((last, seg, idx) => (seg.kind === "text" ? idx : last), -1);
 							const showThinking = turn.status === "running" && !turn.silentStart && !answerText && !hasToolEntries && answerImages.length === 0;
 
+							const speakerProfile = profileForSpeaker(turn);
 							return (
 								<LightboxGroupProvider key={`t:${turn.taskId}`} groupId={`live:${share.id}:t:${turn.taskId}`}>
 								<div className="flex flex-col gap-4">
@@ -758,7 +896,9 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 										<Message align="start">
 											<MessageContent>
 												<MessageHeader className="flex items-center gap-2">
-													<HostInitial name={hostName} />
+													<ParticipantHovercard profile={hostProfile} side="right" align="start">
+														<HostInitial name={hostName} />
+													</ParticipantHovercard>
 													<span className="font-medium text-foreground">{hostName}</span>
 													<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Host</Badge>
 												</MessageHeader>
@@ -784,11 +924,13 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 										<Message align="start">
 											<MessageContent>
 												<MessageHeader className="mb-1 flex items-center gap-2">
-													<AgentAvatar
-														agent={speakerAvatar}
-														size="sm"
-														className={!isMyBot ? "ring-1 ring-border/80 bg-secondary/70" : undefined}
-													/>
+													<ParticipantHovercard profile={speakerProfile} side="right" align="start">
+														<AgentAvatar
+															agent={speakerAvatar}
+															size="sm"
+															className={!isMyBot ? "ring-1 ring-border/80 bg-secondary/70" : undefined}
+														/>
+													</ParticipantHovercard>
 													<span className="font-medium text-foreground">{speakerName}</span>
 													{isMyBot ? (
 														<Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-normal text-muted-foreground">
@@ -935,7 +1077,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 								})}
 							</div>
 						) : null}
-						{typers.length > 0 || workingAgents.length > 0 ? (
+						{typers.length > 0 || workingAgents.length > 0 || activeA2ATasks.length > 0 ? (
 							<div className="flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
 								{workingAgents.map((w) => (
 									<span key={`${w.grantId ?? "host"}:${w.agent}`} className="inline-flex items-center gap-1.5">
@@ -946,6 +1088,23 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 											<span className="font-medium text-foreground/85">{w.agent}</span>
 											{w.ownerName ? ` (${w.ownerName})` : ""} is working…
 										</span>
+									</span>
+								))}
+								{activeA2ATasks.map((task) => (
+									<span key={task.id} className="inline-flex items-center gap-1.5">
+										<Spinner className="size-3" />
+										<span className="truncate">Task {task.id.slice(0, 8)} running…</span>
+										<button
+											type="button"
+											className="text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+											onClick={() => {
+												void store.attempt(() => api.remoteShareA2ACancel(share.id, task.id)).then((updated) => {
+													if (updated) store.upsertLiveShareA2ATask(share.id, updated);
+												});
+											}}
+										>
+											Cancel
+										</button>
 									</span>
 								))}
 								{typers.length > 0 ? (
@@ -1177,6 +1336,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 						) : null}
 					</div>
 				)}
+			</div>
 			</div>
 		</div>
 	);

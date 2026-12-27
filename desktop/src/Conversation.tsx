@@ -16,6 +16,7 @@ import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, Attach
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentFacts } from "@/components/agent-facts";
 import { AgentPicker } from "@/components/agent-picker";
+import { ParticipantHovercard, type ParticipantProfile } from "@/components/participant-hovercard";
 import { ModelNotice } from "@/components/model-notice";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -1379,11 +1380,24 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const chat = tab.kind === "chat";
 			const hasText = Boolean(item.text.trim());
 			const guestImages = item.images ?? [];
+			const share = chat ? store.shareOf(tab.agent, tab.session) : undefined;
+			const matchingGrant = share?.grants.find((g) => g.device === item.name);
+			const guestProfile: ParticipantProfile = {
+				id: `guest:${matchingGrant?.id ?? item.name}`,
+				name: item.name,
+				avatar: { id: item.name, neutral: true },
+				online: matchingGrant?.online,
+				roleLabel: matchingGrant
+					? `Guest · ${matchingGrant.role === "chat" ? "Can chat" : "View only"}`
+					: "Guest",
+			};
 			return (
 				<Message align="start" data-item="guest" data-task={item.task}>
 					<MessageContent>
 						<MessageHeader className="flex items-center gap-2">
-							<RoomHumanAvatar name={item.name} />
+							<ParticipantHovercard profile={guestProfile} side="right" align="start">
+								<RoomHumanAvatar name={item.name} />
+							</ParticipantHovercard>
 							<span className="font-medium text-foreground">{item.name}</span>
 							<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Guest</Badge>
 							{item.at ? <span className="text-xs text-muted-foreground">{ago(item.at)}</span> : null}
@@ -1452,6 +1466,21 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					}
 				: ownAgentInfo ?? { id: item.agent };
 			const botName = responder?.name ?? item.agent;
+			const botProfile: ParticipantProfile = {
+				id: `agent:${isRemoteBot ? (responder?.grantId ?? "guest") : "host"}:${botName}`,
+				name: botName,
+				handle: botName,
+				avatar: botAvatar,
+				online: true,
+				roleLabel: isRemoteBot
+					? `${responder?.hostName || "Guest"}'s agent`
+					: isOtherLocalBot
+						? "Your agent · in room"
+						: "Host agent",
+				hostLabel: isRemoteBot ? responder?.hostName : undefined,
+				description: !isRemoteBot ? ownAgentInfo?.description : undefined,
+				meta: isRemoteBot && responder?.sandboxed ? ["Sandboxed"] : undefined,
+			};
 			const answerImages = item.images ?? [];
 			const bodyNode = (
 				<>
@@ -1472,11 +1501,13 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					<MessageContent>
 						{showBotHeader ? (
 							<MessageHeader className="mb-1 flex items-center gap-2">
-								<AgentAvatar
-									agent={botAvatar}
-									size="sm"
-									className={isRemoteBot ? "ring-1 ring-border/80 bg-secondary/70" : undefined}
-								/>
+								<ParticipantHovercard profile={botProfile} side="right" align="start">
+									<AgentAvatar
+										agent={botAvatar}
+										size="sm"
+										className={isRemoteBot ? "ring-1 ring-border/80 bg-secondary/70" : undefined}
+									/>
+								</ParticipantHovercard>
 								<span className="font-medium text-foreground">{botName}</span>
 								{isRemoteBot ? (
 									<Badge variant="outline" className="h-5 gap-1 border-info/35 bg-info/5 px-1.5 text-[11px] font-normal text-foreground/80">

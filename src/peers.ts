@@ -11,6 +11,20 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Duplex } from "node:stream";
+import {
+	type A2AAgentCard,
+	type A2ABundleResponse,
+	type A2ACardResponse,
+	type A2ASendRequest,
+	type A2ASendResponse,
+	type A2ATask,
+	type A2ATaskArtifactUpdateEvent,
+	type A2ATaskStatusUpdateEvent,
+	DEFAULT_A2A_BUNDLE_RATE,
+	DEFAULT_A2A_SEND_RATE,
+	MAX_A2A_PAYLOAD_BYTES,
+	type ShareA2AProvider,
+} from "./a2a-webrtc.ts";
 import { type AgentConfig, mainAgentId, matchRemoteDelegate, type PineConfig, purposeOf, validPeerName } from "./config.ts";
 import type { HandedFile } from "./handover.ts";
 import {
@@ -446,6 +460,8 @@ export class PeerManager {
 	private channels = new Map<string, PeerChannel>();
 	private ephemeralChannels = new Map<PeerChannel, PeerRecord>();
 	private catalogs = new Map<string, RemoteAgentInfo[]>();
+	private a2aCardCache = new Map<string, { cards: A2AAgentCard[]; refreshedAt: number }>();
+	private a2a?: ShareA2AProvider;
 	private invites: InviteStore;
 	private lanGate: LanPairingGate;
 	private lanWaiters = new Map<string, ActiveLanWaiter>();
@@ -486,6 +502,10 @@ export class PeerManager {
 
 	setShareManager(shares: ShareManager): void {
 		this.shares = shares;
+	}
+
+	setA2AProvider(a2a: ShareA2AProvider): void {
+		this.a2a = a2a;
 	}
 
 	/** Ensure the WebRTC MeetHost is running so guest share links can connect. */
@@ -980,6 +1000,11 @@ export class PeerManager {
 				this.catalogs.delete(name);
 				this.catalogs.set(patch.name, cat);
 			}
+			const a2aCat = this.a2aCardCache.get(name);
+			if (a2aCat) {
+				this.a2aCardCache.delete(name);
+				this.a2aCardCache.set(patch.name, a2aCat);
+			}
 			rec.name = patch.name;
 			this.peers.set(rec.name, rec);
 		}
@@ -1043,7 +1068,9 @@ export class PeerManager {
 			this.channels.delete(name);
 			ch.close();
 		}
+		this.a2a?.cancelGrant(`peer:${name}`);
 		this.catalogs.delete(name);
+		this.a2aCardCache.delete(name);
 		this.limiter.clear(rec.peerId || rec.name);
 		this.savePeers();
 		this.emitChanged();
@@ -1373,6 +1400,7 @@ export class PeerManager {
 		const serverHttp = new Map<string, ServerHttpStream>();
 		const serverSse = new Map<string, AbortController>();
 		const clientSse = new Map<string, { onChunk: (data: string) => void; onEnd: () => void }>();
+		const channelId = `peer-ch:${crypto.randomUUID()}`;
 
 		const channel = new PeerChannel(
 			stream,
@@ -1631,10 +1659,113 @@ export class PeerManager {
 					}
 					return { ok: true };
 				}
+				if (method === "a2a.card") {
+					const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+					const requested = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : undefined;
+					const allowedIds = catalogForPeer(current, this.localCatalog()).map((a) => a.id);
+					if (requested) {
+						if (!allowedIds.includes(requested)) {
+							throw new PeerError("forbidden", `agent "${requested}" is not exposed to peer "${current.name}"`);
+						}
+						const card = this.a2a?.agentCard(requested);
+						if (!card) {
+							throw new PeerError("forbidden", `agent "${requested}" does not expose A2A`);
+						}
+						return { card, cards: [card] };
+					}
+					const cards: A2AAgentCard[] = [];
+					if (this.a2a) {
+						for (const id of allowedIds) {
+							const card = this.a2a.agentCard(id);
+							if (card) cards.push(card);
+						}
+					}
+					return { cards };
+				}
+				if (method === "a2a.send") {
+					if (!this.a2a) throw new PeerError("internal", "a2a is not configured");
+					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+					let payloadBytes = 0;
+					try {
+						payloadBytes = Buffer.byteLength(JSON.stringify(p), "utf8");
+					} catch {
+						throw new PeerError("bad_request", "invalid a2a payload");
+					}
+					if (payloadBytes > MAX_A2A_PAYLOAD_BYTES) {
+						throw new PeerError("bad_request", `a2a payload exceeds ${MAX_A2A_PAYLOAD_BYTES} byte limit`);
+					}
+					const rate = this.limiter.consume(`a2a:${current.peerId || current.name}`, DEFAULT_A2A_SEND_RATE);
+					if (!rate.ok) {
+						throw new PeerError("rate_limited", "a2a rate limit exceeded; try again later");
+					}
+					const targetAgent = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : "";
+					if (!targetAgent) throw new PeerError("bad_request", "params.agent is required");
+					const allowedIds = catalogForPeer(current, this.localCatalog()).map((a) => a.id);
+					if (!allowedIds.includes(targetAgent)) {
+						throw new PeerError("forbidden", `agent "${targetAgent}" is not exposed to peer "${current.name}"`);
+					}
+					if (!this.a2a.agentCard(targetAgent)) {
+						throw new PeerError("forbidden", `agent "${targetAgent}" does not expose A2A`);
+					}
+					return await this.a2a.send({
+						grantId: `peer:${current.name}`,
+						channelId,
+						agentId: targetAgent,
+						params: p,
+						onStatus: (ev) => {
+							if (!channel.isClosed) channel.notify("a2a.status", ev);
+						},
+						onArtifact: (ev) => {
+							if (!channel.isClosed) channel.notify("a2a.artifact", ev);
+						},
+						signal,
+					});
+				}
+				if (method === "a2a.get") {
+					if (!this.a2a) throw new PeerError("internal", "a2a is not configured");
+					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+					return this.a2a.get(`peer:${current.name}`, p);
+				}
+				if (method === "a2a.cancel") {
+					if (!this.a2a) throw new PeerError("internal", "a2a is not configured");
+					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+					return this.a2a.cancel(`peer:${current.name}`, p);
+				}
+				if (method === "a2a.bundle") {
+					if (!this.a2a) throw new PeerError("internal", "a2a is not configured");
+					const rate = this.limiter.consume(`a2a-bundle:${current.peerId || current.name}`, DEFAULT_A2A_BUNDLE_RATE);
+					if (!rate.ok) {
+						throw new PeerError("rate_limited", "a2a bundle rate limit exceeded; try again later");
+					}
+					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+					const targetAgent = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : "";
+					if (!targetAgent) throw new PeerError("bad_request", "params.agent is required");
+					const allowedIds = catalogForPeer(current, this.localCatalog()).map((a) => a.id);
+					if (!allowedIds.includes(targetAgent)) {
+						throw new PeerError("forbidden", `agent "${targetAgent}" is not exposed to peer "${current.name}"`);
+					}
+					return await this.a2a.exportBundle(targetAgent);
+				}
 				throw new PeerError("bad_request", `unknown peer RPC method "${method}"`);
 			},
 			(method, params) => {
 				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : undefined;
+				if (method === "a2a.status" && p) {
+					this.bus.publish(
+						"pine/peer-a2a-event",
+						{ peer: peer.name, kind: "a2a_status", event: p as unknown as A2ATaskStatusUpdateEvent },
+						{ source: "peers", persist: false },
+					);
+					return;
+				}
+				if (method === "a2a.artifact" && p) {
+					this.bus.publish(
+						"pine/peer-a2a-event",
+						{ peer: peer.name, kind: "a2a_artifact", event: p as unknown as A2ATaskArtifactUpdateEvent },
+						{ source: "peers", persist: false },
+					);
+					return;
+				}
 				if (method === "control.sse.chunk") {
 					const sid = typeof p?.sid === "string" ? p.sid : "";
 					const data = typeof p?.data === "string" ? p.data : "";
@@ -1663,6 +1794,7 @@ export class PeerManager {
 
 		this.clientSseByChannel.set(channel, clientSse);
 		channel.onClose(() => {
+			this.a2a?.cancelChannel(channelId);
 			for (const entry of serverHttp.values()) {
 				entry.ac.abort();
 				void entry.reader.cancel().catch(() => {});
@@ -1773,6 +1905,50 @@ export class PeerManager {
 		this.catalogs.set(peerName, list);
 		this.emitChanged();
 		return list;
+	}
+
+	/** Return cached A2A v1.0 AgentCards last fetched for `peerName`, if any. */
+	cachedA2ACards(peerName: string): { cards: A2AAgentCard[]; refreshedAt: number } | undefined {
+		const hit = this.a2aCardCache.get(peerName);
+		return hit ? { cards: [...hit.cards], refreshedAt: hit.refreshedAt } : undefined;
+	}
+
+	/** Discover A2A v1.0 AgentCards of opt-in agents on a paired peer over PeerChannel. */
+	async a2aCards(peerName: string, agent?: string, signal?: AbortSignal): Promise<A2ACardResponse> {
+		const { channel } = await this.ensureChannel(peerName);
+		const res = await channel.call<A2ACardResponse>("a2a.card", agent ? { agent } : {}, signal);
+		if (!agent && Array.isArray(res?.cards)) {
+			this.a2aCardCache.set(peerName, { cards: res.cards, refreshedAt: Date.now() });
+		}
+		return res;
+	}
+
+	/** Invoke an A2A v1.0 agent on a paired peer over PeerChannel (`a2a.send`). */
+	async a2aSend(peerName: string, req: A2ASendRequest, signal?: AbortSignal): Promise<A2ASendResponse> {
+		const { channel } = await this.ensureChannel(peerName);
+		return await channel.call<A2ASendResponse>("a2a.send", req, signal);
+	}
+
+	/** Query an A2A v1.0 task on a paired peer (`a2a.get`). */
+	async a2aGet(peerName: string, taskId: string, historyLength?: number, signal?: AbortSignal): Promise<A2ATask> {
+		const { channel } = await this.ensureChannel(peerName);
+		return await channel.call<A2ATask>(
+			"a2a.get",
+			{ id: taskId, ...(historyLength !== undefined ? { historyLength } : {}) },
+			signal,
+		);
+	}
+
+	/** Cancel an active A2A v1.0 task on a paired peer (`a2a.cancel`). */
+	async a2aCancel(peerName: string, taskId: string, signal?: AbortSignal): Promise<A2ATask> {
+		const { channel } = await this.ensureChannel(peerName);
+		return await channel.call<A2ATask>("a2a.cancel", { id: taskId }, signal);
+	}
+
+	/** Fetch an exportable Agent Plugins 1.1.0 zip bundle from a paired peer (`a2a.bundle`). */
+	async a2aBundle(peerName: string, agent: string, signal?: AbortSignal): Promise<A2ABundleResponse> {
+		const { channel } = await this.ensureChannel(peerName);
+		return await channel.call<A2ABundleResponse>("a2a.bundle", { agent }, signal);
 	}
 
 	/** Execute an outgoing `delegate` RPC to `<req.agent>@<peerName>`, returning answer and any received files. */

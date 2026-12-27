@@ -910,6 +910,13 @@ function PaneLabel({ which }: { which: Beside }) {
 	const s = useModel(store);
 	const tab = s.codeTab;
 	if (which === "view") return <>View{s.view ? ` · ${s.view}` : null}</>;
+	if (tab?.kind === "live-share") {
+		const shareId = tab.liveShareId ?? tab.session;
+		const share = s.remoteShareOf(shareId);
+		const snap = s.liveShareSnapshots.get(shareId) ?? share?.snapshot;
+		const title = snap?.title || share?.title || tab.agent;
+		return <>Code panel · {title}</>;
+	}
 	return <>Code panel{tab ? <> · {!s.hasTitle(tab.agent, tab.session) ? tab.agent : <>{tab.agent} · <Title agent={tab.agent} session={tab.session} /></>}</> : null}</>;
 }
 

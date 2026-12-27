@@ -531,6 +531,8 @@ export interface A2AConfig {
 	capabilities: string[];
 	/** Explicit opt-in allowlist of built-in tools for isolated `a2a-<taskId>~u` tasks (defaults to `[]`). */
 	tools: string[];
+	/** Explicit opt-in allowing trusted peers / shared rooms to clone this agent's secret-free #663 bundle over PeerChannel (`a2a.bundle`). Defaults to `false`. */
+	exportable?: boolean;
 }
 
 export interface CatalogSourceConfig {
@@ -786,6 +788,7 @@ function loadA2A(raw: unknown, where: string, problems: string[]): A2AConfig | u
 	}
 	const o = raw as Record<string, unknown>;
 	if (o.enabled !== undefined && typeof o.enabled !== "boolean") problems.push(`${where}: a2a.enabled must be true or false`);
+	if (o.exportable !== undefined && typeof o.exportable !== "boolean") problems.push(`${where}: a2a.exportable must be true or false`);
 	if (o.capabilities !== undefined && !stringList(o.capabilities)) problems.push(`${where}: a2a.capabilities must be a list of strings`);
 	let tools: string[] = [];
 	if (o.tools !== undefined) {
@@ -797,7 +800,12 @@ function loadA2A(raw: unknown, where: string, problems: string[]): A2AConfig | u
 			tools = [...new Set(o.tools.filter((t) => BUILTIN_TOOLS.includes(t)))];
 		}
 	}
-	return { enabled: o.enabled === true, capabilities: strings(o.capabilities, []), tools };
+	return {
+		enabled: o.enabled === true,
+		capabilities: strings(o.capabilities, []),
+		tools,
+		...(o.exportable === true ? { exportable: true } : {}),
+	};
 }
 
 function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems: string[]): AgentConfig {

@@ -13,6 +13,7 @@ import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
 import { exportAgentBundle, exportAgentBundleZipEntries, inspectAgentExport, previewExportAgentBundle } from "./agent-bundle.ts";
 import { addCatalog, CatalogNotFoundError, listCatalogs, refreshCatalog, removeCatalog, setCatalogEnabled } from "./agent-catalog.ts";
 import { advanceCatalogBase, inspectCatalogSync, stageUpstreamBundle } from "./catalog-sync.ts";
+import { cloneP2PCatalogAgent, invokeP2PCatalogAgent, listP2PCatalogs, type P2PSourceKind, refreshP2PCatalogs } from "./p2p-catalog.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
 import { MediaThumbs, parseThumbWidth } from "./media-thumbs.ts";
 import { latestRelease, recentReleases, releaseByTag, releaseMedia } from "./releases.ts";
@@ -739,6 +740,9 @@ export class HttpServer {
 					return send(200, await this.peers.syncDirectChat(peer, agent, session));
 				}
 				if (url.pathname === "/catalogs") return send(200, { catalogs: listCatalogs(this.cfg) });
+				if (url.pathname === "/catalogs/p2p") {
+					return send(200, listP2PCatalogs(this.peers, this.remoteShares));
+				}
 				if (parts[0] === "catalogs" && parts[1] === "agents" && parts[3] === "status" && parts.length === 4) {
 					const filesParam = q.get("files");
 					const files = filesParam ? filesParam.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
@@ -796,7 +800,9 @@ export class HttpServer {
 			const isPrompt = parts[0] === "agents" && parts[2] === "prompt" && parts.length === 3;
 			const isPeerChat = url.pathname === "/peers/chat";
 			const isShareUpload = url.pathname === "/shares/remote/upload";
-			const isShareA2ASend = parts[0] === "shares" && parts[1] === "remote" && parts.length === 5 && parts[3] === "a2a" && parts[4] === "send";
+			const isShareA2ASend =
+				(parts[0] === "shares" && parts[1] === "remote" && parts.length === 5 && parts[3] === "a2a" && parts[4] === "send") ||
+				url.pathname === "/catalogs/p2p/invoke";
 			// (So does a file's text from an editor or imported design file: room for JSON/base64.)
 			const isFile =
 				(parts[0] === "agents" && parts[2] === "view" && parts[3] === "write" && parts.length === 4) ||
@@ -1151,6 +1157,86 @@ export class HttpServer {
 					return send(200, { catalog });
 				} catch (e) {
 					throw new HttpError(400, errText(e));
+				}
+			}
+			if (parts[0] === "catalogs" && parts[1] === "p2p" && parts.length === 3) {
+				const peerErrorToHttp = (err: unknown): never => {
+					if (err instanceof PeerError) {
+						const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+						throw new HttpError(status, err.message);
+					}
+					throw new HttpError(400, errText(err));
+				};
+				const parseKind = (raw: unknown): P2PSourceKind => {
+					if (raw === "peer" || raw === "share") return raw;
+					throw new HttpError(400, 'sourceKind must be "peer" or "share"');
+				};
+				if (parts[2] === "refresh") {
+					if (body.sourceKind !== undefined && body.sourceKind !== "peer" && body.sourceKind !== "share") {
+						throw new HttpError(400, 'sourceKind must be "peer" or "share"');
+					}
+					if (body.sourceId !== undefined && typeof body.sourceId !== "string") {
+						throw new HttpError(400, "sourceId must be a string");
+					}
+					res.setTimeout(0);
+					try {
+						const snap = await refreshP2PCatalogs(this.peers, this.remoteShares, {
+							...(body.sourceKind ? { sourceKind: body.sourceKind as P2PSourceKind } : {}),
+							...(typeof body.sourceId === "string" && body.sourceId.trim() ? { sourceId: body.sourceId.trim() } : {}),
+						});
+						return send(200, snap);
+					} catch (e) {
+						return peerErrorToHttp(e);
+					}
+				}
+				if (parts[2] === "invoke") {
+					const sourceKind = parseKind(body.sourceKind);
+					if (typeof body.sourceId !== "string" || !body.sourceId.trim()) throw new HttpError(400, "sourceId required");
+					if (typeof body.agentId !== "string" || !body.agentId.trim()) throw new HttpError(400, "agentId required");
+					if (body.prompt !== undefined && typeof body.prompt !== "string") throw new HttpError(400, "prompt must be a string");
+					res.setTimeout(0);
+					try {
+						const invoked = await invokeP2PCatalogAgent(this.peers, this.remoteShares, {
+							sourceKind,
+							sourceId: body.sourceId.trim(),
+							agentId: body.agentId.trim(),
+							...(typeof body.prompt === "string" ? { prompt: body.prompt } : {}),
+							...(body.message && typeof body.message === "object" ? { message: body.message } : {}),
+							...(body.configuration && typeof body.configuration === "object" ? { configuration: body.configuration } : {}),
+						});
+						return send(200, invoked);
+					} catch (e) {
+						return peerErrorToHttp(e);
+					}
+				}
+				if (parts[2] === "clone") {
+					const sourceKind = parseKind(body.sourceKind);
+					if (typeof body.sourceId !== "string" || !body.sourceId.trim()) throw new HttpError(400, "sourceId required");
+					if (typeof body.agentId !== "string" || !body.agentId.trim()) throw new HttpError(400, "agentId required");
+					if (body.id !== undefined && typeof body.id !== "string") throw new HttpError(400, "id must be a string");
+					if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") throw new HttpError(400, "dryRun must be a boolean");
+					if (
+						body.env !== undefined &&
+						(!body.env || typeof body.env !== "object" || Array.isArray(body.env) || Object.values(body.env).some((v: unknown) => typeof v !== "string"))
+					) {
+						throw new HttpError(400, "env must be an object of string values");
+					}
+					const dryRun = body.dryRun === true;
+					const env = !dryRun && body.env ? (body.env as Record<string, string>) : undefined;
+					res.setTimeout(0);
+					try {
+						const cloned = await cloneP2PCatalogAgent(this.cfg, this.peers, this.remoteShares, this.manager, {
+							sourceKind,
+							sourceId: body.sourceId.trim(),
+							agentId: body.agentId.trim(),
+							...(typeof body.id === "string" && body.id.trim() ? { id: body.id.trim() } : {}),
+							dryRun,
+							...(env ? { env } : {}),
+						});
+						return send(200, cloned);
+					} catch (e) {
+						return peerErrorToHttp(e);
+					}
 				}
 			}
 			if (parts[0] === "catalogs" && parts[2] === "enabled" && parts.length === 3) {
