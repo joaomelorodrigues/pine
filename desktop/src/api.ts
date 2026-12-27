@@ -644,6 +644,81 @@ export interface AgentImportResult {
 	dryRun: boolean;
 }
 
+export type CatalogBundleKind = "agent" | "plugin";
+
+export type CatalogAuthor = string | { name?: string; email?: string; url?: string };
+
+export interface CatalogPluginEntry {
+	name: string;
+	description?: string;
+	version?: string;
+	source: string;
+	sourceType: "local" | "git";
+	kind: CatalogBundleKind;
+	tags?: string[];
+	author?: CatalogAuthor;
+	skills: string[];
+	mcpServers: string[];
+	requiredEnv: string[];
+	commit?: string;
+	error?: string;
+}
+
+export interface CatalogView {
+	id: string;
+	name: string;
+	source: string;
+	builtin?: boolean;
+	enabled: boolean;
+	manifestPath?: string;
+	catalogName?: string;
+	catalogDescription?: string;
+	commit?: string;
+	refreshedAt?: string;
+	error?: string;
+	entries: CatalogPluginEntry[];
+}
+
+export interface CatalogBundleProvenance {
+	catalog?: string;
+	source: string;
+	plugin: string;
+	version?: string;
+	commit?: string;
+	importedAt: string;
+	kind: CatalogBundleKind;
+}
+
+export interface CatalogAttachPluginResult {
+	agentId: string;
+	plugin: string;
+	version?: string;
+	description?: string;
+	skills: string[];
+	mcpServers: string[];
+	requiredEnv: string[];
+	missingEnv: string[];
+	dryRun: boolean;
+}
+
+export type CatalogInstallMode = "agent" | "attach";
+
+export type CatalogInstallResult =
+	| {
+			mode: "agent";
+			catalog: string;
+			plugin: string;
+			provenance: CatalogBundleProvenance;
+			result: Omit<AgentImportResult, "automations"> & { automations?: AgentImportAutomations };
+	  }
+	| {
+			mode: "attach";
+			catalog: string;
+			plugin: string;
+			provenance: CatalogBundleProvenance;
+			result: CatalogAttachPluginResult;
+	  };
+
 export interface AgentExportOptions {
 	include?: string[];
 	includeSoul?: boolean;
@@ -1568,6 +1643,19 @@ export const api = {
 	// What it is for is the first paragraph of `instructions` (the daemon's `purposeOf`).
 	createAgent: (body: { id: string; instructions: string; model?: string; tools?: string[] }) => post<{ id: string; workspace: string }>("/agents", body),
 	importAgent: (body: { source: string; id?: string; dryRun?: boolean; env?: Record<string, string> }) => post<AgentImportResult>("/agents/import", body),
+	catalogs: () => get<{ catalogs: CatalogView[] }>("/catalogs"),
+	addCatalog: (body: { source: string; id?: string; name?: string; enabled?: boolean; refresh?: boolean }) =>
+		post<{ catalog: CatalogView }>("/catalogs", body),
+	setCatalogEnabled: (id: string, enabled: boolean) =>
+		post<{ catalog: CatalogView }>(`/catalogs/${e(id)}/enabled`, { enabled }),
+	removeCatalog: (id: string) =>
+		post<{ removed: true; id: string }>(`/catalogs/${e(id)}/remove`, {}),
+	refreshCatalog: (id: string) =>
+		post<{ catalog: CatalogView }>(`/catalogs/${e(id)}/refresh`, {}),
+	installCatalogPlugin: (
+		id: string,
+		body: { plugin: string; mode?: CatalogInstallMode; id?: string; agentId?: string; dryRun?: boolean; env?: Record<string, string> },
+	) => post<CatalogInstallResult>(`/catalogs/${e(id)}/install`, body),
 	agentExportInfo: (agent: string) => get<AgentExportInventory>(`${a(agent)}/export`),
 	exportAgentPreview: (agent: string, body: AgentExportOptions = {}) =>
 		post<AgentExportPreview>(`${a(agent)}/export`, { dryRun: true, ...body }),

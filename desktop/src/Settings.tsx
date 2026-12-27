@@ -70,6 +70,8 @@ import { providerAbout, providerName, providerWords, SUBSCRIPTIONS } from "./pro
 import { CLEANUP_FIELDS, type CleanupKey, foldersChange, foldersText, numberChange, protectChange, sizeText, TIDY, tidySummary } from "./cleanup-fields.ts";
 import { TrashSection } from "./TrashSection.tsx";
 import { NearbyComputers, PairLinkField } from "./Pairing.tsx";
+import { CatalogsTab, countCatalogEntries } from "./CatalogsTab.tsx";
+export { CatalogsTab } from "./CatalogsTab.tsx";
 
 const SECTION_ICONS: Record<string, LucideIcon> = {
 	general: SlidersHorizontalIcon,
@@ -2348,10 +2350,12 @@ function Agents() {
 	const setOpen = (id?: string) => s.setSettingsPlace(s.settingsSection, id);
 	// The dialog that makes one is the app's (App.tsx), the same one the side bar's agent picker opens.
 	const setAdding = (on: boolean) => ((s.newAgent = on), s.touch());
+	const catalogs = useLoad(() => api.catalogs().then((r) => r.catalogs), [LISTS.v]);
+	const catalogCount = countCatalogEntries(catalogs.data);
 	const [tab, setTab] = useSettingsTab(
 		"agents",
 		s.settingsSection === "instructions" ? "shared" : "list",
-		["list", "shared", "import"],
+		["list", "shared", "import", "catalogs"],
 		s.settingsFind?.tab ?? (s.settingsSection === "instructions" ? "shared" : undefined),
 	);
 	if (open && s.agents.some((a) => a.id === open)) return <AgentPage key={open} id={open} back={() => setOpen(undefined)} />;
@@ -2372,6 +2376,7 @@ function Agents() {
 					{ id: "list", label: "Agents", count: s.agents.length },
 					{ id: "shared", label: "Shared instructions" },
 					{ id: "import", label: "Import" },
+					{ id: "catalogs", label: "Catalogs", count: catalogCount },
 				]}
 			>
 				<PageTabPanel value="list">
@@ -2418,6 +2423,9 @@ function Agents() {
 				</PageTabPanel>
 				<PageTabPanel value="import">
 					<ImportAgentTab imported={(id) => setOpen(id)} />
+				</PageTabPanel>
+				<PageTabPanel value="catalogs">
+					<CatalogsTab catalogsState={catalogs} onOpenAgent={(id) => setOpen(id)} />
 				</PageTabPanel>
 			</PageTabs>
 		</Page>

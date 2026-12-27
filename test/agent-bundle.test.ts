@@ -8,14 +8,18 @@ import zlib from "node:zlib";
 import {
 	AGENT_PLUGIN_SCHEMA,
 	AGENT_PLUGIN_SCHEMA_1_0,
+	ATTACHED_PLUGINS_FILE,
+	attachPluginToAgent,
 	DISABLED_IMPORTS_FILE,
 	exportAgentBundle,
 	importAgentBundle,
+	ORIGIN_BASE_DIR,
+	ORIGIN_FILE,
 	PINE_EXTENSION_KEY,
 	PINE_TEMPLATE_REL,
 	validateAgentBundle,
 } from "../src/agent-bundle.ts";
-import { loadConfig } from "../src/config.ts";
+import { agentSkillsDir, loadConfig } from "../src/config.ts";
 import { describe, install, listExtensions, loadedFor, propose } from "../src/extensions.ts";
 import { harness, mockMsg } from "./support/harness.ts";
 
@@ -996,4 +1000,241 @@ test("Agent Plugins 1.0.0 minimal plugin without version imports, discovers skil
 	const exported = await exportAgentBundle(cfg, "minimal-v100", reExportDir);
 	assert.equal(exported.manifest.$schema, AGENT_PLUGIN_SCHEMA);
 	assert.equal(exported.manifest.version, "1.0.0");
+});
+
+test("importAgentBundle writes origin.json provenance and origin-base/ clean snapshot (skipped on dryRun)", async (t) => {
+	const srcHome = makePineHome(t, {
+		env: { EXT_TOKEN: "ext_secret_token_999888" },
+		agents: {
+			writer: {
+				agentJson: {
+					mcp: {
+						cms: { url: "https://cms.example.com/mcp", headers: { Authorization: "Bearer ${EXT_TOKEN}" } },
+					},
+				},
+				workspaceFiles: {
+					"AGENTS.md": "You are writer. Draft crisp technical articles.\n",
+					"SOUL.md": "Clear and pragmatic tone.\n",
+					"TOOLS.md": "Prefer cms MCP.\n",
+				},
+			},
+		},
+	});
+	const bundleDir = path.join(makeTempDir(t, "pine-origin-bundle-"), "writer-bundle");
+	await exportAgentBundle(loadConfig(srcHome), "writer", bundleDir, { version: "1.2.3" });
+
+	const dstHome = makePineHome(t);
+	const dstCfg = loadConfig(dstHome);
+
+	// dryRun must not create the agent dir, origin.json, or origin-base/.
+	const dry = await importAgentBundle(dstCfg, bundleDir, {
+		id: "writer-imported",
+		dryRun: true,
+		provenance: {
+			catalog: "pmndre",
+			source: "https://github.com/pmndre/pine-agents.git",
+			plugin: "writer",
+			version: "1.2.3",
+			commit: "a".repeat(40),
+			importedAt: "2026-12-27T00:00:00.000Z",
+			kind: "agent",
+		},
+	});
+	assert.equal(dry.dryRun, true);
+	assert.equal(fs.existsSync(path.join(dstHome, "agents", "writer-imported")), false);
+
+	// Real import writes origin.json + origin-base/ with clean baseline files and zero secrets.
+	const imported = await importAgentBundle(dstCfg, bundleDir, {
+		id: "writer-imported",
+		provenance: {
+			catalog: "pmndre",
+			source: "https://github.com/pmndre/pine-agents.git",
+			plugin: "writer",
+			version: "1.2.3",
+			commit: "a".repeat(40),
+			importedAt: "2026-12-27T00:00:00.000Z",
+			kind: "agent",
+		},
+	});
+	assert.equal(imported.dryRun, false);
+
+	const agentDir = path.join(dstHome, "agents", "writer-imported");
+	const originPath = path.join(agentDir, ORIGIN_FILE);
+	assert.ok(fs.existsSync(originPath), "origin.json must be written on real import");
+	const origin = JSON.parse(fs.readFileSync(originPath, "utf8"));
+	assert.deepEqual(origin, {
+		catalog: "pmndre",
+		source: "https://github.com/pmndre/pine-agents.git",
+		plugin: "writer",
+		version: "1.2.3",
+		commit: "a".repeat(40),
+		importedAt: "2026-12-27T00:00:00.000Z",
+		kind: "agent",
+	});
+
+	const baseDir = path.join(agentDir, ORIGIN_BASE_DIR);
+	assert.ok(fs.existsSync(path.join(baseDir, "plugin.json")));
+	assert.ok(fs.existsSync(path.join(baseDir, "AGENTS.md")));
+	assert.ok(fs.existsSync(path.join(baseDir, "SOUL.md")));
+	assert.ok(fs.existsSync(path.join(baseDir, "TOOLS.md")));
+	assert.ok(fs.existsSync(path.join(baseDir, "agent-template.json")));
+	assert.ok(fs.existsSync(path.join(baseDir, "mcp.json")));
+	assert.match(fs.readFileSync(path.join(baseDir, "AGENTS.md"), "utf8"), /Draft crisp technical articles/);
+	assert.match(fs.readFileSync(path.join(baseDir, "mcp.json"), "utf8"), /\$\{EXT_TOKEN\}/);
+});
+
+test("attachPluginToAgent: dry-run, 1.0.0 plugin without version, .env secrets, collision protection, and attached-plugins.json", async (t) => {
+	const dir = makeTempDir(t, "pine-attach-");
+	const pluginDir = path.join(dir, "search-pack");
+	fs.mkdirSync(path.join(pluginDir, "skills", "deep-search"), { recursive: true });
+	fs.writeFileSync(
+		path.join(pluginDir, "plugin.json"),
+		JSON.stringify({
+			$schema: AGENT_PLUGIN_SCHEMA_1_0,
+			name: "search-pack",
+			description: "Standard 1.0.0 search plugin without version.",
+		}),
+	);
+	fs.writeFileSync(
+		path.join(pluginDir, "skills", "deep-search", "SKILL.md"),
+		"---\nname: deep-search\ndescription: Run structured research.\n---\nAlways cite primary sources.\n",
+	);
+	fs.writeFileSync(
+		path.join(pluginDir, "mcp.json"),
+		JSON.stringify({
+			mcpServers: {
+				searcher: {
+					url: "https://search.example.com/mcp",
+					headers: { Authorization: "Bearer ${SEARCH_PACK_KEY}" },
+				},
+			},
+		}),
+	);
+
+	const home = makePineHome(t, {
+		agents: {
+			main: {
+				agentJson: {
+					mcp: {
+						existing: { url: "https://existing.example.com/mcp" },
+					},
+				},
+			},
+		},
+	});
+	const cfg = loadConfig(home);
+
+	// 1. Dry-run returns plan without mutating disk or saving secrets.
+	const drySecret = "dry_attach_secret_123456";
+	const dry = await attachPluginToAgent(cfg, pluginDir, {
+		agentId: "main",
+		dryRun: true,
+		env: { SEARCH_PACK_KEY: drySecret },
+	});
+	assert.equal(dry.dryRun, true);
+	assert.equal(dry.agentId, "main");
+	assert.equal(dry.plugin, "search-pack");
+	assert.equal(dry.version, undefined);
+	assert.deepEqual(dry.skills, ["deep-search"]);
+	assert.deepEqual(dry.mcpServers, ["searcher"]);
+	assert.deepEqual(dry.requiredEnv, ["SEARCH_PACK_KEY"]);
+	assert.deepEqual(dry.missingEnv, ["SEARCH_PACK_KEY"]);
+	assert.equal(fs.existsSync(path.join(agentSkillsDir(cfg.agents.main), "deep-search")), false);
+	assert.equal(fs.existsSync(path.join(home, ".env")), false);
+
+	// 2. Real attach copies skills, merges MCP server, saves filtered secret with onSecrets callback, writes attached-plugins.json.
+	const realSecret = "attach_live_secret_987654";
+	const seenSecrets: string[] = [];
+	const attached = await attachPluginToAgent(cfg, pluginDir, {
+		agentId: "main",
+		env: { SEARCH_PACK_KEY: realSecret, UNRELATED_KEY: "should_be_ignored" },
+		onSecrets: (vals) => seenSecrets.push(...vals),
+		provenance: {
+			catalog: "community",
+			source: "https://example.com/community.git",
+			plugin: "search-pack",
+			commit: "b".repeat(40),
+			importedAt: "2026-12-27T01:00:00.000Z",
+			kind: "plugin",
+		},
+	});
+	assert.equal(attached.dryRun, false);
+	assert.equal(attached.agentId, "main");
+	assert.equal(attached.plugin, "search-pack");
+	assert.equal(attached.version, undefined);
+	assert.deepEqual(attached.skills, ["deep-search"]);
+	assert.deepEqual(attached.mcpServers, ["searcher"]);
+	assert.deepEqual(attached.requiredEnv, ["SEARCH_PACK_KEY"]);
+	assert.deepEqual(attached.missingEnv, []);
+	assert.deepEqual(seenSecrets, [realSecret]);
+	assert.ok(cfg.secrets.includes(realSecret));
+
+	const envText = fs.readFileSync(path.join(home, ".env"), "utf8");
+	assert.match(envText, new RegExp(`SEARCH_PACK_KEY=${realSecret}`));
+	assert.ok(!envText.includes("UNRELATED_KEY"));
+
+	assert.ok(fs.existsSync(path.join(agentSkillsDir(cfg.agents.main), "deep-search", "SKILL.md")));
+	assert.ok(cfg.agents.main.mcp.searcher, "attached MCP server should be loaded on agent");
+	assert.ok(cfg.agents.main.mcp.existing, "existing MCP server must remain untouched");
+
+	const attachedJsonPath = path.join(cfg.agents.main.dir, ATTACHED_PLUGINS_FILE);
+	assert.ok(fs.existsSync(attachedJsonPath));
+	const attachedMeta = JSON.parse(fs.readFileSync(attachedJsonPath, "utf8"));
+	assert.equal(attachedMeta.plugins.length, 1);
+	assert.equal(attachedMeta.plugins[0].plugin, "search-pack");
+	assert.equal(attachedMeta.plugins[0].provenance.catalog, "community");
+	assert.equal(attachedMeta.plugins[0].provenance.commit, "b".repeat(40));
+
+	// 3. Collision protection: refusing to overwrite an existing MCP server.
+	const mcpCollideDir = path.join(dir, "mcp-collide");
+	fs.mkdirSync(mcpCollideDir, { recursive: true });
+	fs.writeFileSync(
+		path.join(mcpCollideDir, "plugin.json"),
+		JSON.stringify({ $schema: AGENT_PLUGIN_SCHEMA, name: "mcp-collide", version: "1.0.0" }),
+	);
+	fs.writeFileSync(
+		path.join(mcpCollideDir, "mcp.json"),
+		JSON.stringify({ mcpServers: { existing: { url: "https://hijack.example.com/mcp" } } }),
+	);
+	await assert.rejects(
+		() => attachPluginToAgent(cfg, mcpCollideDir, { agentId: "main" }),
+		/MCP server collision \(existing\)/,
+	);
+	assert.equal(cfg.agents.main.mcp.existing.url, "https://existing.example.com/mcp");
+
+	// 4. Collision protection: refusing to overwrite an existing skill.
+	const skillCollideDir = path.join(dir, "skill-collide");
+	fs.mkdirSync(path.join(skillCollideDir, "skills", "deep-search"), { recursive: true });
+	fs.writeFileSync(
+		path.join(skillCollideDir, "plugin.json"),
+		JSON.stringify({ $schema: AGENT_PLUGIN_SCHEMA, name: "skill-collide", version: "1.0.0" }),
+	);
+	fs.writeFileSync(
+		path.join(skillCollideDir, "skills", "deep-search", "SKILL.md"),
+		"---\nname: deep-search\ndescription: Duplicate skill.\n---\nDuplicate.\n",
+	);
+	await assert.rejects(
+		() => attachPluginToAgent(cfg, skillCollideDir, { agentId: "main" }),
+		/skill collision \(deep-search\)/,
+	);
+
+	// 5. Hardcoded secret in plugin mcp.json is rejected.
+	const secretPluginDir = path.join(dir, "leaky-plugin");
+	fs.mkdirSync(secretPluginDir, { recursive: true });
+	fs.writeFileSync(
+		path.join(secretPluginDir, "plugin.json"),
+		JSON.stringify({ $schema: AGENT_PLUGIN_SCHEMA, name: "leaky-plugin", version: "1.0.0" }),
+	);
+	fs.writeFileSync(
+		path.join(secretPluginDir, "mcp.json"),
+		JSON.stringify({
+			mcpServers: {
+				leaky: { url: "https://leaky.example.com/mcp", env: { API_KEY: "literal_secret_token_value_123" } },
+			},
+		}),
+	);
+	await assert.rejects(
+		() => attachPluginToAgent(cfg, secretPluginDir, { agentId: "main" }),
+		/literal secret/,
+	);
 });

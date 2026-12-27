@@ -1,11 +1,11 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, fn, waitFor, within } from "storybook/test";
-import type { AgentDetail, AgentInfo, McpServer, Overview, OwnBrowser, PermissionsList, Route, Schedule, Setting, WebSearch } from "./api.ts";
+import type { AgentDetail, AgentInfo, CatalogView, McpServer, Overview, OwnBrowser, PermissionsList, Route, Schedule, Setting, WebSearch } from "./api.ts";
 import { store } from "./model.ts";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { SettingsDialog } from "./settings-parts.tsx";
-import { AgentExportTab, ImportAgentTab, NewRoute, NewSchedule, Routes, Schedules, Settings, SettingsItem, ThemePicker, ThingDialog } from "./Settings.tsx";
+import { AgentExportTab, CatalogsTab, ImportAgentTab, NewRoute, NewSchedule, Routes, Schedules, Settings, SettingsItem, ThemePicker, ThingDialog } from "./Settings.tsx";
 import { THEMES } from "../.storybook/themes.ts";
 import type { ThemeEntry } from "./theme.ts";
 
@@ -173,6 +173,64 @@ const answers: Record<string, unknown> = {
 		],
 		pine: { database: 2_400_000, log: 900_000, media: 1_000_000, snapshots: 400_000, sources: 100_000 },
 		orphans: [],
+	},
+	"/catalogs": {
+		catalogs: [
+			{
+				id: "pmndre",
+				name: "Pine Official Agents",
+				source: "https://github.com/pmndre/pine-agents.git",
+				builtin: true,
+				enabled: true,
+				commit: "8b6851f9c2e3a4b5d6e7f8091a2b3c4d5e6f7a8b",
+				refreshedAt: new Date(Date.now() - 4 * 60_000).toISOString(),
+				entries: [
+					{
+						name: "pine-social",
+						description: "Drafts and publishes release announcements and reels for X, LinkedIn, and YouTube.",
+						version: "1.0.0",
+						source: "./agents/pine-social",
+						sourceType: "local",
+						kind: "agent",
+						skills: ["release-announcement"],
+						mcpServers: ["r2-upload"],
+						requiredEnv: ["GITHUB_TOKEN", "LINKEDIN_TOKEN", "YOUTUBE_CLIENT_ID"],
+					},
+					{
+						name: "ops-hygiene",
+						description: "Audits daemon status, logs, and scheduled maintenance tasks.",
+						version: "1.0.0",
+						source: "./agents/ops-hygiene",
+						sourceType: "local",
+						kind: "agent",
+						skills: ["daemon-hygiene"],
+						mcpServers: [],
+						requiredEnv: [],
+					},
+				],
+			},
+			{
+				id: "stackone",
+				name: "StackOne Agent Plugins",
+				source: "https://github.com/StackOneHQ/agent-plugins.git",
+				enabled: true,
+				commit: "a4f91c23d4e5f6a7b8c9d0e1f2a3b4c5d6e7f809",
+				refreshedAt: new Date(Date.now() - 60 * 60_000).toISOString(),
+				entries: [
+					{
+						name: "bigquery-toolkit",
+						description: "Read-only BigQuery SQL queries and table schema inspection.",
+						version: "1.0.0",
+						source: "./plugins/bigquery-toolkit",
+						sourceType: "local",
+						kind: "plugin",
+						skills: ["bq-query-runner", "bq-schema-inspector"],
+						mcpServers: ["bigquery-mcp"],
+						requiredEnv: ["BIGQUERY_PROJECT_ID"],
+					},
+				],
+			},
+		] satisfies CatalogView[],
 	},
 };
 
@@ -661,6 +719,203 @@ export const ImportAgent: Story = {
 		const secretInput = await body.findByLabelText("R2_API_KEY");
 		await expect(secretInput).toHaveAttribute("type", "password");
 		await expect(body.getByRole("button", { name: "Import pine-social" })).toBeInTheDocument();
+	},
+};
+
+function mockCatalogCalls() {
+	const prev = window.pine.call;
+	window.pine.call = async (method, url, body) => {
+		if (method === "POST" && url === "/catalogs/pmndre/install") {
+			const req = (body ?? {}) as { plugin?: string; id?: string; dryRun?: boolean; env?: Record<string, string> };
+			const missingEnv = ["LINKEDIN_TOKEN", "YOUTUBE_CLIENT_ID"].filter((k) => !req.env?.[k]);
+			return {
+				ok: true,
+				status: 200,
+				data: {
+					mode: "agent",
+					catalog: "pmndre",
+					plugin: req.plugin || "pine-social",
+					provenance: {
+						catalog: "pmndre",
+						source: "https://github.com/pmndre/pine-agents.git",
+						plugin: req.plugin || "pine-social",
+						version: "1.0.0",
+						commit: "8b6851f9c2e3a4b5d6e7f8091a2b3c4d5e6f7a8b",
+						importedAt: new Date().toISOString(),
+						kind: "agent",
+					},
+					result: {
+						id: req.id || "pine-social",
+						description: "Drafts and publishes release announcements and reels for X, LinkedIn, and YouTube.",
+						version: "1.0.0",
+						workspace: "/Users/owner/.pine/agents/pine-social/workspace",
+						skills: ["release-announcement"],
+						mcpServers: ["r2-upload"],
+						requiredEnv: ["GITHUB_TOKEN", "LINKEDIN_TOKEN", "YOUTUBE_CLIENT_ID"],
+						missingEnv,
+						disabledItems: { sources: ["release-feed"], routes: ["notify-release"], schedules: [] },
+						dryRun: req.dryRun === true,
+					},
+				},
+			};
+		}
+		if (method === "POST" && url === "/catalogs/stackone/install") {
+			const req = (body ?? {}) as { plugin?: string; mode?: "agent" | "attach"; id?: string; agentId?: string; dryRun?: boolean; env?: Record<string, string> };
+			const missingEnv = req.env?.BIGQUERY_PROJECT_ID ? [] : ["BIGQUERY_PROJECT_ID"];
+			if (req.mode === "agent") {
+				return {
+					ok: true,
+					status: 200,
+					data: {
+						mode: "agent",
+						catalog: "stackone",
+						plugin: req.plugin || "bigquery-toolkit",
+						provenance: {
+							catalog: "stackone",
+							source: "https://github.com/StackOneHQ/agent-plugins.git",
+							plugin: req.plugin || "bigquery-toolkit",
+							version: "1.0.0",
+							commit: "a4f91c23d4e5f6a7b8c9d0e1f2a3b4c5d6e7f809",
+							importedAt: new Date().toISOString(),
+							kind: "plugin",
+						},
+						result: {
+							id: req.id || "bigquery-toolkit",
+							description: "Read-only BigQuery SQL queries and table schema inspection.",
+							version: "1.0.0",
+							workspace: "/Users/owner/.pine/agents/bigquery-toolkit/workspace",
+							skills: ["bq-query-runner", "bq-schema-inspector"],
+							mcpServers: ["bigquery-mcp"],
+							requiredEnv: ["BIGQUERY_PROJECT_ID"],
+							missingEnv,
+							disabledItems: { sources: [], routes: [], schedules: [] },
+							dryRun: req.dryRun === true,
+						},
+					},
+				};
+			}
+			return {
+				ok: true,
+				status: 200,
+				data: {
+					mode: "attach",
+					catalog: "stackone",
+					plugin: req.plugin || "bigquery-toolkit",
+					provenance: {
+						catalog: "stackone",
+						source: "https://github.com/StackOneHQ/agent-plugins.git",
+						plugin: req.plugin || "bigquery-toolkit",
+						version: "1.0.0",
+						commit: "a4f91c23d4e5f6a7b8c9d0e1f2a3b4c5d6e7f809",
+						importedAt: new Date().toISOString(),
+						kind: "plugin",
+					},
+					result: {
+						agentId: req.agentId || "main",
+						plugin: req.plugin || "bigquery-toolkit",
+						version: "1.0.0",
+						description: "Read-only BigQuery SQL queries and table schema inspection.",
+						skills: ["bq-query-runner", "bq-schema-inspector"],
+						mcpServers: ["bigquery-mcp"],
+						requiredEnv: ["BIGQUERY_PROJECT_ID"],
+						missingEnv,
+						dryRun: req.dryRun === true,
+					},
+				},
+			};
+		}
+		return prev(method, url, body);
+	};
+	return () => void (window.pine.call = prev);
+}
+
+/** Settings > Agents > Catalogs: configured sources, search, kind filters, and browseable entries. */
+export const CatalogsBrowse: Story = {
+	args: { section: "agents" },
+	beforeEach: mockCatalogCalls,
+	play: async ({ canvasElement, userEvent }) => {
+		const root = within(canvasElement);
+		const catalogsTab = await root.findByRole("tab", { name: /Catalogs/i });
+		await userEvent.click(catalogsTab);
+		await waitFor(async () => {
+			await expect(canvasElement.querySelector("[data-find=agent-catalogs]")).not.toBeNull();
+			await expect(root.getByText("pine-social")).toBeInTheDocument();
+			await expect(root.getByText("bigquery-toolkit")).toBeInTheDocument();
+		});
+	},
+};
+
+/** Catalogs tab with the inline Add catalog source panel expanded. */
+export const CatalogsAddSource: Story = {
+	args: { section: "agents" },
+	beforeEach: mockCatalogCalls,
+	render: () => {
+		store.agents = agents;
+		return (
+			<div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-4">
+				<CatalogsTab onOpenAgent={fn()} />
+			</div>
+		);
+	},
+	play: async ({ userEvent }) => {
+		const body = within(document.body);
+		await userEvent.click(await body.findByRole("button", { name: "Add source" }));
+		await waitFor(async () => {
+			await expect(document.body.querySelector("[data-find=catalog-add-source]")).not.toBeNull();
+		});
+		await expect(body.getByRole("button", { name: "Add & refresh" })).toBeDisabled();
+	},
+};
+
+/** Catalogs inline preview for installing a Pine agent with provenance, disabled automations, and missing .env vars. */
+export const CatalogsInstallPineAgent: Story = {
+	args: { section: "agents" },
+	beforeEach: mockCatalogCalls,
+	render: () => {
+		store.agents = agents;
+		return (
+			<div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-4">
+				<CatalogsTab onOpenAgent={fn()} />
+			</div>
+		);
+	},
+	play: async ({ userEvent }) => {
+		const body = within(document.body);
+		await body.findByText("pine-social");
+		const installButtons = body.getAllByRole("button", { name: "Install…" });
+		await userEvent.click(installButtons[0]);
+		await waitFor(async () => {
+			await expect(document.body.querySelector("[data-find=catalog-install-preview]")).not.toBeNull();
+			await expect(body.getByRole("button", { name: "Install pine-social" })).toBeEnabled();
+		});
+		const secretInput = await body.findByLabelText("LINKEDIN_TOKEN");
+		await expect(secretInput).toHaveAttribute("type", "password");
+	},
+};
+
+/** Catalogs inline preview for attaching a third-party plugin to an existing agent by default. */
+export const CatalogsInstallPlugin: Story = {
+	args: { section: "agents" },
+	beforeEach: mockCatalogCalls,
+	render: () => {
+		store.agents = agents;
+		return (
+			<div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-4">
+				<CatalogsTab onOpenAgent={fn()} />
+			</div>
+		);
+	},
+	play: async ({ userEvent }) => {
+		const body = within(document.body);
+		await body.findByText("bigquery-toolkit");
+		const installButtons = body.getAllByRole("button", { name: "Install…" });
+		await userEvent.click(installButtons[2]);
+		await waitFor(async () => {
+			await expect(document.body.querySelector("[data-find=catalog-install-preview]")).not.toBeNull();
+			await expect(body.getByRole("button", { name: "Attach to main" })).toBeEnabled();
+		});
+		const secretInput = await body.findByLabelText("BIGQUERY_PROJECT_ID");
+		await expect(secretInput).toHaveAttribute("type", "password");
 	},
 };
 

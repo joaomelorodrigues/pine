@@ -12,7 +12,7 @@ import { parseEnv } from "node:util";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { AGENT_TOOLS, checkAgentId, reloadAgent, THINKING } from "./admin.ts";
 import { createAgent, instructionsWith } from "./agent-admin.ts";
-import { type AgentConfig, agentSkillsDir, type McpServerConfig, MODES, ownText, type PineConfig, purposeOf } from "./config.ts";
+import { type AgentConfig, agentSkillsDir, mainAgentId, type McpServerConfig, MODES, ownText, type PineConfig, purposeOf } from "./config.ts";
 import { AGENT_PLUGIN_SCHEMA, AGENT_PLUGIN_SCHEMA_1_0, AGENT_PLUGIN_SCHEMAS, install, isAgentPluginSchema, listExtensions, propose, storeDir } from "./extensions.ts";
 import { setEnv } from "./env-file.ts";
 import { editJson } from "./mcp-config.ts";
@@ -24,6 +24,29 @@ export { AGENT_PLUGIN_SCHEMA, AGENT_PLUGIN_SCHEMA_1_0, AGENT_PLUGIN_SCHEMAS };
 export const PINE_EXTENSION_KEY = "dev.pmndre.pine";
 export const PINE_TEMPLATE_REL = "dev.pmndre.pine/agent-template.json";
 export const DISABLED_IMPORTS_FILE = "imported-disabled.json";
+export const ORIGIN_FILE = "origin.json";
+export const ORIGIN_BASE_DIR = "origin-base";
+export const ATTACHED_PLUGINS_FILE = "attached-plugins.json";
+
+/** Git config flags that disable hooks, filters, submodules, symlinks, and external protocols (zero code execution). */
+export const SAFE_GIT_ARGS: readonly string[] = [
+	"-c",
+	"core.hooksPath=/dev/null",
+	"-c",
+	"core.fsmonitor=false",
+	"-c",
+	"core.symlinks=false",
+	"-c",
+	"submodule.recurse=false",
+	"-c",
+	"protocol.ext.allow=never",
+	"-c",
+	"filter.lfs.process=",
+	"-c",
+	"filter.lfs.smudge=cat",
+	"-c",
+	"filter.lfs.clean=cat",
+];
 
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -176,6 +199,18 @@ export interface ExportAgentZipResult {
 	result: Omit<ExportAgentResult, "outDir">;
 }
 
+export type BundleKind = "agent" | "plugin";
+
+export interface BundleProvenance {
+	catalog?: string;
+	source: string;
+	plugin: string;
+	version?: string;
+	commit?: string;
+	importedAt: string;
+	kind: BundleKind;
+}
+
 export interface ImportAgentOptions {
 	/** Target agent id (overrides derived id from `plugin.json` `name`). */
 	id?: string;
@@ -185,6 +220,44 @@ export interface ImportAgentOptions {
 	env?: Record<string, string>;
 	/** Called with accepted secret values before reload/logging so live redaction covers them immediately. */
 	onSecrets?: (values: string[]) => void;
+	/** Provenance metadata recorded in `<agentDir>/origin.json` (synthesized from source + manifest when omitted). */
+	provenance?: BundleProvenance;
+}
+
+export interface AttachPluginOptions {
+	/** Target existing agent id (defaults to the main agent). */
+	agentId?: string;
+	/** Validate and return the attach plan without writing any files. */
+	dryRun?: boolean;
+	/** Secret/env values to save into `<home>/.env` before attaching (ignored on `dryRun`, restricted to `requiredEnv`). */
+	env?: Record<string, string>;
+	/** Called with accepted secret values before reload/logging so live redaction covers them immediately. */
+	onSecrets?: (values: string[]) => void;
+	/** Provenance metadata recorded in `<agentDir>/attached-plugins.json`. */
+	provenance?: BundleProvenance;
+}
+
+export interface AttachPluginResult {
+	agentId: string;
+	plugin: string;
+	version?: string;
+	description?: string;
+	skills: string[];
+	mcpServers: string[];
+	requiredEnv: string[];
+	missingEnv: string[];
+	dryRun: boolean;
+}
+
+export interface AttachedPluginRecord {
+	plugin: string;
+	version?: string;
+	description?: string;
+	skills: string[];
+	mcpServers: string[];
+	requiredEnv: string[];
+	provenance: BundleProvenance;
+	attachedAt: string;
 }
 
 export interface DisabledItems {
@@ -1168,13 +1241,30 @@ export async function exportAgentBundleZipEntries(
 	}
 }
 
-function isGitSource(source: string): boolean {
+export function isGitSource(source: string): boolean {
 	const s = source.trim();
 	if (!s || s.startsWith("-")) return false;
 	return s.startsWith("git:") || s.startsWith("https://") || s.startsWith("http://") || s.startsWith("ssh://") || s.startsWith("file://") || s.endsWith(".git");
 }
 
-function cloneGitBundle(source: string): string {
+/** Return the 40-char git HEAD commit SHA if `dir` is a git checkout, otherwise `undefined`. */
+export function tryGitHead(dir: string): string | undefined {
+	if (!fs.existsSync(path.join(dir, ".git"))) return undefined;
+	try {
+		const sha = execFileSync("git", [...SAFE_GIT_ARGS, "-C", dir, "rev-parse", "HEAD"], {
+			stdio: ["ignore", "pipe", "ignore"],
+			timeout: 10_000,
+			env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+		})
+			.toString("utf8")
+			.trim();
+		return /^[0-9a-f]{40}$/.test(sha) ? sha : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+export function cloneGitBundle(source: string): string {
 	const s = source.trim();
 	if (!s || s.startsWith("-") || /[\s\u0000-\u001f]/.test(s) || s.startsWith("ext::")) {
 		throw new Error(`unsafe git source: "${source}"`);
@@ -1193,7 +1283,7 @@ function cloneGitBundle(source: string): string {
 	}
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-bundle-git-"));
 	try {
-		const args = ["clone", "--depth", "1", ...(ref ? ["--branch", ref] : []), "--", cloneUrl, tmpDir];
+		const args = [...SAFE_GIT_ARGS, "clone", "--depth", "1", ...(ref ? ["--branch", ref] : []), "--", cloneUrl, tmpDir];
 		execFileSync("git", args, {
 			stdio: "pipe",
 			timeout: 60_000,
@@ -1203,6 +1293,72 @@ function cloneGitBundle(source: string): string {
 	} catch (e) {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 		throw new Error(`failed to clone bundle from "${source}": ${errText(e)}`);
+	}
+}
+
+/** Collect all sorted unique env var names referenced across a validated bundle's template and `mcp.json`. */
+export function collectBundleRequiredEnv(validated: ValidatedAgentBundle): string[] {
+	const requiredEnvSet = new Set<string>(validated.template?.requiredEnv ?? []);
+	if (validated.mcp) collectEnvRefs(validated.mcp.mcpServers, requiredEnvSet);
+	if (validated.template) {
+		collectEnvRefs(validated.template.sources, requiredEnvSet);
+		collectEnvRefs(validated.template.routes, requiredEnvSet);
+		collectEnvRefs(validated.template.schedules, requiredEnvSet);
+	}
+	return [...requiredEnvSet].sort();
+}
+
+function scanBundleForHardcodedSecrets(bundleRoot: string, validated: ValidatedAgentBundle): void {
+	const emptyEnv = new Map<string, string>();
+	const pluginPath = resolveConfined(bundleRoot, "plugin.json", "plugin.json");
+	if (fs.existsSync(pluginPath)) {
+		scanTextForSecrets(fs.readFileSync(pluginPath, "utf8"), "plugin.json", emptyEnv);
+	}
+	if (validated.mcp) {
+		for (const [name, entry] of Object.entries(validated.mcp.mcpServers)) {
+			if (isPlainObject(entry.env)) checkSensitiveObjectEntries(entry.env, `mcp.json (${name}).env`);
+			if (isPlainObject(entry.headers)) checkSensitiveObjectEntries(entry.headers, `mcp.json (${name}).headers`);
+			scanTextForSecrets(JSON.stringify(entry), `mcp.json (${name})`, emptyEnv);
+		}
+	}
+	const walkSkills = (dir: string, labelPrefix: string) => {
+		for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+			const full = path.join(dir, entry.name);
+			const rel = `${labelPrefix}/${entry.name}`;
+			const st = fs.lstatSync(full);
+			if (st.isSymbolicLink()) throw new Error(`refused plugin: "${rel}" is a symlink`);
+			if (st.isDirectory()) walkSkills(full, rel);
+			else if (st.isFile()) {
+				const buf = fs.readFileSync(full);
+				if (!isBinaryBuffer(buf)) scanTextForSecrets(buf.toString("utf8"), rel, emptyEnv);
+			}
+		}
+	};
+	for (const sk of validated.skills) {
+		walkSkills(sk.dir, `skills/${sk.name}`);
+	}
+}
+
+function writeAtomicJson(file: string, data: unknown): void {
+	fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+	const tmp = `${file}.${process.pid}.tmp`;
+	fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+	fs.renameSync(tmp, file);
+}
+
+function copyTreeNoSymlinks(srcDir: string, dstDir: string, rootReal: string): void {
+	fs.mkdirSync(dstDir, { recursive: true, mode: 0o700 });
+	for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+		const src = path.join(srcDir, entry.name);
+		const dst = path.join(dstDir, entry.name);
+		const st = fs.lstatSync(src);
+		if (st.isSymbolicLink()) throw new Error(`refused plugin file: "${entry.name}" is a symlink`);
+		if (!isInside(rootReal, realish(src))) throw new Error(`refused plugin file: "${entry.name}" escapes plugin root`);
+		if (st.isDirectory()) copyTreeNoSymlinks(src, dst, rootReal);
+		else if (st.isFile()) {
+			const buf = fs.readFileSync(src);
+			fs.writeFileSync(dst, buf, { mode: 0o600 });
+		}
 	}
 }
 
@@ -1420,6 +1576,63 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 				);
 			}
 
+			// Record provenance (`origin.json`) and save a clean baseline snapshot (`origin-base/`) for future 3-way updates.
+			const detectedKind: BundleKind = validated.pineExtension ? "agent" : "plugin";
+			const detectedCommit = options.provenance?.commit ?? tryGitHead(clonedDir ?? bundleRoot);
+			const provenance: BundleProvenance = {
+				...(options.provenance?.catalog ? { catalog: options.provenance.catalog } : {}),
+				source: options.provenance?.source ?? source,
+				plugin: options.provenance?.plugin ?? manifest.name,
+				...(options.provenance?.version ?? manifest.version ? { version: options.provenance?.version ?? manifest.version } : {}),
+				...(detectedCommit ? { commit: detectedCommit } : {}),
+				importedAt: options.provenance?.importedAt ?? new Date().toISOString(),
+				kind: options.provenance?.kind ?? detectedKind,
+			};
+			writeAtomicJson(path.join(agentDir, ORIGIN_FILE), provenance);
+
+			const originBaseDir = path.join(agentDir, ORIGIN_BASE_DIR);
+			fs.mkdirSync(originBaseDir, { recursive: true, mode: 0o700 });
+			fs.writeFileSync(path.join(originBaseDir, "plugin.json"), fs.readFileSync(resolveConfined(bundleRoot, "plugin.json", "plugin.json")), { mode: 0o600 });
+			fs.writeFileSync(path.join(originBaseDir, "AGENTS.md"), rawAgentsMd, { mode: 0o600 });
+			for (const name of ["SOUL.md", "TOOLS.md", "MEMORY.md"] as const) {
+				const src = resolveConfined(bundleRoot, `${PINE_EXTENSION_KEY}/${name}`, name);
+				if (fs.existsSync(src) && fs.statSync(src).isFile()) {
+					const text = resolveImportText(fs.readFileSync(src, "utf8"), workspace, cfg.home);
+					fs.writeFileSync(path.join(originBaseDir, name), text, { mode: 0o600 });
+				}
+			}
+			const tplRel = validated.pineExtension?.template ?? PINE_TEMPLATE_REL;
+			const tplSrc = resolveConfined(bundleRoot, tplRel, "agent-template.json");
+			if (fs.existsSync(tplSrc) && fs.statSync(tplSrc).isFile()) {
+				fs.writeFileSync(path.join(originBaseDir, "agent-template.json"), fs.readFileSync(tplSrc), { mode: 0o600 });
+			}
+			const mcpSrc = resolveConfined(bundleRoot, "mcp.json", "mcp.json");
+			if (fs.existsSync(mcpSrc) && fs.statSync(mcpSrc).isFile()) {
+				fs.writeFileSync(path.join(originBaseDir, "mcp.json"), fs.readFileSync(mcpSrc), { mode: 0o600 });
+			}
+			if (fs.existsSync(extraDir) && fs.statSync(extraDir).isDirectory()) {
+				const baseFilesDir = path.join(originBaseDir, "files");
+				const walkBaseExtra = (dir: string, relPrefix = "") => {
+					for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+						const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+						assertRelativePath(rel, "files");
+						const src = path.join(dir, entry.name);
+						const dst = path.resolve(baseFilesDir, rel);
+						const st = fs.lstatSync(src);
+						if (st.isDirectory()) {
+							fs.mkdirSync(dst, { recursive: true, mode: 0o700 });
+							walkBaseExtra(src, rel);
+						} else if (st.isFile()) {
+							fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 });
+							const buf = fs.readFileSync(src);
+							if (isBinaryBuffer(buf)) fs.writeFileSync(dst, buf, { mode: 0o600 });
+							else fs.writeFileSync(dst, resolveImportText(buf.toString("utf8"), workspace, cfg.home), { mode: 0o600 });
+						}
+					}
+				};
+				walkBaseExtra(extraDir);
+			}
+
 			// Verify the imported agent passes Pine's real configuration loader.
 			const reloaded = reloadAgent(cfg, targetId);
 			cfg.agents[targetId] = reloaded;
@@ -1439,6 +1652,202 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 		} catch (e) {
 			fs.rmSync(agentDir, { recursive: true, force: true });
 			delete cfg.agents[targetId];
+			throw e;
+		}
+	} finally {
+		if (clonedDir) fs.rmSync(clonedDir, { recursive: true, force: true });
+	}
+}
+
+/**
+ * Attach a standard Agent Plugins 1.0.0/1.1.0 bundle (skills + MCP servers) to an existing Pine agent
+ * without creating a new agent. Enforces symlink/path/secret checks, refuses skill and MCP server
+ * collisions, saves accepted secrets to `<home>/.env`, and records provenance in `attached-plugins.json`.
+ */
+export async function attachPluginToAgent(cfg: PineConfig, source: string, options: AttachPluginOptions = {}): Promise<AttachPluginResult> {
+	const targetAgentId = (options.agentId ?? mainAgentId(cfg)).trim();
+	if (!Object.hasOwn(cfg.agents, targetAgentId)) {
+		throw new Error(`unknown agent "${targetAgentId}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
+	}
+	const agent = cfg.agents[targetAgentId];
+	const dryRun = options.dryRun === true;
+	let clonedDir: string | undefined;
+	const bundleRoot = isGitSource(source) ? (clonedDir = cloneGitBundle(source)) : path.resolve(expandHome(source));
+
+	try {
+		const validated = validateAgentBundle(bundleRoot);
+		scanBundleForHardcodedSecrets(bundleRoot, validated);
+		const { manifest, mcp, skills } = validated;
+
+		// Check skill slugs and detect collisions before touching disk.
+		const targetSkillsRoot = agentSkillsDir(agent);
+		const targetSkillsReal = realish(targetSkillsRoot);
+		const skillTargets: Array<{ slug: string; name: string; srcDir: string; dstDir: string }> = [];
+		const skillCollisions: string[] = [];
+		const seenSlugs = new Set<string>();
+		for (const sk of skills) {
+			const slug = path.basename(sk.dir);
+			if (!NAME_RE.test(slug)) throw new Error(`invalid skill folder name "${slug}" in plugin "${manifest.name}"`);
+			assertRelativePath(slug, "skill");
+			if (seenSlugs.has(slug)) continue;
+			seenSlugs.add(slug);
+			const dstDir = path.join(targetSkillsRoot, slug);
+			if (!isInside(targetSkillsReal, realish(dstDir))) {
+				throw new Error(`skill "${slug}" escapes target agent skills directory`);
+			}
+			if (fs.existsSync(dstDir)) skillCollisions.push(slug);
+			skillTargets.push({ slug, name: sk.name, srcDir: sk.dir, dstDir });
+		}
+		if (skillCollisions.length > 0) {
+			throw new Error(`cannot attach plugin "${manifest.name}" to agent "${targetAgentId}": skill collision (${skillCollisions.sort().join(", ")}) already exists`);
+		}
+
+		// Detect MCP server name collisions against live config and raw agent.json.
+		const agentJsonPath = path.join(agent.dir, "agent.json");
+		const rawAgent = readRawJson(agentJsonPath);
+		const rawMcp = isPlainObject(rawAgent.mcp) ? rawAgent.mcp : {};
+		const mcpServerNames = Object.keys(mcp?.mcpServers ?? {}).sort();
+		const mcpCollisions = mcpServerNames.filter((name) => Object.hasOwn(agent.mcp, name) || Object.hasOwn(rawMcp, name));
+		if (mcpCollisions.length > 0) {
+			throw new Error(`cannot attach plugin "${manifest.name}" to agent "${targetAgentId}": MCP server collision (${mcpCollisions.join(", ")}) already exists on agent "${targetAgentId}"`);
+		}
+
+		const requiredEnv = collectBundleRequiredEnv(validated);
+		const requiredEnvSet = new Set(requiredEnv);
+		const fileEnv = readEnvFile(path.join(cfg.home, ".env"));
+		const presentEnv = new Set(Object.entries(fileEnv).filter(([, v]) => v !== "").map(([k]) => k));
+		const skillNames = skillTargets.map((s) => s.name).sort();
+
+		if (dryRun) {
+			return {
+				agentId: targetAgentId,
+				plugin: manifest.name,
+				...(manifest.version ? { version: manifest.version } : {}),
+				...(manifest.description ? { description: manifest.description } : {}),
+				skills: skillNames,
+				mcpServers: mcpServerNames,
+				requiredEnv,
+				missingEnv: requiredEnv.filter((k) => !presentEnv.has(k)),
+				dryRun: true,
+			};
+		}
+
+		// Save user-supplied secrets (strictly filtered to this plugin's requiredEnv).
+		if (options.env) {
+			const keptEnv: Record<string, string> = {};
+			for (const [k, v] of Object.entries(options.env)) {
+				if (!requiredEnvSet.has(k) || !ENV_NAME_RE.test(k) || typeof v !== "string") continue;
+				if (/[\r\n]/.test(v)) throw new Error(`env variable "${k}" cannot contain a line break`);
+				const trimmed = v.trim();
+				if (!trimmed) continue;
+				keptEnv[k] = trimmed;
+			}
+			const keptVals = Object.values(keptEnv);
+			if (keptVals.length > 0) {
+				for (const val of keptVals) {
+					if (val.length >= 8 && !cfg.secrets.includes(val)) cfg.secrets.push(val);
+				}
+				options.onSecrets?.(keptVals);
+				setEnv(cfg.home, keptEnv);
+				for (const k of Object.keys(keptEnv)) presentEnv.add(k);
+			}
+		}
+		const missingEnv = requiredEnv.filter((k) => !presentEnv.has(k));
+
+		const copiedSkillDirs: string[] = [];
+		const prevAgentJson = fs.readFileSync(agentJsonPath, "utf8");
+		let agentJsonTouched = false;
+		const pluginRoot = path.join(agent.dir, "plugins", manifest.name);
+		const pluginData = path.join(cfg.dataDir, "plugins", targetAgentId, manifest.name);
+
+		try {
+			// Copy skills into agents/<id>/skills/<slug>/.
+			if (skillTargets.length > 0) {
+				fs.mkdirSync(targetSkillsRoot, { recursive: true, mode: 0o700 });
+				const bundleReal = realish(bundleRoot);
+				for (const sk of skillTargets) {
+					copyTreeNoSymlinks(sk.srcDir, sk.dstDir, bundleReal);
+					copiedSkillDirs.push(sk.dstDir);
+				}
+			}
+
+			// Merge mcp.json servers into agent.json.
+			let usesPluginRoot = false;
+			let usesPluginData = false;
+			const resolvePlaceholders = (v: unknown): unknown =>
+				mapStrings(v, (s) => {
+					if (s.includes("${PLUGIN_ROOT}")) usesPluginRoot = true;
+					if (s.includes("${PLUGIN_DATA}")) usesPluginData = true;
+					return resolveImportText(s, agent.workspace, cfg.home)
+						.split("${PLUGIN_ROOT}")
+						.join(pluginRoot)
+						.split("${PLUGIN_DATA}")
+						.join(pluginData);
+				});
+
+			const attachedMcp: Record<string, McpServerConfig> = {};
+			for (const name of mcpServerNames) {
+				const server = mcp!.mcpServers[name];
+				attachedMcp[name] = makeMissingEnvSoft(resolvePlaceholders(server), presentEnv) as McpServerConfig;
+			}
+			if (usesPluginRoot) fs.mkdirSync(pluginRoot, { recursive: true, mode: 0o700 });
+			if (usesPluginData) fs.mkdirSync(pluginData, { recursive: true, mode: 0o700 });
+
+			if (mcpServerNames.length > 0) {
+				editJson(agentJsonPath, (json) => {
+					json.mcp = { ...(isPlainObject(json.mcp) ? json.mcp : {}), ...attachedMcp };
+				});
+				agentJsonTouched = true;
+			}
+
+			// Verify the updated agent passes Pine's configuration loader.
+			const reloaded = reloadAgent(cfg, targetAgentId);
+			cfg.agents[targetAgentId] = reloaded;
+
+			// Record attached plugin provenance in <agentDir>/attached-plugins.json.
+			const attachedPath = path.join(agent.dir, ATTACHED_PLUGINS_FILE);
+			const existing = fs.existsSync(attachedPath) ? readRawJson(attachedPath) : {};
+			const prevList = Array.isArray(existing.plugins) ? (existing.plugins as AttachedPluginRecord[]) : [];
+			const detectedKind: BundleKind = validated.pineExtension ? "agent" : "plugin";
+			const detectedCommit = options.provenance?.commit ?? tryGitHead(clonedDir ?? bundleRoot);
+			const attachedAt = new Date().toISOString();
+			const provenance: BundleProvenance = {
+				...(options.provenance?.catalog ? { catalog: options.provenance.catalog } : {}),
+				source: options.provenance?.source ?? source,
+				plugin: options.provenance?.plugin ?? manifest.name,
+				...(options.provenance?.version ?? manifest.version ? { version: options.provenance?.version ?? manifest.version } : {}),
+				...(detectedCommit ? { commit: detectedCommit } : {}),
+				importedAt: options.provenance?.importedAt ?? attachedAt,
+				kind: options.provenance?.kind ?? detectedKind,
+			};
+			const record: AttachedPluginRecord = {
+				plugin: manifest.name,
+				...(manifest.version ? { version: manifest.version } : {}),
+				...(manifest.description ? { description: manifest.description } : {}),
+				skills: skillNames,
+				mcpServers: mcpServerNames,
+				requiredEnv,
+				provenance,
+				attachedAt,
+			};
+			writeAtomicJson(attachedPath, {
+				plugins: [...prevList.filter((p) => p?.plugin !== manifest.name), record],
+			});
+
+			return {
+				agentId: targetAgentId,
+				plugin: manifest.name,
+				...(manifest.version ? { version: manifest.version } : {}),
+				...(manifest.description ? { description: manifest.description } : {}),
+				skills: skillNames,
+				mcpServers: mcpServerNames,
+				requiredEnv,
+				missingEnv,
+				dryRun: false,
+			};
+		} catch (e) {
+			for (const dir of copiedSkillDirs) fs.rmSync(dir, { recursive: true, force: true });
+			if (agentJsonTouched) fs.writeFileSync(agentJsonPath, prevAgentJson, { mode: 0o600 });
 			throw e;
 		}
 	} finally {

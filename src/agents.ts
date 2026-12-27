@@ -33,7 +33,8 @@ import { type ApprovalDecision, type ApprovalDetails, type ApprovalFact, type Ap
 import { openInBrowser, webLink } from "./open-link.ts";
 import { type AgentChange, applyAgentChange, checkAgentChange, checkAgentId, countFiles, eraseAgent, renameAgent } from "./admin.ts";
 import { createAgent, type NewAgent } from "./agent-admin.ts";
-import { importAgentBundle, type ImportAgentOptions, type ImportAgentResult } from "./agent-bundle.ts";
+import { attachPluginToAgent, type AttachPluginOptions, type AttachPluginResult, importAgentBundle, type ImportAgentOptions, type ImportAgentResult } from "./agent-bundle.ts";
+import { type CatalogInstallResult, installFromCatalog, type InstallFromCatalogOptions } from "./agent-catalog.ts";
 import type { Router } from "./router.ts";
 import { fitQuotes, type SentQuote, shortQuotes, withQuotes } from "./quotes.ts";
 import { conversationLink, formatReferencesNote, isUntrustedSession, readReferences, type SentReference } from "./references.ts";
@@ -5785,6 +5786,44 @@ export class AgentManager {
 		await this.refreshSessions();
 		this.log.info(`imported the agent ${imported.id}`);
 		return imported;
+	}
+
+	/** Attach a third-party Agent Plugin (skills + MCP servers) to an existing agent while the daemon runs. */
+	async attachPlugin(source: string, opts: AttachPluginOptions = {}): Promise<AttachPluginResult> {
+		const attached = await attachPluginToAgent(this.cfg, source, {
+			...opts,
+			...(opts.dryRun ? { env: undefined } : {}),
+			onSecrets: (vals) => this.sources?.keepOut(vals),
+		});
+		if (attached.dryRun) return attached;
+		this.lookAtSkills();
+		this.agentsChanged(attached.agentId);
+		await this.refreshSessions([attached.agentId]);
+		this.log.info(`attached plugin ${attached.plugin} to agent ${attached.agentId}`);
+		return attached;
+	}
+
+	/** Install an agent or plugin from a configured catalog while the daemon runs. */
+	async installCatalogPlugin(catalogId: string, pluginName: string, opts: InstallFromCatalogOptions = {}): Promise<CatalogInstallResult> {
+		const installed = await installFromCatalog(this.cfg, catalogId, pluginName, {
+			...opts,
+			...(opts.dryRun ? { env: undefined } : {}),
+			onSecrets: (vals) => this.sources?.keepOut(vals),
+		});
+		if (installed.result.dryRun) return installed;
+		if (installed.mode === "agent") {
+			this.sources?.agentsChanged();
+			this.schedules?.agentsChanged();
+			this.agentsChanged(installed.result.id);
+			await this.refreshSessions();
+			this.log.info(`installed agent ${installed.result.id} from catalog ${catalogId}/${pluginName}`);
+		} else {
+			this.lookAtSkills();
+			this.agentsChanged(installed.result.agentId);
+			await this.refreshSessions([installed.result.agentId]);
+			this.log.info(`attached plugin ${installed.plugin} to agent ${installed.result.agentId} from catalog ${catalogId}`);
+		}
+		return installed;
 	}
 
 	/**

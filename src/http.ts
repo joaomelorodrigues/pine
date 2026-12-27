@@ -11,6 +11,7 @@ import { type AcpProgress, AcpSignIns, available as acpAvailable, install as acp
 import { checkAgentId } from "./admin.ts";
 import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
 import { exportAgentBundle, exportAgentBundleZipEntries, inspectAgentExport, previewExportAgentBundle } from "./agent-bundle.ts";
+import { addCatalog, CatalogNotFoundError, listCatalogs, refreshCatalog, removeCatalog, setCatalogEnabled } from "./agent-catalog.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
 import { MediaThumbs, parseThumbWidth } from "./media-thumbs.ts";
 import { latestRelease, recentReleases, releaseByTag, releaseMedia } from "./releases.ts";
@@ -736,6 +737,7 @@ export class HttpServer {
 					if (!peer || !agent || !session) throw new HttpError(400, "peer, agent, and session required");
 					return send(200, await this.peers.syncDirectChat(peer, agent, session));
 				}
+				if (url.pathname === "/catalogs") return send(200, { catalogs: listCatalogs(this.cfg) });
 				if (url.pathname === "/questions") {
 					const state = q.get("status") ?? "open";
 					if (!["open", "answered", "cancelled", "all"].includes(state)) throw new HttpError(400, 'status is "open" (the default), "answered", "cancelled" or "all"');
@@ -744,6 +746,32 @@ export class HttpServer {
 				const found = await this.owner.get(parts, q);
 				if (found !== undefined) return send(200, found);
 				throw new HttpError(404, "not found");
+			}
+
+			if (method === "PATCH") {
+				if (parts[0] === "catalogs" && parts.length === 2) {
+					const body = (await this.json(req, MAX_BODY)) as any;
+					if (typeof body.enabled !== "boolean") throw new HttpError(400, "enabled (boolean) required");
+					try {
+						return send(200, { catalog: setCatalogEnabled(this.cfg, parts[1], body.enabled) });
+					} catch (e) {
+						if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+						throw new HttpError(400, errText(e));
+					}
+				}
+				throw new HttpError(405, "method not allowed");
+			}
+
+			if (method === "DELETE") {
+				if (parts[0] === "catalogs" && parts.length === 2) {
+					try {
+						return send(200, removeCatalog(this.cfg, parts[1]));
+					} catch (e) {
+						if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+						throw new HttpError(400, errText(e));
+					}
+				}
+				throw new HttpError(405, "method not allowed");
 			}
 
 			if (method !== "POST") throw new HttpError(405, "method not allowed");
@@ -1087,6 +1115,78 @@ export class HttpServer {
 				}
 				const made = await this.manager.addAgent(spec);
 				return send(200, { id: made.id, workspace: made.workspace });
+			}
+			// Decentralized Git/local agent & plugin catalogs.
+			if (url.pathname === "/catalogs") {
+				if (typeof body.source !== "string" || !body.source.trim()) throw new HttpError(400, "source required");
+				if (body.id !== undefined && typeof body.id !== "string") throw new HttpError(400, "id must be a string");
+				if (body.name !== undefined && typeof body.name !== "string") throw new HttpError(400, "name must be a string");
+				if (body.enabled !== undefined && typeof body.enabled !== "boolean") throw new HttpError(400, "enabled must be a boolean");
+				if (body.refresh !== undefined && typeof body.refresh !== "boolean") throw new HttpError(400, "refresh must be a boolean");
+				try {
+					const catalog = await addCatalog(this.cfg, {
+						...(typeof body.id === "string" && body.id.trim() ? { id: body.id.trim() } : {}),
+						...(typeof body.name === "string" && body.name.trim() ? { name: body.name.trim() } : {}),
+						source: body.source.trim(),
+						...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+						refresh: body.refresh === true,
+					});
+					return send(200, { catalog });
+				} catch (e) {
+					throw new HttpError(400, errText(e));
+				}
+			}
+			if (parts[0] === "catalogs" && parts[2] === "enabled" && parts.length === 3) {
+				if (typeof body.enabled !== "boolean") throw new HttpError(400, "enabled (boolean) required");
+				try {
+					return send(200, { catalog: setCatalogEnabled(this.cfg, parts[1], body.enabled) });
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
+			}
+			if (parts[0] === "catalogs" && parts[2] === "remove" && parts.length === 3) {
+				try {
+					return send(200, removeCatalog(this.cfg, parts[1]));
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
+			}
+			if (parts[0] === "catalogs" && parts[2] === "refresh" && parts.length === 3) {
+				try {
+					return send(200, { catalog: await refreshCatalog(this.cfg, parts[1]) });
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
+			}
+			if (parts[0] === "catalogs" && parts[2] === "install" && parts.length === 3) {
+				if (typeof body.plugin !== "string" || !body.plugin.trim()) throw new HttpError(400, "plugin required");
+				if (body.mode !== undefined && body.mode !== "agent" && body.mode !== "attach") {
+					throw new HttpError(400, 'mode must be "agent" or "attach"');
+				}
+				if (body.id !== undefined && typeof body.id !== "string") throw new HttpError(400, "id must be a string");
+				if (body.agentId !== undefined && typeof body.agentId !== "string") throw new HttpError(400, "agentId must be a string");
+				if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") throw new HttpError(400, "dryRun must be a boolean");
+				if (body.env !== undefined && (!body.env || typeof body.env !== "object" || Array.isArray(body.env) || Object.values(body.env).some((v: unknown) => typeof v !== "string"))) {
+					throw new HttpError(400, "env must be an object of string values");
+				}
+				const dryRun = body.dryRun === true;
+				const env = !dryRun && body.env ? (body.env as Record<string, string>) : undefined;
+				try {
+					const installed = await this.manager.installCatalogPlugin(parts[1], body.plugin.trim(), {
+						...(body.mode ? { mode: body.mode } : {}),
+						...(typeof body.id === "string" && body.id.trim() ? { id: body.id.trim() } : {}),
+						...(typeof body.agentId === "string" && body.agentId.trim() ? { agentId: body.agentId.trim() } : {}),
+						dryRun,
+						...(env ? { env } : {}),
+					});
+					return send(200, installed);
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
 			}
 			// Import an Agent Plugins 1.1.0 bundle (preview when dryRun: true, live-reloaded agent when false).
 			if (url.pathname === "/agents/import") {

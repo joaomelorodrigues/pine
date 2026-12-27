@@ -533,6 +533,26 @@ export interface A2AConfig {
 	tools: string[];
 }
 
+export interface CatalogSourceConfig {
+	id: string;
+	name: string;
+	source: string;
+	builtin?: boolean;
+	enabled: boolean;
+}
+
+export const CATALOG_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+export const DEFAULT_CATALOGS: readonly CatalogSourceConfig[] = [
+	{
+		id: "pmndre",
+		name: "Pine Official Agents",
+		source: "https://github.com/pmndre/pine-agents.git",
+		builtin: true,
+		enabled: true,
+	},
+];
+
 export interface PineConfig {
 	home: string;
 	dataDir: string;
@@ -650,6 +670,8 @@ export interface PineConfig {
 	subscribe: SubscriptionConfig[];
 	extensions: string[];
 	skills: string[];
+	/** Decentralized Git/local agent & plugin catalogs (`pine.json`: `catalogs`). */
+	catalogs: CatalogSourceConfig[];
 	routes: RouteConfig[];
 	schedules: ScheduleConfig[];
 	http?: { host: string; port: number; token?: string; hooks: Record<string, HookConfig> };
@@ -1054,6 +1076,59 @@ const positiveAmount = (v: unknown): number | undefined => {
 	return n !== undefined && n > 0 ? n : undefined;
 };
 
+const loadCatalogs = (raw: unknown, problems: string[]): CatalogSourceConfig[] => {
+	if (raw === undefined) return DEFAULT_CATALOGS.map((c) => ({ ...c }));
+	if (!Array.isArray(raw)) {
+		problems.push('pine.json: catalogs must be a list of catalog entries (e.g. [{ "id": "pmndre", "name": "Pine Official Agents", "source": "https://github.com/pmndre/pine-agents.git", "enabled": true }])');
+		return [];
+	}
+	const seen = new Set<string>();
+	const out: CatalogSourceConfig[] = [];
+	for (let i = 0; i < raw.length; i++) {
+		const entry = raw[i];
+		if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+			problems.push(`pine.json: catalogs[${i}] must be an object`);
+			continue;
+		}
+		const obj = entry as Record<string, unknown>;
+		const id = typeof obj.id === "string" ? obj.id.trim() : "";
+		if (!id || !CATALOG_ID_RE.test(id) || Object.hasOwn(Object.prototype, id)) {
+			problems.push(`pine.json: catalogs[${i}].id must be lowercase letters, digits, "-" and "_" (got ${JSON.stringify(obj.id)})`);
+			continue;
+		}
+		if (seen.has(id)) {
+			problems.push(`pine.json: duplicate catalog id "${id}"`);
+			continue;
+		}
+		const source = typeof obj.source === "string" ? obj.source.trim() : "";
+		if (!source || source.startsWith("-") || /[\u0000-\u001f]/.test(source) || source.startsWith("ext::")) {
+			problems.push(`pine.json: catalogs.${id}.source must be a valid local path or git URL`);
+			continue;
+		}
+		if (obj.name !== undefined && (typeof obj.name !== "string" || !obj.name.trim())) {
+			problems.push(`pine.json: catalogs.${id}.name must be a non-empty string`);
+			continue;
+		}
+		if (obj.enabled !== undefined && typeof obj.enabled !== "boolean") {
+			problems.push(`pine.json: catalogs.${id}.enabled must be true or false`);
+			continue;
+		}
+		if (obj.builtin !== undefined && typeof obj.builtin !== "boolean") {
+			problems.push(`pine.json: catalogs.${id}.builtin must be true or false`);
+			continue;
+		}
+		seen.add(id);
+		out.push({
+			id,
+			name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : id,
+			source,
+			...(obj.builtin === true ? { builtin: true } : {}),
+			enabled: obj.enabled !== false,
+		});
+	}
+	return out;
+};
+
 /** Read `<home>/pine.json`, `<home>/.env` and every `<home>/agents/<id>/agent.json`. Throws ConfigError. */
 export function loadConfig(home = defaultHome()): PineConfig {
 	const problems: string[] = [];
@@ -1170,6 +1245,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		subscribe: loadSubscriptions(raw.subscribe, "pine.json: subscribe", problems),
 		extensions: paths(raw.extensions, home),
 		skills: paths(raw.skills, home),
+		catalogs: loadCatalogs(raw.catalogs, problems),
 		routes: loadRoutes(raw.routes, problems),
 		schedules: loadSchedules(raw.schedules, problems),
 		http: raw.http === false ? undefined : { host: raw.http?.host ?? "127.0.0.1", port: raw.http?.port ?? 7463, token: raw.http?.token, hooks: {} },

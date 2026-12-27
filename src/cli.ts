@@ -149,6 +149,19 @@ Agents (the main agent does the same when you ask it: create_agent, update_agent
   pine agent import <dir-or-git> [--id <id>] [--dry-run] [--json]
                                   import an Agent Plugins 1.1.0 bundle from a folder or git repository
 
+Catalogs
+  pine catalog list [--json]      configured agent/plugin catalogs and cached entries
+  pine catalog add <source> [--id <id>] [--name <name>] [--refresh] [--json]
+                                  add a Git or local directory catalog source
+  pine catalog remove <id> [--json]
+                                  remove a catalog (persists removal for built-in catalogs too)
+  pine catalog enable|disable <id> [--json]
+                                  enable or disable a configured catalog
+  pine catalog refresh [id] [--json]
+                                  fetch and inspect marketplace.json entries (one catalog or all enabled)
+  pine catalog install <catalog> <plugin> [--mode agent|attach] [--id <id>] [--agent <id>] [--dry-run] [--json]
+                                  install a catalog entry as a new agent or attach a plugin to an agent
+
 Agent Client Protocol (another vendor's agent program as the model, signed in with your plan)
   pine acp available [--any]      what the ACP Registry offers that pine runs (--any: every program it lists)
   pine acp add <id> [--any] [--scripts] [--local <path> [-- args...]]
@@ -232,7 +245,158 @@ function client(cfg: PineConfig) {
 		if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
 		return json;
 	};
-	return { base, token, get: (u: string, signal?: AbortSignal) => call("GET", u, undefined, signal), post: (u: string, b: unknown = {}) => call("POST", u, b) };
+	return {
+		base,
+		token,
+		get: (u: string, signal?: AbortSignal) => call("GET", u, undefined, signal),
+		post: (u: string, b: unknown = {}) => call("POST", u, b),
+		patch: (u: string, b: unknown = {}) => call("PATCH", u, b),
+		del: (u: string) => call("DELETE", u),
+	};
+}
+
+/** pine catalog list | add | remove | enable | disable | refresh | install */
+async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown) => void): Promise<void> {
+	const { addCatalog, installFromCatalog, listCatalogs, refreshCatalog, removeCatalog, setCatalogEnabled } = await import("./agent-catalog.ts");
+	const { flags, rest } = parseArgs(argv.filter((a, i, all) => !(a === "--home" || all[i - 1] === "--home")));
+	const sub = rest.shift() ?? "list";
+	const some = (list: string[]) => list.join(", ") || "none";
+	const daemon = async () => {
+		try {
+			const api = client(cfg);
+			if (!(await reachable(`${api.base}/health`, 5000))) return undefined;
+			await api.get("/status");
+			return api;
+		} catch {
+			return undefined;
+		}
+	};
+	switch (sub) {
+		case "list": {
+			const api = await daemon();
+			const catalogs = api ? ((await api.get("/catalogs")) as { catalogs: any[] }).catalogs : listCatalogs(cfg);
+			if (flags.json === true) return out({ catalogs });
+			if (!catalogs.length) return out("no catalogs configured. Add one with: pine catalog add <dir-or-git>");
+			for (const c of catalogs) {
+				const badges = [c.builtin ? "builtin" : undefined, c.enabled ? undefined : "disabled", c.commit ? c.commit.slice(0, 7) : undefined].filter(Boolean);
+				out(`${c.id}  ${c.name}${badges.length ? `  [${badges.join(", ")}]` : ""}`);
+				out(`    source: ${c.source}${c.refreshedAt ? ` · refreshed ${c.refreshedAt}` : " · not refreshed yet"}`);
+				if (c.error) out(`    error: ${c.error}`);
+				if (c.entries?.length) {
+					for (const e of c.entries) {
+						out(`    - ${e.name}${e.version ? `@${e.version}` : ""} (${e.kind})${e.description ? ` — ${e.description}` : ""}${e.error ? ` [invalid: ${e.error}]` : ""}`);
+					}
+				}
+			}
+			return;
+		}
+		case "add": {
+			const source = rest[0];
+			if (!source) throw new Error("usage: pine catalog add <dir-or-git> [--id <id>] [--name <name>] [--refresh] [--json]");
+			if (flags.id === true) throw new Error("--id takes a catalog id");
+			if (flags.name === true) throw new Error("--name takes a display name");
+			const payload = {
+				source,
+				...(typeof flags.id === "string" ? { id: flags.id } : {}),
+				...(typeof flags.name === "string" ? { name: flags.name } : {}),
+				refresh: flags.refresh === true,
+			};
+			const api = await daemon();
+			const catalog = api ? ((await api.post("/catalogs", payload)) as { catalog: any }).catalog : await addCatalog(cfg, payload);
+			if (flags.json === true) return out({ catalog });
+			return out(
+				`Added catalog "${catalog.id}" (${catalog.source})${catalog.refreshedAt ? ` — ${catalog.entries?.length ?? 0} entries` : ""}.${catalog.error ? ` Refresh error: ${catalog.error}` : ""}`,
+			);
+		}
+		case "remove": {
+			const id = rest[0];
+			if (!id) throw new Error("usage: pine catalog remove <id> [--json]");
+			const api = await daemon();
+			const res = api ? await api.del(`/catalogs/${encodeURIComponent(id)}`) : removeCatalog(cfg, id);
+			if (flags.json === true) return out(res);
+			return out(`Removed catalog "${id}".`);
+		}
+		case "enable":
+		case "disable": {
+			const id = rest[0];
+			if (!id) throw new Error(`usage: pine catalog ${sub} <id> [--json]`);
+			const enabled = sub === "enable";
+			const api = await daemon();
+			const catalog = api ? ((await api.patch(`/catalogs/${encodeURIComponent(id)}`, { enabled })) as { catalog: any }).catalog : setCatalogEnabled(cfg, id, enabled);
+			if (flags.json === true) return out({ catalog });
+			return out(`${enabled ? "Enabled" : "Disabled"} catalog "${catalog.id}".`);
+		}
+		case "refresh": {
+			const id = rest[0];
+			const api = await daemon();
+			if (id) {
+				const catalog = api ? ((await api.post(`/catalogs/${encodeURIComponent(id)}/refresh`, {})) as { catalog: any }).catalog : await refreshCatalog(cfg, id);
+				if (flags.json === true) return out({ catalog });
+				return out(`Refreshed catalog "${catalog.id}" (${catalog.entries?.length ?? 0} entries${catalog.commit ? `, commit ${catalog.commit.slice(0, 7)}` : ""}).`);
+			}
+			const all = api ? ((await api.get("/catalogs")) as { catalogs: any[] }).catalogs : listCatalogs(cfg);
+			const targets = all.filter((c) => c.enabled);
+			const refreshed: any[] = [];
+			for (const c of targets) {
+				const res = api ? ((await api.post(`/catalogs/${encodeURIComponent(c.id)}/refresh`, {})) as { catalog: any }).catalog : await refreshCatalog(cfg, c.id);
+				refreshed.push(res);
+			}
+			if (flags.json === true) return out({ catalogs: refreshed });
+			if (!refreshed.length) return out("no enabled catalogs to refresh");
+			for (const c of refreshed) {
+				out(`Refreshed catalog "${c.id}" (${c.entries?.length ?? 0} entries${c.commit ? `, commit ${c.commit.slice(0, 7)}` : ""}).`);
+			}
+			return;
+		}
+		case "install": {
+			let catalogId = rest[0];
+			let pluginName = rest[1];
+			if (catalogId && !pluginName && catalogId.includes("/")) {
+				const idx = catalogId.indexOf("/");
+				pluginName = catalogId.slice(idx + 1);
+				catalogId = catalogId.slice(0, idx);
+			}
+			const usage = "usage: pine catalog install <catalog> <plugin> [--mode agent|attach] [--id <id>] [--agent <id>] [--dry-run] [--json]";
+			if (!catalogId || !pluginName) throw new Error(usage);
+			if (flags.mode !== undefined && flags.mode !== "agent" && flags.mode !== "attach") {
+				throw new Error('--mode must be "agent" or "attach"');
+			}
+			if (flags.id === true) throw new Error("--id takes an agent id");
+			if (flags.agent === true) throw new Error("--agent takes an existing agent id");
+			const payload = {
+				plugin: pluginName,
+				...(typeof flags.mode === "string" ? { mode: flags.mode as "agent" | "attach" } : {}),
+				...(typeof flags.id === "string" ? { id: flags.id } : {}),
+				...(typeof flags.agent === "string" ? { agentId: flags.agent } : {}),
+				dryRun: flags["dry-run"] === true,
+			};
+			const api = await daemon();
+			const installed = api
+				? ((await api.post(`/catalogs/${encodeURIComponent(catalogId)}/install`, payload)) as any)
+				: await installFromCatalog(cfg, catalogId, pluginName, payload);
+			if (flags.json === true) return out(installed);
+			if (installed.mode === "agent") {
+				const r = installed.result;
+				return out(
+					[
+						`${r.dryRun ? "Dry run: would import" : "Installed"} agent ${r.id} from ${catalogId}/${pluginName} (workspace: ${r.workspace}).`,
+						`  skills: ${some(r.skills)} · MCP servers: ${some(r.mcpServers)}`,
+						...(r.missingEnv?.length ? [`  missing .env keys: ${r.missingEnv.join(", ")}`] : []),
+					].join("\n"),
+				);
+			}
+			const r = installed.result;
+			return out(
+				[
+					`${r.dryRun ? "Dry run: would attach" : "Attached"} plugin ${r.plugin} from ${catalogId} to agent ${r.agentId}.`,
+					`  skills: ${some(r.skills)} · MCP servers: ${some(r.mcpServers)}`,
+					...(r.missingEnv?.length ? [`  missing .env keys: ${r.missingEnv.join(", ")}`] : []),
+				].join("\n"),
+			);
+		}
+		default:
+			throw new Error("usage: pine catalog list | add <source> [--id <id>] [--name <name>] [--refresh] | remove <id> | enable|disable <id> | refresh [id] | install <catalog> <plugin> [--mode agent|attach] [--id <id>] [--agent <id>] [--dry-run]");
+	}
 }
 
 const when = (ts: number) => new Date(ts).toLocaleString("sv-SE");
@@ -859,6 +1023,7 @@ async function main(): Promise<void> {
 	if (cmd === "acp") return acpCommand(cfg, rest, flags, out);
 	if (cmd === "mcp") return mcpCommand(cfg, process.argv.slice(process.argv.indexOf("mcp") + 1), out);
 	if (cmd === "agent") return agentCommand(cfg, process.argv.slice(process.argv.indexOf("agent") + 1), out);
+	if (cmd === "catalog") return catalogCommand(cfg, process.argv.slice(process.argv.indexOf("catalog") + 1), out);
 
 	if (cmd === "model") {
 		const { addModelServer, checkServerName, listModelServers, lookAt, modelKeyName, removeModelServer, serverUrl, setDefaultLimits } = await import("./models.ts");

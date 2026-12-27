@@ -134,15 +134,29 @@ export function Disclosure({ title, about, badge, defaultOpen = false, openWhen 
 	);
 }
 
-/** In narrow panes the section picker already names the page. Keep each tab whole. */
+/** In narrow panes the section picker already names the page. Keep each tab whole on one horizontally scrollable row. */
 export function PageTabs({ tabs, value, onChange, children, heading }: Navigation & { children: ReactNode; heading?: ReactNode }) {
 	return (
 		<Tabs value={value} onValueChange={(v) => v && onChange(v)} className="min-w-0 gap-4.5">
-			<header className={cn("flex flex-wrap items-center justify-between gap-x-4 border-b", heading ? "min-h-12 @3xl/settings:min-h-15.5" : "pb-1.5")}>
-				{heading ? <div className="sr-only @3xl/settings:not-sr-only">{heading}</div> : null}
-				<TabsList variant="line" className={cn("flex max-w-full flex-wrap justify-start gap-y-2 px-0 group-data-horizontal/tabs:h-auto", heading && "@3xl/settings:gap-x-1 @3xl/settings:py-0")}>
+			<header className={cn("flex min-w-0 items-center justify-between gap-x-4 border-b", heading ? "min-h-12 @3xl/settings:min-h-15.5" : "pb-0")}>
+				{heading ? <div className="sr-only @3xl/settings:not-sr-only @3xl/settings:shrink-0">{heading}</div> : null}
+				<TabsList
+					variant="line"
+					className={cn(
+						"flex min-w-0 max-w-full flex-nowrap justify-start overflow-x-auto px-0 pt-[3px] pb-1.5 group-data-horizontal/tabs:h-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+						heading && "@3xl/settings:gap-x-1 @3xl/settings:py-1.5",
+					)}
+				>
 					{tabs.map((t) => (
-						<TabsTrigger key={t.id} value={t.id} data-settings-tab={t.id} className={cn("h-[25px] flex-none @max-sm/settings:px-1", heading && "@3xl/settings:h-7 @3xl/settings:px-2 @3xl/settings:before:absolute @3xl/settings:before:inset-x-0 @3xl/settings:before:-inset-y-[17px]")}>
+						<TabsTrigger
+							key={t.id}
+							value={t.id}
+							data-settings-tab={t.id}
+							className={cn(
+								"h-[25px] shrink-0 flex-none @max-sm/settings:px-1.5",
+								heading && "@3xl/settings:h-7 @3xl/settings:px-2 @3xl/settings:before:absolute @3xl/settings:before:inset-x-0 @3xl/settings:before:-inset-y-[17px]",
+							)}
+						>
 							{t.label}
 							{t.count !== undefined && t.count > 0 ? <Badge variant="secondary" className="h-4 px-1.5 text-xs tabular-nums">{t.count}</Badge> : null}
 							{t.dirty ? <span aria-label="unsaved changes" className="size-1.5 rounded-full bg-primary" /> : null}
