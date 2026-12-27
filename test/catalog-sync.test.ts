@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { classify } from "../src/actions.ts";
-import { AGENT_PLUGIN_SCHEMA, PINE_EXTENSION_KEY, rewriteRouteAgentId, validateAgentBundle } from "../src/agent-bundle.ts";
+import { AGENT_PLUGIN_SCHEMA, DISABLED_IMPORTS_FILE, PINE_EXTENSION_KEY, relocateCatalogFilesOnRename, rewriteRouteAgentId, validateAgentBundle } from "../src/agent-bundle.ts";
 import { addCatalog, installFromCatalog } from "../src/agent-catalog.ts";
 import { inspectCatalogSync, stageUpstreamBundle } from "../src/catalog-sync.ts";
 import { loadConfig } from "../src/config.ts";
@@ -60,7 +60,7 @@ function makeLocalCatalogFixture(): { root: string; catalogDir: string; home: st
 	);
 	writeFile(path.join(catalogDir, "agents", "scout", PINE_EXTENSION_KEY, "AGENTS.md"), "# Scout\n\nWorkspace: ${PINE_WORKSPACE}\n");
 	writeFile(path.join(catalogDir, "agents", "scout", PINE_EXTENSION_KEY, "SOUL.md"), "# Tone\n\nConcise.\n");
-	writeFile(path.join(catalogDir, "agents", "scout", PINE_EXTENSION_KEY, "files", "runbook.md"), "# Runbook\n");
+	writeFile(path.join(catalogDir, "agents", "scout", PINE_EXTENSION_KEY, "files", "runbook.md"), "# Runbook\n\nDir: ${PINE_WORKSPACE}\n");
 
 	fs.mkdirSync(path.join(home, "agents", "main", "workspace"), { recursive: true });
 	writeFile(path.join(home, "pine.json"), JSON.stringify({ main: "main", defaults: { model: "anthropic/claude-sonnet-4-6" }, catalogs: [] }, null, 2));
@@ -163,6 +163,64 @@ test("catalog-sync security: excludes private files, normalizes paths, blocks .e
 		await assert.rejects(() => stageUpstreamBundle(cfg, "scout", path.join(agent.workspace, "mem-stage"), { files: ["MEMORY.md"] }));
 		await assert.rejects(() => stageUpstreamBundle(cfg, "scout", path.join(agent.workspace, "env-stage"), { files: ["files/.env"] }));
 		await assert.rejects(() => stageUpstreamBundle(cfg, "scout", path.join(fx.home, "escaped-stage")));
+	} finally {
+		fx.cleanup();
+	}
+});
+
+test("catalog-sync security: relocateCatalogFilesOnRename updates origin-base/workspace/disabled routes without following symlinks or touching private files", async () => {
+	const fx = makeLocalCatalogFixture();
+	try {
+		const cfg = loadConfig(fx.home);
+		await addCatalog(cfg, { id: "tap", name: "Sec Tap", source: fx.catalogDir, refresh: true });
+		await installFromCatalog(cfg, "tap", "scout", { mode: "agent", id: "scout-new" });
+
+		const oldDir = path.join(fx.home, "agents", "scout-new");
+		const oldWs = path.join(oldDir, "workspace");
+		const newDir = path.join(fx.home, "agents", "scout");
+		const newWs = path.join(newDir, "workspace");
+
+		writeFile(
+			path.join(oldDir, DISABLED_IMPORTS_FILE),
+			JSON.stringify({
+				routes: [{ name: "cleanup", on: ["agent/scout-new/failed"], of: "scout-new", run: { agent: "scout-new", command: `rm -f ${oldWs}/lock` }, enabled: false }],
+				schedules: [{ name: "tick", every: "1h", task: `check ${oldWs}`, enabled: false }],
+			}),
+		);
+		writeFile(path.join(oldWs, "MEMORY.md"), `keep private reference ${oldWs}\n`);
+		writeFile(path.join(oldWs, ".env"), `OLD_PATH=${oldWs}\n`);
+		const outside = path.join(fx.root, "outside.txt");
+		writeFile(outside, `outside ${oldWs}\n`);
+		fs.symlinkSync(outside, path.join(oldDir, "origin-base", "files", "escape.md"));
+
+		fs.renameSync(oldDir, newDir);
+		relocateCatalogFilesOnRename(newDir, [oldWs], newWs, "scout-new", "scout");
+
+		assert.ok(fs.readFileSync(path.join(newWs, "AGENTS.md"), "utf8").includes(newWs));
+		assert.ok(!fs.readFileSync(path.join(newWs, "AGENTS.md"), "utf8").includes(oldWs));
+		assert.ok(fs.readFileSync(path.join(newDir, "origin-base", "AGENTS.md"), "utf8").includes(newWs));
+		assert.ok(fs.readFileSync(path.join(newWs, "runbook.md"), "utf8").includes(newWs));
+		assert.ok(fs.readFileSync(path.join(newDir, "origin-base", "files", "runbook.md"), "utf8").includes(newWs));
+
+		// Private files and external symlink target must never be modified.
+		assert.equal(fs.readFileSync(path.join(newWs, "MEMORY.md"), "utf8"), `keep private reference ${oldWs}\n`);
+		assert.equal(fs.readFileSync(path.join(newWs, ".env"), "utf8"), `OLD_PATH=${oldWs}\n`);
+		assert.equal(fs.readFileSync(outside, "utf8"), `outside ${oldWs}\n`);
+
+		const disabled = JSON.parse(fs.readFileSync(path.join(newDir, DISABLED_IMPORTS_FILE), "utf8"));
+		assert.deepEqual(disabled.routes[0].on, ["agent/scout/failed"]);
+		assert.equal(disabled.routes[0].run.agent, "scout");
+		assert.equal(disabled.routes[0].run.command, `rm -f ${newWs}/lock`);
+		assert.equal(disabled.schedules[0].task, `check ${newWs}`);
+
+		// Reloaded renamed agent has zero spurious upstream/tracked diffs on AGENTS.md.
+		fs.unlinkSync(path.join(newDir, "origin-base", "files", "escape.md"));
+		const reloaded = loadConfig(fx.home);
+		const sync = await inspectCatalogSync(reloaded, "scout", { refresh: false });
+		assert.equal(sync.upToDate, true);
+		assert.equal(sync.hasUpstreamChanges, false);
+		assert.equal(sync.files.find((f) => f.path === "AGENTS.md")?.state, "unchanged");
+		assert.equal(sync.files.find((f) => f.path === "files/runbook.md")?.state, "unchanged");
 	} finally {
 		fx.cleanup();
 	}

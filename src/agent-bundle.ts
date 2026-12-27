@@ -1412,6 +1412,115 @@ export function rewriteRouteAgentId(route: Record<string, unknown>, fromId: stri
 }
 
 /**
+ * Relocate catalog provenance files after an agent directory is renamed (`fromId` -> `toId`):
+ * - Rewrites expanded `${PINE_WORKSPACE}` paths inside `origin-base/` and the matching tracked
+ *   workspace files so `catalog_sync` does not report spurious `upstream-only` diffs.
+ * - Rewrites agent IDs and workspace paths inside `imported-disabled.json` if present.
+ * Never follows symlinks, never touches binary files, `MEMORY.md`, or `.env`.
+ */
+export function relocateCatalogFilesOnRename(
+	agentDir: string,
+	oldWorkspaces: string[],
+	newWorkspace: string,
+	fromId: string,
+	toId: string,
+): void {
+	const replacements = [...new Set(oldWorkspaces.filter((w) => Boolean(w) && w !== newWorkspace))].sort(
+		(a, b) => b.length - a.length,
+	);
+	const replaceWorkspace = (text: string): string => {
+		let next = text;
+		for (const oldWs of replacements) next = next.split(oldWs).join(newWorkspace);
+		return next;
+	};
+	const rewriteTextFile = (filePath: string, rootReal: string): void => {
+		if (!fs.existsSync(filePath)) return;
+		const st = fs.lstatSync(filePath);
+		if (st.isSymbolicLink() || !st.isFile()) return;
+		if (!isInside(rootReal, realish(filePath))) return;
+		const buf = fs.readFileSync(filePath);
+		if (isBinaryBuffer(buf)) return;
+		const before = buf.toString("utf8");
+		const after = replaceWorkspace(before);
+		if (after !== before) fs.writeFileSync(filePath, after, { mode: st.mode & 0o777 });
+	};
+
+	const agentReal = realish(agentDir);
+	const disabledFile = path.join(agentDir, DISABLED_IMPORTS_FILE);
+	if (fs.existsSync(disabledFile)) {
+		const st = fs.lstatSync(disabledFile);
+		if (!st.isSymbolicLink() && st.isFile() && isInside(agentReal, realish(disabledFile))) {
+			try {
+				const raw = JSON.parse(fs.readFileSync(disabledFile, "utf8")) as Record<string, unknown>;
+				if (isPlainObject(raw)) {
+					const updated: Record<string, unknown> = { ...raw };
+					if (Array.isArray(raw.routes)) {
+						updated.routes = raw.routes.map((r) =>
+							isPlainObject(r) ? mapStrings(rewriteRouteAgentId(r, fromId, toId), replaceWorkspace) : r,
+						);
+					}
+					if (Array.isArray(raw.schedules)) {
+						updated.schedules = raw.schedules.map((s) => (isPlainObject(s) ? mapStrings(s, replaceWorkspace) : s));
+					}
+					fs.writeFileSync(disabledFile, `${JSON.stringify(updated, null, 2)}\n`, { mode: st.mode & 0o777 });
+				}
+			} catch {
+				// Leave malformed JSON untouched.
+			}
+		}
+	}
+
+	if (replacements.length === 0) return;
+
+	const originBaseDir = path.join(agentDir, ORIGIN_BASE_DIR);
+	if (!fs.existsSync(originBaseDir) || fs.lstatSync(originBaseDir).isSymbolicLink() || !fs.statSync(originBaseDir).isDirectory()) {
+		return;
+	}
+	const originBaseReal = realish(originBaseDir);
+	const instructionFiles = ["AGENTS.md", "SOUL.md", "TOOLS.md"] as const;
+	for (const name of instructionFiles) {
+		rewriteTextFile(path.join(originBaseDir, name), originBaseReal);
+	}
+
+	const trackedRelFiles: string[] = [];
+	const baseFilesDir = path.join(originBaseDir, "files");
+	if (fs.existsSync(baseFilesDir) && !fs.lstatSync(baseFilesDir).isSymbolicLink() && fs.statSync(baseFilesDir).isDirectory()) {
+		const walkBase = (dir: string, relPrefix = "") => {
+			for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+				const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+				const full = path.join(dir, entry.name);
+				const st = fs.lstatSync(full);
+				if (st.isSymbolicLink() || !isInside(originBaseReal, realish(full))) continue;
+				if (st.isDirectory()) {
+					walkBase(full, rel);
+				} else if (st.isFile()) {
+					rewriteTextFile(full, originBaseReal);
+					trackedRelFiles.push(rel);
+				}
+			}
+		};
+		walkBase(baseFilesDir);
+	}
+
+	if (fs.existsSync(newWorkspace) && !fs.lstatSync(newWorkspace).isSymbolicLink() && fs.statSync(newWorkspace).isDirectory()) {
+		const wsReal = realish(newWorkspace);
+		for (const name of instructionFiles) {
+			rewriteTextFile(path.join(newWorkspace, name), wsReal);
+		}
+		for (const rel of trackedRelFiles) {
+			const baseName = path.basename(rel);
+			if (baseName === "MEMORY.md" || baseName === ".env" || baseName.startsWith(".env.")) continue;
+			try {
+				const target = resolveConfined(newWorkspace, rel, "files");
+				rewriteTextFile(target, wsReal);
+			} catch {
+				// Skip unsafe paths.
+			}
+		}
+	}
+}
+
+/**
  * Import an Agent Plugins 1.1.0 bundle from a local directory or git URL into a Pine home.
  * Validates the manifest and paths, installs skills so `loadedFor()` loads them, imports `mcp.json`,
  * keeps `sources`/`routes`/`schedules` disabled/paused by default, and reports missing `.env` keys.

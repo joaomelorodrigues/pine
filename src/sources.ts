@@ -1284,8 +1284,10 @@ export class SourceHost {
 		});
 		if (!agent && reader && dir) editJson(path.join(reader.dir, "agent.json"), revoke);
 		unsetEnv(this.cfg.home, [...names]);
-		if (agent) delete agent.sources[name];
-		else delete this.cfg.sources[name];
+		if (agent) {
+			delete agent.sources[name];
+			if (!Object.values(agent.sources).some((s) => !s.enabled)) this.clearPausedIfEmpty(agent.id);
+		} else delete this.cfg.sources[name];
 		if (reader && dir && !stillWatched(reader)) reader.sandbox.read = reader.sandbox.read.filter((x) => x !== dir);
 		this.log.info(`source ${name} removed ${agent ? `from ${agent.id}` : "for all agents"}`);
 		automationsChanged(this.bus);
