@@ -117,12 +117,12 @@ function AvatarDraft({ agent, onSave }: { agent: Look; onSave: (change: AvatarCh
 		<>
 			<div className="flex min-h-0 flex-col gap-4 overflow-y-auto sm:h-[32rem] sm:flex-row sm:overflow-hidden">
 				<div className="flex shrink-0 flex-col gap-4 sm:w-56 sm:overflow-y-auto">
-					<div className="flex justify-center rounded-xl bg-muted/50 py-6">
-						<AgentAvatar agent={next} size="lg" alive moving className="size-28 rounded-2xl *:rounded-2xl *:text-4xl after:rounded-2xl data-[size=lg]:size-28" />
+					<div className="flex justify-center rounded-xl bg-muted/50 py-3 sm:py-6">
+						<AgentAvatar agent={next} size="lg" alive moving className="size-20 rounded-2xl *:rounded-2xl *:text-4xl after:rounded-2xl data-[size=lg]:size-20 sm:size-28 sm:data-[size=lg]:size-28" />
 					</div>
 					<div className="flex flex-col gap-1.5">
 						<span aria-hidden className="text-xs font-medium text-muted-foreground">Style</span>
-						<ToggleGroup aria-label={`Style of ${name}`} className="grid w-full grid-cols-2 gap-1" value={drawn ? [material] : []} onValueChange={(v) => v[0] && pick({ material: v[0] })}>
+						<ToggleGroup aria-label={`Style of ${name}`} className="grid w-full grid-cols-4 gap-1 sm:grid-cols-2" value={drawn ? [material] : []} onValueChange={(v) => v[0] && pick({ material: v[0] })}>
 							{MATERIALS.map((m) => tile(m, m, { ...like, material: m }, { "data-material": m }))}
 						</ToggleGroup>
 					</div>

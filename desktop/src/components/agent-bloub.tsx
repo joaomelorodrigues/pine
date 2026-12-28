@@ -3,6 +3,7 @@ import { BloubBot } from "@meowsora/bloub-react";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { faceOf, type FaceMood } from "./agent-face.tsx";
 import { drawnShape } from "./bloub-shapes.ts";
+import { luminance } from "../theme.ts";
 
 /** How an avatar can be drawn: Bloub's finishes. The daemon knows the same names. */
 export const MATERIALS = ["flat", "plush", "sticker", "matrix"] as const;
@@ -38,6 +39,8 @@ export function AgentBloub({ id, main, shape, material, expression, color, mood 
 	// Where WebGL cannot draw it, the plain face.
 	if (failed) return fallback;
 	const drawn = bloubShapeOf(id, main, shape);
+	// A color as light as a light page, or as dark as a dark one, would not be seen: ink turns with the theme.
+	const lost = color !== undefined && (dark ? luminance(color) < 0.01 : luminance(color) > 0.8);
 	// A moving avatar is drawn every frame, about half a core for a list of them: they hold still but for the one
 	// under the pointer, one at work, and the one being picked.
 	const animated = !still && (moving || (alive === true && (over || mood === "working")));
@@ -46,7 +49,7 @@ export function AgentBloub({ id, main, shape, material, expression, color, mood 
 			<BloubBot
 				shape={drawnShape(drawn) ?? (drawn as ShapeId)}
 				// The main agent without a color of its own is in ink, any other in gray.
-				color={(color as `#${string}` | undefined) ?? (main ? "ink" : "gray")}
+				color={lost ? "ink" : ((color as `#${string}` | undefined) ?? (main ? "ink" : "gray"))}
 				theme={dark ? "dark" : "light"}
 				material={finish}
 				state={STATE[mood]}
