@@ -148,6 +148,7 @@ export async function runHeadless(opts: HeadlessRunOptions): Promise<HeadlessRun
 			folder: cwd,
 			trust: "owner",
 			unattended: true,
+			headless: true,
 			...(opts.model ? { model: opts.model } : {}),
 			...(opts.thinking ? { thinking: opts.thinking } : {}),
 		});
