@@ -47,13 +47,31 @@ export const LOCAL_ARD_MANIFEST_PATHS = [
 ] as const;
 
 export const MEDIA_AI_CATALOG = "application/ai-catalog+json";
+export const MEDIA_AI_REGISTRY = "application/ai-registry+json";
 export const MEDIA_AGENT_PLUGINS_ZIP = "application/agent-plugins+zip";
 export const MEDIA_A2A_AGENT_CARD = "application/a2a-agent-card+json";
 export const MEDIA_AGENT_CARD = "application/agent-card+json";
 export const MEDIA_MCP_SERVER_CARD = "application/mcp-server-card+json";
+export const MEDIA_MCP_SERVER_JSON = "application/mcp-server+json";
 export const MEDIA_AGENT_SKILLS_MD = "application/agent-skills+md";
+export const MEDIA_AI_SKILL_MD = "application/ai-skill+md";
+export const MEDIA_AI_SKILL = "application/ai-skill";
 export const MEDIA_AGENT_SKILLS_JSON = "application/agent-skills+json";
 export const MEDIA_AGENT_SKILLS_ZIP = "application/agent-skills+zip";
+
+export const MAX_ARD_SKILL_BYTES = 512 * 1024; // 512 KiB cap for single SKILL.md fetch
+
+export function isArdSkillMediaType(mediaType?: string): boolean {
+	return mediaType === MEDIA_AGENT_SKILLS_MD || mediaType === MEDIA_AI_SKILL_MD || mediaType === MEDIA_AI_SKILL;
+}
+
+export function isArdMcpMediaType(mediaType?: string): boolean {
+	return mediaType === MEDIA_MCP_SERVER_CARD || mediaType === MEDIA_MCP_SERVER_JSON;
+}
+
+export function isInstallableArdMediaType(mediaType?: string): boolean {
+	return mediaType === MEDIA_AGENT_PLUGINS_ZIP || isArdSkillMediaType(mediaType) || isArdMcpMediaType(mediaType);
+}
 
 const ABSOLUTE_URI_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:[^\s\u0000-\u001f]+$/;
 const MEDIA_TYPE_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,127}$/i;
@@ -83,6 +101,7 @@ export interface ParsedArdDocument {
 	host?: string;
 	entries: ArdEntry[];
 	nestedCatalogs: Array<{ identifier: string; url?: string; data?: Record<string, unknown> }>;
+	registryUrls: string[];
 	warnings: string[];
 }
 
@@ -101,6 +120,7 @@ export interface ResolvedArdCatalog {
 	specVersion?: string;
 	host?: string;
 	entries: ArdEntry[];
+	registryUrls?: string[];
 	warnings: string[];
 	truncated?: boolean;
 }
@@ -270,10 +290,20 @@ export function parseArdDocument(
 		throw new Error('ARD / AI Catalog document must contain an "entries" array');
 	}
 	const specVersion = typeof raw.specVersion === "string" && raw.specVersion.trim() ? raw.specVersion.trim().slice(0, 32) : undefined;
-	const host = typeof raw.host === "string" && raw.host.trim() ? raw.host.trim().slice(0, 253) : undefined;
+	const host =
+		typeof raw.host === "string" && raw.host.trim()
+			? raw.host.trim().slice(0, 253)
+			: isPlainObject(raw.host)
+				? typeof raw.host.displayName === "string" && raw.host.displayName.trim()
+					? raw.host.displayName.trim().slice(0, 253)
+					: typeof raw.host.identifier === "string" && raw.host.identifier.trim()
+						? raw.host.identifier.trim().slice(0, 253)
+						: undefined
+				: undefined;
 
 	const entries: ArdEntry[] = [];
 	const nestedCatalogs: ParsedArdDocument["nestedCatalogs"] = [];
+	const registryUrls: string[] = [];
 	const warnings: string[] = [];
 
 	for (let i = 0; i < raw.entries.length; i++) {
@@ -339,8 +369,10 @@ export function parseArdDocument(
 		const capabilities = stringList(item.capabilities, 32, 80);
 		const representativeQueries = stringList(item.representativeQueries, 10, 240);
 
-		const installable =
-			mediaType === MEDIA_AGENT_PLUGINS_ZIP && Boolean(validatedUrl);
+		const installable = isInstallableArdMediaType(mediaType) && Boolean(validatedUrl);
+		if (mediaType === MEDIA_AI_REGISTRY && validatedUrl && /^https:\/\//i.test(validatedUrl)) {
+			if (!registryUrls.includes(validatedUrl)) registryUrls.push(validatedUrl);
+		}
 
 		entries.push({
 			identifier,
@@ -358,7 +390,7 @@ export function parseArdDocument(
 		});
 	}
 
-	return { specVersion, host, entries, nestedCatalogs, warnings };
+	return { specVersion, host, entries, nestedCatalogs, registryUrls, warnings };
 }
 
 /**
@@ -399,7 +431,7 @@ export function parseArdLinkHeader(header: string | undefined, baseUrl: string):
  * Uses `publicOnlyAgent()` (`src/net.ts`), checks every redirect hop with `assertSafeArdUrl()`,
  * and enforces `MAX_ARD_DOC_BYTES` and `ARD_FETCH_TIMEOUT_MS`.
  */
-export async function fetchArdUrl(rawUrl: string): Promise<ArdFetchResult> {
+export async function fetchArdUrl(rawUrl: string, maxBytes = MAX_ARD_DOC_BYTES): Promise<ArdFetchResult> {
 	const dispatcher = publicOnlyAgent(ARD_FETCH_TIMEOUT_MS);
 	const signal = AbortSignal.timeout(ARD_FETCH_TIMEOUT_MS);
 	try {
@@ -410,7 +442,7 @@ export async function fetchArdUrl(rawUrl: string): Promise<ArdFetchResult> {
 				redirect: "manual",
 				signal,
 				headers: {
-					accept: "application/ai-catalog+json, application/ld+json, application/json;q=0.9, */*;q=0.1",
+					accept: "application/ai-catalog+json, application/ld+json, application/json;q=0.9, text/markdown;q=0.8, */*;q=0.1",
 					"user-agent": "pine",
 				},
 			});
@@ -426,9 +458,9 @@ export async function fetchArdUrl(rawUrl: string): Promise<ArdFetchResult> {
 				for await (const chunk of res.body) {
 					const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
 					total += buf.length;
-					if (total > MAX_ARD_DOC_BYTES) {
+					if (total > maxBytes) {
 						await res.body.cancel().catch(() => {});
-						throw new Error(`ARD document at ${current} exceeds ${MAX_ARD_DOC_BYTES} byte limit`);
+						throw new Error(`ARD document at ${current} exceeds ${maxBytes} byte limit`);
 					}
 					chunks.push(buf);
 				}
@@ -445,6 +477,217 @@ export async function fetchArdUrl(rawUrl: string): Promise<ArdFetchResult> {
 	} finally {
 		void dispatcher.close().catch(() => {});
 	}
+}
+
+/** SSRF-hardened HTTPS POST helper for ARD v1.0 dynamic registry `/search` endpoints. */
+export async function postArdJson(rawUrl: string, payload: unknown, maxBytes = MAX_ARD_DOC_BYTES): Promise<ArdFetchResult> {
+	const dispatcher = publicOnlyAgent(ARD_FETCH_TIMEOUT_MS);
+	const signal = AbortSignal.timeout(ARD_FETCH_TIMEOUT_MS);
+	const encoded = JSON.stringify(payload);
+	try {
+		let current = assertSafeArdUrl(rawUrl, "ARD registry URL");
+		for (let hop = 0; hop <= MAX_ARD_REDIRECTS; hop++) {
+			const res = await fetch(current, {
+				method: "POST",
+				dispatcher,
+				redirect: "manual",
+				signal,
+				headers: {
+					"content-type": "application/json",
+					accept: "application/json, application/ld+json;q=0.9, */*;q=0.1",
+					"user-agent": "pine",
+				},
+				body: encoded,
+			});
+			if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
+				await res.body?.cancel();
+				const next = new URL(res.headers.get("location")!, current).href;
+				current = assertSafeArdUrl(next, "ARD redirect target");
+				continue;
+			}
+			const chunks: Buffer[] = [];
+			let total = 0;
+			if (res.body) {
+				for await (const chunk of res.body) {
+					const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+					total += buf.length;
+					if (total > maxBytes) {
+						await res.body.cancel().catch(() => {});
+						throw new Error(`ARD registry response at ${current} exceeds ${maxBytes} byte limit`);
+					}
+					chunks.push(buf);
+				}
+			}
+			return {
+				status: res.status,
+				url: current,
+				body: Buffer.concat(chunks).toString("utf8"),
+				contentType: res.headers.get("content-type") ?? undefined,
+			};
+		}
+		throw new Error(`too many redirects posting to ARD registry ${rawUrl}`);
+	} finally {
+		void dispatcher.close().catch(() => {});
+	}
+}
+
+function parseRegistryEntryList(raw: unknown, baseUrl: string): { entries: ArdEntry[]; warnings: string[] } {
+	if (!isPlainObject(raw)) {
+		throw new Error("ARD registry response must be a JSON object");
+	}
+	const list = Array.isArray(raw.results)
+		? raw.results
+		: Array.isArray(raw.items)
+			? raw.items
+			: Array.isArray(raw.entries)
+				? raw.entries
+				: undefined;
+	if (!list) {
+		throw new Error('ARD registry response missing "results", "items", or "entries" array');
+	}
+	const parsed = parseArdDocument({ entries: list }, { baseUrl });
+	return { entries: parsed.entries, warnings: parsed.warnings };
+}
+
+/**
+ * Fetch an initial page of entries from an ARD v1.0 dynamic registry (`GET <base>/agents`).
+ * Prefers ARD §5.3.4 typed listings (`agent-skills+md` + `mcp-server-card+json`) so registries
+ * like Hugging Face Discover surface curated skills and real MCP-enabled Spaces instead of
+ * newly-created static HTML Spaces whose synthesized `SKILL.md` returns upstream HTTP 502;
+ * falls back to unfiltered `GET <base>/agents?pageSize=N` when a registry does not support
+ * typed filters.
+ */
+export async function fetchArdRegistryAgents(
+	registryUrl: string,
+	options: { pageSize?: number; fetcher?: ArdFetcher } = {},
+): Promise<{ entries: ArdEntry[]; warnings: string[] }> {
+	const safeBase = assertSafeArdUrl(registryUrl, "ARD registry URL").replace(/\/+$/, "");
+	const pageSize = Math.max(1, Math.min(100, Math.floor(options.pageSize ?? 50)));
+	const fetcher = options.fetcher ?? fetchArdUrl;
+
+	const fetchPage = async (url: string): Promise<{ entries: ArdEntry[]; warnings: string[] } | undefined> => {
+		const endpoint = assertSafeArdUrl(url, "ARD registry /agents URL");
+		const res = await fetcher(endpoint);
+		if (res.status < 200 || res.status >= 300) return undefined;
+		try {
+			return parseRegistryEntryList(JSON.parse(res.body), res.url);
+		} catch {
+			return undefined;
+		}
+	};
+
+	const byId = new Map<string, ArdEntry>();
+	const warnings: string[] = [];
+	const half = Math.max(10, Math.floor(pageSize / 2));
+
+	// Try ARD §5.3.4 typed filters first (curated skills + remote MCP server cards).
+	for (const mediaType of [MEDIA_AGENT_SKILLS_MD, MEDIA_MCP_SERVER_CARD]) {
+		const filtered = await fetchPage(
+			`${safeBase}/agents?filter=${encodeURIComponent(`type:${mediaType}`)}&pageSize=${half}`,
+		);
+		if (!filtered) continue;
+		// Only keep entries whose type actually matches the filter (some registries ignore unknown filter syntax).
+		const matched = filtered.entries.filter((e) => e.type.toLowerCase() === mediaType);
+		if (matched.length === 0) continue;
+		warnings.push(...filtered.warnings);
+		for (const entry of matched) {
+			if (!byId.has(entry.identifier)) byId.set(entry.identifier, entry);
+		}
+	}
+
+	if (byId.size > 0) {
+		return { entries: [...byId.values()].slice(0, pageSize), warnings };
+	}
+
+	// Fallback: unfiltered GET <base>/agents?pageSize=N
+	const endpoint = assertSafeArdUrl(`${safeBase}/agents?pageSize=${pageSize}`, "ARD registry /agents URL");
+	const res = await fetcher(endpoint);
+	if (res.status < 200 || res.status >= 300) {
+		throw new Error(`ARD registry ${safeBase}/agents returned HTTP ${res.status}`);
+	}
+	let json: unknown;
+	try {
+		json = JSON.parse(res.body);
+	} catch (e) {
+		throw new Error(`invalid JSON from ARD registry ${safeBase}/agents: ${errText(e)}`);
+	}
+	return parseRegistryEntryList(json, res.url);
+}
+
+/** Run a dynamic ARD v1.0 search query (`POST <base>/search`) against an advertised `application/ai-registry+json` endpoint. */
+export async function searchArdRegistry(
+	registryUrl: string,
+	queryText: string,
+	options: { pageSize?: number } = {},
+): Promise<{ entries: ArdEntry[]; warnings: string[] }> {
+	const q = queryText.trim();
+	if (!q) return { entries: [], warnings: [] };
+	const safeBase = assertSafeArdUrl(registryUrl, "ARD registry URL").replace(/\/+$/, "");
+	const endpoint = assertSafeArdUrl(`${safeBase}/search`, "ARD registry /search URL");
+	const pageSize = Math.max(1, Math.min(50, Math.floor(options.pageSize ?? 25)));
+	const res = await postArdJson(endpoint, { query: { text: q }, pageSize });
+	if (res.status < 200 || res.status >= 300) {
+		throw new Error(`ARD registry ${safeBase}/search returned HTTP ${res.status}`);
+	}
+	let json: unknown;
+	try {
+		json = JSON.parse(res.body);
+	} catch (e) {
+		throw new Error(`invalid JSON from ARD registry ${safeBase}/search: ${errText(e)}`);
+	}
+	return parseRegistryEntryList(json, res.url);
+}
+
+/**
+ * Convert a GitHub `blob` Markdown link (used by GitHub Agent Finder) into its raw HTTPS URL,
+ * otherwise return the validated HTTPS URL unchanged.
+ */
+export function resolveArdSkillFetchUrl(rawUrl: string): string {
+	const safe = assertSafeArdUrl(rawUrl, "ARD skill URL");
+	const u = new URL(safe);
+	if (u.hostname.toLowerCase() === "github.com") {
+		const m = /^\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/blob\/([^/]+)\/(.+\.md)$/i.exec(u.pathname);
+		if (m) {
+			return assertSafeArdUrl(`https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}/${m[4]}`, "ARD raw skill URL");
+		}
+	}
+	return safe;
+}
+
+/**
+ * Extract a validated remote HTTPS MCP endpoint from an MCP Server Card (`application/mcp-server-card+json`)
+ * or GitHub MCP Registry server document (`application/mcp-server+json`).
+ * Never extracts stdio `packages` / local commands (zero arbitrary command execution from external registries).
+ */
+export function extractRemoteMcpFromCard(rawCard: unknown): {
+	url: string;
+	name?: string;
+	description?: string;
+	version?: string;
+} {
+	if (!isPlainObject(rawCard)) throw new Error("MCP server card must be a JSON object");
+	const card = isPlainObject(rawCard.server) ? rawCard.server : rawCard;
+	const remotes = Array.isArray(card.remotes) ? card.remotes : [];
+	let pickedUrl: string | undefined;
+	for (const remote of remotes) {
+		if (!isPlainObject(remote) || typeof remote.url !== "string" || !remote.url.trim()) continue;
+		const rType = typeof remote.type === "string" ? remote.type.toLowerCase() : "";
+		if (rType && !["streamable-http", "sse", "http", "https"].includes(rType)) continue;
+		pickedUrl = assertSafeArdUrl(remote.url.trim(), "MCP remote endpoint");
+		break;
+	}
+	if (!pickedUrl && typeof card.endpoint === "string" && card.endpoint.trim()) {
+		pickedUrl = assertSafeArdUrl(card.endpoint.trim(), "MCP remote endpoint");
+	}
+	if (!pickedUrl) {
+		throw new Error("MCP server card has no remote HTTPS endpoint; open the link to inspect local setup instructions.");
+	}
+	return {
+		url: pickedUrl,
+		...(typeof card.name === "string" && card.name.trim() ? { name: card.name.trim() } : {}),
+		...(typeof card.description === "string" && card.description.trim() ? { description: card.description.trim() } : {}),
+		...(typeof card.version === "string" && card.version.trim() ? { version: card.version.trim() } : {}),
+	};
 }
 
 /**
@@ -467,22 +710,19 @@ export async function resolveRemoteArdCatalog(
 
 	const visited = new Set<string>();
 	const byIdentifier = new Map<string, ArdEntry>();
+	const registryUrls = new Set<string>();
 	const warnings: string[] = [];
 	let fetchCount = 0;
 	let truncated = false;
 	let specVersion: string | undefined;
 	let host: string | undefined;
 
-	const ingestParsed = async (parsed: ParsedArdDocument, depth: number, originUrl: string): Promise<void> => {
-		if (!specVersion && parsed.specVersion) specVersion = parsed.specVersion;
-		if (!host && parsed.host) host = parsed.host;
-		warnings.push(...parsed.warnings);
-
-		for (const entry of parsed.entries) {
+	const ingestEntries = (entries: ArdEntry[]): boolean => {
+		for (const entry of entries) {
 			if (byIdentifier.size >= MAX_ARD_ENTRIES && !byIdentifier.has(entry.identifier)) {
 				truncated = true;
 				warnings.push(`entry limit (${MAX_ARD_ENTRIES}) reached; remaining entries skipped`);
-				return;
+				return false;
 			}
 			// Reconcile duplicate identifiers across well-known aliases / nested docs (ARD §4.6 / §5.1).
 			const existing = byIdentifier.get(entry.identifier);
@@ -490,6 +730,16 @@ export async function resolveRemoteArdCatalog(
 				byIdentifier.set(entry.identifier, entry);
 			}
 		}
+		return true;
+	};
+
+	const ingestParsed = async (parsed: ParsedArdDocument, depth: number, originUrl: string): Promise<void> => {
+		if (!specVersion && parsed.specVersion) specVersion = parsed.specVersion;
+		if (!host && parsed.host) host = parsed.host;
+		for (const r of parsed.registryUrls) registryUrls.add(r);
+		warnings.push(...parsed.warnings);
+
+		if (!ingestEntries(parsed.entries)) return;
 
 		for (const nested of parsed.nestedCatalogs) {
 			if (depth >= MAX_ARD_NESTING_DEPTH) {
@@ -505,13 +755,22 @@ export async function resolveRemoteArdCatalog(
 					warnings.push(`nested inline catalog ${nested.identifier}: ${errText(e)}`);
 				}
 			} else if (nested.url) {
-				await ingestUrl(nested.url, depth + 1, false);
+				await ingestUrl(nested.url, depth + 1, true);
 			}
 		}
 	};
 
 	const ingestUrl = async (url: string, depth: number, optional: boolean): Promise<boolean> => {
-		const safe = assertSafeArdUrl(url, "ARD catalog URL");
+		let safe: string;
+		try {
+			safe = assertSafeArdUrl(url, "ARD catalog URL");
+		} catch (e) {
+			if (optional) {
+				warnings.push(`skipped unsafe nested catalog ${url}: ${errText(e)}`);
+				return false;
+			}
+			throw e;
+		}
 		if (visited.has(safe)) {
 			warnings.push(`cycle detected: skipping already-fetched catalog ${safe}`);
 			return false;
@@ -528,7 +787,10 @@ export async function resolveRemoteArdCatalog(
 		try {
 			res = await fetcher(safe);
 		} catch (e) {
-			if (optional) return false;
+			if (optional) {
+				warnings.push(`skipped ${safe}: ${errText(e)}`);
+				return false;
+			}
 			throw e;
 		}
 		if (res.status === 404 || res.status === 410) {
@@ -562,18 +824,44 @@ export async function resolveRemoteArdCatalog(
 			}
 			throw new Error(`invalid JSON in ARD catalog ${safe}: ${errText(e)}`);
 		}
-		const parsed = parseArdDocument(json, { baseUrl: res.url });
+		let parsed: ParsedArdDocument;
+		try {
+			parsed = parseArdDocument(json, { baseUrl: res.url });
+		} catch (e) {
+			if (optional) {
+				warnings.push(`${safe}: ${errText(e)}`);
+				return false;
+			}
+			throw e;
+		}
 		await ingestParsed(parsed, depth, res.url);
 		return true;
 	};
 
+	const expandRegistriesIfSparse = async (): Promise<void> => {
+		if (registryUrls.size === 0 || byIdentifier.size >= 20) return;
+		for (const regUrl of registryUrls) {
+			if (byIdentifier.size >= MAX_ARD_ENTRIES) break;
+			try {
+				const listed = await fetchArdRegistryAgents(regUrl, { pageSize: 50, fetcher });
+				warnings.push(...listed.warnings);
+				ingestEntries(listed.entries);
+			} catch (e) {
+				warnings.push(`registry ${regUrl}: ${errText(e)}`);
+			}
+		}
+	};
+
 	if (isDirectManifest) {
 		await ingestUrl(safeStart, 0, false);
+		await expandRegistriesIfSparse();
+		const regList = [...registryUrls];
 		return {
 			manifestPath: safeStart,
 			...(specVersion ? { specVersion } : {}),
 			...(host ? { host } : {}),
 			entries: [...byIdentifier.values()],
+			...(regList.length ? { registryUrls: regList } : {}),
 			warnings,
 			...(truncated ? { truncated } : {}),
 		};
@@ -591,11 +879,14 @@ export async function resolveRemoteArdCatalog(
 			`no ARD / AI Catalog document found at ${startUrl.origin} (checked ${ARD_WELL_KNOWN_PATHS.join(", ")})`,
 		);
 	}
+	await expandRegistriesIfSparse();
+	const regList = [...registryUrls];
 	return {
 		manifestPath: `${startUrl.origin}${wellKnownHits[0]}`,
 		...(specVersion ? { specVersion } : {}),
 		...(host ? { host } : {}),
 		entries: [...byIdentifier.values()],
+		...(regList.length ? { registryUrls: regList } : {}),
 		warnings,
 		...(truncated ? { truncated } : {}),
 	};

@@ -2115,17 +2115,24 @@ export function AgentExportTab({ agent }: { agent: { id: string } }) {
 	);
 }
 
-/** Import an Agent Plugins 1.0.0/1.1.0 bundle from a git URL or local folder inside Settings > Agents > Import. */
+/** Import an Agent Plugins 1.0.0/1.1.0 bundle from a git URL, local folder, or `.zip` archive inside Settings > Agents > Import. */
 export function ImportAgentTab({ imported }: { imported: (id: string) => void }) {
 	const [source, setSource] = useState("");
+	const [zipFile, setZipFile] = useState<{ name: string; base64: string }>();
 	const [id, setId] = useState("");
 	const [preview, setPreview] = useState<AgentImportResult>();
 	const [envValues, setEnvValues] = useState<Record<string, string>>({});
 	const [busy, setBusy] = useState(false);
 	const field = useId();
+	const zipInputRef = useRef<HTMLInputElement>(null);
 	const reset = () => {
 		setPreview(undefined);
 		setEnvValues({});
+	};
+	const clearZip = () => {
+		setZipFile(undefined);
+		if (zipInputRef.current) zipInputRef.current.value = "";
+		reset();
 	};
 	const work = async <T,>(what: () => Promise<T>) => {
 		setBusy(true);
@@ -2138,20 +2145,51 @@ export function ImportAgentTab({ imported }: { imported: (id: string) => void })
 	const pickFolder = async () => {
 		const dir = await store.chooseFolder("Choose an agent bundle folder");
 		if (dir) {
+			setZipFile(undefined);
+			if (zipInputRef.current) zipInputRef.current.value = "";
 			setSource(dir);
 			reset();
 		}
 	};
-	const look = async () => {
+	const requestPayload = (opts: { zip?: { name: string; base64: string }; src?: string; dryRun: boolean; env?: Record<string, string> }) => {
+		const targetId = id.trim() ? { id: id.trim() } : {};
+		const envPart = opts.env && Object.keys(opts.env).length ? { env: opts.env } : {};
+		if (opts.zip) {
+			return { zipBase64: opts.zip.base64, filename: opts.zip.name, ...targetId, dryRun: opts.dryRun, ...envPart };
+		}
+		return { source: (opts.src ?? source).trim(), ...targetId, dryRun: opts.dryRun, ...envPart };
+	};
+	const lookWith = async (zip?: { name: string; base64: string }, src?: string) => {
 		setEnvValues({});
-		const res = await work(() => api.importAgent({ source: source.trim(), ...(id.trim() ? { id: id.trim() } : {}), dryRun: true }));
+		const res = await work(() => api.importAgent(requestPayload({ zip, src, dryRun: true })));
 		setPreview(res || undefined);
+	};
+	const look = () => lookWith(zipFile, source);
+	const onPickZip = async (ev: React.ChangeEvent<HTMLInputElement>) => {
+		const file = ev.target.files?.[0];
+		if (!file) return;
+		if (file.size > 50 * 1024 * 1024) {
+			store.flash("Bundle archive exceeds 50 MiB limit.", "warn");
+			ev.target.value = "";
+			return;
+		}
+		const buf = await file.arrayBuffer();
+		const bytes = new Uint8Array(buf);
+		let bin = "";
+		for (let i = 0; i < bytes.length; i += 0x8000) {
+			bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+		}
+		const picked = { name: file.name, base64: btoa(bin) };
+		setSource("");
+		setZipFile(picked);
+		setPreview(undefined);
+		await lookWith(picked, "");
 	};
 	const doImport = async () => {
 		if (!preview) return;
 		const env = Object.fromEntries(Object.entries(envValues).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
 		setEnvValues({});
-		const done = await work(() => api.importAgent({ source: source.trim(), ...(id.trim() ? { id: id.trim() } : {}), dryRun: false, ...(Object.keys(env).length ? { env } : {}) }));
+		const done = await work(() => api.importAgent(requestPayload({ zip: zipFile, src: source, dryRun: false, env })));
 		if (!done) return;
 		store.agents = await store.askAgents().catch(() => store.agents);
 		void store.refreshConversations();
@@ -2161,38 +2199,49 @@ export function ImportAgentTab({ imported }: { imported: (id: string) => void })
 			store.flash(`Imported agent ${done.id}.`, "good");
 		}
 		setSource("");
+		setZipFile(undefined);
+		if (zipInputRef.current) zipInputRef.current.value = "";
 		setId("");
 		setPreview(undefined);
 		imported(done.id);
 	};
+	const hasInput = Boolean(zipFile || source.trim());
 	const automationsSummary = (r: AgentImportResult) => formatAutomationsSummary(r.automations ?? r.disabledItems);
 	const missingSet = new Set(preview?.missingEnv ?? []);
 	return (
 		<>
 			<Section
 				title="Import agent bundle"
-				about="Import a portable Agent Plugins 1.1.0 bundle from a git URL or local folder. Preview its contents and required environment variables before installing."
+				about="Import a portable Agent Plugins 1.1.0 bundle from a git URL, local folder, or .zip archive. Preview its contents and required environment variables before installing."
 				data-find="agent-import"
 			>
+				<input
+					ref={zipInputRef}
+					type="file"
+					accept=".zip,application/zip"
+					className="hidden"
+					data-action="import-zip-input"
+					onChange={(e) => void onPickZip(e)}
+				/>
 				<SettingsRows>
 					<Field orientation="responsive" data-disabled={busy || undefined}>
 						<FieldContent className="min-w-0">
 							<FieldLabel htmlFor={`${field}-source`}>Source</FieldLabel>
 							<FieldDescription>
-								Git URL (<span className="font-mono">https://…</span> or <span className="font-mono">git:…</span>) or local bundle folder.
+								Git URL (<span className="font-mono">https://…</span> or <span className="font-mono">git:…</span>), local bundle folder, or exported <span className="font-mono">.zip</span> archive.
 							</FieldDescription>
 						</FieldContent>
-						<div className="w-full shrink-0 @md/field-group:w-80">
-							{store.remote ? (
-								<Input
-									id={`${field}-source`}
-									className="font-mono"
-									disabled={busy}
-									value={source}
-									placeholder="https://github.com/owner/agent-bundle"
-									onChange={(e) => (setSource(e.target.value), reset())}
-									onKeyDown={(e) => e.key === "Enter" && source.trim() && !busy && void look()}
-								/>
+						<div className="flex w-full shrink-0 flex-col gap-2 @md/field-group:w-96">
+							{zipFile ? (
+								<div className="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm">
+									<span className="flex min-w-0 items-center gap-2 font-mono text-xs">
+										<FileArchiveIcon className="size-4 shrink-0 text-muted-foreground" />
+										<span className="truncate">{zipFile.name}</span>
+									</span>
+									<Button type="button" size="xs" variant="ghost" disabled={busy} onClick={clearZip} aria-label="Clear uploaded zip">
+										<XIcon className="size-3.5" />
+									</Button>
+								</div>
 							) : (
 								<InputGroup>
 									<InputGroupInput
@@ -2200,14 +2249,20 @@ export function ImportAgentTab({ imported }: { imported: (id: string) => void })
 										className="font-mono"
 										disabled={busy}
 										value={source}
-										placeholder="https://github.com/owner/agent-bundle"
+										placeholder="https://github.com/owner/agent-bundle or /path/to/bundle.zip"
 										onChange={(e) => (setSource(e.target.value), reset())}
 										onKeyDown={(e) => e.key === "Enter" && source.trim() && !busy && void look()}
 									/>
 									<InputGroupAddon align="inline-end">
-										<InputGroupButton disabled={busy} onClick={() => void pickFolder()}>
-											<FolderIcon data-icon="inline-start" />
-											Browse
+										{!store.remote ? (
+											<InputGroupButton disabled={busy} onClick={() => void pickFolder()}>
+												<FolderIcon data-icon="inline-start" />
+												Folder
+											</InputGroupButton>
+										) : null}
+										<InputGroupButton disabled={busy} data-action="import-upload-zip" onClick={() => zipInputRef.current?.click()}>
+											<UploadIcon data-icon="inline-start" />
+											.zip
 										</InputGroupButton>
 									</InputGroupAddon>
 								</InputGroup>
@@ -2229,7 +2284,7 @@ export function ImportAgentTab({ imported }: { imported: (id: string) => void })
 								value={id}
 								placeholder="pine-social"
 								onChange={(e) => (setId(e.target.value.toLowerCase()), reset())}
-								onKeyDown={(e) => e.key === "Enter" && source.trim() && !busy && void look()}
+								onKeyDown={(e) => e.key === "Enter" && hasInput && !busy && void look()}
 							/>
 						</div>
 					</Field>
@@ -2237,7 +2292,7 @@ export function ImportAgentTab({ imported }: { imported: (id: string) => void })
 						<span className="text-xs text-muted-foreground">
 							{preview ? "Preview loaded — nothing has been written yet." : "Runs a dry-run check first; no files are changed."}
 						</span>
-						<Button variant={preview ? "outline" : "default"} data-action="import-preview" disabled={busy || !source.trim()} onClick={() => void look()}>
+						<Button variant={preview ? "outline" : "default"} data-action="import-preview" disabled={busy || !hasInput} onClick={() => void look()}>
 							{busy && !preview ? <Spinner data-icon="inline-start" /> : null}
 							{busy && !preview ? "Previewing" : preview ? "Refresh preview" : "Preview bundle"}
 						</Button>

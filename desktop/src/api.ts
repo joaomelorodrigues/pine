@@ -640,6 +640,8 @@ export interface AgentImportResult {
 	missingEnv: string[];
 	automations: AgentImportAutomations;
 	disabledItems: AgentImportAutomations;
+	warnings?: string[];
+	ignoredComponents?: string[];
 	dryRun: boolean;
 }
 
@@ -842,6 +844,9 @@ export interface CatalogView {
 	commit?: string;
 	refreshedAt?: string;
 	error?: string;
+	warnings?: string[];
+	truncated?: boolean;
+	registryUrls?: string[];
 	entries: CatalogPluginEntry[];
 }
 
@@ -864,6 +869,8 @@ export interface CatalogAttachPluginResult {
 	mcpServers: string[];
 	requiredEnv: string[];
 	missingEnv: string[];
+	warnings?: string[];
+	ignoredComponents?: string[];
 	dryRun: boolean;
 }
 
@@ -1799,7 +1806,7 @@ export const api = {
 	agentDetail: (agent: string, brief = false) => get<AgentDetail>(`${a(agent)}/detail${brief ? "?brief=1" : ""}`),
 	// What it is for is the first paragraph of `instructions` (the daemon's `purposeOf`).
 	createAgent: (body: { id: string; instructions: string; model?: string; tools?: string[] }) => post<{ id: string; workspace: string }>("/agents", body),
-	importAgent: (body: { source: string; id?: string; dryRun?: boolean; env?: Record<string, string> }) => post<AgentImportResult>("/agents/import", body),
+	importAgent: (body: { source?: string; zipBase64?: string; filename?: string; id?: string; dryRun?: boolean; env?: Record<string, string> }) => post<AgentImportResult>("/agents/import", body),
 	catalogs: () => get<{ catalogs: CatalogView[] }>("/catalogs"),
 	addCatalog: (body: { source: string; id?: string; name?: string; enabled?: boolean; refresh?: boolean }) =>
 		post<{ catalog: CatalogView }>("/catalogs", body),
@@ -1809,6 +1816,8 @@ export const api = {
 		post<{ removed: true; id: string }>(`/catalogs/${e(id)}/remove`, {}),
 	refreshCatalog: (id: string) =>
 		post<{ catalog: CatalogView }>(`/catalogs/${e(id)}/refresh`, {}),
+	searchCatalog: (id: string, body: { query: string; pageSize?: number }) =>
+		post<{ entries: CatalogPluginEntry[]; warnings: string[] }>(`/catalogs/${e(id)}/search`, body),
 	installCatalogPlugin: (
 		id: string,
 		body: { plugin: string; mode?: CatalogInstallMode; id?: string; agentId?: string; dryRun?: boolean; env?: Record<string, string> },

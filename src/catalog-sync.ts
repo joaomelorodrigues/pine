@@ -24,11 +24,14 @@ import {
 	ORIGIN_FILE,
 	PINE_EXTENSION_KEY,
 	PINE_TEMPLATE_REL,
+	readBundleMcpJson,
+	readOrSynthesizePluginJson,
 	resolveConfined,
 	resolveImportText,
 	scanBundleForHardcodedSecrets,
 	scanTextForSecrets,
 	snapshotOriginBase,
+	stageValidatedSkills,
 	tryGitHead,
 	validateAgentBundle,
 	type ValidatedAgentBundle,
@@ -168,10 +171,13 @@ export function readAgentOrigin(agent: Pick<AgentConfig, "dir">): BundleProvenan
 	};
 }
 
-function readSnapFile(filePath: string): SnapFile {
-	const buf = fs.readFileSync(filePath);
+function bufSnap(buf: Buffer): SnapFile {
 	const binary = isBinaryBuffer(buf);
 	return binary ? { buf, binary: true } : { buf, binary: false, text: buf.toString("utf8") };
+}
+
+function readSnapFile(filePath: string): SnapFile {
+	return bufSnap(fs.readFileSync(filePath));
 }
 
 function textSnap(text: string): SnapFile {
@@ -254,10 +260,7 @@ function readUpstreamTree(bundleRoot: string, validated: ValidatedAgentBundle, w
 	const rootReal = realish(bundleRoot);
 	const resolveText = (t: string) => resolveImportText(t, workspace, home);
 
-	const pluginPath = resolveConfined(bundleRoot, "plugin.json", "plugin.json");
-	if (fs.existsSync(pluginPath) && fs.lstatSync(pluginPath).isFile()) {
-		out.set("plugin.json", readSnapFile(pluginPath));
-	}
+	out.set("plugin.json", bufSnap(readOrSynthesizePluginJson(bundleRoot, validated.manifest)));
 	for (const name of INSTRUCTION_FILES) {
 		const src = resolveConfined(bundleRoot, `${PINE_EXTENSION_KEY}/${name}`, name);
 		if (fs.existsSync(src) && fs.lstatSync(src).isFile()) {
@@ -269,14 +272,19 @@ function readUpstreamTree(bundleRoot: string, validated: ValidatedAgentBundle, w
 	if (fs.existsSync(tplSrc) && fs.lstatSync(tplSrc).isFile()) {
 		out.set("agent-template.json", readSnapFile(tplSrc));
 	}
-	const mcpSrc = resolveConfined(bundleRoot, "mcp.json", "mcp.json");
-	if (fs.existsSync(mcpSrc) && fs.lstatSync(mcpSrc).isFile()) {
-		out.set("mcp.json", readSnapFile(mcpSrc));
+	const mcpBytes = readBundleMcpJson(bundleRoot);
+	if (mcpBytes) {
+		out.set("mcp.json", bufSnap(mcpBytes));
 	}
 	const extraDir = resolveConfined(bundleRoot, `${PINE_EXTENSION_KEY}/files`, `${PINE_EXTENSION_KEY}/files`);
 	walkTreeToMap(extraDir, rootReal, "files/", out, resolveText);
-	const skillsDir = resolveConfined(bundleRoot, "skills", "skills");
-	walkTreeToMap(skillsDir, rootReal, "skills/", out);
+	const seenSkillSlugs = new Set<string>();
+	for (const sk of validated.skills) {
+		const slug = path.basename(sk.dir);
+		if (seenSkillSlugs.has(slug)) continue;
+		seenSkillSlugs.add(slug);
+		walkTreeToMap(sk.dir, rootReal, `skills/${slug}/`, out);
+	}
 	return out;
 }
 
@@ -700,40 +708,37 @@ export async function advanceCatalogBase(
 		scanBundleForHardcodedSecrets(resolved.bundleDir, resolved.validated);
 
 		let skillsUpdated = false;
-		if (options.syncSkills === true) {
-			const skillsSrc = resolveConfined(resolved.bundleDir, "skills", "skills");
-			if (fs.existsSync(skillsSrc) && fs.statSync(skillsSrc).isDirectory()) {
-				const pkgStageRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pine-sync-pkg-"));
-				const store = storeDir(cfg, agent);
-				const backupPkg = path.join(pkgStageRoot, "prev-pkg");
-				let existingPkgDir: string | undefined;
-				let uninstalledSource: string | undefined;
-				try {
-					const pkgStage = path.join(pkgStageRoot, resolved.validated.manifest.name);
-					fs.mkdirSync(pkgStage, { recursive: true, mode: 0o700 });
-					fs.copyFileSync(resolveConfined(resolved.bundleDir, "plugin.json", "plugin.json"), path.join(pkgStage, "plugin.json"));
-					copyDirRecursive(skillsSrc, path.join(pkgStage, "skills"));
-					const proposal = await propose(pkgStage);
-					const prevAt = path.resolve(store, proposal.source);
-					if (fs.existsSync(prevAt)) {
-						existingPkgDir = prevAt;
-						copyDirRecursive(prevAt, backupPkg);
-						await uninstall(cfg, proposal.source, agent).catch(() => undefined);
-						uninstalledSource = proposal.source;
-					}
-					await install(cfg, proposal, agent);
-					skillsUpdated = true;
-				} catch (e) {
-					if (uninstalledSource && existingPkgDir && fs.existsSync(backupPkg)) {
-						const restoreStage = path.join(pkgStageRoot, "restore", path.basename(existingPkgDir));
-						copyDirRecursive(backupPkg, restoreStage);
-						const restoreProposal = await propose(restoreStage).catch(() => undefined);
-						if (restoreProposal) await install(cfg, restoreProposal, agent).catch(() => undefined);
-					}
-					throw e;
-				} finally {
-					fs.rmSync(pkgStageRoot, { recursive: true, force: true });
+		if (options.syncSkills === true && resolved.validated.skills.length > 0) {
+			const pkgStageRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pine-sync-pkg-"));
+			const store = storeDir(cfg, agent);
+			const backupPkg = path.join(pkgStageRoot, "prev-pkg");
+			let existingPkgDir: string | undefined;
+			let uninstalledSource: string | undefined;
+			try {
+				const pkgStage = path.join(pkgStageRoot, resolved.validated.manifest.name);
+				fs.mkdirSync(pkgStage, { recursive: true, mode: 0o700 });
+				fs.writeFileSync(path.join(pkgStage, "plugin.json"), readOrSynthesizePluginJson(resolved.bundleDir, resolved.validated.manifest), { mode: 0o600 });
+				stageValidatedSkills(resolved.bundleDir, resolved.validated, path.join(pkgStage, "skills"));
+				const proposal = await propose(pkgStage);
+				const prevAt = path.resolve(store, proposal.source);
+				if (fs.existsSync(prevAt)) {
+					existingPkgDir = prevAt;
+					copyDirRecursive(prevAt, backupPkg);
+					await uninstall(cfg, proposal.source, agent).catch(() => undefined);
+					uninstalledSource = proposal.source;
 				}
+				await install(cfg, proposal, agent);
+				skillsUpdated = true;
+			} catch (e) {
+				if (uninstalledSource && existingPkgDir && fs.existsSync(backupPkg)) {
+					const restoreStage = path.join(pkgStageRoot, "restore", path.basename(existingPkgDir));
+					copyDirRecursive(backupPkg, restoreStage);
+					const restoreProposal = await propose(restoreStage).catch(() => undefined);
+					if (restoreProposal) await install(cfg, restoreProposal, agent).catch(() => undefined);
+				}
+				throw e;
+			} finally {
+				fs.rmSync(pkgStageRoot, { recursive: true, force: true });
 			}
 		}
 

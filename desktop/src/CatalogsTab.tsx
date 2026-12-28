@@ -105,9 +105,13 @@ function formatAutomationsSummary(a?: AgentImportAutomations): string {
 function ardMediaLabel(mediaType?: string): string | undefined {
 	if (!mediaType) return undefined;
 	if (mediaType === "application/a2a-agent-card+json" || mediaType === "application/agent-card+json") return "A2A Card";
-	if (mediaType === "application/mcp-server-card+json") return "MCP";
-	if (mediaType.startsWith("application/agent-skills")) return "Skill";
+	if (mediaType === "application/mcp-server-card+json" || mediaType === "application/mcp-server+json") return "MCP";
+	if (mediaType === "application/ai-registry+json") return "Registry";
+	if (mediaType.startsWith("application/agent-skills") || mediaType === "application/ai-skill+md" || mediaType === "application/ai-skill") return "Skill";
 	if (mediaType.startsWith("application/agent-plugins")) return "Plugin";
+	if (mediaType.includes("claude-plugin")) return "Claude plugin";
+	if (mediaType.includes("cursor-plugin")) return "Cursor plugin";
+	if (mediaType.includes("copilot-plugin")) return "Copilot plugin";
 	return mediaType.replace(/^application\//, "");
 }
 
@@ -167,6 +171,10 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 
 	const [query, setQuery] = useState("");
 	const [kindFilter, setKindFilter] = useState<KindFilter>("all");
+	const [visibleLimit, setVisibleLimit] = useState(50);
+	const [liveArdResults, setLiveArdResults] = useState<Array<{ catalog: CatalogView; entry: CatalogPluginEntry }>>([]);
+	const [liveArdSearching, setLiveArdSearching] = useState(false);
+	const liveSearchSeqRef = useRef(0);
 
 	const [installing, setInstalling] = useState<SelectedInstall>();
 	const [p2pInvoking, setP2PInvoking] = useState<P2PCatalogEntry>();
@@ -258,6 +266,54 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 
 	const enabledCatalogs = useMemo(() => (catalogs ?? []).filter((c) => c.enabled), [catalogs]);
 
+	const registryCatalogs = useMemo(
+		() => enabledCatalogs.filter((c) => (c.registryUrls?.length ?? 0) > 0),
+		[enabledCatalogs],
+	);
+
+	// Reset pagination when query or filter changes.
+	useEffect(() => {
+		setVisibleLimit(50);
+	}, [query, kindFilter]);
+
+	// Live ARD v1.0 registry search (`POST /search`) when enabled catalogs advertise `application/ai-registry+json`.
+	useEffect(() => {
+		const trimmed = query.trim();
+		if (trimmed.length < 2 || registryCatalogs.length === 0) {
+			setLiveArdResults([]);
+			setLiveArdSearching(false);
+			return;
+		}
+		const seq = ++liveSearchSeqRef.current;
+		const timer = window.setTimeout(() => {
+			setLiveArdSearching(true);
+			Promise.allSettled(
+				registryCatalogs.map((cat) =>
+					api.searchCatalog(cat.id, { query: trimmed, pageSize: 25 }).then((res) => ({
+						catalog: cat,
+						entries: res.entries,
+					})),
+				),
+			)
+				.then((settled) => {
+					if (seq !== liveSearchSeqRef.current) return;
+					const out: Array<{ catalog: CatalogView; entry: CatalogPluginEntry }> = [];
+					for (const item of settled) {
+						if (item.status !== "fulfilled") continue;
+						for (const entry of item.value.entries) {
+							out.push({ catalog: item.value.catalog, entry });
+						}
+					}
+					setLiveArdResults(out);
+					setLiveArdSearching(false);
+				})
+				.catch(() => {
+					if (seq === liveSearchSeqRef.current) setLiveArdSearching(false);
+				});
+		}, 350);
+		return () => window.clearTimeout(timer);
+	}, [query, registryCatalogs]);
+
 	const allEnabledEntries = useMemo(() => {
 		const out: Array<{ catalog: CatalogView; entry: CatalogPluginEntry }> = [];
 		for (const catalog of enabledCatalogs) {
@@ -270,7 +326,7 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 
 	const filteredEntries = useMemo(() => {
 		const needle = query.trim().toLowerCase();
-		return allEnabledEntries.filter(({ catalog, entry }) => {
+		const local = allEnabledEntries.filter(({ catalog, entry }) => {
 			if (kindFilter !== "all" && entry.kind !== kindFilter) return false;
 			if (!needle) return true;
 			const haystack = [
@@ -286,7 +342,18 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 				.toLowerCase();
 			return haystack.includes(needle);
 		});
-	}, [allEnabledEntries, kindFilter, query]);
+		if (!needle || liveArdResults.length === 0) return local;
+		const seen = new Set(local.map(({ catalog, entry }) => `${catalog.id}:${entry.identifier ?? entry.name}`));
+		const merged = [...local];
+		for (const hit of liveArdResults) {
+			if (kindFilter !== "all" && hit.entry.kind !== kindFilter) continue;
+			const key = `${hit.catalog.id}:${hit.entry.identifier ?? hit.entry.name}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			merged.push(hit);
+		}
+		return merged;
+	}, [allEnabledEntries, kindFilter, liveArdResults, query]);
 
 	const handleRefreshP2P = async () => {
 		setP2PRefreshing(true);
@@ -477,7 +544,7 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 						</Field>
 
 						<div className="flex flex-wrap items-center justify-between gap-2">
-							<span className="text-xs text-muted-foreground">Read-only marketplace.json scan — no code is executed.</span>
+							<span className="text-xs text-muted-foreground">Read-only scan — no code is executed until you review and confirm an install.</span>
 							<Button data-action="catalog-add-submit" disabled={addBusy || !addSource.trim()} onClick={() => void handleAdd()}>
 								{addBusy ? <Spinner data-icon="inline-start" /> : <PlusIcon data-icon="inline-start" />}
 								{addBusy ? "Adding…" : "Add & refresh"}
@@ -489,7 +556,7 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 
 			<Section
 				title="Catalog sources"
-				about="Git repositories and local folders read in read-only mode via marketplace.json."
+				about="Git repositories, local folders (marketplace.json), and federated ARD / AI Catalog sources read in read-only mode."
 				actions={
 					!adding ? (
 						<Button variant="outline" size="sm" data-action="catalog-add-open" onClick={() => setAdding(true)}>
@@ -548,6 +615,9 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 											<>
 												<span>{c.name}</span>
 												<Badge variant={c.builtin ? "secondary" : "outline"}>{c.builtin ? "Official" : "Third-party"}</Badge>
+												{c.format === "ard" ? <Badge variant="outline">ARD</Badge> : null}
+												{(c.registryUrls?.length ?? 0) > 0 ? <Badge variant="outline">Live search</Badge> : null}
+												{c.truncated ? <Badge variant="outline">Capped</Badge> : null}
 												{sha ? (
 													<Badge variant="outline" className="font-mono text-xs">
 														{sha}
@@ -560,6 +630,14 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 											<>
 												<span className="font-mono text-xs">{meta}</span>
 												{c.error ? <span className="mt-1 block text-xs text-destructive">{c.error}</span> : null}
+												{!c.error && c.warnings && c.warnings.length > 0 ? (
+													<span
+														className="mt-1 block truncate text-xs text-muted-foreground"
+														title={c.warnings.slice(0, 10).join("\n")}
+													>
+														{`${plural(c.warnings.length, "note")}: ${c.warnings[0]}`}
+													</span>
+												) : null}
 											</>
 										}
 										actions={
@@ -609,11 +687,11 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 				<div className="flex flex-wrap items-center gap-2 border-b px-3.5 py-2.5">
 					<InputGroup className="min-w-44 flex-1">
 						<InputGroupAddon align="inline-start">
-							<SearchIcon />
+							{liveArdSearching ? <Spinner /> : <SearchIcon />}
 						</InputGroupAddon>
 						<InputGroupInput
 							aria-label="Search catalogs"
-							placeholder="Search agents and plugins…"
+							placeholder={registryCatalogs.length > 0 ? "Search agents, plugins, and live ARD registries…" : "Search agents and plugins…"}
 							value={query}
 							onChange={(e) => setQuery(e.target.value)}
 						/>
@@ -690,69 +768,79 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 						</Button>
 					</Empty>
 				) : (
-					<ItemGroup className={FLUSH_LIST}>
-						{filteredEntries.map(({ catalog, entry }, idx) => (
-							<Fragment key={`${catalog.id}:${entry.name}`}>
-								{idx > 0 ? <ItemSeparator className="my-0" /> : null}
-								<SettingsItem
-									variant="default"
-									title={
-										<>
-											<span className="font-mono">{entry.name}</span>
-											<Badge variant={entry.kind === "agent" ? "secondary" : "outline"}>
-												{ardMediaLabel(entry.mediaType) ?? (entry.kind === "agent" ? "Pine agent" : "Plugin")}
-											</Badge>
-											{entry.sourceType === "ard" ? <Badge variant="outline">ARD</Badge> : null}
-											{entry.version ? (
-												<Badge variant="secondary" className="font-mono">
-													{`v${entry.version}`}
+					<>
+						<ItemGroup className={FLUSH_LIST}>
+							{filteredEntries.slice(0, visibleLimit).map(({ catalog, entry }, idx) => (
+								<Fragment key={`${catalog.id}:${entry.identifier ?? entry.name}`}>
+									{idx > 0 ? <ItemSeparator className="my-0" /> : null}
+									<SettingsItem
+										variant="default"
+										title={
+											<>
+												<span className="font-mono">{entry.name}</span>
+												<Badge variant={entry.kind === "agent" ? "secondary" : "outline"}>
+													{ardMediaLabel(entry.mediaType) ?? (entry.kind === "agent" ? "Pine agent" : "Plugin")}
 												</Badge>
-											) : null}
-											{entry.error ? <Badge variant="destructive">Invalid</Badge> : null}
-										</>
-									}
-									description={entry.error ? entry.error : entry.description || "No description provided."}
-									actions={
-										entry.installable === false ? (
-											(() => {
-												const safeHref = sanitizeA2AExternalHref(entry.source);
-												return safeHref ? (
-													<a
-														href={safeHref}
-														target="_blank"
-														rel="noopener noreferrer"
-														className={buttonVariants({ variant: "outline", size: "sm" })}
-													>
-														<ExternalLinkIcon data-icon="inline-start" />
-														Open
-													</a>
-												) : (
-													<Badge variant="outline">Discovery only</Badge>
-												);
-											})()
-										) : (
-											<Button
-												variant="outline"
-												size="sm"
-												disabled={Boolean(entry.error)}
-												data-action="catalog-install-open"
-												onClick={() => {
-													setCompleted(undefined);
-													setInstalling({ catalog, entry });
-												}}
-											>
-												Install…
-											</Button>
-										)
-									}
-								>
-									<ItemDescription className="truncate">
-										<span className="font-mono text-xs">{formatEntryMeta(catalog, entry)}</span>
-									</ItemDescription>
-								</SettingsItem>
-							</Fragment>
-						))}
-					</ItemGroup>
+												{entry.sourceType === "ard" ? <Badge variant="outline">ARD</Badge> : null}
+												{entry.version ? (
+													<Badge variant="secondary" className="font-mono">
+														{`v${entry.version}`}
+													</Badge>
+												) : null}
+												{entry.error ? <Badge variant="destructive">Invalid</Badge> : null}
+											</>
+										}
+										description={entry.error ? entry.error : entry.description || "No description provided."}
+										actions={
+											entry.installable === false ? (
+												(() => {
+													const safeHref = sanitizeA2AExternalHref(entry.source);
+													return safeHref ? (
+														<a
+															href={safeHref}
+															target="_blank"
+															rel="noopener noreferrer"
+															className={buttonVariants({ variant: "outline", size: "sm" })}
+														>
+															<ExternalLinkIcon data-icon="inline-start" />
+															Open
+														</a>
+													) : (
+														<Badge variant="outline">Discovery only</Badge>
+													);
+												})()
+											) : (
+												<Button
+													variant="outline"
+													size="sm"
+													disabled={Boolean(entry.error)}
+													data-action="catalog-install-open"
+													onClick={() => {
+														setCompleted(undefined);
+														setInstalling({ catalog, entry });
+													}}
+												>
+													Install…
+												</Button>
+											)
+										}
+									>
+										<ItemDescription className="truncate">
+											<span className="font-mono text-xs">{formatEntryMeta(catalog, entry)}</span>
+										</ItemDescription>
+									</SettingsItem>
+								</Fragment>
+							))}
+						</ItemGroup>
+						{filteredEntries.length > visibleLimit ? (
+							<div className="flex items-center justify-between border-t px-3.5 py-2.5 text-xs text-muted-foreground">
+								<span>{`Showing ${visibleLimit} of ${filteredEntries.length} entries`}</span>
+								<Button variant="outline" size="xs" onClick={() => setVisibleLimit((n) => n + 50)}>
+									Show more
+								</Button>
+							</div>
+						) : null}
+					</>
 				)}
 			</Section>
 
