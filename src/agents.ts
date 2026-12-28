@@ -25,7 +25,7 @@ import { loadedFor } from "./extensions.ts";
 import { calledOf } from "./agent-name.ts";
 import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
-import { buildConsolidationPrompt, clampCompactionSummary, collectCompactionFiles, formatCompactionFiles, shouldConsolidateCompaction } from "./compaction.ts";
+import { buildCompactionPrompt, buildConsolidationPrompt, collectCompactionFiles, extractInitialRequest, formatCompactionFiles, pinOriginalRequest, shouldConsolidateCompaction } from "./compaction.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs, supportsNativeVideo } from "./models.ts";
 import { createPatchExtensions } from "./patches/index.ts";
 import { sniffVideo as sniffNativeVideo } from "./patches/native-video.ts";
@@ -267,14 +267,14 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
 	return `${intro}
 
 <working>
-- Answer directly when you can; call tools now instead of saying "I will". Verify results against actual files and requirements, then stop — no unrequested extra tasks.${ownerTurn ? "\n- Use question for owner choices instead of plain text (one call each)." : ""}
+- Answer directly; call tools now. Verify every requirement, path, format, and edge case against files/tests/output before stopping (profile perf; check data); stay in scope.${ownerTurn ? "\n- Use question for owner choices instead of plain text (one call each)." : ""}
 - Be warm, plain, and concise unless SOUL.md or AGENTS.md says otherwise. Unless asked for detail, use 1–2 sentences for simple questions and stay under ~10–15 lines. No filler or recaps. Show file paths clearly.
 - Use read/edit/write for files (edit: one call per file with exact unique matches; write: new files or rewrites). Use web tools over curl when available.
 - Maintain these files in your own workspace (never in an opened project folder; create as needed; changes apply ${ownerTurn ? "via <pine-note> on later turns" : "on the next turn"}):
   - AGENTS.md: purpose and standing workflow rules.
   - SOUL.md: character and tone.
   - TOOLS.md: your own tool defaults and setup notes (overrides shared TOOLS.md).
-  - MEMORY.md: brief cross-conversation facts, decisions, preferences; write right away and prune or move details to other files as it grows.
+  - MEMORY.md: lasting owner preferences/facts only — never task logs/summaries; skip when unattended; prune as it grows.
 - ${ownerFiles}
 - Save long plans, designs, specs, or detailed breakdowns in full as a .md file in the current folder${ownerTurn ? ", open it with open_file," : ""} and send only a brief summary and path in chat. Show local images, video, or audio once with ![caption](path) (no extra link; never play audio via shell; in safe/manual modes only files inside your workspace, designs/, or the open folder render, so save or copy there first). Download remote media first; do not re-embed images already returned by a tool. Fold short optional snippets in <details><summary>label</summary>...</details>.
 </working>
@@ -12436,17 +12436,23 @@ export class AgentManager {
 					if (server) this.warmLater(server);
 				});
 			}
-			// Consolidate growing compaction summaries so repeated compactions on long sessions stay bounded
-			// instead of accumulating stale exploration notes until they starve the context window.
+			// Pin the opening user request verbatim across compactions so subtle requirements do not
+			// erode on long runs, and consolidate growing summaries so repeated compactions stay bounded.
 			pi.on("session_before_compact", async (event: any, ctx: any) => {
 				const preparation = event?.preparation;
-				if (!preparation || !shouldConsolidateCompaction(preparation)) return;
+				if (!preparation) return;
+				const branchEntries = event.branchEntries ?? [];
+				const consolidate = shouldConsolidateCompaction(preparation);
+				const initialRequest = extractInitialRequest(branchEntries, preparation.firstKeptEntryId);
+				if (!consolidate && !initialRequest) return;
 				const model = ctx?.model ?? live.session?.model;
 				if (!model || !model.api) return;
 				if (event.signal?.aborted) return;
 				const place = await this.callSlot(model, `${agent.id}:~compact-${live.key}`, event.signal);
 				try {
-					const { systemPrompt, userPrompt } = buildConsolidationPrompt(preparation, event.customInstructions);
+					const { systemPrompt, userPrompt } = consolidate
+						? buildConsolidationPrompt(preparation, event.customInstructions)
+						: buildCompactionPrompt(preparation, event.customInstructions);
 					const thinking = live.session?.thinkingLevel;
 					const options: Record<string, unknown> = {
 						signal: event.signal,
@@ -12463,7 +12469,7 @@ export class AgentManager {
 					if (event.signal?.aborted) return;
 					if (!response || response.stopReason === "error" || response.stopReason === "aborted" || response.stopReason === "length") {
 						if (response?.stopReason && response.stopReason !== "aborted") {
-							this.log.warn(`compaction consolidation fell back (${agent.id}): stopReason=${response.stopReason}${response.errorMessage ? ` ${response.errorMessage}` : ""}`);
+							this.log.warn(`compaction ${consolidate ? "consolidation" : "pinning"} fell back (${agent.id}): stopReason=${response.stopReason}${response.errorMessage ? ` ${response.errorMessage}` : ""}`);
 						}
 						return;
 					}
@@ -12472,8 +12478,9 @@ export class AgentManager {
 						? response.content.filter((c: any) => c?.type === "text" && typeof c.text === "string").map((c: any) => c.text).join("").trim()
 						: "";
 					if (!rawText) return;
-					const { readFiles, modifiedFiles } = collectCompactionFiles(preparation, event.branchEntries ?? []);
-					const summary = `${clampCompactionSummary(rawText)}${formatCompactionFiles(readFiles, modifiedFiles)}`;
+					const { readFiles, modifiedFiles } = collectCompactionFiles(preparation, branchEntries);
+					const body = pinOriginalRequest(rawText, initialRequest, { clamp: consolidate });
+					const summary = `${body}${formatCompactionFiles(readFiles, modifiedFiles)}`;
 					return {
 						compaction: {
 							summary,
@@ -12484,7 +12491,7 @@ export class AgentManager {
 						},
 					};
 				} catch (e) {
-					if (!event.signal?.aborted) this.log.warn(`compaction consolidation fell back (${agent.id}): ${errText(e)}`);
+					if (!event.signal?.aborted) this.log.warn(`compaction ${consolidate ? "consolidation" : "pinning"} fell back (${agent.id}): ${errText(e)}`);
 					return;
 				} finally {
 					place.done();
@@ -13167,8 +13174,8 @@ export class AgentManager {
 		if (designNote) lines.push(designNote);
 		// Where the owner reads the answer decides what a code block is there: in the Pine app a shell block runs with a press.
 		if (via === "app") lines.push("Your owner is in the Pine app. To suggest a command for them to run, write a code block marked bash: the app shows a Run button in their terminal in this folder; do not run it yourself or write a helper script. Pine reports the result (and once at ~10s if still running). For a series of commands one after another, give only the next one with a one-line note.");
-		if (live.folder) lines.push(`Your owner opened the folder ${live.folder} for this conversation. Your shell and file tools start there, and you may read and change what is in it without asking. Your own workspace (${agent.workspace}) is still yours, for notes that should outlive this conversation.`);
-		if (live.trust === "owner" && !live.leaf && !live.ephemeral && !isUntrustedSession(designPermSess)) {
+		if (live.folder) lines.push(`Your owner opened the folder ${live.folder} for this conversation. Your shell and file tools start there, and you may read and change what is in it without asking. Your own workspace (${agent.workspace}) is still yours.`);
+		if (this.cfg.http && live.trust === "owner" && !live.leaf && !live.ephemeral && !isUntrustedSession(designPermSess)) {
 			lines.push(`This conversation: ${agent.id}/${designPermSess} (${conversationLink({ agent: agent.id, session: designPermSess }, this.accessService?.())}).`);
 		}
 		if (live.unattended) lines.push("This is an unattended run: no one will answer questions. Work until the task is fully done and verified against all requirements, then reply with a concise summary.");

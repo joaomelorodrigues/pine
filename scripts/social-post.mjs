@@ -1759,7 +1759,8 @@ function saveContributorsCsv(csvPath, data) {
  * human-maintained `contributors.csv` overrides (priority), `state.contributors` cache, and
  * GitHub user profiles + social_accounts.
  * Marks contributors with no resolved X handle (and not explicitly marked `-`/`none`) in
- * `unresolvedX` so callers can ask the owner before posting.
+ * `unresolvedX` for non-blocking post-publish reporting (callers fall back to display name or
+ * plain GitHub login without `@` instead of pausing release publication).
  * @param {string} tag
  * @param {{ repo?: string; statePath?: string | null; csvPath?: string | null; exclude?: string[] }} [opts]
  */
