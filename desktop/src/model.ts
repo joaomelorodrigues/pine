@@ -557,6 +557,10 @@ export class Tab extends Model {
 	get viewSession(): string {
 		return this.kind === "peer-chat" ? (this.peerRemoteSession ?? "main") : this.session;
 	}
+	/** The folder chosen for an unsent draft, sent with every request of the Code Panel: pine is told of it with the first message. */
+	get viewFolder(): string | undefined {
+		return this.draftSetup?.folder;
+	}
 	/** For a tab on one task. */
 	task?: number;
 	/** For a tab on one task: the task that started it, if one did. */
@@ -9824,6 +9828,7 @@ export class Store extends Model {
 			tab.folder = undefined;
 			tab.repo = false;
 			tab.draftProbe = undefined;
+			tab.codeTick++;
 			tab.touch();
 			this.touch();
 			return;
@@ -9839,6 +9844,7 @@ export class Store extends Model {
 		setup.base = opts?.base;
 		tab.folder = folder;
 		tab.repo = undefined;
+		tab.codeTick++;
 		tab.touch();
 		this.touch();
 		if (!SPARING) void this.refreshSkillsFor(tab);
