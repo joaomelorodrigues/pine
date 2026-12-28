@@ -560,6 +560,8 @@ export function dialSshPeer(hostInput: string, peerLabel: string, overrideCmd?: 
 		},
 	});
 
+	// A write that meets a program that has gone says so to its caller; without a listener it would also stop pine.
+	child.stdin?.on("error", () => {});
 	child.stdout?.on("data", (chunk: Buffer) => stream.push(chunk));
 	child.stdout?.on("end", () => stream.push(null));
 	child.on("error", (err) => {
