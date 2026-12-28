@@ -23,7 +23,7 @@ import { allUnreadSkills, bundledSkillDirsFor, dropConversationSkills, expandSki
 import { loadedFor } from "./extensions.ts";
 import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
-import { buildConsolidationPrompt, clampCompactionSummary, collectCompactionFiles, formatCompactionFiles, shouldConsolidateCompaction } from "./compaction.ts";
+import { buildCompactionPrompt, buildConsolidationPrompt, collectCompactionFiles, extractInitialRequest, formatCompactionFiles, pinOriginalRequest, shouldConsolidateCompaction } from "./compaction.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs, supportsNativeVideo } from "./models.ts";
 import { createPatchExtensions } from "./patches/index.ts";
 import { sniffVideo as sniffNativeVideo } from "./patches/native-video.ts";
@@ -12299,17 +12299,23 @@ export class AgentManager {
 					if (server) this.warmLater(server);
 				});
 			}
-			// Consolidate growing compaction summaries so repeated compactions on long sessions stay bounded
-			// instead of accumulating stale exploration notes until they starve the context window.
+			// Pin the opening user request verbatim across compactions so subtle requirements do not
+			// erode on long runs, and consolidate growing summaries so repeated compactions stay bounded.
 			pi.on("session_before_compact", async (event: any, ctx: any) => {
 				const preparation = event?.preparation;
-				if (!preparation || !shouldConsolidateCompaction(preparation)) return;
+				if (!preparation) return;
+				const branchEntries = event.branchEntries ?? [];
+				const consolidate = shouldConsolidateCompaction(preparation);
+				const initialRequest = extractInitialRequest(branchEntries, preparation.firstKeptEntryId);
+				if (!consolidate && !initialRequest) return;
 				const model = ctx?.model ?? live.session?.model;
 				if (!model || !model.api) return;
 				if (event.signal?.aborted) return;
 				const place = await this.callSlot(model, `${agent.id}:~compact-${live.key}`, event.signal);
 				try {
-					const { systemPrompt, userPrompt } = buildConsolidationPrompt(preparation, event.customInstructions);
+					const { systemPrompt, userPrompt } = consolidate
+						? buildConsolidationPrompt(preparation, event.customInstructions)
+						: buildCompactionPrompt(preparation, event.customInstructions);
 					const thinking = live.session?.thinkingLevel;
 					const options: Record<string, unknown> = {
 						signal: event.signal,
@@ -12326,7 +12332,7 @@ export class AgentManager {
 					if (event.signal?.aborted) return;
 					if (!response || response.stopReason === "error" || response.stopReason === "aborted" || response.stopReason === "length") {
 						if (response?.stopReason && response.stopReason !== "aborted") {
-							this.log.warn(`compaction consolidation fell back (${agent.id}): stopReason=${response.stopReason}${response.errorMessage ? ` ${response.errorMessage}` : ""}`);
+							this.log.warn(`compaction ${consolidate ? "consolidation" : "pinning"} fell back (${agent.id}): stopReason=${response.stopReason}${response.errorMessage ? ` ${response.errorMessage}` : ""}`);
 						}
 						return;
 					}
@@ -12335,8 +12341,9 @@ export class AgentManager {
 						? response.content.filter((c: any) => c?.type === "text" && typeof c.text === "string").map((c: any) => c.text).join("").trim()
 						: "";
 					if (!rawText) return;
-					const { readFiles, modifiedFiles } = collectCompactionFiles(preparation, event.branchEntries ?? []);
-					const summary = `${clampCompactionSummary(rawText)}${formatCompactionFiles(readFiles, modifiedFiles)}`;
+					const { readFiles, modifiedFiles } = collectCompactionFiles(preparation, branchEntries);
+					const body = pinOriginalRequest(rawText, initialRequest, { clamp: consolidate });
+					const summary = `${body}${formatCompactionFiles(readFiles, modifiedFiles)}`;
 					return {
 						compaction: {
 							summary,
@@ -12347,7 +12354,7 @@ export class AgentManager {
 						},
 					};
 				} catch (e) {
-					if (!event.signal?.aborted) this.log.warn(`compaction consolidation fell back (${agent.id}): ${errText(e)}`);
+					if (!event.signal?.aborted) this.log.warn(`compaction ${consolidate ? "consolidation" : "pinning"} fell back (${agent.id}): ${errText(e)}`);
 					return;
 				} finally {
 					place.done();

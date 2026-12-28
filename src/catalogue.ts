@@ -683,6 +683,14 @@ export function easeCodingArgs(name: string, raw: unknown): unknown {
 		aliasKeys(args, { ...PATH_ALIASES, contents: "content", text: "content", data: "content" });
 	} else if (name === "edit") {
 		aliasKeys(args, { ...PATH_ALIASES, ...EDIT_ITEM_ALIASES });
+		if (typeof args.edits === "string") {
+			try {
+				const parsed = JSON.parse(args.edits);
+				if (Array.isArray(parsed)) args.edits = parsed;
+			} catch {
+				// let schema validation report malformed JSON
+			}
+		}
 		if (Array.isArray(args.edits)) {
 			args.edits = args.edits.map((item: unknown) => {
 				if (!item || typeof item !== "object" || Array.isArray(item)) return item;
