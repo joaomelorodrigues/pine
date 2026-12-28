@@ -86,8 +86,8 @@ with external guest and remote-agent text marked as untrusted data.
 ## Names and addresses
 
 A paired computer has a **name**, which you choose in any letters (`Mac da Andreia`), and an **address**
-made from it at pairing (`mac-da-andreia`): lowercase letters, digits and `-`. The app shows the name; its main agent goes by
-the computer's name. The address is what agents, `delegates`, permissions, commands and model names use
+made from it at pairing (`mac-da-andreia`): lowercase letters, digits and `-`. The app shows an agent of it by the agent's own name and
+the computer's (`Pine Bot on Mac da Andreia`), and a main agent without a name by the computer's alone. The address is what agents, `delegates`, permissions, commands and model names use
 (`main@mac-da-andreia`). Changing the name (**Settings > Pair > (peer)**, `pine peer update <name> --rename`)
 keeps the address, so nothing that uses it breaks. For another address, unpair and pair again.
 
@@ -121,7 +121,7 @@ and the answer streams back. Off until the owner turns it on, for each peer.
 - **What to know**: the usage counts on the sharing computer's account, that computer must be on, and
   what the conversation holds passes through it (pine there keeps none of it). A provider's terms may
   not allow a personal subscription to be used by somebody else.
-- **A computer that is not yours**: pair it with access `Models only` (below), or it can do here what you can.
+- **A computer that is not yours**: pair it with access `Models only` (above), or it can do here what you can.
   Whoever lends a model also decides what it answers, and so what an agent on it does: use the models of
   people you trust.
 - **Not shared**: ACP programs, hidden providers, and models a pine itself borrows.

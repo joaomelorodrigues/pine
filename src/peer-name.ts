@@ -25,6 +25,12 @@ export const peerLabel = (peer: { name: string; label?: string }): string =>
 /** What two names are compared by: "Mac da Andreia" and "mac-da-andreia" would be taken for each other. */
 export const peerLabelKey = (text: string): string => text.normalize("NFKC").toLowerCase().replace(/[\s_-]+/gu, "-");
 
-/** What an agent of a peer is called: the main one goes by its computer's name, as there is one of it on each; any other says where it is. */
-export const remoteAgentLabel = (agent: { id: string; name?: string; main?: boolean }, computer: string): string =>
-	agent.main ?? agent.id === "main" ? computer : `${agent.name ?? agent.id} on ${computer}`;
+/** What an agent of a peer is called by itself: its name, else its id. A main agent without a name goes by its computer: there is one on each, and "main" does not tell them apart. */
+export const remoteAgentTitle = (agent: { id: string; name?: string; main?: boolean }, computer: string): string =>
+	agent.name ?? ((agent.main ?? agent.id === "main") ? computer : agent.id);
+
+/** The same where nothing beside it says which computer it is on: "Pine Bot on Andreia Mac". */
+export const remoteAgentLabel = (agent: { id: string; name?: string; main?: boolean }, computer: string): string => {
+	const title = remoteAgentTitle(agent, computer);
+	return title === computer ? computer : `${title} on ${computer}`;
+};

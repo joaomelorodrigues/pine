@@ -3575,7 +3575,7 @@ export class Store extends Model {
 		return {
 			id: target,
 			main: false,
-			description: remoteAgentAbout(target, remote),
+			description: remoteAgentAbout(target),
 			workspace: `${computerName(peerName)} workspace`,
 			model: remote?.model || peerName,
 			mode,

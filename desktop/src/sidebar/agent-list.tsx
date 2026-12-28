@@ -21,6 +21,7 @@ import { StatusMark } from "@/components/status-mark";
 import { AgentsSkeleton, ChatRow, conversationItems, conversationPicked, Title } from "./rows.tsx";
 import { useReorder } from "./reorder.ts";
 import { SidebarSearchTrigger } from "./search.tsx";
+import { remoteAgentInList } from "../peer-names.ts";
 import { agentName } from "../agent-names.ts";
 
 /** What the plus of the list starts. */
@@ -100,7 +101,10 @@ function lastLine(a: AgentInfo, c: Conversation | undefined): { text: string; to
 	if (standing === "waits") return { text: "Needs you", tone: "text-warn" };
 	if (standing === "failed") return { text: "Failed", tone: "text-destructive" };
 	const said = c && store.conversationPreview(a.id, c.session)?.messages.at(-1)?.text;
-	return { text: said ? stripMarkdown(said) : a.description || "No messages yet" };
+	if (!said) return { text: a.description || "No messages yet" };
+	// Which computer a peer's agent is on stays in front: two of them can have the same name.
+	const computer = remoteAgentInList(a.id)?.computer;
+	return { text: computer ? `${computer} · ${stripMarkdown(said)}` : stripMarkdown(said) };
 }
 
 function useAgentLine(a: AgentInfo) {
@@ -302,7 +306,7 @@ function AgentLine({ a, row }: { a: AgentInfo; row: AgentInfo[] }) {
 			>
 				<Face a={a} size="lg" last={latest?.last} />
 				<span className="flex min-w-0 flex-1 flex-col">
-					<span className="truncate font-medium text-foreground max-md:text-[17px] max-md:leading-6">{agentName(a.id)}</span>
+					<span className="truncate font-medium text-foreground max-md:text-[17px] max-md:leading-6">{remoteAgentInList(a.id)?.title ?? agentName(a.id)}</span>
 					<span className={cn("truncate text-xs font-normal text-muted-foreground max-md:text-[15px] max-md:leading-5", line.tone)}>{line.text}</span>
 				</span>
 			</SidebarMenuButton>

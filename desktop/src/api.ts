@@ -2029,6 +2029,8 @@ export interface RemoteTargetEntry {
 	target: string;
 	/** What it is called; an older daemon sends none. */
 	label?: string;
+	/** The name its owner there gave it. */
+	name?: string;
 	/** Whether it is that pine's main agent. */
 	main?: boolean;
 	agent: string;

@@ -1,4 +1,4 @@
-import { computerName, remoteAgentAbout } from "../peer-names.ts";
+import { computerName, remoteAgentAbout, remoteAgentInList } from "../peer-names.ts";
 import { cn } from "cn";
 import { type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
@@ -20,7 +20,7 @@ import { macKeys, plural } from "@/text";
 import { agentName } from "../agent-names.ts";
 
 export type PickerAgent = { id: string; color?: string; main?: boolean; description?: string; model?: string; subscriptions?: number; schedules?: number; subscriptionsPaused?: boolean };
-export type PickerPeerAgent = { main?: boolean; target: string; agent: string; peer: string; description?: string; online: boolean; trust: "owner" | "untrusted"; files: boolean };
+export type PickerPeerAgent = { target: string; agent: string; peer: string; description?: string; online: boolean; trust: "owner" | "untrusted"; files: boolean };
 
 type MenuPoint = { x: number; y: number };
 const AGENT_LIST_CLASS = "*:data-[slot=scroll-area-viewport]:max-h-72";
@@ -41,7 +41,7 @@ export function AgentPicker({ agents, peerAgents, scope, standing, tileStatus, o
 	const close = () => show(false);
 	const find = useRef<HTMLInputElement>(null);
 	const popup = useRef<HTMLDivElement>(null);
-	const peerAsPicker = (p: PickerPeerAgent): PickerAgent => ({ id: p.target, description: remoteAgentAbout(p.target, p), model: computerName(p.peer) });
+	const peerAsPicker = (p: PickerPeerAgent): PickerAgent => ({ id: p.target, description: remoteAgentAbout(p.target), model: computerName(p.peer) });
 	const picked = scope.flatMap((id) => {
 		const local = agents.find((a) => a.id === id);
 		if (local) return [local];
@@ -285,6 +285,7 @@ function fittingAvatars(row: HTMLElement | null, label: HTMLElement | null, widt
  */
 function AgentRow({ agent, standing, status, online, picked, onPick, onToggle, onMenu, dataSlot = "agent-option", peerTarget }: { agent: PickerAgent; standing?: Standing; status?: TileStatus; online?: boolean; picked: boolean; onPick: () => void; onToggle?: () => void; onMenu?: (where?: MenuPoint) => void; dataSlot?: string; peerTarget?: string }) {
 	const [over, setOver] = useState(false);
+	const inList = remoteAgentInList(agent.id);
 	const label = picked ? `Stop showing ${agentName(agent.id)}` : `Show ${agentName(agent.id)} too`;
 	const toggle = (e: MouseEvent) => (e.stopPropagation(), onToggle?.());
 	return (
@@ -305,7 +306,10 @@ function AgentRow({ agent, standing, status, online, picked, onPick, onToggle, o
 			<AgentAvatar agent={agent} size="sm">
 				{status ? <TileBadges status={status} size="sm" ringClass="ring-popover" /> : null}
 			</AgentAvatar>
-			<span className="min-w-0 flex-1 truncate">{agentName(agent.id)}</span>
+			<span className="min-w-0 flex-1 truncate">
+				{inList?.title ?? agentName(agent.id)}
+				{inList?.computer ? <span className="text-muted-foreground"> · {inList.computer}</span> : null}
+			</span>
 			{online !== undefined ? (
 				<span
 					aria-label={online ? "Online" : "Offline"}
