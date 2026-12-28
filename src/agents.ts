@@ -97,6 +97,7 @@ import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllow
 import { maybeSilent, silent } from "./silent.ts";
 import { buildRegenerateTitlePrompt, CHAT_TITLE_NOTE, chatTitleRefreshNote, createReplyStreamFilter, fallbackReplySuggestion, hasTitleSubstance, normalizeChatTitle, splitReplySuggestion, type StoredTitle, type TitleAction, titleCheck } from "./reply-suggest.ts";
 import { attachedFiles } from "./attached.ts";
+import { peerLabel } from "./peer-name.ts";
 import { answerToPeer, type CheckedModelCall, eventToPeer, lendable, type LentEvent, type LentModel, lentSession, messagesFromPeer, PEER_API, PEER_PREFIX, peerProvider, readLentModels } from "./peer-models.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun, stopText as acpStopText } from "./acp.ts";
 import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
@@ -2248,7 +2249,7 @@ export class AgentManager {
 			? NO_MODEL
 			: !provider || !this.modelRuntime.getModel(provider, ref.slice(provider.length + 1))
 				? provider?.startsWith(PEER_PREFIX)
-					? `${ref} is not shared by ${provider.slice(PEER_PREFIX.length)} (any more). Its owner shares models in Settings > Pair on that computer.`
+					? `${ref} is not shared by ${peerLabel(this.peers?.get(provider.slice(PEER_PREFIX.length)) ?? { name: provider.slice(PEER_PREFIX.length) })} (any more). Its owner shares models in Settings > Pair on that computer.`
 					: `${ref} is not a model pine knows.`
 				: !available.has(ref)
 					? `${ref} needs a sign-in to ${provider} or a key for it, and there is none.`
@@ -10818,7 +10819,7 @@ export class AgentManager {
 					title,
 					tool: "peer_delegate",
 					summary: `${peer.name} -> ${targetAgent.id}: ${truncate(checked.task, 240)}`,
-					why: `Peer "${peer.name}" (${peer.trust === "owner" ? "owner" : "sandboxed ~u"}${quotaNote}) wants to run a task on ${targetAgent.id}.`,
+					why: `"${peerLabel(peer)}" (${peer.trust === "owner" ? "owner" : "sandboxed ~u"}${quotaNote}) wants to run a task on ${targetAgent.id}.`,
 					persist: { action: "peer", target: peer.name, label: `always allow peer ${peer.name}` },
 					tainted: checked.trust === "untrusted",
 				},
@@ -13006,7 +13007,7 @@ export class AgentManager {
 			const remoteTo = live.leaf ? [] : (this.peers?.remoteAgentsFor(agent, live.trust) ?? []);
 			const rosterEntries = [
 				...[...to].sort().map((id) => `${id} (${(this.cfg.agents[id] ? purposeOf(this.cfg.agents[id]) : "") || "no purpose given"})`),
-				...remoteTo.map((r) => `${r.target} (${r.description || "remote agent"}${r.online ? "" : ", offline"})`),
+				...remoteTo.map((r) => `${r.target} (called "${r.label}": ${r.description || "remote agent"}${r.online ? "" : ", offline"})`),
 			];
 			if (rosterEntries.length) lines.push(`Agents you can hand tasks to: ${rosterEntries.join("; ")}`);
 			// What there is to subscribe to, and which kinds of source this installation has of its own: that changes, so it is said here.

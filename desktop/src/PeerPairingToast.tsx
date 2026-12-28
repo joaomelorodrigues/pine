@@ -102,7 +102,7 @@ export function PeerPairingToast() {
 						shownIds.current.delete(r.id);
 					}
 					await s.refreshPeers();
-					if (allow && res.peer) toast.add({ title: `Paired ${res.peer.name}` });
+					if (allow && res.peer) toast.add({ title: `Paired ${res.peer.label ?? res.peer.name}` });
 					else if (!allow && res.pausedUntil) toast.add({ title: "Network visibility paused for 10 minutes after 3 refusals." });
 				} catch (e) {
 					toast.add({ title: errText(e), type: "error" });

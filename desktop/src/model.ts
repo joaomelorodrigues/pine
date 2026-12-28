@@ -5,6 +5,7 @@
 // The models are plain objects that are changed in place and then say that they changed
 // (`touch`). A conversation gets a hundred events a second while a model writes; copying its
 // list for each would be the slowest thing the app does.
+import { peersFrom } from "./peer-names.ts";
 import { type ToolCallsMode, transcriptItems } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
@@ -1578,6 +1579,7 @@ export class Store extends Model {
 	private timers: number[] = [];
 
 	constructor() {
+		peersFrom(() => ({ peers: this.peersStatus?.peers ?? [], agents: this.peerAgents }));
 		super();
 		// When the bridge already read AppState before the page mounted (the web and mobile install
 		// scripts), hydrate it synchronously so frame 1 draws the real screen instead of a skeleton.

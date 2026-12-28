@@ -1,3 +1,4 @@
+import { computerName } from "../peer-names.ts";
 import { cn } from "cn";
 import { type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
@@ -39,7 +40,7 @@ export function AgentPicker({ agents, peerAgents, scope, standing, tileStatus, o
 	const close = () => show(false);
 	const find = useRef<HTMLInputElement>(null);
 	const popup = useRef<HTMLDivElement>(null);
-	const peerAsPicker = (p: PickerPeerAgent): PickerAgent => ({ id: p.target, description: p.description || `Remote agent on ${p.peer}`, model: p.peer });
+	const peerAsPicker = (p: PickerPeerAgent): PickerAgent => ({ id: p.target, description: p.description || `Remote agent on ${computerName(p.peer)}`, model: computerName(p.peer) });
 	const picked = scope.flatMap((id) => {
 		const local = agents.find((a) => a.id === id);
 		if (local) return [local];

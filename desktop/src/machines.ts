@@ -4,6 +4,7 @@
 // the suggestion to add the web client to the home screen is worth making. Nothing here reads
 // the window or the bridge, so that the web client's tests drive it with the states its bridge says.
 import type { ServiceState } from "./bridge.ts";
+import { computerName } from "./peer-names.ts";
 
 /**
  * The word for the computer the Pine app runs on, as the app says it of itself ("This Mac", "this
@@ -214,7 +215,7 @@ export const YOUR_COMPUTER = "your computer";
 
 /** The name the owner sees for a machine: the one kept for it; else for a paired computer "your computer", for a P2P peer its alias, for a local home its folder name, for user@host the host as written. Never a machine id. */
 export function machineName(host: string, names?: Record<string, string>): string {
-	return names?.[host] ?? (isPaired(host) ? YOUR_COMPUTER : isPeerHost(host) ? peerNameOf(host)! : isLocalHome(host) ? localHomeLabel(host) : host);
+	return names?.[host] ?? (isPaired(host) ? YOUR_COMPUTER : isPeerHost(host) ? computerName(peerNameOf(host)!) : isLocalHome(host) ? localHomeLabel(host) : host);
 }
 
 /** Where the Pine app is downloaded, for a browser that is to pair with a computer that does not have it yet. */

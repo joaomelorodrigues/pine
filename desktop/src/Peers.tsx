@@ -1,6 +1,6 @@
 // Peer detail sheet, pending invites list, and pairing dialog used by Settings > Pair.
-// Paired computers are always your own machines with full access — no guest mode. The one per-peer choice is
-// which of this computer's model sign-ins the other may use.
+// Paired computers are always your own machines with full access, except one the owner lets use shared
+// models and nothing else ("Models only").
 import {
 	CopyIcon,
 	LaptopIcon,
@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { Fragment, useEffect, useId, useState } from "react";
 import { useInterval } from "usehooks-ts";
-import { ConfirmButton } from "@/components/confirm-dialog";
+import { ConfirmButton, ConfirmDialog } from "@/components/confirm-dialog";
 import { QrCode } from "@/components/qr-code";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,7 +24,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
-import { api, type PeerInvite, type PeerSummary, type Provider } from "./api.ts";
+import { api, type PeerAccess, type PeerInvite, type PeerSummary, type Provider } from "./api.ts";
 import { isPeerHost } from "./machines.ts";
 import { providerName } from "./providers.ts";
 import { CONTROL, Control, DialogFields, Failed, FLUSH_LIST, Page, Section, SettingsDialog as DialogContent, SettingsItem, SettingsRows } from "./settings-parts.tsx";
@@ -61,7 +61,7 @@ export function PendingInvitesList({ invites, onRevoke }: { invites: PeerInvite[
 					{idx > 0 ? <ItemSeparator className="my-0" /> : null}
 					<SettingsItem
 						variant="default"
-						title={inv.name}
+						title={inv.label ?? inv.name}
 						description={
 							<>
 								Expires in <span className="font-mono tabular-nums">{ttlLeft(inv.expiresAt, now)}</span>
@@ -96,6 +96,7 @@ export function shareProvider(list: readonly string[], providers: readonly strin
 }
 
 /** Which of this computer's models the peer may use, and how often. The sign-ins stay here. */
+
 export function PeerModels({ peer, providers, busy, onChange }: {
 	peer: PeerSummary;
 	/** The providers signed in to on this computer; undefined while they load. */
@@ -109,10 +110,11 @@ export function PeerModels({ peer, providers, busy, onChange }: {
 	const ids = providers?.map((p) => p.id) ?? [];
 	const rates = [...new Set([...RATES, rate])].sort((a, b) => a - b);
 	const borrowed = peer.borrowed?.length ?? 0;
+	const called = peer.label ?? peer.name;
 	return (
 		<Section
 			title="Shared models"
-			about={<>Let {peer.name} use this computer&apos;s sign-ins. Its requests run here and count toward your usage, and the sign-in never leaves this computer.</>}
+			about={<>Let {called} use this computer&apos;s sign-ins. Its requests run here and count toward your usage, and the sign-in never leaves this computer.</>}
 		>
 			<SettingsRows>
 				{providers === undefined ? (
@@ -155,15 +157,30 @@ export function PeerModels({ peer, providers, busy, onChange }: {
 				{borrowed ? (
 					<Field>
 						<FieldContent>
-							<FieldTitle>From {peer.name}</FieldTitle>
+							<FieldTitle>From {called}</FieldTitle>
 							<FieldDescription>
-								{borrowed} model{borrowed === 1 ? "" : "s"} you can use here. Pick one in the model menu under “Shared by {peer.name}”. What you send it goes through {peer.name}.
+								{borrowed} model{borrowed === 1 ? "" : "s"} you can use here. Pick one in the model menu under “Shared by {called}”. What you send it goes through {called}.
 							</FieldDescription>
 						</FieldContent>
 					</Field>
 				) : null}
 			</SettingsRows>
 		</Section>
+	);
+}
+
+const ACCESS: Record<PeerAccess, string> = { full: "Full access", models: "Models only" };
+const ACCESS_ABOUT: Record<PeerAccess, string> = {
+	full: "It can use your agents, files and settings here. For your own computers.",
+	models: "It can use the models you share with it, and nothing else here.",
+};
+
+function AccessSelect({ id, value, disabled, className, onChange }: { id: string; value: PeerAccess; disabled?: boolean; className?: string; onChange: (access: PeerAccess) => void }) {
+	return (
+		<Select value={value} onValueChange={(v) => v !== null && v !== value && onChange(v as PeerAccess)} disabled={disabled}>
+			<SelectTrigger id={id} className={className ?? CONTROL}><SelectValue>{ACCESS[value]}</SelectValue></SelectTrigger>
+			<SelectContent>{(["full", "models"] as const).map((a) => <SelectItem key={a} value={a}>{ACCESS[a]}</SelectItem>)}</SelectContent>
+		</Select>
 	);
 }
 
@@ -189,7 +206,9 @@ export function PeerDetailView({
 	isActive?: boolean;
 	onForgetHost?: (host: string) => Promise<void>;
 }) {
-	const [alias, setAlias] = useState(peer.name);
+	const called = peer.label ?? peer.name;
+	const [alias, setAlias] = useState(called);
+	const [widening, setWidening] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [refreshing, setRefreshing] = useState(false);
 	const [error, setError] = useState<string>();
@@ -208,7 +227,7 @@ export function PeerDetailView({
 		};
 	}, []);
 
-	const share = async (patch: { models?: string[]; modelRate?: number }) => {
+	const share = async (patch: { models?: string[]; modelRate?: number; access?: PeerAccess }) => {
 		setSharing(true);
 		setError(undefined);
 		try {
@@ -222,17 +241,17 @@ export function PeerDetailView({
 	};
 
 	useEffect(() => {
-		setAlias(peer.name);
-	}, [peer]);
+		setAlias(called);
+	}, [called]);
 
 	const save = async () => {
 		const nextName = alias.trim();
-		if (!nextName || nextName === peer.name) return;
+		if (!nextName || nextName === called) return;
 		setSaving(true);
 		setError(undefined);
 		try {
 			const res = await api.peersUpdate({ name: peer.name, rename: nextName });
-			toast.add({ title: `Renamed to ${res.peer.name}` });
+			toast.add({ title: `Renamed to ${res.peer.label ?? res.peer.name}` });
 			onChanged(res.peer.name);
 		} catch (e) {
 			setError(errText(e));
@@ -248,7 +267,7 @@ export function PeerDetailView({
 		try {
 			await api.peersRefresh(peer.name);
 			onChanged();
-			toast.add({ title: wasOffline ? `Connected to ${peer.name}` : "Agents refreshed" });
+			toast.add({ title: wasOffline ? `Connected to ${called}` : "Agents refreshed" });
 		} catch (e) {
 			setError(errText(e));
 		} finally {
@@ -261,11 +280,11 @@ export function PeerDetailView({
 		if (switchHost && !isPeerHost(switchHost) && onForgetHost) {
 			await onForgetHost(switchHost).catch(() => {});
 		}
-		toast.add({ title: `Unpaired ${peer.name}` });
+		toast.add({ title: `Unpaired ${called}` });
 		onRemoved();
 	};
 
-	const dirty = alias.trim().length > 0 && alias.trim() !== peer.name;
+	const dirty = alias.trim().length > 0 && alias.trim() !== called;
 
 	const transportLine =
 		peer.transport === "ssh"
@@ -288,7 +307,7 @@ export function PeerDetailView({
 							className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background ${peer.online ? "bg-add" : "bg-muted-foreground/40"}`}
 						/>
 					</span>
-					<span>{peer.name}</span>
+					<span>{called}</span>
 					{isActive ? <Badge variant="secondary">Active</Badge> : null}
 				</span>
 			}
@@ -307,7 +326,7 @@ export function PeerDetailView({
 					<Field orientation="responsive">
 						<FieldContent className="min-w-0">
 							<FieldLabel htmlFor={`${field}-alias`}>Name</FieldLabel>
-							<FieldDescription>Used in agent addresses like dev@{alias || peer.name}.</FieldDescription>
+							<FieldDescription>Its address stays <span className="font-mono">{peer.name}</span>, as in <span className="font-mono">main@{peer.name}</span>.</FieldDescription>
 						</FieldContent>
 						<Control>
 							<div className="flex items-center gap-2">
@@ -326,8 +345,27 @@ export function PeerDetailView({
 							</div>
 						</Control>
 					</Field>
+					{peer.access ? (
+						<Field orientation="responsive">
+							<FieldContent className="min-w-0">
+								<FieldLabel htmlFor={`${field}-access`}>Access to this computer</FieldLabel>
+								<FieldDescription>{ACCESS_ABOUT[peer.access]}</FieldDescription>
+							</FieldContent>
+							<Control>
+								<AccessSelect id={`${field}-access`} value={peer.access} disabled={sharing} onChange={(access) => (access === "full" ? setWidening(true) : void share({ access }))} />
+							</Control>
+						</Field>
+					) : null}
 				</SettingsRows>
 			</Section>
+			<ConfirmDialog
+				open={widening}
+				onOpenChange={setWidening}
+				title={`Give ${called} full access?`}
+				description="It can then use your agents, files and settings on this computer. Do this only for a computer of your own."
+				confirmLabel="Give full access"
+				onConfirm={() => share({ access: "full" })}
+			/>
 
 			{peer.models ? <PeerModels peer={peer} providers={providers} busy={sharing} onChange={(patch) => void share(patch)} /> : null}
 
@@ -336,15 +374,15 @@ export function PeerDetailView({
 					<FieldContent className="min-w-0">
 						<FieldTitle>Unpair &amp; forget</FieldTitle>
 						<FieldDescription>
-							Disconnects {peer.name} immediately and removes it from this computer.
+							Disconnects {called} immediately and removes it from this computer.
 						</FieldDescription>
 					</FieldContent>
 					<Control>
 						<ConfirmButton
 							variant="destructive"
 							label={<><Trash2Icon data-icon="inline-start" />Unpair &amp; forget</>}
-							title={`Unpair ${peer.name}?`}
-							description={`Disconnects ${peer.name} immediately and removes it from your paired computers.`}
+							title={`Unpair ${called}?`}
+							description={`Disconnects ${called} immediately and removes it from your paired computers.`}
 							confirmLabel="Unpair & forget"
 							onConfirm={() => void remove()}
 						/>
@@ -372,12 +410,13 @@ export function PairDialog({
 	initialTab?: "connect" | "invite";
 	computer?: string;
 	localAgents?: string[];
-	onAddSsh: (sshHost: string) => Promise<void>;
+	onAddSsh: (sshHost: string, access: PeerAccess) => Promise<void>;
 	onPaired: () => void;
 }) {
 	const [tab, setTab] = useState<string>(initialTab);
 	const [target, setTarget] = useState("");
 	const [inviteName, setInviteName] = useState("");
+	const [access, setAccess] = useState<PeerAccess>("full");
 	const [created, setCreated] = useState<(PeerInvite & { link: string }) | undefined>();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
@@ -390,6 +429,7 @@ export function PairDialog({
 		if (!open) {
 			setTarget("");
 			setInviteName("");
+			setAccess("full");
 			setCreated(undefined);
 			setError(undefined);
 			setBusy(false);
@@ -409,16 +449,17 @@ export function PairDialog({
 			if (isInviteLink(raw)) {
 				const res = await api.peersJoin({
 					link: raw,
+					access,
 					trust: "owner",
 					approval: "auto",
 					rateLimit: 0,
 					files: true,
 					agents: ["*"],
 				});
-				toast.add({ title: `Paired ${res.peer.name}` });
+				toast.add({ title: `Paired ${res.peer.label ?? res.peer.name}` });
 				onPaired();
 			} else {
-				await onAddSsh(raw);
+				await onAddSsh(raw, access);
 			}
 			onOpenChange(false);
 		} catch (e) {
@@ -434,6 +475,7 @@ export function PairDialog({
 		try {
 			const res = await api.peersInvite({
 				name: inviteName.trim(),
+				access,
 				trust: "owner",
 				approval: "auto",
 				rateLimit: 0,
@@ -489,6 +531,11 @@ export function PairDialog({
 									Paste a <span className="font-mono">pine://peer#…</span> invite link, or an SSH address (<span className="font-mono">user@host</span>).
 								</FieldDescription>
 							</Field>
+							<Field>
+								<FieldLabel htmlFor={`${field}-join-access`}>Its access to this computer</FieldLabel>
+								<AccessSelect id={`${field}-join-access`} className="w-full" value={access} onChange={setAccess} />
+								<FieldDescription>{ACCESS_ABOUT[access]}</FieldDescription>
+							</Field>
 						</DialogFields>
 						<DialogFooter className="shrink-0">
 							<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
@@ -534,15 +581,17 @@ export function PairDialog({
 										<FieldLabel htmlFor={`${field}-inv-name`}>Name in your list</FieldLabel>
 										<Input
 											id={`${field}-inv-name`}
-											placeholder="mac-studio, work-laptop…"
+											placeholder="Mac Studio, Work laptop…"
 											value={inviteName}
 											onChange={(e) => setInviteName(e.target.value)}
 											onKeyDown={(e) => e.key === "Enter" && inviteName.trim() && !busy && void generateInvite()}
 										/>
-										<FieldDescription>
-											How the paired computer appears in your Devices list and agent addresses (e.g.{" "}
-											<span className="font-mono">dev@mac-studio</span>).
-										</FieldDescription>
+										<FieldDescription>What you call the other computer. You can change it later.</FieldDescription>
+									</Field>
+									<Field>
+										<FieldLabel htmlFor={`${field}-inv-access`}>Its access to this computer</FieldLabel>
+										<AccessSelect id={`${field}-inv-access`} className="w-full" value={access} onChange={setAccess} />
+										<FieldDescription>{ACCESS_ABOUT[access]}</FieldDescription>
 									</Field>
 								</DialogFields>
 								<DialogFooter className="shrink-0">

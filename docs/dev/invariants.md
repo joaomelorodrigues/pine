@@ -1026,8 +1026,12 @@ A peer uses this pine's models (`src/peer-models.ts`) only where the owner lent 
 empty by default for every trust, `modelLentTo()`), under `modelRate` and `MAX_LENT_CALLS`. The
 sign-in never crosses: `enforceIncomingModelCall()` copies the options that may (`lentOptions()`), so a
 request brings no key, header, environment or address, and a provider's error text is redacted. The
-borrowing side reads model definitions field by field (`readLentModels()`) and only from an `owner`
-peer. Borrowed models and ACP programs are never lent on. `/peers/update` refuses `models` and
+borrowing side reads model definitions field by field (`readLentModels()`). Borrowed models and ACP programs are never lent on. `/peers/update` refuses `access`, `models` and
 `modelRate` on a request that came through a peer (`PEER_HEADER`, set by the receiving pine), and
-withdrawing a model aborts its open calls. `settleModel()` never chooses a borrowed model.
+withdrawing a model aborts its open calls.
+A peer with access `models` passes one gate before any method (`enforcePeerAccess()`): an allowlist of
+`ping`, `catalog` and `model.stream`, so a method added later is closed to it. `peerRights()` leaves it no
+other right, whatever else is asked for; narrowing closes its open channels; pairing again by SSH, LAN or
+invite does not widen it. It is kept in `data/peers/models-only.json`, not `peers.json`, because a pine from
+before it gives whoever is in `peers.json` full access and refuses whom it does not find. `settleModel()` never chooses a borrowed model.
 `test/peers-security.test.ts` fails without each of these.
