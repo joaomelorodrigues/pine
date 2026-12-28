@@ -120,7 +120,7 @@ const QUESTION_MEDIA_EXT = /\.(?:png|jpe?g|gif|webp|mp4|mov|webm|m4v|wav|mp3|m4a
 const QUESTION_MEDIA_URI = /^(?:[a-z][a-z0-9+.-]+:|\/\/)/i;
 
 /**
- * Clean a `question` option's optional local media path: non-empty path ending in a supported
+ * Clean a `question`'s optional local media path: non-empty path ending in a supported
  * raster image, video, or audio extension, without control characters, query/fragment, or URI
  * schemes (never a remote or `data:` URL — UIs serve it only through `/agents/:id/image`).
  */
@@ -129,6 +129,23 @@ function questionMedia(raw: unknown): string | undefined {
 	const clean = raw.trim();
 	if (!clean || clean.length > 500 || /[\x00-\x1f\x7f?#]/.test(clean) || QUESTION_MEDIA_URI.test(clean)) return undefined;
 	return QUESTION_MEDIA_EXT.test(clean) ? clean : undefined;
+}
+
+/**
+ * Clean shared reference media attached to a `question` itself: accepts an array of local media
+ * paths or a single path string, drops unsafe/unsupported entries, and deduplicates preserving order.
+ */
+export function questionMediaList(raw: unknown): string[] {
+	const items = typeof raw === "string" ? [raw] : Array.isArray(raw) ? raw : [];
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const entry of items) {
+		const media = questionMedia(entry);
+		if (!media || seen.has(media)) continue;
+		seen.add(media);
+		out.push(media);
+	}
+	return out;
 }
 
 /**
@@ -159,9 +176,10 @@ export function questionOptions(options: unknown, choices: unknown): QuestionOpt
 export function askedOf(p: any): AskedQuestion | undefined {
 	const question = truncate(String(p?.question ?? "").trim(), 800);
 	if (!question) return undefined;
+	const media = questionMediaList(p?.media ?? p?.images ?? p?.image);
 	const options = questionOptions(p?.options, p?.choices);
 	const header = String(p?.header ?? "").replace(/\s+/g, " ").trim().slice(0, 12).trim();
-	return { question, ...(header ? { header } : {}), ...(options.length ? { options } : {}), ...(options.length && p?.multiSelect === true ? { multiSelect: true as const } : {}) };
+	return { question, ...(header ? { header } : {}), ...(media.length ? { media } : {}), ...(options.length ? { options } : {}), ...(options.length && p?.multiSelect === true ? { multiSelect: true as const } : {}) };
 }
 
 /**
@@ -1525,10 +1543,11 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				name: "question",
 				label: "Ask the owner",
 				description:
-					"Ask your owner one question when you cannot go on without their decision: which of two ways, which file, which image/video/audio take, yes or no. Give two or more options to pick from when you can, each a short label with an optional line that says what it means and an optional local media path (image, video, or audio inside your workspace, designs, or conversation folder — never a remote URL), the one you recommend first; they can also answer in their own words. multiSelect when several may be picked. One question per call: for several, call it several times in one turn. It returns at once. Then end your turn, unless you can go on with what does not need the answer: do not guess what your owner would say. The answer comes as your owner's next message. Not for permission to do something: that is asked by itself when it is needed.",
+					"Ask your owner one question when you cannot go on without their decision or confirmation: which of two ways, which file, which image/video/audio take, or yes/no on reference media. Give two or more options to pick from when you can, each a short label with an optional description and an optional local `media` path (image, video, or audio inside your workspace, designs, or conversation folder — never a remote URL), the one you recommend first; they can also answer in their own words. Use top-level `media` (array of local paths) when showing shared reference photos/videos/audio for the question itself (e.g. yes/no confirmation on several images), and `options[].media` when each option has its own take — attach media here instead of writing Markdown `![](...)` embeds in chat. multiSelect when several may be picked. One question per call: for several, call it several times in one turn. It returns at once. Then end your turn, unless you can go on with what does not need the answer: do not guess what your owner would say. The answer comes as your owner's next message. Not for permission to do something: that is asked by itself when it is needed.",
 				parameters: Type.Object({
 					question: Type.String({ description: "The question, in one or two sentences" }),
 					header: Type.Optional(Type.String({ description: 'A few words over the question, 12 characters at most, such as "Database"' })),
+					media: Type.Optional(Type.Array(Type.String(), { description: "Local image/video/audio paths shown with the question (never URLs)" })),
 					options: Type.Optional(
 						// A plain label is taken too (`questionOptions`): a small model often gives one, and the call then still runs.
 						Type.Array(
@@ -1536,7 +1555,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 								Type.Object({
 									label: Type.String({ description: "The answer, in a few words" }),
 									description: Type.Optional(Type.String({ description: "What it means or costs, in one line" })),
-									media: Type.Optional(Type.String({ description: "Local image, video, or audio path to preview with this option (workspace, designs, or open folder — never a URL)" })),
+									media: Type.Optional(Type.String({ description: "Local image/video/audio path for this option (never a URL)" })),
 								}),
 								Type.String(),
 							]),

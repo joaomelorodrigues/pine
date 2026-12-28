@@ -111,7 +111,7 @@ Available in owner conversations (sub-agents omit setup, delegation, and convers
 | `remove_worktree` | List (omit `name`) or remove sub-task git worktrees owned by this conversation | [coding.md](references/coding.md) |
 | `request_access` | Ask the owner for a folder outside your sandbox or shell network access | [security.md](references/security.md) |
 | `cleanup`, `release_files` | Change retention/protection rules or run cleanup now; mark workspace files safe to tidy (deletes nothing) | [cleanup.md](references/cleanup.md) |
-| `question`, `todo` | Ask the owner a clickable option question (text or local image/video/audio media); maintain a visible step list sent whole each update | [setup.md](references/setup.md) |
+| `question`, `todo` | Ask the owner a clickable option question (text, shared reference `media`, or per-option local image/video/audio `options[].media`); maintain a visible step list sent whole each update | [setup.md](references/setup.md) |
 | `models`, `manual`, `find_tools` | List models, search/read pine docs, inspect full tool schemas | [agents.md](references/agents.md) |
 | `mcp__computer__` | Operate desktop apps with `computer` (owner turns, unsandboxed agents only). Use `app_snapshot` for controls, `app_screenshot` for coordinates and `app_input` for combined gestures | [computer.md](references/computer.md) |
 | `/goal`, `/swarm` | Owner-only slash commands: loop until judged met, or lead sub-agents on a board | [agents.md](references/agents.md) |

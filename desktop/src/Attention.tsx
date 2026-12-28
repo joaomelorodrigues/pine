@@ -29,7 +29,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { MediaChoiceStrip } from "@/components/question-card";
+import { MediaChoiceStrip, QuestionMediaStrip } from "@/components/question-card";
 import { ScrollContent } from "@/components/scroll-content";
 import { SideSheet } from "@/components/side-sheet";
 import { useAnimatedPresence } from "@/hooks/use-animated-presence";
@@ -353,6 +353,7 @@ function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; ta
 				</div>
 			) : null}
 			<div id={questionId} className="text-sm font-medium text-foreground">{q.question}</div>
+			<QuestionMediaStrip media={q.media} resolveMedia={(file) => media.workspace(turn.agent, file, turn.session)} />
 			{q.options?.length ? (
 				<Questionnaire key={idx} onSubmit={(e) => e.preventDefault()}>
 					<QuestionnaireItem name="answer" multiple={q.multiSelect} aria-labelledby={questionId}>

@@ -222,6 +222,27 @@ const voiceTakes: AskedQuestion = {
 	],
 };
 
+const referenceConfirm: AskedQuestion = {
+	question: "Are these reference shots the right person before downloading the archive?",
+	header: "Confirm",
+	media: ["shot-01.png", "shot-02.png", "shot-03.png", "shot-04.png"],
+	options: [
+		{ label: "Yes, download", description: "Matches the source clip" },
+		{ label: "No, keep searching", description: "Try other candidates" },
+	],
+};
+
+/** Shared reference media attached to a question itself (`question.media`), shown above text choices and as compact thumbnails once answered or folded. */
+export const MediaReference: Story = {
+	render: () => (
+		<div className="flex flex-col gap-6">
+			<QuestionsCard questions={[referenceConfirm]} from="dev asks" fold={fold} resolveMedia={resolveStoryMedia} onSend={() => {}} />
+			<AnsweredQuestions questions={[referenceConfirm]} from="dev asks" picked={[[1]]} exact resolveMedia={resolveStoryMedia} onEdit={() => {}} />
+			<AskedInFull questions={[referenceConfirm]} from="dev asks" resolveMedia={resolveStoryMedia} />
+		</div>
+	),
+};
+
 /** Media choice questions: horizontal scroll-area strip with number badges, fullscreen image/video preview, inline audio playback, and click-footer selection. */
 export const MediaChoices: Story = {
 	render: () => (
