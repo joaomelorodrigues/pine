@@ -123,6 +123,8 @@ export interface RemoteTargetEntry {
 	peer: string;
 	/** What a person reads for it: "Andreia Mac", or "dev on Andreia Mac". */
 	label: string;
+	/** Whether it is that pine's main agent. */
+	main?: boolean;
 	description?: string;
 	model?: string;
 	thinking?: string;
@@ -914,6 +916,7 @@ export class PeerManager {
 					agent: a.id,
 					peer: peer.name,
 					label: remoteAgentLabel(a, peerLabel(peer)),
+					...(a.main !== undefined ? { main: a.main } : {}),
 					description: a.description,
 					...(a.model ? { model: a.model } : {}),
 					...(a.thinking ? { thinking: a.thinking } : {}),

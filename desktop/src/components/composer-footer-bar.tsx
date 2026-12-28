@@ -23,6 +23,7 @@ import { SHOW_IN } from "../FileActions.tsx";
 import { type DraftLoop, store, type Tab, useModel, useSignal } from "../model.ts";
 import { baseName, MODES, tilde } from "../text.ts";
 import { type WorktreeAction, worktreeActions, worktreeSafeToDiscard, worktreeSummary } from "../worktree-actions.ts";
+import { computerName } from "../peer-names.ts";
 import { agentName } from "../agent-names.ts";
 
 const BRANCH_LIST_CLASS = cn(SCROLL_LIST_CLASS, "flex min-h-0 flex-col");
@@ -330,9 +331,9 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 	};
 
 	if (isPeer) {
-		const label = `${tab.peerName ?? "peer"} workspace`;
+		const label = `${tab.peerName ? computerName(tab.peerName) : "peer"} workspace`;
 		return (
-			<FooterTooltip menuOpen={false} tip={`Runs in ${agentName(tab.agent)}'s workspace on ${tab.peerName ?? "peer"} (remote)`}>
+			<FooterTooltip menuOpen={false} tip={`Runs in its own workspace on ${tab.peerName ? computerName(tab.peerName) : "peer"}`}>
 				<TooltipTrigger
 					render={
 						<Button

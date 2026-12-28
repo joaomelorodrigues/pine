@@ -5,7 +5,7 @@
 // The models are plain objects that are changed in place and then say that they changed
 // (`touch`). A conversation gets a hundred events a second while a model writes; copying its
 // list for each would be the slowest thing the app does.
-import { peersFrom } from "./peer-names.ts";
+import { computerName, peersFrom, remoteAgentAbout } from "./peer-names.ts";
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
@@ -3575,8 +3575,8 @@ export class Store extends Model {
 		return {
 			id: target,
 			main: false,
-			description: remote?.description || `Remote agent on ${peerName}`,
-			workspace: `${peerName} workspace`,
+			description: remoteAgentAbout(target, remote),
+			workspace: `${computerName(peerName)} workspace`,
 			model: remote?.model || peerName,
 			mode,
 			thinking: remote?.thinking || "low",

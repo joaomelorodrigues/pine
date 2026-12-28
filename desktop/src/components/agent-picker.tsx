@@ -1,4 +1,4 @@
-import { computerName } from "../peer-names.ts";
+import { computerName, remoteAgentAbout } from "../peer-names.ts";
 import { cn } from "cn";
 import { type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
@@ -20,7 +20,7 @@ import { macKeys, plural } from "@/text";
 import { agentName } from "../agent-names.ts";
 
 export type PickerAgent = { id: string; color?: string; main?: boolean; description?: string; model?: string; subscriptions?: number; schedules?: number; subscriptionsPaused?: boolean };
-export type PickerPeerAgent = { target: string; agent: string; peer: string; description?: string; online: boolean; trust: "owner" | "untrusted"; files: boolean };
+export type PickerPeerAgent = { main?: boolean; target: string; agent: string; peer: string; description?: string; online: boolean; trust: "owner" | "untrusted"; files: boolean };
 
 type MenuPoint = { x: number; y: number };
 const AGENT_LIST_CLASS = "*:data-[slot=scroll-area-viewport]:max-h-72";
@@ -41,7 +41,7 @@ export function AgentPicker({ agents, peerAgents, scope, standing, tileStatus, o
 	const close = () => show(false);
 	const find = useRef<HTMLInputElement>(null);
 	const popup = useRef<HTMLDivElement>(null);
-	const peerAsPicker = (p: PickerPeerAgent): PickerAgent => ({ id: p.target, description: p.description || `Remote agent on ${computerName(p.peer)}`, model: computerName(p.peer) });
+	const peerAsPicker = (p: PickerPeerAgent): PickerAgent => ({ id: p.target, description: remoteAgentAbout(p.target, p), model: computerName(p.peer) });
 	const picked = scope.flatMap((id) => {
 		const local = agents.find((a) => a.id === id);
 		if (local) return [local];

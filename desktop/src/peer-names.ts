@@ -23,3 +23,10 @@ export function remoteAgentName(target: string): string | undefined {
 	if (at < 1 || !peers.some((p) => p.name === computer)) return undefined;
 	return agents.find((a) => a.target === target)?.label ?? remoteAgentLabel({ id: target.slice(0, at) }, computerName(computer));
 }
+
+/** The line under an agent of a paired computer. The main one is known by its computer: what its instructions begin with says nothing of it, whether it can be reached does. */
+export function remoteAgentAbout(target: string, agent: { main?: boolean; description?: string; online: boolean } | undefined): string {
+	const at = target.lastIndexOf("@");
+	if (agent?.main ?? target.slice(0, at) === "main") return agent?.online ? "Online" : "Offline";
+	return agent?.description || `On ${computerName(target.slice(at + 1))}`;
+}
