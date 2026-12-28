@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ArrowUpRightIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, ListEndIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PaperclipIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { AtSignIcon, ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ArrowUpRightIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, ListEndIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PaperclipIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -43,7 +43,10 @@ import { questionLabel } from "./questions.ts";
 import { readAloud, supportsSpeech } from "./read-aloud.ts";
 import { downsampleBars } from "./voice-speech.ts";
 import { enterInsertsNewline, errText, folderPath, isFolderPath, macKeys, shortcut, size, splitNamed, submitsOnEnter, tilde } from "./text.ts";
-import { isUntrustedSession } from "../../src/references.ts";
+import { matchRemoteDelegate } from "../../src/peer-name.ts";
+import { isUntrustedSession, MAX_REFERENCES } from "../../src/references.ts";
+import { remoteAgentAbout, remoteAgentInList } from "./peer-names.ts";
+import type { Carried } from "./sidebar/reorder.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, slashTokenAt, suggestSkills } from "../../src/skill-suggest.ts";
 import { agentName } from "./agent-names.ts";
 import { agentNameKey } from "../../src/agent-name.ts";
@@ -272,6 +275,31 @@ export function mentionInChat(tab: Tab, token: string): void {
 	else tab.insertMention(token);
 }
 
+/** Why the agent of a conversation cannot be asked to hand work to an agent of a paired computer; none where it can. */
+export function peerRefusal(tab: Tab, peer: { agent: string; peer: string; online: boolean }): string | undefined {
+	const own = store.agents.find((a) => a.id === tab.agent);
+	if (isUntrustedSession(tab.session) || store.hasChatGuests(tab.agent, tab.session)) return "not in this chat";
+	if (!own || !matchRemoteDelegate(own.delegates, peer.agent, peer.peer, { isMain: own.main })) return `not allowed for ${agentName(tab.agent)}`;
+	return peer.online ? undefined : "offline";
+}
+
+/** Take a row of the side bar that was let go on a conversation: an agent is mentioned where the caret is, and a chat goes along as a reference. */
+export function takeRow(tab: Tab, row: Carried): void {
+	const refuse = (why: string) => store.flash(why, "warn", 4000);
+	const peer = store.peerAgentEntry(row.agent);
+	if (row.session !== undefined) {
+		if (store.isPeerTarget(row.agent)) return refuse("A chat on another computer cannot be referenced here.");
+		if (isUntrustedSession(row.session)) return refuse("Incognito conversations cannot be referenced.");
+		if (row.agent === tab.agent && row.session === tab.session) return refuse("A conversation cannot reference itself.");
+		if (!store.addReference(tab, { agent: row.agent, session: row.session }) && tab.references.length >= MAX_REFERENCES) return refuse(`A message takes up to ${MAX_REFERENCES} references.`);
+		return store.ask_("focus-input");
+	}
+	if (row.agent === tab.agent) return refuse(`This chat is already with ${agentName(row.agent)}.`);
+	const why = store.isPeerTarget(row.agent) ? (peer ? peerRefusal(tab, peer) : "offline") : undefined;
+	if (why) return refuse(`${agentName(row.agent)}: ${why}.`);
+	mentionInChat(tab, `@${row.agent}`);
+}
+
 /** Where the system puts what an app hands over for a moment: gone again before an agent may read it. */
 const PASSING = /^(?:\/private)?\/(?:var\/folders|tmp)\//;
 
@@ -355,6 +383,9 @@ export async function replaceAttachment(tab: Tab, target: Attachment, file: File
 	tab.touchDraft();
 }
 
+/** The `@` being typed at the caret. An agent of a paired computer has a second one in it: `@dev@studio`. */
+const AT = /(?:^|\s)@([^\s@]*(?:@[a-z0-9-]*)?)$/;
+
 interface Suggestion {
 	value: string;
 	label: string;
@@ -364,7 +395,7 @@ interface Suggestion {
 	/** `@` completion group: `"agent"`, `"design"`, `"conversation"`, or `"file"`. */
 	group?: "agent" | "design" | "conversation" | "file";
 	/** Target participant agent when `group === "agent"`. */
-	agentItem?: { id: string; handle?: string; color?: string; initials?: string; shape?: string; main?: boolean; remote?: boolean; grantId?: string; hostName?: string; online?: boolean };
+	agentItem?: { id: string; handle?: string; color?: string; initials?: string; shape?: string; main?: boolean; remote?: boolean; /** Of a paired computer, by its address. */ peer?: boolean; grantId?: string; hostName?: string; online?: boolean };
 	/** Target reference when `group === "conversation"`. */
 	ref?: SentReference;
 	/** Target Design frame when `group === "design"`. */
@@ -376,8 +407,11 @@ interface Suggestion {
 /** A key event that went through Base UI: `preventBaseUIHandler` keeps the combobox's own handling out of it. */
 type ListKeyEvent = React.KeyboardEvent<HTMLTextAreaElement> & { preventBaseUIHandler: () => void };
 
+/** What is held over a conversation, to be let go on it. */
+export type DropKind = false | "file" | "reference" | "agent";
+
 /** `host`: what the card above the composer says (`HostedCard`): whether it takes what is typed, and how. */
-export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCardSlot; fileDrop?: boolean }) {
+export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCardSlot; fileDrop?: DropKind }) {
 	useModel(tab);
 	useModel(tab.draftModel);
 	useModel(store);
@@ -457,7 +491,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 	const picker = useRef<HTMLInputElement>(null);
 	const replyArea = useRef<HTMLTextAreaElement>(null);
 	const [lightbox, setLightbox] = useState<{ tabKey: string; index: number } | null>(null);
-	const [over, setOver] = useState<false | "file" | "reference">(false);
+	const [over, setOver] = useState<DropKind>(false);
 	const [items, setItems] = useState<Suggestion[]>([]);
 	const highlighted = useRef<Suggestion | undefined>(undefined);
 	const [activeItem, setActiveItem] = useState<Suggestion | undefined>(undefined);
@@ -897,11 +931,12 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			}, 60);
 			return;
 		}
-		const mention = /(?:^|\s)@([^\s@]*)$/.exec(before);
+		const mention = AT.exec(before);
 		if (mention) {
 			const query = mention[1].split("#")[0];
 			const q = query.toLowerCase();
 			const agentSuggestions: Suggestion[] = [];
+			const peerSuggestions: Suggestion[] = [];
 			if (!isPeer && tab.kind === "chat") {
 				for (const r of store.roomGuestAgents(tab.agent, tab.session)) {
 					if (q && !r.handle.toLowerCase().includes(q) && !r.id.toLowerCase().includes(q) && !r.ownerName.toLowerCase().includes(q)) continue;
@@ -938,6 +973,20 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 						agentItem: { id: a.id, color: a.color, initials: a.initials, shape: a.shape, main: a.main },
 					});
 				}
+				for (const p of store.peerAgents) {
+					const shown = remoteAgentInList(p.target)?.title ?? p.target;
+					if (q && !p.target.toLowerCase().includes(q) && !agentNameKey(agentName(p.target)).includes(agentNameKey(q))) continue;
+					const why = peerRefusal(tab, p);
+					const where = remoteAgentInList(p.target)?.computer;
+					peerSuggestions.push({
+						value: `agent:peer:${p.target}`,
+						label: shown,
+						about: why && why !== "offline" ? [where, why].filter(Boolean).join(" · ") : remoteAgentAbout(p.target),
+						group: "agent",
+						disabled: why !== undefined,
+						agentItem: { id: p.target, remote: true, peer: true, online: p.online },
+					});
+				}
 			}
 			const convs: Suggestion[] = store.referenceCandidates(tab, query).slice(0, 8).map((c) => ({
 				value: `conv:${c.agent}:${c.session}`,
@@ -956,9 +1005,10 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 				seen.add(value);
 				attached.push({ value, label: a.name, about: a.path ? tilde(a.path) : "attached", group: "file" });
 			}
-			const topAgents = agentSuggestions.slice(0, 6);
+			const topAgents = [...agentSuggestions.slice(0, 6), ...peerSuggestions.slice(0, 4)];
+			const total = Math.max(14, topAgents.length + 9);
 			setKind("file");
-			setItems([...topAgents, ...attached, ...convs].slice(0, 14));
+			setItems([...topAgents, ...attached, ...convs].slice(0, total));
 			const id = findId.current;
 			findTimer.current = setTimeout(async () => {
 				const [found, wsRes] = await Promise.all([
@@ -994,15 +1044,14 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					if (designs.length >= 6) break;
 				}
 				const fileList = [...attached, ...files];
-				const keepAgents = Math.min(topAgents.length, 5);
 				const keepDesigns = Math.min(designs.length, 3);
 				const keepConvs = Math.min(convs.length, 4);
-				const takeFiles = Math.min(fileList.length, Math.max(0, 14 - keepAgents - keepDesigns - keepConvs));
+				const takeFiles = Math.min(fileList.length, Math.max(0, total - topAgents.length - keepDesigns - keepConvs));
 				const next = [
-					...topAgents.slice(0, keepAgents),
+					...topAgents,
 					...fileList.slice(0, takeFiles),
 					...designs.slice(0, keepDesigns),
-					...convs.slice(0, Math.max(0, 14 - keepAgents - takeFiles - keepDesigns)),
+					...convs.slice(0, Math.max(0, total - topAgents.length - takeFiles - keepDesigns)),
 				];
 				if (next.length) {
 					setKind("file");
@@ -1056,7 +1105,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		const after = text.slice(cursor);
 		const activeKind = forcedKind ?? kind;
 		if (s.group === "agent" && s.agentItem) {
-			const lead = before.replace(/(?:^|\s)@[^\s@]*$/, (m) => (/^\s/.test(m) ? m[0] : ""));
+			const lead = before.replace(AT, (m) => (/^\s/.test(m) ? m[0] : ""));
 			const inserted = `${lead}@${s.agentItem.handle ?? s.agentItem.id} `;
 			const whole = inserted + after;
 			if (tab.replyTarget?.kind === "room") {
@@ -1071,7 +1120,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		if ((s.group === "design" && s.designRef) || (s.group === "conversation" && s.ref)) {
 			if (s.group === "design" && s.designRef) tab.addDesignRef(s.designRef);
 			else if (s.ref) store.addReference(tab, s.ref);
-			const lead = before.replace(/(?:^|\s)@[^\s@]*$/, (m) => (/^\s/.test(m) ? m[0] : ""));
+			const lead = before.replace(AT, (m) => (/^\s/.test(m) ? m[0] : ""));
 			const whole = lead + after;
 			set(whole);
 			close();
@@ -1466,7 +1515,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		area.current?.focus();
 	};
 
-	const dropState = over || (fileDrop ? "file" : false);
+	const dropState = over || fileDrop || false;
 
 	const paused = store.bypassPaused(tab);
 	const tainted = store.taints.get(`${tab.agent}:${tab.session}`);
@@ -1754,6 +1803,14 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 										<AttachmentDescription>grant read-only access to this conversation</AttachmentDescription>
 									</AttachmentContent>
 								</Chip>
+							) : dropState === "agent" ? (
+								<Chip size="sm" state="idle" data-slot="drop-agent">
+									<AttachmentMedia className="bg-info/15 text-info"><AtSignIcon /></AttachmentMedia>
+									<AttachmentContent>
+										<AttachmentTitle>Drop to mention</AttachmentTitle>
+										<AttachmentDescription>adds the agent where you were typing</AttachmentDescription>
+									</AttachmentContent>
+								</Chip>
 							) : dropState === "file" ? (
 								<Chip size="sm" state="idle" data-slot="drop-file">
 									<AttachmentMedia className="bg-info/15 text-info"><PlusIcon /></AttachmentMedia>
@@ -1873,7 +1930,8 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 							/>
 						</div>
 						<ComboboxContent side="top" anchor={anchor}>
-							<ComboboxList>
+							{/* The agents of this pine and those of its peers are seen without scrolling. */}
+							<ComboboxList className={kind === "file" ? "max-h-[min(--spacing(96),calc(var(--available-height)---spacing(9)))]" : undefined}>
 								{kind === "file" ? (
 									(() => {
 										const agentItems = items.filter((s) => s.group === "agent");
@@ -1883,19 +1941,19 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 										let idx = 0;
 										return (
 											<>
-												{agentItems.length ? (
-													<ComboboxGroup data-group="agents">
-														<ComboboxLabel>Agents</ComboboxLabel>
-														{agentItems.map((s) => (
-															<ComboboxItem key={s.value} value={s} index={idx++} className="gap-2">
+												{[{ name: "agents", label: "Agents", of: agentItems.filter((s) => !s.agentItem?.peer) }, { name: "peers", label: "Peers", of: agentItems.filter((s) => s.agentItem?.peer) }].map((g) => g.of.length ? (
+													<ComboboxGroup key={g.name} data-group={g.name}>
+														<ComboboxLabel>{g.label}</ComboboxLabel>
+														{g.of.map((s) => (
+															<ComboboxItem key={s.value} value={s} index={idx++} disabled={s.disabled} className="gap-2">
 																{s.agentItem ? <AgentAvatar agent={s.agentItem} size="xs" className={s.agentItem.remote ? "ring-1 ring-border/70" : undefined} /> : null}
-																{s.agentItem?.remote ? <span className="size-1.5 shrink-0 rounded-full bg-add" aria-hidden="true" /> : null}
+																{s.agentItem?.remote ? <span className={cn("size-1.5 shrink-0 rounded-full", s.agentItem.online ? "bg-add" : "bg-muted-foreground/40")} aria-hidden="true" /> : null}
 																<span data-part="label" className="shrink-0 whitespace-nowrap font-medium">@{s.label}</span>
 																{s.about ? <span className="min-w-0 flex-1 truncate text-muted-foreground">{s.about}</span> : null}
 															</ComboboxItem>
 														))}
 													</ComboboxGroup>
-												) : null}
+												) : null)}
 												{agentItems.length && (fileItems.length || designItems.length || convItems.length) ? <ComboboxSeparator /> : null}
 												{fileItems.length ? (
 													<ComboboxGroup data-group="files">

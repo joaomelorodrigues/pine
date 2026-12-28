@@ -300,6 +300,8 @@ export function extractMentionedHandles(text: string): string[] {
 	const out: string[] = [];
 	const re = /(?:^|[\s([{"'`])@([A-Za-z0-9][A-Za-z0-9._:-]{0,63})/g;
 	for (const match of text.matchAll(re)) {
+		// `@dev@studio` is an agent of a paired computer, not this room's `dev`.
+		if (text[match.index + match[0].length] === "@") continue;
 		const cleaned = match[1].replace(/[.,!?;:]+$/, "");
 		if (!cleaned) continue;
 		const key = cleaned.toLowerCase();

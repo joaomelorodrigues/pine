@@ -64,7 +64,8 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { type AgentDetail, type AskedQuestion, media, peerOf, type TranscriptEntry } from "./api.ts";
 import { bridge, type VoiceModelsState, type WakeWordState } from "./bridge.ts";
-import { Composer, dropFiles, isFileDrag } from "./Composer.tsx";
+import { Composer, type DropKind, dropFiles, isFileDrag, takeRow } from "./Composer.tsx";
+import { carried } from "./sidebar/reorder.ts";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
 import { fileIconOf } from "@/components/file-icon";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
@@ -3044,7 +3045,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 			}),
 	);
 	const [jumpPromptId, setJumpPromptId] = useState<number | undefined>();
-	const [fileDrop, setFileDrop] = useState(false);
+	const [fileDrop, setFileDrop] = useState<DropKind>(false);
 	useEffect(() => {
 		setFileDrop(false);
 	}, [tab.id, chat]);
@@ -3105,21 +3106,31 @@ export function Conversation({ tab }: { tab: Tab }) {
 			data-slot="conversation"
 			data-agent={tab.agent}
 			data-background={backgroundKind}
-			data-drop={fileDrop ? "file" : undefined}
-			className="relative isolate flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm data-[drop=file]:ring-2 data-[drop=file]:ring-info/50 data-[drop=file]:ring-inset"
+			data-drop={fileDrop || undefined}
+			className="relative isolate flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm data-drop:ring-2 data-drop:ring-info/50 data-drop:ring-inset"
 			onPointerDownCapture={(e) => promoteIfAction(e.target)}
 			onClickCapture={(e) => promoteIfAction(e.target)}
 			onDragOver={chat ? (e) => {
-				if (!isFileDrag(e)) return;
+				const row = tab.kind === "chat" ? carried(e) : undefined;
+				if (!row && !isFileDrag(e)) return;
 				e.preventDefault();
 				e.stopPropagation();
 				e.dataTransfer.dropEffect = "copy";
-				if (!fileDrop) setFileDrop(true);
+				setFileDrop(!row ? "file" : row.session === undefined ? "agent" : "reference");
 			} : undefined}
 			onDragLeave={chat ? (e) => {
 				if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFileDrop(false);
 			} : undefined}
 			onDrop={chat ? (e) => {
+				const row = tab.kind === "chat" ? carried(e) : undefined;
+				if (row) {
+					e.preventDefault();
+					e.stopPropagation();
+					setFileDrop(false);
+					store.front(tab.item);
+					takeRow(tab, row);
+					return;
+				}
 				if (!isFileDrag(e)) return;
 				e.preventDefault();
 				e.stopPropagation();

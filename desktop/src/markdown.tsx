@@ -64,6 +64,7 @@ import { bridge } from "./bridge.ts";
 import { mediaKind, store, useSignal } from "./model.ts";
 import { SHELLS } from "./runnable.ts";
 import { canShareText, shareUrl } from "./share.ts";
+import { remoteAgentName } from "./peer-names.ts";
 import { baseName, errText, isFolderPath, localAddress, short, splitLinksAndMentions } from "./text.ts";
 import { contextMenu } from "@/components/page-menu";
 import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
@@ -321,8 +322,8 @@ export function LinkedText({ text, where }: { text: string; where?: Where }) {
 				) : seg.path ? (
 					<PathChip key={i} path={seg.path} />
 				) : seg.mention ? (
-					<span key={i} data-mention="" className="font-medium text-info">
-						{seg.text}
+					<span key={i} data-mention="" title={seg.text.includes("@", 1) ? seg.text : undefined} className="font-medium text-info">
+						{seg.text.includes("@", 1) ? `@${remoteAgentName(seg.text.slice(1)) ?? seg.text.slice(1)}` : seg.text}
 					</span>
 				) : (
 					<Fragment key={i}>{seg.text}</Fragment>

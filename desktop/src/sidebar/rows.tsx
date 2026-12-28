@@ -11,7 +11,7 @@ import { SHOW_IN } from "../FileActions.tsx";
 import { canShareText, shareConversation } from "../share.ts";
 import { store } from "../model.ts";
 import { isUntrustedSession } from "../../../src/references.ts";
-import type { useReorder } from "./reorder.ts";
+import { carrying, type useReorder } from "./reorder.ts";
 import { agentName } from "../agent-names.ts";
 
 /** The agents a conversation can be handed to, as the entries of a menu's submenu: every agent but the one it is with (`but`). */
@@ -110,7 +110,7 @@ export function ChatRow({ agent, c, face, drag }: { agent: string; c: Conv; face
 	const s = store;
 	const standing = s.standing(agent, [c.session]);
 	return (
-		<SidebarMenuSubItem {...drag}>
+		<SidebarMenuSubItem {...(drag ?? carrying({ agent, session: c.session }))}>
 			<SidebarMenuSubButton
 				render={<button type="button" />}
 				data-slot="agent-chat"

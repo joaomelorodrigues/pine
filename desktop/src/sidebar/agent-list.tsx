@@ -19,7 +19,7 @@ import { agentItems, agentPicked } from "./agent-menu.ts";
 import { AddMenu } from "./add-menu.tsx";
 import { StatusMark } from "@/components/status-mark";
 import { AgentsSkeleton, ChatRow, conversationItems, conversationPicked, Title } from "./rows.tsx";
-import { useReorder } from "./reorder.ts";
+import { carrying, useReorder } from "./reorder.ts";
 import { SidebarSearchTrigger } from "./search.tsx";
 import { remoteAgentInList } from "../peer-names.ts";
 import { agentName } from "../agent-names.ts";
@@ -227,6 +227,7 @@ function MovableChat({ a, c, row }: { a: AgentInfo; c: Conversation; row: Conver
 	const drag = useReorder({
 		kind: `chat:${a.id}:${c.pinned}`,
 		id: c.session,
+		item: { agent: a.id, session: c.session },
 		place: (session, after) => s.placeChat(a.id, session, c.session, after),
 		step: (by) => {
 			const next = row[row.findIndex((x) => x.session === c.session) + by];
@@ -241,6 +242,7 @@ function useAgentReorder(a: AgentInfo, row: AgentInfo[], across?: boolean) {
 	return useReorder({
 		kind: "agent",
 		id: a.id,
+		item: { agent: a.id },
 		across,
 		place: (id, after) => store.placeAgent(id, a.id, after),
 		step: (by) => {
@@ -294,7 +296,7 @@ function AgentLine({ a, row }: { a: AgentInfo; row: AgentInfo[] }) {
 	}
 	return (
 		<SidebarMenuItem>
-			<div {...(fixed ? {} : drag)} className={className}>
+			<div {...(fixed ? carrying({ agent: a.id }) : drag)} className={className}>
 			<SidebarMenuButton
 				data-slot="agent-row"
 				data-agent={a.id}
