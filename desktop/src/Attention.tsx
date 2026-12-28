@@ -27,6 +27,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { lookOf } from "@/components/agent-face";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { MediaChoiceStrip, QuestionMediaStrip } from "@/components/question-card";
@@ -99,7 +100,7 @@ function ProvenanceLine({
 
 	push(
 		<>
-			<AgentAvatar agent={{ id: item.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, shape: agentInfo?.shape, main: agentInfo?.main }} size="xs" />
+			<AgentAvatar agent={{ id: item.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, ...lookOf(agentInfo), main: agentInfo?.main }} size="xs" />
 			<span className="min-w-0 font-medium wrap-anywhere text-foreground">{item.agent}</span>
 		</>,
 		"agent",

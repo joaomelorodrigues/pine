@@ -8,6 +8,7 @@
 // for only when that is not this agent: "all agents" or "this conversation".
 import { BlocksIcon, BookIcon, CheckIcon, ChevronRightIcon, ClockIcon, FolderIcon, GitBranchIcon, PlugIcon, SettingsIcon, TriangleAlertIcon, ZapIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import { lookOf } from "@/components/agent-face";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentFacts } from "@/components/agent-facts";
 import { Pulse } from "@/components/pulse";
@@ -165,7 +166,7 @@ function AgentDetails({ tab }: { tab: Tab }) {
 				<header className="flex flex-col gap-2">
 					<Item size="xs">
 						<ItemMedia>
-							<AgentAvatar agent={{ id, color: info.color, initials: info.initials, shape: info.shape, main: info.main }} size="lg" />
+							<AgentAvatar agent={{ id, color: info.color, initials: info.initials, ...lookOf(info), main: info.main }} size="lg" />
 						</ItemMedia>
 						<ItemContent className="min-w-0">
 							<ItemTitle>{id}</ItemTitle>

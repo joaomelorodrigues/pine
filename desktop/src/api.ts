@@ -225,6 +225,8 @@ export interface AgentInfo {
 	initials?: string;
 	/** The shape of its avatar, where the owner chose one (`FACES`). */
 	shape?: string;
+	material?: string;
+	expression?: string;
 	/** Where its conversations go when the owner sends a message (`Scroll`). A pine older than it says nothing: top, as it did then. */
 	scroll?: Scroll;
 	/** Whether UIs send notifications when this agent finishes, stops, or needs input while unfocused. Omitted on older daemons (default true). */
@@ -970,6 +972,8 @@ export interface AgentDetail {
 	initials?: string;
 	/** The shape of its avatar, where the owner chose one (`FACES`). */
 	shape?: string;
+	material?: string;
+	expression?: string;
 	scroll?: Scroll;
 	notify?: boolean;
 	workspace: string;
@@ -2089,6 +2093,8 @@ export interface ShareAgentMeta {
 	initials?: string;
 	/** The shape of its avatar, where the owner chose one (`FACES`). */
 	shape?: string;
+	material?: string;
+	expression?: string;
 	description?: string;
 }
 

@@ -104,6 +104,7 @@ function LensToolbar() {
 	const box = useRef<HTMLDivElement>(null);
 	const sole = s.soleAgent();
 	const edit = s.editingAgent && !s.agentLineShown(s.editingAgent.id) ? s.editingAgent : undefined;
+	const recolored = s.editingAgent?.what === "color" ? s.agent(s.editingAgent.id) : undefined;
 	const edited = edit ? s.agent(edit.id) : undefined;
 	const renaming = edited && edit?.what === "rename";
 	// What was picked from the open picker waits until the picker is gone, so that the focus it gives back does not take the field's.
@@ -150,7 +151,8 @@ function LensToolbar() {
 		<SidebarMenu>
 			<SidebarMenuItem data-slot="lens-toolbar" className={cn("flex items-center gap-0.5", waiting && "pointer-events-none opacity-50")} inert={waiting || undefined}>
 				<div ref={box} className="@container/scope relative flex min-w-0 flex-1 items-center">
-					{edited && edit?.what === "color" ? <AgentAvatarPicker agent={edited} open onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => void s.colorAgent(edited.id, c)} onInitials={(i) => void s.initialsAgent(edited.id, i)} onShape={(f) => void s.shapeAgent(edited.id, f)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-12 size-6" />} /> : null}
+					{/* The one avatar dialog of the side bar: an agent's line can be there twice, pinned and in its place. */}
+					{recolored ? <AgentAvatarPicker agent={recolored} open onOpenChange={(now) => now || s.doneEditingAgent()} onSave={(change) => void s.avatarAgent(recolored.id, change)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-12 size-6" />} /> : null}
 					{edited && renaming ? (
 						<div className="flex h-8 min-w-0 flex-1 items-center gap-1.5">
 							<AgentAvatar agent={edited} size="sm" />

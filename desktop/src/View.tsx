@@ -20,6 +20,9 @@ import { ScrollContent } from "@/components/scroll-content";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { lookOf } from "@/components/agent-face";
+import { bloubShapeOf } from "@/components/agent-bloub";
+import { viewPath } from "@/components/bloub-shapes";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { FACES, faceOf } from "@/components/agent-face";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -93,8 +96,8 @@ const PALETTE = AGENT_COLORS.map((c) => c.hex);
 const colorOf = (agent: string) => colorFor(world.places.get(agent), PALETTE);
 /** The shape a view draws an agent in: its avatar's, where the owner chose one. */
 const viewFaceOf = (id: string): ViewFace | undefined => {
-	const face = faceOf(store.agent(id)?.shape);
-	return face && FACES[face];
+	const a = store.agent(id);
+	return a?.initials && !a.shape ? undefined : viewPath(bloubShapeOf(id, a?.main, a?.shape));
 };
 
 /**
@@ -599,7 +602,7 @@ function NeedsYou({ pick }: { pick: (s: Sel) => void }) {
 				<Item key={j.id} size="xs" className="py-1">
 					<ItemContent className="min-w-0">
 						<ItemTitle className="w-full min-w-0">
-							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, shape: store.agent(j.agent)?.shape, main: store.agent(j.agent)?.main }} size="xs" />
+							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, ...lookOf(store.agent(j.agent)), main: store.agent(j.agent)?.main }} size="xs" />
 							<button type="button" className="truncate text-start" onClick={() => pick({ k: "job", id: j.id })}>
 								<b>{j.agent}</b> asks you: {j.ask!.summary}
 							</button>
@@ -614,7 +617,7 @@ function NeedsYou({ pick }: { pick: (s: Sel) => void }) {
 				<Item key={j.id} size="xs" className="py-1">
 					<ItemContent className="min-w-0">
 						<ItemTitle className="w-full min-w-0">
-							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, shape: store.agent(j.agent)?.shape, main: store.agent(j.agent)?.main }} size="xs" />
+							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, ...lookOf(store.agent(j.agent)), main: store.agent(j.agent)?.main }} size="xs" />
 							<button type="button" className="truncate text-start" onClick={() => pick({ k: "job", id: j.id })}>
 								<b>{j.agent}</b> asks you {j.questions === 1 ? "a question" : `${j.questions} questions`}
 							</button>
@@ -711,7 +714,7 @@ function AgentDetailLive({ id, now, pick }: { id: string; now: number; pick: (s:
 	return (
 		<>
 			<div className="flex items-center gap-2">
-				<AgentAvatar agent={{ id, color: colorOf(id), initials: store.agent(id)?.initials, shape: store.agent(id)?.shape, main: store.agent(id)?.main }} size="sm" />
+				<AgentAvatar agent={{ id, color: colorOf(id), initials: store.agent(id)?.initials, ...lookOf(store.agent(id)), main: store.agent(id)?.main }} size="sm" />
 				<span className="min-w-0 text-sm font-medium">{id}</span>
 				{a.main ? <Badge variant="secondary">main</Badge> : null}
 				<ModeBadge mode={a.mode} />
@@ -858,7 +861,7 @@ function JobDetail({ j, now, pick }: { j: Job; now: number; pick: (s: Sel) => vo
 	return (
 		<>
 			<div className="flex items-center gap-2">
-				<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, shape: store.agent(j.agent)?.shape, main: store.agent(j.agent)?.main }} size="sm" />
+				<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, ...lookOf(store.agent(j.agent)), main: store.agent(j.agent)?.main }} size="sm" />
 				<span className="min-w-0 flex-1 text-sm font-medium">{j.label || "(no text)"}</span>
 				<Button variant="outline" size="xs" data-action="open" onClick={() => openJob(j)}><ExternalLinkIcon data-icon="inline-start" />Open</Button>
 				<Button variant="ghost" size="icon-xs" aria-label="Back to activity" data-action="back" onClick={() => pick(undefined)}><XIcon /></Button>

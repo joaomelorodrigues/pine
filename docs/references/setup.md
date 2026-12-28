@@ -52,7 +52,9 @@ Main agent only; changes roll back if pine's config loader rejects them.
 |---|---|
 | `color` | `#rrggbb` or `"none"` |
 | `initials` | 1–2 avatar characters in Pine app, or `"none"` |
-| `shape` | Avatar shape in Pine app: `pine`, `acorn`, `mushroom`, `leaf`, `owl`, `sprout`, `log`, `stone`, `mountain`, `cabin`, or `"none"`. Wins over `initials` |
+| `shape` | Avatar shape in Pine app: `pine`, `acorn`, `mushroom`, `leaf`, `owl`, `sprout`, `log`, `stone`, `mountain`, `cabin`, `cat`, `dog`, `bunny`, `bear`, `mouse`, `fox`, `frog`, `fish`, `bird`, `hedgehog`, `circle`, `triangle`, `diamond`, `squircle`, `capsule`, `hexagon`, `pebble`, `cloud`, `droplet`, `ghost`, `spark`, `pentagon`, `octopus`, `flower`, or `"none"`. Wins over `initials` |
+| `material` | How the avatar is drawn: `flat`, `plush`, `sticker`, `matrix`, or `"none"` (flat) |
+| `expression` | Its resting face: `natural`, `focus`, `curious`, `unsure`, `smile`, `surprise`, `concern`, `firm`, `drowsy`, or `"none"` |
 | `scroll` | `top` (default, message moves to top), `follow`, or `"default"` |
 | `notify` | Boolean; whether UIs send unfocused/background notifications for this agent (default `true`; `false` for autonomous/background agents with their own channel or silent scheduled/event work) |
 | `instructions` | Full replacement for `AGENTS.md` (read with `agents` first; non-empty) |

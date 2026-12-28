@@ -13,6 +13,7 @@ import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
 import { EventRow } from "@/components/event-row";
 import { formatEvent, formatJoinNotice } from "./event-format.ts";
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
+import { lookOf } from "@/components/agent-face";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentFacts } from "@/components/agent-facts";
 import { AgentPicker } from "@/components/agent-picker";
@@ -1838,7 +1839,7 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 		<Empty data-quote-source="welcome">
 			<EmptyHeader className="w-full max-w-lg">
 				<EmptyMedia>
-					<AgentAvatar agent={{ id: tab.agent, color: info?.color, initials: info?.initials, shape: info?.shape, main: info?.main }} size="lg" />
+					<AgentAvatar agent={{ id: tab.agent, color: info?.color, initials: info?.initials, ...lookOf(info), main: info?.main }} size="lg" />
 				</EmptyMedia>
 				<EmptyTitle className="max-w-full wrap-anywhere">
 					{tab.isDraft ? (

@@ -146,7 +146,7 @@ filters persist per window separately for All agents and each single agent):
   toggles without closing), with inline search and **New agent…**.
 - **Color menus & row actions**: Hovering or focusing a section row shows `+` (opens a lazy draft
   for that agent or folder) and `⋯`. Right-click or `⋯` on an **agent** offers New Conversation,
-  Open a Folder…, Rename…, **Avatar…** (color, 1–2 char initials or a shape with eyes; in the sidebar they follow the pointer and show whether it works, waits, has a new answer or was idle for days), **Mute / Turn On
+  Open a Folder…, Rename…, **Avatar…** (a dialog for style, shape, expression, color or 1–2 char initials, with **Save** and **Cancel**; an avatar holds still until the pointer is on it or its agent works, and shows whether it works, waits, has a new answer or was idle for days), **Mute / Turn On
   Notifications**, Agent Settings…, and Remove… (non-main). On a **folder**: New Conversation, New
   Worktree, Rename…, **Color…** (tints the folder section), Pin/Unpin.
 - **Rename in place & auto-titles**: Double-click a conversation row to edit its name where it

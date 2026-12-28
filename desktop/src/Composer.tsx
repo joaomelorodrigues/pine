@@ -12,6 +12,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } fro
 import { Kbd } from "@/components/ui/kbd";
 import { Pulse } from "@/components/pulse";
 import { Spinner } from "@/components/ui/spinner";
+import { lookOf } from "@/components/agent-face";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ComposerFooterBar, DraftLoopStrip } from "@/components/composer-footer-bar";
 import { ComposerShareButton } from "@/components/share-popover";
@@ -328,7 +329,7 @@ interface Suggestion {
 	/** `@` completion group: `"agent"`, `"design"`, `"conversation"`, or `"file"`. */
 	group?: "agent" | "design" | "conversation" | "file";
 	/** Target participant agent when `group === "agent"`. */
-	agentItem?: { id: string; handle?: string; color?: string; initials?: string; shape?: string; main?: boolean; remote?: boolean; grantId?: string; hostName?: string; online?: boolean };
+	agentItem?: { id: string; handle?: string; color?: string; initials?: string; shape?: string; material?: string; expression?: string; main?: boolean; remote?: boolean; grantId?: string; hostName?: string; online?: boolean };
 	/** Target reference when `group === "conversation"`. */
 	ref?: SentReference;
 	/** Target Design frame when `group === "design"`. */
@@ -885,7 +886,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 						label: a.id,
 						about: a.id === tab.agent ? "this chat" : (plainAbout(a.description) || "local agent"),
 						group: "agent",
-						agentItem: { id: a.id, color: a.color, initials: a.initials, shape: a.shape, main: a.main },
+						agentItem: { id: a.id, color: a.color, initials: a.initials, ...lookOf(a), main: a.main },
 					});
 				}
 			}

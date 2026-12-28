@@ -66,3 +66,20 @@ export const InitialsWithActivity: Story = {
 
 /** While it loads: its own shape, from stock Skeleton blocks. */
 export const AgentAvatarSkeleton: Story = { args: { skeleton: true } as never };
+
+/** Bloub's finishes, and shapes of pine's, of its animals and of Bloub's, on the main agent's color and one with its own. */
+export const AgentAvatarMaterials: Story = {
+	args: { agent: { id: "scout" }, size: "lg" },
+	render: () => (
+		<div className="flex flex-col gap-2">
+			{["flat", "plush", "sticker", "matrix"].map((material) => (
+				<div key={material} className="flex items-center gap-2">
+					{["pine", "acorn", "cabin", "cat", "bunny", "hedgehog", "cloud", "ghost"].map((shape) => (
+						<Avatar key={shape} agent={{ id: shape, color: "#e0805a", shape, material }} size="lg" />
+					))}
+					<Avatar agent={{ id: "main", main: true, material }} size="lg" />
+				</div>
+			))}
+		</div>
+	),
+};

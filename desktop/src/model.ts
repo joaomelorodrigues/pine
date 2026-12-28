@@ -2433,21 +2433,9 @@ export class Store extends Model {
 		}
 	}
 
-	/** An agent's color, set at once: a preset, any other `#rrggbb`, or "none". */
-	async colorAgent(id: string, color: string): Promise<void> {
-		if (!(await this.attempt(() => api.updateAgent(id, { color })))) return;
-		this.agents = await this.askAgents().catch(() => this.agents);
-		this.touch();
-	}
-
-	/** An agent's initials, set at once: one or two characters, such as initials, or "none". */
-	async initialsAgent(id: string, initials: string): Promise<void> {
-		if (!(await this.attempt(() => api.updateAgent(id, initials !== "none" && this.agent(id)?.shape ? { initials, shape: "none" } : { initials })))) return;
-		this.agents = await this.askAgents().catch(() => this.agents);
-		this.touch();
-	}	/** An agent's shape, set at once: one of `FACES`, which takes its initials away, or "none". */
-	async shapeAgent(id: string, shape: string): Promise<void> {
-		if (!(await this.attempt(() => api.updateAgent(id, shape !== "none" && this.agent(id)?.initials ? { shape, initials: "none" } : { shape })))) return;
+	/** An agent's avatar, as its dialog saved it: all of it in one change, so that it is never half of one. */
+	async avatarAgent(id: string, change: { color?: string; initials?: string; shape?: string; material?: string; expression?: string }): Promise<void> {
+		if (!(await this.attempt(() => api.updateAgent(id, change)))) return;
 		this.agents = await this.askAgents().catch(() => this.agents);
 		this.touch();
 	}
