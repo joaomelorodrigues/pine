@@ -66,6 +66,7 @@ import {
 	RateLimiter,
 	type RemoteAgentInfo,
 } from "./peer-protocol.ts";
+import { isPeerLabel, MAX_PEER_LABEL, peerAddressFrom, peerLabel, peerLabelKey, remoteAgentLabel, tidyPeerLabel } from "./peer-name.ts";
 import {
 	dialSshPeer,
 	dialWebRtcPeer,
@@ -82,7 +83,10 @@ import type { Trust } from "./types.ts";
 import { errText, type Logger } from "./util.ts";
 
 export interface PeerSummary {
+	/** Its address, as in `main@<name>`. */
 	name: string;
+	/** What it is called (src/peer-name.ts). */
+	label: string;
 	peerId: string;
 	shortId: string;
 	trust: PeerTrust;
@@ -104,6 +108,10 @@ export interface RemoteTargetEntry {
 	target: string;
 	agent: string;
 	peer: string;
+	/** What a person reads for it: "dev on Studio Mac". */
+	label: string;
+	/** Whether it is that pine's main agent. */
+	main?: boolean;
 	description?: string;
 	model?: string;
 	thinking?: string;
@@ -431,6 +439,7 @@ function sanitizeCatalog(raw: unknown): RemoteAgentInfo[] {
 		.filter((a): a is Record<string, unknown> => Boolean(a && typeof a === "object" && typeof (a as Record<string, unknown>).id === "string"))
 		.map((a) => ({
 			id: String(a.id),
+			...(typeof a.main === "boolean" ? { main: a.main } : {}),
 			...(a.description ? { description: String(a.description) } : {}),
 			...(a.model ? { model: String(a.model) } : {}),
 			...(a.thinking ? { thinking: String(a.thinking) } : {}),
@@ -616,6 +625,7 @@ export class PeerManager {
 				const d = defaultsForTrust(trust);
 				const rec: PeerRecord = {
 					name: item.name,
+					...(isPeerLabel(item.label) ? { label: item.label } : {}),
 					peerId: typeof item.peerId === "string" ? item.peerId : "",
 					publicKey: typeof item.publicKey === "string" ? item.publicKey : "",
 					trust,
@@ -643,6 +653,23 @@ export class PeerManager {
 		atomicWrite(this.peersFile, `${JSON.stringify(list, null, 2)}\n`, 0o600);
 	}
 
+	/** The address and name of a peer that is being paired. */
+	private nameFor(given: string): { name: string; label?: string } {
+		const label = tidyPeerLabel(given);
+		if (!isPeerLabel(label)) throw new PeerError("bad_request", `invalid peer name "${given}" (up to ${MAX_PEER_LABEL} characters, with a letter or digit, and none of < > " \`)`);
+		if (validPeerName(label)) {
+			if (this.peers.has(label)) throw new PeerError("bad_request", `peer "${label}" already exists`);
+			return { name: label };
+		}
+		this.checkLabelFree(label);
+		return { name: this.uniquePeerName(peerAddressFrom(label) || "peer"), label };
+	}
+
+	private checkLabelFree(label: string, own?: PeerRecord): void {
+		const key = peerLabelKey(label);
+		for (const p of this.peers.values()) if (p !== own && (peerLabelKey(peerLabel(p)) === key || p.name === key)) throw new PeerError("bad_request", `another paired computer is already called "${peerLabel(p)}"`);
+	}
+
 	private emitChanged(): void {
 		this.bus.publish("peer/changed", { count: this.peers.size, hostOnline: Boolean(this.host?.isOnline) }, { source: "peers" });
 	}
@@ -650,6 +677,7 @@ export class PeerManager {
 	private localCatalog(): RemoteAgentInfo[] {
 		return Object.values(this.cfg.agents).map((a) => ({
 			id: a.id,
+			...(a.id === mainAgentId(this.cfg) ? { main: true } : {}),
 			description: purposeOf(a) || a.description || undefined,
 			model: a.model || this.cfg.defaults.model || undefined,
 			thinking: a.thinking || this.cfg.defaults.thinking || undefined,
@@ -671,6 +699,7 @@ export class PeerManager {
 			.sort((a, b) => a.name.localeCompare(b.name))
 			.map((p) => ({
 				name: p.name,
+				label: peerLabel(p),
 				peerId: p.peerId,
 				shortId: (p.peerId || p.name).slice(0, 8),
 				trust: p.trust,
@@ -720,6 +749,8 @@ export class PeerManager {
 					target: `${a.id}@${peer.name}`,
 					agent: a.id,
 					peer: peer.name,
+					label: remoteAgentLabel(a, peerLabel(peer)),
+					...(a.main !== undefined ? { main: a.main } : {}),
 					description: a.description,
 					...(a.model ? { model: a.model } : {}),
 					...(a.thinking ? { thinking: a.thinking } : {}),
@@ -857,14 +888,13 @@ export class PeerManager {
 		files?: boolean;
 		dialOverride?: () => Duplex;
 	}): Promise<PeerSummary> {
-		if (!validPeerName(opts.name)) throw new PeerError("bad_request", `invalid peer name "${opts.name}" (use lowercase letters, numbers, hyphens)`);
-		if (this.peers.has(opts.name)) throw new PeerError("bad_request", `peer "${opts.name}" already exists`);
+		const called = this.nameFor(opts.name);
 		const host = opts.dialOverride ? opts.host : parseSshHost(opts.host);
 
 		const trust: PeerTrust = opts.trust ?? "owner";
 		const d = defaultsForTrust(trust);
 		const rec: PeerRecord = {
-			name: opts.name,
+			...called,
 			peerId: "",
 			publicKey: "",
 			trust,
@@ -878,7 +908,7 @@ export class PeerManager {
 		};
 
 		// Connect immediately to verify reachability, learn remote Ed25519 identity, and fetch catalog.
-		const stream = opts.dialOverride ? opts.dialOverride() : dialSshPeer(host, opts.name);
+		const stream = opts.dialOverride ? opts.dialOverride() : dialSshPeer(host, called.name);
 		const auth = await authenticateChannel(stream, this.identity, (remote) => remote);
 		rec.peerId = auth.peerId;
 		rec.publicKey = auth.publicKey;
@@ -901,12 +931,11 @@ export class PeerManager {
 		rateLimit?: number;
 		files?: boolean;
 	}): CreatedInvite {
-		if (!validPeerName(opts.name)) throw new PeerError("bad_request", `invalid peer name "${opts.name}" (use lowercase letters, numbers, hyphens)`);
-		if (this.peers.has(opts.name)) throw new PeerError("bad_request", `peer "${opts.name}" already exists`);
+		const called = this.nameFor(opts.name);
 		const trust: PeerTrust = opts.trust ?? "owner";
 		const d = defaultsForTrust(trust);
 		const created = this.invites.create({
-			name: opts.name,
+			...called,
 			trust,
 			agents: opts.agents ? [...opts.agents] : d.agents,
 			approval: opts.approval ?? d.approval,
@@ -948,9 +977,8 @@ export class PeerManager {
 		const existing = this.byPeerId.get(parsed.peerId);
 		if (existing) throw new PeerError("bad_request", `already paired with this Pine as "${existing.name}"`);
 
-		const alias = opts.name ? opts.name.trim() : this.uniquePeerName(`peer-${parsed.peerId.slice(0, 6)}`);
-		if (!validPeerName(alias)) throw new PeerError("bad_request", `invalid peer name "${alias}"`);
-		if (this.peers.has(alias)) throw new PeerError("bad_request", `peer "${alias}" already exists`);
+		const called = this.nameFor(opts.name?.trim() || this.uniquePeerName(`peer-${parsed.peerId.slice(0, 6)}`));
+		const alias = called.name;
 
 		const trust: PeerTrust = opts.trust ?? "owner";
 		const d = defaultsForTrust(trust);
@@ -966,7 +994,7 @@ export class PeerManager {
 		);
 
 		const rec: PeerRecord = {
-			name: alias,
+			...called,
 			peerId: auth.peerId,
 			publicKey: auth.publicKey,
 			trust,
@@ -991,7 +1019,7 @@ export class PeerManager {
 	/** Modify a paired peer's permissions, alias, or SSH host. */
 	updatePeer(
 		name: string,
-		patch: { name?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean; sshHost?: string },
+		patch: { label?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean; sshHost?: string },
 	): PeerSummary {
 		const rec = this.peers.get(name);
 		if (!rec) throw new PeerError("bad_request", `peer "${name}" not found`);
@@ -1002,27 +1030,12 @@ export class PeerManager {
 			nextSshHost = parseSshHost(patch.sshHost);
 		}
 
-		if (patch.name && patch.name !== name) {
-			if (!validPeerName(patch.name)) throw new PeerError("bad_request", `invalid peer name "${patch.name}"`);
-			if (this.peers.has(patch.name)) throw new PeerError("bad_request", `peer "${patch.name}" already exists`);
-			this.peers.delete(name);
-			const ch = this.channels.get(name);
-			if (ch) {
-				this.channels.delete(name);
-				this.channels.set(patch.name, ch);
-			}
-			const cat = this.catalogs.get(name);
-			if (cat) {
-				this.catalogs.delete(name);
-				this.catalogs.set(patch.name, cat);
-			}
-			const a2aCat = this.a2aCardCache.get(name);
-			if (a2aCat) {
-				this.a2aCardCache.delete(name);
-				this.a2aCardCache.set(patch.name, a2aCat);
-			}
-			rec.name = patch.name;
-			this.peers.set(rec.name, rec);
+		// The name alone: conversations, permissions and targets go by the address, which stays.
+		if (patch.label !== undefined) {
+			const label = tidyPeerLabel(patch.label);
+			if (!isPeerLabel(label)) throw new PeerError("bad_request", `"${patch.label}" cannot be a computer's name: up to ${MAX_PEER_LABEL} characters, with a letter or digit, and none of < > " \``);
+			this.checkLabelFree(label, rec);
+			rec.label = label;
 		}
 		if (patch.trust === "owner" || patch.trust === "untrusted") rec.trust = patch.trust;
 		if (Array.isArray(patch.agents)) rec.agents = patch.agents.map(String);
@@ -1124,9 +1137,8 @@ export class PeerManager {
 		const lanNonce = opts.nonce || found?.nonce;
 		if (!service || !lanNonce) throw new PeerError("offline", "nearby peer is no longer visible on this network");
 
-		const alias = opts.name?.trim() || this.uniquePeerName(this.nearbyPeerBase(found?.host, opts.peerId));
-		if (!validPeerName(alias)) throw new PeerError("bad_request", `invalid peer name "${alias}"`);
-		if (this.peers.has(alias)) throw new PeerError("bad_request", `peer "${alias}" already exists`);
+		const called = this.nameFor(opts.name?.trim() || this.uniquePeerName(this.nearbyPeerBase(found?.host, opts.peerId)));
+		const alias = called.name;
 
 		const trust: PeerTrust = opts.trust ?? "owner";
 		const d = defaultsForTrust(trust);
@@ -1196,7 +1208,7 @@ export class PeerManager {
 			}
 
 			const rec: PeerRecord = {
-				name: alias,
+				...called,
 				peerId: auth.peerId,
 				publicKey: auth.publicKey,
 				trust,
@@ -1247,6 +1259,8 @@ export class PeerManager {
 		allow: boolean,
 		opts?: { name?: string; trust?: PeerTrust; agents?: string[] },
 	): { ok: true; peer?: PeerSummary; pausedUntil?: number } | { ok: false; error: string } {
+		// A name that cannot be used is said before the answer is spent.
+		const chosen = allow && opts?.name?.trim() ? this.nameFor(opts.name) : undefined;
 		const res = this.lanGate.answer(id, allow);
 		if (!res.ok) return res;
 		const waiter = this.lanWaiters.get(id);
@@ -1256,9 +1270,9 @@ export class PeerManager {
 			const trust: PeerTrust = opts?.trust ?? "owner";
 			const d = defaultsForTrust(trust);
 			const nearbyHost = this.lan?.peekNearby().find((n) => n.peerId === res.request.peerId)?.host;
-			const alias = opts?.name?.trim() || this.uniquePeerName(this.nearbyPeerBase(nearbyHost, res.request.peerId));
+			const called = chosen ?? { name: this.uniquePeerName(this.nearbyPeerBase(nearbyHost, res.request.peerId)) };
 			created = {
-				name: alias,
+				...called,
 				peerId: res.request.peerId,
 				publicKey: res.request.publicKey,
 				trust,
@@ -1308,6 +1322,7 @@ export class PeerManager {
 					const alias = this.peers.has(inv.name) ? this.uniquePeerName(inv.name) : inv.name;
 					const rec: PeerRecord = {
 						name: alias,
+						...(inv.label ? { label: inv.label } : {}),
 						peerId: remote.peerId,
 						publicKey: remote.publicKey,
 						trust: inv.trust,

@@ -25,6 +25,7 @@ export function resolveMeetService(configured?: string, envService?: string): st
 
 export interface InviteOptions {
 	name: string;
+	label?: string;
 	trust: PeerTrust;
 	agents: string[];
 	approval: PeerApproval;
@@ -37,6 +38,7 @@ export interface InviteOptions {
 export interface PendingInvite {
 	id: string;
 	name: string;
+	label?: string;
 	trust: PeerTrust;
 	agents: string[];
 	approval: PeerApproval;
@@ -54,6 +56,7 @@ export interface PendingInvite {
 export interface CreatedInvite {
 	id: string;
 	name: string;
+	label?: string;
 	trust: PeerTrust;
 	agents: string[];
 	approval: PeerApproval;
@@ -141,6 +144,7 @@ export class InviteStore {
 		const record: PendingInvite = {
 			id,
 			name: opts.name,
+			...(opts.label ? { label: opts.label } : {}),
 			trust: opts.trust,
 			agents: [...opts.agents],
 			approval: opts.approval,
@@ -157,6 +161,7 @@ export class InviteStore {
 		return {
 			id,
 			name: record.name,
+			...(record.label ? { label: record.label } : {}),
 			trust: record.trust,
 			agents: [...record.agents],
 			approval: record.approval,

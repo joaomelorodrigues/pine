@@ -1,5 +1,6 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
+import { shownAgent } from "./peer-names.ts";
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
 import { AtSignIcon, ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ArrowUpRightIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, ListEndIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, RadarIcon, ShieldCheckIcon, SquareIcon, WaypointsIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -1881,12 +1882,12 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 												: tab.draftSetup?.loop === "board-task"
 													? `First task for ${tab.agent}'s board…`
 													: tab.goal?.status === "active"
-														? `Message ${tab.agent} (pauses goal) · /btw asks without pausing`
+														? `Message ${shownAgent(tab.agent)} (pauses goal) · /btw asks without pausing`
 														: tab.busy
-															? `Say something to ${tab.agent} · /btw for a side question`
+															? `Say something to ${shownAgent(tab.agent)} · /btw for a side question`
 															: !isPeer && tab.kind === "chat" && !tab.isDraft && store.hasChatGuests(tab.agent, tab.session)
 																? "Message room · @ to invite or address agents"
-																: `Message ${tab.agent} · / for commands · @ for agents, files and conversations`
+																: `Message ${shownAgent(tab.agent)} · / for commands · @ for agents, files and conversations`
 								}
 								onChange={(e) => {
 									// A key that types ends the listening: what was heard stays, and nothing more is put into the input.

@@ -1,3 +1,4 @@
+import { shownAgent } from "../peer-names.ts";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { type ReactNode, useContext, useRef } from "react";
 import { ChevronDownIcon, ChevronRightIcon, RadioIcon } from "lucide-react";
@@ -158,7 +159,7 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 	) : null;
 	const label = (
 		<span data-slot="agent-label" className="flex min-w-0 flex-1 items-center gap-1.5">
-			<span data-slot="agent-name" className="min-w-0 flex-initial truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground">{a.id}</span>
+			<span data-slot="agent-name" className="min-w-0 flex-initial truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground">{shownAgent(a.id)}</span>
 			{liveMark}
 			{!only && !searching ? (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />) : null}
 			{what ? <span className="min-w-0 flex-1 truncate text-xs text-sidebar-section/70">{what}</span> : null}
@@ -201,11 +202,11 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 										data-agent={a.id}
 										data-session={only.session}
 										className="flex min-w-0 shrink items-center gap-2 outline-hidden after:absolute after:inset-0 after:content-['']"
-										title={canHover && s.hoverPreviews ? undefined : `${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}${liveTitle}`}
+										title={canHover && s.hoverPreviews ? undefined : `${shownAgent(a.id)}: ${a.description || "no description"}\n${a.model} · ${a.mode}${liveTitle}`}
 										onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}
 									>
 										<AgentAvatar agent={a} size="sm">{avatarBadges}</AgentAvatar>
-										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{a.id}</span>
+										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{shownAgent(a.id)}</span>
 										{liveMark}
 									</button>
 								) : (
@@ -215,12 +216,12 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 												type="button"
 												data-slot="agent-line"
 												className="flex min-w-0 shrink items-center gap-1.5 outline-hidden after:absolute after:inset-0 after:content-[''] [&_svg]:size-4 [&_svg]:shrink-0"
-												title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}${liveTitle}`}
+												title={`${shownAgent(a.id)}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}${liveTitle}`}
 											/>
 										}
 									>
 										<AgentAvatar agent={a} size="sm" className="mr-0.5">{avatarBadges}</AgentAvatar>
-										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{a.id}</span>
+										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{shownAgent(a.id)}</span>
 										{liveMark}
 										{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
 									</CollapsibleTrigger>
@@ -230,13 +231,13 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 								{only && only.tasks ? <span data-slot="row-time" className="pointer-events-none flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}
 							</div>
 						) : only ? (
-							<SidebarMenuButton data-slot="agent-line" data-preview-trigger="sidebar" data-agent={a.id} data-session={only.session} isActive={Boolean(front)} className={cn("group/tile overflow-visible", PAIR_ROOM)} title={canHover && s.hoverPreviews ? undefined : `${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}${liveTitle}`} onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}>
+							<SidebarMenuButton data-slot="agent-line" data-preview-trigger="sidebar" data-agent={a.id} data-session={only.session} isActive={Boolean(front)} className={cn("group/tile overflow-visible", PAIR_ROOM)} title={canHover && s.hoverPreviews ? undefined : `${shownAgent(a.id)}: ${a.description || "no description"}\n${a.model} · ${a.mode}${liveTitle}`} onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}>
 								<AgentAvatar agent={a} size="sm">{avatarBadges}</AgentAvatar>
 								{label}
 								{only.tasks ? <span data-slot="row-time" className="flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}
 							</SidebarMenuButton>
 						) : (
-							<CollapsibleTrigger render={<SidebarMenuButton data-slot="agent-line" className={cn("group/tile overflow-visible", PAIR_ROOM)} title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}${liveTitle}`} />}>
+							<CollapsibleTrigger render={<SidebarMenuButton data-slot="agent-line" className={cn("group/tile overflow-visible", PAIR_ROOM)} title={`${shownAgent(a.id)}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}${liveTitle}`} />}>
 								<AgentAvatar agent={a} size="sm">{avatarBadges}</AgentAvatar>
 								{label}
 							</CollapsibleTrigger>

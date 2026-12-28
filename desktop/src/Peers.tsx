@@ -56,7 +56,7 @@ export function PendingInvitesList({ invites, onRevoke }: { invites: PeerInvite[
 					{idx > 0 ? <ItemSeparator className="my-0" /> : null}
 					<SettingsItem
 						variant="default"
-						title={inv.name}
+						title={inv.label ?? inv.name}
 						description={
 							<>
 								Expires in <span className="font-mono tabular-nums">{ttlLeft(inv.expiresAt, now)}</span>
@@ -96,24 +96,25 @@ export function PeerDetailView({
 	isActive?: boolean;
 	onForgetHost?: (host: string) => Promise<void>;
 }) {
-	const [alias, setAlias] = useState(peer.name);
+	const called = peer.label ?? peer.name;
+	const [alias, setAlias] = useState(called);
 	const [saving, setSaving] = useState(false);
 	const [refreshing, setRefreshing] = useState(false);
 	const [error, setError] = useState<string>();
 	const field = useId();
 
 	useEffect(() => {
-		setAlias(peer.name);
-	}, [peer]);
+		setAlias(called);
+	}, [called]);
 
 	const save = async () => {
 		const nextName = alias.trim();
-		if (!nextName || nextName === peer.name) return;
+		if (!nextName || nextName === called) return;
 		setSaving(true);
 		setError(undefined);
 		try {
 			const res = await api.peersUpdate({ name: peer.name, rename: nextName });
-			toast.add({ title: `Renamed to ${res.peer.name}` });
+			toast.add({ title: `Renamed to ${res.peer.label ?? res.peer.name}` });
 			onChanged(res.peer.name);
 		} catch (e) {
 			setError(errText(e));
@@ -129,7 +130,7 @@ export function PeerDetailView({
 		try {
 			await api.peersRefresh(peer.name);
 			onChanged();
-			toast.add({ title: wasOffline ? `Connected to ${peer.name}` : "Agents refreshed" });
+			toast.add({ title: wasOffline ? `Connected to ${called}` : "Agents refreshed" });
 		} catch (e) {
 			setError(errText(e));
 		} finally {
@@ -142,11 +143,11 @@ export function PeerDetailView({
 		if (switchHost && !isPeerHost(switchHost) && onForgetHost) {
 			await onForgetHost(switchHost).catch(() => {});
 		}
-		toast.add({ title: `Unpaired ${peer.name}` });
+		toast.add({ title: `Unpaired ${called}` });
 		onRemoved();
 	};
 
-	const dirty = alias.trim().length > 0 && alias.trim() !== peer.name;
+	const dirty = alias.trim().length > 0 && alias.trim() !== called;
 
 	const transportLine =
 		peer.transport === "ssh"
@@ -169,7 +170,7 @@ export function PeerDetailView({
 							className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background ${peer.online ? "bg-add" : "bg-muted-foreground/40"}`}
 						/>
 					</span>
-					<span>{peer.name}</span>
+					<span>{called}</span>
 					{isActive ? <Badge variant="secondary">Active</Badge> : null}
 				</span>
 			}
@@ -188,7 +189,7 @@ export function PeerDetailView({
 					<Field orientation="responsive">
 						<FieldContent className="min-w-0">
 							<FieldLabel htmlFor={`${field}-alias`}>Name</FieldLabel>
-							<FieldDescription>Used in agent addresses like dev@{alias || peer.name}.</FieldDescription>
+							<FieldDescription>Its address stays <span className="font-mono">{peer.name}</span>, as in <span className="font-mono">main@{peer.name}</span>.</FieldDescription>
 						</FieldContent>
 						<Control>
 							<div className="flex items-center gap-2">
@@ -215,15 +216,15 @@ export function PeerDetailView({
 					<FieldContent className="min-w-0">
 						<FieldTitle>Unpair &amp; forget</FieldTitle>
 						<FieldDescription>
-							Disconnects {peer.name} immediately and removes it from this computer.
+							Disconnects {called} immediately and removes it from this computer.
 						</FieldDescription>
 					</FieldContent>
 					<Control>
 						<ConfirmButton
 							variant="destructive"
 							label={<><Trash2Icon data-icon="inline-start" />Unpair &amp; forget</>}
-							title={`Unpair ${peer.name}?`}
-							description={`Disconnects ${peer.name} immediately and removes it from your paired computers.`}
+							title={`Unpair ${called}?`}
+							description={`Disconnects ${called} immediately and removes it from your paired computers.`}
 							confirmLabel="Unpair & forget"
 							onConfirm={() => void remove()}
 						/>
@@ -294,7 +295,7 @@ export function PairDialog({
 					files: true,
 					agents: ["*"],
 				});
-				toast.add({ title: `Paired ${res.peer.name}` });
+				toast.add({ title: `Paired ${res.peer.label ?? res.peer.name}` });
 				onPaired();
 			} else {
 				await onAddSsh(raw);
@@ -413,15 +414,12 @@ export function PairDialog({
 										<FieldLabel htmlFor={`${field}-inv-name`}>Name in your list</FieldLabel>
 										<Input
 											id={`${field}-inv-name`}
-											placeholder="mac-studio, work-laptop…"
+											placeholder="Mac Studio, Work laptop…"
 											value={inviteName}
 											onChange={(e) => setInviteName(e.target.value)}
 											onKeyDown={(e) => e.key === "Enter" && inviteName.trim() && !busy && void generateInvite()}
 										/>
-										<FieldDescription>
-											How the paired computer appears in your Devices list and agent addresses (e.g.{" "}
-											<span className="font-mono">dev@mac-studio</span>).
-										</FieldDescription>
+										<FieldDescription>What you call the other computer. You can change it later.</FieldDescription>
 									</Field>
 								</DialogFields>
 								<DialogFooter className="shrink-0">

@@ -5579,7 +5579,7 @@ export function MachineList({ gate = false, section = false }: { gate?: boolean;
 			const alias = peerAliasFromHost(h, s.nameOf(h), existing);
 			const res = await api.peersAdd({ name: alias, sshHost: h, trust: "owner", agents: ["*"] });
 			await s.refreshPeers();
-			toast.add({ title: `Paired ${res.peer.name} as peer`, description: "Its agents are now available in your sidebar." });
+			toast.add({ title: `Paired ${res.peer.label ?? res.peer.name} as peer`, description: "Its agents are now available in your sidebar." });
 		} catch (e) {
 			setError(errText(e));
 		} finally {
@@ -5623,7 +5623,7 @@ export function MachineList({ gate = false, section = false }: { gate?: boolean;
 					{/* A machine with a name (a local home, a paired computer, one the owner renamed) is shown by it; user@host without one as written, in mono. */}
 					<span className={cn("min-w-0 wrap-anywhere", h && !isLocalHome(h) && !isPaired(h) && !h.startsWith("wsl:") && !s.prefs.names?.[h] && "font-mono")}>{h?.startsWith("wsl:") ? `${h.slice(4)} (WSL)` : h ? isLocalHome(h) || isPaired(h) || s.prefs.names?.[h] ? s.nameOf(h) : <Breakable host={h} /> : here}</span>
 					{status(h)}
-					{pairedPeer ? <Badge variant="secondary" data-slot="paired-peer">peer: {pairedPeer.name}</Badge> : null}
+					{pairedPeer ? <Badge variant="secondary" data-slot="paired-peer">peer: {pairedPeer.label ?? pairedPeer.name}</Badge> : null}
 					{h && isLocalHome(h) && state.host !== h && s.isLocalDaemonRunning(h) ? <Badge data-slot="local-running">running</Badge> : null}
 					{h && s.otherWindowsOn(h) > 0 ? <Badge variant="secondary" data-slot="in-another-window">in another window</Badge> : null}
 				</>}

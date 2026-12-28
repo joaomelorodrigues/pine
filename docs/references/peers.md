@@ -77,7 +77,17 @@ with external guest and remote-agent text marked as untrusted data.
 | `<peer>.agents` | `[]` | Local agent IDs this peer may call (`["*"]` for all agents, or an explicit list). |
 | `<peer>.approval` | `"ask"` | `"ask"` (queue owner approval in **Needs you** before running) or `"auto"` (run immediately). |
 | `<peer>.rateLimit` | `20` | Rolling hourly cap on incoming requests (`0` = unlimited). |
+| `<peer>.label` | — | What you call the computer. Without one, the app writes its address as a name. |
 | `<peer>.files` | `false` | Allow sending and receiving file copies via sandboxed handover (`files`/`give_files`, chat attachments). |
+
+## Names and addresses
+
+A paired computer has a **name**, which you choose in any letters (`Living Room Mac`), and an **address** made
+from it at pairing (`living-room-mac`): lowercase letters, digits and `-`. The app shows the name: its main
+agent goes by the computer's, any other as `dev on Living Room Mac`. The address is what agents, `delegates`,
+permissions and commands use (`main@living-room-mac`). Changing the name (**Settings > Pair > (peer)**,
+`pine peer update <name> --rename`) keeps the address, so nothing that uses it breaks. For another address,
+unpair and pair again.
 
 ## Delegating to a remote agent
 
@@ -116,7 +126,7 @@ and pruned after `cleanup.conversationDays`.
 | `pine peer add <name> --ssh <host>` | Pair a remote pine over SSH (`--trust owner\|untrusted`, `--agents *\|a,b`, `--approval auto\|ask`, `--rate <n>`, `--files\|--no-files`). |
 | `pine peer invite [--name <hint>]` | Create a single-use 10-minute `pine://peer#...` invite link (`--trust`, `--agents`, `--approval`, `--rate`, `--files`, `--ttl <sec>`). |
 | `pine peer join <pine://peer#...>` | Accept a single-use invite link and pair over WebRTC P2P (`--name <name>`, `--trust`, `--agents`, `--approval`, `--rate`, `--files`). |
-| `pine peer update <name>` | Change a peer's permission sheet (`--trust`, `--agents`, `--approval`, `--rate`, `--files\|--no-files`, `--ssh <host>`). |
+| `pine peer update <name>` | Change a peer's permission sheet (`--trust`, `--agents`, `--approval`, `--rate`, `--files\|--no-files`, `--ssh <host>`) or what it is called (`--rename <name>`). |
 | `pine peer remove <name>` | Revoke a peer immediately and close any open channel. |
 | `pine peer refresh [name]` | Re-fetch remote agent rosters from connected peers. |
 | `pine peer stdio` | Run by `ssh <host> pine peer stdio` to bridge stdin/stdout to the local daemon's `/peers/stdio` endpoint. |

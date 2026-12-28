@@ -2369,7 +2369,7 @@ export class HttpServer {
 				if (url.pathname === "/peers/update") {
 					if (typeof body.name !== "string") throw new HttpError(400, "name required");
 					const peer = this.peers.updatePeer(body.name, {
-						...(typeof body.rename === "string" && body.rename ? { name: body.rename } : {}),
+						...(typeof body.rename === "string" && body.rename ? { label: body.rename } : {}),
 						...(body.trust === "owner" || body.trust === "untrusted" ? { trust: body.trust } : {}),
 						...(Array.isArray(body.agents) ? { agents: body.agents.map(String) } : {}),
 						...(body.approval === "auto" || body.approval === "ask" ? { approval: body.approval } : {}),
