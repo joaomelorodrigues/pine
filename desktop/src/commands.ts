@@ -359,15 +359,22 @@ async function answer(args: string, allow: boolean): Promise<void> {
 	await store.decide(target, allow, always);
 }
 
-/** Run what was typed after a slash. */
-export async function runSlash(text: string, tab: Tab | undefined): Promise<void> {
-	const [name, ...rest] = text.trim().split(/\s+/);
-	if (/^skill:(?:[^\s]*:)?$/i.test(name)) return store.flash("Name a skill after /skill:, for example /skill:tdd or /skill:<pack>:<name>.", "warn");
-	const cmd = COMMANDS.find((c) => c.name === name.toLowerCase());
-	if (!cmd) return store.flash(`There is no command /${name}. Type / to see them.`, "bad");
+/** Match a known slash command at the start of text following a leading `/`. */
+export function findSlash(text: string): { cmd: Command; args: string } | undefined {
+	const m = /^(\S+)(?:\s+([\s\S]*))?$/.exec(text);
+	if (!m) return undefined;
+	const cmd = COMMANDS.find((c) => c.name === m[1].toLowerCase());
+	return cmd ? { cmd, args: (m[2] ?? "").trim() } : undefined;
+}
+
+/** Run what was typed after a slash. Returns false when nothing matched a known command. */
+export async function runSlash(text: string, tab: Tab | undefined): Promise<boolean> {
+	const match = findSlash(text);
+	if (!match) return false;
 	try {
-		await cmd.run(text.trim().slice(name.length).trim() || rest.join(" "), tab);
+		await match.cmd.run(match.args, tab);
 	} catch (e) {
 		store.flash(errText(e), "bad");
 	}
+	return true;
 }

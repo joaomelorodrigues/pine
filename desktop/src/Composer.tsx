@@ -34,7 +34,7 @@ import { useMediaQuery } from "usehooks-ts";
 import { cn } from "@/lib/utils";
 import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
-import { COMMANDS, runSlash } from "./commands.ts";
+import { COMMANDS, findSlash, runSlash } from "./commands.ts";
 import { copyPngBlob } from "./image-copy.ts";
 import { type Attachment, attachmentMention, pinToDesignChip, PREVIEWS, selectionToDesignChip, type SentDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
 import type { DesignWorkspaceInfo } from "../../src/design.ts";
@@ -1217,7 +1217,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		}
 		const value = text.trim();
 		const skillRun = !isPeer && isSkillInvocation(value);
-		const command = !isPeer && value.startsWith("/") && !value.startsWith("//") && !skillRun;
+		const slash = !isPeer && value.startsWith("/") && !value.startsWith("//") && !skillRun ? findSlash(value.slice(1)) : undefined;
 		recall.current = -1;
 		close();
 		const above = host?.card;
@@ -1239,10 +1239,11 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			if (area.current) void suggest(text, area.current.selectionStart ?? text.length);
 			return;
 		}
-		if (command) {
+		if (slash) {
 			tab.inputs.push(value);
 			set("");
-			return runSlash(value.slice(1), tab);
+			await runSlash(value.slice(1), tab);
+			return;
 		}
 		// The card above takes what is typed (pine's own step in "Onboarding" before a model answers): it does
 		// not wait behind the work, and is the card's. An agent's questions take nothing: what is typed is a message.

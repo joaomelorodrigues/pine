@@ -2973,7 +2973,7 @@ export class PineTui {
 			queueMicrotask(() => (this.editor as any).tryTriggerAutocomplete?.());
 			return;
 		}
-		if (typed.startsWith("/") && !isSkillInvocation(typed)) return this.run(typed.slice(1));
+		if (typed.startsWith("/") && !isSkillInvocation(typed) && this.findCommand(typed.slice(1))) return this.run(typed.slice(1));
 		const tab = this.active;
 		if (tab.kind !== "chat") return this.flash(tab.kind === "task" ? "this tab shows one task's work and takes no messages; write in the conversation tab" : "this tab only shows events; switch to a conversation tab to write");
 		// The owner's message answers what was asked, whatever it says: after it nothing is open.
@@ -3839,14 +3839,20 @@ export class PineTui {
 		];
 	}
 
+	private findCommand(input: string): { cmd: Command; args: string } | undefined {
+		const m = /^(\S+)(?:\s+([\s\S]*))?$/.exec(input);
+		if (!m) return undefined;
+		const cmd = this.commands.find((x) => x.name === m[1] && x.name !== "skill:");
+		return cmd ? { cmd, args: m[2] ?? "" } : undefined;
+	}
+
 	private async run(input: string): Promise<void> {
-		const m = input.match(/^(\S+)\s*([\s\S]*)$/);
-		const cmd = m && this.commands.find((x) => x.name === m[1]);
-		if (!cmd) return this.flash(`unknown command /${m?.[1] ?? ""} · /help lists them`);
+		const match = this.findCommand(input);
+		if (!match) return;
 		try {
-			await cmd.run(m![2] ?? "");
+			await match.cmd.run(match.args);
 		} catch (e) {
-			this.say(this.active, c.red(`/${cmd.name}: ${errText(e)}`));
+			this.say(this.active, c.red(`/${match.cmd.name}: ${errText(e)}`));
 		}
 	}
 
