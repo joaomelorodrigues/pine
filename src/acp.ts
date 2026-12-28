@@ -1812,6 +1812,10 @@ export class AcpHost {
 		// Only a refused call that actually failed without running ran nothing; if a harness ignored the refusal and ran it, still note and taint.
 		// Native Antigravity CLI transitions a denied permission through `in_progress` -> `failed` with a "user denied permission" error without executing it.
 		if (t.refused && status === "failed" && (!t.progressedAfterRefusal || (sess.harness.startsWith("antigravity") && isPermissionDeniedUpdate(update)))) return;
+		// Native Antigravity CLI rejects nonexistent tool names (e.g. a hallucinated `mcp_pine_schedules` instead of
+		// `mcp_pine_pine_schedules`) and schema-invalid `call_mcp_tool` / non-exec calls before execution
+		// (`status: "failed"` with `"unknown tool: ..."` or `"invalid arguments:\n- ..."`): nothing ran, so it is no tool of its own.
+		if (!t.refused && status === "failed" && sess.harness.startsWith("antigravity") && isInvalidToolCallUpdate(update, t.title, t.kind, t.name)) return;
 		// One of pine's tools that never reached the bridge (the step ended at another call, the program failed it on
 		// its side) ran nothing: it is no tool of its own. Built-in exec/fetch kinds cannot bypass tainting by title
 		// (Antigravity's lazy `call_mcp_tool` to `ServerName: "pine"` reports kind "execute" and is matched structurally).
@@ -2176,6 +2180,51 @@ export function isPermissionDeniedUpdate(u: unknown): boolean {
 	collect(u.rawOutput);
 	collect(u.content);
 	return texts.some((s) => /\b(?:permission check failed|user denied permission)\b/i.test(s));
+}
+
+const ANTIGRAVITY_UNKNOWN_TOOL_RE = /^(?:Error invalid tool call:\s*)?unknown tool:?\s*"([^"\r\n]+)"(?:\s*(?:—|--|-)\s*check spelling)?$/;
+const ANTIGRAVITY_INVALID_ARGS_RE = /^(?:Error invalid tool call:\s*)?invalid arguments:(?:(?:\r?\n- [^\r\n]+)+|[^\r\n]*; pass a JSON object matching the [^\r\n]+ schema)$/;
+const ANTIGRAVITY_LAZY_TOOL_RE = /^(?:Run )?call_mcp_tool\??$|^MCP Tool(?:\s|$)/;
+
+/**
+ * Whether a failed `tool_call` / `tool_call_update` from native Antigravity CLI was rejected before
+ * execution because the model named a nonexistent tool (e.g. `mcp_pine_schedules` instead of
+ * `mcp_pine_pine_schedules`) or passed schema-invalid arguments to `call_mcp_tool` / a non-exec tool.
+ * Requires a plain-string `rawOutput` (or text-only `content` when `rawOutput` is absent) so
+ * structured command outputs or executed `execute`/`fetch` tools cannot bypass own-tool reporting.
+ */
+export function isInvalidToolCallUpdate(u: unknown, title?: unknown, kind?: unknown, callName?: unknown): boolean {
+	if (!isRecord(u)) return false;
+	if (u.rawOutput !== undefined && typeof u.rawOutput !== "string") return false;
+	let text: string | undefined;
+	if (typeof u.rawOutput === "string") {
+		text = u.rawOutput.trim();
+	} else if (Array.isArray(u.content)) {
+		const texts: string[] = [];
+		const collect = (v: unknown, depth = 0) => {
+			if (depth > 4) return;
+			if (typeof v === "string") texts.push(v);
+			else if (Array.isArray(v)) for (const item of v) collect(item, depth + 1);
+			else if (isRecord(v)) for (const k of ["text", "error", "message", "content"]) if (k in v) collect(v[k], depth + 1);
+		};
+		collect(u.content);
+		const joined = texts.map((s) => s.trim()).filter(Boolean).join("\n");
+		if (joined) text = joined;
+	}
+	if (!text) return false;
+	const k = String(kind ?? "");
+	const lazy = callName === "call_mcp_tool" || (typeof title === "string" && ANTIGRAVITY_LAZY_TOOL_RE.test(title));
+	const risky = ["execute", "fetch"].includes(k);
+	if (risky && !lazy) return false;
+	const unknown = text.match(ANTIGRAVITY_UNKNOWN_TOOL_RE);
+	if (unknown) {
+		const named = unknown[1];
+		if (risky) return named === "call_mcp_tool";
+		if (typeof callName === "string" && callName) return callName === named;
+		if (typeof title === "string" && title) return title === named || title === `Run ${named}` || title === `Run ${named}?`;
+		return false;
+	}
+	return ANTIGRAVITY_INVALID_ARGS_RE.test(text);
 }
 
 /** Whether a tool call a program announced is one of pine's, by the names programs give an MCP server's tools. */
