@@ -4,8 +4,8 @@ import "./preview-bridge.ts";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import "./index.css";
-import { Toaster } from "@/components/ui/toast";
 import { DevicePairing } from "./DevicePairing.tsx";
+import { Notices } from "./Notices.tsx";
 import { PeerPairingToast } from "./PeerPairingToast.tsx";
 import { PageMenus } from "@/components/page-menu";
 
@@ -14,7 +14,7 @@ import { PageMenus } from "@/components/page-menu";
 createRoot(document.getElementById("root")!).render(
 	<>
 		<App />
-		<Toaster />
+		<Notices />
 		<PageMenus />
 		{/* Adding a device and a device's question show wherever the owner is, not only in Settings. */}
 		<DevicePairing />

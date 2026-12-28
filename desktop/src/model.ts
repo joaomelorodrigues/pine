@@ -6506,7 +6506,7 @@ export class Store extends Model {
 
 	// ---- small things ------------------------------------------------------------------------------
 
-	/** A passing notice; the stock `Toaster` shows it. One that says something went wrong stays longer and is
+	/** A passing notice; `Notices.tsx` shows it. One that says something went wrong stays longer and is
 	 * announced at once. An `ms` of Infinity keeps it until it is closed (Base UI's timeout 0). */
 	flash(text: string, tone: Tone = "muted", ms = 4500): void {
 		const type = { muted: undefined, accent: "info", good: "success", warn: "warning", bad: "error" }[tone];
@@ -6762,7 +6762,7 @@ export class Store extends Model {
 	private noModel: { id?: string; closed?: boolean; text?: { title: string; description: string } } = {};
 
 	/**
-	 * Say once, in a toast that stays (the stock Toaster, no timeout), that the main agent has no model
+	 * Say once, in a notice that stays (Notices.tsx, no timeout), that the main agent has no model
 	 * that answers, with the way to the setup conversation. Shown from `main`'s welcome card; gone when
 	 * a model answers, and not shown again for this page once the owner closed it. Kept back while
 	 * "Onboarding" is in front, which it points to and would only cover (`placeNoModelNotice`).
