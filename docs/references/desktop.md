@@ -242,7 +242,7 @@ filters persist per window separately for All agents and each single agent):
   to jump), **Reply** (inline per-quote reply), or **Bookmark** (private saved list; survives
   renames and carries to branches).
 - **Mentioning agents**: Type `@` for **Agents** and, under **Peers**, the agents of paired computers
-  (`@dev@studio`), or drag an agent from the sidebar onto the composer. A peer's agent is greyed out while it
+  (written `@dev@studio`, shown by name), or drag an agent from the sidebar onto the composer. A peer's agent is greyed out while it
   is offline or where the chat's agent may not hand it work (`delegates`, [peers.md](peers.md)).
 - **Mentioning automations**: `@` also lists schedules, sources and routes under the agent they belong to, last in
   the list. Picking one writes its kind, name and agent: `@schedule:morning@books` is the schedule `morning` of the

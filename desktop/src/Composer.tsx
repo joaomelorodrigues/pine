@@ -1,6 +1,6 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
-import { shownAgent } from "./peer-names.ts";
+import { remoteAgentAbout, remoteAgentInList, shownAgent } from "./peer-names.ts";
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
 import { AtSignIcon, ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ArrowUpRightIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, ListEndIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, RadarIcon, ShieldCheckIcon, SquareIcon, WaypointsIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -46,6 +46,7 @@ import { endDrag, heldAgent, heldDrag, isFolderDrag, takeDrag } from "./sidebar/
 import { agentOrder, type Automation, type AutomationLists, automationMention, automationSections, EVERY } from "./lenses.ts";
 import { automationLists, knownAutomations, whenShort } from "./things.ts";
 import { enterInsertsNewline, errText, macKeys, shortcut, size, submitsOnEnter } from "./text.ts";
+import { peerLabelKey } from "../../src/peer-name.ts";
 import { matchRemoteDelegate } from "../../src/peer-target.ts";
 import { isUntrustedSession } from "../../src/references.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, slashTokenAt, suggestSkills } from "../../src/skill-suggest.ts";
@@ -338,7 +339,7 @@ function mentionRefusal(tab: Tab, agent: string): string | undefined {
 	if (!store.isPeerTarget(agent)) return undefined;
 	const peer = store.peerAgentEntry(agent);
 	const why = peer ? peerRefusal(tab, peer) : "offline";
-	return why && `${agent}: ${why}.`;
+	return why && `${shownAgent(agent)}: ${why}.`;
 }
 
 /** The `@` being typed at the caret. An agent of a paired computer has a second one in it: `@dev@studio`. */
@@ -945,12 +946,13 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					});
 				}
 				for (const p of store.peerAgents) {
-					if (q && !p.target.toLowerCase().includes(q)) continue;
+					if (q && !p.target.toLowerCase().includes(q) && !peerLabelKey(shownAgent(p.target)).includes(peerLabelKey(q))) continue;
 					const why = peerRefusal(tab, p);
+					const shown = remoteAgentInList(p.target);
 					peerSuggestions.push({
 						value: `agent:peer:${p.target}`,
-						label: p.target,
-						about: why ?? "online",
+						label: shown?.title ?? p.target,
+						about: why && why !== "offline" ? [shown?.computer, why].filter(Boolean).join(" · ") : remoteAgentAbout(p.target),
 						group: "agent",
 						disabled: why !== undefined,
 						agentItem: { id: p.target, remote: true, peer: true, online: p.online },

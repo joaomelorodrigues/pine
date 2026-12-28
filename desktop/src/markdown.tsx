@@ -63,6 +63,7 @@ import { bridge } from "./bridge.ts";
 import { mediaKind, store, useSignal } from "./model.ts";
 import { SHELLS } from "./runnable.ts";
 import { canShareText, shareUrl } from "./share.ts";
+import { shownAgent } from "./peer-names.ts";
 import { baseName, errText, localAddress, short, splitLinksAndMentions } from "./text.ts";
 import { contextMenu } from "@/components/page-menu";
 import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
@@ -307,8 +308,9 @@ export function LinkedText({ text, where }: { text: string; where?: Where }) {
 						{seg.text}
 					</a>
 				) : seg.mention ? (
-					<span key={i} data-mention="" className="font-medium text-info">
-						{seg.text}
+					// An agent of a paired computer is written by its address and read by its name.
+					<span key={i} data-mention="" title={seg.text.includes("@", 1) ? seg.text : undefined} className="font-medium text-info">
+						{seg.text.includes("@", 1) ? `@${shownAgent(seg.text.slice(1))}` : seg.text}
 					</span>
 				) : (
 					<Fragment key={i}>{seg.text}</Fragment>
