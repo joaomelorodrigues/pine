@@ -20,6 +20,11 @@ export const FACES = {
 export type FaceShape = keyof typeof FACES;
 export const FACE_SHAPES = Object.keys(FACES) as FaceShape[];
 
+/** What of an agent says how its avatar looks, to hand on to `AgentAvatar`. */
+export function lookOf(a?: { shape?: string; material?: string; expression?: string }): { shape?: string; material?: string; expression?: string } {
+	return { shape: a?.shape, material: a?.material, expression: a?.expression };
+}
+
 /** The shape of an agent that has none of its own: the main agent's is the pine, any other's goes by its name and stays. */
 export function faceOf(id: string, main?: boolean, shape?: string): FaceShape {
 	if (shape && Object.hasOwn(FACES, shape)) return shape as FaceShape;

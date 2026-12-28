@@ -459,6 +459,9 @@ export interface AgentConfig {
 	initials?: string;
 	/** The shape of its avatar in the Pine app, one of `AVATAR_SHAPES`. Display only. */
 	shape?: string;
+	/** How its avatar is drawn (`AVATAR_MATERIALS`) and its resting face (`AVATAR_EXPRESSIONS`). Display only. */
+	material?: string;
+	expression?: string;
 	/** Where a conversation with it goes when the owner sends a message (`SCROLLS`). Display only. */
 	scroll: Scroll;
 	/** Whether UIs send notifications when this agent finishes, stops, or needs input while unfocused. Default true. */
@@ -763,7 +766,15 @@ export const isScroll = (v: unknown): v is Scroll => SCROLLS.includes(v as Scrol
 export const isColor = (v: unknown): v is string => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v);
 
 /** The shapes of an agent's avatar. The app draws them (`FACES` in desktop/src/components/agent-face.tsx). */
-export const AVATAR_SHAPES = ["pine", "acorn", "mushroom", "leaf", "owl", "sprout", "log", "stone", "mountain", "cabin"];
+export const AVATAR_SHAPES = [
+	"pine", "acorn", "mushroom", "leaf", "owl", "sprout", "log", "stone", "mountain", "cabin",
+	"cat", "dog", "bunny", "bear", "mouse", "fox", "frog", "fish", "bird", "hedgehog",
+	"circle", "triangle", "diamond", "squircle", "capsule", "hexagon", "pebble", "cloud", "droplet", "ghost", "spark", "pentagon", "octopus", "flower",
+];
+/** How an avatar is drawn: Bloub's finishes. */
+export const AVATAR_MATERIALS = ["flat", "plush", "sticker", "matrix"];
+/** The resting face of a Bloub avatar. */
+export const AVATAR_EXPRESSIONS = ["natural", "focus", "curious", "unsure", "smile", "surprise", "concern", "firm", "drowsy"];
 
 /**
  * An agent's initials, the text of its avatar: one or two graphemes, each a letter, a digit or an emoji (taken as text)
@@ -850,6 +861,8 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 	const state = raw.state ?? {};
 	if (raw.color !== undefined && !isColor(raw.color)) problems.push(`${where}: color must be written #rrggbb, for example #e0805a (got ${JSON.stringify(raw.color)})`);
 	if (raw.shape !== undefined && !AVATAR_SHAPES.includes(raw.shape)) problems.push(`${where}: shape is one of ${AVATAR_SHAPES.join(", ")} (got ${JSON.stringify(raw.shape)})`);
+	if (raw.material !== undefined && !AVATAR_MATERIALS.includes(raw.material)) problems.push(`${where}: material is one of ${AVATAR_MATERIALS.join(", ")} (got ${JSON.stringify(raw.material)})`);
+	if (raw.expression !== undefined && !AVATAR_EXPRESSIONS.includes(raw.expression)) problems.push(`${where}: expression is one of ${AVATAR_EXPRESSIONS.join(", ")} (got ${JSON.stringify(raw.expression)})`);
 	if (raw.name !== undefined && !isAgentName(raw.name)) problems.push(`${where}: name is what the agent is called on screen, up to ${MAX_AGENT_NAME} characters on one line, for example "Pine Bot" (got ${JSON.stringify(raw.name)})`);
 	if (raw.initials !== undefined && !isInitials(raw.initials)) problems.push(`${where}: initials are one or two characters, for example "AB" or "7" (got ${JSON.stringify(raw.initials)})`);
 	if (raw.scroll !== undefined && !isScroll(raw.scroll)) problems.push(`${where}: scroll is one of ${SCROLLS.join(", ")} (got ${JSON.stringify(raw.scroll)})`);
@@ -866,6 +879,8 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		// The same for the initials.
 		initials: isInitials(raw.initials) ? raw.initials : undefined,
 		shape: AVATAR_SHAPES.includes(raw.shape) ? raw.shape : undefined,
+		material: AVATAR_MATERIALS.includes(raw.material) ? raw.material : undefined,
+		expression: AVATAR_EXPRESSIONS.includes(raw.expression) ? raw.expression : undefined,
 		scroll: isScroll(raw.scroll) ? raw.scroll : "top",
 		notify: raw.notify !== false,
 		workspace,

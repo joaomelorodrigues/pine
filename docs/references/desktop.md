@@ -133,9 +133,9 @@ for you across connected machines.
 
 - **Agent** (right-click): new conversation, open a folder, pin, move to a section, pause subscriptions
   and schedules, rename (what it is called on screen, with capitals, spaces and emoji; its id stays, and changes
-  under Settings > Agents > Overview), **Avatar…** (shape, color or 1–2 char initials; its eyes follow the pointer and
-  show whether it works, waits, has a new answer or was idle for days), mute or turn on notifications,
-  settings, remove.
+  under Settings > Agents > Overview), **Avatar…** (a dialog for style, shape, expression, color or 1–2 char initials, with
+  **Save** and **Cancel**; an avatar holds still until the pointer is on it or its agent works, and shows whether it
+  works, waits, has a new answer or was idle for days), mute or turn on notifications, settings, remove.
 - **Conversation** (right-click): open (also in a new window), branch (also into a worktree), worktree
   actions, copy branch, path or reference, **Reference Here**, share as Markdown, show in the file
   manager, rename, **Move to Agent**, pin, archive, remove. Archived ones are deleted after

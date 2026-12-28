@@ -3,6 +3,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { isHex, onColor } from "../theme.ts";
+import { AgentBloub } from "./agent-bloub.tsx";
 import { AgentFace, type FaceMood, faceOf } from "./agent-face.tsx";
 
 /**
@@ -23,12 +24,14 @@ type AgentAvatarProps = {
 	/** What its eyes say, and whether they follow the pointer: in the list of agents. */
 	mood?: FaceMood;
 	alive?: boolean;
+	/** Animates without waiting for the pointer: the preview of the picker. */
+	moving?: boolean;
 	/** Named for a reader where no text beside it names the agent. */
 	"aria-label"?: string;
 } & (
 	| {
 		/** The agent to draw. */
-		agent: { id: string; color?: string; /** What it shows in place of its initial. */ initials?: string; /** The shape the owner chose for it (`FACES`). */ shape?: string; /** The main agent: the pine, where no other shape was chosen. */ main?: boolean };
+		agent: { id: string; color?: string; /** What it shows in place of its initial. */ initials?: string; /** The shape the owner chose for it (`FACES`, or one of Bloub's). */ shape?: string; /** How it is drawn and its resting face. */ material?: string; expression?: string; /** The main agent: the pine, where no other shape was chosen. */ main?: boolean };
 		skeleton?: false;
 	}
 	/** While the agent is not known yet: a circle at the avatar's size, from stock Skeleton. */
@@ -51,7 +54,7 @@ const FALLBACK_RADII = {
 	lg: "rounded-[10px]",
 } as const;
 
-export function AgentAvatar({ agent, size = "default", className, skeleton, children, mood, alive, "aria-label": label }: AgentAvatarProps) {
+export function AgentAvatar({ agent, size = "default", className, skeleton, children, mood, alive, moving, "aria-label": label }: AgentAvatarProps) {
 	// The same sizes as the avatar itself (size-4, size-6, size-8, size-10), so nothing moves when the agent lands.
 	if (skeleton || !agent) return <Skeleton className={cn("shrink-0", FALLBACK_RADII[size], SIZES[size], className)} />;
 	const color = isHex(agent.color) ? agent.color.toLowerCase() : undefined;
@@ -63,7 +66,7 @@ export function AgentAvatar({ agent, size = "default", className, skeleton, chil
 	if (face)
 		return (
 			<Avatar size={size === "xs" ? "sm" : size} data-agent={agent.id} className={cn("rounded-none after:hidden", size === "xs" && "data-[size=sm]:size-4", className)} role={label ? "img" : undefined} aria-label={label}>
-				<AgentFace shape={face} mood={mood} alive={alive} eyes={size !== "xs"} className={cn("size-full!", color ? "text-(--agent)" : agent.main ? "text-foreground" : "text-muted-foreground")} style={{ ...style, "--face-eyes": color ? onColor(color) : "var(--background)" } as CSSProperties} />
+				<AgentBloub id={agent.id} main={agent.main} shape={agent.shape} material={agent.material} expression={agent.expression} color={color} mood={mood} alive={alive} moving={moving} fallback={<AgentFace shape={face} mood={mood} alive={alive} eyes={size !== "xs"} className={cn("size-full!", color ? "text-(--agent)" : agent.main ? "text-foreground" : "text-muted-foreground")} style={{ ...style, "--face-eyes": color ? onColor(color) : "var(--background)" } as CSSProperties} />} />
 				{children}
 			</Avatar>
 		);

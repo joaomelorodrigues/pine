@@ -11,7 +11,7 @@ import { askProblem, type AskQuestions } from "./ask.ts";
 import { relocateCatalogFilesOnRename } from "./agent-bundle.ts";
 import { whereIs } from "./decisions.ts";
 import { removeTrashAgent, renameTrashAgent } from "./cleanup.ts";
-import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, AVATAR_SHAPES, CLEANUP_KEYS, cleanupOf, DEFAULT_MODE, RUN_LIMITS, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, PHONE_ALERTS, TOOL_CALLS, trashDir, trashMetaFile, UNATTENDED_APPROVALS, unsandboxed } from "./config.ts";
+import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, AVATAR_EXPRESSIONS, AVATAR_MATERIALS, AVATAR_SHAPES, CLEANUP_KEYS, cleanupOf, DEFAULT_MODE, RUN_LIMITS, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, PHONE_ALERTS, TOOL_CALLS, trashDir, trashMetaFile, UNATTENDED_APPROVALS, unsandboxed } from "./config.ts";
 import { renameEnv, secretName, unsetEnv } from "./env-file.ts";
 import { introducedKey } from "./hatch.ts";
 import { DEFAULT_THEME, listThemes } from "./themes.ts";
@@ -50,6 +50,9 @@ export interface AgentChange {
 	initials?: string;
 	/** The shape of its avatar in the Pine app (`AVATAR_SHAPES`); it wins over the initials. "none" or empty takes it away. */
 	shape?: string;
+	/** How its avatar is drawn (`AVATAR_MATERIALS`) and its resting face (`AVATAR_EXPRESSIONS`); "none" or empty is the default. */
+	material?: string;
+	expression?: string;
 	/** Where its conversations go in the Pine app when the owner sends a message: top or follow (`SCROLLS`); "default" is top. */
 	scroll?: string;
 	/** Whether UIs notify the owner when this agent finishes, stops, or needs input while unfocused (default true). */
@@ -173,6 +176,14 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 		if (shape && !AVATAR_SHAPES.includes(shape)) throw new Error(`shape is one of ${AVATAR_SHAPES.join(", ")} (got ${JSON.stringify(change.shape)}); "none" takes it away`);
 		lines.push(`shape: ${shape ?? "none"}`);
 		steps.push((raw) => (shape ? (raw.shape = shape) : delete raw.shape));
+	}
+	for (const [key, all] of [["material", AVATAR_MATERIALS], ["expression", AVATAR_EXPRESSIONS]] as const) {
+		if (change[key] === undefined) continue;
+		const given = String(change[key]).trim().toLowerCase();
+		const value = given && given !== "none" ? given : undefined;
+		if (value && !all.includes(value)) throw new Error(`${key} is one of ${all.join(", ")} (got ${JSON.stringify(change[key])}); "none" takes it away`);
+		lines.push(`${key}: ${value ?? "none"}`);
+		steps.push((raw) => (value ? (raw[key] = value) : delete raw[key]));
 	}
 	if (change.scroll !== undefined) {
 		const none = change.scroll === "default" || change.scroll === "";

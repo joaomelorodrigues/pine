@@ -156,9 +156,7 @@ function Face({ a, size, ring, last }: { a: AgentInfo; size: "lg" | "xl"; ring?:
 					agent={a}
 					open
 					onOpenChange={(now) => now || s.doneEditingAgent()}
-					onChange={(c) => void s.colorAgent(a.id, c)}
-					onInitials={(i) => void s.initialsAgent(a.id, i)}
-					onShape={(f) => void s.shapeAgent(a.id, f)}
+					onSave={(change) => void s.avatarAgent(a.id, change)}
 					nativeButton={false}
 					trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute inset-0" />}
 				/></span>
