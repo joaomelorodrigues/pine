@@ -204,6 +204,10 @@ for you across connected machines.
 - **Quotes & bookmarks**: Select text in an answer for **Quote** (adds badge above composer; click
   to jump), **Reply** (inline per-quote reply), or **Bookmark** (private saved list; survives
   renames and carries to branches).
+- **Mentioning automations**: `@` also lists schedules, sources and routes under the agent they belong to, last in
+  the list. Picking one writes its kind, name and agent: `@schedule:morning@books` is the schedule `morning` of the
+  agent `books`, and without an agent it is for all agents. The main agent's chat lists those of every agent, any
+  other chat its own agent's and those for all agents. A mention changes nothing by itself.
 - **Conversation references & deep links**: Attach up to 10 other conversations as chips above the
   composer via sidebar right-click (**Copy Reference**, **Reference Here**, or multi-select
   **Reference N Here**), dragging a sidebar conversation or open chat tab onto the composer,

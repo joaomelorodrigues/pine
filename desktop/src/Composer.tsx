@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { AtSignIcon, ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ArrowUpRightIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, ListEndIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PaperclipIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { AtSignIcon, ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ArrowUpRightIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, ListEndIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PaperclipIcon, PlusIcon, RadarIcon, ShieldCheckIcon, SquareIcon, WaypointsIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -43,6 +43,9 @@ import type { DesignWorkspaceInfo } from "../../src/design.ts";
 import { questionLabel } from "./questions.ts";
 import { readAloud, supportsSpeech } from "./read-aloud.ts";
 import { downsampleBars } from "./voice-speech.ts";
+import { type Automation, type AutomationLists, automationMention, automationsByAgent } from "./automations.ts";
+import { EVERY } from "./entries.ts";
+import { automationLists, knownAutomations, whenShort } from "./things.ts";
 import { enterInsertsNewline, errText, folderPath, isFolderPath, macKeys, shortcut, size, splitNamed, submitsOnEnter, tilde } from "./text.ts";
 import { matchRemoteDelegate } from "../../src/peer-name.ts";
 import { isUntrustedSession, MAX_REFERENCES } from "../../src/references.ts";
@@ -295,6 +298,7 @@ export function takeRow(tab: Tab, row: Carried): void {
 		if (!store.addReference(tab, { agent: row.agent, session: row.session }) && tab.references.length >= MAX_REFERENCES) return refuse(`A message takes up to ${MAX_REFERENCES} references.`);
 		return store.ask_("focus-input");
 	}
+	if (tab.kind !== "chat") return refuse("Agents cannot be mentioned in a chat with another computer.");
 	if (row.agent === tab.agent) return refuse(`This chat is already with ${agentName(row.agent)}.`);
 	const why = store.isPeerTarget(row.agent) ? (peer ? peerRefusal(tab, peer) : "offline") : undefined;
 	if (why) return refuse(`${agentName(row.agent)}: ${why}.`);
@@ -385,16 +389,20 @@ export async function replaceAttachment(tab: Tab, target: Attachment, file: File
 }
 
 /** The `@` being typed at the caret. An agent of a paired computer has a second one in it: `@dev@studio`. */
-const AT = /(?:^|\s)@([^\s@]*(?:@[a-z0-9-]*)?)$/;
+const AT = /(?:^|\s)@([^\s@]*(?:@[a-z0-9_-]*)?)$/;
 
 interface Suggestion {
 	value: string;
 	label: string;
+	/** What the row shows of an automation, whose `label` is what is written. */
+	name?: string;
 	about?: string;
 	/** Namespace step ending in `:` (`/skill:`, `/skill:<pack>:`): inserts without a trailing space and opens the next level. */
 	submenu?: boolean;
-	/** `@` completion group: `"agent"`, `"design"`, `"conversation"`, or `"file"`. */
-	group?: "agent" | "design" | "conversation" | "file";
+	/** `@` completion group: `"agent"`, `"design"`, `"conversation"`, `"automation"`, or `"file"`. */
+	group?: "agent" | "design" | "conversation" | "automation" | "file";
+	/** When `group === "automation"`: which it is, and the agent it is listed under. */
+	automation?: { kind: Automation["kind"]; under: string };
 	/** Target participant agent when `group === "agent"`. */
 	agentItem?: { id: string; handle?: string; color?: string; initials?: string; shape?: string; material?: string; expression?: string; main?: boolean; remote?: boolean; /** Of a paired computer, by its address. */ peer?: boolean; grantId?: string; hostName?: string; online?: boolean };
 	/** Target reference when `group === "conversation"`. */
@@ -403,6 +411,29 @@ interface Suggestion {
 	designRef?: SentDesignChip;
 	/** Disabled suggestion (e.g. incognito `~u` conversation). */
 	disabled?: boolean;
+}
+
+const AUTOMATION_ICON = { source: RadarIcon, schedule: ClockIcon, route: WaypointsIcon };
+
+/**
+ * The automations `@` offers, under the agent each belongs to and this chat's agent first. Only the main agent
+ * can look at or change those of others, so any other agent's chat has its own and those for all agents.
+ */
+function automationSuggestions(tab: Tab, lists: AutomationLists, q: string): Suggestion[] {
+	const main = store.agents.find((a) => a.main)?.id ?? "main";
+	const all = tab.agent === main;
+	const order = [tab.agent, ...(all ? store.agents.map((a) => a.id).filter((id) => id !== tab.agent).sort((a, b) => agentName(a).localeCompare(agentName(b))) : [])];
+	return automationsByAgent(lists, order, main)
+		.flatMap((s) => s.items.filter((a) => all || a.kind !== "route" || a.route.of === tab.agent).map((a): Suggestion => {
+			const mention = automationMention(a);
+			const [name, about] =
+				a.kind === "source" ? [a.source.name, a.source.description ?? a.source.type]
+				: a.kind === "schedule" ? [a.schedule.name, whenShort(a.schedule)]
+				: [a.route.name, `when ${a.route.on.join(" or ")}`];
+			return { value: `auto:${s.agent}:${mention}`, label: mention, name, about, group: "automation", automation: { kind: a.kind, under: s.agent === EVERY ? EVERY : agentName(s.agent) } };
+		}))
+		.filter((s) => !q || [s.label.toLowerCase(), "automations"].some((x) => x.startsWith(q)) || s.name?.toLowerCase().includes(q) || s.label.includes(`@${q}`) || agentNameKey(s.automation?.under ?? "").includes(agentNameKey(q)))
+		.slice(0, 30);
 }
 
 /** A key event that went through Base UI: `preventBaseUIHandler` keeps the combobox's own handling out of it. */
@@ -1008,13 +1039,17 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			}
 			const topAgents = [...agentSuggestions.slice(0, 6), ...peerSuggestions.slice(0, 4)];
 			const total = Math.max(14, topAgents.length + 9);
+			const automated = tab.kind === "chat" && !isUntrustedSession(tab.session);
+			const known = automated ? knownAutomations() : undefined;
 			setKind("file");
-			setItems([...topAgents, ...attached, ...convs].slice(0, total));
+			// What is known goes in at once: a list that grows under a resting pointer loses its highlighted line, and Enter would send.
+			setItems([...[...topAgents, ...attached, ...convs].slice(0, total), ...(known ? automationSuggestions(tab, known, q) : [])]);
 			const id = findId.current;
 			findTimer.current = setTimeout(async () => {
-				const [found, wsRes] = await Promise.all([
+				const [found, wsRes, automations] = await Promise.all([
 					api.find(tab.agent, tab.session, query, tab.viewFolder).catch(() => ({ files: [] as string[] })),
 					api.designWorkspaces(tab.agent, tab.session).catch(() => ({ workspaces: [] as DesignWorkspaceInfo[] })),
+					automated ? automationLists().then((lists) => automationSuggestions(tab, lists, q)).catch(() => []) : [],
 				]);
 				if (!wanted(id)) return;
 				for (const f of found.files) tab.files.add(f);
@@ -1053,6 +1088,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					...fileList.slice(0, takeFiles),
 					...designs.slice(0, keepDesigns),
 					...convs.slice(0, Math.max(0, total - topAgents.length - takeFiles - keepDesigns)),
+					...automations,
 				];
 				if (next.length) {
 					setKind("file");
@@ -1116,6 +1152,13 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			set(whole);
 			close();
 			focusAt(el, whole, inserted.length);
+			return;
+		}
+		if (s.group === "automation") {
+			const inserted = `${before.replace(AT, (m) => (/^\s/.test(m) ? m[0] : ""))}@${s.label} `;
+			set(inserted + after);
+			close();
+			focusAt(el, inserted + after, inserted.length);
 			return;
 		}
 		if ((s.group === "design" && s.designRef) || (s.group === "conversation" && s.ref)) {
@@ -1936,9 +1979,10 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 								{kind === "file" ? (
 									(() => {
 										const agentItems = items.filter((s) => s.group === "agent");
-										const fileItems = items.filter((s) => s.group !== "agent" && s.group !== "conversation" && s.group !== "design");
+										const fileItems = items.filter((s) => s.group !== "agent" && s.group !== "conversation" && s.group !== "design" && s.group !== "automation");
 										const designItems = items.filter((s) => s.group === "design");
 										const convItems = items.filter((s) => s.group === "conversation");
+										const autoItems = items.filter((s) => s.group === "automation");
 										let idx = 0;
 										return (
 											<>
@@ -1993,6 +2037,22 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 														))}
 													</ComboboxGroup>
 												) : null}
+												{autoItems.length && autoItems.length < items.length ? <ComboboxSeparator /> : null}
+												{[...new Set(autoItems.map((s) => s.automation?.under))].map((under) => (
+													<ComboboxGroup key={under} data-group="automations">
+														<ComboboxLabel>Automations · {under}</ComboboxLabel>
+														{autoItems.filter((s) => s.automation?.under === under).map((s) => {
+															const Icon = AUTOMATION_ICON[s.automation?.kind ?? "schedule"];
+															return (
+																<ComboboxItem key={s.value} value={s} index={idx++}>
+																	<Icon className="size-3.5 shrink-0 text-muted-foreground" />
+																	<span data-part="label" className="min-w-0 max-w-full shrink-0 truncate font-medium">{s.name}</span>
+																	{s.about ? <span className="min-w-0 truncate text-muted-foreground">{s.about}</span> : null}
+																</ComboboxItem>
+															);
+														})}
+													</ComboboxGroup>
+												))}
 											</>
 										);
 									})()

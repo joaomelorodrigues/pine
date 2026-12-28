@@ -419,9 +419,10 @@ export function formatCompactionSummary(summary: string): string {
 
 const WEB_URL = /https?:\/\/[^\s<>"`]+/gi;
 const TRAILING_URL_PUNCT = /[.,;:!?'")\]}»”’…]/;
-const MENTION = /(^|[\s([{"'`])(@([A-Za-z0-9][A-Za-z0-9._:-]{0,63}(?:@[a-z0-9][a-z0-9-]{0,31})?))/g;
+const MENTION = /(^|[\s([{"'`])(@([A-Za-z0-9][A-Za-z0-9._:-]{0,63}(?:@[a-z0-9][a-z0-9_-]{0,31})?))/g;
 const TRAILING_MENTION_PUNCT = /[.,!?;:]+$/;
-const MENTION_CONTINUATION = /[A-Za-z0-9._:/\\#@-]/;
+/** The word goes on, so it is a path, a package or an address. Punctuation alone (`@dev@studio.`) ends the sentence. */
+const MENTION_CONTINUATION = /^[.:]*[A-Za-z0-9_/\\#@-]/;
 
 export interface LinkSegment {
 	text: string;
@@ -524,7 +525,7 @@ export function splitLinks(text: string): LinkSegment[] {
 
 /**
  * Splits plain text into literal runs and `@handle` mentions (including qualified `@agent:owner`
- * handles, and `@agent@computer` of a paired one), matching Pine's room mention syntax while skipping emails, file paths (`@src/a.ts`),
+ * handles, `@agent@computer` of a paired one, and `@schedule:name@agent`), matching Pine's room mention syntax while skipping emails, file paths (`@src/a.ts`),
  * scoped packages (`@types/node`), and line references (`@app.ts#10`).
  */
 export function splitMentions(text: string): LinkSegment[] {
@@ -537,8 +538,7 @@ export function splitMentions(text: string): LinkSegment[] {
 		const rawHandle = m[3];
 		const atStart = m.index + prefix.length;
 		const rawEnd = atStart + rawToken.length;
-		const next = text[rawEnd];
-		if (next && MENTION_CONTINUATION.test(next)) continue;
+		if (MENTION_CONTINUATION.test(text.slice(rawEnd, rawEnd + 8))) continue;
 		const cleaned = rawHandle.replace(TRAILING_MENTION_PUNCT, "");
 		if (!cleaned) continue;
 		const mentionEnd = atStart + 1 + cleaned.length;
