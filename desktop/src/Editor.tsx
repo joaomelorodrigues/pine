@@ -1,51 +1,15 @@
 // The text editor of the side panel's Files view, of a skill, and of an agent's instruction files (AgentFiles.tsx):
 // CodeMirror in pine's colors. A file of its own so that the panel and what the panel shows can both use it.
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { css } from "@codemirror/lang-css";
-import { html } from "@codemirror/lang-html";
-import { javascript } from "@codemirror/lang-javascript";
-import { json } from "@codemirror/lang-json";
-import { markdown } from "@codemirror/lang-markdown";
-import { python } from "@codemirror/lang-python";
-import { rust } from "@codemirror/lang-rust";
-import { yaml } from "@codemirror/lang-yaml";
-import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting } from "@codemirror/language";
+import { bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from "@codemirror/view";
-import { tags as t } from "@lezer/highlight";
-import { useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { colors, language, proseColors } from "./code-highlight.ts";
 import { lineBreakOf, textWith } from "./line-breaks.ts";
-
-// The editor says what a token is and what it looks like. The colors are tokens of index.css
-// (`--code-*`), so light and dark differ there and nowhere else.
-const colors = HighlightStyle.define([
-	{ tag: [t.comment], color: "var(--code-comment)", fontStyle: "italic" },
-	{ tag: [t.meta], color: "var(--code-meta)", fontStyle: "var(--code-meta-style)" },
-	{ tag: [t.keyword], color: "var(--code-keyword)" },
-	{ tag: [t.definitionKeyword], color: "var(--code-definition)" },
-	{ tag: [t.controlKeyword], color: "var(--code-control)" },
-	{ tag: [t.moduleKeyword, t.modifier, t.operatorKeyword, t.self], color: "var(--code-modifier)" },
-	{ tag: [t.string, t.special(t.string)], color: "var(--code-string)" },
-	{ tag: [t.regexp, t.escape], color: "var(--code-regexp)" },
-	{ tag: [t.number, t.atom, t.url, t.bool], color: "var(--code-literal)" },
-	{ tag: [t.null], color: "var(--code-null)" },
-	{ tag: [t.variableName, t.propertyName], color: "var(--code-name)" },
-	{ tag: [t.attributeName], color: "var(--code-attribute)", fontStyle: "var(--code-attribute-style)" },
-	{ tag: [t.function(t.variableName), t.function(t.propertyName)], color: "var(--code-call)" },
-	{ tag: [t.function(t.definition(t.variableName)), t.definition(t.function(t.propertyName)), t.className, t.definition(t.className)], color: "var(--code-function)" },
-	{ tag: [t.typeName], color: "var(--code-type)" },
-	{ tag: [t.namespace], color: "var(--code-namespace)" },
-	{ tag: [t.tagName], color: "var(--code-tag)" },
-	{ tag: [t.heading], color: "var(--code-heading)", fontWeight: "var(--font-weight-semibold)" },
-	{ tag: [t.emphasis], color: "var(--code-emphasis)", fontStyle: "italic" },
-	{ tag: [t.strong], color: "var(--code-emphasis)", fontWeight: "var(--font-weight-semibold)" },
-	{ tag: [t.link], color: "var(--code-link)", textDecoration: "underline" },
-	{ tag: [t.inserted], color: "var(--code-inserted)" },
-	{ tag: [t.deleted, t.invalid], color: "var(--code-deleted)" },
-	{ tag: [t.punctuation, t.bracket], color: "var(--code-punctuation)" },
-	{ tag: [t.operator], color: "var(--code-operator)" },
-]);
+import { type LiveHost, markdownLive } from "./markdown-live.tsx";
 
 // CodeMirror's own look, in pine's tokens. A theme of CodeMirror's comes after its base theme, so it
 // wins without `!important`; the focused selection repeats the base theme's longer selector.
@@ -86,28 +50,20 @@ const look = EditorView.theme({
 // Keep the handled key here so it doesn't also dismiss the file.
 const findKeys = searchKeymap.map((binding) => binding.key === "Escape" ? { ...binding, stopPropagation: true } : binding);
 
-function language(file: string): Extension {
-	const ext = file.slice(file.lastIndexOf(".") + 1).toLowerCase();
-	if (["ts", "mts", "cts"].includes(ext)) return javascript({ typescript: true });
-	if (ext === "tsx") return javascript({ typescript: true, jsx: true });
-	if (["js", "mjs", "cjs", "jsx"].includes(ext)) return javascript({ jsx: true });
-	if (["json", "jsonc"].includes(ext)) return json();
-	if (["md", "markdown", "mdx"].includes(ext)) return markdown();
-	if (["css", "scss"].includes(ext)) return css();
-	if (["html", "htm", "vue", "svelte", "xml", "svg"].includes(ext)) return html();
-	if (ext === "py") return python();
-	if (ext === "rs") return rust();
-	if (["yml", "yaml"].includes(ext)) return yaml();
-	return [];
-}
 
 /** A text editor. `text` is what is on disk; what is typed is told with `onChange`, and ⌘S asks to save. */
-export function Editor({ file, text, readOnly, scrollTop, onScroll, onChange, onSave }: { file: string; text: string; readOnly?: boolean; scrollTop?: number; onScroll?: (top: number) => void; onChange?: (text: string) => void; onSave?: () => void }) {
+export function Editor({ file, text, pretty, readOnly, scrollTop, onScroll, onChange, onSave }: { file: string; text: string; /** Draws Markdown as it reads while it is typed in: how its tables and pictures are drawn, and where its links open. */ pretty?: Omit<LiveHost, "draw">; readOnly?: boolean; scrollTop?: number; onScroll?: (top: number) => void; onChange?: (text: string) => void; onSave?: () => void }) {
 	const host = useRef<HTMLDivElement>(null);
 	const view = useRef<EditorView>(undefined);
 	const lock = useRef(new Compartment());
 	const live = useRef({ onChange, onSave, onScroll });
 	live.current = { onChange, onSave, onScroll };
+	const page = useRef(pretty);
+	page.current = pretty;
+	/** What React draws inside the text, by the element CodeMirror made for it. */
+	const [drawn, setDrawn] = useState<ReadonlyMap<HTMLElement, ReactNode>>(new Map());
+	const drawnKeys = useRef(new WeakMap<HTMLElement, string>());
+	const drawnCount = useRef(0);
 	// The line break the file uses, which what is typed keeps (line-breaks.ts); and whether the text in the editor
 	// is being replaced by the one it was handed, which is no edit of the owner's and is not told as one.
 	const lineBreak = useRef<string>("\n");
@@ -132,18 +88,32 @@ export function Editor({ file, text, readOnly, scrollTop, onScroll, onChange, on
 			state: EditorState.create({
 				doc: text,
 				extensions: [
-					lineNumbers(),
-					highlightActiveLineGutter(),
-					highlightActiveLine(),
+					pretty ? [] : [lineNumbers(), highlightActiveLineGutter(), highlightActiveLine()],
 					history(),
 					drawSelection(),
 					indentOnInput(),
 					bracketMatching(),
 					highlightSelectionMatches(),
 					search({ top: true }),
-					look,
-					syntaxHighlighting(colors),
-					language(file),
+					pretty
+						? [
+							markdownLive({
+								draw: (at, what) => {
+									if (!drawnKeys.current.has(at)) drawnKeys.current.set(at, String(drawnCount.current++));
+									setDrawn((was) => {
+										const now = new Map(was);
+										if (what === undefined) now.delete(at);
+										else now.set(at, what);
+										return now;
+									});
+								},
+								block: (text) => page.current?.block(text),
+								open: (url, outside) => page.current?.open(url, outside),
+							}),
+							look,
+							syntaxHighlighting(proseColors),
+						]
+						: [look, syntaxHighlighting(colors), language(file)],
 					EditorView.lineWrapping,
 					// A read-only document loses contenteditable. Keep it focusable for Find.
 					EditorView.contentAttributes.of({ tabindex: "0" }),
@@ -177,7 +147,7 @@ export function Editor({ file, text, readOnly, scrollTop, onScroll, onChange, on
 		};
 		// A new file is a new editor; what it shows of the old one is replaced below.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [file]);
+	}, [file, Boolean(pretty)]);
 	useEffect(() => {
 		const v = view.current;
 		// Don't rebuild a CodeMirror document on every keystroke just to compare it with itself.
@@ -197,5 +167,10 @@ export function Editor({ file, text, readOnly, scrollTop, onScroll, onChange, on
 	useEffect(() => {
 		view.current?.dispatch({ effects: lock.current.reconfigure([EditorState.readOnly.of(Boolean(readOnly)), EditorView.editable.of(!readOnly)]) });
 	}, [readOnly]);
-	return <div className="flex min-h-0 flex-1 overflow-hidden" ref={host} />;
+	return (
+		<>
+			<div className="flex min-h-0 flex-1 overflow-hidden" data-pretty={pretty ? "" : undefined} ref={host} />
+			{[...drawn].map(([at, what]) => createPortal(what, at, drawnKeys.current.get(at)))}
+		</>
+	);
 }

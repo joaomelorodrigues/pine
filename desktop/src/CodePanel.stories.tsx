@@ -56,6 +56,36 @@ export const NarrowEditor: Story = {
 	},
 };
 
+const NOTES = `# Morning counts
+
+North Quay had **38** passengers, see [the timetable](https://example.com/timetable).
+
+- [x] Count North Quay
+- [ ] Count River Road
+
+| Station | Count |
+|---|---:|
+| North Quay | 38 |
+| River Road | 15 |
+`;
+/** A Markdown file is typed in as it reads. Click the table for its text, tick a task, press Source for the plain text. */
+export const MarkdownEditor: Story = {
+	render: () => {
+		let text = NOTES;
+		const source: FileSource = {
+			edits: new Map(), tick: 0, fill: true,
+			read: async () => ({ text, size: text.length, binary: false, truncated: false }),
+			write: async (_, next) => { text = next; },
+			media: () => "", saved: () => {},
+		};
+		return (
+			<div className="flex h-120 w-160 max-w-full flex-col text-sm">
+				<FileView file="notes/morning-counts.md" source={source} at="story" />
+			</div>
+		);
+	},
+};
+
 const STACK_REPO = "/home/me/code/pine";
 const STACK_CONVS: Conversation[] = [
 	{ session: "wt-1", tasks: 2, last: Date.now() - 3600_000, pinned: false, open: false, folder: STACK_REPO, repo: true, worktree: { branch: "pine/sidebar-chips", base: "next", path: `${STACK_REPO}/.pine/worktrees/wt-1`, repo: STACK_REPO } },

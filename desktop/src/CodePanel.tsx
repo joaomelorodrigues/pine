@@ -10,6 +10,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Toggle } from "@/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
@@ -474,8 +475,8 @@ interface TreeState {
 	selected: string[];
 	/** Whether the search looks inside files too, besides their names. */
 	contents: boolean;
-	/** The Markdown file in Edit or Source mode. Switching between dock and sheet remounts the view, not the file. */
-	editing?: string;
+	/** The Markdown file in Source mode. Switching between dock and sheet remounts the view, not the file. */
+	source?: string;
 	/** What was typed in a file and not saved, and what it was typed over, by file. Kept here and not in the editor's
 	 *  state because the panel's body is mounted again when the window crosses the width where it becomes a sheet. */
 	edits: Map<string, { draft?: string; base?: string }>;
@@ -651,7 +652,8 @@ const conversationFiles = (tab: Tab): FileSource => {
 	};
 };
 
-type MarkdownMode = "preview" | "edit";
+/** Drawn as it reads (and typed in like that, where the file can be changed), or its text as it is. */
+type MarkdownMode = "pretty" | "source";
 
 /**
  * One file, to read and to change. What an agent changes meanwhile is shown unless the owner has typed: the file is
@@ -678,7 +680,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 	const shareBtnRef = useRef<HTMLButtonElement>(null);
 	const binaryShareBtnRef = useRef<HTMLButtonElement>(null);
 	const markdownFile = isMarkdownFile(file);
-	const localMode = useState<MarkdownMode>("preview");
+	const localMode = useState<MarkdownMode>("pretty");
 	const [mode, setMode] = markdownMode ?? localMode;
 	// By its name a picture, a video or a sound, unless it turned out to be text, missing, or to hold a secret.
 	const kind = disk.error || (disk.data && (disk.data.secret || !disk.data.binary)) ? undefined : mediaKind(file);
@@ -739,7 +741,12 @@ export function FileView({ source, at, file, close, markdownMode }: {
 	};
 	const ShareGlyph = shareIcon();
 	const currentText = dirty ? draft! : (base ?? text ?? "");
-	const previewMarkdown = Boolean(shown && markdownFile && mode === "preview");
+	const fixed = Boolean(disk.data?.truncated || locked);
+	const pretty = Boolean(shown && markdownFile && mode === "pretty");
+	const previewMarkdown = pretty && fixed;
+	// Each way of drawing a file has its own height, and so its own place to come back to.
+	const scrollKey = `file:${at}:${file}${markdownFile && !pretty ? ":source" : ""}`;
+	const { where } = source;
 	return (
 		<>
 			<div className={cn(SUB, "flex-wrap")} data-slot="file-view" data-path={file}>
@@ -754,10 +761,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 				{(shown && (markdownFile || !locked)) || canReveal || canDownload || canShare ? (
 					<div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
 						{shown && markdownFile ? (
-							<ToggleGroup aria-label="Markdown view" variant="outline" size="sm" value={[mode]} onValueChange={(v) => v[0] && setMode(v[0] as MarkdownMode)}>
-								<ToggleGroupItem value="preview" data-mode="preview">Preview</ToggleGroupItem>
-								<ToggleGroupItem value="edit" data-mode="edit">{disk.data!.truncated || locked ? "Source" : "Edit"}</ToggleGroupItem>
-							</ToggleGroup>
+							<Toggle variant="outline" size="sm" data-mode={mode} pressed={mode === "source"} onPressedChange={(on) => setMode(on ? "source" : "pretty")}>Source</Toggle>
 						) : null}
 						{canReveal ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.reveal(`${root}/${file}`)} aria-label={SHOW_IN[store.platform] ?? SHOW_IN.darwin}><ExternalLinkIcon /></Button>} /><TooltipContent>{SHOW_IN[store.platform] ?? SHOW_IN.darwin}</TooltipContent></HoverTooltip> : null}
 						{canDownload ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="download" disabled={downloading} onClick={() => void doDownload()} aria-label="Download"><DownloadIcon /></Button>} /><TooltipContent>Download</TooltipContent></HoverTooltip> : null}
@@ -787,7 +791,17 @@ export function FileView({ source, at, file, close, markdownMode }: {
 				</ScrollArea>
 			) : shown ? (
 				<div className="flex min-h-0 flex-1 flex-col">
-					<Editor file={file} text={currentText} readOnly={disk.data!.truncated || Boolean(locked)} scrollTop={store.scrollOf(`file:${at}:${file}`)} onScroll={(top) => store.setScroll(`file:${at}:${file}`, top)} onChange={setDraft} onSave={() => void save()} />
+					<Editor
+						key={pretty ? "pretty" : "source"}
+						file={file}
+						text={currentText}
+						pretty={pretty ? { block: (text) => <Markdown text={text} where={where} />, open: (url, outside) => (!where || outside ? void bridge.open(url) : store.openLink(where.agent, where.session, url)) } : undefined}
+						readOnly={fixed}
+						scrollTop={store.scrollOf(scrollKey)}
+						onScroll={(top) => store.setScroll(scrollKey, top)}
+						onChange={setDraft}
+						onSave={() => void save()}
+					/>
 				</div>
 			) : (
 			<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
@@ -880,7 +894,7 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 	});
 	const rows: Rows = { pick: setFile, isCut: actions.isCut, coarse, tone, own: actions.own };
 	useEffect(() => {
-		if (state.editing !== file) state.editing = undefined;
+		if (state.source !== file) state.source = undefined;
 		if (!file) return;
 		let changed = false;
 		for (let at = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : ""; at; at = at.includes("/") ? at.slice(0, at.lastIndexOf("/")) : "") {
@@ -897,10 +911,10 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 	}, [state, file]);
 	if (file) {
 		const setMode = (mode: MarkdownMode) => {
-			state.editing = mode === "edit" ? file : undefined;
+			state.source = mode === "source" ? file : undefined;
 			redraw();
 		};
-		return <FileView key={file} source={conversationFiles(tab)} at={tab.key} file={file} close={() => setFile(undefined)} markdownMode={[state.editing === file ? "edit" : "preview", setMode]} />;
+		return <FileView key={file} source={conversationFiles(tab)} at={tab.key} file={file} close={() => setFile(undefined)} markdownMode={[state.source === file ? "source" : "pretty", setMode]} />;
 	}
 	const inside = state.contents ? "Search inside files too: on" : "Search inside files too";
 	return (
