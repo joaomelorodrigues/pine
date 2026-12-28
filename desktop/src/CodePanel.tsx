@@ -10,7 +10,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Toggle } from "@/components/ui/toggle";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -1087,10 +1087,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 				{(shown && (markdownFile || !locked)) || canReveal || canDownload || canShare ? (
 					<div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
 						{shown && markdownFile ? (
-							<ToggleGroup aria-label="Markdown view" variant="outline" size="sm" value={[mode]} onValueChange={(v) => v[0] && setMode(v[0] as MarkdownMode)}>
-								<ToggleGroupItem value="pretty" data-mode="pretty">{fixed ? "Preview" : "Edit"}</ToggleGroupItem>
-								<ToggleGroupItem value="source" data-mode="source">Source</ToggleGroupItem>
-							</ToggleGroup>
+							<Toggle variant="outline" size="sm" data-mode={mode} pressed={mode === "source"} onPressedChange={(on) => setMode(on ? "source" : "pretty")}>Source</Toggle>
 						) : null}
 						{canReveal ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.reveal(`${root}/${file}`)} aria-label={SHOW_IN[store.platform] ?? SHOW_IN.darwin}><ExternalLinkIcon /></Button>} /><TooltipContent>{SHOW_IN[store.platform] ?? SHOW_IN.darwin}</TooltipContent></HoverTooltip> : null}
 						{canDownload ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="download" disabled={downloading} onClick={() => void doDownload()} aria-label="Download"><DownloadIcon /></Button>} /><TooltipContent>Download</TooltipContent></HoverTooltip> : null}
