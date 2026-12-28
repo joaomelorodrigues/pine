@@ -2032,7 +2032,7 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 					)}
 				</EmptyTitle>
 				{/* A long path is broken where the line ends, not pushed out of it. */}
-				<EmptyDescription className="wrap-anywhere">{info?.description || (peer ? `Remote agent on ${tab.peerName ?? "peer"}.` : "One of your agents.")}</EmptyDescription>
+				{peer ? null : <EmptyDescription className="wrap-anywhere">{info?.description || "One of your agents."}</EmptyDescription>}
 			</EmptyHeader>
 			<EmptyContent className="max-w-2xl">
 				<div className="flex w-full min-w-0 flex-wrap justify-center gap-1.5 empty:hidden">
