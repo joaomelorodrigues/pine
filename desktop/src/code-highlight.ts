@@ -45,10 +45,11 @@ const TOKENS = [
 export const colors = HighlightStyle.define(TOKENS);
 
 /** The same for Markdown drawn as it reads (markdown-live.tsx): its words in the page's ink, the code in it in code's colors. */
-const PROSE = new Set<unknown>([t.heading, t.emphasis, t.strong, t.link, t.escape]);
+const PROSE = new Set<unknown>([t.heading, t.emphasis, t.strong, t.link, t.url, t.escape]);
 export const proseColors = HighlightStyle.define([
 	...TOKENS.filter(({ tag }) => !tag.some((one) => PROSE.has(one))),
 	{ tag: t.regexp, color: "var(--code-regexp)" },
+	{ tag: [t.number, t.atom, t.bool], color: "var(--code-literal)" },
 	{ tag: t.emphasis, fontStyle: "italic" },
 	{ tag: t.strong, fontWeight: "var(--font-weight-semibold)" },
 ]);
