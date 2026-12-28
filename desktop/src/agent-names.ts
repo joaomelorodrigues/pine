@@ -7,5 +7,5 @@ let listed: () => ReadonlyArray<{ id: string; name?: string }> = () => [];
 
 export const namesFrom = (agents: () => ReadonlyArray<{ id: string; name?: string }>): void => void (listed = agents);
 
-/** One of a paired computer (`main@andreia-mac`) goes by the computer's name. Any other that is not this pine's, or that is gone, goes by its id. */
+/** One of a paired computer (`main@studio-mac`) goes by the computer's name. Any other that is not this pine's, or that is gone, goes by its id. */
 export const agentName = (id: string): string => listed().find((a) => a.id === id)?.name ?? remoteAgentName(id) ?? id;

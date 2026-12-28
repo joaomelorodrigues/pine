@@ -490,8 +490,8 @@ test("Rule 19: a peer with models alone reaches nothing else, whatever else is a
 });
 
 test("Rule 19: a computer's name cannot carry markup or unseen characters, and its address is always a plain one", () => {
-	for (const good of ["Mac da Andreia", "Estúdio 2"]) assert.equal(isPeerLabel(good), true, good);
+	for (const good of ["Living Room Mac", "Estúdio 2"]) assert.equal(isPeerLabel(good), true, good);
 	for (const bad of ["", " x", "a\nb", "</pine-note>", 'a" b', "a\u202eb", "--"]) assert.equal(isPeerLabel(bad), false, JSON.stringify(bad));
-	assert.equal(peerAddressFrom("Mac da Andreia"), "mac-da-andreia");
-	assert.equal(validPeerName(peerAddressFrom("Estúdio (2) de João, no rés-do-chão")), true);
+	assert.equal(peerAddressFrom("Living Room Mac"), "living-room-mac");
+	assert.equal(validPeerName(peerAddressFrom("Estúdio (2), no rés-do-chão, à esquerda")), true);
 });

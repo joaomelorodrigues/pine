@@ -85,10 +85,10 @@ with external guest and remote-agent text marked as untrusted data.
 
 ## Names and addresses
 
-A paired computer has a **name**, which you choose in any letters (`Mac da Andreia`), and an **address**
-made from it at pairing (`mac-da-andreia`): lowercase letters, digits and `-`. The app shows an agent of it by the agent's own name and
-the computer's (`Pine Bot on Mac da Andreia`), and a main agent without a name by the computer's alone. The address is what agents, `delegates`, permissions, commands and model names use
-(`main@mac-da-andreia`). Changing the name (**Settings > Pair > (peer)**, `pine peer update <name> --rename`)
+A paired computer has a **name**, which you choose in any letters (`Living Room Mac`), and an **address**
+made from it at pairing (`living-room-mac`): lowercase letters, digits and `-`. The app shows an agent of it by the agent's own name and
+the computer's (`Pine Bot on Living Room Mac`), and a main agent without a name by the computer's alone. The address is what agents, `delegates`, permissions, commands and model names use
+(`main@living-room-mac`). Changing the name (**Settings > Pair > (peer)**, `pine peer update <name> --rename`)
 keeps the address, so nothing that uses it breaks. For another address, unpair and pair again.
 
 ## Access

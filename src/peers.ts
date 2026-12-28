@@ -121,7 +121,7 @@ export interface RemoteTargetEntry {
 	target: string;
 	agent: string;
 	peer: string;
-	/** What a person reads for it: "Pine Bot on Andreia Mac". */
+	/** What a person reads for it: "Pine Bot on Studio Mac". */
 	label: string;
 	/** The name its owner there gave it. */
 	name?: string;

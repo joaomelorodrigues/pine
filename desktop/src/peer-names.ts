@@ -1,4 +1,4 @@
-// What a paired computer and its agents are called on screen. Keys, addresses (`main@andreia-mac`) and what is sent
+// What a paired computer and its agents are called on screen. Keys, addresses (`main@studio-mac`) and what is sent
 // to the daemon keep the address (src/peer-name.ts). The store hands its lists over once (`peersFrom`), so that the
 // modules without a store say the same.
 import { peerLabel, remoteAgentLabel, remoteAgentTitle } from "../../src/peer-name.ts";
@@ -25,13 +25,13 @@ function remote(target: string): { id: string; name?: string; main?: boolean; on
 	return { id: target.slice(0, at), name: known?.name, main: known?.main, online: known?.online ?? false, computer: computerName(computer) };
 }
 
-/** Where it stands by itself: "Pine Bot on Andreia Mac". */
+/** Where it stands by itself: "Pine Bot on Studio Mac". */
 export function remoteAgentName(target: string): string | undefined {
 	const a = remote(target);
 	return a && remoteAgentLabel(a, a.computer);
 }
 
-/** In a list, where a second text says the computer: "Pine Bot" and "Andreia Mac". One that goes by its computer's name has no second text. */
+/** In a list, where a second text says the computer: "Pine Bot" and "Studio Mac". One that goes by its computer's name has no second text. */
 export function remoteAgentInList(target: string): { title: string; computer?: string } | undefined {
 	const a = remote(target);
 	if (!a) return undefined;
