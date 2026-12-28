@@ -1,4 +1,5 @@
 // Pure model + reasoning effort picker logic shared by ModelEffortPicker and its unit tests.
+import { computerName } from "./peer-names.ts";
 import { narrow } from "./text.ts";
 
 /** Short labels for the 7-step ToggleGroup so every level fits cleanly on one line. */
@@ -47,6 +48,9 @@ const splitModel = (m: string): { provider: string; label: string } => {
 	const slash = m.indexOf("/");
 	return slash > 0 ? { provider: m.slice(0, slash), label: m.slice(slash + 1) } : { provider: "Models", label: m };
 };
+
+/** How a provider is headed in the picker: models of a paired computer (`peer-<name>`) say whose they are. */
+export const providerHeading = (provider: string): string => (provider.startsWith("peer-") ? `Shared by ${computerName(provider.slice(5))}` : provider);
 
 /** Split `provider/model` ids, filter with `narrow()`, and group by provider in original order. */
 export function groupModels(models: readonly string[], query: string): ModelGroup[] {

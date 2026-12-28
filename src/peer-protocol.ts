@@ -12,8 +12,19 @@ export type PeerTrust = Trust; // "owner" | "untrusted"
 export type PeerApproval = "ask" | "auto";
 export type PeerTransportKind = "webrtc" | "ssh";
 
+/**
+ * What a paired computer may do here. "full": the owner's own computer, by its trust and agents. "models": it may
+ * ask for the models the owner lends it (src/peer-models.ts) and nothing else (`enforcePeerAccess`).
+ */
+export type PeerAccess = "full" | "models";
+
 export interface PeerRecord {
+	/** The address, as in `main@<name>`: set at pairing, never changed. */
 	name: string;
+	/** What the owner calls the computer (src/peer-name.ts). */
+	label?: string;
+	/** Absent is "full". */
+	access?: "models";
 	peerId: string;
 	/** Raw 32-byte Ed25519 public key encoded as base64url (empty for SSH-only peers without P2P key). */
 	publicKey: string;
@@ -25,6 +36,10 @@ export interface PeerRecord {
 	rateLimit: number;
 	/** Whether files/give_files and direct-chat attachments are allowed with this peer. */
 	files: boolean;
+	/** This pine's models the peer may use with this pine's sign-ins: "*", "provider/*" or "provider/model". None unless the owner lends them (src/peer-models.ts). */
+	models?: string[];
+	/** Max model requests per rolling 60-minute window. 0 or absent = unlimited. */
+	modelRate?: number;
 	transport: PeerTransportKind;
 	sshHost?: string;
 	service?: string;
@@ -41,6 +56,10 @@ export interface PeerIdentity {
 
 export interface RemoteAgentInfo {
 	id: string;
+	/** The name its owner gave it. */
+	name?: string;
+	/** Whether it is that pine's main agent. */
+	main?: boolean;
 	description?: string;
 	model?: string;
 	thinking?: string;
@@ -568,6 +587,29 @@ export class RateLimiter {
 	}
 }
 
+/** What a peer that may only use models can ask for. Everything else, what is added later too, is closed to it. */
+const MODELS_ONLY_METHODS = new Set(["ping", "catalog", "model.stream"]);
+
+/** First gate of every request of a peer (Rule 19). */
+export function enforcePeerAccess(peer: Pick<PeerRecord, "name" | "access">, method: string): void {
+	if (peer.access === "models" && !MODELS_ONLY_METHODS.has(method)) {
+		throw new PeerError("forbidden", "this computer may only use shared models here");
+	}
+}
+
+/** The rights a peer's record holds by its access and what else was asked for: "models" leaves none of the others. */
+export function peerRights(opts: { access?: PeerAccess; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }): Pick<PeerRecord, "access" | "trust" | "agents" | "approval" | "rateLimit" | "files"> {
+	if (opts.access === "models") return { access: "models", trust: "untrusted", agents: [], approval: "ask", rateLimit: DEFAULT_PEER_RATE_LIMIT, files: false };
+	const owner = (opts.trust ?? "owner") === "owner";
+	return {
+		trust: owner ? "owner" : "untrusted",
+		agents: opts.agents ? [...opts.agents] : owner ? ["*"] : [],
+		approval: opts.approval ?? (owner ? "auto" : "ask"),
+		rateLimit: opts.rateLimit ?? (owner ? 0 : DEFAULT_PEER_RATE_LIMIT),
+		files: opts.files ?? owner,
+	};
+}
+
 /** Whether `peer` is allowed to see or call `agentId` among the daemon's local agents. */
 export function agentAllowedForPeer(peer: Pick<PeerRecord, "agents">, agentId: string, allLocalAgents: string[]): boolean {
 	if (!allLocalAgents.includes(agentId)) return false;
@@ -724,6 +766,12 @@ export interface ControlInfoResponse {
 	version?: string;
 	peerId: string;
 }
+
+/**
+ * Put on every control API request that came through a peer, by the pine that received it (the peer cannot
+ * leave it out). What only the owner at this computer may decide is refused with it (`/peers/update` `models`).
+ */
+export const PEER_HEADER = "x-pine-peer";
 
 const ALLOWED_CONTROL_REQ_HEADERS = new Set(["content-type", "range", "last-event-id", "accept"]);
 

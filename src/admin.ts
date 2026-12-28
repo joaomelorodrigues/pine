@@ -26,6 +26,7 @@ import type { ReplyTarget } from "./types.ts";
 import { errText, type Logger, matchesAny, onPath, parseDuration, resolvePath, validateWhen } from "./util.ts";
 import { addedModels, addProviderModel, addServerModel, changeServerModel, checkContext, checkModelChange, checkServerModelRemoval, isModelId, isModelServer, listModelServers, lookAt, type ModelChange, piDefaults, type ProviderModel, removeServerModel, serverKey, serverModel, suggestModel } from "./models.ts";
 import type { AgentManager } from "./agents.ts";
+import { PEER_PREFIX } from "./peer-models.ts";
 
 export const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -1665,7 +1666,8 @@ export async function settleModel(cfg: PineConfig, manager: AgentManager, log: L
 			log.info(`${mainAgentId(cfg)} now uses the default model (${cfg.defaults.model}): its own model could not answer`);
 			return undefined;
 		}
-		const usable = available.filter((m) => !manager.modelProblem(m, allAvailable, claude));
+		// A model a paired computer shares sends the conversation to that computer: only the owner chooses one.
+		const usable = available.filter((m) => !m.startsWith(PEER_PREFIX) && !manager.modelProblem(m, allAvailable, claude));
 		const choices = await piDefaults();
 		const chosen = suggestModel(usable, choices, provider) ?? suggestModel(usable, choices);
 		if (!chosen) return undefined;

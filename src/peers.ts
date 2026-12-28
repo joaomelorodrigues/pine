@@ -42,6 +42,7 @@ import {
 import {
 	authenticateChannel,
 	catalogForPeer,
+	PEER_HEADER,
 	type CheckedIncomingDelegate,
 	type ControlHttpOpenResponse,
 	type ControlHttpReadResponse,
@@ -49,8 +50,7 @@ import {
 	type ControlHttpResponse,
 	type ControlInfoResponse,
 	decodeWireFiles,
-	DEFAULT_PEER_RATE_LIMIT,
-	type DelegateRequest,
+		type DelegateRequest,
 	type DelegateResponse,
 	encodeWireFiles,
 	enforceControlAccess,
@@ -65,7 +65,13 @@ import {
 	type PeerTrust,
 	RateLimiter,
 	type RemoteAgentInfo,
+	enforcePeerAccess,
+	type PeerAccess,
+	peerRights,
 } from "./peer-protocol.ts";
+import { isAgentName } from "./agent-name.ts";
+import { isPeerLabel, MAX_PEER_LABEL, peerAddressFrom, peerLabel, peerLabelKey, remoteAgentLabel, tidyPeerLabel } from "./peer-name.ts";
+import { checkLentList, type CheckedModelCall, enforceIncomingModelCall, type LentEvent, type LentModel, type LentOptions, MAX_LENT_CALLS, modelLentTo, readLentModels } from "./peer-models.ts";
 import {
 	dialSshPeer,
 	dialWebRtcPeer,
@@ -83,7 +89,11 @@ import type { AskedQuestion, Trust } from "./types.ts";
 import { errText, type Logger } from "./util.ts";
 
 export interface PeerSummary {
+	/** Its address, as in `main@<name>`. */
 	name: string;
+	/** What it is called (src/peer-name.ts). */
+	label: string;
+	access: PeerAccess;
 	peerId: string;
 	shortId: string;
 	trust: PeerTrust;
@@ -92,6 +102,12 @@ export interface PeerSummary {
 	rateLimit: number;
 	usage: number;
 	files: boolean;
+	/** What the owner lends this peer of this pine's models: "*", "provider/*" or "provider/model". */
+	models: string[];
+	modelRate: number;
+	modelUsage: number;
+	/** The models this peer lends us, by the names it gives them. */
+	borrowed: string[];
 	transport: PeerRecord["transport"];
 	sshHost?: string;
 	service?: string;
@@ -105,6 +121,8 @@ export interface RemoteTargetEntry {
 	target: string;
 	agent: string;
 	peer: string;
+	/** What a person reads for it: "Andreia Mac", or "dev on Andreia Mac". */
+	label: string;
 	description?: string;
 	model?: string;
 	thinking?: string;
@@ -126,6 +144,17 @@ export interface IncomingDelegateResult {
 	session?: string;
 	task?: number;
 	asked?: AskedQuestion[];
+}
+
+/** The lending side of src/peer-models.ts: what this pine has to lend, and one call of it with this pine's sign-in. */
+export interface ModelLender {
+	list(): Promise<LentModel[]>;
+	call(call: CheckedModelCall, peer: PeerRecord, onEvent: (ev: LentEvent) => void, signal: AbortSignal): Promise<Record<string, unknown>>;
+}
+
+interface LentCall {
+	ref: string;
+	ac: AbortController;
 }
 
 export type IncomingDelegateExecutor = (call: IncomingDelegateCall) => Promise<IncomingDelegateResult>;
@@ -449,12 +478,16 @@ interface ActiveLanWaiter {
 	resolve: (decision: { allow: boolean; peer?: PeerRecord }) => void;
 }
 
+const rateOf = (v: unknown): number | undefined => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : undefined);
+
 function sanitizeCatalog(raw: unknown): RemoteAgentInfo[] {
 	if (!Array.isArray(raw)) return [];
 	return raw
 		.filter((a): a is Record<string, unknown> => Boolean(a && typeof a === "object" && typeof (a as Record<string, unknown>).id === "string"))
 		.map((a) => ({
 			id: String(a.id),
+			...(typeof a.main === "boolean" ? { main: a.main } : {}),
+			...(isAgentName(a.name) ? { name: a.name } : {}),
 			...(a.description ? { description: String(a.description) } : {}),
 			...(a.model ? { model: String(a.model) } : {}),
 			...(a.thinking ? { thinking: String(a.thinking) } : {}),
@@ -467,11 +500,6 @@ function atomicWrite(file: string, content: string, mode = 0o600): void {
 	const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
 	fs.writeFileSync(tmp, content, { mode });
 	fs.renameSync(tmp, file);
-}
-
-function defaultsForTrust(trust: PeerTrust): { agents: string[]; approval: PeerApproval; rateLimit: number; files: boolean } {
-	if (trust === "owner") return { agents: ["*"], approval: "auto", rateLimit: 0, files: true };
-	return { agents: [], approval: "ask", rateLimit: DEFAULT_PEER_RATE_LIMIT, files: false };
 }
 
 function parseSshHost(raw: string): string {
@@ -493,6 +521,8 @@ export class PeerManager {
 	private chatsDir: string;
 	private identityFile: string;
 	private peersFile: string;
+	private borrowedFile: string;
+	private limitedFile: string;
 	readonly identity: PeerIdentity;
 
 	private peers = new Map<string, PeerRecord>();
@@ -500,6 +530,13 @@ export class PeerManager {
 	private channels = new Map<string, PeerChannel>();
 	private ephemeralChannels = new Map<PeerChannel, PeerRecord>();
 	private catalogs = new Map<string, RemoteAgentInfo[]>();
+	/** The models each peer lends us, kept in data/peers/models.json so that a conversation on one is known before the peer is connected. */
+	private borrowed = new Map<string, LentModel[]>();
+	private lender?: ModelLender;
+	private onBorrowed?: () => void;
+	/** Calls of our models that a peer has open, by its name: ended when the owner stops lending. */
+	private lentCalls = new Map<string, Set<LentCall>>();
+	private modelEvents = new WeakMap<PeerChannel, Map<string, (ev: unknown) => void>>();
 	private a2aCardCache = new Map<string, { cards: A2AAgentCard[]; refreshedAt: number }>();
 	private a2a?: ShareA2AProvider;
 	private invites: InviteStore;
@@ -531,9 +568,26 @@ export class PeerManager {
 		this.chatsDir = path.join(this.dir, "chats");
 		this.identityFile = path.join(this.dir, "identity.key");
 		this.peersFile = path.join(this.dir, "peers.json");
+		this.borrowedFile = path.join(this.dir, "models.json");
+		this.limitedFile = path.join(this.dir, "models-only.json");
 		fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
 		this.identity = this.loadOrCreateIdentity();
 		this.loadPeers();
+		this.loadBorrowed();
+	}
+
+	setModelLender(lender: ModelLender): void {
+		this.lender = lender;
+	}
+
+	/** Called when what the peers lend us has changed. */
+	setBorrowedListener(fn: () => void): void {
+		this.onBorrowed = fn;
+	}
+
+	/** The models each paired peer lends us. */
+	borrowedModels(): Map<string, LentModel[]> {
+		return new Map([...this.borrowed].filter(([name, list]) => list.length && this.peers.has(name)));
 	}
 
 	setDelegateExecutor(fn: IncomingDelegateExecutor): void {
@@ -630,23 +684,28 @@ export class PeerManager {
 	private loadPeers(): void {
 		this.peers.clear();
 		this.byPeerId.clear();
-		if (!fs.existsSync(this.peersFile)) return;
-		try {
-			const raw = JSON.parse(fs.readFileSync(this.peersFile, "utf8"));
-			if (!Array.isArray(raw)) return;
-			for (const item of raw) {
-				if (!item || typeof item !== "object" || !validPeerName(item.name)) continue;
-				const trust: PeerTrust = "owner";
-				const d = defaultsForTrust(trust);
+		const read = (file: string): any[] => {
+			if (!fs.existsSync(file)) return [];
+			try {
+				const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+				return Array.isArray(raw) ? raw : [];
+			} catch (err) {
+				this.log.warn(`could not load ${path.basename(file)}: ${errText(err)}`);
+				return [];
+			}
+		};
+		// Those with models alone come first: one that is in both files (a stop between the two writes) has the lesser rights.
+		for (const [file, access] of [[this.limitedFile, "models"], [this.peersFile, "full"]] as const) {
+			for (const item of read(file)) {
+				if (!item || typeof item !== "object" || !validPeerName(item.name) || this.peers.has(item.name)) continue;
 				const rec: PeerRecord = {
 					name: item.name,
+					...(isPeerLabel(item.label) ? { label: item.label } : {}),
 					peerId: typeof item.peerId === "string" ? item.peerId : "",
 					publicKey: typeof item.publicKey === "string" ? item.publicKey : "",
-					trust,
-					agents: d.agents,
-					approval: d.approval,
-					rateLimit: d.rateLimit,
-					files: d.files,
+					...peerRights({ access }),
+					models: checkLentList(item.models),
+					modelRate: rateOf(item.modelRate) ?? 0,
 					transport: item.transport === "ssh" ? "ssh" : "webrtc",
 					...(typeof item.sshHost === "string" && item.sshHost ? { sshHost: item.sshHost } : {}),
 					...(typeof item.service === "string" && item.service
@@ -654,17 +713,119 @@ export class PeerManager {
 						: {}),
 					addedAt: typeof item.addedAt === "number" ? item.addedAt : Date.now(),
 				};
+				if (rec.peerId && this.byPeerId.has(rec.peerId)) continue;
 				this.peers.set(rec.name, rec);
 				if (rec.peerId) this.byPeerId.set(rec.peerId, rec);
 			}
-		} catch (err) {
-			this.log.warn(`could not load peers.json: ${errText(err)}`);
 		}
 	}
 
+	/**
+	 * Peers with models alone have a file of their own: a pine from before there were any gives whoever is in
+	 * peers.json full access, and one it does not find there it refuses.
+	 */
 	private savePeers(): void {
 		const list = [...this.peers.values()].sort((a, b) => a.name.localeCompare(b.name));
-		atomicWrite(this.peersFile, `${JSON.stringify(list, null, 2)}\n`, 0o600);
+		const write = (file: string, of: PeerRecord[]) => atomicWrite(file, `${JSON.stringify(of, null, 2)}\n`, 0o600);
+		write(this.limitedFile, list.filter((p) => p.access === "models"));
+		write(this.peersFile, list.filter((p) => p.access !== "models"));
+	}
+
+	/** The address and name of a peer that is being paired. */
+	private nameFor(given: string): { name: string; label?: string } {
+		const label = tidyPeerLabel(given);
+		if (!isPeerLabel(label)) throw new PeerError("bad_request", `invalid peer name "${given}" (up to ${MAX_PEER_LABEL} characters, with a letter or digit, and none of < > " \`)`);
+		if (validPeerName(label)) {
+			if (this.peers.has(label)) throw new PeerError("bad_request", `peer "${label}" already exists`);
+			return { name: label };
+		}
+		this.checkLabelFree(label);
+		return { name: this.uniquePeerName(peerAddressFrom(label) || "peer"), label };
+	}
+
+	private checkLabelFree(label: string, own?: PeerRecord): void {
+		const key = peerLabelKey(label);
+		for (const p of this.peers.values()) if (p !== own && (peerLabelKey(peerLabel(p)) === key || p.name === key)) throw new PeerError("bad_request", `another paired computer is already called "${peerLabel(p)}"`);
+	}
+
+	/** Pairing again by another way never gives a computer more than the owner left it with. */
+	private refuseLimited(peerId: string): void {
+		const known = this.byPeerId.get(peerId);
+		if (known?.access === "models") throw new PeerError("bad_request", `already paired as "${peerLabel(known)}", with models only. Change its access in Settings > Pair`);
+	}
+
+	private loadBorrowed(): void {
+		if (!fs.existsSync(this.borrowedFile)) return;
+		try {
+			const raw = JSON.parse(fs.readFileSync(this.borrowedFile, "utf8"));
+			for (const [name, list] of Object.entries(raw ?? {})) if (this.peers.has(name)) this.borrowed.set(name, readLentModels(list));
+		} catch (err) {
+			this.log.warn(`could not load the models peers share: ${errText(err)}`);
+		}
+	}
+
+	private saveBorrowed(): void {
+		atomicWrite(this.borrowedFile, `${JSON.stringify(Object.fromEntries(this.borrowed), null, 2)}\n`, 0o600);
+		this.onBorrowed?.();
+	}
+
+	/** What a peer's catalog says: its agents, and the models it lends us (an older pine names none). */
+	private takeCatalog(peerName: string, raw: { agents?: unknown; models?: unknown } | undefined): RemoteAgentInfo[] {
+		const list = sanitizeCatalog(raw?.agents);
+		this.catalogs.set(peerName, list);
+		const models = readLentModels(raw?.models);
+		if (JSON.stringify(models) !== JSON.stringify(this.borrowed.get(peerName) ?? [])) {
+			if (models.length) this.borrowed.set(peerName, models);
+			else this.borrowed.delete(peerName);
+			this.saveBorrowed();
+		}
+		this.emitChanged();
+		return list;
+	}
+
+	/** What a peer is told of this pine: the agents it may call, and the models the owner lends it. */
+	private async catalogFor(name: string, fallback: PeerRecord): Promise<{ agents: RemoteAgentInfo[]; models?: LentModel[] }> {
+		const live = () => this.peers.get(name) ?? fallback;
+		const all = live().models?.length && this.lender ? await this.lender.list() : [];
+		// The record is read again after the wait: the owner may have stopped lending meanwhile.
+		const peer = live();
+		const models = all.filter((m) => modelLentTo(peer, m.ref));
+		return { agents: catalogForPeer(peer, this.localCatalog()), ...(models.length ? { models } : {}) };
+	}
+
+	/** Run a peer's request on one of this pine's models, with this pine's sign-in. */
+	private async lend(peer: PeerRecord, params: unknown, onEvent: (ev: LentEvent) => void, signal: AbortSignal): Promise<Record<string, unknown>> {
+		const checked = enforceIncomingModelCall(peer, params, this.limiter);
+		if (!this.lender) throw new PeerError("internal", "models are not ready");
+		const open = this.lentCalls.get(peer.name) ?? new Set<LentCall>();
+		if (open.size >= MAX_LENT_CALLS) throw new PeerError("rate_limited", `more than ${MAX_LENT_CALLS} model requests at a time`);
+		const call: LentCall = { ref: checked.ref, ac: new AbortController() };
+		open.add(call);
+		this.lentCalls.set(peer.name, open);
+		try {
+			const answer = await this.lender.call(checked, peer, onEvent, AbortSignal.any([signal, call.ac.signal])).catch((err) => {
+				if (!call.ac.signal.aborted) throw err;
+			});
+			if (!answer || call.ac.signal.aborted) throw new PeerError("forbidden", "this model is no longer shared");
+			return answer;
+		} finally {
+			open.delete(call);
+			if (!open.size && this.lentCalls.get(peer.name) === open) this.lentCalls.delete(peer.name);
+		}
+	}
+
+	/** Send a request to a model a peer lends us; its events go to `onEvent` as they come. */
+	async askModel(peerName: string, request: { model: string; messages: unknown[]; options: LentOptions }, onEvent: (ev: unknown) => void, signal?: AbortSignal): Promise<unknown> {
+		const { channel } = await this.ensureChannel(peerName);
+		const events = this.modelEvents.get(channel);
+		if (!events) throw new PeerError("offline", "peer connection closed");
+		const rid = crypto.randomUUID();
+		events.set(rid, onEvent);
+		try {
+			return await channel.call("model.stream", { rid, ...request }, signal);
+		} finally {
+			events.delete(rid);
+		}
 	}
 
 	private emitChanged(): void {
@@ -674,6 +835,8 @@ export class PeerManager {
 	private localCatalog(): RemoteAgentInfo[] {
 		return Object.values(this.cfg.agents).map((a) => ({
 			id: a.id,
+			...(a.id === mainAgentId(this.cfg) ? { main: true } : {}),
+			...(a.name ? { name: a.name } : {}),
 			description: purposeOf(a) || a.description || undefined,
 			model: a.model || this.cfg.defaults.model || undefined,
 			thinking: a.thinking || this.cfg.defaults.thinking || undefined,
@@ -695,6 +858,8 @@ export class PeerManager {
 			.sort((a, b) => a.name.localeCompare(b.name))
 			.map((p) => ({
 				name: p.name,
+				label: peerLabel(p),
+				access: p.access ?? "full",
 				peerId: p.peerId,
 				shortId: (p.peerId || p.name).slice(0, 8),
 				trust: p.trust,
@@ -703,6 +868,10 @@ export class PeerManager {
 				rateLimit: p.rateLimit,
 				usage: this.limiter.usage(p.peerId || p.name),
 				files: p.files,
+				models: [...(p.models ?? [])],
+				modelRate: p.modelRate ?? 0,
+				modelUsage: this.limiter.usage(`models:${p.peerId || p.name}`),
+				borrowed: (this.borrowed.get(p.name) ?? []).map((m) => m.ref),
 				transport: p.transport,
 				...(p.sshHost ? { sshHost: p.sshHost } : {}),
 				...(p.service ? { service: p.service } : {}),
@@ -744,6 +913,7 @@ export class PeerManager {
 					target: `${a.id}@${peer.name}`,
 					agent: a.id,
 					peer: peer.name,
+					label: remoteAgentLabel(a, peerLabel(peer)),
 					description: a.description,
 					...(a.model ? { model: a.model } : {}),
 					...(a.thinking ? { thinking: a.thinking } : {}),
@@ -874,6 +1044,7 @@ export class PeerManager {
 	async addSsh(opts: {
 		name: string;
 		host: string;
+		access?: PeerAccess;
 		trust?: PeerTrust;
 		agents?: string[];
 		approval?: PeerApproval;
@@ -881,29 +1052,28 @@ export class PeerManager {
 		files?: boolean;
 		dialOverride?: () => Duplex;
 	}): Promise<PeerSummary> {
-		if (!validPeerName(opts.name)) throw new PeerError("bad_request", `invalid peer name "${opts.name}" (use lowercase letters, numbers, hyphens)`);
-		if (this.peers.has(opts.name)) throw new PeerError("bad_request", `peer "${opts.name}" already exists`);
+		const called = this.nameFor(opts.name);
 		const host = opts.dialOverride ? opts.host : parseSshHost(opts.host);
 
-		const trust: PeerTrust = opts.trust ?? "owner";
-		const d = defaultsForTrust(trust);
 		const rec: PeerRecord = {
-			name: opts.name,
+			...called,
 			peerId: "",
 			publicKey: "",
-			trust,
-			agents: opts.agents ? [...opts.agents] : d.agents,
-			approval: opts.approval ?? d.approval,
-			rateLimit: opts.rateLimit ?? d.rateLimit,
-			files: opts.files ?? d.files,
+			...peerRights(opts),
 			transport: "ssh",
 			sshHost: host,
 			addedAt: Date.now(),
 		};
 
 		// Connect immediately to verify reachability, learn remote Ed25519 identity, and fetch catalog.
-		const stream = opts.dialOverride ? opts.dialOverride() : dialSshPeer(host, opts.name);
+		const stream = opts.dialOverride ? opts.dialOverride() : dialSshPeer(host, called.name);
 		const auth = await authenticateChannel(stream, this.identity, (remote) => remote);
+		try {
+			this.refuseLimited(auth.peerId);
+		} catch (err) {
+			stream.destroy();
+			throw err;
+		}
 		rec.peerId = auth.peerId;
 		rec.publicKey = auth.publicKey;
 
@@ -919,23 +1089,17 @@ export class PeerManager {
 	/** Create a single-use P2P invite link (`pine://peer#<service>.<peerId>.<secret>`, 10 min TTL). */
 	createInvite(opts: {
 		name: string;
+		access?: PeerAccess;
 		trust?: PeerTrust;
 		agents?: string[];
 		approval?: PeerApproval;
 		rateLimit?: number;
 		files?: boolean;
 	}): CreatedInvite {
-		if (!validPeerName(opts.name)) throw new PeerError("bad_request", `invalid peer name "${opts.name}" (use lowercase letters, numbers, hyphens)`);
-		if (this.peers.has(opts.name)) throw new PeerError("bad_request", `peer "${opts.name}" already exists`);
-		const trust: PeerTrust = opts.trust ?? "owner";
-		const d = defaultsForTrust(trust);
+		const called = this.nameFor(opts.name);
 		const created = this.invites.create({
-			name: opts.name,
-			trust,
-			agents: opts.agents ? [...opts.agents] : d.agents,
-			approval: opts.approval ?? d.approval,
-			rateLimit: opts.rateLimit ?? d.rateLimit,
-			files: opts.files ?? d.files,
+			...called,
+			...peerRights(opts),
 			service: this.cfg.peers.service,
 			peerId: this.identity.peerId,
 		});
@@ -960,6 +1124,7 @@ export class PeerManager {
 	async joinInvite(opts: {
 		link: string;
 		name?: string;
+		access?: PeerAccess;
 		trust?: PeerTrust;
 		agents?: string[];
 		approval?: PeerApproval;
@@ -972,12 +1137,10 @@ export class PeerManager {
 		const existing = this.byPeerId.get(parsed.peerId);
 		if (existing) throw new PeerError("bad_request", `already paired with this Pine as "${existing.name}"`);
 
-		const alias = opts.name ? opts.name.trim() : this.uniquePeerName(`peer-${parsed.peerId.slice(0, 6)}`);
-		if (!validPeerName(alias)) throw new PeerError("bad_request", `invalid peer name "${alias}"`);
-		if (this.peers.has(alias)) throw new PeerError("bad_request", `peer "${alias}" already exists`);
+		const given = opts.name?.trim() || this.uniquePeerName(`peer-${parsed.peerId.slice(0, 6)}`);
+		const called = this.nameFor(given);
+		const alias = called.name;
 
-		const trust: PeerTrust = opts.trust ?? "owner";
-		const d = defaultsForTrust(trust);
 		const stream = opts.dialOverride
 			? await opts.dialOverride(parsed.service, parsed.peerId)
 			: await dialWebRtcPeer(parsed.service, parsed.peerId, alias);
@@ -990,14 +1153,10 @@ export class PeerManager {
 		);
 
 		const rec: PeerRecord = {
-			name: alias,
+			...called,
 			peerId: auth.peerId,
 			publicKey: auth.publicKey,
-			trust,
-			agents: opts.agents ? [...opts.agents] : d.agents,
-			approval: opts.approval ?? d.approval,
-			rateLimit: opts.rateLimit ?? d.rateLimit,
-			files: opts.files ?? d.files,
+			...peerRights(opts),
 			transport: "webrtc",
 			service: parsed.service,
 			addedAt: Date.now(),
@@ -1015,7 +1174,7 @@ export class PeerManager {
 	/** Modify a paired peer's permissions, alias, or SSH host. */
 	updatePeer(
 		name: string,
-		patch: { name?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean; sshHost?: string },
+		patch: { label?: string; access?: PeerAccess; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean; models?: string[]; modelRate?: number; sshHost?: string },
 	): PeerSummary {
 		const rec = this.peers.get(name);
 		if (!rec) throw new PeerError("bad_request", `peer "${name}" not found`);
@@ -1026,33 +1185,28 @@ export class PeerManager {
 			nextSshHost = parseSshHost(patch.sshHost);
 		}
 
-		if (patch.name && patch.name !== name) {
-			if (!validPeerName(patch.name)) throw new PeerError("bad_request", `invalid peer name "${patch.name}"`);
-			if (this.peers.has(patch.name)) throw new PeerError("bad_request", `peer "${patch.name}" already exists`);
-			this.peers.delete(name);
-			const ch = this.channels.get(name);
-			if (ch) {
-				this.channels.delete(name);
-				this.channels.set(patch.name, ch);
-			}
-			const cat = this.catalogs.get(name);
-			if (cat) {
-				this.catalogs.delete(name);
-				this.catalogs.set(patch.name, cat);
-			}
-			const a2aCat = this.a2aCardCache.get(name);
-			if (a2aCat) {
-				this.a2aCardCache.delete(name);
-				this.a2aCardCache.set(patch.name, a2aCat);
-			}
-			rec.name = patch.name;
-			this.peers.set(rec.name, rec);
+		// The name alone: conversations, permissions, targets and models go by the address, which stays.
+		if (patch.label !== undefined) {
+			const label = tidyPeerLabel(patch.label);
+			if (!isPeerLabel(label)) throw new PeerError("bad_request", `"${patch.label}" cannot be a computer's name: up to ${MAX_PEER_LABEL} characters, with a letter or digit, and none of < > " \``);
+			this.checkLabelFree(label, rec);
+			rec.label = label;
 		}
 		if (patch.trust === "owner" || patch.trust === "untrusted") rec.trust = patch.trust;
 		if (Array.isArray(patch.agents)) rec.agents = patch.agents.map(String);
 		if (patch.approval === "ask" || patch.approval === "auto") rec.approval = patch.approval;
 		if (typeof patch.rateLimit === "number" && Number.isInteger(patch.rateLimit) && patch.rateLimit >= 0) rec.rateLimit = patch.rateLimit;
 		if (typeof patch.files === "boolean") rec.files = patch.files;
+		const narrowed = patch.access === "models" && rec.access !== "models";
+		if (patch.access === "full" && rec.access === "models") {
+			delete rec.access;
+			Object.assign(rec, peerRights({}));
+		} else if (patch.access === "models" || rec.access === "models") Object.assign(rec, peerRights({ access: "models" }));
+		if (Array.isArray(patch.models)) rec.models = checkLentList(patch.models);
+		const modelRate = rateOf(patch.modelRate);
+		if (modelRate !== undefined) rec.modelRate = modelRate;
+		// What the owner no longer lends stops now, an answer in the middle too.
+		for (const call of this.lentCalls.get(rec.name) ?? []) if (!modelLentTo(rec, call.ref)) call.ac.abort();
 
 		const sshChanged = nextSshHost !== undefined && nextSshHost !== rec.sshHost;
 		if (sshChanged) {
@@ -1067,6 +1221,13 @@ export class PeerManager {
 		}
 
 		this.savePeers();
+		if (narrowed) {
+			// What it has open here (streams, tasks, terminals) ends with its connections, and it comes back with the rights it has now.
+			this.a2a?.cancelGrant(`peer:${rec.name}`);
+			for (const [open, by] of this.ephemeralChannels) if (by.peerId === rec.peerId) open.close();
+			this.channels.get(rec.name)?.close();
+			if (!this.stopped) void this.refreshCatalog(rec.name).catch(() => {});
+		}
 		const ch = this.channels.get(rec.name);
 		if (ch) this.pushCatalogToChannel(rec, ch);
 		else if (sshChanged && !this.stopped) this.scheduleReconnect(rec.name);
@@ -1087,7 +1248,9 @@ export class PeerManager {
 
 	private pushCatalogToChannel(peer: PeerRecord, channel: PeerChannel): void {
 		if (channel.isClosed) return;
-		channel.notify("catalog", { agents: catalogForPeer(peer, this.localCatalog()) });
+		void this.catalogFor(peer.name, peer)
+			.then((catalog) => channel.notify("catalog", catalog))
+			.catch((err) => this.log.debug(`could not send the catalog to ${peer.name}: ${errText(err)}`));
 	}
 
 	/** Immediately revoke a peer, closing any active connection and clearing cached state. */
@@ -1110,8 +1273,10 @@ export class PeerManager {
 		}
 		this.a2a?.cancelGrant(`peer:${name}`);
 		this.catalogs.delete(name);
+		if (this.borrowed.delete(name)) this.saveBorrowed();
 		this.a2aCardCache.delete(name);
 		this.limiter.clear(rec.peerId || rec.name);
+		this.limiter.clear(`models:${rec.peerId || rec.name}`);
 		this.savePeers();
 		this.emitChanged();
 		return true;
@@ -1137,6 +1302,7 @@ export class PeerManager {
 	async pairNearby(opts: {
 		peerId: string;
 		name?: string;
+		access?: PeerAccess;
 		trust?: PeerTrust;
 		agents?: string[];
 		service?: string;
@@ -1148,12 +1314,11 @@ export class PeerManager {
 		const lanNonce = opts.nonce || found?.nonce;
 		if (!service || !lanNonce) throw new PeerError("offline", "nearby peer is no longer visible on this network");
 
-		const alias = opts.name?.trim() || this.uniquePeerName(this.nearbyPeerBase(found?.host, opts.peerId));
-		if (!validPeerName(alias)) throw new PeerError("bad_request", `invalid peer name "${alias}"`);
-		if (this.peers.has(alias)) throw new PeerError("bad_request", `peer "${alias}" already exists`);
+		this.refuseLimited(opts.peerId);
+		const given = opts.name?.trim() || this.uniquePeerName(this.nearbyPeerBase(found?.host, opts.peerId));
+		const called = this.nameFor(given);
+		const alias = called.name;
 
-		const trust: PeerTrust = opts.trust ?? "owner";
-		const d = defaultsForTrust(trust);
 		const localNonce = crypto.randomBytes(32).toString("hex");
 		const startedAt = Date.now();
 		const outgoing: OutgoingLanPairing = {
@@ -1220,14 +1385,10 @@ export class PeerManager {
 			}
 
 			const rec: PeerRecord = {
-				name: alias,
+				...called,
 				peerId: auth.peerId,
 				publicKey: auth.publicKey,
-				trust,
-				agents: opts.agents ? [...opts.agents] : d.agents,
-				approval: d.approval,
-				rateLimit: d.rateLimit,
-				files: d.files,
+				...peerRights(opts),
 				transport: "webrtc",
 				service,
 				addedAt: Date.now(),
@@ -1269,27 +1430,23 @@ export class PeerManager {
 	answerNearby(
 		id: string,
 		allow: boolean,
-		opts?: { name?: string; trust?: PeerTrust; agents?: string[] },
+		opts?: { name?: string; access?: PeerAccess; trust?: PeerTrust; agents?: string[] },
 	): { ok: true; peer?: PeerSummary; pausedUntil?: number } | { ok: false; error: string } {
+		// A name that cannot be used is said before the answer is spent.
+		const chosen = allow && opts?.name?.trim() ? this.nameFor(opts.name) : undefined;
 		const res = this.lanGate.answer(id, allow);
 		if (!res.ok) return res;
 		const waiter = this.lanWaiters.get(id);
 		this.lanWaiters.delete(id);
 		let created: PeerRecord | undefined;
 		if (res.allow) {
-			const trust: PeerTrust = opts?.trust ?? "owner";
-			const d = defaultsForTrust(trust);
 			const nearbyHost = this.lan?.peekNearby().find((n) => n.peerId === res.request.peerId)?.host;
-			const alias = opts?.name?.trim() || this.uniquePeerName(this.nearbyPeerBase(nearbyHost, res.request.peerId));
+			const called = chosen ?? { name: this.uniquePeerName(this.nearbyPeerBase(nearbyHost, res.request.peerId)) };
 			created = {
-				name: alias,
+				...called,
 				peerId: res.request.peerId,
 				publicKey: res.request.publicKey,
-				trust,
-				agents: opts?.agents ? [...opts.agents] : d.agents,
-				approval: d.approval,
-				rateLimit: d.rateLimit,
-				files: d.files,
+				...peerRights(opts ?? {}),
 				transport: "webrtc",
 				service: this.cfg.peers.service,
 				addedAt: Date.now(),
@@ -1332,13 +1489,10 @@ export class PeerManager {
 					const alias = this.peers.has(inv.name) ? this.uniquePeerName(inv.name) : inv.name;
 					const rec: PeerRecord = {
 						name: alias,
+						...(inv.label ? { label: inv.label } : {}),
 						peerId: remote.peerId,
 						publicKey: remote.publicKey,
-						trust: inv.trust,
-						agents: [...inv.agents],
-						approval: inv.approval,
-						rateLimit: inv.rateLimit,
-						files: inv.files,
+						...peerRights(inv),
 						transport: "webrtc",
 						service: inv.service,
 						addedAt: Date.now(),
@@ -1442,6 +1596,8 @@ export class PeerManager {
 		const clientSse = new Map<string, { onChunk: (data: string) => void; onEnd: () => void }>();
 		const channelId = `peer-ch:${crypto.randomUUID()}`;
 
+		const modelEvents = new Map<string, (ev: unknown) => void>();
+
 		const channel = new PeerChannel(
 			stream,
 			reader,
@@ -1452,9 +1608,15 @@ export class PeerManager {
 					channel.close();
 					throw new PeerError("forbidden", "peer has been revoked");
 				}
+				enforcePeerAccess(current, method);
 				if (method === "ping") return { ok: true, peerId: this.identity.peerId, ts: Date.now() };
 				if (method === "catalog") {
-					return { agents: catalogForPeer(current, this.localCatalog()) };
+					return await this.catalogFor(current.name, current);
+				}
+				if (method === "model.stream") {
+					const rid = params && typeof params === "object" ? (params as Record<string, unknown>).rid : undefined;
+					if (typeof rid !== "string" || !rid) throw new PeerError("bad_request", "invalid model request");
+					return await this.lend(current, params, (ev) => void channel.notify("model.event", { rid, ev }), signal);
 				}
 				if (method === "delegate") {
 					if (!this.executor) throw new PeerError("internal", "daemon agent executor is not ready");
@@ -1495,7 +1657,7 @@ export class PeerManager {
 					}
 					const res = await fetch(target.base + checked.path, {
 						method: checked.method,
-						headers: { ...checked.headers, "accept-encoding": "identity", authorization: `Bearer ${target.token}` },
+						headers: { ...checked.headers, [PEER_HEADER]: "1", "accept-encoding": "identity", authorization: `Bearer ${target.token}` },
 						...(body && checked.method === "POST" ? { body: new Uint8Array(body) } : {}),
 						signal,
 					});
@@ -1536,7 +1698,7 @@ export class PeerManager {
 					try {
 						const res = await fetch(target.base + checked.path, {
 							method: checked.method,
-							headers: { ...checked.headers, "accept-encoding": "identity", authorization: `Bearer ${target.token}` },
+							headers: { ...checked.headers, [PEER_HEADER]: "1", "accept-encoding": "identity", authorization: `Bearer ${target.token}` },
 							...(body && checked.method === "POST" ? { body: new Uint8Array(body) } : {}),
 							signal: ac.signal,
 						});
@@ -1647,7 +1809,7 @@ export class PeerManager {
 					let res: Response;
 					try {
 						res = await fetch(target.base + checked.path, {
-							headers: { ...checked.headers, "accept-encoding": "identity", authorization: `Bearer ${target.token}` },
+							headers: { ...checked.headers, [PEER_HEADER]: "1", "accept-encoding": "identity", authorization: `Bearer ${target.token}` },
 							signal: ac.signal,
 						});
 					} catch (err) {
@@ -1814,11 +1976,14 @@ export class PeerManager {
 					}
 					return;
 				}
+				if (method === "model.event") {
+					if (typeof p?.rid === "string") modelEvents.get(p.rid)?.(p.ev);
+					return;
+				}
 				if (method !== "catalog") return;
 				if (!this.peers.has(peer.name)) return;
 				if (Array.isArray(p?.agents)) {
-					this.catalogs.set(peer.name, sanitizeCatalog(p.agents));
-					this.emitChanged();
+					this.takeCatalog(peer.name, p);
 				} else {
 					void this.refreshCatalog(peer.name).catch(() => {});
 				}
@@ -1826,6 +1991,7 @@ export class PeerManager {
 		);
 
 		this.clientSseByChannel.set(channel, clientSse);
+		this.modelEvents.set(channel, modelEvents);
 		channel.onClose(() => {
 			this.a2a?.cancelChannel(channelId);
 			for (const entry of serverHttp.values()) {
@@ -1933,11 +2099,8 @@ export class PeerManager {
 	/** Fetch and cache the remote agent catalog exposed to us by `peerName`. */
 	async refreshCatalog(peerName: string): Promise<RemoteAgentInfo[]> {
 		const { channel } = await this.ensureChannel(peerName);
-		const res = await channel.call<{ agents?: RemoteAgentInfo[] }>("catalog");
-		const list = sanitizeCatalog(res?.agents);
-		this.catalogs.set(peerName, list);
-		this.emitChanged();
-		return list;
+		const res = await channel.call<{ agents?: unknown; models?: unknown }>("catalog");
+		return this.takeCatalog(peerName, res);
 	}
 
 	/** Return cached A2A v1.0 AgentCards last fetched for `peerName`, if any. */

@@ -26,7 +26,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { cn } from "cn";
-import { api, type NearbyPeer, type PeerSummary, type PeerTrust } from "./api.ts";
+import { api, type NearbyPeer, type PeerAccess, type PeerSummary, type PeerTrust } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import type { AccessChange } from "./bridge.ts";
 import {
@@ -39,6 +39,7 @@ import {
 } from "./BrowserAccess.tsx";
 import { computerWord, isLocalHome, isPaired, isPeerHost, localHomeOf, OFFICIAL_SERVICE, peerHostOf } from "./machines.ts";
 import { store, useModel } from "./model.ts";
+import { computerName } from "./peer-names.ts";
 import { PairDialog, peerAliasFromHost, PeerDetailView, PendingInvitesList } from "./Peers.tsx";
 import { Disclosure, Failed, FLUSH_LIST, Page, Section, SettingsItem, SettingsRows } from "./settings-parts.tsx";
 import { errText, tilde } from "./text.ts";
@@ -70,6 +71,7 @@ function isSshHost(h: string | undefined): h is string {
 function peerSubtitle(p: PeerSummary): string {
 	const parts: string[] = [];
 	parts.push(p.online ? "Online" : "Offline");
+	if (p.access === "models") parts.push("Models only");
 	if (p.remoteAgents.length > 0) {
 		parts.push(`${p.remoteAgents.length} agent${p.remoteAgents.length === 1 ? "" : "s"}`);
 	}
@@ -289,7 +291,7 @@ export function PairPage({
 				trust,
 				...(trust === "owner" ? { agents: ["*"] } : {}),
 			});
-			toast.add({ title: `Paired ${res.peer.name}` });
+			toast.add({ title: `Paired ${res.peer.label ?? res.peer.name}` });
 			await s.refreshPeers();
 			setPolledNearby((prev) => prev.filter((x) => x.peerId !== n.peerId));
 		} catch (e) {
@@ -300,7 +302,7 @@ export function PairPage({
 		}
 	};
 
-	const addSshAndPair = async (rawHost: string) => {
+	const addSshAndPair = async (rawHost: string, access: PeerAccess) => {
 		const trimmed = rawHost.trim();
 		if (!trimmed) return;
 		const before = new Set(s.prefs.hosts);
@@ -312,9 +314,9 @@ export function PairPage({
 		const existing = (store.peersStatus?.peers ?? []).map((p) => p.name);
 		const alias = peerAliasFromHost(addedHost, store.nameOf(addedHost), existing);
 		try {
-			const res = await api.peersAdd({ name: alias, sshHost: addedHost, trust: "owner", agents: ["*"] });
+			const res = await api.peersAdd({ name: alias, sshHost: addedHost, access, trust: "owner", agents: ["*"] });
 			await s.refreshPeers();
-			toast.add({ title: `Paired ${res.peer.name}` });
+			toast.add({ title: `Paired ${res.peer.label ?? res.peer.name}` });
 		} catch {
 			toast.add({
 				title: `Added ${addedHost}`,
@@ -331,7 +333,7 @@ export function PairPage({
 			const alias = peerAliasFromHost(h, s.nameOf(h), existing);
 			const res = await api.peersAdd({ name: alias, sshHost: h, trust: "owner", agents: ["*"] });
 			await s.refreshPeers();
-			toast.add({ title: `Paired ${res.peer.name}`, description: "Its agents are now available in Pine." });
+			toast.add({ title: `Paired ${res.peer.label ?? res.peer.name}`, description: "Its agents are now available in Pine." });
 		} catch (e) {
 			setError(errText(e));
 		} finally {
@@ -388,7 +390,7 @@ export function PairPage({
 					media={<DeviceIcon icon={<LaptopIcon />} online={p.online} />}
 					title={
 						<>
-							<span className="min-w-0 wrap-anywhere">{p.name}</span>
+							<span className="min-w-0 wrap-anywhere">{computerName(p.name)}</span>
 							{isActive ? <Badge variant="secondary">Active</Badge> : null}
 						</>
 					}

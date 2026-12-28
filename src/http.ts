@@ -61,7 +61,7 @@ import { webrtcAvailable } from "./peer-transport.ts";
 import type { ShareManager } from "./shares.ts";
 import type { RemoteShareManager } from "./remote-shares.ts";
 import { extractMentionedHandles, isShareRole, matchRoomAgent, parseAddressedMention, type PromptTarget } from "./live-links.ts";
-import { PeerError } from "./peer-protocol.ts";
+import { PEER_HEADER, PeerError } from "./peer-protocol.ts";
 import type { PushService } from "./push.ts";
 import { pineVersion } from "./service.ts";
 import { readQuotes } from "./quotes.ts";
@@ -2313,6 +2313,7 @@ export class HttpServer {
 					const peer = await this.peers.addSsh({
 						name: body.name,
 						host: body.sshHost,
+						access: body.access === "models" || body.access === "full" ? body.access : undefined,
 						trust: body.trust === "owner" || body.trust === "untrusted" ? body.trust : undefined,
 						agents: Array.isArray(body.agents) ? body.agents.map(String) : undefined,
 						approval: body.approval === "auto" || body.approval === "ask" ? body.approval : undefined,
@@ -2325,6 +2326,7 @@ export class HttpServer {
 					if (typeof body.name !== "string") throw new HttpError(400, "name required");
 					const invite = this.peers.createInvite({
 						name: body.name,
+						access: body.access === "models" || body.access === "full" ? body.access : undefined,
 						trust: body.trust === "owner" || body.trust === "untrusted" ? body.trust : undefined,
 						agents: Array.isArray(body.agents) ? body.agents.map(String) : undefined,
 						approval: body.approval === "auto" || body.approval === "ask" ? body.approval : undefined,
@@ -2343,6 +2345,7 @@ export class HttpServer {
 					const peer = await this.peers.joinInvite({
 						link: body.link,
 						name: typeof body.name === "string" ? body.name : undefined,
+						access: body.access === "models" || body.access === "full" ? body.access : undefined,
 						trust: body.trust === "owner" || body.trust === "untrusted" ? body.trust : undefined,
 						agents: Array.isArray(body.agents) ? body.agents.map(String) : undefined,
 						approval: body.approval === "auto" || body.approval === "ask" ? body.approval : undefined,
@@ -2353,14 +2356,21 @@ export class HttpServer {
 				}
 				if (url.pathname === "/peers/update") {
 					if (typeof body.name !== "string") throw new HttpError(400, "name required");
+					// Using this pine's sign-ins is for its owner to allow here, not for a peer to allow itself.
+					if ((body.models !== undefined || body.modelRate !== undefined || body.access !== undefined) && req.headers[PEER_HEADER] !== undefined) {
+						throw new HttpError(403, "what a paired computer may use is set on the computer that gives it: open Settings > Pair there");
+					}
 					const peer = this.peers.updatePeer(body.name, {
-						...(typeof body.rename === "string" && body.rename ? { name: body.rename } : {}),
+						...(typeof body.rename === "string" && body.rename ? { label: body.rename } : {}),
+						...(body.access === "models" || body.access === "full" ? { access: body.access } : {}),
 						...(body.trust === "owner" || body.trust === "untrusted" ? { trust: body.trust } : {}),
 						...(Array.isArray(body.agents) ? { agents: body.agents.map(String) } : {}),
 						...(body.approval === "auto" || body.approval === "ask" ? { approval: body.approval } : {}),
 						...(typeof body.rateLimit === "number" ? { rateLimit: body.rateLimit } : {}),
 						...(typeof body.files === "boolean" ? { files: body.files } : {}),
 						...(typeof body.sshHost === "string" ? { sshHost: body.sshHost } : {}),
+						...(Array.isArray(body.models) ? { models: body.models } : {}),
+						...(typeof body.modelRate === "number" ? { modelRate: body.modelRate } : {}),
 					});
 					return send(200, { peer });
 				}
@@ -2380,6 +2390,7 @@ export class HttpServer {
 					const resPair = await this.peers.pairNearby({
 						peerId: body.peerId,
 						name: typeof body.name === "string" ? body.name : undefined,
+						access: body.access === "models" || body.access === "full" ? body.access : undefined,
 						trust: body.trust === "owner" || body.trust === "untrusted" ? body.trust : undefined,
 						agents: Array.isArray(body.agents) ? body.agents.map(String) : undefined,
 						service: typeof body.service === "string" ? body.service : undefined,
@@ -2395,6 +2406,7 @@ export class HttpServer {
 					if (typeof body.id !== "string" || typeof body.allow !== "boolean") throw new HttpError(400, "id and allow required");
 					const ans = this.peers.answerNearby(body.id, body.allow, {
 						name: typeof body.name === "string" ? body.name : undefined,
+						access: body.access === "models" || body.access === "full" ? body.access : undefined,
 						trust: body.trust === "owner" || body.trust === "untrusted" ? body.trust : undefined,
 						agents: Array.isArray(body.agents) ? body.agents.map(String) : undefined,
 					});
