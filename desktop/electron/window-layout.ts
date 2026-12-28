@@ -100,11 +100,12 @@ export interface WindowLayout {
 	favorites?: SidebarFavorite[];
 }
 
-export const SIDEBAR_FAVORITE_ICONS = ["inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"] as const;
+export const SIDEBAR_FAVORITE_ICONS = ["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"] as const;
 export type SidebarFavoriteIcon = (typeof SIDEBAR_FAVORITE_ICONS)[number];
 
 /** One pinned shortcut on the sidebar's favorites icon rail. */
 export type SidebarFavorite =
+	| { id: string; kind: "ask"; label?: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string }
 	| { id: string; kind: "agent"; agent: string; label?: string }
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
 	| { id: string; kind: "view"; label: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string; lens: Lens; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
@@ -135,7 +136,7 @@ export type NonChatTab = (typeof NON_CHAT_TABS)[number];
 export const isNonChatTab = (value: unknown): value is NonChatTab => typeof value === "string" && (NON_CHAT_TABS as readonly string[]).includes(value);
 
 /** Side panel views that can be persisted across restarts. */
-export const CODE_VIEWS = ["agent", "files", "changes", "base", "turn", "running", "board", "terminal", "browser", "design"] as const;
+export const CODE_VIEWS = ["agent", "participants", "files", "changes", "base", "turn", "running", "board", "terminal", "browser", "design"] as const;
 
 export type CodeViewName = (typeof CODE_VIEWS)[number];
 
@@ -416,7 +417,7 @@ function cloneZoneViews(views?: Record<string, ZoneViewSaved>): Record<string, Z
 
 const FAV_HEX = /^#[0-9a-f]{6}$/i;
 const FAV_GROUPS = new Set(["agent", "folder", "time", "none", "kind"]);
-const FAV_FILTERS = new Set(["unread", "working", "pinned", "active", "needs", "errors"]);
+const FAV_FILTERS = new Set(["unread", "working", "drafts", "pinned", "active", "needs", "errors"]);
 const favGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /**
@@ -447,7 +448,20 @@ export function cleanFavorites(raw: unknown): SidebarFavorite[] | undefined {
 		const id = typeof r.id === "string" && r.id.trim() && r.id.length <= 80 && !r.id.includes("\0") ? r.id.trim() : undefined;
 		if (!id || seen.has(id)) continue;
 		const label = typeof r.label === "string" && r.label.trim() && !r.label.includes("\0") ? r.label.trim().slice(0, 60) : undefined;
-		if (r.kind === "agent") {
+		if (r.kind === "ask") {
+			const icon = typeof r.icon === "string" && (SIDEBAR_FAVORITE_ICONS as readonly string[]).includes(r.icon) ? (r.icon as SidebarFavoriteIcon) : undefined;
+			const initials = typeof r.initials === "string" && isFavoriteInitials(r.initials.trim()) ? r.initials.trim() : undefined;
+			const color = typeof r.color === "string" && FAV_HEX.test(r.color) ? r.color.toLowerCase() : undefined;
+			seen.add(id);
+			out.push({
+				id,
+				kind: "ask",
+				...(label ? { label } : {}),
+				...(icon ? { icon } : {}),
+				...(initials ? { initials } : {}),
+				...(color ? { color } : {}),
+			});
+		} else if (r.kind === "agent") {
 			const agent = typeof r.agent === "string" && r.agent.trim() && r.agent.length <= 80 && !r.agent.includes("\0") ? r.agent.trim() : undefined;
 			if (!agent) continue;
 			seen.add(id);

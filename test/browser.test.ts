@@ -7,12 +7,13 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { ALWAYS_BLOCKED, NO_CHROME, ASK_HINT, cleanOps, collectDownloads, CORE_TOOLS, inlineFiles, isBrowserSteering, readToolsCache, relay, startGuardProxy, startViewDoor, toolAllowed, UPLOAD_TOOLS, vet, webAddress, writeToolsCache } from "../mcp/browser.ts";
+import { ALWAYS_BLOCKED, NO_CHROME, ASK_HINT, PRIVATE_DNS_HINT, cleanOps, collectDownloads, CORE_TOOLS, inlineFiles, isBrowserSteering, readToolsCache, relay, startGuardProxy, startViewDoor, toolAllowed, UPLOAD_TOOLS, vet, webAddress, writeToolsCache } from "../mcp/browser.ts";
 import { matchDownloadedFile, matchesDownloadName } from "../mcp/chrome.ts";
 import { classify } from "../src/actions.ts";
 import { browserSession } from "../src/agents.ts";
 import { keptAddress, VISITED } from "../src/browser-view.ts";
-import { localTarget } from "../src/net.ts";
+import { httpTarget, localTarget } from "../src/net.ts";
+import { isExplicitBrowserLocalRule } from "../src/permissions.ts";
 import { effectiveMcp, loadConfig, mcpTaints, toPiMcp } from "../src/config.ts";
 import { assertPrivate, harness, mockMsg, notesOf, until } from "./support/harness.ts";
 
@@ -310,6 +311,263 @@ test("browser: opening a local address asks in safe, auto-allows loopback in aut
 	assert.ok(!fs.existsSync(file("second")));
 });
 
+test("browser: allowed private-resolving DNS hostnames resolve and pin IPs while hard-blocking metadata, control port, and loopback rebinding", async (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-browser-pdns-"));
+	t.after(() => removeDir(dir));
+	const localFile = path.join(dir, "allowed.json");
+	const controlPort = 48420;
+	fs.writeFileSync(
+		localFile,
+		JSON.stringify([
+			"dashboard.example-tailnet.ts.net:443",
+			`dashboard.example-tailnet.ts.net:${controlPort}`,
+			"nas.home.arpa:8443",
+			"printer.local:631",
+			"localhost:5173",
+			`localhost:${controlPort}`,
+			"169.254.169.254:80",
+			`127.0.0.1:${controlPort}`,
+		]),
+	);
+
+	// Allowed private-resolving hostnames always resolve DNS and return the vetted/pinned IP (never the raw hostname).
+	let lookups = 0;
+	const tailnetLookup = async () => ((lookups++), [{ address: "100.64.1.2", family: 4 }]);
+	assert.equal(await vet("dashboard.example-tailnet.ts.net", { localFile, controlPort, lookup: tailnetLookup }, 443), "100.64.1.2");
+	assert.equal(lookups, 1);
+	assert.equal(await vet("DASHBOARD.EXAMPLE-TAILNET.TS.NET.", { localFile, controlPort, lookup: tailnetLookup }, 443), "100.64.1.2");
+	assert.equal(await vet("nas.home.arpa", { localFile, controlPort, lookup: async () => [{ address: "192.168.1.50" }] }, 8443), "192.168.1.50");
+	assert.equal(await vet("printer.local", { localFile, controlPort, lookup: async () => [{ address: "192.168.1.20" }] }, 631), "192.168.1.20");
+	assert.equal(await vet("localhost", { localFile, controlPort, lookup: async () => [{ address: "127.0.0.1" }] }, 5173), "127.0.0.1");
+
+	// Unapproved port, unapproved host, and denyHosts/allowHosts stay refused.
+	await assert.rejects(() => vet("dashboard.example-tailnet.ts.net", { localFile, controlPort, lookup: tailnetLookup }, 8443), /resolves to a private address/);
+	await assert.rejects(() => vet("other.example-tailnet.ts.net", { localFile, controlPort, lookup: tailnetLookup }, 443), /resolves to a private address/);
+	await assert.rejects(() => vet("dashboard.example-tailnet.ts.net", { localFile, denyHosts: ["ts.net"], lookup: tailnetLookup }, 443), /deny list/);
+	await assert.rejects(() => vet("dashboard.example-tailnet.ts.net", { localFile, allowHosts: ["example.org"], lookup: tailnetLookup }, 443), /allow list/);
+
+	// Cloud metadata is hard-blocked on both direct literals and ANY resolved IP (even mixed with a valid private IP or with allowPrivate).
+	await assert.rejects(() => vet("169.254.169.254", { localFile, controlPort }, 80), /metadata/);
+	await assert.rejects(() => vet("169.254.169.254", { allowPrivate: true }, 80), /metadata/);
+	for (const bad of ["169.254.169.254", "fe80::1", "fd00:ec2::254", "::ffff:169.254.169.254"]) {
+		await assert.rejects(
+			() => vet("dashboard.example-tailnet.ts.net", { localFile, controlPort, lookup: async () => [{ address: "100.64.1.2" }, { address: bad }] }, 443),
+			/metadata/,
+			bad,
+		);
+	}
+
+	// Pine's control port is hard-blocked on allowed private-resolving hostnames, local names, and private IPs (while public IPs on the same port stay allowed).
+	await assert.rejects(() => vet("dashboard.example-tailnet.ts.net", { localFile, controlPort, lookup: tailnetLookup }, controlPort), /control port/);
+	await assert.rejects(() => vet("localhost", { localFile, controlPort, lookup: async () => [{ address: "127.0.0.1" }] }, controlPort), /control port/);
+	await assert.rejects(() => vet("127.0.0.1", { localFile, controlPort }, controlPort), /control port/);
+	assert.equal(await vet("93.184.216.34", { controlPort }, controlPort), "93.184.216.34");
+
+	// Non-loopback hostnames (both private DNS and .local) can NEVER pivot to loopback or unspecified addresses.
+	for (const bad of ["127.0.0.1", "::1", "::ffff:127.0.0.1", "64:ff9b::127.0.0.1", "0.0.0.0", "::"]) {
+		await assert.rejects(
+			() => vet("dashboard.example-tailnet.ts.net", { localFile, controlPort, lookup: async () => [{ address: "100.64.1.2" }, { address: bad }] }, 443),
+			/loopback/,
+			`ts.net -> ${bad}`,
+		);
+		await assert.rejects(
+			() => vet("printer.local", { localFile, controlPort, lookup: async () => [{ address: bad }] }, 631),
+			/loopback/,
+			`printer.local -> ${bad}`,
+		);
+	}
+});
+
+test("browser: guard proxy pins resolved IPs and blocks DNS rebinding across HTTP and CONNECT", async (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-browser-rebind-"));
+	t.after(() => removeDir(dir));
+	let hits = 0;
+	const target = http.createServer((_req, res) => {
+		hits++;
+		res.end("LOCAL-TARGET");
+	});
+	await new Promise<void>((r) => target.listen(0, "127.0.0.1", r));
+	const port = (target.address() as net.AddressInfo).port;
+	t.after(() => target.close());
+
+	const localFile = path.join(dir, "allowed.json");
+	fs.writeFileSync(localFile, JSON.stringify([`app.example-tailnet.ts.net:${port}`, `localhost:${port}`]));
+
+	const get = (proxyPort: number, host: string, reqPort: number) =>
+		new Promise<{ status: number; body: string }>((resolve, reject) => {
+			const req = http.request({ host: "127.0.0.1", port: proxyPort, path: `http://${host}:${reqPort}/`, headers: { host: `${host}:${reqPort}` } }, (res) => {
+				let body = "";
+				res.on("data", (d) => (body += d)).on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+			});
+			req.on("error", reject).end();
+		});
+	const tunnel = (proxyPort: number, host: string, reqPort: number) =>
+		new Promise<string>((resolve) => {
+			const s = net.connect(proxyPort, "127.0.0.1", () => s.write(`CONNECT ${host}:${reqPort} HTTP/1.1\r\nHost: ${host}:${reqPort}\r\n\r\n`));
+			let data = "";
+			let sent = false;
+			s.on("data", (d) => {
+				data += d;
+				if (!sent && data.includes("200 Connection Established")) {
+					sent = true;
+					s.write(`GET / HTTP/1.1\r\nHost: ${host}:${reqPort}\r\nConnection: close\r\n\r\n`);
+				}
+			});
+			s.on("close", () => resolve(data));
+		});
+
+	// Non-loopback allowed hostname rebinding to 127.0.0.1 is refused on both HTTP and CONNECT; target gets zero hits.
+	let lookupCalls = 0;
+	let nextAddrs: Array<{ address: string; family: number }> = [{ address: "127.0.0.1", family: 4 }];
+	const proxy = await startGuardProxy({
+		localFile,
+		lookup: async () => {
+			lookupCalls++;
+			return nextAddrs;
+		},
+	});
+	t.after(() => proxy.close());
+
+	const rebindHttp = await get(proxy.port, "app.example-tailnet.ts.net", port);
+	assert.equal(rebindHttp.status, 403);
+	assert.match(rebindHttp.body, /loopback/);
+	assert.ok(!rebindHttp.body.includes(PRIVATE_DNS_HINT), "hard-blocked loopback rebinding never hints that it can be allowed");
+	const rebindTunnel = await tunnel(proxy.port, "app.example-tailnet.ts.net", port);
+	assert.ok(/^HTTP\/1\.1 403/.test(rebindTunnel) && !rebindTunnel.includes("LOCAL-TARGET"));
+	assert.equal(hits, 0);
+
+	// Loopback hostname resolves once per request (IP pinned) and fails immediately if DNS later rebinds to metadata.
+	lookupCalls = 0;
+	const okHttp = await get(proxy.port, "localhost", port);
+	assert.deepEqual(okHttp, { status: 200, body: "LOCAL-TARGET" });
+	assert.equal(lookupCalls, 1, "HTTP connect uses the vetted/pinned IP without a second DNS lookup");
+	const okTunnel = await tunnel(proxy.port, "localhost", port);
+	assert.ok(okTunnel.includes("LOCAL-TARGET"));
+	assert.equal(lookupCalls, 2, "CONNECT uses the vetted/pinned IP without a second DNS lookup");
+	assert.equal(hits, 2);
+
+	nextAddrs = [{ address: "169.254.169.254", family: 4 }];
+	const metaRebind = await get(proxy.port, "localhost", port);
+	assert.equal(metaRebind.status, 403);
+	assert.match(metaRebind.body, /metadata/);
+	assert.equal(hits, 2);
+
+	// Unlisted private-resolving hostname gets PRIVATE_DNS_HINT in owner conversations, never in untrusted runs.
+	nextAddrs = [{ address: "100.64.1.2", family: 4 }];
+	const unlisted = await get(proxy.port, "other.example-tailnet.ts.net", 443);
+	assert.equal(unlisted.status, 403);
+	assert.ok(unlisted.body.includes(PRIVATE_DNS_HINT), unlisted.body);
+
+	const strict = await startGuardProxy({ lookup: async () => [{ address: "100.64.1.2", family: 4 }] });
+	t.after(() => strict.close());
+	const unlistedStrict = await get(strict.port, "other.example-tailnet.ts.net", 443);
+	assert.equal(unlistedStrict.status, 403);
+	assert.ok(!unlistedStrict.body.includes(PRIVATE_DNS_HINT), unlistedStrict.body);
+});
+
+test("browser: explicit browser:local rules permit private DNS hostnames without matching catch-all wildcards or untrusted runs", async (t) => {
+	// Pure unit checks for explicit host rules and httpTarget parsing.
+	for (const target of ["dashboard.example-tailnet.ts.net:443", "*.ts.net:443", "*.home.arpa:*", "intranet:8080"]) {
+		assert.equal(isExplicitBrowserLocalRule({ action: "browser:local", target, effect: "allow" }), true, target);
+	}
+	for (const rule of [
+		{ action: "browser:local", target: "*", effect: "allow" as const },
+		{ action: "browser:local", target: "*:*", effect: "deny" as const },
+		{ action: "browser:local", target: "*:443", effect: "ask" as const },
+		{ action: "browser:local", target: "*.*:443", effect: "allow" as const },
+		{ action: "*", target: "dashboard.example-tailnet.ts.net:443", effect: "allow" as const },
+	]) {
+		assert.equal(isExplicitBrowserLocalRule(rule), false, JSON.stringify(rule));
+	}
+	assert.equal(httpTarget("https://dashboard.example-tailnet.ts.net/metrics")?.key, "dashboard.example-tailnet.ts.net:443");
+	assert.equal(httpTarget("dashboard.example-tailnet.ts.net:443")?.key, "dashboard.example-tailnet.ts.net:443");
+	for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "about:blank", "data:text/html,hi", "", undefined]) {
+		assert.equal(httpTarget(bad), undefined, String(bad));
+	}
+
+	const h = await harness({
+		pine: {
+			defaults: { mode: "auto" },
+			http: { port: 0 },
+			permissions: [
+				{ action: "browser:local", target: "*", effect: "deny" },
+				{ action: "browser:local", target: "dashboard.example-tailnet.ts.net:443", effect: "allow" },
+				{ action: "browser:local", target: "*.home.arpa:8443", effect: "ask" },
+				{ action: "browser:local", target: "blocked.example-tailnet.ts.net:443", effect: "deny" },
+				{ action: "browser:local", target: "*.ts.net:*", effect: "allow" },
+				{ action: "browser:local", target: "blocked.example-tailnet.ts.net:443", effect: "deny" },
+			],
+			mcp: { browser: { pine: "browser", options: { executablePath: "/nonexistent/browser" } } },
+		},
+		agents: { main: { agent: { untrusted: { mcp: ["browser"] } } } },
+	});
+	t.after(() => h.close());
+
+	let decision: boolean | { allow: boolean; persist?: boolean } = false;
+	const asked: any[] = [];
+	h.pine.bus.subscribe("approval/requested", (e) => {
+		asked.push(e.payload);
+		const d = typeof decision === "boolean" ? { allow: decision } : decision;
+		h.pine.approvals.decide((e.payload as any).id, d.allow, "test", undefined, undefined, d.persist);
+	});
+	const open = (url: string, o: Record<string, unknown> = {}) =>
+		h.pine.agents.run({
+			agent: "main",
+			prompt: mockMsg([{ tools: [{ name: "mcp__browser__browser_navigate", args: { url } }] }]),
+			trust: "owner",
+			...o,
+		} as any);
+	const file = (session = "main") => path.join(h.pine.cfg.dataDir, "browser-local", `${encodeURIComponent(`main:${session}`)}.json`);
+
+	// Catch-all `browser:local * deny` must never block public websites or add them to localFile.
+	await open("https://example.com/");
+	assert.equal(asked.length, 0);
+	assert.ok(!/not allowed by permission rules|not approved/.test(h.toolResults().at(-1)!));
+	assert.ok(!fs.existsSync(file()));
+
+	// Explicit deny rule blocks at the gate.
+	await open("https://blocked.example-tailnet.ts.net/");
+	assert.match(h.toolResults().at(-1)!, /not allowed by permission rules/);
+	assert.ok(!fs.existsSync(file()));
+
+	// Explicit rule still cannot open pine's control port outside bypass.
+	const control = h.pine.cfg.http!.port;
+	await open(`https://dashboard.example-tailnet.ts.net:${control}/status`);
+	assert.match(h.toolResults().at(-1)!, /pine's own control port/);
+	assert.ok(!fs.existsSync(file()));
+
+	// Explicit allow rule writes host:port into localFile silently.
+	await open("https://dashboard.example-tailnet.ts.net/metrics");
+	assert.equal(asked.length, 0);
+	assert.deepEqual(JSON.parse(fs.readFileSync(file(), "utf8")), ["dashboard.example-tailnet.ts.net:443"]);
+
+	// Explicit ask rule prompts with a per-host persist offer and saves on approval.
+	decision = false;
+	await open("https://nas.home.arpa:8443/ui");
+	assert.equal(asked.length, 1);
+	assert.deepEqual(asked[0].persist, { action: "browser:local", target: "nas.home.arpa:8443", label: "nas.home.arpa:8443" });
+	assert.match(h.toolResults().at(-1)!, /not approved/);
+	assert.deepEqual(JSON.parse(fs.readFileSync(file(), "utf8")), ["dashboard.example-tailnet.ts.net:443"]);
+
+	decision = { allow: true, persist: true };
+	await open("https://nas.home.arpa:8443/ui");
+	assert.equal(asked.length, 2);
+	assert.deepEqual(JSON.parse(fs.readFileSync(file(), "utf8")), ["dashboard.example-tailnet.ts.net:443", "nas.home.arpa:8443"]);
+
+	// Persisted rule allows future sessions without prompting.
+	await open("https://nas.home.arpa:8443/settings", { session: "next" });
+	assert.equal(asked.length, 2);
+	assert.deepEqual(JSON.parse(fs.readFileSync(file("next"), "utf8")), ["nas.home.arpa:8443"]);
+
+	// browserOpen refuses cloud metadata and pine's control port without writing localFile.
+	assert.match((await h.pine.agents.browserOpen("main", "main", "http://169.254.169.254/latest/meta-data/")).error ?? "", /metadata/);
+	assert.match((await h.pine.agents.browserOpen("main", "main", `https://dashboard.example-tailnet.ts.net:${control}/status`)).error ?? "", /control port/);
+
+	// Untrusted runs never get localFile entries even with an explicit allow rule.
+	await open("https://dashboard.example-tailnet.ts.net/metrics", { trust: "untrusted", session: "outside" });
+	assert.ok(!fs.existsSync(file("outside")) && !fs.existsSync(file("outside~u")));
+});
+
 test("browser: page snapshots written to the scratch folder are put into the result; other files are not", (t) => {
 	const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "pine-browser-test-"));
 	t.after(() => removeDir(scratch));
@@ -593,9 +851,11 @@ test("browser: the bundled server is configured like the others and does not tai
 	assert.ok(pi.args[0].endsWith(path.join("mcp", "browser.ts")));
 	assert.deepEqual(JSON.parse(pi.env.PINE_MCP_OPTIONS), { headed: true });
 	// What pine adds for a conversation wins over the options: a run started from outside gets no window and no local addresses.
-	const set = { ...server, options: { window: true, localFile: "/tmp/anything", cacheDir: "/tmp/poison" } };
-	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: false, localFile: null, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null, downloadDir: null });
-	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: true, localFile: "/home/allowed.json", viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null, downloadDir: null });
+	const set = { ...server, options: { window: true, localFile: "/tmp/anything", cacheDir: "/tmp/poison", controlPort: 9999 } };
+	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: false, localFile: null, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null, downloadDir: null, controlPort: null });
+	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: true, localFile: "/home/allowed.json", viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null, downloadDir: null, controlPort: null });
+	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, undefined, undefined, 8420)) as any).env.PINE_MCP_OPTIONS).controlPort, 8420);
+	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, undefined, undefined, 8420)) as any).env.PINE_MCP_OPTIONS).controlPort, 8420);
 	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, undefined, "/home/data/downloads/main")) as any).env.PINE_MCP_OPTIONS).downloadDir, "/home/data/downloads/main");
 	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, undefined, "/home/data/downloads/main")) as any).env.PINE_MCP_OPTIONS).downloadDir, null);
 	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, "/home/cache/browser")) as any).env.PINE_MCP_OPTIONS).cacheDir, "/home/cache/browser");

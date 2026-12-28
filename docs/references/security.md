@@ -101,7 +101,7 @@ Pine evaluates global rules top to bottom, then the agent's rules top to bottom.
 | `action` | What `target` matches (`*` = any chars, `?` = one char) |
 |---|---|
 | `bash` | Shell command string (case-sensitive; trailing ` *` also matches the bare command, so `"git push *"` matches both `"git push"` and `"git push origin main"`) |
-| `browser:local` | Local or LAN `host:port` (case-insensitive, e.g. `"192.168.1.10:8080"`, `"localhost:3000"`) |
+| `browser:local` | Local, LAN, or private-resolving DNS `host:port` (case-insensitive, e.g. `"192.168.1.10:8080"`, `"localhost:3000"`, `"dashboard.example-tailnet.ts.net:443"`, `"*.ts.net:443"`) |
 | `computer` | App name or `"screen"` (case-insensitive, e.g. `"Safari"`, `"screen"`) |
 | `send` | Event source name (case-insensitive) |
 | `mcp:<server>` | MCP tool name suffix or `"*"` |
@@ -134,7 +134,7 @@ Every tool call passes through `coreExtension()` (`src/agents.ts`) and is classi
 3. **Path checks and automatic access prompts** (`safe`, `manual`, `auto`; skipped in `bypass`):
    - File tools run `checkPath`; if blocked only because the path is outside sandbox roots and `security.askAccess` is on, pine prompts via `request_access` before the call.
    - Sandboxed `bash` scans named paths (`reaches`) before running when `security.askAccess` is on; prompts for out-of-sandbox paths and reminds the agent when `~`/`$HOME` meant the owner's home instead of `sandbox/<id>/`.
-4. **Bundled `browser` local-address gate**: outside `bypass`, hard-blocks cloud metadata IPs and pine's control port and checks `browser:local` `permissions` rules (`deny` blocks, `allow` skips prompting); auto-allows loopback (`127.0.0.1`, `localhost`, `::1`) in `auto` unless a rule sets `ask`/`deny`; prompts once per `host:port` for LAN/private hosts outside `bypass` (offering "Always allow"). In `bypass`, auto-allows local targets without blocking or prompting.
+4. **Bundled `browser` local-address gate**: outside `bypass`, hard-blocks cloud metadata IPs and pine's control port and checks `browser:local` `permissions` rules (`deny` blocks, `allow` skips prompting) for local targets and explicitly matched private-resolving hostnames; auto-allows loopback (`127.0.0.1`, `localhost`, `::1`) in `auto` unless a rule sets `ask`/`deny`; prompts once per `host:port` for LAN/private hosts and `ask`-matched private DNS hostnames outside `bypass` (offering "Always allow"). In `bypass`, auto-allows local targets without blocking or prompting.
 5. **Bundled `computer` app-control gate**: requires unsandboxed mode (`auto`/`bypass`); outside `bypass`, checks `computer` `permissions` rules (`deny` blocks, `allow` skips prompting) and prompts once per named app or `"screen"`, with "Always allow" to persist and "Always here" for all apps in the conversation. In `bypass`, auto-allows every app and screen capture.
 6. **Classification and permission-rule gate**: in `bypass`, skips immediately; otherwise evaluates global then agent `permissions` rules (`deny` blocks) -> `allow` rule skips -> `agent.approve` glob or MCP `approve: "always"` always asks (no "Always here" or "Always allow") -> `ask` rule asks -> `critical` (Hard Red Lines) asks unless remembered for that critical reason -> `readOnly` or remembered "Always here" skips -> `manual` asks (unless just granted in step 3 or 4).
 
@@ -208,11 +208,12 @@ An untrusted-triggered task runs in a separate `<session>~u` session, always OS-
 
 ### 4. Browser network boundaries
 
-The bundled browser blocks private and local addresses by default through its guard proxy, with three rules:
+The bundled browser blocks private and local addresses by default through its guard proxy, with four rules:
 
 - **Loopback auto-allow**: `127.0.0.1`, `localhost`, and `::1` open without prompting in `auto` mode unless a `browser:local` rule sets `ask` or `deny`. In `safe` and `manual`, loopback prompts once per `host:port`.
-- **LAN and private hosts**: Non-loopback private IPs and `.local`/`.internal` hosts prompt once per `host:port` outside `bypass`, offering **Always allow** to save a `browser:local` rule.
-- **Cloud metadata hard-block**: Outside `bypass`, link-local and cloud metadata endpoints (`169.254.169.254`, `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, `metadata.google.internal`, `metadata.goog`, `metadata`, `instance-data`) and pine's control port stay blocked even with `allowPrivate`.
+- **LAN and local hosts**: Non-loopback private IPs and `.local`/`.internal` hosts prompt once per `host:port` outside `bypass`, offering **Always allow** to save a `browser:local` rule.
+- **Private-resolving DNS hostnames**: Hostnames like `*.ts.net`, `*.home.arpa`, or intranet DNS stay blocked by default, but can be permitted per `host:port` (or domain glob) via an explicit `browser:local` rule (`allow` or `ask`) or by opening the URL directly in the Pine app's browser bar. Catch-all wildcards (`*`, `*:*`, `*:443`) never match public-looking hostnames. The guard proxy still resolves DNS first for every allowed hostname, rejects any resolved IP that points to cloud metadata, pine's control port, or loopback (unless the hostname itself is loopback), and connects to the vetted IP directly to prevent DNS rebinding.
+- **Cloud metadata and control-port hard-block**: Outside `bypass`, link-local and cloud metadata endpoints (`169.254.169.254`, `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, `metadata.google.internal`, `metadata.goog`, `metadata`, `instance-data`) and pine's control port stay blocked even with `allowPrivate`.
 
 ### 5. Approvals
 

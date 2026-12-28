@@ -197,6 +197,394 @@ function setCachedBundle(key: string, value: CachedPreviewBundle) {
 const PREVIEW_W = 356;
 const PREVIEW_H = 196;
 
+export interface DesignFrameThumbnailProps {
+	agent: string;
+	session?: string;
+	workspace?: string;
+	scope?: DesignScope;
+	file?: string;
+	title: string;
+	frameKind?: DesignFrameKind;
+	selector?: string;
+	nodeId?: string;
+	version?: number;
+	/** Optional static image URL for Storybook stories or non-daemon renders. */
+	previewSrc?: string;
+	/** Fixed viewport size when known (e.g. HoverCard 356×196); omit to measure container via ResizeObserver. */
+	width?: number;
+	height?: number;
+	/** "contain" fits the full artboard; "smart" top-crops tall pages cleanly in compact preview cards. */
+	fit?: "contain" | "smart";
+	className?: string;
+}
+
+/**
+ * Live thumbnail renderer for a Design HTML artboard or image frame.
+ * Shares the bounded bundle cache and sandboxed `design.html` iframe (`allow-scripts` only),
+ * updating in-place over its `MessagePort` when `version` bumps so live edits never flash.
+ */
+export function DesignFrameThumbnail({
+	agent,
+	session,
+	workspace,
+	scope,
+	file,
+	title,
+	frameKind,
+	selector,
+	nodeId,
+	version,
+	previewSrc,
+	width,
+	height,
+	fit = "contain",
+	className,
+}: DesignFrameThumbnailProps) {
+	const isStatic = Boolean(previewSrc);
+	const isImage = !isStatic && frameKind === "image" && Boolean(workspace && file);
+	const isHtml = !isStatic && !isImage && Boolean(workspace && file && isDesignHtmlFile(file));
+	const frameIdentity = `${agent}\0${session ?? ""}\0${scope ?? "agent"}\0${workspace ?? ""}\0${file ?? ""}`;
+	const cacheKey = isHtml ? `${frameIdentity}\0${version ?? 0}` : "";
+
+	const [bundle, setBundle] = useState<CachedPreviewBundle | undefined>(() => (cacheKey ? previewBundleCache.get(cacheKey) : undefined));
+	const [loadError, setLoadError] = useState(false);
+	const [rendered, setRendered] = useState(false);
+	const [highlightRect, setHighlightRect] = useState<DesignRect | null>(null);
+	const iframeRef = useRef<HTMLIFrameElement | null>(null);
+	const portRef = useRef<MessagePort | null>(null);
+	const portReadyRef = useRef(false);
+	const prevIdentityRef = useRef(frameIdentity);
+	const latestRenderRef = useRef<{ bundle?: CachedPreviewBundle; nodeId?: string; selector?: string }>({ bundle, nodeId, selector });
+	latestRenderRef.current = { bundle, nodeId, selector };
+
+	const containerRef = useRef<HTMLDivElement | null>(null);
+	const [measured, setMeasured] = useState<{ w: number; h: number }>({ w: width ?? 192, h: height ?? 112 });
+
+	// Preload updated image URLs before swapping so live image edits never flash blank.
+	const targetImageUrl = isImage && workspace && file ? media.designAsset(agent, workspace, file, version, { session, scope }) : undefined;
+	const [shownImageUrl, setShownImageUrl] = useState<string | undefined>(targetImageUrl);
+	const imageIdentityRef = useRef(frameIdentity);
+	useEffect(() => {
+		if (!targetImageUrl) {
+			setShownImageUrl(undefined);
+			return;
+		}
+		if (imageIdentityRef.current !== frameIdentity || !shownImageUrl) {
+			imageIdentityRef.current = frameIdentity;
+			setShownImageUrl(targetImageUrl);
+			return;
+		}
+		if (targetImageUrl === shownImageUrl) return;
+		let cancelled = false;
+		const probe = new Image();
+		probe.onload = () => {
+			if (!cancelled) setShownImageUrl(targetImageUrl);
+		};
+		probe.onerror = () => {
+			if (!cancelled) setShownImageUrl(targetImageUrl);
+		};
+		probe.src = targetImageUrl;
+		return () => {
+			cancelled = true;
+			probe.onload = probe.onerror = null;
+		};
+	}, [targetImageUrl, frameIdentity, shownImageUrl]);
+
+	useEffect(() => {
+		if (width !== undefined && height !== undefined) return;
+		const el = containerRef.current;
+		if (!el) return;
+		const sync = () => {
+			const rect = el.getBoundingClientRect();
+			if (rect.width > 0 && rect.height > 0) {
+				const w = Math.round(rect.width);
+				const h = Math.round(rect.height);
+				setMeasured((cur) => (cur.w === w && cur.h === h ? cur : { w, h }));
+			}
+		};
+		sync();
+		if (typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(sync);
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, [width, height]);
+
+	useEffect(() => {
+		if (!isHtml || !workspace || !file) return;
+		const sameFrame = prevIdentityRef.current === frameIdentity;
+		prevIdentityRef.current = frameIdentity;
+		const hit = previewBundleCache.get(cacheKey);
+		if (hit) {
+			setBundle(hit);
+			setLoadError(false);
+			if (!sameFrame) {
+				setRendered(false);
+				setHighlightRect(null);
+			}
+			return;
+		}
+		let cancelled = false;
+		setLoadError(false);
+		if (!sameFrame) {
+			setBundle(undefined);
+			setRendered(false);
+			setHighlightRect(null);
+		}
+		void api
+			.designBundle(agent, workspace, file, { session, scope })
+			.then((res) => {
+				if (cancelled) return;
+				const inst = instrumentHtml(res.html, { baseFile: res.file, assetMap: assetPlaceholderMap(res.assets), stripScripts: true });
+				const built: CachedPreviewBundle = {
+					file: res.file,
+					instrumentedHtml: inst.html,
+					assets: res.assets,
+					width: inst.meta.width ?? 1280,
+					height: inst.meta.height ?? 800,
+				};
+				setCachedBundle(cacheKey, built);
+				setBundle(built);
+			})
+			.catch(() => {
+				if (!cancelled && !sameFrame) setLoadError(true);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [agent, session, scope, workspace, file, isHtml, frameIdentity, cacheKey]);
+
+	const hasBundle = Boolean(bundle);
+	useEffect(() => {
+		if (!isHtml || !hasBundle) return;
+		const iframe = iframeRef.current;
+		if (!iframe) return;
+		let port: MessagePort | null = null;
+		let revealTimer: number | undefined;
+		let closed = false;
+		portReadyRef.current = false;
+		portRef.current = null;
+
+		const revealNow = () => {
+			if (revealTimer !== undefined) {
+				window.clearTimeout(revealTimer);
+				revealTimer = undefined;
+			}
+			if (!closed) setRendered(true);
+		};
+
+		const postCurrent = () => {
+			const cur = latestRenderRef.current;
+			if (!cur.bundle || !port) return;
+			port.postMessage({
+				type: "render",
+				file: cur.bundle.file,
+				html: cur.bundle.instrumentedHtml,
+				assets: cur.bundle.assets,
+				selectedId: cur.nodeId,
+				mode: "preview",
+			});
+		};
+
+		const onMessage = (e: MessageEvent) => {
+			if (closed || e.source !== iframe.contentWindow) return;
+			const data = e.data;
+			if (!data || typeof data !== "object" || data.type !== "booted") return;
+			const ch = new MessageChannel();
+			port = ch.port1;
+			portRef.current = port;
+			port.onmessage = (pe: MessageEvent) => {
+				if (closed) return;
+				const msg = pe.data;
+				if (!msg || typeof msg !== "object") return;
+				if (msg.type === "port-ready") {
+					portReadyRef.current = true;
+					postCurrent();
+					return;
+				}
+				if (msg.type === "rendered") {
+					const cur = latestRenderRef.current;
+					if (msg.selected?.rect) {
+						setHighlightRect(msg.selected.rect as DesignRect);
+						revealNow();
+					} else if (cur.selector) {
+						// Wait for the selector rect before revealing so the preview opens already zoomed, with no jump.
+						port?.postMessage({ type: "select-selector", selector: cur.selector, scroll: false });
+						revealTimer = window.setTimeout(revealNow, 120);
+					} else {
+						setHighlightRect(null);
+						revealNow();
+					}
+					return;
+				}
+				if (msg.type === "selected") {
+					setHighlightRect(msg.selection?.rect ? (msg.selection.rect as DesignRect) : null);
+					revealNow();
+				}
+			};
+			port.start();
+			iframe.contentWindow?.postMessage({ type: "init-port" }, "*", [ch.port2]);
+		};
+
+		window.addEventListener("message", onMessage);
+		return () => {
+			closed = true;
+			portReadyRef.current = false;
+			portRef.current = null;
+			if (revealTimer !== undefined) window.clearTimeout(revealTimer);
+			window.removeEventListener("message", onMessage);
+			if (port) {
+				port.onmessage = null;
+				port.close();
+			}
+		};
+	}, [isHtml, hasBundle, frameIdentity]);
+
+	// Push subsequent live edits or zone changes over the existing MessagePort without remounting the iframe.
+	useEffect(() => {
+		if (!isHtml || !bundle || !portReadyRef.current || !portRef.current) return;
+		portRef.current.postMessage({
+			type: "render",
+			file: bundle.file,
+			html: bundle.instrumentedHtml,
+			assets: bundle.assets,
+			selectedId: nodeId,
+			mode: "preview",
+		});
+	}, [isHtml, bundle, nodeId, selector]);
+
+	if (isStatic && previewSrc) {
+		return (
+			<div ref={containerRef} className={cn("relative size-full overflow-hidden bg-muted/40", className)}>
+				<img src={previewSrc} alt={`${title} preview`} className="size-full object-cover object-top" />
+			</div>
+		);
+	}
+
+	if (isImage && shownImageUrl) {
+		const srcSet = mediaSrcSet(shownImageUrl);
+		return (
+			<div
+				ref={containerRef}
+				className={cn(
+					"relative flex size-full items-center justify-center overflow-hidden bg-muted/30",
+					fit === "contain" ? "p-2" : "",
+					className,
+				)}
+			>
+				<img
+					src={shownImageUrl}
+					sizes={srcSet ? `${width ?? measured.w}px` : undefined}
+					srcSet={srcSet}
+					loading="lazy"
+					alt=""
+					className={fit === "contain" ? "max-h-full w-auto max-w-full rounded object-contain" : "size-full object-cover object-top"}
+				/>
+			</div>
+		);
+	}
+
+	if (!isHtml) {
+		return (
+			<div ref={containerRef} className={cn("flex size-full items-center justify-center bg-muted/30 text-muted-foreground", className)}>
+				<LayoutTemplateIcon className="size-5" />
+			</div>
+		);
+	}
+
+	const boxW = width ?? measured.w;
+	const boxH = height ?? measured.h;
+	const frameW = bundle?.width ?? 1280;
+	const frameH = bundle?.height ?? 800;
+	const fitScale = Math.min(boxW / frameW, boxH / frameH);
+	let scale = fitScale;
+	let offsetX = Math.max(0, Math.floor((boxW - Math.round(frameW * scale)) / 2));
+	let offsetY = Math.max(0, Math.floor((boxH - Math.round(frameH * scale)) / 2));
+
+	if (highlightRect && highlightRect.width > 0 && highlightRect.height > 0) {
+		const padX = Math.max(72, highlightRect.width * 0.45);
+		const padY = Math.max(52, highlightRect.height * 0.55);
+		const boxFocusW = Math.min(frameW, highlightRect.width + padX * 2);
+		const boxFocusH = Math.min(frameH, highlightRect.height + padY * 2);
+		scale = Math.max(fitScale, Math.min(1, Math.min(boxW / boxFocusW, boxH / boxFocusH)));
+		const scaledW = frameW * scale;
+		const scaledH = frameH * scale;
+		const cx = highlightRect.x + highlightRect.width / 2;
+		const cy = highlightRect.y + highlightRect.height / 2;
+		offsetX = scaledW <= boxW
+			? Math.floor((boxW - scaledW) / 2)
+			: Math.round(Math.min(0, Math.max(boxW - scaledW, boxW / 2 - cx * scale)));
+		offsetY = scaledH <= boxH
+			? Math.floor((boxH - scaledH) / 2)
+			: Math.round(Math.min(0, Math.max(boxH - scaledH, boxH / 2 - cy * scale)));
+	} else if (fit === "smart") {
+		if (frameW > 500 && frameH > frameW * 1.15) {
+			// Tall desktop landing page: fit width and anchor top so the hero fills the preview cleanly.
+			scale = boxW / frameW;
+			offsetX = 0;
+			offsetY = 0;
+		} else if (frameW <= 500 && frameH > frameW * 1.5 && boxW > boxH) {
+			// Mobile portrait artboard inside a landscape tile: show the upper viewport clearly instead of a thin sliver.
+			scale = Math.min(boxW / frameW, boxH / (frameW * 1.4));
+			offsetX = Math.max(0, Math.floor((boxW - Math.round(frameW * scale)) / 2));
+			offsetY = 0;
+		}
+	}
+
+	return (
+		<div
+			ref={containerRef}
+			className={cn("relative size-full overflow-hidden bg-muted/25", className)}
+			style={width !== undefined && height !== undefined ? { width, height } : undefined}
+		>
+			{!bundle && !loadError ? (
+				<div className="flex size-full items-center justify-center p-2">
+					<Skeleton className="size-full rounded-sm bg-foreground/10" />
+				</div>
+			) : loadError ? (
+				<div className="flex size-full items-center justify-center px-2 text-center text-xs text-muted-foreground">
+					Preview unavailable
+				</div>
+			) : bundle ? (
+				<>
+					<iframe
+						ref={iframeRef}
+						key={frameIdentity}
+						src="design.html"
+						sandbox="allow-scripts"
+						title={title}
+						tabIndex={-1}
+						className={cn(
+							"pointer-events-none absolute top-0 left-0 origin-top-left border-0 bg-background transition-opacity duration-150",
+							rendered ? "opacity-100" : "opacity-0",
+						)}
+						style={{
+							width: frameW,
+							height: frameH,
+							transform: `translate(${offsetX}px, ${offsetY}px) scale(${scale})`,
+						}}
+					/>
+					{rendered && highlightRect && highlightRect.width > 0 && highlightRect.height > 0 ? (
+						<div
+							className="pointer-events-none absolute rounded-xs border-2 border-primary bg-primary/15"
+							style={{
+								left: offsetX + highlightRect.x * scale,
+								top: offsetY + highlightRect.y * scale,
+								width: Math.max(8, highlightRect.width * scale),
+								height: Math.max(8, highlightRect.height * scale),
+							}}
+						/>
+					) : null}
+					{!rendered ? (
+						<div className="pointer-events-none absolute inset-0 flex items-center justify-center p-2">
+							<Skeleton className="size-full rounded-sm bg-foreground/10" />
+						</div>
+					) : null}
+				</>
+			) : null}
+		</div>
+	);
+}
+
 interface DesignPreviewBodyProps {
 	agent: string;
 	session?: string;
@@ -232,145 +620,6 @@ function DesignPreviewBody({
 }: DesignPreviewBodyProps) {
 	const isImage = frameKind === "image" && Boolean(workspace && file);
 	const isHtml = !isImage && Boolean(workspace && file && isDesignHtmlFile(file));
-	const cacheKey = isHtml ? `${agent}\0${session ?? ""}\0${scope ?? "agent"}\0${workspace}\0${file}\0${version ?? 0}` : "";
-
-	const [bundle, setBundle] = useState<CachedPreviewBundle | undefined>(() => (cacheKey ? previewBundleCache.get(cacheKey) : undefined));
-	const [loadError, setLoadError] = useState(false);
-	const [rendered, setRendered] = useState(false);
-	const [highlightRect, setHighlightRect] = useState<DesignRect | null>(null);
-	const iframeRef = useRef<HTMLIFrameElement | null>(null);
-
-	useEffect(() => {
-		if (!isHtml || !workspace || !file) return;
-		const hit = previewBundleCache.get(cacheKey);
-		if (hit) {
-			setBundle(hit);
-			setLoadError(false);
-			return;
-		}
-		let cancelled = false;
-		setLoadError(false);
-		setBundle(undefined);
-		setRendered(false);
-		setHighlightRect(null);
-		void api
-			.designBundle(agent, workspace, file, { session, scope })
-			.then((res) => {
-				if (cancelled) return;
-				const inst = instrumentHtml(res.html, { baseFile: res.file, assetMap: assetPlaceholderMap(res.assets), stripScripts: true });
-				const built: CachedPreviewBundle = {
-					file: res.file,
-					instrumentedHtml: inst.html,
-					assets: res.assets,
-					width: inst.meta.width ?? 1280,
-					height: inst.meta.height ?? 800,
-				};
-				setCachedBundle(cacheKey, built);
-				setBundle(built);
-			})
-			.catch(() => {
-				if (!cancelled) setLoadError(true);
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [agent, session, scope, workspace, file, isHtml, cacheKey]);
-
-	useEffect(() => {
-		if (!isHtml || !bundle) return;
-		const iframe = iframeRef.current;
-		if (!iframe) return;
-		let port: MessagePort | null = null;
-		let revealTimer: number | undefined;
-		let closed = false;
-
-		const revealNow = () => {
-			if (revealTimer !== undefined) {
-				window.clearTimeout(revealTimer);
-				revealTimer = undefined;
-			}
-			if (!closed) setRendered(true);
-		};
-
-		const onMessage = (e: MessageEvent) => {
-			if (closed || e.source !== iframe.contentWindow) return;
-			const data = e.data;
-			if (!data || typeof data !== "object" || data.type !== "booted") return;
-			const ch = new MessageChannel();
-			port = ch.port1;
-			port.onmessage = (pe: MessageEvent) => {
-				if (closed) return;
-				const msg = pe.data;
-				if (!msg || typeof msg !== "object") return;
-				if (msg.type === "port-ready") {
-					port?.postMessage({
-						type: "render",
-						file: bundle.file,
-						html: bundle.instrumentedHtml,
-						assets: bundle.assets,
-						selectedId: nodeId,
-						mode: "preview",
-					});
-					return;
-				}
-				if (msg.type === "rendered") {
-					if (msg.selected?.rect) {
-						setHighlightRect(msg.selected.rect as DesignRect);
-						revealNow();
-					} else if (selector) {
-						// Wait for the selector rect before revealing so the preview opens already zoomed, with no jump.
-						port?.postMessage({ type: "select-selector", selector, scroll: false });
-						revealTimer = window.setTimeout(revealNow, 120);
-					} else {
-						revealNow();
-					}
-					return;
-				}
-				if (msg.type === "selected") {
-					if (msg.selection?.rect) setHighlightRect(msg.selection.rect as DesignRect);
-					revealNow();
-				}
-			};
-			port.start();
-			iframe.contentWindow?.postMessage({ type: "init-port" }, "*", [ch.port2]);
-		};
-
-		window.addEventListener("message", onMessage);
-		return () => {
-			closed = true;
-			if (revealTimer !== undefined) window.clearTimeout(revealTimer);
-			window.removeEventListener("message", onMessage);
-			if (port) {
-				port.onmessage = null;
-				port.close();
-			}
-		};
-	}, [isHtml, bundle, nodeId, selector]);
-
-	const frameW = bundle?.width ?? 1280;
-	const frameH = bundle?.height ?? 800;
-	const fitScale = Math.min(PREVIEW_W / frameW, PREVIEW_H / frameH);
-	let scale = fitScale;
-	let offsetX = Math.max(0, Math.floor((PREVIEW_W - Math.round(frameW * scale)) / 2));
-	let offsetY = Math.max(0, Math.floor((PREVIEW_H - Math.round(frameH * scale)) / 2));
-	if (highlightRect && highlightRect.width > 0 && highlightRect.height > 0) {
-		const padX = Math.max(72, highlightRect.width * 0.45);
-		const padY = Math.max(52, highlightRect.height * 0.55);
-		const boxW = Math.min(frameW, highlightRect.width + padX * 2);
-		const boxH = Math.min(frameH, highlightRect.height + padY * 2);
-		scale = Math.max(fitScale, Math.min(1, Math.min(PREVIEW_W / boxW, PREVIEW_H / boxH)));
-		const scaledW = frameW * scale;
-		const scaledH = frameH * scale;
-		const cx = highlightRect.x + highlightRect.width / 2;
-		const cy = highlightRect.y + highlightRect.height / 2;
-		offsetX = scaledW <= PREVIEW_W
-			? Math.floor((PREVIEW_W - scaledW) / 2)
-			: Math.round(Math.min(0, Math.max(PREVIEW_W - scaledW, PREVIEW_W / 2 - cx * scale)));
-		offsetY = scaledH <= PREVIEW_H
-			? Math.floor((PREVIEW_H - scaledH) / 2)
-			: Math.round(Math.min(0, Math.max(PREVIEW_H - scaledH, PREVIEW_H / 2 - cy * scale)));
-	}
-
 	const Icon = variantIcon(variant);
 	const metaParts = [workspace, file, formatLines(lines)].filter(Boolean).join(" · ");
 	const subtitle = metaParts || description;
@@ -390,68 +639,24 @@ function DesignPreviewBody({
 
 			{hasVisual ? <Separator /> : null}
 
-			{isImage && workspace && file ? (() => {
-				const url = media.designAsset(agent, workspace, file, version, { session, scope });
-				const srcSet = mediaSrcSet(url);
-				return (
-					<div data-slot="preview-media" className="flex max-h-52 items-center justify-center overflow-hidden bg-muted/30 p-2">
-						<img
-							src={url}
-							sizes={srcSet ? "340px" : undefined}
-							srcSet={srcSet}
-							loading="lazy"
-							alt=""
-							className="max-h-48 w-auto max-w-full rounded object-contain"
-						/>
-					</div>
-				);
-			})() : isHtml ? (
-				<div data-slot="preview-media" className="relative w-full overflow-hidden bg-muted/25" style={{ height: PREVIEW_H }}>
-					{!bundle && !loadError ? (
-						<div className="flex size-full items-center justify-center p-3">
-							<Skeleton className="h-full w-full rounded-md bg-foreground/10" />
-						</div>
-					) : loadError ? (
-						<div className="flex size-full items-center justify-center px-3 text-xs text-muted-foreground">
-							Artboard preview unavailable
-						</div>
-					) : bundle ? (
-						<>
-							<iframe
-								ref={iframeRef}
-								key={cacheKey}
-								src="design.html"
-								sandbox="allow-scripts"
-								title={title}
-								tabIndex={-1}
-								className={cn(
-									"pointer-events-none absolute top-0 left-0 origin-top-left border-0 bg-background transition-opacity duration-150",
-									rendered ? "opacity-100" : "opacity-0",
-								)}
-								style={{
-									width: frameW,
-									height: frameH,
-									transform: `translate(${offsetX}px, ${offsetY}px) scale(${scale})`,
-								}}
-							/>
-							{rendered && highlightRect && highlightRect.width > 0 && highlightRect.height > 0 ? (
-								<div
-									className="pointer-events-none absolute rounded-xs border-2 border-primary bg-primary/15"
-									style={{
-										left: offsetX + highlightRect.x * scale,
-										top: offsetY + highlightRect.y * scale,
-										width: Math.max(8, highlightRect.width * scale),
-										height: Math.max(8, highlightRect.height * scale),
-									}}
-								/>
-							) : null}
-							{!rendered ? (
-								<div className="pointer-events-none absolute inset-0 flex items-center justify-center p-3">
-									<Skeleton className="h-full w-full rounded-md bg-foreground/10" />
-								</div>
-							) : null}
-						</>
-					) : null}
+			{hasVisual ? (
+				<div data-slot="preview-media" className={isImage ? "max-h-52 w-full" : "w-full"} style={isHtml ? { height: PREVIEW_H } : undefined}>
+					<DesignFrameThumbnail
+						agent={agent}
+						session={session}
+						workspace={workspace}
+						scope={scope}
+						file={file}
+						title={title}
+						frameKind={frameKind}
+						selector={selector}
+						nodeId={nodeId}
+						version={version}
+						width={isHtml ? PREVIEW_W : undefined}
+						height={isHtml ? PREVIEW_H : undefined}
+						fit="contain"
+						className={isImage ? "max-h-52" : undefined}
+					/>
 				</div>
 			) : null}
 

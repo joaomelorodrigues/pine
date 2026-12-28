@@ -5,6 +5,7 @@
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
 import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useMediaQuery } from "usehooks-ts";
 import { ReadAloudInlineBars } from "@/components/read-aloud-control";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
@@ -15,6 +16,7 @@ import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, Attach
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentFacts } from "@/components/agent-facts";
 import { AgentPicker } from "@/components/agent-picker";
+import { ParticipantHovercard, type ParticipantProfile } from "@/components/participant-hovercard";
 import { ModelNotice } from "@/components/model-notice";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -49,6 +51,7 @@ import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { SwirlMarker } from "@/components/swirl-marker";
 import { ConversationChip } from "@/components/conversation-chip";
 import { DesignChip, designTouchChipProps, sentDesignChipProps } from "@/components/design-chip";
+import { DesignPreviewSlot, isDesignFrameTouch, selectLatestDesignPreview } from "@/components/design-preview";
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
 import { ConversationShareControl } from "@/components/share-popover";
@@ -67,7 +70,7 @@ import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/ima
 import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, SharedMedia, Video, type Where } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
 import { resolveSilentEventGroups, type SilentEventGroup, silentGroupTimeSpan, silentGroupToolSummary } from "./silent-event-groups.ts";
-import { runs, workShown } from "./work-runs.ts";
+import { runs, type ToolCallsMode, transcriptItems, workShown } from "./work-runs.ts";
 import { type Bookmark, COMPUTER_USE_TOOL, type DesignTouch, isPick, type Item, mediaKind, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { isBubbleReadGlobally, readAloud, supportsSpeech } from "./read-aloud.ts";
 import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
@@ -250,7 +253,7 @@ function PartLine({ part, live, where }: { part: Part; live: boolean; where?: Wh
 		);
 	const peer = peerOf(where?.agent);
 	if (part.p === "child") return <Child part={part} peer={peer} />;
-	return <Call tool={part.tool} subject={part.subject} status={part.status} ms={part.ms} depth={part.depth} error={part.status === "fail" ? part.preview : undefined} peer={peer} />;
+	return <Call tool={part.tool} subject={part.subject} status={part.status} ms={part.ms} depth={part.depth} output={part.status === "fail" ? undefined : part.output} error={part.status === "fail" ? (part.output ?? part.preview) : undefined} images={part.images} peer={peer} />;
 }
 
 /** "12 tool calls · bash ×6 · read ×4 · edit · +1 more · 2 thoughts · 1 failed" */
@@ -274,29 +277,71 @@ function workHead(parts: Part[], done: boolean): string {
 		.join(" · ");
 }
 
-/** The work of a turn (Task): a summary line that opens into its steps as they are taken. */
-function Work({ item, tab }: { item: Extract<Item, { t: "work" }>; tab: Tab }) {
+type WorkItem = Extract<Item, { t: "work" }>;
+
+/** Keep spoken updates between the groups of calls they describe. Compact and nested silent runs keep one disclosure. */
+function Work({ item, tab, where: explicitWhere, single }: { item: WorkItem; tab?: Tab; where?: Where; single?: boolean }) {
 	const mode = useSyncExternalStore(store.subscribe, () => store.toolCalls);
-	// What is opened or folded by hand is kept on the item; the state only draws it again.
-	const [, setOpen] = useState(item.open);
-	const parts = item.parts;
-	const where: Where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined };
-	const { open, shown } = workShown(item, mode);
-	// A turn with a single call or thought is that call or thought itself, with no line above it.
-	if (parts.length === 1 && item.done)
+	const where: Where = explicitWhere ?? {
+		agent: tab?.agent ?? "",
+		session: tab?.kind === "chat" ? tab.session : tab?.kind === "peer-chat" ? tab.viewSession : undefined,
+		localFiles: tab?.kind === "chat" ? true : undefined,
+	};
+	if (single || mode === "compact" || !item.parts.some((part) => part.p === "words" && part.text.trim()))
+		return <WorkGroup item={item} parts={item.parts} done={item.done} mode={mode} where={where} />;
+	const groups = runs(item.parts, 0);
+	return (
+		<div className="flex min-w-0 flex-col gap-3.5">
+			{groups.map((run, i) =>
+				run.words ? (
+					<Message key={run.key}>
+						<MessageContent>
+							<PartLine part={run.words} live={false} where={where} />
+						</MessageContent>
+					</Message>
+				) : (
+					<WorkGroup
+						key={run.key}
+						item={item}
+						group={run.key}
+						parts={run.steps.map((step) => step.part)}
+						done={item.done || i < groups.length - 1}
+						mode={mode}
+						where={where}
+					/>
+				),
+			)}
+		</div>
+	);
+}
+
+/** Each group folds independently. Only the last one can still be receiving steps. */
+function WorkGroup({ item, parts, done, mode, where, group }: { item: WorkItem; parts: Part[]; done: boolean; mode: ToolCallsMode; where: Where; group?: string }) {
+	// The initial group inherits a manual choice made before the first update arrived.
+	const manual = group === undefined ? item.open : item.openGroups?.[group] ?? (group === "s-1" ? item.open : undefined);
+	const [, redraw] = useState(0);
+	const { open, shown } = workShown({ parts, done, open: manual }, mode);
+	const toggle = () => {
+		if (group !== undefined) (item.openGroups ??= {})[group] = !open;
+		else item.open = !open;
+		redraw((v) => v + 1);
+	};
+	// A turn or group with a single call or thought is that call or thought itself, with no line above it.
+	if (parts.length === 1 && done)
 		return (
 			<Trace data-item="work">
 				<PartLine part={parts[0]} live={false} where={where} />
 			</Trace>
 		);
-	const head = workHead(parts, item.done) || "working";
-	const description = item.done ? (item.ms !== undefined ? took(item.ms) : "") : !open && parts.length > shown.length ? "show all" : "";
+	const head = workHead(parts, done) || "working";
+	// Only the entire block has a measured duration, not its individual groups.
+	const description = done ? (group === undefined && item.ms !== undefined ? took(item.ms) : "") : !open && parts.length > shown.length ? "show all" : "";
 	// While the turn runs its last lines show under the head; a click shows all of them, another folds it.
 	return (
-		<TraceCollapsible open={shown.length > 0} onOpenChange={() => ((item.open = !open), setOpen(!open))} data-item="work" data-open={open || undefined} data-tools={parts.filter((p) => p.p === "tool").length}>
+		<TraceCollapsible open={shown.length > 0} onOpenChange={toggle} data-item="work" data-open={open || undefined} data-tools={parts.filter((p) => p.p === "tool").length}>
 			<TraceCollapsibleTrigger>
-				<TraceLine status={item.done ? undefined : "running"}>
-					<TraceIcon>{item.done ? <ListChecksIcon /> : <Pulse />}</TraceIcon>
+				<TraceLine status={done ? undefined : "running"}>
+					<TraceIcon>{done ? <ListChecksIcon /> : <Pulse />}</TraceIcon>
 					<TraceTitle className={STEPPED} title={head}>{head}</TraceTitle>
 					{description ? <TraceDescription className="text-muted-foreground">{description}</TraceDescription> : null}
 				</TraceLine>
@@ -305,11 +350,11 @@ function Work({ item, tab }: { item: Extract<Item, { t: "work" }>; tab: Tab }) {
 				{/* One Trace per run of steps: what the agent said on the way ends a run (Trace's rule). */}
 				{runs(parts, parts.length - shown.length).map((run) =>
 					run.words ? (
-						<PartLine key={run.key} part={run.words} live={!item.done} where={where} />
+						<PartLine key={run.key} part={run.words} live={!done} where={where} />
 					) : (
 						<Trace key={run.key}>
 							{run.steps.map(({ part, at }) => (
-								<PartLine key={at} part={part} live={!item.done} where={where} />
+								<PartLine key={at} part={part} live={!done} where={where} />
 							))}
 						</Trace>
 					),
@@ -334,7 +379,11 @@ function SilentEventGroupRow({ group, tab }: { group: SilentEventGroup; tab: Tab
 	const detail = toolSummary || formatted.summary;
 	const countText = `${plural(group.runs.length, "run")}${group.running ? " so far" : ""}`;
 	const headline = [countText, formatted.title, detail].filter(Boolean).join(" · ");
-	const where: Where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined };
+	const where: Where = {
+		agent: tab.agent,
+		session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined,
+		localFiles: tab.kind === "chat" ? true : undefined,
+	};
 
 	const activeRun = group.running ? group.runs.at(-1) : undefined;
 	const activeParts = activeRun?.work?.parts ?? [];
@@ -398,7 +447,7 @@ function SilentEventGroupRow({ group, tab }: { group: SilentEventGroup; tab: Tab
 									return (
 										<div key={run.event.id} className="flex min-w-0 flex-col gap-1">
 											{time ? <span className="font-mono text-xs text-muted-foreground/70 tabular-nums">{time}</span> : null}
-											{run.work ? <Work item={run.work} tab={tab} /> : null}
+											{run.work ? <Work item={run.work} tab={tab} single /> : null}
 										</div>
 									);
 								})}
@@ -855,29 +904,37 @@ function QueuedLine({ tab, task, editable }: { tab: Tab; task: number; editable:
 	);
 }
 
-/** One step of a piece of work, as its record has it: what it was given, a thought, a tool call, or what it wrote. Also drawn under the view. */
-export function Entry({ entry, agent }: { entry: TranscriptEntry; agent: string }) {
-	if (entry.kind === "user") return <OwnerTurn text={entry.text ?? ""} from="task" where={{ agent }} />;
-	if (entry.kind === "text")
-		return (
-			<Message>
-				<MessageContent>
-					<Markdown text={entry.text ?? ""} where={{ agent }} />
-				</MessageContent>
-			</Message>
-		);
-	if (entry.kind === "thinking")
-		return (
-			<Trace>
-				<Thought text={entry.text ?? ""} title="Thought" />
-			</Trace>
-		);
-	const ok = entry.ok === undefined ? "run" : entry.ok ? "ok" : "fail";
-	const result = entry.result ? short(entry.result, 4000) : undefined;
+/** A task's recorded steps, grouped into the same `Work` rails a conversation uses. Drawn in the View inspector. */
+export function TranscriptEntries({ entries, taskId, agent, live, startedAt, finishedAt, ms }: { entries: readonly TranscriptEntry[]; taskId: number; agent: string; live: boolean; startedAt: number; finishedAt?: number; ms?: number }) {
+	const saved = useRef<{ taskId: number; state: Map<number, WorkItem> }>({ taskId, state: new Map() });
+	if (saved.current.taskId !== taskId) saved.current = { taskId, state: new Map() };
+	const items = useMemo(() => {
+		const built = transcriptItems(entries, { taskId, agent, live, startedAt, finishedAt, ms });
+		let workIdx = 0;
+		return built.map((item, i) => {
+			if (item.t !== "work") return { ...item, id: i, v: 0 };
+			const idx = workIdx++;
+			const prev = saved.current.state.get(idx);
+			const next: WorkItem = { ...item, id: i, v: 0, open: prev?.open, openGroups: prev?.openGroups };
+			saved.current.state.set(idx, next);
+			return next;
+		});
+	}, [entries, taskId, agent, live, startedAt, finishedAt, ms]);
+	const where: Where = { agent };
 	return (
-		<Trace>
-			<Call tool={entry.tool ?? ""} subject={entry.subject ? oneLine(entry.subject) : ""} status={ok} ms={entry.ms} output={ok === "fail" ? undefined : result} error={ok === "fail" ? result : undefined} images={entry.images} />
-		</Trace>
+		<>
+			{items.map((item) => {
+				if (item.t === "user") return <OwnerTurn key={item.id} text={item.text} from={item.from} where={where} />;
+				if (item.t === "work") return <Work key={item.id} item={item} where={where} />;
+				return (
+					<Message key={item.id}>
+						<MessageContent>
+							<Markdown text={item.text} where={where} />
+						</MessageContent>
+					</Message>
+				);
+			})}
+		</>
 	);
 }
 
@@ -1004,6 +1061,7 @@ function Questions({ item, tab, open, answer, absorbed, last }: {
 	const parsed = answer ? parseQuestionAnswer(all, answer.text, numbers) : undefined;
 	const task = tab.kind === "chat" ? answer?.task : undefined;
 	const editTip = task !== undefined ? <UndoTip last={last} answer /> : undefined;
+	const resolveMedia = (file: string) => media.workspace(item.agent, file, tab.session);
 	const card = (
 		<AnsweredQuestions
 			data-item="questions"
@@ -1016,6 +1074,7 @@ function Questions({ item, tab, open, answer, absorbed, last }: {
 			picked={parsed?.picked}
 			typed={parsed?.typed}
 			exact={parsed?.exact}
+			resolveMedia={resolveMedia}
 			onEdit={task !== undefined ? (questionIndex) => void store.undo(tab, false, task, questionIndex) : undefined}
 			editTip={editTip}
 		/>
@@ -1063,12 +1122,13 @@ function LiveQuestions({ item, tab }: { item: Extract<Item, { t: "questions" }>;
 	const answered = all.filter((q) => !asking.includes(q));
 	const state = !asking.length ? "closed" : store.shownQuestions(tab)?.task === item.task ? "open" : "folded";
 	const quote = { "data-quote-task": item.task, "data-quote-part": "questions" };
+	const resolveMedia = (file: string) => media.workspace(item.agent, file, tab.session);
 	const lines = (questions: AskedQuestion[], state: string) => <AskedLines data-item="questions" data-state={state} {...quote} questions={questions} numbers={questionNumbers(item.asked, questions)} />;
-	if (state === "closed") return <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={all} numbers={questionNumbers(item.asked, all)} from={`${item.agent} asks`} />;
+	if (state === "closed") return <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={all} numbers={questionNumbers(item.asked, all)} from={`${item.agent} asks`} resolveMedia={resolveMedia} />;
 	return (
 		<>
-			{answered.length > 0 && <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={answered} numbers={questionNumbers(item.asked, answered)} from={`${item.agent} asks`} />}
-			{state === "folded" ? <AskedInFull data-item="questions" data-state={state} {...quote} questions={asking} numbers={questionNumbers(item.asked, asking)} from={`${item.agent} asks`} /> : lines(asking, state)}
+			{answered.length > 0 && <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={answered} numbers={questionNumbers(item.asked, answered)} from={`${item.agent} asks`} resolveMedia={resolveMedia} />}
+			{state === "folded" ? <AskedInFull data-item="questions" data-state={state} {...quote} questions={asking} numbers={questionNumbers(item.asked, asking)} from={`${item.agent} asks`} resolveMedia={resolveMedia} /> : lines(asking, state)}
 		</>
 	);
 }
@@ -1156,7 +1216,11 @@ function UndoNote({ item }: { item: Extract<Item, { t: "note" }> }) {
  * outside the conversation history, with live streaming, cancel, copy, and dismiss controls.
  */
 function BtwCard({ item, tab }: { item: Extract<Item, { t: "btw" }>; tab: Tab }) {
-	const where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined };
+	const where: Where = {
+		agent: tab.agent,
+		session: tab.kind === "chat" ? tab.session : undefined,
+		localFiles: tab.kind === "chat" ? true : undefined,
+	};
 	return (
 		<Card size="sm" data-item="btw" data-state={item.live ? "live" : item.error ? "error" : "done"}>
 			<CardHeader>
@@ -1243,7 +1307,7 @@ function CompactionRow({ item, tab }: { item: Extract<Item, { t: "compact" }>; t
 				<TraceCollapsibleContent>
 					{item.summary ? (
 						<div data-part="compact-summary" className="select-text">
-							<Markdown text={formatCompactionSummary(item.summary)} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} />
+							<Markdown text={formatCompactionSummary(item.summary)} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined, localFiles: tab.kind === "chat" ? true : undefined }} />
 						</div>
 					) : loading ? (
 						<div className="flex flex-col gap-2 py-1">
@@ -1278,12 +1342,12 @@ function RoomHumanAvatar({ name }: { name: string }) {
 }
 
 /** One item of a conversation, drawn as what it is. */
-export const Row = memo(function Row({ item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; openQuestions?: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string }) {
-	const body = rowContent(item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup);
+export const Row = memo(function Row({ item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup, hideDesignFrameChips }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; openQuestions?: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string; hideDesignFrameChips?: boolean }) {
+	const body = rowContent(item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup, hideDesignFrameChips);
 	return body ? <LightboxGroupProvider groupId={String(item.id)}>{body}</LightboxGroupProvider> : null;
 });
 
-function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean, answer?: Extract<Item, { t: "user" }>, absorbed?: boolean, isRoom?: boolean, seenReceipt?: { seenBy: string[] }, silentGroup?: SilentEventGroup): ReactNode {
+function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean, answer?: Extract<Item, { t: "user" }>, absorbed?: boolean, isRoom?: boolean, seenReceipt?: { seenBy: string[] }, silentGroup?: SilentEventGroup, hideDesignFrameChips?: boolean): ReactNode {
 	switch (item.t) {
 		case "user": {
 			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
@@ -1324,11 +1388,24 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const chat = tab.kind === "chat";
 			const hasText = Boolean(item.text.trim());
 			const guestImages = item.images ?? [];
+			const share = chat ? store.shareOf(tab.agent, tab.session) : undefined;
+			const matchingGrant = share?.grants.find((g) => g.device === item.name);
+			const guestProfile: ParticipantProfile = {
+				id: `guest:${matchingGrant?.id ?? item.name}`,
+				name: item.name,
+				avatar: { id: item.name, neutral: true },
+				online: matchingGrant?.online,
+				roleLabel: matchingGrant
+					? `Guest · ${matchingGrant.role === "chat" ? "Can chat" : "View only"}`
+					: "Guest",
+			};
 			return (
 				<Message align="start" data-item="guest" data-task={item.task}>
 					<MessageContent>
 						<MessageHeader className="flex items-center gap-2">
-							<RoomHumanAvatar name={item.name} />
+							<ParticipantHovercard profile={guestProfile} side="right" align="start">
+								<RoomHumanAvatar name={item.name} />
+							</ParticipantHovercard>
 							<span className="font-medium text-foreground">{item.name}</span>
 							<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Guest</Badge>
 							{item.at ? <span className="text-xs text-muted-foreground">{ago(item.at)}</span> : null}
@@ -1375,13 +1452,16 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 		case "answer": {
 			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
 			const hasActions = !item.live && Boolean(item.text.trim() || item.at);
-			const touches = item.designTouches;
+			const touches = hideDesignFrameChips
+				? item.designTouches?.filter((t) => !isDesignFrameTouch(t))
+				: item.designTouches;
 			const responder = item.responder;
 			const isRemoteBot = responder?.kind === "remote-agent";
 			const isOtherLocalBot = responder?.kind === "local-agent";
-			const where = {
+			const where: Where = {
 				agent: isOtherLocalBot ? (responder.agentId ?? responder.name) : item.agent,
 				session: isOtherLocalBot ? undefined : tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined,
+				localFiles: tab.kind === "chat" && !isRemoteBot && !isOtherLocalBot ? true : undefined,
 			};
 			const ownAgentInfo = store.agent(isOtherLocalBot ? (responder.agentId ?? responder.name) : item.agent);
 			const showBotHeader = Boolean(responder || isRoom);
@@ -1394,6 +1474,21 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					}
 				: ownAgentInfo ?? { id: item.agent };
 			const botName = responder?.name ?? item.agent;
+			const botProfile: ParticipantProfile = {
+				id: `agent:${isRemoteBot ? (responder?.grantId ?? "guest") : "host"}:${botName}`,
+				name: botName,
+				handle: botName,
+				avatar: botAvatar,
+				online: true,
+				roleLabel: isRemoteBot
+					? `${responder?.hostName || "Guest"}'s agent`
+					: isOtherLocalBot
+						? "Your agent · in room"
+						: "Host agent",
+				hostLabel: isRemoteBot ? responder?.hostName : undefined,
+				description: !isRemoteBot ? ownAgentInfo?.description : undefined,
+				meta: isRemoteBot && responder?.sandboxed ? ["Sandboxed"] : undefined,
+			};
 			const answerImages = item.images ?? [];
 			const bodyNode = (
 				<>
@@ -1414,11 +1509,13 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					<MessageContent>
 						{showBotHeader ? (
 							<MessageHeader className="mb-1 flex items-center gap-2">
-								<AgentAvatar
-									agent={botAvatar}
-									size="sm"
-									className={isRemoteBot ? "ring-1 ring-border/80 bg-secondary/70" : undefined}
-								/>
+								<ParticipantHovercard profile={botProfile} side="right" align="start">
+									<AgentAvatar
+										agent={botAvatar}
+										size="sm"
+										className={isRemoteBot ? "ring-1 ring-border/80 bg-secondary/70" : undefined}
+									/>
+								</ParticipantHovercard>
 								<span className="font-medium text-foreground">{botName}</span>
 								{isRemoteBot ? (
 									<Badge variant="outline" className="h-5 gap-1 border-info/35 bg-info/5 px-1.5 text-[11px] font-normal text-foreground/80">
@@ -1595,8 +1692,6 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					<MarkerContent>{item.text}</MarkerContent>
 				</Marker>
 			);
-		case "entry":
-			return <Entry entry={item.entry} agent={tab.agent} />;
 	}
 }
 
@@ -1609,12 +1704,12 @@ const ZERO_VERSION = () => 0;
  * updates in place instead of unmounting and remounting the DOM (preserving selection, `<details>`,
  * Mermaid diagrams, and scroll layout with zero flash).
  */
-const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, stickyAnchor, openQuestions, answer, answerV, absorbed, isRoom, seenReceipt, silentGroup, silentGroupSig }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; stickyAnchor?: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string }) {
+const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, stickyAnchor, openQuestions, answer, answerV, absorbed, isRoom, seenReceipt, silentGroup, silentGroupSig, hideDesignFrameChips }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; stickyAnchor?: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string; hideDesignFrameChips?: boolean }) {
 	const streamV = useSyncExternalStore(live ? tab.streamModel.subscribe : NOOP_SUBSCRIBE, live ? tab.streamModel.version : ZERO_VERSION);
 	if (item.t === "approval" && item.state === "open" && isPick(item.req)) return null;
 	return (
 		<ChatScrollItem messageId={String(item.id)} data-last-user-anchor={stickyAnchor ? "" : undefined}>
-			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} isRoom={isRoom} seenReceipt={seenReceipt} silentGroup={silentGroup} silentGroupSig={silentGroup ? `${silentGroupSig ?? silentGroup.sig}:${live ? streamV : 0}` : undefined} />
+			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} isRoom={isRoom} seenReceipt={seenReceipt} silentGroup={silentGroup} silentGroupSig={silentGroup ? `${silentGroupSig ?? silentGroup.sig}:${live ? streamV : 0}` : undefined} hideDesignFrameChips={hideDesignFrameChips} />
 		</ChatScrollItem>
 	);
 });
@@ -1811,9 +1906,10 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 }
 
 /** The registry belongs to the window. Closing one split must leave the other splits' marks alone. */
-function highlight(name: string, ranges: Range[]) {
+function highlight(name: string, ranges: Range[], priority = 0) {
 	if (!ranges.length || !CSS.highlights || typeof Highlight === "undefined") return;
 	const mark = CSS.highlights.get(name) ?? new Highlight();
+	mark.priority = priority;
 	for (const range of ranges) mark.add(range);
 	CSS.highlights.set(name, mark);
 	return () => {
@@ -1871,7 +1967,7 @@ function FindBar({ root, close, initial }: { root: RefObject<HTMLElement | null>
 			const bounds = viewport.getBoundingClientRect();
 			if (line.top < bounds.top || line.bottom > bounds.bottom) viewport.scrollTop += (line.top + line.bottom - bounds.top - bounds.bottom) / 2;
 		}
-		return highlight("pine-find-at", [r]);
+		return highlight("pine-find-at", [r], 1);
 	}, [at, ranges, root, yieldToFree]);
 	const step = (by: number) => count && setAt((at + by + count) % count);
 	return (
@@ -2313,10 +2409,11 @@ function lastOwnerMessage(items: Item[]): number {
 	return -1;
 }
 
-function selectionSource(root: HTMLElement | null): QuoteSource | undefined {
+function selectionSource(root: HTMLElement | null, range?: Range): QuoteSource | undefined {
 	const sel = window.getSelection();
-	if (!root || !sel?.rangeCount) return undefined;
-	const node = sel.getRangeAt(0).startContainer;
+	const active = range ?? (sel?.rangeCount ? sel.getRangeAt(0) : undefined);
+	if (!root || !active) return undefined;
+	const node = active.startContainer;
 	const el = node instanceof Element ? node : node.parentElement;
 	if (!el || !root.contains(el)) return undefined;
 	const msg = el.closest<HTMLElement>("[data-quote-task]");
@@ -2371,20 +2468,20 @@ function QuoteJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | null
 
 const squash = (text: string) => text.replace(/\s+/g, "");
 
-function selectionMark(el: HTMLElement): { text: string; start: number; end: number } | undefined {
+function selectionMark(el: HTMLElement, range?: Range, selectedText?: string): { text: string; start: number; end: number } | undefined {
 	const sel = window.getSelection();
-	if (!sel?.rangeCount) return undefined;
-	const range = sel.getRangeAt(0);
-	if (!el.contains(range.startContainer)) return undefined;
-	const whole = el.contains(range.endContainer);
-	const inside = range.cloneRange();
+	const active = range ?? (sel?.rangeCount ? sel.getRangeAt(0) : undefined);
+	if (!active) return undefined;
+	if (!el.contains(active.startContainer)) return undefined;
+	const whole = el.contains(active.endContainer);
+	const inside = active.cloneRange();
 	if (!whole) inside.setEnd(el, el.childNodes.length);
 	const before = document.createRange();
 	before.selectNodeContents(el);
 	before.setEnd(inside.startContainer, inside.startOffset);
 	const start = before.toString().length;
 	const end = start + inside.toString().length;
-	const text = (whole ? sel.toString() : inside.toString()).trim();
+	const text = (whole ? (selectedText ?? sel?.toString() ?? inside.toString()) : inside.toString()).trim();
 	return end > start && text ? { text, start, end } : undefined;
 }
 
@@ -2419,7 +2516,7 @@ function BookmarkJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | n
 		const el = quoteTarget(root.current, bookmark.source);
 		if (!el) return store.flash("The bookmarked message is no longer in this conversation.", "muted");
 		const range = bookmarkRange(el, bookmark);
-		const remove = range && highlight("pine-bookmark", [range]);
+		const remove = range && highlight("pine-bookmark", [range], 1);
 		if (range && remove) {
 			yieldToFree();
 			const holder = range.startContainer.parentElement;
@@ -2765,8 +2862,9 @@ export function Conversation({ tab }: { tab: Tab }) {
 		}
 	};
 	useSignal("focus-input", revealDraft);
-	const [selected, unselect] = useTextSelection(scroller);
-	const source = selected ? selectionSource(scroller.current) : undefined;
+	const touch = useMediaQuery("(pointer: coarse)");
+	const [selected, unselect] = useTextSelection(scroller, { keepOnScroll: touch });
+	const source = selected ? selectionSource(scroller.current, selected.range) : undefined;
 	const quote = (reply: boolean) => {
 		if (!selected) return;
 		addQuote(tab, selected.text, source, reply);
@@ -2783,12 +2881,19 @@ export function Conversation({ tab }: { tab: Tab }) {
 	const bookmark = () => {
 		if (!selected || !source || streaming || !bookmarkable) return;
 		const el = quoteTarget(scroller.current, source);
-		const mark = el ? selectionMark(el) : undefined;
+		const mark = el ? selectionMark(el, selected.range, selected.text) : undefined;
 		if (!mark) return;
 		void store.addBookmark(tab, { ...mark, source });
 		window.getSelection()?.removeAllRanges();
 		unselect();
 	};
+	const selectionActions = selected && chat ? (
+		<>
+			<SelectionToolbarButton icon={QuoteIcon} label="Quote" data-action="quote" onClick={() => quote(false)} />
+			<SelectionToolbarButton icon={ReplyIcon} label="Reply" data-action="reply" hint="Quote the selected text and reply to it" onClick={() => quote(true)} />
+			{bookmarkable ? <SelectionToolbarButton icon={BookmarkIcon} label="Bookmark" data-action="bookmark" hint={streaming ? "Bookmark it once the answer is done" : undefined} disabled={streaming} onClick={bookmark} /> : null}
+		</>
+	) : null;
 	// Where the conversation goes when the owner sends a message: the agent's `scroll`, "top" when it says
 	// nothing (Settings > the agent > When you send a message). Read when the message comes, which renders this.
 	const scroll = store.sidebarAgent(tab.agent)?.scroll ?? "top";
@@ -2857,6 +2962,8 @@ export function Conversation({ tab }: { tab: Tab }) {
 			}
 		}
 	}
+	// Latest turn's touched Design frames render as an inline preview card / adaptive Bento, mirroring ComputerPreviewSlot.
+	const designPreview = chat ? selectLatestDesignPreview(visibleItems, tab) : undefined;
 	const firstPrompt = chat ? tab.items.find((it): it is Extract<Item, { t: "user" }> => it.t === "user") : undefined;
 	const lastOwnerItem = chat && !checkpointIsAnswer && owner >= 0 ? (tab.items[owner] as Extract<Item, { t: "user" }>) : undefined;
 	const stickyConv = chat ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
@@ -2968,13 +3075,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 			} : undefined}
 		>
 			<ConvHead tab={tab} firstPrompt={firstPrompt} onJumpToFirstPrompt={jumpToFirstPrompt} />
-			{selected && chat ? (
-				<SelectionToolbar rect={selected.rect}>
-					<SelectionToolbarButton icon={QuoteIcon} label="Quote" data-action="quote" onClick={() => quote(false)} />
-					<SelectionToolbarButton icon={ReplyIcon} label="Reply" data-action="reply" hint="Quote the selected text and reply to it" onClick={() => quote(true)} />
-					{bookmarkable ? <SelectionToolbarButton icon={BookmarkIcon} label="Bookmark" data-action="bookmark" hint={streaming ? "Bookmark it once the answer is done" : undefined} disabled={streaming} onClick={bookmark} /> : null}
-				</SelectionToolbar>
-			) : null}
+			{selected && chat && !touch ? <SelectionToolbar rect={selected.rect}>{selectionActions}</SelectionToolbar> : null}
 			{!loaded ? (
 				<ConversationSkeleton />
 			) : (
@@ -3061,10 +3162,20 @@ export function Conversation({ tab }: { tab: Tab }) {
 													seenReceipt={isLast && item.t === "user" ? lastOwnerSeenReceipt : undefined}
 													silentGroup={silentGroup}
 													silentGroupSig={silentGroup?.sig}
+													hideDesignFrameChips={Boolean(
+														designPreview &&
+														item.t === "answer" &&
+														(designPreview.answerId !== undefined ? item.id === designPreview.answerId : item.task === designPreview.task),
+													)}
 												/>
 												{showComputerPreview && idx === computerPreviewAfter ? (
 													<ChatScrollItem key="computer-preview">
 														<ComputerPreviewSlot tab={tab} />
+													</ChatScrollItem>
+												) : null}
+												{designPreview && idx === designPreview.anchorAfterIndex ? (
+													<ChatScrollItem key="design-preview">
+														<DesignPreviewSlot tab={tab} preview={designPreview} />
 													</ChatScrollItem>
 												) : null}
 											</Fragment>
@@ -3074,6 +3185,11 @@ export function Conversation({ tab }: { tab: Tab }) {
 								{showComputerPreview && computerPreviewAfter === -1 ? (
 									<ChatScrollItem key="computer-preview">
 										<ComputerPreviewSlot tab={tab} />
+									</ChatScrollItem>
+								) : null}
+								{designPreview && designPreview.anchorAfterIndex === -1 ? (
+									<ChatScrollItem key="design-preview">
+										<DesignPreviewSlot tab={tab} preview={designPreview} />
 									</ChatScrollItem>
 								) : null}
 							</ChatScrollContent>
@@ -3134,6 +3250,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					{chat && !above ? <WorktreeNudgeSlot tab={tab} /> : null}
 					{chat ? (
 						<div data-slot="composer-area" className="flex flex-col gap-1">
+							{selected && touch ? <SelectionToolbar docked>{selectionActions}</SelectionToolbar> : null}
 							<StatusLine tab={tab} />
 							<Composer tab={tab} host={slot} fileDrop={fileDrop} />
 						</div>

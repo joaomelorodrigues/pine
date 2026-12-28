@@ -199,7 +199,8 @@ export interface Task {
 	error?: string;
 	parent?: number;
 	depth: number;
-	meta: { images?: unknown[]; shareMedia?: string[]; toolImages?: string[]; label?: string; noticeMeta?: string[]; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
+	reply?: unknown;
+	meta: { images?: unknown[]; shareMedia?: string[]; toolImages?: string[]; label?: string; noticeMeta?: string[]; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; tainted?: string; answers?: number; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
 }
 
 export interface TranscriptEntry {
@@ -358,12 +359,12 @@ export interface GoalInfo {
 	event?: string;
 }
 
-/** A question an agent asked its owner, as pine cleaned it (src/types.ts): a header of a few words, two to six options or none. */
+/** A question an agent asked its owner, as pine cleaned it (src/types.ts): a header of a few words, two or more options or none. */
 export interface AskedQuestion {
 	question: string;
 	header?: string;
 	/** The answers it offers, the recommended one first; none: the owner answers by typing. */
-	options?: Array<{ label: string; description?: string }>;
+	options?: Array<{ label: string; description?: string; media?: string; image?: string }>;
 	/** Several of `options` may be picked. */
 	multiSelect?: true;
 	/** When it was asked (the daemon's clock, ms): a message steered into the turn before this does not answer it. */
@@ -421,7 +422,7 @@ export interface Approval {
 	remember?: string;
 	holds?: string;
 	persist?: { action: string; target: string; label: string };
-	inputs?: Array<{ name: string; label: string; secret?: boolean }>;
+	inputs?: Array<{ name: string; label: string; secret?: boolean; optional?: boolean }>;
 	choices?: string[];
 }
 
@@ -620,6 +621,334 @@ export interface Setting {
 	labels?: Record<string, string>;
 	now: string;
 	live: boolean;
+}
+
+export interface AgentImportAutomations {
+	sources: string[];
+	routes: string[];
+	schedules: string[];
+}
+
+export interface AgentImportResult {
+	id: string;
+	description?: string;
+	version?: string;
+	workspace: string;
+	skills: string[];
+	mcpServers: string[];
+	requiredEnv: string[];
+	missingEnv: string[];
+	automations: AgentImportAutomations;
+	disabledItems: AgentImportAutomations;
+	dryRun: boolean;
+}
+
+export type CatalogBundleKind = "agent" | "plugin";
+
+export type CatalogAuthor = string | { name?: string; email?: string; url?: string };
+
+export type CatalogFormat = "marketplace" | "ard";
+
+export interface CatalogPluginEntry {
+	name: string;
+	description?: string;
+	version?: string;
+	source: string;
+	sourceType: "local" | "git" | "ard";
+	kind: CatalogBundleKind;
+	mediaType?: string;
+	identifier?: string;
+	capabilities?: string[];
+	representativeQueries?: string[];
+	installable?: boolean;
+	tags?: string[];
+	author?: CatalogAuthor;
+	skills: string[];
+	mcpServers: string[];
+	requiredEnv: string[];
+	commit?: string;
+	error?: string;
+}
+
+export type A2ATaskState =
+	| "TASK_STATE_SUBMITTED"
+	| "TASK_STATE_WORKING"
+	| "TASK_STATE_COMPLETED"
+	| "TASK_STATE_FAILED"
+	| "TASK_STATE_CANCELED"
+	| "TASK_STATE_INPUT_REQUIRED"
+	| "TASK_STATE_REJECTED"
+	| "TASK_STATE_AUTH_REQUIRED";
+
+export type A2ARole = "ROLE_USER" | "ROLE_AGENT";
+
+export interface A2APart {
+	text?: string;
+	data?: unknown;
+	url?: string;
+	raw?: string;
+	filename?: string;
+	mediaType?: string;
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2AMessage {
+	messageId: string;
+	role: A2ARole;
+	parts: A2APart[];
+	contextId?: string;
+	taskId?: string;
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2AArtifact {
+	artifactId: string;
+	name?: string;
+	description?: string;
+	parts: A2APart[];
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2ATaskStatus {
+	state: A2ATaskState;
+	message?: A2AMessage;
+	timestamp: string;
+}
+
+export interface A2ATask {
+	id: string;
+	contextId: string;
+	status: A2ATaskStatus;
+	artifacts?: A2AArtifact[];
+	history?: A2AMessage[];
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2AAgentInterface {
+	url: string;
+	protocolBinding: string;
+	protocolVersion: string;
+}
+
+export interface A2AAgentExtension {
+	uri: string;
+	description?: string;
+	required?: boolean;
+	params?: Record<string, unknown>;
+}
+
+export interface A2ASkill {
+	id: string;
+	name: string;
+	description: string;
+	tags: string[];
+	inputModes?: string[];
+	outputModes?: string[];
+}
+
+export interface A2AAgentCard {
+	name: string;
+	description: string;
+	version: string;
+	supportedInterfaces: A2AAgentInterface[];
+	capabilities: {
+		streaming: boolean;
+		pushNotifications: boolean;
+		stateTransitionHistory?: boolean;
+		extensions?: A2AAgentExtension[];
+	};
+	defaultInputModes: string[];
+	defaultOutputModes: string[];
+	skills: A2ASkill[];
+}
+
+export interface A2ACardResponse {
+	cards: A2AAgentCard[];
+	card?: A2AAgentCard;
+}
+
+export interface A2ASendResponse {
+	task: A2ATask;
+}
+
+export interface A2ATaskStatusUpdateEvent {
+	taskId: string;
+	contextId: string;
+	status: A2ATaskStatus;
+	final?: boolean;
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2ATaskArtifactUpdateEvent {
+	taskId: string;
+	contextId: string;
+	artifact: A2AArtifact;
+	append?: boolean;
+	lastChunk?: boolean;
+	metadata?: Record<string, unknown>;
+}
+
+export type P2PSourceKind = "peer" | "share";
+
+export interface P2PCatalogEntry {
+	sourceKind: P2PSourceKind;
+	sourceId: string;
+	sourceName: string;
+	hostName: string;
+	peerId: string;
+	online: boolean;
+	canInvoke: boolean;
+	agentId: string;
+	card: A2AAgentCard;
+	exportable: boolean;
+}
+
+export interface P2PCatalogSource {
+	kind: P2PSourceKind;
+	id: string;
+	name: string;
+	hostName: string;
+	peerId: string;
+	online: boolean;
+	canInvoke: boolean;
+	refreshedAt?: number;
+	error?: string;
+	entries: P2PCatalogEntry[];
+}
+
+export interface P2PCatalogSnapshot {
+	sources: P2PCatalogSource[];
+	entries: P2PCatalogEntry[];
+}
+
+export interface P2PCloneResult extends AgentImportResult {
+	sourceKind: P2PSourceKind;
+	sourceId: string;
+	remoteAgent: string;
+	sha256: string;
+	bytes: number;
+}
+
+export interface CatalogView {
+	id: string;
+	name: string;
+	source: string;
+	format?: CatalogFormat;
+	builtin?: boolean;
+	enabled: boolean;
+	manifestPath?: string;
+	catalogName?: string;
+	catalogDescription?: string;
+	commit?: string;
+	refreshedAt?: string;
+	error?: string;
+	entries: CatalogPluginEntry[];
+}
+
+export interface CatalogBundleProvenance {
+	catalog?: string;
+	source: string;
+	plugin: string;
+	version?: string;
+	commit?: string;
+	importedAt: string;
+	kind: CatalogBundleKind;
+}
+
+export interface CatalogAttachPluginResult {
+	agentId: string;
+	plugin: string;
+	version?: string;
+	description?: string;
+	skills: string[];
+	mcpServers: string[];
+	requiredEnv: string[];
+	missingEnv: string[];
+	dryRun: boolean;
+}
+
+export type CatalogInstallMode = "agent" | "attach";
+
+export type CatalogInstallResult =
+	| {
+			mode: "agent";
+			catalog: string;
+			plugin: string;
+			provenance: CatalogBundleProvenance;
+			result: Omit<AgentImportResult, "automations"> & { automations?: AgentImportAutomations };
+	  }
+	| {
+			mode: "attach";
+			catalog: string;
+			plugin: string;
+			provenance: CatalogBundleProvenance;
+			result: CatalogAttachPluginResult;
+	  };
+
+export interface AgentExportOptions {
+	include?: string[];
+	includeSoul?: boolean;
+	includeTools?: boolean;
+	includeMemory?: boolean;
+	includeAutomations?: boolean;
+	includeDefaults?: boolean;
+	skills?: string[];
+	mcpServers?: string[];
+	automations?: {
+		sources?: string[];
+		routes?: string[];
+		schedules?: string[];
+	};
+	version?: string;
+}
+
+export interface ExportWorkspaceFileInfo {
+	name: "AGENTS.md" | "SOUL.md" | "TOOLS.md" | "MEMORY.md";
+	exists: boolean;
+	bytes: number;
+	required: boolean;
+	defaultIncluded: boolean;
+}
+
+export interface ExportMcpItem {
+	name: string;
+	requiredEnv: string[];
+}
+
+export interface ExportAutomationItem {
+	kind: "source" | "route" | "schedule";
+	name: string;
+	requiredEnv: string[];
+}
+
+export interface AgentExportInventory {
+	agentId: string;
+	filename: string;
+	description?: string;
+	workspaceFiles: ExportWorkspaceFileInfo[];
+	skills: string[];
+	mcpServers: ExportMcpItem[];
+	automations: ExportAutomationItem[];
+	defaults: {
+		model?: string;
+		mode: string;
+		thinking: string;
+		toolCount: number;
+	};
+}
+
+export interface AgentExportPreview {
+	agentId: string;
+	filename: string;
+	description?: string;
+	version: string;
+	skills: string[];
+	mcpServers: string[];
+	workspaceFiles: string[];
+	includedFiles: string[];
+	automations: AgentImportAutomations;
+	requiredEnv: string[];
+	dryRun: true;
 }
 
 export interface AgentDetail {
@@ -1142,6 +1471,7 @@ export const api = {
 	sessions: (agent: string) => get<Conversation[]>(`${a(agent)}/sessions?ephemeral=1`),
 	removeSession: (agent: string, session: string) => post<{ removed: boolean; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/remove`, { session }),
 	renameSession: (agent: string, session: string, to: string) => post<{ session: string; name?: string }>(`${a(agent)}/rename`, { session, to }),
+	regenerateTitle: (agent: string, session: string) => post<{ title: string }>(`${a(agent)}/title/regenerate`, { session }),
 	pinSession: (agent: string, session: string, pinned: boolean) => post<{ pinned: boolean }>(`${a(agent)}/pin`, { session, pinned }),
 	// Cross-agent sidebar zones. A pine older than zones has none: an empty list.
 	zones: () =>
@@ -1469,6 +1799,44 @@ export const api = {
 	agentDetail: (agent: string, brief = false) => get<AgentDetail>(`${a(agent)}/detail${brief ? "?brief=1" : ""}`),
 	// What it is for is the first paragraph of `instructions` (the daemon's `purposeOf`).
 	createAgent: (body: { id: string; instructions: string; model?: string; tools?: string[] }) => post<{ id: string; workspace: string }>("/agents", body),
+	importAgent: (body: { source: string; id?: string; dryRun?: boolean; env?: Record<string, string> }) => post<AgentImportResult>("/agents/import", body),
+	catalogs: () => get<{ catalogs: CatalogView[] }>("/catalogs"),
+	addCatalog: (body: { source: string; id?: string; name?: string; enabled?: boolean; refresh?: boolean }) =>
+		post<{ catalog: CatalogView }>("/catalogs", body),
+	setCatalogEnabled: (id: string, enabled: boolean) =>
+		post<{ catalog: CatalogView }>(`/catalogs/${e(id)}/enabled`, { enabled }),
+	removeCatalog: (id: string) =>
+		post<{ removed: true; id: string }>(`/catalogs/${e(id)}/remove`, {}),
+	refreshCatalog: (id: string) =>
+		post<{ catalog: CatalogView }>(`/catalogs/${e(id)}/refresh`, {}),
+	installCatalogPlugin: (
+		id: string,
+		body: { plugin: string; mode?: CatalogInstallMode; id?: string; agentId?: string; dryRun?: boolean; env?: Record<string, string> },
+	) => post<CatalogInstallResult>(`/catalogs/${e(id)}/install`, body),
+	p2pCatalogs: () => get<P2PCatalogSnapshot>("/catalogs/p2p"),
+	refreshP2PCatalogs: (body: { sourceKind?: P2PSourceKind; sourceId?: string } = {}) =>
+		post<P2PCatalogSnapshot>("/catalogs/p2p/refresh", body),
+	invokeP2PCatalogAgent: (body: {
+		sourceKind: P2PSourceKind;
+		sourceId: string;
+		agentId: string;
+		prompt?: string;
+		message?: A2AMessage;
+		configuration?: { returnImmediately?: boolean; historyLength?: number };
+	}) => post<A2ASendResponse>("/catalogs/p2p/invoke", body),
+	cloneP2PCatalogAgent: (body: {
+		sourceKind: P2PSourceKind;
+		sourceId: string;
+		agentId: string;
+		id?: string;
+		dryRun?: boolean;
+		env?: Record<string, string>;
+	}) => post<P2PCloneResult>("/catalogs/p2p/clone", body),
+	agentExportInfo: (agent: string) => get<AgentExportInventory>(`${a(agent)}/export`),
+	exportAgentPreview: (agent: string, body: AgentExportOptions = {}) =>
+		post<AgentExportPreview>(`${a(agent)}/export`, { dryRun: true, ...body }),
+	exportAgent: (agent: string, body: AgentExportOptions & { outDir: string }) =>
+		post<{ agentId: string; outDir: string; skills: string[]; mcpServers: string[]; automations: AgentImportAutomations; requiredEnv: string[] }>(`${a(agent)}/export`, { format: "dir", ...body }),
 	updateAgent: (agent: string, change: Record<string, unknown>) => post<{ lines: string[]; warnings: string[] }>(`${a(agent)}/update`, change),
 	setSubscriptionsPaused: (agent: string, paused: boolean) => post<{ subscriptions: number; schedules?: number; subscriptionsPaused: boolean }>(`${a(agent)}/subscriptions`, { paused }),
 	// Another id for an agent: its own address, with the agent's name once more ("rename" is a conversation's).
@@ -1483,6 +1851,11 @@ export const api = {
 	removeExtension: (source: string, agent?: string) => post<{ removed: boolean }>("/extensions/remove", { source, agent }),
 	updateExtension: (source: string, agent?: string, check?: boolean) => post<{ from: string | null; to: string | null; source: string | null; updated: boolean }>("/extensions/update", { source, agent, check }),
 	skills: (peer?: string) => get<Skill[]>(`${peerRoot(peer)}/skills`),
+	skillsFor: (agent: string, session: string, folder?: string) => {
+		const q = new URLSearchParams({ agent, session });
+		if (folder) q.set("folder", folder);
+		return get<Skill[]>(`/skills?${q.toString()}`);
+	},
 	addSkill: (body: { name: string; description: string; instructions: string; agent?: string }) => post<{ name: string; dir: string; replaced: boolean }>("/skills", body),
 	removeSkill: (name: string, agent?: string, session?: string) => post<{ removed: boolean }>("/skills/remove", { name, agent, session }),
 	/** The skill folders agents keep themselves. An older pine has no such call. */
@@ -1578,6 +1951,14 @@ export const api = {
 	remoteShareSeen: (id: string, taskId: number) => post<{ ok: boolean }>("/shares/remote/seen", { id, taskId }),
 	remoteShareLeave: (id: string) => post<{ ok: boolean }>("/shares/remote/leave", { id }),
 	remoteShareProfile: (displayName: string) => post<{ displayName: string }>("/shares/remote/profile", { displayName }),
+	remoteShareA2ACards: (id: string, agent?: string) =>
+		get<A2ACardResponse>(`/shares/remote/${e(id)}/a2a/card${agent ? `?agent=${e(agent)}` : ""}`),
+	remoteShareA2ASend: (
+		id: string,
+		body: { agent?: string; message: A2AMessage; configuration?: { returnImmediately?: boolean; historyLength?: number } },
+	) => post<A2ASendResponse>(`/shares/remote/${e(id)}/a2a/send`, body),
+	remoteShareA2ACancel: (id: string, taskId: string) =>
+		post<A2ATask>(`/shares/remote/${e(id)}/a2a/cancel`, { id: taskId }),
 };
 
 export type PeerTrust = "owner" | "untrusted";

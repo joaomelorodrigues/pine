@@ -1,5 +1,5 @@
 import { PreviewCard as PreviewCardPrimitive } from "@base-ui/react/preview-card";
-import { CircleAlertIcon, GitBranchIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon, GitPullRequestIcon, MessageCircleQuestionIcon, MessageSquareIcon, ShieldAlertIcon } from "lucide-react";
+import { CircleAlertIcon, GitBranchIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon, GitPullRequestIcon, MessageCircleQuestionIcon, MessageSquareIcon, PencilLineIcon, ShieldAlertIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { cn } from "cn";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -16,6 +16,7 @@ import {
 	type ConversationPreviewData,
 	hasPreviewMetadata,
 	type PreviewAttentionItem,
+	type PreviewDraft,
 	type PreviewHeader,
 	type PreviewMessage,
 	type PreviewMetadata,
@@ -25,7 +26,7 @@ import {
 } from "../conversation-preview.ts";
 import { PREVIEWS, store, useModel } from "../model.ts";
 import { ciDotTone, ciTextTone, prTone } from "../sidebar/git.tsx";
-import { count, shortElapsed, stripMarkdown } from "../text.ts";
+import { count, plural, shortElapsed, stripMarkdown } from "../text.ts";
 import { useTick } from "../use-load.ts";
 
 /** Shared frosted translucent overlay surface (backdrop blur + subtle ring/shadow, opaque fallback). */
@@ -44,6 +45,7 @@ export const PREVIEW_POPOVER_CLASS =
 export interface ConversationPreviewProps {
 	data?: ConversationPreviewData;
 	attention?: readonly PreviewAttentionItem[];
+	draft?: PreviewDraft;
 	metadata?: PreviewMetadata;
 	/** Optional compact header (omitted beside tabs/sidebar rows; shown for inline ConversationChip). */
 	header?: PreviewHeader;
@@ -231,8 +233,18 @@ function PreviewFooter({ metadata }: { metadata: PreviewMetadata }) {
 	);
 }
 
+function draftMetaSummary(draft: PreviewDraft): string {
+	const parts: string[] = [];
+	if (draft.attachments) parts.push(plural(draft.attachments, "file"));
+	if (draft.quotes) parts.push(plural(draft.quotes, "quote"));
+	const refs = (draft.references ?? 0) + (draft.designRefs ?? 0);
+	if (refs) parts.push(plural(refs, "reference"));
+	if (draft.stashes) parts.push(`${draft.stashes} stashed`);
+	return parts.join(" · ");
+}
+
 /** Unified, fluid-height, read-only conversation preview shared across tab/sidebar hovercards and inline ConversationChip. */
-export function ConversationPreview({ data, attention, metadata, header, className }: ConversationPreviewProps) {
+export function ConversationPreview({ data, attention, draft, metadata, header, className }: ConversationPreviewProps) {
 	const loading = !data || Boolean(data.loading);
 	const sortedAttention = sortAttentionItems(attention ?? []);
 	const frontAttention = sortedAttention[0];
@@ -297,14 +309,14 @@ export function ConversationPreview({ data, attention, metadata, header, classNa
 					<Message align="start"><MessageContent className="gap-1.5"><Skeleton className="h-3 w-[92%] bg-foreground/10" /><Skeleton className="h-3 w-[74%] bg-foreground/10" /></MessageContent></Message>
 					<Message align="end"><MessageContent><Skeleton className="h-7 w-[48%] rounded-xl bg-foreground/10" /></MessageContent></Message>
 				</div>
-			) : !hasMessages && !frontAttention && !steps ? (
+			) : !hasMessages && !frontAttention && !steps && !draft ? (
 				<div data-slot="preview-empty" className="px-3.5 py-3.5 text-xs text-muted-foreground">
 					{data?.missing ? "Conversation unavailable" : "No messages yet"}
 				</div>
 			) : (
 				<>
 					{hasMessages ? (
-						<div ref={messages} data-slot="preview-messages" className={cn("flex min-h-0 flex-col gap-2.5 overflow-hidden px-3 pt-2.5 *:shrink-0", steps || frontAttention ? "pb-2" : "pb-2.5")}>
+						<div ref={messages} data-slot="preview-messages" className={cn("flex min-h-0 flex-col gap-2.5 overflow-hidden px-3 pt-2.5 *:shrink-0", steps || frontAttention || draft ? "pb-2" : "pb-2.5")}>
 							{slice?.head && limit > slice.tail.length ? (
 								<>
 									<PreviewMessageRow message={slice.head} timeLabel={timestamps?.get(slice.head.id)} first />
@@ -324,17 +336,30 @@ export function ConversationPreview({ data, attention, metadata, header, classNa
 					) : null}
 
 					{steps ? (
-						<div data-slot="preview-steps" className={cn("px-3", frontAttention ? "pb-1.5" : "pb-2.5", hasMessages ? "pt-0.5" : "pt-2.5")}>
+						<div data-slot="preview-steps" className={cn("px-3", frontAttention || draft ? "pb-1.5" : "pb-2.5", hasMessages ? "pt-0.5" : "pt-2.5")}>
 							<StepsPill items={steps} live={liveSteps} className="w-full" />
 						</div>
 					) : null}
 
 					{frontAttention ? (
-						<div data-slot="preview-attention" className={cn("flex flex-col px-3 pb-2.5", hasMessages || steps ? "pt-0.5" : "pt-2.5")}>
+						<div data-slot="preview-attention" className={cn("flex flex-col px-3", draft ? "pb-1.5" : "pb-2.5", hasMessages || steps ? "pt-0.5" : "pt-2.5")}>
 							<AttentionCard item={frontAttention} restCount={restCount} now={now} />
 							{restCount > 0 ? (
 								<div aria-hidden="true" className="mx-2 h-1.5 rounded-b-md border-x border-b border-border/60 bg-card/70" />
 							) : null}
+						</div>
+					) : null}
+
+					{draft ? (
+						<div data-slot="preview-draft" className={cn("px-3 pb-2.5", hasMessages || steps || frontAttention ? "pt-0.5" : "pt-2.5")}>
+							<div className="flex flex-col gap-1 rounded-md border border-info/25 bg-info/10 px-2.5 py-2">
+								<div className="flex items-center gap-1.5 text-[11px] font-medium text-info">
+									<PencilLineIcon className="size-3 shrink-0" aria-hidden="true" />
+									<span>Unsent draft</span>
+									{draftMetaSummary(draft) ? <span className="truncate font-normal text-info/80">· {draftMetaSummary(draft)}</span> : null}
+								</div>
+								{draft.text ? <div className="line-clamp-3 text-xs leading-[1.45] wrap-anywhere text-foreground">{draft.text}</div> : null}
+							</div>
 						</div>
 					) : null}
 				</>
@@ -348,6 +373,7 @@ export function ConversationPreview({ data, attention, metadata, header, classNa
 interface ReadySnapshot {
 	data: ConversationPreviewData;
 	attention: PreviewAttentionItem[];
+	draft?: PreviewDraft;
 	metadata: PreviewMetadata;
 }
 
@@ -357,15 +383,17 @@ function LiveConversationPreview({ agent, session }: { agent: string; session: s
 	const s = useModel(store);
 	const openTab = s.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
 	useSyncExternalStore(openTab ? openTab.subscribe : noopSubscribe, openTab ? openTab.version : zeroVersion);
+	useSyncExternalStore(openTab ? openTab.draftModel.subscribe : noopSubscribe, openTab ? openTab.draftModel.version : zeroVersion);
 
 	const key = `${agent}:${session}`;
 	const data = s.conversationPreview(agent, session);
 	const attention = s.previewAttention(agent, session);
+	const draft = s.previewDraft(agent, session);
 	const metadata = s.previewMetadata(agent, session);
 	const ready = Boolean(data && !data.loading);
 
 	const lastReadyRef = useRef<ReadySnapshot | null>(null);
-	if (ready && data) lastReadyRef.current = { data, attention, metadata };
+	if (ready && data) lastReadyRef.current = { data, attention, draft, metadata };
 
 	const [allowSkeletonFor, setAllowSkeletonFor] = useState<string | null>(null);
 
@@ -381,8 +409,8 @@ function LiveConversationPreview({ agent, session }: { agent: string; session: s
 		};
 	}, [agent, session, key, ready]);
 
-	const shown = !ready && lastReadyRef.current && allowSkeletonFor !== key ? lastReadyRef.current : { data, attention, metadata };
-	return <ConversationPreview key={key} data={shown.data} attention={shown.attention} metadata={shown.metadata} />;
+	const shown = !ready && lastReadyRef.current && allowSkeletonFor !== key ? lastReadyRef.current : { data, attention, draft, metadata };
+	return <ConversationPreview key={key} data={shown.data} attention={shown.attention} draft={shown.draft} metadata={shown.metadata} />;
 }
 
 /**

@@ -5,12 +5,12 @@
 // The models are plain objects that are changed in place and then say that they changed
 // (`touch`). A conversation gets a hundred events a second while a model writes; copying its
 // list for each would be the slowest thing the app does.
-import type { ToolCallsMode } from "./work-runs.ts";
+import { type ToolCallsMode, transcriptItems } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
-import { bridge, orderShareAgents, type AppState, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { bridge, orderShareAgents, type AppState, type BrowserAudioMap, type BrowserRoomAudio, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
 import {
 	parseLiveShareLink,
@@ -26,20 +26,22 @@ import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appea
 import { cleanEnvSidebar, cleanFavorites, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
 import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
+import { attachedFiles } from "../../src/attached.ts";
+import { safeLocalFilePath } from "./markdown-clean.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
-import { isUntrustedSession, MAX_REFERENCES, parseReferenceUrls, referenceUrl, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
+import { conversationLink, isUntrustedSession, MAX_REFERENCES, parseReferenceUrl, parseReferenceUrls, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
 import { type DesignPin, type DesignScope, type DesignSelection, type DesignState, type DesignTouch, EMPTY_DESIGN, formatDesignPinsForPrompt, MAX_DESIGN_CHIPS, sanitizeDesignState, type SentDesignChip, stripDesignRefsNote } from "../../src/design.ts";
 import { silent } from "../../src/silent.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
-import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
+import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, OFFICIAL_SERVICE, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
 import { agentSectionKey, clampSectionColor, zoneSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
 import { EMPTY_TILE_STATUS, isWorkingBackground, STANDING_WEIGHT, type Standing, type TileStatus } from "./standing.ts";
-import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewMetadata } from "./conversation-preview.ts";
+import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewDraft, type PreviewMetadata } from "./conversation-preview.ts";
 import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isEphemeral, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
-import { composeQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
+import { composeQuestionReply, isOwnerQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
 import { type NavEntry, NavHistory, type NavHistoryItem } from "./nav-history.ts";
 
 let questionDraftIds = 0;
@@ -117,6 +119,9 @@ export const DISK = new Model();
 /** Narrow signal for cached conversation previews (hover cards, reference chips) so loading a preview never re-renders the whole app. */
 export const PREVIEWS = new Model();
 
+/** Narrow signal for embedded browser audio/mute state so audio transitions only re-render affected tabs and rows. */
+export const BROWSER_AUDIO = new Model();
+
 /** Draw again whenever the model says it changed. */
 export function useModel<T extends Model>(model: T): T {
 	useSyncExternalStore(model.subscribe, model.version);
@@ -192,7 +197,7 @@ const uid = () => ids++;
 export type Tone = "muted" | "warn" | "bad" | "good" | "accent";
 
 export type Part =
-	| { p: "tool"; key: string; tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; preview?: string; depth: number }
+	| { p: "tool"; key: string; tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; preview?: string; output?: string; images?: string[]; depth: number }
 	| { p: "thought"; text: string; done: boolean; ms?: number; speed?: string; startedAt: number }
 	| { p: "words"; text: string }
 	| { p: "child"; task: number; agent: string; kind: string; label: string; model?: string; thinking?: string; status: "run" | "done" | "failed" | "cancelled"; how?: string; depth: number; startedAt?: number; tools?: number; failed?: number };
@@ -219,7 +224,7 @@ export type Item = Base &
 		| { t: "guest"; task: number; text: string; name: string; grantId?: string; at?: number; images?: Array<{ name: string; url: string }> }
 		| { t: "join"; task: number; participant: ChatParticipantMeta; at?: number }
 		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** Participant metadata when an invited local or remote agent answered in this thread. */ responder?: ChatParticipantMeta; /** Tool-returned images forwarded from an invited local agent turn. */ images?: Array<{ name: string; url: string }>; /** Design artboards/zones/exports touched by this turn. */ designTouches?: DesignTouch[]; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
-		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
+		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; openGroups?: Record<string, boolean>; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
 		| { t: "compact"; task: number; status: "running" | "done" | "failed" | "cancelled"; text: string; summary?: string; tokensBefore?: number; tokensAfter?: number; /** True when a summary can be expanded (inline or fetched lazily via `/tasks/:id/transcript` for older compactions). */ hasSummary?: boolean; /** Set when a lazy fetch found no stored summary on disk. */ missing?: boolean; error?: string }
 		| { t: "event"; task?: number; label: string; body: string; /** Quiet trailing metadata tags (e.g. share access / expiry). */ meta?: string[]; /** A note of pine's to the agent (`notify`): what it reports, never the owner's words. */ pine?: boolean; /** Arrived while another turn was running and steered into it. */ steered?: boolean; /** When the event arrived (ms). */ at?: number }
@@ -234,7 +239,6 @@ export type Item = Base &
 		| { t: "swarm"; swarm: SwarmInfo; full?: boolean }
 		| { t: "btw"; btwId: string; question: string; text: string; live: boolean; model?: string; error?: string; at: number }
 		| { t: "divider"; text: string }
-		| { t: "entry"; entry: TranscriptEntry }
 	);
 
 type Of<K extends Item["t"]> = Extract<Item, { t: K }>;
@@ -568,6 +572,12 @@ export class Tab extends Model {
 	held?: PineEvent[];
 
 	roots = new Set<number>();
+	/** Non-steered top-level owner reply tasks (`isOwnerQuestionReply`), matching daemon `ANSWERED_BY_MESSAGE`. */
+	ownerTurns = new Set<number>();
+	/** Steered owner reply tasks (`isOwnerQuestionReply`), by steered task id, with target turn and timestamp. */
+	steeredOwnerReplies = new Map<number, { into: number; at: number }>();
+	/** Individual questions explicitly answered or cancelled via API/Attention during this session, by turn task id -> `at` indices. */
+	settledQuestions = new Map<number, Set<number>>();
 	running = new Set<number>();
 	/** Running ambient room turns whose Working indicator stays hidden until they actually stream text or call a tool. */
 	silentRunning = new Set<number>();
@@ -686,6 +696,13 @@ export class Tab extends Model {
 	stashes: Stash[] = [];
 	inputs: string[] = [];
 	files = new Set<string>();
+	private lastHasDraft = false;
+	/** Notified when composer draft content changes; `flipped` is true only when `hasDraft` transitions false <-> true. */
+	onDraftChange?: (tab: Tab, flipped: boolean) => void;
+
+	syncDraftState(): void {
+		this.lastHasDraft = this.hasDraft;
+	}
 
 	touchDraft(): void {
 		if (this.preview) {
@@ -693,6 +710,11 @@ export class Tab extends Model {
 			this.touch();
 		}
 		this.draftModel.touch();
+		const now = this.hasDraft;
+		const flipped = now !== this.lastHasDraft;
+		this.lastHasDraft = now;
+		if (flipped) this.touch();
+		this.onDraftChange?.(this, flipped);
 	}
 
 	// the event log
@@ -749,6 +771,11 @@ export class Tab extends Model {
 
 	get drafted(): boolean {
 		return !!(this.draft.trim() || this.attachments.length || this.quotes.length || this.references.length || this.designRefs.length);
+	}
+
+	/** Whether this tab holds any unsent draft content (active composer input or stashed drafts). */
+	get hasDraft(): boolean {
+		return this.drafted || this.stashes.length > 0;
 	}
 
 	/** Add a referenced Design artboard chip to this tab's composer, rejecting duplicates and over-limit additions. */
@@ -861,7 +888,7 @@ export class Tab extends Model {
 
 	clear(): void {
 		this.items = [];
-		for (const live of [this.roots, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals, this.designTouchesByTask]) live.clear();
+		for (const live of [this.roots, this.ownerTurns, this.steeredOwnerReplies, this.settledQuestions, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals, this.designTouchesByTask]) live.clear();
 		this.awaiting = [];
 		this.work = this.said = this.lastThought = this.steps = this.folded = this.questionDraft = this.suggestedReply = undefined;
 		this.thinking = false;
@@ -966,11 +993,107 @@ const storedSideView = (): SideView => localJson("pine.sideView", {} as SideView
 
 const ENV_SIDEBARS_KEY = "pine.envSidebars";
 const MAX_ENV_SIDEBARS_BYTES = 12_000;
+const ENV_DRAFTS_KEY = "pine.envDrafts";
+const MAX_PERSISTED_DRAFTS_PER_ENV = 100;
+const MAX_PERSISTED_DRAFT_CHARS = 16_384;
 
 /** Per-environment sidebar configs kept in localStorage outside desktop Electron (`host ?? ""` -> `EnvSidebar`). */
 const storedEnvSidebars = (): Record<string, unknown> => localJson(ENV_SIDEBARS_KEY, {} as Record<string, unknown>, isPlainObject);
 
-type KeptDraft = { draft: string; attachments: Attachment[]; quotes: Quote[]; references?: SentReference[]; designRefs?: SentDesignChip[]; stashes?: Stash[] };
+type KeptDraft = { draft: string; attachments: Attachment[]; quotes: Quote[]; references?: SentReference[]; designRefs?: SentDesignChip[]; stashes?: Stash[]; at?: number };
+type StoredStash = { at: number; draft: string; quotes?: Quote[]; references?: SentReference[]; designRefs?: SentDesignChip[] };
+type StoredDraft = { draft: string; quotes?: Quote[]; references?: SentReference[]; designRefs?: SentDesignChip[]; stashes?: StoredStash[]; at: number };
+
+function hasDraftContent(d?: { draft?: string; attachments?: readonly unknown[]; quotes?: readonly unknown[]; references?: readonly unknown[]; designRefs?: readonly unknown[]; stashes?: readonly unknown[] }): boolean {
+	if (!d) return false;
+	return Boolean(d.draft?.trim() || d.attachments?.length || d.quotes?.length || d.references?.length || d.designRefs?.length || d.stashes?.length);
+}
+
+function trimDraftText(text: string): string {
+	return text.length > MAX_PERSISTED_DRAFT_CHARS ? text.slice(0, MAX_PERSISTED_DRAFT_CHARS) : text;
+}
+
+function serializeKeptDraft(d: KeptDraft, fallbackAt: number): StoredDraft | undefined {
+	const draft = trimDraftText(d.draft ?? "");
+	const quotes = d.quotes?.length ? d.quotes.map((q) => ({ ...q })) : undefined;
+	const references = d.references?.length ? d.references.map((r) => ({ ...r })) : undefined;
+	const designRefs = d.designRefs?.length ? d.designRefs.map((r) => ({ ...r })) : undefined;
+	const stashes: StoredStash[] = [];
+	for (const s of d.stashes ?? []) {
+		const sDraft = trimDraftText(s.draft ?? "");
+		const sQuotes = s.quotes?.length ? s.quotes.map((q) => ({ ...q })) : undefined;
+		const sRefs = s.references?.length ? s.references.map((r) => ({ ...r })) : undefined;
+		const sDesign = s.designRefs?.length ? s.designRefs.map((r) => ({ ...r })) : undefined;
+		if (sDraft.trim() || sQuotes?.length || sRefs?.length || sDesign?.length) {
+			stashes.push({
+				at: typeof s.at === "number" ? s.at : fallbackAt,
+				draft: sDraft,
+				...(sQuotes ? { quotes: sQuotes } : {}),
+				...(sRefs ? { references: sRefs } : {}),
+				...(sDesign ? { designRefs: sDesign } : {}),
+			});
+		}
+	}
+	if (!draft.trim() && !quotes?.length && !references?.length && !designRefs?.length && !stashes.length) return undefined;
+	return {
+		draft,
+		...(quotes ? { quotes } : {}),
+		...(references ? { references } : {}),
+		...(designRefs ? { designRefs } : {}),
+		...(stashes.length ? { stashes } : {}),
+		at: typeof d.at === "number" ? d.at : fallbackAt,
+	};
+}
+
+function hydrateStoredDrafts(): Map<string, Map<string, KeptDraft>> {
+	const out = new Map<string, Map<string, KeptDraft>>();
+	if (typeof localStorage === "undefined") return out;
+	const raw = localJson(ENV_DRAFTS_KEY, {} as Record<string, unknown>, isPlainObject);
+	for (const [env, entries] of Object.entries(raw)) {
+		if (!isPlainObject(entries)) continue;
+		const map = new Map<string, KeptDraft>();
+		for (const [key, value] of Object.entries(entries)) {
+			if (!key.includes(":") || !isPlainObject(value)) continue;
+			const draft = typeof value.draft === "string" ? value.draft : "";
+			const quotes = Array.isArray(value.quotes) ? (value.quotes.filter((q) => isPlainObject(q) && typeof q.text === "string") as Quote[]) : [];
+			const references = Array.isArray(value.references) ? (value.references.filter((r) => isPlainObject(r) && typeof r.agent === "string" && typeof r.session === "string") as SentReference[]) : [];
+			const designRefs = Array.isArray(value.designRefs) ? (value.designRefs.filter((r) => isPlainObject(r) && typeof r.file === "string") as SentDesignChip[]) : [];
+			const stashes: Stash[] = [];
+			if (Array.isArray(value.stashes)) {
+				for (const item of value.stashes) {
+					if (!isPlainObject(item)) continue;
+					const sDraft = typeof item.draft === "string" ? item.draft : "";
+					const sQuotes = Array.isArray(item.quotes) ? (item.quotes.filter((q) => isPlainObject(q) && typeof q.text === "string") as Quote[]) : [];
+					const sRefs = Array.isArray(item.references) ? (item.references.filter((r) => isPlainObject(r) && typeof r.agent === "string" && typeof r.session === "string") as SentReference[]) : [];
+					const sDesign = Array.isArray(item.designRefs) ? (item.designRefs.filter((r) => isPlainObject(r) && typeof r.file === "string") as SentDesignChip[]) : [];
+					if (sDraft.trim() || sQuotes.length || sRefs.length || sDesign.length) {
+						stashes.push({
+							id: ++stashIds,
+							at: typeof item.at === "number" ? item.at : Date.now(),
+							draft: sDraft,
+							attachments: [],
+							quotes: sQuotes,
+							references: sRefs,
+							designRefs: sDesign,
+						});
+					}
+				}
+			}
+			const kept: KeptDraft = {
+				draft,
+				attachments: [],
+				quotes,
+				...(references.length ? { references } : {}),
+				...(designRefs.length ? { designRefs } : {}),
+				...(stashes.length ? { stashes } : {}),
+				...(typeof value.at === "number" ? { at: value.at } : {}),
+			};
+			if (hasDraftContent(kept)) map.set(key, kept);
+		}
+		if (map.size) out.set(env, map);
+	}
+	return out;
+}
 
 /** The page of the web client and the mobile app, whose way to pine is often slow: it reads what is in front first, and the rest one after another. */
 const SPARING = typeof bridge.windowLayout !== "function";
@@ -1011,6 +1134,10 @@ export class Store extends Model {
 	toolCalls: ToolCallsMode = "standard";
 	/** Whether ghost follow-up reply suggestions are enabled (`defaults.replySuggestions`). */
 	replySuggestions = true;
+	/** Whether unnamed owner conversations are auto-titled (`defaults.chatTitles`). */
+	chatTitles = true;
+	/** Embedded Electron browser audio/mute state per conversation (`"agent:session"`), local pine only. */
+	browserAudio: BrowserAudioMap = {};
 	platform = "darwin";
 	/** Whether there is a "this computer" whose pine the app can use: not under a bridge that only reaches other machines (`AppState.local`). */
 	local = true;
@@ -1082,6 +1209,8 @@ export class Store extends Model {
 	guestDisplayName = "";
 	/** Live snapshot per redeemed remote share id, updated from P2P stream events. */
 	liveShareSnapshots = new Map<string, GuestShareSnapshot>();
+	/** Live A2A v1.0 tasks observed or triggered per remote share id (newest first). */
+	liveShareA2ATasks = new Map<string, A2ATask[]>();
 	/** Remote share ids currently connecting over WebRTC. */
 	liveShareConnecting = new Set<string>();
 	/** Temporary tab ids currently redeeming a pasted live share link over WebRTC. */
@@ -1108,6 +1237,9 @@ export class Store extends Model {
 	/** All skills known to the daemon, kept fresh for `/skill:` composer autocomplete. */
 	skills: Skill[] = [];
 	skillsLoaded = false;
+	/** Conversation-scoped skills (including `.agents/skills` and `.claude/skills` from an opened folder), keyed by `agent\0session\0folder`. */
+	private tabSkills = new Map<string, Skill[]>();
+	private skillsEpoch = 0;
 	tabs: Tab[] = [];
 	active?: Tab;
 	conversations = new Map<string, Conversation[]>();
@@ -1284,6 +1416,8 @@ export class Store extends Model {
 		return !window.matchMedia(ROOM).matches;
 	}
 	palette = false;
+	/** Whether the Quick Ask popup (`⌘J`) is open. */
+	quickAsk = false;
 	picker?: Picker;
 	confirmAsk?: { title: string; description: string; confirmLabel: string; confirmAction?: string; done: (ok: boolean) => void };
 	/** The form that publishes an event as the owner, while it is open. */
@@ -1305,8 +1439,11 @@ export class Store extends Model {
 	private badged = -1;
 	/** The tabs of last time are open (there may be none): until then the window shows that pine is starting. */
 	opened = false;
-	/** Unsent composer drafts and stashes, kept per environment (`host ?? ""`) then conversation key (`agent:session`). */
-	private drafts = new Map<string, Map<string, KeptDraft>>();
+	/** Unsent composer drafts and stashes, kept per environment (`host ?? ""`) then conversation key (`agent:session`) and persisted across restarts. */
+	private drafts = hydrateStoredDrafts();
+	/** Incremented whenever the set of drafted sessions changes, so memoized sidebar selectors stay O(1) while typing. */
+	private draftsV = 0;
+	private draftPersistTimer?: ReturnType<typeof setTimeout>;
 	private ephemeralMeta = new Map<string, { origin?: string; last: number; tasks: number }>();
 	private ephemeralOriginPending = new Set<string>();
 	/** Closed conversations cache history; open ones share a snapshot until the tab or its stream changes. */
@@ -1453,6 +1590,16 @@ export class Store extends Model {
 			this.stateRead = true;
 			if (initial.state.status === "error") this.stayInGate = true;
 		}
+		if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+			const flush = () => this.persistDraftsNow();
+			window.addEventListener("pagehide", flush);
+			window.addEventListener("beforeunload", flush);
+			if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+				document.addEventListener("visibilitychange", () => {
+					if (document.visibilityState === "hidden") flush();
+				});
+			}
+		}
 	}
 
 	private applyAppState(first: AppState): void {
@@ -1499,10 +1646,106 @@ export class Store extends Model {
 	private saveOpenDrafts(env = this.activeEnv ?? this.envKey()): void {
 		const kept = this.envDrafts(env);
 		for (const tab of this.tabs) {
-			if (tab.kind !== "chat") continue;
-			if (tab.drafted || tab.stashes.length) kept.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes });
+			if (tab.kind !== "chat" || tab.draftSetup) continue;
+			if (tab.hasDraft) kept.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes, at: Date.now() });
 			else kept.delete(tab.key);
 		}
+		this.draftsV++;
+		this.persistDraftsNow();
+	}
+
+	private attachDraftHook(tab: Tab): void {
+		tab.syncDraftState();
+		tab.onDraftChange = (_t, flipped) => {
+			this.schedulePersistDrafts();
+			if (flipped) {
+				this.draftsV++;
+				this.touch();
+			}
+		};
+	}
+
+	private schedulePersistDrafts(): void {
+		if (this.draftPersistTimer !== undefined) clearTimeout(this.draftPersistTimer);
+		this.draftPersistTimer = setTimeout(() => {
+			this.draftPersistTimer = undefined;
+			this.persistDraftsNow();
+		}, 350);
+	}
+
+	private persistDraftsNow(): void {
+		if (this.draftPersistTimer !== undefined) {
+			clearTimeout(this.draftPersistTimer);
+			this.draftPersistTimer = undefined;
+		}
+		if (typeof localStorage === "undefined") return;
+		const now = Date.now();
+		const activeEnv = this.activeEnv ?? this.envKey();
+		const out: Record<string, Record<string, StoredDraft>> = {};
+		const envKeys = new Set<string>([...this.drafts.keys(), activeEnv]);
+		for (const env of envKeys) {
+			const merged = new Map<string, KeptDraft>(this.drafts.get(env) ?? []);
+			if (env === activeEnv) {
+				for (const tab of this.tabs) {
+					if (tab.kind !== "chat" || tab.draftSetup) continue;
+					if (tab.hasDraft) {
+						merged.set(tab.key, {
+							draft: tab.draft,
+							attachments: tab.attachments,
+							quotes: tab.quotes,
+							references: tab.references,
+							designRefs: tab.designRefs,
+							stashes: tab.stashes,
+							at: merged.get(tab.key)?.at ?? now,
+						});
+					} else {
+						merged.delete(tab.key);
+					}
+				}
+			}
+			const list: Array<[string, StoredDraft]> = [];
+			for (const [key, kept] of merged) {
+				const serialized = serializeKeptDraft(kept, now);
+				if (serialized) list.push([key, serialized]);
+			}
+			if (!list.length) continue;
+			list.sort((a, b) => b[1].at - a[1].at);
+			if (list.length > MAX_PERSISTED_DRAFTS_PER_ENV) list.length = MAX_PERSISTED_DRAFTS_PER_ENV;
+			out[env] = Object.fromEntries(list);
+		}
+		try {
+			if (Object.keys(out).length) localStorage.setItem(ENV_DRAFTS_KEY, JSON.stringify(out));
+			else localStorage.removeItem(ENV_DRAFTS_KEY);
+		} catch {
+			// Quota exceeded or unavailable storage: keep drafts in memory for the current session.
+		}
+	}
+
+	/** Permanently clears any unsent draft or stashed drafts for `(agent, session)` across open tabs and persisted storage. */
+	discardDraft(agent: string, session: string): void {
+		const key = `${agent}:${session}`;
+		let changed = this.envDrafts().delete(key);
+		for (const tab of this.tabs) {
+			if (tab.kind !== "chat" || tab.agent !== agent || tab.session !== session) continue;
+			if (!tab.hasDraft) continue;
+			for (const file of tab.attachments) if (file.preview) URL.revokeObjectURL(file.preview);
+			for (const stash of tab.stashes) for (const file of stash.attachments) if (file.preview) URL.revokeObjectURL(file.preview);
+			tab.draft = "";
+			tab.attachments = [];
+			tab.quotes = [];
+			tab.references = [];
+			tab.designRefs = [];
+			tab.stashes = [];
+			tab.replying = undefined;
+			tab.syncDraftState();
+			tab.draftModel.touch();
+			changed = true;
+		}
+		if (!changed) return;
+		this.draftsV++;
+		this.persistDraftsNow();
+		PREVIEWS.touch();
+		this.touch();
 	}
 
 	private savedZoneViews(): Record<string, ZoneViewSaved> | undefined {
@@ -1876,6 +2119,7 @@ export class Store extends Model {
 			this.touch();
 		});
 		bridge.onTabGone?.((key: string) => this.tabGone(String(key)));
+		bridge.onBrowserAudio?.((next: BrowserAudioMap) => this.applyBrowserAudio(next));
 		bridge.onComputerFloat?.((active: boolean) => {
 			const next = active === true;
 			if (this.computerFloating !== next) {
@@ -1943,12 +2187,14 @@ export class Store extends Model {
 			});
 		}
 		this.applyAppState(first);
-		// A pairing link the app was opened with (the mobile app's): asked about here, never paired with by itself.
-		if (this.canPair)
-			bridge.onPairLink?.((link: string) => {
-				const why = this.askToPair(link);
-				if (why) this.flash(why, "bad", 8000);
-			});
+		// A link the app was opened with (mobile App Link or custom pine:// scheme): conversation links open directly, pairing links ask first.
+		bridge.onPairLink?.((link: string) => {
+			const conv = parseReferenceUrl(link);
+			if (conv) return void this.openConversationLink(conv);
+			if (!this.canPair) return;
+			const why = this.askToPair(link);
+			if (why) this.flash(why, "bad", 8000);
+		});
 		// Content shared from another app on mobile: staged into the composer after picking a target, never sent automatically.
 		bridge.onShare?.((share) => this.receiveShare(share));
 		// Tapping a delivered mobile push notification switches machine (if needed) and opens the conversation.
@@ -2013,6 +2259,25 @@ export class Store extends Model {
 		void this.showInBrowser(tab, url);
 	}
 
+	/**
+	 * Opens a validated workspace-relative file link from an owner chat answer in the
+	 * conversation's side-panel Files view, bringing the conversation and CodePanel into view.
+	 */
+	openCodeFile(agent: string, session: string | undefined, file: string): void {
+		const clean = safeLocalFilePath(file);
+		const tab = clean ? this.answerTab(agent, session) : undefined;
+		if (!tab || !clean) return;
+		if (this.active !== tab) this.activate(tab);
+		else if (this.designFullscreen) this.setDesignFullscreen(false);
+		this.pendingCodeViews.delete(tab.key);
+		this.setCodeFile(tab.key, clean);
+		tab.codeTick++;
+		tab.touch();
+		this.setCodeView("files");
+		if (!this.shown("code")) this.open("code");
+		this.touch();
+	}
+
 	/** The open tab of an answer's conversation, if there is one. */
 	answerTab(agent: string, session: string | undefined): Tab | undefined {
 		return session === undefined ? undefined : this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
@@ -2054,7 +2319,12 @@ export class Store extends Model {
 		for (const key of [...this.codeFiles.keys()]) if (key.startsWith(`${id}:`)) this.codeFiles.delete(key);
 		for (const key of [...this.scrolls.keys()]) if (key.startsWith(`chat:${id}:`) || key.startsWith(`file:${id}:`)) this.scrolls.delete(key);
 		const drafts = this.envDrafts();
-		for (const key of [...drafts.keys()]) if (key.startsWith(`${id}:`)) drafts.delete(key);
+		let draftRemoved = false;
+		for (const key of [...drafts.keys()]) if (key.startsWith(`${id}:`)) ((drafts.delete(key)), (draftRemoved = true));
+		if (draftRemoved) {
+			this.draftsV++;
+			this.persistDraftsNow();
+		}
 		this.sectionColors.delete(agentSectionKey(id));
 		this.scope = this.scope.filter((x) => x !== id);
 		this.dropAgentViews((agent) => agent === id);
@@ -2085,6 +2355,8 @@ export class Store extends Model {
 				map.set(moved(key), value);
 			}
 		}
+		this.draftsV++;
+		this.persistDraftsNow();
 		for (const key of [...this.titledTabs]) {
 			const nextKey = moved(key);
 			if (nextKey === key) continue;
@@ -2351,7 +2623,56 @@ export class Store extends Model {
 		// A reason the agents did not load is wiped only by a new attempt or another pine: never left in place of one, never wiped without one.
 		if (again || moved) this.loadError = undefined;
 		this.touch();
+		if (s.status === "ready" && !s.host) this.refreshBrowserAudio();
+		else if (s.host && Object.keys(this.browserAudio).length) {
+			this.browserAudio = {};
+			BROWSER_AUDIO.touch();
+		}
 		if (again) await this.load();
+	}
+
+	/** Embedded browser audio/mute summary for one conversation, or undefined when silent & unmuted (or remote). */
+	browserAudioOf(agent: string, session: string): BrowserRoomAudio | undefined {
+		if (this.service.host || !agent || !session) return undefined;
+		return this.browserAudio[conversationKey(agent, session)];
+	}
+
+	/** Embedded browser audio/mute summary for a specific room key (e.g. `BrowserState.room`). */
+	browserRoomAudio(room: string | undefined): BrowserRoomAudio | undefined {
+		if (this.service.host || !room) return undefined;
+		return this.browserAudio[room];
+	}
+
+	/** Mute or unmute a conversation's embedded browser (all tabs when `index` is omitted, or one tab). */
+	async setBrowserMuted(room: string, muted: boolean, index?: number): Promise<void> {
+		if (this.service.host || !room || typeof bridge.browserMute !== "function") return;
+		const next = await bridge.browserMute(room, muted, index).catch(() => undefined);
+		if (next) this.applyBrowserAudio(next);
+	}
+
+	/** Toggle mute for a conversation's embedded browser: mutes if any tab is audible, otherwise unmutes. */
+	toggleConversationBrowserMute(agent: string, session: string): void {
+		const audio = this.browserAudioOf(agent, session);
+		if (!audio) return;
+		void this.setBrowserMuted(conversationKey(agent, session), audio.audible);
+	}
+
+	private applyBrowserAudio(next: BrowserAudioMap): void {
+		this.browserAudio = this.service.host ? {} : next;
+		BROWSER_AUDIO.touch();
+	}
+
+	private refreshBrowserAudio(): void {
+		if (this.service.host || typeof bridge.browserAudio !== "function") {
+			if (Object.keys(this.browserAudio).length) {
+				this.browserAudio = {};
+				BROWSER_AUDIO.touch();
+			}
+			return;
+		}
+		void bridge.browserAudio().then((next) => {
+			if (!this.service.host) this.applyBrowserAudio(next);
+		}).catch(() => {});
 	}
 
 	/**
@@ -2425,6 +2746,7 @@ export class Store extends Model {
 	}
 
 	private pendingNotificationTap?: NotificationTap;
+	private pendingConversationLink?: { agent: string; session: string };
 	private pendingAssistUntil = 0;
 
 	/**
@@ -2436,6 +2758,7 @@ export class Store extends Model {
 		if (this.sheet) this.sheet = undefined;
 		if (this.attentionOpen) this.attentionOpen = false;
 		if (this.palette) this.palette = false;
+		if (this.quickAsk) this.quickAsk = false;
 		if (this.active?.kind !== "chat") {
 			const existing = this.tabs.find((t) => t.kind === "chat");
 			if (existing) this.activate(existing);
@@ -2488,6 +2811,40 @@ export class Store extends Model {
 			return;
 		}
 		this.openNotificationTarget(tap);
+	}
+
+	/** Opens a conversation requested by a deep link (`pine://conversation/...` or `#conversation=...`). */
+	async openConversationLink(ref: { agent: string; session: string }): Promise<void> {
+		if (this.service.status !== "ready") {
+			this.pendingConversationLink = ref;
+			return;
+		}
+		if (!this.agent(ref.agent)) {
+			const agents = await this.askAgents().catch(() => this.agents);
+			this.agents = agents;
+		}
+		const where = this.remote ?? `this ${computerWord(this.platform)}`;
+		if (!this.agent(ref.agent)) {
+			this.flash(`There is no agent called ${ref.agent} on ${where}.`, "warn", 6000);
+			return;
+		}
+		const hasNow = () =>
+			ref.session === "main" ||
+			Boolean(this.convOf(ref.agent, ref.session)) ||
+			this.tabs.some((t) => t.kind === "chat" && t.agent === ref.agent && t.session === ref.session);
+		if (!hasNow()) await this.refreshOneAgent(ref.agent);
+		if (!hasNow()) {
+			this.flash(`Conversation ${ref.agent}/${ref.session} was not found on ${where}.`, "warn", 6000);
+			return;
+		}
+		await this.openTab(ref.agent, ref.session, true);
+	}
+
+	private flushPendingConversationLink(): void {
+		const ref = this.pendingConversationLink;
+		if (!ref || this.service.status !== "ready") return;
+		this.pendingConversationLink = undefined;
+		void this.openConversationLink(ref);
 	}
 
 	private flushPendingNotificationTap(): void {
@@ -2689,6 +3046,8 @@ export class Store extends Model {
 		const prefs = await this.attempt(() => (options ? bridge.forgetHost(host, options) : bridge.forgetHost(host)));
 		if (prefs) {
 			this.drafts.delete(host);
+			this.draftsV++;
+			this.persistDraftsNow();
 			this.envSidebars.delete(host);
 			if (typeof bridge.windowLayout !== "function") this.persistEnvSidebars();
 			this.prefs = prefs;
@@ -2795,6 +3154,8 @@ export class Store extends Model {
 		this.ownRemoves.clear();
 		this.skills = [];
 		this.skillsLoaded = false;
+		this.tabSkills.clear();
+		this.skillsEpoch++;
 		if (this.unread.id) toast.close(this.unread.id);
 		this.unread = {};
 		this.endNoModelNotice();
@@ -2811,6 +3172,10 @@ export class Store extends Model {
 		this.catchUpAgain.clear();
 		this.toRead.clear();
 		this.machinesChosen = undefined;
+		if (Object.keys(this.browserAudio).length) {
+			this.browserAudio = {};
+			BROWSER_AUDIO.touch();
+		}
 		this.agents = [];
 		this.peersStatus = undefined;
 		this.peerAgents = [];
@@ -3310,9 +3675,12 @@ export class Store extends Model {
 		const mode = now === "compact" || now === "extended" ? now : "standard";
 		const replyNow = list.find((s) => s.key === "defaults.replySuggestions")?.now;
 		const replySuggestions = replyNow !== "false";
-		if (mode === this.toolCalls && replySuggestions === this.replySuggestions) return;
+		const titlesNow = list.find((s) => s.key === "defaults.chatTitles")?.now;
+		const chatTitles = titlesNow !== "false" && titlesNow !== "off";
+		if (mode === this.toolCalls && replySuggestions === this.replySuggestions && chatTitles === this.chatTitles) return;
 		this.toolCalls = mode;
 		this.replySuggestions = replySuggestions;
+		this.chatTitles = chatTitles;
 		this.touch();
 	}
 
@@ -3798,6 +4166,32 @@ export class Store extends Model {
 
 	remoteShareOf(id: string): RemoteShareSummary | undefined {
 		return this.remoteShares.find((r) => r.id === id);
+	}
+
+	liveShareA2ATasksOf(id: string): A2ATask[] {
+		return this.liveShareA2ATasks.get(id) ?? [];
+	}
+
+	upsertLiveShareA2ATask(shareId: string, task: A2ATask): void {
+		const list = [...(this.liveShareA2ATasks.get(shareId) ?? [])];
+		const idx = list.findIndex((t) => t.id === task.id);
+		if (idx >= 0) {
+			const prev = list[idx];
+			list[idx] = {
+				...prev,
+				...task,
+				artifacts: task.artifacts?.length ? task.artifacts : prev.artifacts,
+				history: task.history?.length ? task.history : prev.history,
+				metadata: { ...prev.metadata, ...task.metadata },
+			};
+		} else {
+			list.unshift(task);
+			if (list.length > 25) list.length = 25;
+		}
+		this.liveShareA2ATasks.set(shareId, list);
+		const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === shareId);
+		if (open) open.touch();
+		this.touch();
 	}
 
 	private ensureRoomPresence(key: string) {
@@ -4711,6 +5105,7 @@ export class Store extends Model {
 	/** Filter match counts scoped to the conversations inside a single zone (`"pinned"`, `"archive"`, or custom zone id). */
 	zoneFilterCounts(id: string): Partial<Record<Filter, number>> {
 		const standing = this.entryStandings();
+		const hasDraft = this.entryDrafts();
 		const q = this.searchQuery.trim().toLowerCase();
 		const matches = this.conversationMatcher(q);
 		const raw = this.zoneRawEntries(id).filter((e) => matches(e.agent, e.c));
@@ -4720,7 +5115,7 @@ export class Store extends Model {
 			out[f] = raw.filter((e) => {
 				const folder = e.c.worktree?.repo ?? e.c.folder;
 				const pinned = id === "pinned" || e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
-				return passes([f], pinned, standing(e));
+				return passes([f], pinned, standing(e), hasDraft(e));
 			}).length;
 		}
 		return out;
@@ -4761,8 +5156,10 @@ export class Store extends Model {
 		queuedSize: number;
 		subtasksSize: number;
 		backgroundsV: number;
+		draftsV: number;
 		standingBySession?: Map<string, Standing>;
 		standingByAgent?: Map<string, Standing>;
+		draftSessions?: Set<string>;
 		allEntries?: Entry[];
 		scopedEntries?: Entry[];
 		pinnedEntries?: Entry[];
@@ -4799,6 +5196,7 @@ export class Store extends Model {
 			m.queuedSize === this.queued.size &&
 			m.subtasksSize === this.subtasks.size &&
 			m.backgroundsV === this.backgroundsV &&
+			m.draftsV === this.draftsV &&
 			m.convRefs.every(([id, ref, len]) => {
 				const cur = this.conversations.get(id);
 				return cur === ref && cur.length === len;
@@ -4823,18 +5221,20 @@ export class Store extends Model {
 			queuedSize: this.queued.size,
 			subtasksSize: this.subtasks.size,
 			backgroundsV: this.backgroundsV,
+			draftsV: this.draftsV,
 		};
 		this.sideMemo = next;
 		return next;
 	}
 
-	private standingMaps(m = this.sideState()): { bySession: Map<string, Standing>; byAgent: Map<string, Standing> } {
-		if (m.standingBySession && m.standingByAgent) return { bySession: m.standingBySession, byAgent: m.standingByAgent };
+	private standingMaps(m = this.sideState()): { bySession: Map<string, Standing>; byAgent: Map<string, Standing>; draftSessions: Set<string> } {
+		if (m.standingBySession && m.standingByAgent && m.draftSessions) return { bySession: m.standingBySession, byAgent: m.standingByAgent, draftSessions: m.draftSessions };
 		const bySession = new Map<string, Standing>();
 		const byAgent = new Map<string, Standing>();
-		// Within a single conversation, active work always supersedes an earlier unread or failed mark:
-		// a green "done" dot must never appear on a conversation that is still running.
-		const sessionWeight: Record<Standing, number> = { waits: 5, working: 4, queued: 3, failed: 2, unread: 1 };
+		const draftSessions = new Set<string>();
+		// Within a single conversation, active work always supersedes an earlier unread or failed mark,
+		// and an unsent draft sits below all live agent states while remaining independently tracked in `draftSessions`.
+		const sessionWeight: Record<Standing, number> = { waits: 6, working: 5, queued: 4, failed: 3, unread: 2, draft: 1 };
 		const raiseSession = (key: string, s: Standing) => {
 			const prev = bySession.get(key);
 			if (!prev || sessionWeight[s] > sessionWeight[prev]) bySession.set(key, s);
@@ -4869,6 +5269,7 @@ export class Store extends Model {
 		for (const c of this.peerChats) {
 			if (c.running) raiseSession(`${c.target}:${c.session}`, "working");
 		}
+		const openChatKeys = new Set<string>();
 		for (const t of this.tabs) {
 			if (t.kind === "peer-chat") {
 				const key = `${t.agent}:${t.session}`;
@@ -4878,6 +5279,7 @@ export class Store extends Model {
 			}
 			if (t.kind !== "chat") continue;
 			const key = `${t.agent}:${t.session}`;
+			openChatKeys.add(key);
 			if (this.openQuestions(t)) raiseSession(key, "waits");
 			for (const item of t.approvals.values()) {
 				const a = item.req.agent;
@@ -4888,6 +5290,22 @@ export class Store extends Model {
 			if (t.isQueued) raiseSession(key, "queued");
 			if (!t.busy && !t.isQueued && (t.goal?.status === "active" || t.swarm?.status === "active")) raiseSession(key, "working");
 			if (t.unread) raiseSession(key, "unread");
+			if (t.hasDraft) {
+				draftSessions.add(key);
+				raiseSession(key, "draft");
+			}
+		}
+		for (const [key, kept] of this.envDrafts()) {
+			if (openChatKeys.has(key) || !hasDraftContent(kept)) continue;
+			const sep = key.indexOf(":");
+			if (sep <= 0) continue;
+			const agent = key.slice(0, sep);
+			const session = key.slice(sep + 1);
+			if (!this.agent(agent)) continue;
+			const convs = this.conversations.get(agent);
+			if (convs && session !== "main" && !convs.some((c) => c.session === session)) continue;
+			draftSessions.add(key);
+			raiseSession(key, "draft");
 		}
 		for (const [key, s] of bySession) {
 			const sep = key.indexOf(":");
@@ -4895,7 +5313,8 @@ export class Store extends Model {
 		}
 		m.standingBySession = bySession;
 		m.standingByAgent = byAgent;
-		return { bySession, byAgent };
+		m.draftSessions = draftSessions;
+		return { bySession, byAgent, draftSessions };
 	}
 
 	allEntries(): Entry[] {
@@ -5233,12 +5652,14 @@ export class Store extends Model {
 			const m = this.sideState();
 			if (m.allFilterCounts) return m.allFilterCounts;
 			const standing = this.entryStandings();
-			const out = { unread: 0, working: 0, pinned: 0 };
+			const hasDraft = this.entryDrafts();
+			const out = { unread: 0, working: 0, drafts: 0, pinned: 0 };
 			const singles = FILTERS.all.map((f) => [f] as const);
 			for (const e of this.scopedEntries()) {
 				if (!this.showEphemeral && isEphemeral(e.c) && !isPinned(e.c) && !this.zoneOf(e.agent, e.c.session, m) && !this.isArchived(e.agent, e.c.session)) continue;
 				const state = standing(e);
-				for (const filter of singles) if (passes(filter, e.c.pinned, state)) out[filter[0]]++;
+				const drafted = hasDraft(e);
+				for (const filter of singles) if (passes(filter, e.c.pinned, state, drafted)) out[filter[0]]++;
 			}
 			return (m.allFilterCounts = out);
 		}
@@ -5261,18 +5682,24 @@ export class Store extends Model {
 
 	/** Full status counts across every active conversation (or a filtered subset `sessions`) for one agent. */
 	agentTileStatus(agent: string, sessions?: string[], m = this.sideState()): TileStatus {
-		const { bySession } = this.standingMaps(m);
+		const { bySession, draftSessions } = this.standingMaps(m);
 		const out: TileStatus = { ...EMPTY_TILE_STATUS };
 		if (sessions) {
 			for (const session of sessions) {
-				const st = bySession.get(conversationKey(agent, session));
-				if (st) out[st]++;
+				const key = conversationKey(agent, session);
+				const st = bySession.get(key);
+				if (st && st !== "draft") out[st]++;
+				if (draftSessions.has(key)) out.draft++;
 			}
 			return out;
 		}
 		for (const [key, st] of bySession) {
 			const sep = key.indexOf(":");
-			if (sep > 0 && key.slice(0, sep) === agent) out[st]++;
+			if (sep > 0 && key.slice(0, sep) === agent && st !== "draft") out[st]++;
+		}
+		for (const key of draftSessions) {
+			const sep = key.indexOf(":");
+			if (sep > 0 && key.slice(0, sep) === agent) out.draft++;
 		}
 		for (const t of this.tabs) {
 			if (t.kind !== "chat" || t.agent === agent) continue;
@@ -5285,11 +5712,13 @@ export class Store extends Model {
 
 	/** Full status counts across a concrete list of sidebar entries (e.g. an agent group inside a folder or zone). */
 	entriesTileStatus(entries: Entry[]): TileStatus {
-		const { bySession } = this.standingMaps();
+		const { bySession, draftSessions } = this.standingMaps();
 		const out: TileStatus = { ...EMPTY_TILE_STATUS };
 		for (const e of entries) {
-			const st = bySession.get(conversationKey(e.agent, e.c.session));
-			if (st) out[st]++;
+			const key = conversationKey(e.agent, e.c.session);
+			const st = bySession.get(key);
+			if (st && st !== "draft") out[st]++;
+			if (draftSessions.has(key)) out.draft++;
 		}
 		return out;
 	}
@@ -5370,6 +5799,17 @@ export class Store extends Model {
 	private entryStandings(): (e: Entry) => Standing | undefined {
 		const { bySession } = this.standingMaps();
 		return (e) => bySession.get(conversationKey(e.agent, e.c.session));
+	}
+
+	/** Check the sidebar snapshot once per list for orthogonal unsent draft membership. */
+	private entryDrafts(): (e: Entry) => boolean {
+		const { draftSessions } = this.standingMaps();
+		return (e) => draftSessions.has(conversationKey(e.agent, e.c.session));
+	}
+
+	/** Whether `(agent, session)` currently holds an unsent draft (open tab or persisted closed-tab draft). */
+	hasDraft(agent: string, session: string, m = this.sideState()): boolean {
+		return this.standingMaps(m).draftSessions.has(conversationKey(agent, session));
 	}
 
 	/** What a list of lens entries calls for: the weightiest standing among them. */
@@ -5472,8 +5912,8 @@ export class Store extends Model {
 		// gets a row so expanding the agent always reveals whatever raised the collapsed agent's badge.
 		const prefix = `${id}:`;
 		const { bySession } = this.standingMaps(memo);
-		for (const key of bySession.keys()) {
-			if (!key.startsWith(prefix)) continue;
+		for (const [key, st] of bySession) {
+			if (st === "draft" || !key.startsWith(prefix)) continue;
 			const session = key.slice(prefix.length);
 			if (rows.has(session)) continue;
 			const eph = session.startsWith("_t") ? this.ephemeralMeta.get(key) : undefined;
@@ -5548,11 +5988,12 @@ export class Store extends Model {
 			return (this.showEphemeral || !isEphemeral(c)) && !(pinnedOnly && isPinned(c)) && !hiddenZones.has(`${id}:${c.session}`);
 		});
 		const filters = this.lensView("all").filters;
-		const { bySession } = this.standingMaps(m);
+		const { bySession, draftSessions } = this.standingMaps(m);
 		const standing = (c: Conversation) => bySession.get(conversationKey(id, c.session));
+		const hasDraft = (c: Conversation) => draftSessions.has(conversationKey(id, c.session));
 		const q = this.searchQuery.trim().toLowerCase();
 		const matches = this.conversationMatcher(q);
-		const keep = filters.length || q ? (c: Conversation) => passes(filters, c.pinned, standing(c)) && matches(id, c) : undefined;
+		const keep = filters.length || q ? (c: Conversation) => passes(filters, c.pinned, standing(c), hasDraft(c)) && matches(id, c) : undefined;
 		const body = agentBody(rows, (session) => this.titleOf(id, session), keep, this.sort(), standing);
 		m.agentBodies.set(id, body);
 		return body;
@@ -5565,6 +6006,7 @@ export class Store extends Model {
 			const filters = this.lensView("all").filters;
 			const byFolder = levels.includes("folder");
 			const standing = this.entryStandings();
+			const hasDraft = this.entryDrafts();
 			const q = this.searchQuery.trim().toLowerCase();
 			const matches = this.conversationMatcher(q);
 			const hiddenZones = this.hiddenByZoneKeys();
@@ -5575,7 +6017,7 @@ export class Store extends Model {
 				if (hiddenZones.has(`${e.agent}:${e.c.session}`)) return false;
 				const folder = e.c.worktree?.repo ?? e.c.folder;
 				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
-				return (!filters.length || passes(filters, pinned, standing(e))) && matches(e.agent, e.c);
+				return (!filters.length || passes(filters, pinned, standing(e), hasDraft(e))) && matches(e.agent, e.c);
 			});
 			return conversationTree(levels, entries, {
 				now: ts,
@@ -5613,8 +6055,9 @@ export class Store extends Model {
 		const filters = this.zoneFilters("pinned");
 		const sort = this.zoneSort("pinned");
 		const standing = this.entryStandings();
+		const hasDraft = this.entryDrafts();
 		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
-		m.pinnedEntries = this.scopedEntries().filter((e) => isPinned(e.c) && passes(filters, true, standing(e)) && matches(e.agent, e.c)).sort(this.entryOrder(standing, sort));
+		m.pinnedEntries = this.scopedEntries().filter((e) => isPinned(e.c) && passes(filters, true, standing(e), hasDraft(e)) && matches(e.agent, e.c)).sort(this.entryOrder(standing, sort));
 		return m.pinnedEntries;
 	}
 
@@ -5633,13 +6076,14 @@ export class Store extends Model {
 		const sort = this.zoneSort(zoneId);
 		const byFolder = this.zoneGroupBys(zoneId).includes("folder");
 		const standing = this.entryStandings();
+		const hasDraft = this.entryDrafts();
 		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
 		const list = this.scopedEntries()
 			.filter((e) => {
 				if (this.zoneOf(e.agent, e.c.session, m) !== zoneId) return false;
 				const folder = e.c.worktree?.repo ?? e.c.folder;
 				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
-				return passes(filters, pinned, standing(e)) && matches(e.agent, e.c);
+				return passes(filters, pinned, standing(e), hasDraft(e)) && matches(e.agent, e.c);
 			})
 			.sort(this.entryOrder(standing, sort));
 		m.zoneEntries.set(zoneId, list);
@@ -5655,13 +6099,14 @@ export class Store extends Model {
 		const sort = this.zoneSort("archive");
 		const byFolder = this.zoneGroupBys("archive").includes("folder");
 		const standing = this.entryStandings();
+		const hasDraft = this.entryDrafts();
 		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
 		m.archiveEntries = this.scopedEntries()
 			.filter((e) => {
 				if (!this.archived.has(`${e.agent}:${e.c.session}`)) return false;
 				const folder = e.c.worktree?.repo ?? e.c.folder;
 				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
-				return passes(filters, pinned, standing(e)) && matches(e.agent, e.c);
+				return passes(filters, pinned, standing(e), hasDraft(e)) && matches(e.agent, e.c);
 			})
 			.sort(this.entryOrder(standing, sort));
 		return m.archiveEntries;
@@ -5752,7 +6197,7 @@ export class Store extends Model {
 			const q = this.searchQuery.trim().toLowerCase();
 			const matches = this.conversationMatcher(q);
 			const entries = q ? this.scopedEntries().filter((e) => matches(e.agent, e.c)) : this.scopedEntries();
-			m.folderView = folderView(entries, { filters: this.lensView("all").filters, standing: this.entryStandings(), pins: this.lensPins, sort: this.sort(), titleOf: (e) => this.titleOf(e.agent, e.c.session), nameOf: (folder) => this.projectName(folder) });
+			m.folderView = folderView(entries, { filters: this.lensView("all").filters, standing: this.entryStandings(), hasDraft: this.entryDrafts(), pins: this.lensPins, sort: this.sort(), titleOf: (e) => this.titleOf(e.agent, e.c.session), nameOf: (folder) => this.projectName(folder) });
 		}
 		return m.folderView;
 	}
@@ -5762,6 +6207,7 @@ export class Store extends Model {
 		if (this.showEphemeral) return false;
 		const filters = this.lensView("all").filters;
 		const standing = this.entryStandings();
+		const hasDraft = this.entryDrafts();
 		const q = this.searchQuery.trim().toLowerCase();
 		const matches = this.conversationMatcher(q);
 		const hiddenZones = this.hiddenByZoneKeys();
@@ -5770,7 +6216,7 @@ export class Store extends Model {
 			if (!isEphemeral(e.c)) return false;
 			if (pinnedOnly && isPinned(e.c)) return false;
 			if (hiddenZones.has(`${e.agent}:${e.c.session}`)) return false;
-			return (!filters.length || passes(filters, e.c.pinned, standing(e))) && matches(e.agent, e.c);
+			return (!filters.length || passes(filters, e.c.pinned, standing(e), hasDraft(e))) && matches(e.agent, e.c);
 		});
 	}
 
@@ -5913,7 +6359,8 @@ export class Store extends Model {
 	calling(agent: string): { agent: string; session: string; standing: Standing } | undefined {
 		const sessions = new Set<string>();
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === agent) sessions.add(t.session);
-		for (const key of [...this.busy.keys(), ...this.backgrounds.keys(), ...this.queued.keys(), ...this.ended.keys()]) if (key.startsWith(`${agent}:`)) sessions.add(key.slice(agent.length + 1));
+		const { draftSessions } = this.standingMaps();
+		for (const key of [...this.busy.keys(), ...this.backgrounds.keys(), ...this.queued.keys(), ...this.ended.keys(), ...draftSessions]) if (key.startsWith(`${agent}:`)) sessions.add(key.slice(agent.length + 1));
 		for (const sub of this.subtasks.values()) if (sub.origin.agent === agent) sessions.add(sub.origin.session);
 		let most: { agent: string; session: string; standing: Standing } | undefined;
 		for (const session of sessions) {
@@ -6227,9 +6674,32 @@ export class Store extends Model {
 	/** The toast about skill files pine cannot read: its id while shown, and which files it was said for. */
 	private unread: { id?: string; said?: string } = {};
 
+	/** Cache key for conversation-scoped skills (changes whenever agent, session, or opened folder changes). */
+	private skillKey(tab: Pick<Tab, "agent" | "session" | "folder">): string {
+		return `${tab.agent}\0${tab.session}\0${tab.folder ?? ""}`;
+	}
+
+	/** Skills list backing `/skill:` autocomplete and ghost hints for one tab (falls back to base `this.skills` until folder skills load). */
+	skillsListFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder">): Skill[] {
+		if (tab.kind !== "chat") return [];
+		return this.tabSkills.get(this.skillKey(tab)) ?? this.skills;
+	}
+
+	/** Whether autocomplete already holds the up-to-date skills list for this tab (including project skills when a folder is open). */
+	hasSkillsFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder">): boolean {
+		if (tab.kind !== "chat") return true;
+		if (this.tabSkills.has(this.skillKey(tab))) return true;
+		return !tab.folder && this.skillsLoaded;
+	}
+
 	/** Reads the skills again where they were read. The page of a phone or a browser waits for the first `/skill:` (Composer.tsx): the list is long, and few conversations need it. */
 	private async skillsChanged(): Promise<void> {
-		if (!SPARING || this.skillsLoaded) await this.refreshSkills();
+		this.skillsEpoch++;
+		this.tabSkills.clear();
+		if (!SPARING || this.skillsLoaded) {
+			await this.refreshSkills();
+			if (this.active?.kind === "chat" && this.active.folder) void this.refreshSkillsFor(this.active);
+		}
 	}
 
 	/** Fetch the daemon's skills so `/skill:` autocomplete has them without waiting on a keystroke. */
@@ -6239,6 +6709,24 @@ export class Store extends Model {
 		if (!list || !current()) return this.skills;
 		this.skills = list;
 		this.skillsLoaded = true;
+		this.touch();
+		return list;
+	}
+
+	/** Fetch active skills for one conversation (including project `.agents/skills` and `.claude/skills` when a folder is open). */
+	async refreshSkillsFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder" | "draftSetup">): Promise<Skill[]> {
+		if (tab.kind !== "chat") return [];
+		if (!tab.folder) return this.refreshSkills();
+		const key = this.skillKey(tab);
+		const epoch = this.skillsEpoch;
+		const current = this.beginRefresh(`skills:${key}`);
+		const list = await api.skillsFor(tab.agent, tab.session, tab.draftSetup ? tab.folder : undefined).catch(() => undefined);
+		if (!list || !current() || epoch !== this.skillsEpoch) return this.tabSkills.get(key) ?? this.skills;
+		if (this.tabSkills.size >= 50 && !this.tabSkills.has(key)) {
+			const oldest = this.tabSkills.keys().next().value;
+			if (oldest !== undefined) this.tabSkills.delete(oldest);
+		}
+		this.tabSkills.set(key, list);
 		this.touch();
 		return list;
 	}
@@ -6611,6 +7099,7 @@ export class Store extends Model {
 			if (this.remoteShareOf(shareId)) this.revealLiveShare(shareId, true);
 		}
 		if (tab.kind === "chat" || tab.kind === "peer-chat") ((this.chatLast = tab), this.ended.delete(`${tab.agent}:${tab.session}`));
+		else if (tab.kind === "live-share") this.chatLast = tab;
 		this.placeNoModelNotice(tab);
 		this.closeAttentionToastsForTab(tab);
 		this.place(tab);
@@ -6645,6 +7134,7 @@ export class Store extends Model {
 			void this.pollPrograms();
 			void this.refreshBoards(tab);
 			void this.refreshDesign(tab);
+			if (tab.folder && !SPARING) void this.refreshSkillsFor(tab);
 		}
 		if (tab.kind === "peer-chat" && !options?.skipLiveFetch && !tab.busy && !tab.peerPendingSend) {
 			tab.staleAfterReconnect = false;
@@ -7218,9 +7708,27 @@ export class Store extends Model {
 		if (this.codeView === view && !changedRange) return;
 		this.codeView = view;
 		if (view === "running" && this.shown("code")) void this.pollPrograms();
-		if (view === "design" && this.shown("code") && this.codeTab && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+		if (view === "design" && this.shown("code") && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
 		this.saveTabs();
 		this.touch();
+	}
+
+	/** Opens the side panel directly on the Participants tab. */
+	openParticipants(): void {
+		if (!this.codeTab) return;
+		this.setCodeView("participants");
+		if (!this.shown("code")) this.open("code");
+	}
+
+	/** Toggles the side panel on the Participants tab. */
+	toggleParticipants(): void {
+		if (!this.codeTab) return;
+		if (this.shown("code") && this.codeView === "participants") {
+			this.close("code");
+			return;
+		}
+		this.setCodeView("participants");
+		if (!this.shown("code")) this.open("code");
 	}
 
 	/** Expands or restores the Design canvas to fill the entire window without remounting its frames. */
@@ -7549,8 +8057,8 @@ export class Store extends Model {
 	/** The conversation the side panel shows: the one last in front, else one that is in front of a group, else any. */
 	get codeTab(): Tab | undefined {
 		if (this.chatLast && this.tabs.includes(this.chatLast)) return this.chatLast;
-		const fronts = dock.groupsOf(this.dock).map((g) => this.tabOf(g.front)).filter((t) => t?.kind === "chat" || t?.kind === "peer-chat");
-		return fronts[0] ?? this.tabs.find((t) => t.kind === "chat" || t.kind === "peer-chat");
+		const fronts = dock.groupsOf(this.dock).map((g) => this.tabOf(g.front)).filter((t) => t?.kind === "chat" || t?.kind === "peer-chat" || t?.kind === "live-share");
+		return fronts[0] ?? this.tabs.find((t) => t.kind === "chat" || t.kind === "peer-chat" || t.kind === "live-share");
 	}
 
 	private hasPane(which: Beside): boolean {
@@ -7757,6 +8265,7 @@ export class Store extends Model {
 		const drafts = this.envDrafts();
 		const kept = drafts.get(tab.key);
 		if (kept) ((tab.draft = kept.draft), (tab.attachments = kept.attachments), (tab.quotes = kept.quotes), (tab.references = kept.references ?? []), (tab.designRefs = kept.designRefs ?? []), (tab.stashes = kept.stashes ?? []), drafts.delete(tab.key));
+		this.attachDraftHook(tab);
 		const prev = tab.preview ? this.replaceablePreview() : undefined;
 		if (prev) this.replacePreview(prev, tab);
 		else this.tabs.push(tab);
@@ -7768,7 +8277,11 @@ export class Store extends Model {
 			this.touch();
 		}
 		if (fresh) {
-			if (front) (void this.refreshBoards(tab), void this.refreshDesign(tab));
+			if (front) {
+				void this.refreshBoards(tab);
+				void this.refreshDesign(tab);
+				if (tab.folder && !SPARING) void this.refreshSkillsFor(tab);
+			}
 			if (seed?.folder) void this.refreshConversations(agent);
 			return;
 		}
@@ -7820,6 +8333,7 @@ export class Store extends Model {
 				if (boards === tab.boardAsked) tab.boards = opened.boards ?? [];
 				if (opened.design && tab.designAgentTick === designTick) tab.design = sanitizeDesignState(opened.design, EMPTY_DESIGN);
 				else if (!opened.design && tab === this.active) void this.refreshDesign(tab);
+				if (tab === this.active && tab.folder && !SPARING) void this.refreshSkillsFor(tab);
 				rawTodos = opened.todos ?? [];
 				return true;
 			},
@@ -7870,6 +8384,7 @@ export class Store extends Model {
 				void this.pollPrograms();
 				void this.refreshBoards(tab);
 				void this.refreshDesign(tab);
+				if (tab.folder && !SPARING) void this.refreshSkillsFor(tab);
 			}
 		}
 		// The tab can be used before it is filled (the window shows first). What the owner did in it meanwhile (a
@@ -7953,6 +8468,7 @@ export class Store extends Model {
 		// What is still at work goes on live from here (marked first so `past` knows which steered messages are still unread).
 		for (const t of history) {
 			tab.roots.add(t.id);
+			this.trackOwnerTurn(tab, t);
 			if (t.status === "running") tab.running.add(t.id);
 			if (t.status !== "running" && t.status !== "pending") done.add(t.id);
 		}
@@ -8009,7 +8525,10 @@ export class Store extends Model {
 						tab.items.push(item);
 					}
 				} else if (item.t === "user" && !item.from && !item.steer && (item.task === undefined || !told.has(item.task)) && tab.awaiting.some((x) => ownMessage(said(item), x))) {
-					if (item.task !== undefined) tab.roots.add(item.task);
+					if (item.task !== undefined) {
+						tab.roots.add(item.task);
+						if (!item.roomOnly) tab.ownerTurns.add(item.task);
+					}
 					tab.items.push(item);
 				}
 			}
@@ -8153,6 +8672,7 @@ export class Store extends Model {
 					if (t.status !== "running" && t.status !== "pending") sync.done.add(t.id);
 					if (tab.roots.has(t.id)) continue;
 					tab.roots.add(t.id);
+					this.trackOwnerTurn(tab, t);
 					fresh.push(t);
 				}
 				if (fresh.length) {
@@ -8235,9 +8755,18 @@ export class Store extends Model {
 		if (changed) this.dirty.add(this);
 	}
 
+	/** Record a history task in `tab.ownerTurns` / `tab.steeredOwnerReplies` when it counts as an owner reply (`ANSWERED_BY_MESSAGE`). */
+	private trackOwnerTurn(tab: Tab, t: Task): void {
+		if (!isOwnerQuestionReply(t)) return;
+		if (t.meta?.steered === undefined) tab.ownerTurns.add(t.id);
+		else tab.steeredOwnerReplies.set(t.id, { into: t.meta.steered, at: t.created });
+	}
+
 	/** Remove a withdrawn message and its media. Returns whether the tab changed. */
 	private dropWaiting(tab: Tab, task: number): boolean {
 		const had = tab.roots.delete(task);
+		tab.ownerTurns.delete(task);
+		tab.steeredOwnerReplies.delete(task);
 		this.clearQueued(task);
 		const item = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && (x.steer?.task === task || x.task === task));
 		if (!item) return had;
@@ -8471,8 +9000,41 @@ export class Store extends Model {
 		const live = task.status === "running" || task.status === "pending";
 		const spec = [model, thinking ? `reasoning ${thinking}` : ""].filter(Boolean).join(" · ");
 		tab.note(`${who} · task #${id}${task.parent !== undefined ? ` · started by task #${task.parent}` : ""} · ${task.status}`, "muted", { lines: [...(spec ? [{ text: spec }] : []), { text: "This tab shows the task's work and is read-only." }] });
-		if (entries.length) for (const entry of entries) tab.add({ t: "entry", entry });
-		else {
+		if (entries.length) {
+			const built = transcriptItems(entries, {
+				taskId: id,
+				agent: task.agent,
+				live,
+				startedAt: task.started ?? task.created,
+				finishedAt: task.finished,
+				ms: task.meta.stats?.ms,
+			});
+			let lastWork: Of<"work"> | undefined;
+			let lastAnswer: Of<"answer"> | undefined;
+			for (const item of built) {
+				const added = tab.add(item);
+				if (added.t === "work") {
+					lastWork = added;
+					lastAnswer = undefined;
+					for (const part of added.parts) this.holders.set(part, added);
+				} else if (added.t === "answer") {
+					lastAnswer = added;
+				} else {
+					lastWork = undefined;
+					lastAnswer = undefined;
+				}
+			}
+			if (live) {
+				if (lastWork) {
+					tab.work = lastWork;
+					tab.toolCalls = lastWork.parts.filter((p) => p.p === "tool").length;
+				}
+				if (lastAnswer) {
+					tab.said = { task: id, item: lastAnswer };
+					tab.streamed.add(id);
+				}
+			}
+		} else {
 			tab.add({ t: "user", text: task.prompt, from: "task" });
 			if (task.result && !silent(task.result)) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false, at: task.finished ?? task.created });
 		}
@@ -8672,9 +9234,22 @@ export class Store extends Model {
 		return true;
 	}
 
+	private async conversationLinkService(): Promise<string> {
+		if (this.serviceHost) {
+			const proto = /^(?:localhost|127\.0\.0\.1)(?::|$)/i.test(this.serviceHost) ? "http" : "https";
+			return `${proto}://${this.serviceHost}`;
+		}
+		if (typeof bridge.access === "function") {
+			const state = await Promise.resolve(bridge.access()).catch(() => undefined);
+			if (state?.service) return state.service;
+		}
+		return OFFICIAL_SERVICE;
+	}
+
 	async copyReference(agent: string, session: string): Promise<void> {
 		if (isUntrustedSession(session)) return;
-		await this.copyText(referenceUrl({ agent, session }), "Copied the reference link.");
+		const service = await this.conversationLinkService();
+		await this.copyText(conversationLink({ agent, session }, service), "Copied the conversation link.");
 	}
 
 	referenceHere(refs: ReadonlyArray<{ agent: string; session: string }>): number {
@@ -8861,6 +9436,22 @@ export class Store extends Model {
 		});
 	}
 
+	/** Unsent composer draft summary for `(agent, session)` (open tab or closed-tab persisted draft), for hover previews. */
+	previewDraft(agent: string, session: string): PreviewDraft | undefined {
+		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+		const src = tab ? (tab.hasDraft ? tab : undefined) : this.envDrafts().get(`${agent}:${session}`);
+		if (!src || !hasDraftContent(src)) return undefined;
+		const text = src.draft.trim() || src.stashes?.[0]?.draft?.trim() || "";
+		return {
+			text,
+			...(src.attachments?.length ? { attachments: src.attachments.length } : {}),
+			...(src.quotes?.length ? { quotes: src.quotes.length } : {}),
+			...(src.references?.length ? { references: src.references.length } : {}),
+			...(src.designRefs?.length ? { designRefs: src.designRefs.length } : {}),
+			...(src.stashes?.length ? { stashes: src.stashes.length } : {}),
+		};
+	}
+
 	/** Compact non-redundant footer metadata for `(agent, session)`. */
 	previewMetadata(agent: string, session: string, opts?: { hideContextLabel?: boolean }): PreviewMetadata {
 		const conv = this.convOf(agent, session);
@@ -8902,9 +9493,13 @@ export class Store extends Model {
 		const draft = got.draft;
 		if (tab) {
 			// Open here already: the draft comes along only where this one has none.
-			if (draft && !(tab.draft.trim() || tab.attachments.length || tab.quotes.length || tab.references.length)) ((tab.draft = draft.draft), (tab.attachments = draft.attachments), (tab.quotes = draft.quotes ?? []), (tab.references = draft.references ?? []), tab.touch());
+			if (draft && !(tab.draft.trim() || tab.attachments.length || tab.quotes.length || tab.references.length)) ((tab.draft = draft.draft), (tab.attachments = draft.attachments), (tab.quotes = draft.quotes ?? []), (tab.references = draft.references ?? []), tab.touchDraft(), tab.touch());
 		} else {
-			if (draft) this.envDrafts().set(key, { draft: draft.draft, attachments: draft.attachments, quotes: draft.quotes ?? [], references: draft.references ?? [] });
+			if (draft) {
+				this.envDrafts().set(key, { draft: draft.draft, attachments: draft.attachments, quotes: draft.quotes ?? [], references: draft.references ?? [], at: Date.now() });
+				this.draftsV++;
+				this.persistDraftsNow();
+			}
 			await this.openTab(agent, session, true, false);
 			tab = this.tabs.find((t) => t.kind === "chat" && t.key === key);
 			if (!tab) return;
@@ -9018,7 +9613,14 @@ export class Store extends Model {
 					this.navHistory.removeSession(tab.agent, tab.session);
 					continue;
 				}
-				if (tab.drafted || tab.stashes.length) this.envDrafts().set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes });
+				if (tab.hasDraft) {
+					this.envDrafts().set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes, at: Date.now() });
+					this.draftsV++;
+					this.persistDraftsNow();
+				} else if (this.envDrafts().delete(tab.key)) {
+					this.draftsV++;
+					this.persistDraftsNow();
+				}
 				// The conversation's terminal ends with its last tab.
 				if (!this.tabs.some((t) => t.kind === "chat" && t.key === tab.key)) void bridge.termClose(tab.key).catch(() => {});
 				// What a conversation was subscribed to on its own ends when its tab closes (not for an agent's main one).
@@ -9239,6 +9841,7 @@ export class Store extends Model {
 		tab.repo = undefined;
 		tab.touch();
 		this.touch();
+		if (!SPARING) void this.refreshSkillsFor(tab);
 		const run = (async () => {
 			const probed: RepoBranches = await api.gitBranches(folder).catch((): RepoBranches => ({ repo: false, branches: [] }));
 			if (!tab.draftSetup || tab.draftProbeSeq !== seq) return;
@@ -9495,6 +10098,7 @@ export class Store extends Model {
 						if (t.folder || t.worktree) t.nudge = undefined;
 						t.codeTick++;
 						t.touch();
+						if (t === this.active && t.folder && !SPARING) void this.refreshSkillsFor(t);
 					}
 			}),
 		);
@@ -9784,8 +10388,9 @@ export class Store extends Model {
 				if (list) {
 					// A conversation with nothing said yet is not in the list: its pin, kept by the daemon, stays as it was.
 					for (const c of list) {
-						if (c.pinned) this.pins.add(`${id}:${c.session}`);
-						else this.pins.delete(`${id}:${c.session}`);
+						const key = `${id}:${c.session}`;
+						if (c.pinned) this.pins.add(key);
+						else this.pins.delete(key);
 					}
 					// Older daemons omitted `topic` on /sessions; fall back to `refreshSaid` only when needed.
 					if (!this.titled && list.some((c) => c.tasks > 0 && !c.name && !c.topic && !c.session.endsWith("~u") && !c.session.startsWith("_t"))) void this.refreshSaid();
@@ -9836,6 +10441,7 @@ export class Store extends Model {
 		void bridge.pushSync?.().catch(() => {});
 		if (!this.pushPrimerDismissed && !this.pushStatus) void this.refreshPushStatus();
 		this.flushPendingNotificationTap();
+		this.flushPendingConversationLink();
 		this.flushPendingAssist();
 		if (this.hasGit() && Date.now() - this.gitLastAt > 3000) void this.refreshGit();
 	}
@@ -10331,6 +10937,7 @@ export class Store extends Model {
 								throw e;
 							}
 						}
+						if (tab.folder && !SPARING) void this.refreshSkillsFor(tab);
 					})(),
 				);
 			}
@@ -10564,7 +11171,7 @@ export class Store extends Model {
 		if (typed) this.readAloudHooks?.onLocalSend(tab, typed);
 		const titleKey = `${tab.agent}:${tab.session}`;
 		const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
-		const firstLine = (typed || text).trim();
+		const firstLine = (typed || text).trim() || files.map((f) => f.name).join(", ");
 		let setTitle = false;
 		if (firstLine && !conv?.name && !conv?.topic && !this.titles.has(titleKey)) {
 			this.titles.set(titleKey, short(oneLine(firstLine), 48));
@@ -10621,6 +11228,7 @@ export class Store extends Model {
 					const aside = this.openChoice(tab) ? undefined : this.hiddenChoice(tab);
 					if (aside) void this.decide(aside.req.id, false, false, undefined, true);
 					if (steered === undefined) {
+						tab.ownerTurns.add(task);
 						mine.task = task;
 						mine.v++;
 						// Queued: it goes on waiting, now as its task, until that starts.
@@ -10628,6 +11236,7 @@ export class Store extends Model {
 					} else {
 						// When it came, until the daemon's event says it on its own clock.
 						mine.steer ??= { task, into: steered, at: Date.now() };
+						tab.steeredOwnerReplies.set(task, { into: steered, at: mine.steer.at ?? Date.now() });
 						mine.v++;
 						tab.awaiting = tab.awaiting.filter((p) => p !== text);
 						// Steered: stays below the running work until read (or until that work ends without reading it).
@@ -10762,7 +11371,10 @@ export class Store extends Model {
 		if (!r) return;
 		tab.clear();
 		const history = (await api.history(tab.agent, tab.session).catch(() => [] as Task[])).filter((t) => isConversationTurn(t)).reverse();
-		for (const t of history) tab.roots.add(t.id);
+		for (const t of history) {
+			tab.roots.add(t.id);
+			this.trackOwnerTurn(tab, t);
+		}
 		this.pastHistory(tab, history);
 		const said = undoLines(r, redo);
 		// A redo puts the conversation back as it was, which says it by itself: only what it could not do is said
@@ -10919,6 +11531,7 @@ export class Store extends Model {
 		tab.note(r.folder ? `This conversation now works in ${tilde(r.folder)}. From your next message on, ${tab.agent}'s tools start there and can read and change the files in it.` : `This conversation works in ${tab.agent}'s own workspace again. The folder is closed to it from your next message on.`);
 		tab.touch();
 		this.touch();
+		if (r.folder && !SPARING) void this.refreshSkillsFor(tab);
 	}
 
 	async pickFolder(tab: Tab): Promise<void> {
@@ -11200,6 +11813,7 @@ export class Store extends Model {
 	private firstRound(tab: Tab, mine: Of<"user">, task?: number): void {
 		if (task === undefined) return;
 		tab.roots.add(task);
+		tab.ownerTurns.add(task);
 		mine.task = task;
 		mine.v++;
 		this.sentAs(tab, mine, task);
@@ -11327,6 +11941,14 @@ export class Store extends Model {
 			this.archived = new Map(this.archived);
 		}
 		if (this.selected.delete(fromKey)) this.selected.add(toKey);
+		const drafts = this.envDrafts();
+		const keptDraft = drafts.get(fromKey);
+		if (keptDraft) {
+			drafts.delete(fromKey);
+			drafts.set(toKey, keptDraft);
+			this.draftsV++;
+			this.persistDraftsNow();
+		}
 	}
 
 	async rename(agent: string, session: string, to: string): Promise<string | undefined> {
@@ -11344,6 +11966,13 @@ export class Store extends Model {
 		void this.refreshZones();
 		void this.refreshTaints();
 		return done.session;
+	}
+
+	async regenerateConversationTitle(agent: string, session: string): Promise<void> {
+		const out = await this.attempt(() => api.regenerateTitle(agent, session));
+		if (!out) return;
+		await this.refreshConversations(agent);
+		this.touch();
 	}
 
 	async askRename(tab: Tab): Promise<void> {
@@ -11401,7 +12030,10 @@ export class Store extends Model {
 			this.pins.delete(key);
 			this.taints.delete(key);
 			this.sessionModes.delete(key);
-			this.envDrafts().delete(key);
+			if (this.envDrafts().delete(key)) {
+				this.draftsV++;
+				this.persistDraftsNow();
+			}
 			this.codeFiles.delete(key);
 			this.scrolls.delete(`chat:${key}`);
 			if (this.conversationPreviews.delete(key)) PREVIEWS.touch();
@@ -11532,46 +12164,45 @@ export class Store extends Model {
 	}
 
 	private computeOpenQuestions(tab: Tab): Of<"questions"> | undefined {
-		let at = -1;
-		for (let i = tab.items.length - 1; i >= 0; i--) {
-			if (tab.items[i].t === "questions") {
-				at = i;
-				break;
-			}
-		}
-		if (at < 0) return undefined;
-		const item = tab.items[at] as Of<"questions">;
-		// The latest turn: a message steered into running work is no turn of its own.
-		let steered: Set<number> | undefined;
-		let told = -Infinity;
-		for (let i = 0; i < tab.items.length; i++) {
-			const it = tab.items[i];
-			if (it.t !== "user") continue;
-			if (it.steer) {
-				(steered ??= new Set()).add(it.steer.task);
-				if (it.steer.into === item.task) {
-					const t = it.steer.at ?? (i > at ? Infinity : -Infinity);
-					if (t > told) told = t;
-				} else if (i > at) {
-					return undefined;
+		for (let at = tab.items.length - 1; at >= 0; at--) {
+			if (tab.items[at].t !== "questions") continue;
+			const item = tab.items[at] as Of<"questions">;
+			// Only a subsequent owner reply turn (`ANSWERED_BY_MESSAGE`) closes earlier questions;
+			// `notify` turns (goal rounds, background completions) and non-reply events leave them open.
+			let answeredByLaterTurn = false;
+			for (const id of tab.ownerTurns) {
+				if (id > item.task) {
+					answeredByLaterTurn = true;
+					break;
 				}
-			} else if (i > at) {
-				// A message after them that is not steered into the turn answers them all: one on its way too (not a task yet).
-				return undefined;
 			}
+			if (answeredByLaterTurn) return undefined;
+			// An optimistic owner message typed here that does not have a task id yet closes them immediately.
+			for (let i = at + 1; i < tab.items.length; i++) {
+				const it = tab.items[i];
+				if (it.t === "user" && !it.roomOnly && !it.from && !it.steer && it.task === undefined) return undefined;
+			}
+			// Steered owner replies into this turn close questions asked at or before them;
+			// a steered owner reply into a later turn closes them all.
+			let told = -Infinity;
+			for (const [steerTask, info] of tab.steeredOwnerReplies) {
+				if (steerTask <= item.task) continue;
+				if (info.into !== item.task) return undefined;
+				if (info.at > told) told = info.at;
+			}
+			const settled = tab.settledQuestions.get(item.task);
+			const open: AskedQuestion[] = [];
+			let definedCount = 0;
+			for (let idx = 0; idx < item.asked.length; idx++) {
+				const q = item.asked[idx];
+				if (!q) continue;
+				definedCount++;
+				if (settled?.has(idx)) continue;
+				if ((q.when ?? 0) > told) open.push(q);
+			}
+			if (open.length) return open.length === definedCount ? item : { ...item, asked: open };
 		}
-		let latestRoot = -Infinity;
-		for (const id of tab.roots) if (!steered?.has(id) && id > latestRoot) latestRoot = id;
-		if (item.task !== latestRoot) return undefined;
-		const open: AskedQuestion[] = [];
-		let definedCount = 0;
-		for (const q of item.asked) {
-			if (!q) continue;
-			definedCount++;
-			if ((q.when ?? 0) > told) open.push(q);
-		}
-		if (!open.length) return undefined;
-		return open.length === definedCount ? item : { ...item, asked: open };
+		return undefined;
 	}
 
 	/** Whether a new conversation in a git repository starts in a worktree by default (Settings > General). */
@@ -12426,11 +13057,62 @@ export class Store extends Model {
 		return (letters.slice(0, 2) || name.slice(0, 2) || "FD").toUpperCase();
 	}
 
-	/** Favorites displayed in the icon rail: owner's persisted list, or just the main agent on first run until customized. */
+	/** Primary agent used by default shortcuts (Quick Ask, first-run favorites rail). */
+	mainAgent(): AgentInfo | undefined {
+		return this.agents.find((a) => a.main) ?? this.agent("main") ?? this.agents[0];
+	}
+
+	/** Opens or closes the Quick Ask popup (`⌘J`). */
+	openQuickAsk(open = true): void {
+		if (this.quickAsk === open) return;
+		if (open && this.palette) this.palette = false;
+		this.quickAsk = open;
+		this.touch();
+	}
+
+	/** Toggles the Quick Ask popup (`⌘J`). */
+	toggleQuickAsk(): void {
+		this.openQuickAsk(!this.quickAsk);
+	}
+
+	/** Creates a fresh conversation for the main agent (with no inherited folder) and sends `raw`. */
+	async submitQuickAsk(raw: string): Promise<boolean> {
+		const text = raw.trim();
+		if (!text) return false;
+		if (this.service.status !== "ready") {
+			this.revealReconnecting();
+			return false;
+		}
+		if (!this.agents.length) this.agents = await this.askAgents().catch(() => this.agents);
+		const main = this.mainAgent();
+		if (!main) {
+			this.flash("No agent is available yet.", "bad");
+			return false;
+		}
+		this.quickAsk = false;
+		// Switch the sidebar to main with no filters (same as picking the main agent tile, even if unpinned)
+		// so the new conversation is immediately visible instead of hidden behind an unrelated folder or filter.
+		this.lens = "all";
+		this.scope = [main.id];
+		this.folderFilter = undefined;
+		this.searchOpen = false;
+		this.searchQuery = "";
+		this.selected = new Set();
+		this.patchLens("all", { filters: [] }, [main.id]);
+		const tab = await this.openDraft({ agent: main.id, folder: "", reuse: false });
+		if (!tab) return false;
+		await this.submit(tab, text, "steer", true);
+		return true;
+	}
+
+	/** Favorites displayed in the icon rail: owner's persisted list, or Quick ask + main agent on first run until customized. */
 	resolvedFavorites(): SidebarFavorite[] {
 		if (this.favorites !== undefined) return this.favorites;
 		const main = this.agents.find((a) => a.main) ?? this.agents[0];
-		return main ? [{ id: `agent:${main.id}`, kind: "agent", agent: main.id }] : [];
+		return [
+			{ id: "ask:main", kind: "ask", label: "Quick ask", icon: "message" },
+			...(main ? [{ id: `agent:${main.id}`, kind: "agent", agent: main.id } as const] : []),
+		];
 	}
 
 	/** Materializes the default list on first edit so pinning or unpinning persists cleanly. */
@@ -12445,10 +13127,13 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Pins a new agent, folder, or saved view shortcut to the favorites rail (deduplicating agent/folder targets). */
+	/** Pins a new quick ask, agent, folder, or saved view shortcut to the favorites rail (deduplicating single-target shortcuts). */
 	pinFavorite(input: SidebarFavorite extends infer F ? (F extends SidebarFavorite ? Omit<F, "id"> : never) : never): SidebarFavorite {
 		const list = this.ensureCustomFavorites();
-		if (input.kind === "agent") {
+		if (input.kind === "ask") {
+			const existing = list.find((f) => f.kind === "ask");
+			if (existing) return existing;
+		} else if (input.kind === "agent") {
 			const existing = list.find((f) => f.kind === "agent" && f.agent === input.agent);
 			if (existing) return existing;
 		} else if (input.kind === "folder") {
@@ -12579,12 +13264,13 @@ export class Store extends Model {
 		if (this.waitingForDaemon || this.lens !== "all") return;
 		const filters = this.lensView("all").filters;
 		const standing = this.entryStandings();
+		const hasDraft = this.entryDrafts();
 		const q = this.searchQuery.trim().toLowerCase();
 		const matches = this.conversationMatcher(q);
 		const candidates = this.scopedEntries().filter((e) => {
 			if (this.isArchived(e.agent, e.c.session)) return false;
 			if (!this.showEphemeral && isEphemeral(e.c)) return false;
-			if (filters.length && !passes(filters, e.c.pinned, standing(e))) return false;
+			if (filters.length && !passes(filters, e.c.pinned, standing(e), hasDraft(e))) return false;
 			return matches(e.agent, e.c);
 		});
 
@@ -12617,8 +13303,12 @@ export class Store extends Model {
 		void this.openFromSidebar(best.agent, best.c.session, true);
 	}
 
-	/** Activates a favorites rail tile (opens the sidebar if clicked from rail-only mode; toggles back to All when already active with sidebar open). */
+	/** Activates a favorites rail tile (opens Quick Ask directly; opens the sidebar if clicked from rail-only mode; toggles back to All when already active with sidebar open). */
 	activateFavorite(fav: SidebarFavorite, opts?: { closed?: boolean }): void {
+		if (fav.kind === "ask") {
+			this.openQuickAsk(true);
+			return;
+		}
 		const wasClosed = opts?.closed ?? !this.sidebar;
 		if (wasClosed && !this.sidebar) {
 			this.sidebar = true;
@@ -12681,16 +13371,19 @@ export class Store extends Model {
 
 	/** Full per-state status counts (`waits`, `failed`, `unread`, `working`, `queued`) for a favorites rail tile. */
 	favoriteBadge(fav: SidebarFavorite): TileStatus {
+		if (fav.kind === "ask") return { ...EMPTY_TILE_STATUS };
 		const m = this.sideState();
 		if (fav.kind === "agent") return this.agentTileStatus(fav.agent, undefined, m);
-		const { bySession } = this.standingMaps(m);
+		const { bySession, draftSessions } = this.standingMaps(m);
 		const out: TileStatus = { ...EMPTY_TILE_STATUS };
 		if (fav.kind === "folder") {
 			for (const e of this.allEntries()) {
 				const dir = e.c.worktree?.repo ?? e.c.folder;
 				if (dir !== fav.folder) continue;
-				const st = bySession.get(conversationKey(e.agent, e.c.session));
-				if (st) out[st]++;
+				const key = conversationKey(e.agent, e.c.session);
+				const st = bySession.get(key);
+				if (st && st !== "draft") out[st]++;
+				if (draftSessions.has(key)) out.draft++;
 			}
 			return out;
 		}
@@ -12700,9 +13393,12 @@ export class Store extends Model {
 			for (const e of this.allEntries()) {
 				if (!inScope(scope, e.agent)) continue;
 				if (fav.folder && (e.c.worktree?.repo ?? e.c.folder) !== fav.folder) continue;
-				const st = bySession.get(conversationKey(e.agent, e.c.session));
-				if (filters.length && !passes(filters, e.c.pinned, st)) continue;
-				if (st) out[st]++;
+				const key = conversationKey(e.agent, e.c.session);
+				const st = bySession.get(key);
+				const drafted = draftSessions.has(key);
+				if (filters.length && !passes(filters, e.c.pinned, st, drafted)) continue;
+				if (st && st !== "draft") out[st]++;
+				if (drafted) out.draft++;
 			}
 			return out;
 		}
@@ -12743,7 +13439,7 @@ export class Store extends Model {
 			this.sheet = which;
 			if (which === "code" && !wasShown) {
 				if (this.codeView === "running") void this.pollPrograms();
-				if (this.codeView === "design" && this.codeTab && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+				if (this.codeView === "design" && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
 			}
 			return this.touch();
 		}
@@ -12751,7 +13447,7 @@ export class Store extends Model {
 		this.dock = this.hasPane(which) ? dock.setFront(this.dock, item) : dock.splitWindow(this.dock, "right", item, which === "code" ? CODE_SHARE : VIEW_SHARE);
 		if (which === "code" && !wasShown) {
 			if (this.codeView === "running") void this.pollPrograms();
-			if (this.codeView === "design" && this.codeTab && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+			if (this.codeView === "design" && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
 		}
 		this.saveTabs();
 		this.touch();
@@ -12761,7 +13457,7 @@ export class Store extends Model {
 		if (which === "code") this.designFullscreen = false;
 		if (which === "code" && this.codeTab) {
 			this.pendingCodeViews.delete(this.codeTab.key);
-			if (this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: false });
+			if (this.codeTab.kind === "chat" && this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: false });
 		}
 		if (this.sheets) {
 			if (this.sheet === which) this.sheet = undefined;
@@ -12842,6 +13538,11 @@ export class Store extends Model {
 		const chat = tab?.kind === "chat" ? tab : undefined;
 		// A folder opened with the app from the Finder is this computer's.
 		if (name.startsWith("folder:")) return this.remote ? this.flash(`That folder is on this computer, but the app uses the pine on ${this.remote}. Use this ${computerWord(this.platform)}'s pine to open it.`, "warn", 7000) : this.openFolder(name.slice(7));
+		if (name.startsWith("conversation:")) {
+			const ref = parseReferenceUrl(`pine://conversation/${name.slice("conversation:".length)}`);
+			if (ref) return this.openConversationLink(ref);
+			return;
+		}
 		if (name.startsWith("approval:")) {
 			const id = name.slice(9);
 			const owner = this.tabs.find((t) => t.approvals.has(id));
@@ -12878,8 +13579,14 @@ export class Store extends Model {
 				return tab?.kind === "settings" ? this.closeTab(tab) : this.openSettings();
 			case "palette":
 				this.palette = !this.palette;
-				if (this.palette) void this.refreshSaid();
+				if (this.palette) {
+					this.quickAsk = false;
+					void this.refreshSaid();
+				}
 				return this.touch();
+			case "quick-ask":
+				this.toggleQuickAsk();
+				return;
 			case "sidebar":
 				// The stock side bar carries it out (`TitleBar` in App.tsx): in a narrow window it slides the list
 				// over the page for a moment and leaves the owner's choice as it is, in a wide one it calls `showSidebar`.
@@ -13188,6 +13895,17 @@ export class Store extends Model {
 				}
 				this.dirty.add(this);
 			}
+			if (typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number" && typeof p.at === "number") {
+				const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
+				if (tab) {
+					let set = tab.settledQuestions.get(p.task);
+					if (!set) tab.settledQuestions.set(p.task, (set = new Set()));
+					set.add(p.at);
+					this.openQCache.delete(tab);
+					this.reconcileDock(tab);
+					this.dirty.add(tab).add(this);
+				}
+			}
 			return;
 		}
 		if (e.topic === "pine/conversation") return void (WORK.touch(), this.followed(p));
@@ -13307,8 +14025,8 @@ export class Store extends Model {
 		}
 		if (e.topic === "pine/git-remote") return void this.refreshGit();
 		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.skillsChanged());
-		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "defaults.replySuggestions" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
-		if (e.topic === "pine/agents") return void this.refreshAgents();
+		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "defaults.replySuggestions" ? this.refreshToolCalls() : p.key === "defaults.chatTitles" ? (this.refreshToolCalls(), this.refreshConversations()) : p.key === "defaults.model" ? this.refreshAgents() : p.key === "defaults.standardSkills" && (LISTS.touch(), this.skillsChanged()));
+		if (e.topic === "pine/agents") return void (this.refreshAgents(), this.skillsChanged());
 		if (e.topic === "pine/sidebar") return void this.refreshSidebar();
 		if (e.topic === "pine/shares") return void this.refreshShares();
 		if (e.topic === "pine/remote-shares") return void this.refreshShares();
@@ -13337,6 +14055,44 @@ export class Store extends Model {
 				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
 				if (open) this.dirty.add(open);
 				this.dirty.add(this);
+				return;
+			}
+			if (p.kind === "a2a_status" && p.event && typeof p.event === "object") {
+				const ev = p.event as A2ATaskStatusUpdateEvent;
+				if (typeof ev.taskId === "string" && ev.status) {
+					const existing = (this.liveShareA2ATasks.get(id) ?? []).find((t) => t.id === ev.taskId);
+					this.upsertLiveShareA2ATask(id, {
+						id: ev.taskId,
+						contextId: ev.contextId || existing?.contextId || "",
+						status: ev.status,
+						...(existing?.artifacts ? { artifacts: existing.artifacts } : {}),
+						...(existing?.history ? { history: existing.history } : {}),
+						...(existing?.metadata || ev.metadata ? { metadata: { ...existing?.metadata, ...ev.metadata } } : {}),
+					});
+				}
+				return;
+			}
+			if (p.kind === "a2a_artifact" && p.event && typeof p.event === "object") {
+				const ev = p.event as A2ATaskArtifactUpdateEvent;
+				if (typeof ev.taskId === "string" && ev.artifact) {
+					const existing = (this.liveShareA2ATasks.get(id) ?? []).find((t) => t.id === ev.taskId);
+					const prevArtifacts = existing?.artifacts ? [...existing.artifacts] : [];
+					const aIdx = prevArtifacts.findIndex((a) => a.artifactId === ev.artifact.artifactId);
+					if (aIdx >= 0) {
+						const prev = prevArtifacts[aIdx];
+						prevArtifacts[aIdx] = ev.append ? { ...prev, parts: [...prev.parts, ...ev.artifact.parts] } : ev.artifact;
+					} else {
+						prevArtifacts.push(ev.artifact);
+					}
+					this.upsertLiveShareA2ATask(id, {
+						id: ev.taskId,
+						contextId: ev.contextId || existing?.contextId || "",
+						status: existing?.status ?? { state: "TASK_STATE_WORKING", timestamp: new Date().toISOString() },
+						artifacts: prevArtifacts,
+						...(existing?.history ? { history: existing.history } : {}),
+						...(existing?.metadata || ev.metadata ? { metadata: { ...existing?.metadata, ...ev.metadata } } : {}),
+					});
+				}
 				return;
 			}
 			if (p.event && typeof p.event === "object") {
@@ -13526,7 +14282,7 @@ export class Store extends Model {
 				if (p.kind === "prompt" && !p.compact && !this.titles.has(key)) {
 					const conv = this.convOf(p.agent, p.session);
 					const rawText = typeof p.body === "string" && p.body.trim() ? p.body : typeof p.prompt === "string" ? p.prompt : "";
-					const clean = oneLine(stripReferencesNote(rawText).replace(/\n\n\[(?:your owner points at|files attached by your owner,)[\s\S]*$/m, "").trim());
+					const clean = oneLine(stripReferencesNote(rawText).replace(/\n\n\[(?:your owner points at|files attached by your owner,)[\s\S]*$/m, "").trim()) || attachedFiles(typeof p.prompt === "string" ? p.prompt : "").join(", ");
 					if (clean && !conv?.topic) this.titles.set(key, short(clean, 48));
 				}
 				this.dirty.add(this);
@@ -13795,6 +14551,9 @@ export class Store extends Model {
 			if (tab.said) tab.said = undefined;
 			// When it came, on the daemon's clock as a question's `when` is: what the turn asked before it, it answers.
 			const at = Number(e.ts) || Date.now();
+			if (isOwnerQuestionReply(p)) {
+				tab.steeredOwnerReplies.set(Number(p.by), { into: Number(p.task), at });
+			}
 			if (tab.roots.has(p.by)) {
 				// Ours, whose request came back first: it had only the page's clock until now.
 				const it = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && x.steer?.task === Number(p.by));
@@ -13899,6 +14658,7 @@ export class Store extends Model {
 					}
 				}
 				own.roots.add(p.task);
+				if (isOwnerQuestionReply(p)) own.ownerTurns.add(p.task);
 				own.running.add(p.task);
 				if (own.unread) own.unread = false;
 				if (own.running.size === 1) {
@@ -14143,13 +14903,14 @@ export class Store extends Model {
 	/** A task goes on working after it wrote something: those words were not its answer, and join the work. */
 	private foldWords(tab: Tab, task: number, at = Date.now()): void {
 		const said = tab.said;
-		if (tab.kind !== "chat" || said?.task !== task) return;
+		if ((tab.kind !== "chat" && tab.kind !== "task") || said?.task !== task) return;
 		tab.said = undefined;
 		// Only where nothing came after them.
 		if (tab.tail !== said.item) return;
 		tab.remove(said.item);
 		tab.answers.delete(task);
-		this.did(tab, { p: "words", text: said.item.text }, at);
+		tab.streamed.delete(task);
+		if (said.item.text.trim()) this.did(tab, { p: "words", text: said.item.text }, at);
 	}
 
 	private endAnswer(tab: Tab, task: number, at = Date.now()): void {
@@ -14455,6 +15216,12 @@ export class Store extends Model {
 					if (!part && p.tool === "question" && depth === 0) {
 						if (typeof p.asked?.question === "string") this.noteAsked(tab, p.task, p.asked, replay);
 						if (p.asked || p.ok !== false) break;
+					}
+					// A call loaded from a running task's transcript before its end event arrived has no call id yet.
+					if (!part && tab.work) {
+						part = tab.work.parts.find(
+							(x): x is Extract<Part, { p: "tool" }> => x.p === "tool" && x.status === "run" && x.key.startsWith("entry:") && x.tool === p.tool,
+						);
 					}
 					// A call that began before this tab was opened has no line of its own yet.
 					if (!part) {

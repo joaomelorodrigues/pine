@@ -3,7 +3,7 @@ import { expect, waitFor } from "storybook/test";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import type { AgentInfo, Conversation } from "../api.ts";
 import { type Entry, freshLensViews } from "../lenses.ts";
-import { store, useModel } from "../model.ts";
+import { store, Tab, useModel } from "../model.ts";
 import { EntryRows } from "./rows.tsx";
 
 // Conversation rows as a lens lists them: what each calls for or is (status, star, branch, conversation), its title on
@@ -230,6 +230,32 @@ export const WithSubtasks: Story = {
 		await expect(sub1.className).not.toContain("before:rounded-bl-");
 		await expect(sub2.className).toContain("before:rounded-bl-");
 		await expect(sub2.className).toContain("before:bottom-3.5");
+	},
+};
+
+/** Unsent drafts on both an idle conversation (leading sky-blue pencil + `Draft` pill) and a running conversation (keeps the live pulse while showing the inline pencil `Draft` pill). */
+export const WithDrafts: Story = {
+	beforeEach: () => {
+		const { tabs } = store;
+		const idleDraft = new Tab("chat", "scout", "manifest v3 perms");
+		idleDraft.draft = "Check whether host_permissions needs activeTab fallback";
+		idleDraft.syncDraftState();
+		const busyDraft = new Tab("chat", "books", "vat 2026");
+		busyDraft.draft = "Also verify Q1 reverse-charge totals";
+		busyDraft.syncDraftState();
+		store.tabs = [...tabs, idleDraft, busyDraft];
+		store.touch();
+		return () => {
+			store.tabs = tabs;
+			store.touch();
+		};
+	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=row-draft]")).toHaveLength(2));
+		const idleRow = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="manifest v3 perms"]')!;
+		const busyRow = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="vat 2026"]')!;
+		await expect(idleRow.querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "draft");
+		await expect(busyRow.querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "working");
 	},
 };
 

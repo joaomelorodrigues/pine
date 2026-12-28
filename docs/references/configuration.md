@@ -77,6 +77,7 @@ Most `defaults.*`, `limits.*`, `cleanup.*`, `security.*`, and `ui.*` settings ch
 | `defaults.checker` | unset | Swarm answer-checker model (`provider/model-id`); unset uses the agent's model. `/swarm` fails if missing ([boards.md](boards.md)). |
 | `defaults.introduce` | `true` | Each agent introduces itself once in its first reply to you ([agents.md](agents.md)). |
 | `defaults.replySuggestions` | `true` | Agents append a short predicted follow-up reply (`<pine-next>`) at the end of owner-facing answers (no extra model turn), shown as Tab-acceptable ghost text in the composer. |
+| `defaults.chatTitles` | `true` | Name unnamed owner conversations at the end of an answer (`<pine-title>`, no extra model turn), and refresh sparingly when the topic shifts (every 6 owner messages or after a 30-minute break). Legacy string values (`"ask"`/`"auto"` -> `true`, `"off"` -> `false`) still load. Manual names never change automatically, manual **Regenerate Title** stays available when off, and agent-facing conversation lists keep owner-written topics. |
 | `defaults.browser` | `pine` | `"chrome"` uses your Chrome, Brave, or Edge with pine's extension in owner conversations ([mcp.md](mcp.md)). |
 | `defaults.search` | unset | Default search engine: `brave`, `keenable`, `duckduckgo`. Unset: `brave` if `BRAVE_API_KEY` set, else `keenable` if `KEENABLE_API_KEY` set, else `duckduckgo` ([mcp.md](mcp.md)). |
 | `defaults.standardSkills` | `false` | Load read-only skills from `~/.agents/skills` and from `.agents/skills` and `.claude/skills` inside an opened project folder. Overridden per agent by `standardSkills`. |
@@ -268,6 +269,7 @@ pi's model file, passed through by pine. Holds custom model servers and newly ad
 ```
 
 - **Naming**: `provider/model-id` (e.g. `studio/deepseek-v4.1-flash`).
+- For a custom provider with `"api": "anthropic-messages"`, set `baseUrl` to the server root (e.g. `https://example.org/gateway`). Pine reads `/v1/models` under that address when listing, adding or refreshing models. The Anthropic SDK appends `/v1/messages` for chat.
 - **Hot reload**: changes to `models.json`, `auth.json`, and model keys in `.env` apply on the next turn without restarting pine.
 - **Fields**: `contextWindow` (`512`–`10000000`) must match per-slot context (`-c / slots`); `maxTokens` defaults to `min(8192, floor(contextWindow / 2))` and must be `< contextWindow`; add `"image"` to `input` only for vision models; `compat` suppresses fields plain llama.cpp servers reject.
 - Full schema: `node_modules/@earendil-works/pi-coding-agent/docs/models-configuration.md`.

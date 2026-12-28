@@ -4,7 +4,8 @@
 // Pine app", a `pine:` address that carries the link) or this browser does ("Continue in this
 // browser", as on every other device). The page in its iframe draws none of it and never holds the
 // code: the choice is the top-level document's, drawn over the iframe.
-import type { PairLink } from "./pairing.ts";
+import { referenceUrl } from "../../src/references.ts";
+import type { ConversationLink, PairLink } from "./pairing.ts";
 
 /**
  * Whether this browser runs on an iPhone, an iPod or an iPad. iPadOS's Safari says "Macintosh" in
@@ -63,6 +64,82 @@ export function chooseApp(link: PairLink, service: string, view: ChoiceView, nav
 			},
 		});
 	});
+}
+
+/** The custom-scheme address that opens a conversation directly in the Pine app (`pine://conversation/<agent>/<session>`). */
+export function conversationAppAddress(ref: ConversationLink): string {
+	return referenceUrl(ref);
+}
+
+/**
+ * Hands a private conversation deep link to the Pine app or continues in this browser.
+ * When `autoOpen` is true (desktop browsers), triggers `pine://conversation/...` immediately on load
+ * while keeping the overlay visible as a fallback and as a neutral private notice for non-owners.
+ */
+export function chooseConversationApp(
+	ref: ConversationLink,
+	opts: { hasMachine: boolean; autoOpen?: boolean },
+	view: ChoiceView,
+	navigate: (url: string) => void,
+): Promise<void> {
+	return new Promise((resolve) => {
+		const openInApp = () => {
+			navigate(conversationAppAddress(ref));
+			view.tried();
+		};
+		view.show({
+			app: openInApp,
+			browser() {
+				view.close();
+				resolve();
+			},
+		});
+		if (opts.autoOpen) openInApp();
+	});
+}
+
+/** Top-document overlay for `#conversation=<agent>/<session>` links (text-only DOM, zero HTML injection). */
+export function conversationChoiceView(doc: Document, ref: ConversationLink, hasMachine: boolean): ChoiceView {
+	const box = doc.createElement("div");
+	box.className = "choice";
+	box.setAttribute("role", "dialog");
+	box.setAttribute("aria-labelledby", "choice-title");
+	const title = doc.createElement("h1");
+	title.id = "choice-title";
+	title.textContent = "Open conversation in Pine";
+	const says = doc.createElement("p");
+	says.textContent = hasMachine
+		? `Open ${ref.agent}/${ref.session} in the Pine app on this device, or continue in this browser.`
+		: `This link points to a private Pine conversation (${ref.agent}/${ref.session}). Only its owner can open it.`;
+	const app = doc.createElement("button");
+	app.type = "button";
+	app.dataset.choice = "app";
+	app.textContent = "Open in the Pine app";
+	const browser = doc.createElement("button");
+	browser.type = "button";
+	browser.dataset.choice = "browser";
+	browser.textContent = hasMachine ? "Continue in this browser" : "Open Pine in this browser";
+	const note = doc.createElement("p");
+	note.className = "note";
+	note.hidden = true;
+	note.textContent = hasMachine
+		? "If the Pine app did not open, continue in this browser."
+		: "If Pine is installed on this computer, allow your browser to open Pine links. Otherwise, only the conversation's owner can access it.";
+	box.append(title, says, app, browser, note);
+	return {
+		show(pressed) {
+			app.addEventListener("click", () => pressed.app());
+			browser.addEventListener("click", () => pressed.browser());
+			doc.body.append(box);
+			app.focus();
+		},
+		tried() {
+			note.hidden = false;
+		},
+		close() {
+			box.remove();
+		},
+	};
 }
 
 /** The choice drawn into the bridge's document, over the page's iframe, with text only and buttons. */

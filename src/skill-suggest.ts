@@ -17,6 +17,8 @@ export interface SkillEntry {
 	agents?: string[];
 	fromExtension?: string;
 	argumentHint?: string;
+	project?: boolean;
+	standard?: boolean;
 }
 
 export interface SkillSuggestion {
@@ -29,13 +31,19 @@ export interface SkillSuggestion {
 	submenu?: boolean;
 }
 
-const SCOPE_ORDER: Record<SkillEntry["scope"], number> = { local: 0, agent: 1, global: 2 };
+/** Precedence among non-extension skills (nearest wins): conversation -> project -> agent -> global -> ~/.agents/skills. */
+const skillRank = (s: SkillEntry): number => {
+	if (s.standard) return 4;
+	if (s.scope === "local") return s.project ? 1 : 0;
+	if (s.scope === "agent") return 2;
+	return 3;
+};
 
 /** Skills active for one conversation, nearest scope first; distinct extensions keep their own entries under their namespace. */
 export function activeSkillsFor(all: SkillEntry[], agent: string, session: string): SkillEntry[] {
 	const relevant = all
 		.filter((s) => (s.scope === "global" && (!s.agents || s.agents.includes(agent))) || (s.agent === agent && (s.scope === "agent" || s.session === session)))
-		.sort((a, b) => SCOPE_ORDER[a.scope] - SCOPE_ORDER[b.scope] || Number(Boolean(a.fromExtension)) - Number(Boolean(b.fromExtension)) || a.name.localeCompare(b.name));
+		.sort((a, b) => skillRank(a) - skillRank(b) || Number(Boolean(a.fromExtension)) - Number(Boolean(b.fromExtension)) || a.name.localeCompare(b.name));
 	const seen = new Set<string>();
 	const out: SkillEntry[] = [];
 	for (const s of relevant) {

@@ -332,6 +332,13 @@ export type ToolCalls = "compact" | "standard" | "extended";
 export const TOOL_CALLS: ToolCalls[] = ["compact", "standard", "extended"];
 export type SubagentWait = "agent" | "always" | "never";
 export const SUBAGENT_WAITS: SubagentWait[] = ["agent", "always", "never"];
+/** Parse `defaults.chatTitles` (boolean, or legacy `"ask"`/`"auto"` -> true, `"off"` -> false). Returns undefined for invalid values. */
+export function parseChatTitles(raw: unknown): boolean | undefined {
+	if (typeof raw === "boolean") return raw;
+	if (raw === "off") return false;
+	if (raw === "ask" || raw === "auto") return true;
+	return undefined;
+}
 /** Whether a level leaves the sandbox off: the owner's whole account and the network. */
 export const unsandboxed = (level: Level) => level === "auto" || level === "bypass";
 /** The levels from the one that asks most and reaches least to the one that asks nothing and reaches everything. */
@@ -516,8 +523,45 @@ export interface AgentConfig {
 	 * written, for what the agent makes again and again and nobody needs for long (sound files, exports),
 	 * and `protect`: files and folders of its workspace that nothing pine does ever removes.
 	 */
+	/** Opt-in A2A v1.0 over WebRTC P2P configuration for this agent (`agent.json`: `a2a`). */
+	a2a?: A2AConfig;
 	cleanup: Partial<Cleanup> & { folders: Record<string, number>; protect: string[] };
 }
+
+export const BUILTIN_TOOLS: readonly string[] = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+
+export interface A2AConfig {
+	enabled: boolean;
+	/** Optional machine or agent capability tags advertised on the P2P A2A v1.0 AgentCard. */
+	capabilities: string[];
+	/** Explicit opt-in allowlist of built-in tools for isolated `a2a-<taskId>~u` tasks (defaults to `[]`). */
+	tools: string[];
+	/** Explicit opt-in allowing trusted peers / shared rooms to clone this agent's secret-free #663 bundle over PeerChannel (`a2a.bundle`). Defaults to `false`. */
+	exportable?: boolean;
+}
+
+export type CatalogFormat = "marketplace" | "ard";
+
+export interface CatalogSourceConfig {
+	id: string;
+	name: string;
+	source: string;
+	format?: CatalogFormat;
+	builtin?: boolean;
+	enabled: boolean;
+}
+
+export const CATALOG_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+export const DEFAULT_CATALOGS: readonly CatalogSourceConfig[] = [
+	{
+		id: "pmndre",
+		name: "Pine Official Agents",
+		source: "https://github.com/pmndre/pine-agents.git",
+		builtin: true,
+		enabled: true,
+	},
+];
 
 export interface PineConfig {
 	home: string;
@@ -525,7 +569,7 @@ export interface PineConfig {
 	logLevel: LogLevel;
 	main?: string;
 	/** `mode`: for every agent that names none. Not set: auto (unattended untrusted runs always stay sandboxed in safe mode). */
-	defaults: { model?: string; /** The model that judges whether a goal is met, as "provider/id". Not set: the agent's own. */ judge?: string; /** The model that checks a swarm's answer, as "provider/id". Not set: the agent's own. */ checker?: string; /** Agents introduce themselves in their answer to the first message their owner writes to them. */ introduce: boolean; /** Agents append a short predicted follow-up reply (`<pine-next>`) shown as ghost text in the composer. */ replySuggestions: boolean; /** Load standard read-only skills from ~/.agents/skills and opened project folders (.agents/skills, .claude/skills). */ standardSkills: boolean; /** Which browser the agents use in the owner's conversations: pine's own, or the owner's own (Chrome, Brave, Edge) whenever it runs with pine's extension. Not set: pine's own. */ browser?: "chrome"; /** The engine web search uses when an agent names none (src/search.ts). Not set: Brave where pine has its key, else Keenable where it has its key, else DuckDuckGo. */ search?: "brave" | "keenable" | "duckduckgo"; subagentWait: SubagentWait; thinking: string; mode?: Mode; bashTimeoutSec: number; taskTimeoutSec: number; idleMs: number; settings: Record<string, unknown> };
+	defaults: { model?: string; /** The model that judges whether a goal is met, as "provider/id". Not set: the agent's own. */ judge?: string; /** The model that checks a swarm's answer, as "provider/id". Not set: the agent's own. */ checker?: string; /** Agents introduce themselves in their answer to the first message their owner writes to them. */ introduce: boolean; /** Agents append a short predicted follow-up reply (`<pine-next>`) shown as ghost text in the composer. */ replySuggestions: boolean; /** Agents name unnamed owner conversations with `<pine-title>` at the end of an answer (no extra turn) and refresh sparingly on topic shifts. */ chatTitles: boolean; /** Load standard read-only skills from ~/.agents/skills and opened project folders (.agents/skills, .claude/skills). */ standardSkills: boolean; /** Which browser the agents use in the owner's conversations: pine's own, or the owner's own (Chrome, Brave, Edge) whenever it runs with pine's extension. Not set: pine's own. */ browser?: "chrome"; /** The engine web search uses when an agent names none (src/search.ts). Not set: Brave where pine has its key, else Keenable where it has its key, else DuckDuckGo. */ search?: "brave" | "keenable" | "duckduckgo"; subagentWait: SubagentWait; thinking: string; mode?: Mode; bashTimeoutSec: number; taskTimeoutSec: number; idleMs: number; settings: Record<string, unknown> };
 	limits: {
 		maxConcurrentRuns: number;
 		/**
@@ -636,6 +680,8 @@ export interface PineConfig {
 	subscribe: SubscriptionConfig[];
 	extensions: string[];
 	skills: string[];
+	/** Decentralized Git/local agent & plugin catalogs (`pine.json`: `catalogs`). */
+	catalogs: CatalogSourceConfig[];
 	routes: RouteConfig[];
 	schedules: ScheduleConfig[];
 	http?: { host: string; port: number; token?: string; hooks: Record<string, HookConfig> };
@@ -739,6 +785,35 @@ function loadMcp(raw: unknown, where: string, problems: string[]): Record<string
 		if (s.agents !== undefined && !stringList(s.agents)) problems.push(`${where}: mcp.${name}.agents must be a list of agent IDs`);
 	}
 	return raw as Record<string, McpServerConfig>;
+}
+
+function loadA2A(raw: unknown, where: string, problems: string[]): A2AConfig | undefined {
+	if (raw === undefined || raw === false) return undefined;
+	if (raw === true) return { enabled: true, capabilities: [], tools: [] };
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+		problems.push(`${where}: a2a must be a boolean or an object`);
+		return undefined;
+	}
+	const o = raw as Record<string, unknown>;
+	if (o.enabled !== undefined && typeof o.enabled !== "boolean") problems.push(`${where}: a2a.enabled must be true or false`);
+	if (o.exportable !== undefined && typeof o.exportable !== "boolean") problems.push(`${where}: a2a.exportable must be true or false`);
+	if (o.capabilities !== undefined && !stringList(o.capabilities)) problems.push(`${where}: a2a.capabilities must be a list of strings`);
+	let tools: string[] = [];
+	if (o.tools !== undefined) {
+		if (!stringList(o.tools)) {
+			problems.push(`${where}: use a list of tool names for a2a.tools`);
+		} else {
+			const unknown = o.tools.filter((t) => !BUILTIN_TOOLS.includes(t));
+			if (unknown.length) problems.push(`${where}: a2a.tools has unknown tool${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")} (valid: ${BUILTIN_TOOLS.join(", ")})`);
+			tools = [...new Set(o.tools.filter((t) => BUILTIN_TOOLS.includes(t)))];
+		}
+	}
+	return {
+		enabled: o.enabled === true,
+		capabilities: strings(o.capabilities, []),
+		tools,
+		...(o.exportable === true ? { exportable: true } : {}),
+	};
 }
 
 function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems: string[]): AgentConfig {
@@ -845,6 +920,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		taskTimeoutSec: raw.taskTimeoutSec ?? cfg.defaults.taskTimeoutSec,
 		idleMs: raw.idleMs !== undefined ? parseDuration(raw.idleMs) : cfg.defaults.idleMs,
 		settings: { ...cfg.defaults.settings, ...(raw.settings ?? {}) },
+		a2a: loadA2A(raw.a2a, where, problems),
 	};
 }
 
@@ -1016,6 +1092,64 @@ const positiveAmount = (v: unknown): number | undefined => {
 	return n !== undefined && n > 0 ? n : undefined;
 };
 
+const loadCatalogs = (raw: unknown, problems: string[]): CatalogSourceConfig[] => {
+	if (raw === undefined) return DEFAULT_CATALOGS.map((c) => ({ ...c }));
+	if (!Array.isArray(raw)) {
+		problems.push('pine.json: catalogs must be a list of catalog entries (e.g. [{ "id": "pmndre", "name": "Pine Official Agents", "source": "https://github.com/pmndre/pine-agents.git", "enabled": true }])');
+		return [];
+	}
+	const seen = new Set<string>();
+	const out: CatalogSourceConfig[] = [];
+	for (let i = 0; i < raw.length; i++) {
+		const entry = raw[i];
+		if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+			problems.push(`pine.json: catalogs[${i}] must be an object`);
+			continue;
+		}
+		const obj = entry as Record<string, unknown>;
+		const id = typeof obj.id === "string" ? obj.id.trim() : "";
+		if (!id || !CATALOG_ID_RE.test(id) || Object.hasOwn(Object.prototype, id)) {
+			problems.push(`pine.json: catalogs[${i}].id must be lowercase letters, digits, "-" and "_" (got ${JSON.stringify(obj.id)})`);
+			continue;
+		}
+		if (seen.has(id)) {
+			problems.push(`pine.json: duplicate catalog id "${id}"`);
+			continue;
+		}
+		const source = typeof obj.source === "string" ? obj.source.trim() : "";
+		if (!source || source.startsWith("-") || /[\u0000-\u001f]/.test(source) || source.startsWith("ext::")) {
+			problems.push(`pine.json: catalogs.${id}.source must be a valid local path or git URL`);
+			continue;
+		}
+		if (obj.name !== undefined && (typeof obj.name !== "string" || !obj.name.trim())) {
+			problems.push(`pine.json: catalogs.${id}.name must be a non-empty string`);
+			continue;
+		}
+		if (obj.enabled !== undefined && typeof obj.enabled !== "boolean") {
+			problems.push(`pine.json: catalogs.${id}.enabled must be true or false`);
+			continue;
+		}
+		if (obj.builtin !== undefined && typeof obj.builtin !== "boolean") {
+			problems.push(`pine.json: catalogs.${id}.builtin must be true or false`);
+			continue;
+		}
+		if (obj.format !== undefined && obj.format !== "marketplace" && obj.format !== "ard") {
+			problems.push(`pine.json: catalogs.${id}.format must be "marketplace" or "ard"`);
+			continue;
+		}
+		seen.add(id);
+		out.push({
+			id,
+			name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : id,
+			source,
+			...(obj.format === "marketplace" || obj.format === "ard" ? { format: obj.format } : {}),
+			...(obj.builtin === true ? { builtin: true } : {}),
+			enabled: obj.enabled !== false,
+		});
+	}
+	return out;
+};
+
 /** Read `<home>/pine.json`, `<home>/.env` and every `<home>/agents/<id>/agent.json`. Throws ConfigError. */
 export function loadConfig(home = defaultHome()): PineConfig {
 	const problems: string[] = [];
@@ -1063,6 +1197,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 			checker: typeof d.checker === "string" && d.checker ? d.checker : undefined,
 			introduce: d.introduce !== false,
 			replySuggestions: d.replySuggestions !== false,
+			chatTitles: parseChatTitles(d.chatTitles) ?? true,
 			standardSkills: d.standardSkills === true,
 			browser: d.browser === "chrome" ? "chrome" : undefined,
 			search: ["brave", "keenable", "duckduckgo"].includes(d.search) ? d.search : undefined,
@@ -1131,6 +1266,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		subscribe: loadSubscriptions(raw.subscribe, "pine.json: subscribe", problems),
 		extensions: paths(raw.extensions, home),
 		skills: paths(raw.skills, home),
+		catalogs: loadCatalogs(raw.catalogs, problems),
 		routes: loadRoutes(raw.routes, problems),
 		schedules: loadSchedules(raw.schedules, problems),
 		http: raw.http === false ? undefined : { host: raw.http?.host ?? "127.0.0.1", port: raw.http?.port ?? 7463, token: raw.http?.token, hooks: {} },
@@ -1149,6 +1285,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 	if (d.subagentWait !== undefined && !SUBAGENT_WAITS.includes(d.subagentWait)) problems.push(`pine.json: defaults.subagentWait is one of ${SUBAGENT_WAITS.join(", ")}`);
 	if (d.standardSkills !== undefined && typeof d.standardSkills !== "boolean") problems.push("pine.json: defaults.standardSkills is true or false");
 	if (d.replySuggestions !== undefined && typeof d.replySuggestions !== "boolean") problems.push("pine.json: defaults.replySuggestions is true or false");
+	if (d.chatTitles !== undefined && parseChatTitles(d.chatTitles) === undefined) problems.push("pine.json: defaults.chatTitles is true or false");
 	if (d.judge !== undefined && !/^[^/\s]+\/\S+$/.test(String(d.judge))) problems.push("pine.json: defaults.judge names a model as provider/model-id");
 	if (l.models !== undefined && (typeof l.models !== "object" || !l.models || Array.isArray(l.models) || Object.entries(l.models).some(([name, n]) => !MODEL_KEY.test(name) || !modelLimit(n)))) problems.push(`pine.json: limits.models gives a model (as provider/model-id) the number of runs it takes at a time, a whole number from 1 to ${MAX_MODEL_RUNS}: { "local/qwen3-coder": 2 }`);
 	if (d.checker !== undefined && !/^[^/\s]+\/\S+$/.test(String(d.checker))) problems.push("pine.json: defaults.checker names a model as provider/model-id");

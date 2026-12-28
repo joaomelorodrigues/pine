@@ -287,11 +287,13 @@ export type AccessCalls = "access" | "setAccess" | "openPairing" | "copyPairingL
 /** The app's own update (`AppState.selfUpdate`): only the desktop app's bridge has these calls. */
 export type UpdateCalls = "installUpdate" | "onUpdate";
 
+export type { BrowserAudioMap, BrowserRoomAudio, BrowserTabAudio } from "../electron/browser-host.ts";
+
 /**
  * The agent's real browser laid over the panel (electron/browser-host.ts): only the desktop app's bridge has these
  * calls, and only for this computer's pine. Elsewhere the panel draws the pictures the daemon hands over.
  */
-export type BrowserCalls = "browserShow" | "browserFocus" | "browserPicture" | "onBrowserPreempted";
+export type BrowserCalls = "browserShow" | "browserFocus" | "browserPicture" | "browserAudio" | "browserMute" | "onBrowserPreempted" | "onBrowserAudio";
 
 /** Multi-window lifecycle and coordination calls: only the desktop app's bridge provides these. */
 export type WindowCalls = "newWindow" | "closeWindow" | "computerFloat" | "onComputerFloat" | "windowLayout" | "onOpenHosts" | "onPrefs" | "tabDrag" | "tabDragEnd" | "tabDrop" | "onTabDrag" | "onTabGone" | "speechClaim" | "speechState" | "speechOwner" | "speechFocus" | "speechStopRemote" | "onSpeechClaimed" | "onSpeechOwner" | "onSpeechFocus";

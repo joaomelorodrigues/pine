@@ -32,3 +32,39 @@ export const CLEAN: Schema = {
 
 /** Whether a file path is Markdown and can be shown rendered in the file viewer. */
 export const isMarkdownFile = (file: string): boolean => /\.(?:md|markdown|mdx)$/i.test(file);
+
+const URI_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+
+/**
+ * Validates and normalizes a workspace-relative local file link from Markdown.
+ * Returns a clean POSIX-style relative path (without leading `./` or `#fragment`),
+ * or `undefined` for URLs, URI schemes (`http:`, `file:`, `javascript:`, `data:`, `mailto:`,
+ * Windows drives), absolute paths, backslashes, `..` traversal, query strings, control chars,
+ * or synthetic share media paths.
+ */
+export function safeLocalFilePath(raw: string): string | undefined {
+	if (!raw || raw.length > 1000) return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed || trimmed.startsWith("#") || CONTROL_CHARS.test(trimmed)) return undefined;
+	const hash = trimmed.indexOf("#");
+	const beforeHash = hash >= 0 ? trimmed.slice(0, hash) : trimmed;
+	if (!beforeHash || beforeHash.includes("?") || beforeHash.includes("\\") || URI_SCHEME.test(beforeHash)) return undefined;
+	let decoded: string;
+	try {
+		decoded = decodeURIComponent(beforeHash);
+	} catch {
+		return undefined;
+	}
+	if (!decoded || decoded.length > 1000 || CONTROL_CHARS.test(decoded)) return undefined;
+	if (decoded.startsWith("/") || decoded.endsWith("/") || decoded.includes("//") || decoded.includes("\\") || decoded.includes("?")) return undefined;
+	if (URI_SCHEME.test(decoded) || decoded === "~" || decoded.startsWith("~/")) return undefined;
+	const parts: string[] = [];
+	for (const seg of decoded.split("/")) {
+		if (!seg || seg === ".") continue;
+		if (seg === "..") return undefined;
+		parts.push(seg);
+	}
+	if (!parts.length || parts[0] === "__pine_share__") return undefined;
+	return parts.join("/");
+}

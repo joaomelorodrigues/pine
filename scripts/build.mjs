@@ -14,7 +14,7 @@ execFileSync(process.execPath, [path.join(root, "node_modules", "typescript", "b
 
 // The README's screenshots are shown from the repository; they need not travel with every install.
 const images = path.join(root, "docs", "images");
-for (const name of ["README.md", "LICENSE", "docs", "examples", "extension", "sandbox-bin"]) {
+for (const name of ["README.md", "LICENSE", "docs", "examples", "extension", "sandbox-bin", "skills"]) {
 	fs.cpSync(path.join(root, name), path.join(out, name), { recursive: true, filter: (file) => file !== images });
 }
 // pine's helpers are built from their sources on the computer they run on (Swift on a Mac, C# on

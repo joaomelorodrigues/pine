@@ -3,7 +3,7 @@
 // agent itself (AgentView.tsx), and, while there is something in them, what its commands left
 // running and the board it shares with its sub-agents (Board.tsx). Everything is read through the control API; a file is written through it too, by
 // the daemon, inside a sandbox that reaches only this folder.
-import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FolderIcon, GitBranchIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon, GitPullRequestIcon, LockIcon, PencilIcon, PlayIcon, RotateCwIcon, SaveIcon, SearchIcon, SquareTerminalIcon, TextSearchIcon, Undo2Icon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FolderIcon, GitBranchIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon, GitPullRequestIcon, LockIcon, PencilIcon, PlayIcon, RotateCwIcon, SaveIcon, SearchIcon, SquareTerminalIcon, TextSearchIcon, Undo2Icon, Volume2Icon, VolumeXIcon, XIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -18,6 +18,7 @@ import { Printed } from "@/components/printed";
 import { SideSheet } from "@/components/side-sheet";
 import { agentBasePath, api, type Change, type GitBrief, type GitPrBrief, media, mediaSrcSet } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
+import { hasParticipantsForTab, participantsCountForTab, ParticipantsPanel } from "@/components/participants-panel";
 import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
 import { Markdown, Video, type Where } from "./markdown.tsx";
@@ -25,7 +26,7 @@ import { isMarkdownFile } from "./markdown-clean.ts";
 import { BoardTab } from "./Board.tsx";
 import { bridge } from "./bridge.ts";
 import { onMediaContextMenu } from "./media-menu.ts";
-import { changeRanges, changesRange, type ChangesRange, type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
+import { BROWSER_AUDIO, changeRanges, changesRange, type ChangesRange, type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
 import { ciDotTone, ciLabel, ciTextTone, prTone, safeGitHubPrUrl } from "./sidebar/git.tsx";
 import { clock, errText, oneLine, plural, short, size, tilde } from "./text.ts";
 import { ConfirmButton, ConfirmDialog } from "@/components/confirm-dialog";
@@ -679,8 +680,8 @@ export function FileView({ source, at, file, close, markdownMode }: {
 	const markdownFile = isMarkdownFile(file);
 	const localMode = useState<MarkdownMode>("preview");
 	const [mode, setMode] = markdownMode ?? localMode;
-	// By its name a picture, a video or a sound, unless it turned out to be text or to hold a secret.
-	const kind = disk.data && (disk.data.secret || !disk.data.binary) ? undefined : mediaKind(file);
+	// By its name a picture, a video or a sound, unless it turned out to be text, missing, or to hold a secret.
+	const kind = disk.error || (disk.data && (disk.data.secret || !disk.data.binary)) ? undefined : mediaKind(file);
 	const text = disk.data?.text;
 	const locked = disk.data?.locked;
 	const dirty = draft !== undefined && draft !== base;
@@ -715,8 +716,9 @@ export function FileView({ source, at, file, close, markdownMode }: {
 	const changedOnDisk = dirty && text !== undefined && text !== base;
 	const root = source.root;
 	const local = source.local ?? (store.local && !store.remote);
-	const canDownload = !local && Boolean(source.download) && typeof bridge.download === "function" && !disk.data?.secret;
-	const canShare = Boolean(source.share) && canShareFiles() && !disk.data?.secret;
+	const canReveal = Boolean(root && local && !disk.error);
+	const canDownload = !local && Boolean(source.download) && typeof bridge.download === "function" && !disk.data?.secret && !disk.error;
+	const canShare = Boolean(source.share) && canShareFiles() && !disk.data?.secret && !disk.error;
 	const doDownload = async () => {
 		if (!source.download || downloading) return;
 		setDownloading(true);
@@ -749,7 +751,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 				{disk.data?.truncated ? <Badge variant="secondary">too large to edit</Badge> : null}
 				{locked && shown ? <HoverTooltip><TooltipTrigger render={<Badge variant="secondary" data-locked={locked} />}>read-only</TooltipTrigger><TooltipContent>{LOCKED[locked]}</TooltipContent></HoverTooltip> : null}
 				{kind && disk.data ? <Badge variant="secondary">{size(disk.data.size)}</Badge> : null}
-				{(shown && (markdownFile || !locked)) || (root && local) || canDownload || canShare ? (
+				{(shown && (markdownFile || !locked)) || canReveal || canDownload || canShare ? (
 					<div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
 						{shown && markdownFile ? (
 							<ToggleGroup aria-label="Markdown view" variant="outline" size="sm" value={[mode]} onValueChange={(v) => v[0] && setMode(v[0] as MarkdownMode)}>
@@ -757,7 +759,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 								<ToggleGroupItem value="edit" data-mode="edit">{disk.data!.truncated || locked ? "Source" : "Edit"}</ToggleGroupItem>
 							</ToggleGroup>
 						) : null}
-						{root && local ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.reveal(`${root}/${file}`)} aria-label={SHOW_IN[store.platform] ?? SHOW_IN.darwin}><ExternalLinkIcon /></Button>} /><TooltipContent>{SHOW_IN[store.platform] ?? SHOW_IN.darwin}</TooltipContent></HoverTooltip> : null}
+						{canReveal ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.reveal(`${root}/${file}`)} aria-label={SHOW_IN[store.platform] ?? SHOW_IN.darwin}><ExternalLinkIcon /></Button>} /><TooltipContent>{SHOW_IN[store.platform] ?? SHOW_IN.darwin}</TooltipContent></HoverTooltip> : null}
 						{canDownload ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="download" disabled={downloading} onClick={() => void doDownload()} aria-label="Download"><DownloadIcon /></Button>} /><TooltipContent>Download</TooltipContent></HoverTooltip> : null}
 						{canShare ? <HoverTooltip><TooltipTrigger render={<Button ref={shareBtnRef} variant="ghost" size="icon-xs" data-action="share" disabled={sharing} onClick={() => void doShare(anchorOf(shareBtnRef.current))} aria-label="Share"><ShareGlyph /></Button>} /><TooltipContent>Share</TooltipContent></HoverTooltip> : null}
 						{!shown || locked ? null : <Button variant={dirty ? "default" : "ghost"} size="xs" data-action="save" disabled={!dirty || saving || disk.data?.truncated} onClick={() => void save()}><SaveIcon data-icon="inline-start" />Save</Button>}
@@ -879,6 +881,19 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 	const rows: Rows = { pick: setFile, isCut: actions.isCut, coarse, tone, own: actions.own };
 	useEffect(() => {
 		if (state.editing !== file) state.editing = undefined;
+		if (!file) return;
+		let changed = false;
+		for (let at = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : ""; at; at = at.includes("/") ? at.slice(0, at.lastIndexOf("/")) : "") {
+			if (!state.open.has(at)) {
+				state.open.add(at);
+				changed = true;
+			}
+		}
+		if (state.selected.length !== 1 || state.selected[0] !== file) {
+			state.selected = [file];
+			changed = true;
+		}
+		if (changed) redraw();
 	}, [state, file]);
 	if (file) {
 		const setMode = (mode: MarkdownMode) => {
@@ -1026,17 +1041,26 @@ const RANGE_LABELS: Record<ChangesRange, string> = { base: "Since base", changes
 export function CodePanel({ tab }: { tab: Tab }) {
 	useModel(tab);
 	useModel(store);
+	useModel(BROWSER_AUDIO);
 	const [, redraw] = useState(0);
 	const isPeer = tab.kind === "peer-chat";
+	const isLiveShare = tab.kind === "live-share";
+	const browserAudio = !isPeer && !isLiveShare ? store.browserAudioOf(tab.agent, tab.session) : undefined;
 	const rawView = store.codeView;
-	const view: CodeView = isPeer && (rawView === "design" || rawView === "running" || rawView === "board") ? "files" : rawView;
+	const view: CodeView = isLiveShare
+		? "participants"
+		: isPeer && (rawView === "design" || rawView === "running" || rawView === "board")
+			? "files"
+			: rawView;
 	const setView = (v: CodeView) => store.setCodeView(v);
-	const range = changesRange(view, tab);
+	const range = isLiveShare ? undefined : changesRange(view, tab);
 	const strip = useFileTabStrip(view, true);
 	const openFile = store.codeFile(tab.key);
 	const setFile = (file?: string) => (store.setCodeFile(tab.key, file), redraw((n) => n + 1));
 	// The tasks of its boards that are not settled yet: what the tab's number says.
 	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
+	const hasParticipants = hasParticipantsForTab(tab);
+	const participantsCount = participantsCountForTab(tab);
 	// In a window narrower than that there is no room beside the conversation: the panel is a stock sheet over it,
 	// from the right, and putting it away is closing the panel. The owner's choice (open or not) is the same either way.
 	const sheet = !useMediaQuery(ROOM);
@@ -1059,32 +1083,71 @@ export function CodePanel({ tab }: { tab: Tab }) {
 					{/* Since base and Last turn are ranges of Changes, chosen inside that view: one tab for all three. */}
 					<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => setView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
 						<TabsList ref={strip} variant="line" activateOnFocus>
-							<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
-							<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
-							{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
-							{remoteHost ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
-							<TabsTrigger value="browser" data-view="browser">Browser</TabsTrigger>
-							{isPeer ? null : (
-								<TabsTrigger value="design" data-view="design" data-count={tab.design.pins.length || undefined}>
-									Design
-									{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
+							{isLiveShare ? (
+								<TabsTrigger value="participants" data-view="participants" data-count={participantsCount || undefined}>
+									Participants
+									{participantsCount ? <Badge variant="secondary">{participantsCount}</Badge> : null}
 								</TabsTrigger>
+							) : (
+								<>
+									<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
+									<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
+									{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
+									{remoteHost ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
+									<div className="flex h-full items-center">
+										<TabsTrigger value="browser" data-view="browser">Browser</TabsTrigger>
+										{browserAudio ? (
+											<HoverTooltip>
+												<TooltipTrigger
+													render={
+														<Button
+															variant="ghost"
+															size="icon-xs"
+															data-action="mute-browser"
+															data-muted={!browserAudio.audible || undefined}
+															aria-label={browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}
+															aria-pressed={!browserAudio.audible}
+															className={cn(browserAudio.audible ? "text-info hover:text-info" : "text-muted-foreground")}
+															onClick={() => store.toggleConversationBrowserMute(tab.agent, tab.session)}
+														/>
+													}
+												>
+													{browserAudio.audible ? <Volume2Icon /> : <VolumeXIcon />}
+												</TooltipTrigger>
+												<TooltipContent>{browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}</TooltipContent>
+											</HoverTooltip>
+										) : null}
+									</div>
+									{isPeer ? null : (
+										<TabsTrigger value="design" data-view="design" data-count={tab.design.pins.length || undefined}>
+											Design
+											{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
+										</TabsTrigger>
+									)}
+									<TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>
+									{/* Only while the conversation is shared, or the owner asked for the tab: right beside Agent. */}
+									{!isPeer && (hasParticipants || view === "participants") ? (
+										<TabsTrigger value="participants" data-view="participants" data-count={participantsCount || undefined}>
+											Participants
+											{participantsCount ? <Badge variant="secondary">{participantsCount}</Badge> : null}
+										</TabsTrigger>
+									) : null}
+									{/* Only while a command of the conversation's is still running, or the owner asked for the tab. */}
+									{!isPeer && (tab.programs.length || view === "running") ? (
+										<TabsTrigger value="running" data-view="running" data-count={tab.programs.length}>
+											Running
+											{tab.programs.length ? <Badge variant="secondary">{tab.programs.length}</Badge> : null}
+										</TabsTrigger>
+									) : null}
+									{/* Only while the conversation has a board, or the owner asked for the tab: most conversations have none. */}
+									{!isPeer && (tab.boards.length || view === "board") ? (
+										<TabsTrigger value="board" data-view="board" data-count={unsettled}>
+											Board
+											{unsettled ? <Badge variant="secondary">{unsettled}</Badge> : null}
+										</TabsTrigger>
+									) : null}
+								</>
 							)}
-							<TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>
-							{/* Only while a command of the conversation's is still running, or the owner asked for the tab. */}
-							{!isPeer && (tab.programs.length || view === "running") ? (
-								<TabsTrigger value="running" data-view="running" data-count={tab.programs.length}>
-									Running
-									{tab.programs.length ? <Badge variant="secondary">{tab.programs.length}</Badge> : null}
-								</TabsTrigger>
-							) : null}
-							{/* Only while the conversation has a board, or the owner asked for the tab: most conversations have none. */}
-							{!isPeer && (tab.boards.length || view === "board") ? (
-								<TabsTrigger value="board" data-view="board" data-count={unsettled}>
-									Board
-									{unsettled ? <Badge variant="secondary">{unsettled}</Badge> : null}
-								</TabsTrigger>
-							) : null}
 						</TabsList>
 					</Tabs>
 					</ScrollContent>
@@ -1097,6 +1160,8 @@ export function CodePanel({ tab }: { tab: Tab }) {
 		>
 			{view === "agent" ? (
 				<AgentView tab={tab} />
+			) : view === "participants" ? (
+				<ParticipantsPanel tab={tab} />
 			) : range ? (
 				<>
 					{/* Which changes: all the worktree's branch did since its base, uncommitted work since HEAD, or what the owner's last message changed. */}

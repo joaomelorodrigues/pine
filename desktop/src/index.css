@@ -195,6 +195,7 @@
 	--color-warn-ink: var(--warn-ink);
 	--color-warn-soft: var(--warn-soft);
 	--color-info: var(--info);
+	--color-on-info: var(--on-info);
 	--color-faint: var(--faint);
 	--color-select: var(--select);
 	--color-line-soft: var(--line-soft);
@@ -203,6 +204,7 @@
 	--color-add: var(--add);
 	--color-del: var(--del);
 	--color-merged: var(--merged);
+	--color-on-merged: var(--on-merged);
 	--color-code-tag: var(--code-tag);
 	--radius-sm: calc(var(--radius) * 0.6);
 	--radius-md: calc(var(--radius) * 0.8);
@@ -230,7 +232,16 @@
 	--positive-shift: var(--foreground);
 	--danger-ink: color-mix(in srgb, var(--bad) 75%, white);
 	--on-warn: var(--bg);
+	--on-info: var(--bg);
+	--on-merged: var(--bg);
 	--warn-ink: var(--warn);
+	/* Transcript Find highlights keep the theme's warn hue while lifting chroma so pale pastel yellows
+	   (like pmndre's #fffac2 over #1b1e28) stay luminous gold instead of cancelling into gray, and dark
+	   light-theme warnings (like github-light's #4d2d00) stay bright highlighter fills. */
+	--find-match: oklch(from var(--warn) 0.88 max(c, 0.16) h / 0.58);
+	--find-match-ink: oklch(from var(--warn) 0.24 min(c, 0.06) h);
+	--find-current: oklch(from var(--warn) 0.78 max(c, 0.17) h);
+	--find-current-ink: oklch(from var(--warn) 0.18 min(c, 0.05) h);
 	--hunk-ink: var(--info);
 	--secondary: var(--raised);
 	--secondary-foreground: var(--text);
@@ -265,6 +276,13 @@
 	--sidebar-accent-foreground: var(--text);
 	--sidebar-border: var(--line);
 	--sidebar-ring: var(--ring);
+}
+
+:root.dark {
+	--find-match: oklch(from var(--warn) 0.74 max(c, 0.16) h / 0.42);
+	--find-match-ink: oklch(from var(--warn) max(l, 0.93) min(c, 0.09) h);
+	--find-current: var(--warn);
+	--find-current-ink: var(--on-warn);
 }
 
 /* When a native backdrop material is active (Settings > General), thin the outer chrome (`--sidebar`) by
@@ -336,14 +354,15 @@ html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
 	}
 	/* What find in a conversation matches (the CSS Highlight API: no element to put a class on). */
 	::highlight(pine-find) {
-		background-color: color-mix(in srgb, var(--warn) 32%, transparent);
+		background-color: var(--find-match);
+		color: var(--find-match-ink);
 	}
 	::highlight(pine-bookmark) {
 		background-color: color-mix(in oklab, var(--primary) 30%, transparent);
 	}
 	::highlight(pine-find-at) {
-		background-color: var(--warn);
-		color: var(--on-warn);
+		background-color: var(--find-current);
+		color: var(--find-current-ink);
 	}
 	/* What moves the window on a Mac takes the clicks in its place whatever is drawn over it: a menu, a popover or a
 	   dialog that opens over the side bar would move the window instead of being chosen from. What Base UI puts in
@@ -1209,6 +1228,22 @@ button.group\/tile:enabled:active > [data-slot="card"],
 		background-color: transparent;
 		box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent);
 	}
+}
+
+.group\/button:not(.text-destructive)[data-action="send"][data-send-mode="queue"] {
+	--action-hover: color-mix(in srgb, var(--warn) 88%, var(--on-warn));
+	--action-press: color-mix(in srgb, var(--warn) 78%, var(--on-warn));
+	background-color: var(--warn);
+	color: var(--on-warn);
+	border-color: transparent;
+}
+
+.group\/button:not(.text-destructive)[data-action="send"][data-send-mode="btw"] {
+	--action-hover: color-mix(in srgb, var(--merged) 88%, var(--on-merged));
+	--action-press: color-mix(in srgb, var(--merged) 78%, var(--on-merged));
+	background-color: var(--merged);
+	color: var(--on-merged);
+	border-color: transparent;
 }
 
 /* Colored sidebar collapsibles (folders, zones, agent sections): no box, border, or

@@ -6,8 +6,11 @@
 //   - CLEAN, the rule set the text is cleaned with: no scripts, styles, forms, frames, svg, media
 //     tags, no style, class or id attributes, and links only to http(s) and mailto. Pictures in
 //     the text itself (`data:`) are kept, which GitHub's rules, Streamdown's default, drop;
-//   - Link: it opens in the owner's browser, only for http(s), it has no href that the page could
-//     follow, and its address stands next to it whenever its words are not the address itself;
+//   - Link: web links open in the owner's browser, only for http(s), with no href that the page
+//     could follow, and their address beside them whenever their words are not the address itself.
+//     In owner chats (`where.localFiles`), validated workspace-relative file paths open in the
+//     conversation's CodePanel Files view (never via direct OS execution); guest/shared views stay
+//     plain text;
 //   - Picture: one at a web address is never fetched because an answer contains it. It is a line
 //     to click, and then the daemon fetches it (the page's own policy allows no address on the
 //     web). One at a path is shown from the agent's workspace, through the daemon; a `data:` png,
@@ -30,7 +33,7 @@ import { Children, createContext, Fragment, isValidElement, memo, useCallback, u
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import type { GrammarState } from "shiki/core";
-import { CLEAN } from "./markdown-clean.ts";
+import { CLEAN, safeLocalFilePath } from "./markdown-clean.ts";
 export { CLEAN };
 import { Block, type BlockProps, Streamdown, useIsCodeFenceIncomplete, type Components, type ControlsConfig, type ExtraProps } from "streamdown";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block";
@@ -128,6 +131,8 @@ export interface Where {
 	shareId?: string;
 	/** Set inside the web browser GuestConversation iframe so `__pine_share__/` media fetches via `/share/media/<ref>`. */
 	guestShare?: boolean;
+	/** Owner chat only: allow safe workspace-relative file links to open in the conversation's CodePanel. */
+	localFiles?: boolean;
 }
 
 /** Whose workspace a path in the answer is in: a context, so that the components below stay the same for every answer. */
@@ -197,6 +202,38 @@ async function linkMenu(url: string, where: Where | undefined): Promise<void> {
 	else if (picked === "share") void shareUrl(url);
 }
 
+async function fileLinkMenu(file: string, where: Where): Promise<void> {
+	const picked = await contextMenu([
+		{ id: "open", label: "Open in Files" },
+		{ id: "sep", label: "", separator: true },
+		{ id: "copy", label: "Copy Path" },
+	]);
+	if (picked === "open") store.openCodeFile(where.agent, where.session, file);
+	else if (picked === "copy") void navigator.clipboard.writeText(file).then(() => store.flash("Copied the path."), () => store.flash("Could not copy the path.", "warn"));
+}
+
+function fileLinkHandlers(file: string, where: Where) {
+	const open = () => store.openCodeFile(where.agent, where.session, file);
+	return {
+		role: "link",
+		tabIndex: 0,
+		onClick: (e: React.MouseEvent) => {
+			e.preventDefault();
+			open();
+		},
+		onKeyDown: (e: React.KeyboardEvent) => {
+			if (e.key !== "Enter") return;
+			e.preventDefault();
+			open();
+		},
+		onContextMenu: (e: React.MouseEvent) => {
+			e.preventDefault();
+			e.stopPropagation();
+			void fileLinkMenu(file, where);
+		},
+	};
+}
+
 // Even a picture inside emphasis can turn into a button, a player or a retry action.
 function hasPicture(node: HastNode): boolean {
 	return node.tagName === "img" || Boolean(node.children?.some(hasPicture));
@@ -216,7 +253,25 @@ function Link({ href, children, node }: React.ComponentProps<"a"> & ExtraProps) 
 		return <>{media ? children : null}<a data-follow={url} role="link" tabIndex={0} className={LINK_CLASS} onClick={go} onKeyDown={(e) => e.key === "Enter" && go(e)}>{media ? url : children}</a></>;
 	}
 	if (url.startsWith("#")) return <>{children}</>;
-	if (!isWeb(url)) return <span>{url && shown !== url ? <>{children} ({url})</> : children}</span>;
+	if (!isWeb(url)) {
+		const file = where?.localFiles && where.agent && where.session && !where.shareId && !where.guestShare ? safeLocalFilePath(url) : undefined;
+		if (file && where) {
+			const plain = !media && (shown === file || shown === url || shown === `./${file}`);
+			const on = fileLinkHandlers(file, where);
+			return (
+				<>
+					{media ? children : <a data-file={file} title={file} className={LINK_CLASS} {...on}>{children}</a>}
+					{plain ? null : (
+						<span data-target="" className={cn("ml-1 inline cursor-pointer font-mono text-xs text-muted-foreground wrap-anywhere", FOCUS)} title={file} {...on}>
+							<ArrowRightIcon className="mr-1 inline size-3" aria-hidden />
+							{short(file, 72)}
+						</span>
+					)}
+				</>
+			);
+		}
+		return <span>{url && shown !== url ? <>{children} ({url})</> : children}</span>;
+	}
 	const plain = !media && (shown === url || shown === url.replace(/^https?:\/\//, "").replace(/\/$/, ""));
 	const on = linkHandlers(url, where);
 	return (
@@ -998,9 +1053,10 @@ export const Markdown = memo(
 							arrived: where.arrived,
 							shareId: where.shareId,
 							guestShare: where.guestShare,
+							localFiles: where.localFiles,
 						}
 					: undefined,
-			[where?.agent, where?.session, where?.id, where?.arrived, where?.shareId, where?.guestShare],
+			[where?.agent, where?.session, where?.id, where?.arrived, where?.shareId, where?.guestShare, where?.localFiles],
 		);
 		return (
 			<WhereContext.Provider value={stableWhere}>
@@ -1034,5 +1090,8 @@ export const Markdown = memo(
 		a.where?.agent === b.where?.agent &&
 		a.where?.session === b.where?.session &&
 		a.where?.id === b.where?.id &&
-		a.where?.arrived === b.where?.arrived,
+		a.where?.arrived === b.where?.arrived &&
+		a.where?.shareId === b.where?.shareId &&
+		a.where?.guestShare === b.where?.guestShare &&
+		a.where?.localFiles === b.where?.localFiles,
 );

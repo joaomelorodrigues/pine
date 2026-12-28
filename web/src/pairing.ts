@@ -5,15 +5,30 @@
 // that computer's. The browser does not know what kind of computer it is: until it is paired it
 // says "your computer", then the name the computer gave.
 import { MACHINE_ID } from "../../desktop/src/machines.ts";
+import { parseReferenceUrl } from "../../src/references.ts";
 
 /** A pairing code: 16 random bytes, base64url without padding. */
 const PAIR_CODE = /^[A-Za-z0-9_-]{22}$/;
 
 export type PairLink = { id: string; code: string };
 export type ShareLink = { peerId: string; secret: string };
+export type ConversationLink = { agent: string; session: string };
 export type PairAnswer = { ok: true; name: string } | { ok: false; reason: "refused" | "expired" };
 
 const SHARED_ID = /^[A-Za-z0-9_-]{8,48}$/;
+
+/**
+ * A private conversation deep link in `address`'s fragment (`#conversation=<agent>/<session>`),
+ * stripped from the address immediately with `replace` so reloads start clean.
+ */
+export function takeConversationLink(address: { href: string; hash: string }, replace: (url: string) => void): { conversation?: ConversationLink; problem?: string } {
+	const { href, hash } = address;
+	if (!hash.startsWith("#conversation=")) return {};
+	replace(href.slice(0, href.indexOf("#")));
+	const parsed = parseReferenceUrl(href);
+	if (!parsed) return { problem: "This conversation link is not valid." };
+	return { conversation: parsed };
+}
 
 /**
  * The read-only share link in `address`'s fragment (`#share=<peerId>.<secret>`), stripped from

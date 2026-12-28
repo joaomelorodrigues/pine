@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Agent, type Dispatcher, getGlobalDispatcher, Pool, setGlobalDispatcher } from "undici";
+import { A2AWebRTCHost } from "./a2a-webrtc.ts";
 import { AgentManager, NO_MODEL } from "./agents.ts";
 import { DaemonAccess } from "./access/daemon.ts";
 import { Boards } from "./boards.ts";
@@ -219,6 +220,16 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	agents.sources = sources;
 	agents.notices = notices;
 	agents.router = router;
+	const a2aHost = new A2AWebRTCHost({
+		cfg,
+		manager: agents,
+		bus,
+		tasks,
+		peerId: peers.identity.peerId,
+		redact: (text) => redactor.text(text),
+		log: log.child("a2a"),
+	});
+	startup.defer(() => a2aHost.stop());
 	const shares = new ShareManager({
 		dataDir: cfg.dataDir,
 		bus,
@@ -318,6 +329,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			},
 			onGrantRevoked: (grantId) => void agents.cleanupGrantSessions(grantId),
 			askGuestAgent: (o) => agents.askGuestAgent(o),
+			a2a: a2aHost,
 		},
 	});
 	startup.defer(() => shares.stop());
@@ -363,6 +375,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	agents.shares = shares;
 	agents.remoteShares = remoteShares;
 	peers.setShareManager(shares);
+	peers.setA2AProvider(a2aHost);
 	peers.setDelegateExecutor((call) => agents.runPeerDelegate(call));
 	let http: HttpServer | undefined;
 	let access: DaemonAccess | undefined;
@@ -433,6 +446,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			return JSON.stringify({ base, token, mode: "attached", started: false, home: cfg.home, version: pineVersion() });
 		};
 		access = new DaemonAccess({ dataDir: cfg.dataDir, bus, push, log: log.child("access"), daemon: daemonLine });
+		agents.accessService = () => access!.service();
 		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, access, shares, remoteShares, log: log.child("http"), token, notices, tidy: runTidy });
 		await http.start();
 		const activePort = http.port || cfg.http.port;

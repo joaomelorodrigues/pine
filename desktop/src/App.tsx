@@ -1,7 +1,7 @@
 // The window: the list of agents and conversations at the side, the tabs along the top, one
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
-import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, XIcon } from "lucide-react";
+import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, VolumeXIcon, XIcon } from "lucide-react";
 import { useMediaQuery, useResizeObserver } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -25,7 +25,7 @@ import { readAloud, type ReadAloudSnapshot } from "./read-aloud.ts";
 import { GuestConversation } from "./GuestConversation.tsx";
 import { LiveShareTab } from "./LiveShareTab.tsx";
 import { Events } from "./Events.tsx";
-import { type Beside, PANE, paneOf, ROOM, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
+import { type Beside, BROWSER_AUDIO, PANE, paneOf, ROOM, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
 import * as dock from "./dock.ts";
 import { ViewAside } from "./View.tsx";
 import { Breakable, MachineList, NewAgent, Settings, ThingDialog } from "./Settings.tsx";
@@ -34,6 +34,7 @@ import { Manual } from "./Manual.tsx";
 import { computerWord, firstScreen, isLocalHome, isPaired, isPeerHost, localHomeOf, noMachineSaid, peerHostOf } from "./machines.ts";
 import { AttentionDrawer, AttentionTrigger } from "./Attention.tsx";
 import { Palette } from "./Palette.tsx";
+import { QuickAskDialog } from "./QuickAskDialog.tsx";
 import { PairConfirm } from "./Pairing.tsx";
 import { PickDialog } from "./PickDialog.tsx";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -910,6 +911,13 @@ function PaneLabel({ which }: { which: Beside }) {
 	const s = useModel(store);
 	const tab = s.codeTab;
 	if (which === "view") return <>View{s.view ? ` · ${s.view}` : null}</>;
+	if (tab?.kind === "live-share") {
+		const shareId = tab.liveShareId ?? tab.session;
+		const share = s.remoteShareOf(shareId);
+		const snap = s.liveShareSnapshots.get(shareId) ?? share?.snapshot;
+		const title = snap?.title || share?.title || tab.agent;
+		return <>Code panel · {title}</>;
+	}
 	return <>Code panel{tab ? <> · {!s.hasTitle(tab.agent, tab.session) ? tab.agent : <>{tab.agent} · <Title agent={tab.agent} session={tab.session} /></>}</> : null}</>;
 }
 
@@ -931,10 +939,12 @@ function TabFace({ item, trackVisibility = false }: { item: string; trackVisibil
 	const s = store;
 	const tab = s.tabOf(item);
 	useModel(tab ?? s);
+	useModel(BROWSER_AUDIO);
 	const speech = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
 	const iconRef = useRef<HTMLSpanElement>(null);
 	const pane = paneOf(item);
 	const audio = tab ? tabAudioState(tab, speech) : undefined;
+	const browserAudio = tab?.kind === "chat" && !tab.isDraft ? s.browserAudioOf(tab.agent, tab.session) : undefined;
 	const isChat = tab?.kind === "chat" || tab?.kind === "peer-chat";
 	const isLiveChat = Boolean(tab?.kind === "chat" && !tab.isDraft && s.sessionLiveCount(tab.agent, tab.session) > 0);
 	const chatStatus: TileStatus | undefined = isChat && tab
@@ -945,6 +955,7 @@ function TabFace({ item, trackVisibility = false }: { item: string; trackVisibil
 				unread: tab.unread ? 1 : 0,
 				working: s.isWorking(tab) ? 1 : 0,
 				queued: !s.isWorking(tab) && tab.isQueued ? 1 : 0,
+				draft: tab.kind === "chat" && tab.hasDraft ? 1 : 0,
 			}
 		: undefined;
 	useStatusIndicator(iconRef, {
@@ -995,6 +1006,13 @@ function TabFace({ item, trackVisibility = false }: { item: string; trackVisibil
 				{pane ? <PaneLabel which={pane} /> : tab!.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab!.liveShareId ?? tab!.session); return rs ? `${rs.hostName} · ${rs.title}` : tab!.agent; })() : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "files" ? "Files" : tab!.kind === "task" ? <>{tab!.agent} #{tab!.task}</> : !s.hasTitle(tab!.agent, tab!.session) ? tab!.agent : <>{tab!.agent} · <Title agent={tab!.agent} session={tab!.session} /></>}
 			</span>
 			{isLiveChat ? <RadioIcon data-slot="tab-live" aria-label="Live shared conversation" className="size-3! shrink-0 text-info" /> : null}
+			{!trackVisibility && browserAudio ? (
+				browserAudio.audible ? (
+					<Volume2Icon data-slot="tab-audio" aria-label="Browser playing audio" className="size-3! shrink-0 text-info" />
+				) : (
+					<VolumeXIcon data-slot="tab-audio" data-muted="" aria-label="Browser audio muted" className="size-3! shrink-0 text-muted-foreground" />
+				)
+			) : null}
 		</>
 	);
 }
@@ -1010,7 +1028,9 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 	const canHover = useCanHover();
 	const tab = s.tabOf(item);
 	useModel(tab ?? s);
+	useModel(BROWSER_AUDIO);
 	const pane = paneOf(item);
+	const browserAudio = tab?.kind === "chat" && !tab.isDraft ? s.browserAudioOf(tab.agent, tab.session) : undefined;
 	const holder = dock.groupHolding(s.dock, item);
 	// Where a dragged tab would land: before this one or after it, by the half of it the pointer is over.
 	const [over, setDrop] = useState<"before" | "after" | false>(false);
@@ -1097,6 +1117,38 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
 				>
 					<TabFace item={item} trackVisibility />
+					{browserAudio && tab ? (
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<Button
+										variant="ghost"
+										size="icon-xs"
+										draggable={false}
+										data-action="mute-browser"
+										data-muted={!browserAudio.audible || undefined}
+										aria-label={browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}
+										aria-pressed={!browserAudio.audible}
+										className={cn(browserAudio.audible ? "text-info hover:text-info" : "text-muted-foreground")}
+										onPointerDown={(e) => e.stopPropagation()}
+										onMouseDown={(e) => e.stopPropagation()}
+										onDoubleClick={(e) => e.stopPropagation()}
+										onDragStart={(e) => (e.preventDefault(), e.stopPropagation())}
+										onKeyDown={(e) => {
+											if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+										}}
+										onClick={(e) => {
+											e.stopPropagation();
+											s.toggleConversationBrowserMute(tab.agent, tab.session);
+										}}
+									/>
+								}
+							>
+								{browserAudio.audible ? <Volume2Icon /> : <VolumeXIcon />}
+							</TooltipTrigger>
+							<TooltipContent>{browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}</TooltipContent>
+						</HoverTooltip>
+					) : null}
 					{kept ? <StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" /> : null}
 					{/* No stop of its own: a row of tabs is one stop, and ⌘W closes the tab in front. */}
 					<Button variant="ghost" size="icon-xs" tabIndex={-1} data-action="close" aria-label={pane ? `Close the ${pane === "code" ? "code panel" : "view"}` : "Close this tab"} className={cn(canHover && "invisible group-hover/tab:visible group-focus-visible/tab:visible group-aria-selected/tab:visible")} onClick={(e) => (e.stopPropagation(), close())}><XIcon className="size-3" /></Button>
@@ -1232,6 +1284,7 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 				unread: openTab?.unread ? 1 : 0,
 				working: openTab && s.isWorking(openTab) ? 1 : 0,
 				queued: !(openTab && s.isWorking(openTab)) && openTab?.isQueued ? 1 : 0,
+				draft: openTab ? (openTab.hasDraft ? 1 : 0) : s.hasDraft(entry.agent, entry.session) ? 1 : 0,
 			}
 		: undefined;
 	return (
@@ -2198,6 +2251,7 @@ function Help({ close }: { close: () => void }) {
 	const keys: Array<[string, string]> = [
 		["↩", "Send. If the agent is working, it reads the message at the next step"],
 		["⌥↩", "Send, but hold the message until the agent is done"],
+		["⌘↩", "Ask a quick side question (/btw) without interrupting or saving to history"],
 		["⇧↩", "New line"],
 		["↑ ↓", "Earlier messages, while the message box is empty"],
 		["esc", "Stop what the agent is doing"],
@@ -2663,6 +2717,12 @@ function OwnerApp() {
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent) => {
 			if (e.defaultPrevented) return;
+			if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "j") {
+				if (!macKeys(s.platform) && e.target instanceof Element && e.target.closest(".xterm")) return;
+				e.preventDefault();
+				s.toggleQuickAsk();
+				return;
+			}
 			if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "n") {
 				e.preventDefault();
 				s.toggleAttention();
@@ -2775,6 +2835,7 @@ function OwnerApp() {
 			<ThingDialog />
 			{s.newAgent ? <NewAgent close={() => ((s.newAgent = false), s.touch())} made={(id) => ((s.newAgent = false), s.touch(), void s.openTab(id, "main"))} /> : null}
 			{s.palette ? <Palette /> : null}
+			{s.quickAsk ? <QuickAskDialog /> : null}
 			<ConversationPreviewHoverHost />
 			{help ? <Help close={() => setHelp(false)} /> : null}
 		</div>

@@ -288,9 +288,8 @@ export class ChromeHost {
 	/**
 	 * `GET /<word>/<conversation>/tabs`: read-only list of tabs currently attached to this conversation's group
 	 * (never wakes Playwright or opens a tab).
-	 * `POST /<word>/<conversation>/bye`: the agent is done with its browser here (it closed it, finished its
-	 * reply, or moved back to pine's own). The tabs pine opened for that conversation are closed; the owner's
-	 * stay where they are.
+	 * `POST /<word>/<conversation>/bye`: the agent is done with its browser here (it closed it, or moved back
+	 * to pine's own). The tabs pine opened for that conversation are closed; the owner's stay where they are.
 	 */
 	private async said(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const at = this.named(req);

@@ -226,7 +226,7 @@ export abstract class LoopStore<T extends LoopItem, M extends LoopManager> {
 	}
 }
 
-type Manager = LoopManager & Pick<AgentManager, "limiterOf" | "models" | "resolveModel" | "modelFor" | "sessionModel" | "callSlot" | "shutdownSignal">;
+type Manager = LoopManager & Pick<AgentManager, "limiterOf" | "models" | "resolveModel" | "modelFor" | "sessionModel" | "callSlot" | "openQuestions" | "shutdownSignal">;
 
 export class Goals extends LoopStore<Goal, Manager> {
 	protected readonly kind = "goal" as const;
@@ -327,6 +327,27 @@ export class Goals extends LoopStore<Goal, Manager> {
 	}
 
 	/**
+	 * The agent called `question` in a conversation with an active goal: block the goal right away
+	 * so it stops waiting for the owner's answer instead of continuing. Returns whether a goal was
+	 * paused (or was already paused by an earlier `question` call in the same turn).
+	 */
+	asked(task: Task, sameTurn = false): boolean {
+		if (task.parent !== undefined || task.meta.trust !== "owner" || task.session.endsWith("~u") || task.session.startsWith("_t")) return false;
+		const goal = this.m.kv.get<Goal>(this.id(task.agent, task.session));
+		if (!goal) return false;
+		const reason = (task.meta.asked ?? []).map((a) => a.question).join(" / ").slice(0, 400) || undefined;
+		if (goal.status === "active") {
+			this.stop(goal, "blocked", `stopped after ${goal.round} round${goal.round === 1 ? "" : "s"}: ${goal.agent} asked you something. Answer it, then /goal resume`, reason);
+			return true;
+		}
+		if (sameTurn && goal.status === "blocked") {
+			this.m.kv.set(this.id(goal.agent, goal.session), { ...goal, reason });
+			return true;
+		}
+		return false;
+	}
+
+	/**
 	 * A task ended. If it was the round of an active goal, the judge is asked; when the owner
 	 * stopped it, or it failed, the goal waits. Called by `AgentManager.finish` for every task.
 	 */
@@ -339,8 +360,10 @@ export class Goals extends LoopStore<Goal, Manager> {
 		if (task.status === "cancelled" || (stopping && task.status === "failed")) return void this.halt(goal, "paused", stopping ? "paused: pine was stopped while it was working. /goal resume goes on" : "paused: you stopped the agent. /goal resume goes on");
 		if (task.id !== goal.task) return;
 		if (task.status !== "done") return void this.halt(goal, "paused", `paused: round ${goal.round} failed (${String(task.error ?? task.status).slice(0, 200)}). /goal resume tries again`);
-		// The agent asked its owner with `question`: it waits for their answer, which no judge can give.
-		if (task.meta.asked?.length) return void this.stop(goal, "blocked", `stopped after ${goal.round} round${goal.round === 1 ? "" : "s"}: ${goal.agent} asked you something. Answer it, then /goal resume`, task.meta.asked.map((a) => a.question).join(" / ").slice(0, 400));
+		// The agent asked its owner with `question` (in this round, or an open question still unanswered):
+		// wait for the owner's answer, which no judge can give.
+		const asked = task.meta.asked?.length ? task.meta.asked : this.m.openQuestions(goal.agent, goal.session).flatMap((turn) => turn.asked);
+		if (asked.length) return void this.stop(goal, "blocked", `stopped after ${goal.round} round${goal.round === 1 ? "" : "s"}: ${goal.agent} asked you something. Answer it, then /goal resume`, asked.map((a) => a.question).join(" / ").slice(0, 400));
 		void this.judge(goal, task).catch((e) => this.log.warn(`goal of ${goal.agent}/${goal.session}: could not go on`, errText(e)));
 	}
 
@@ -353,6 +376,8 @@ export class Goals extends LoopStore<Goal, Manager> {
 		const now = this.m.kv.get<Goal>(id);
 		if (!now || now.status !== "active" || now.task !== task.id) return;
 		const rounds = `${now.round} round${now.round === 1 ? "" : "s"}`;
+		const open = this.m.openQuestions(now.agent, now.session).flatMap((turn) => turn.asked);
+		if (open.length) return void this.stop(now, "blocked", `stopped after ${rounds}: ${now.agent} asked you something. Answer it, then /goal resume`, open.map((a) => a.question).join(" / ").slice(0, 400));
 		if (!said) return void this.stop(now, "paused", "paused: the check whether it is met gave no verdict, and that is not a reason to go on. /goal resume goes on");
 		if (said.verdict === "met") return void this.stop(now, "met", `met after ${rounds}`, said.reason);
 		if (said.verdict === "blocked") return void this.stop(now, "blocked", `stopped after ${rounds}: ${now.agent} needs something from you. Answer it, then /goal resume`, said.reason);

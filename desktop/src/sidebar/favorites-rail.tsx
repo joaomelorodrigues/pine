@@ -9,6 +9,7 @@ import {
 	InboxIcon,
 	LayersIcon,
 	type LucideIcon,
+	MessageCircleIcon,
 	PinIcon,
 	PlusIcon,
 	SparklesIcon,
@@ -22,6 +23,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Field, FieldContent, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
@@ -39,13 +41,14 @@ import { SECTION_COLORS } from "../section-colors.ts";
 import { tileStatusSummary } from "../standing.ts";
 import { hasTileStatus, StatusVisibilityBeacon } from "../status-visibility.tsx";
 import { AGENT_COLORS, isHex, onColor } from "../theme.ts";
-import { tilde } from "../text.ts";
+import { shortcut, tilde } from "../text.ts";
 import { usePointerReorderStack } from "./drag.ts";
 
 /** Fixed width of the favorites icon rail in CSS pixels (matches `w-[52px]`). */
 export const FAVORITES_RAIL_WIDTH = 52;
 
 const VIEW_ICONS: Record<SidebarFavoriteIcon, LucideIcon> = {
+	message: MessageCircleIcon,
 	inbox: InboxIcon,
 	layers: LayersIcon,
 	sparkles: SparklesIcon,
@@ -56,6 +59,12 @@ const VIEW_ICONS: Record<SidebarFavoriteIcon, LucideIcon> = {
 	filter: FilterIcon,
 	bot: BotIcon,
 	bookmark: BookmarkIcon,
+};
+
+const QUICK_ASK_PRESET: Omit<Extract<SidebarFavorite, { kind: "ask" }>, "id"> = {
+	kind: "ask",
+	label: "Quick ask",
+	icon: "message",
 };
 
 const QUICK_VIEWS: Array<Omit<Extract<SidebarFavorite, { kind: "view" }>, "id">> = [
@@ -213,7 +222,10 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 	const onTileContextMenu = async (e: React.MouseEvent, fav: SidebarFavorite, index: number) => {
 		e.preventDefault();
 		const menu: MenuEntry[] = [];
-		if (fav.kind === "agent") {
+		if (fav.kind === "ask") {
+			menu.push({ id: "edit", label: "Edit label, icon & color…" });
+			menu.push({ id: "sep-q", label: "", separator: true });
+		} else if (fav.kind === "agent") {
 			menu.push({ id: "new", label: `New conversation with ${fav.agent}` });
 			menu.push({ id: "sep-a", label: "", separator: true });
 		} else if (fav.kind === "view") {
@@ -253,7 +265,15 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 		}
 	};
 
-	const tooltipOf = (fav: SidebarFavorite): { title: string; detail?: string } => {
+	const tooltipOf = (fav: SidebarFavorite): { title: string; detail?: string; keys?: string } => {
+		if (fav.kind === "ask") {
+			const main = s.mainAgent();
+			return {
+				title: fav.label || "Quick ask",
+				detail: main ? `Ask ${main.id} in a new conversation` : "Ask a question in a new conversation",
+				keys: "⌘J",
+			};
+		}
 		if (fav.kind === "agent") {
 			const agent = s.sidebarAgent(fav.agent);
 			return { title: fav.label || fav.agent, detail: agent?.description || "Agent" };
@@ -280,7 +300,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 			<ScrollArea className="-mt-2 min-h-0 w-full flex-1 *:data-[slot=scroll-area-scrollbar]:hidden">
 				<div className="flex w-full flex-col items-center gap-3.5 pt-2 pb-1">
 					{items.map((fav, index) => {
-						const active = activeId === fav.id;
+						const active = fav.kind === "ask" ? s.quickAsk : activeId === fav.id;
 						const status = s.favoriteBadge(fav);
 						const statusText = tileStatusSummary(status);
 						const tip = tooltipOf(fav);
@@ -338,7 +358,14 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 											/>
 										}
 									>
-										{fav.kind === "agent" && agentInfo ? (
+										{fav.kind === "ask" ? (
+											<ViewTile
+												icon={fav.icon ?? "message"}
+												initials={fav.initials}
+												color={fav.color}
+												active={active}
+											/>
+										) : fav.kind === "agent" && agentInfo ? (
 											<AgentAvatar agent={agentInfo} size="default" className="size-8" />
 										) : fav.kind === "folder" ? (
 											<FolderTile code={/[^a-z0-9]/i.test(fav.code ?? "") ? fav.code! : (fav.code || s.defaultFolderCode(fav.folder)).toUpperCase()} accent={folderColor!} active={active} />
@@ -356,7 +383,10 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 									</TooltipTrigger>
 									<TooltipContent side="right">
 										<div className="flex flex-col gap-0.5">
-											<div className="font-medium">{tip.title}</div>
+											<div className="flex items-center gap-1.5 font-medium">
+												<span>{tip.title}</span>
+												{tip.keys ? <Kbd>{shortcut(tip.keys)}</Kbd> : null}
+											</div>
 											{tip.detail ? <div className="text-background/75">{tip.detail}</div> : null}
 											{statusText ? <div className="text-background/90">{statusText}</div> : null}
 										</div>
@@ -391,6 +421,7 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 	const pinnedFolders = new Set(pinned.filter((f): f is Extract<SidebarFavorite, { kind: "folder" }> => f.kind === "folder").map((f) => f.folder));
 	const unpinnedAgents = s.agents.filter((a) => !pinnedAgents.has(a.id));
 	const unpinnedFolders = s.knownFolders().filter((dir) => !pinnedFolders.has(dir));
+	const hasQuickAsk = pinned.some((f) => f.kind === "ask");
 	const unpinnedPresets = QUICK_VIEWS.filter(
 		(q) =>
 			!pinned.some(
@@ -576,9 +607,25 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 									</div>
 								) : null}
 
-								{unpinnedPresets.length > 0 ? (
+								{!hasQuickAsk || unpinnedPresets.length > 0 ? (
 									<div>
 										<div className="px-2 pt-1 pb-0.5 text-[10px] font-medium tracking-wide text-faint uppercase">Quick views</div>
+										{!hasQuickAsk ? (
+											<button
+												type="button"
+												data-action="pin-quick-ask"
+												className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+												onClick={() => {
+													s.pinFavorite(QUICK_ASK_PRESET);
+													setOpen(false);
+												}}
+											>
+												<MessageCircleIcon className="size-3.5 shrink-0 text-muted-foreground" />
+												<span className="min-w-0 flex-1 truncate">Quick ask</span>
+												<Kbd className="shrink-0">{shortcut("⌘J")}</Kbd>
+												<PinIcon className="size-3 shrink-0 text-muted-foreground" />
+											</button>
+										) : null}
 										{unpinnedPresets.map((preset) => {
 											const Icon = VIEW_ICONS[preset.icon ?? "bookmark"];
 											return (
@@ -723,18 +770,26 @@ function EditFavoriteDialog({ favorite, onClose }: { favorite: SidebarFavorite; 
 	const s = store;
 	const field = useId();
 	const [label, setLabel] = useState(
-		favorite.kind === "folder" ? (favorite.label ?? s.projectName(favorite.folder)) : favorite.kind === "view" ? favorite.label : (favorite.label ?? favorite.agent),
+		favorite.kind === "folder"
+			? (favorite.label ?? s.projectName(favorite.folder))
+			: favorite.kind === "view"
+				? favorite.label
+				: favorite.kind === "ask"
+					? (favorite.label ?? "Quick ask")
+					: (favorite.label ?? favorite.agent),
 	);
 	const [code, setCode] = useState(favorite.kind === "folder" ? (favorite.code ?? s.defaultFolderCode(favorite.folder)) : "");
-	const [color, setColor] = useState(favorite.kind === "folder" || favorite.kind === "view" ? (favorite.color ?? "") : "");
-	const [icon, setIcon] = useState<SidebarFavoriteIcon>(favorite.kind === "view" ? (favorite.icon ?? "bookmark") : "bookmark");
-	const [initials, setInitials] = useState(favorite.kind === "view" ? (favorite.initials ?? "") : "");
+	const [color, setColor] = useState(favorite.kind === "folder" || favorite.kind === "view" || favorite.kind === "ask" ? (favorite.color ?? "") : "");
+	const [icon, setIcon] = useState<SidebarFavoriteIcon>(
+		favorite.kind === "view" ? (favorite.icon ?? "bookmark") : favorite.kind === "ask" ? (favorite.icon ?? "message") : "bookmark",
+	);
+	const [initials, setInitials] = useState(favorite.kind === "view" || favorite.kind === "ask" ? (favorite.initials ?? "") : "");
 
 	const trimmedInitials = initials.trim();
 	const trimmedCode = code.trim();
 	const codeParts = trimmedCode ? [...tileGraphemes.segment(trimmedCode)].map((g) => g.segment) : [];
 	const codeValid = !trimmedCode || (trimmedCode.length <= 32 && !/[\p{White_Space}\p{Cc}]/u.test(trimmedCode) && codeParts.length <= 3);
-	const valid = favorite.kind === "view" ? (!initials || isFavoriteInitials(trimmedInitials)) : favorite.kind === "folder" ? codeValid : true;
+	const valid = favorite.kind === "view" || favorite.kind === "ask" ? (!initials || isFavoriteInitials(trimmedInitials)) : favorite.kind === "folder" ? codeValid : true;
 	const safeColor = isHex(color) ? color.toLowerCase() : undefined;
 	const folderColorChoice = !safeColor ? "auto" : SECTION_COLORS.some((c) => c.hex === safeColor) ? safeColor : "other";
 
@@ -754,17 +809,30 @@ function EditFavoriteDialog({ favorite, onClose }: { favorite: SidebarFavorite; 
 				initials: trimmedInitials || undefined,
 				color: safeColor,
 			});
+		} else if (favorite.kind === "ask") {
+			s.updateFavorite(favorite.id, {
+				label: label.trim() || undefined,
+				icon,
+				initials: trimmedInitials || undefined,
+				color: safeColor,
+			});
 		}
 		onClose();
 	};
 
 	return (
 		<Dialog open onOpenChange={(open) => open || onClose()}>
-			<DialogContent className={cn("flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden", favorite.kind === "view" ? "sm:max-w-lg" : "sm:max-w-sm")}>
+			<DialogContent className={cn("flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden", favorite.kind === "view" || favorite.kind === "ask" ? "sm:max-w-lg" : "sm:max-w-sm")}>
 				<DialogHeader className="shrink-0">
-					<DialogTitle>{favorite.kind === "folder" ? "Edit folder shortcut" : "Edit view shortcut"}</DialogTitle>
+					<DialogTitle>
+						{favorite.kind === "folder" ? "Edit folder shortcut" : favorite.kind === "ask" ? "Edit quick ask shortcut" : "Edit view shortcut"}
+					</DialogTitle>
 					<DialogDescription>
-						{favorite.kind === "folder" ? tilde(favorite.folder) : "Customize how this view appears in the favorites rail."}
+						{favorite.kind === "folder"
+							? tilde(favorite.folder)
+							: favorite.kind === "ask"
+								? "Customize how Quick ask appears in the favorites rail."
+								: "Customize how this view appears in the favorites rail."}
 					</DialogDescription>
 				</DialogHeader>
 				<ScrollArea className="-mx-4 flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">

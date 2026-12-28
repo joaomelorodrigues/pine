@@ -610,6 +610,24 @@ const STOP_GRACE = 3000;
 const ownerWords = (prompt: unknown, x?: { quotes?: unknown; body?: unknown }) => String((Array.isArray(x?.quotes) && x.quotes.length) || typeof x?.body !== "string" ? (prompt ?? "") : x.body);
 const isGoalRound = (kind: unknown, label: unknown) => kind === "notify" && typeof label === "string" && (label.startsWith("goal: ") || label.startsWith("swarm: "));
 
+/** Mirrors daemon `ANSWERED_BY_MESSAGE` (`src/store.ts`): only an untainted owner `prompt` or reply-bearing `event` closes open questions. */
+const isOwnerQuestionReply = (t: {
+	parent?: number | null;
+	kind?: string;
+	reply?: unknown;
+	trust?: string;
+	tainted?: unknown;
+	answers?: unknown;
+	meta?: { trust?: string; tainted?: unknown; answers?: unknown };
+}): boolean => {
+	if (t.parent !== undefined && t.parent !== null) return false;
+	const trust = t.trust ?? t.meta?.trust;
+	if (trust !== undefined && trust !== "owner") return false;
+	if ((t.tainted ?? t.meta?.tainted) != null) return false;
+	if ((t.answers ?? t.meta?.answers) != null) return false;
+	return t.kind === "prompt" || (t.kind === "event" && t.reply != null);
+};
+
 /** The microphone and the room around it, in cells. */
 const MIC = " 🎤 ";
 const MIC_WIDTH = 4;
@@ -1169,7 +1187,7 @@ class ApprovalDialog implements Component {
 	 * Values the request needs from the owner and that no model may see: a password, a token. They
 	 * are typed here without being shown, and go from this dialog straight to the daemon.
 	 */
-	private fields: Array<{ name: string; label: string; value: string; secret: boolean }>;
+	private fields: Array<{ name: string; label: string; value: string; secret: boolean; optional: boolean }>;
 	private field = 0;
 	/** The rows each value's block takes in the dialog, for a click on one. */
 	private areas: Array<{ from: number; to: number; field: number }> = [];
@@ -1177,7 +1195,7 @@ class ApprovalDialog implements Component {
 	constructor(req: any, done: (answer: ApprovalAnswer, values?: Record<string, string>) => void) {
 		this.req = req;
 		this.done = done;
-		this.fields = (Array.isArray(req.inputs) ? req.inputs : []).map((i: any) => ({ name: String(i.name), label: String(i.label ?? i.name), value: "", secret: i.secret !== false }));
+		this.fields = (Array.isArray(req.inputs) ? req.inputs : []).map((i: any) => ({ name: String(i.name), label: String(i.label ?? i.name), value: "", secret: i.secret !== false, optional: Boolean(i.optional) }));
 		this.options = this.fields.length
 			? [
 					{ answer: "allow", label: "Save and allow (enter)" },
@@ -1198,9 +1216,9 @@ class ApprovalDialog implements Component {
 	private answer(answer: ApprovalAnswer): void {
 		if (answer !== "allow" || !this.fields.length) return this.done(answer);
 		// A yes needs every value: go to the first one that is still empty.
-		const empty = this.fields.findIndex((f) => !f.value.trim());
+		const empty = this.fields.findIndex((f) => !f.optional && !f.value.trim());
 		if (empty >= 0) return void (this.field = empty);
-		this.done("allow", Object.fromEntries(this.fields.map((f) => [f.name, f.value.trim()])));
+		this.done("allow", Object.fromEntries(this.fields.map((f) => [f.name, f.value.trim()]).filter(([, v]) => v)));
 	}
 
 	invalidate(): void {}
@@ -1508,7 +1526,8 @@ function questionText(q: AskedQuestion, n: number, hint?: string): string {
 	const header = String(q.header ?? "").trim();
 	const lines = [`${c.accent("?")} ${c.accent(`Q${n}`)} ${header ? `${c.inverse(` ${asText(header)} `)} ` : ""}${c.bold(asText(q.question))}`];
 	(q.options ?? []).forEach((option, i) => {
-		lines.push(`   ${i + 1}  ${asText(option.label)}`);
+		const mediaRef = option.media;
+		lines.push(`   ${i + 1}  ${asText(option.label)}${mediaRef ? c.gray(` [${asText(mediaRef)}]`) : ""}`);
 		if (option.description) lines.push(c.gray(`      ${asText(option.description)}`));
 	});
 	if (hint) lines.push(c.gray(`  ${hint}`));
@@ -1663,8 +1682,8 @@ export class PineTui {
 	/** Whether to call for attention when something ends or waits while the window is not in front. */
 	private notify = true;
 	private toolCalls: ToolCalls = "standard";
-	private skillsCache: SkillEntry[] = [];
-	private skillsLoaded = false;
+	private skillsCache = new Map<string, SkillEntry[]>();
+	private skillsEpoch = 0;
 
 	constructor(opts: TuiOptions) {
 		this.opts = opts;
@@ -1717,8 +1736,8 @@ export class PineTui {
 				async () => {
 					const t = this.active;
 					if (t?.kind !== "chat") return [];
-					if (!this.skillsLoaded) await this.refreshSkills();
-					return activeSkillsFor(this.skillsCache, t.agent, t.session);
+					const list = this.skillsCache.get(this.skillKey(t)) ?? (await this.refreshSkills(t));
+					return activeSkillsFor(list, t.agent, t.session);
 				},
 			),
 		);
@@ -1739,17 +1758,32 @@ export class PineTui {
 
 	}
 
-	private async refreshSkills(): Promise<void> {
-		const list = await this.client.skills().catch(() => undefined);
-		if (!list) return;
-		this.skillsCache = list;
-		this.skillsLoaded = true;
+	private skillKey(tab: Pick<Tab, "agent" | "session" | "folder">): string {
+		return `${tab.agent}\0${tab.session}\0${tab.folder ?? ""}`;
+	}
+
+	private invalidateSkills(): void {
+		this.skillsEpoch++;
+		this.skillsCache.clear();
+	}
+
+	private async refreshSkills(tab: Tab | undefined = this.active): Promise<SkillEntry[]> {
+		if (tab?.kind !== "chat") return [];
+		const key = this.skillKey(tab);
+		const epoch = this.skillsEpoch;
+		const list = await this.client.skills(tab.agent, tab.session).catch(() => undefined);
+		if (!list || epoch !== this.skillsEpoch) return this.skillsCache.get(key) ?? [];
+		if (this.skillsCache.size >= 50 && !this.skillsCache.has(key)) {
+			const oldest = this.skillsCache.keys().next().value;
+			if (oldest !== undefined) this.skillsCache.delete(oldest);
+		}
+		this.skillsCache.set(key, list);
+		return list;
 	}
 
 	async start(): Promise<void> {
 		this.agents = await this.client.agents();
 		if (this.stopped) return;
-		void this.refreshSkills();
 		if (!this.agents.length) throw new Error("the daemon has no agents");
 		const first = this.agents.find((a) => a.main) ?? this.agents[0];
 		// Don't start accepting keys or events until a tab can take them.
@@ -1989,6 +2023,7 @@ export class PineTui {
 		]);
 		if (this.stopped || !this.tabs.includes(tab)) return;
 		if (tab.folder === undefined) tab.folder = folder?.folder;
+		if (tab === this.active) void this.refreshSkills(tab);
 		if (tab.model === undefined) tab.model = model?.override;
 		if (tab.reasoning === undefined) tab.reasoning = reasoning?.override;
 		if (tab.mode === undefined) tab.mode = mode?.override;
@@ -2102,6 +2137,7 @@ export class PineTui {
 		if (this.codeOpen) this.code.show();
 		this.tui.requestRender();
 		this.saveTabs();
+		if (tab.kind === "chat") void this.refreshSkills(tab);
 		const waiting = [...tab.approvals.values()][0];
 		if (waiting && !this.dialog) this.ask(tab, waiting.req);
 	}
@@ -2169,6 +2205,7 @@ export class PineTui {
 			return void this.say(tab, c.red(`the folder was not changed: ${errText(e)}`));
 		}
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) t.folder = now;
+		void this.refreshSkills(tab);
 		this.say(tab, now
 			? `${c.gray("this conversation now works in")} ${c.bold(tilde(now))}${c.gray(`: ${tab.agent}'s tools start there and may read and change what is in it, from your next message on.`)}`
 			: c.gray(`this conversation works in ${tab.agent}'s own workspace again; the folder is closed to it from your next message on.`));
@@ -2205,6 +2242,7 @@ export class PineTui {
 		const folder = (await this.client.folder(tab.agent, tab.session).catch(() => undefined))?.folder;
 		const worktree = brief((await this.client.worktree(tab.agent, tab.session).catch(() => undefined))?.worktree);
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) Object.assign(t, { folder, worktree });
+		void this.refreshSkills(tab);
 		this.code.forget({ agent: tab.agent, session: tab.session });
 		this.tui.requestRender();
 	}
@@ -2627,7 +2665,7 @@ export class PineTui {
 	private answerOf(tab: Tab, text: string): string {
 		const open = tab.asks?.questions ?? [];
 		const options = open.length === 1 ? (open[0].q.options ?? []) : [];
-		const n = /^[1-9]$/.test(text) ? Number(text) : 0;
+		const n = /^[1-9]\d*$/.test(text) ? Number(text) : 0;
 		return n && n <= options.length ? options[n - 1].label : text;
 	}
 
@@ -2650,12 +2688,15 @@ export class PineTui {
 			if (into !== undefined && t.meta?.read !== undefined && byId.has(into) && byId.get(into)!.status !== "running") lastReadSteer.set(into, t.id);
 		}
 		for (const t of history) this.renderPast(tab, t, byId, lastReadSteer);
-		const last = history.filter((t) => t.meta?.steered === undefined).at(-1);
-		const steered = history.filter((t) => last && t.meta?.steered === last.id).map((t) => t.created);
-		const told = steered.length ? Math.max(...steered) : undefined;
-		if (tab.asks && last && tab.asks.task === last.id) {
-			if (told !== undefined) tab.asks.questions = tab.asks.questions.filter(({ q }) => (q.when ?? last.started ?? last.created) > told);
-			if (tab.asks.questions.length) return this.hintAsks(tab);
+		if (tab.asks) {
+			const askedTask = byId.get(tab.asks.task);
+			const answered = history.some((t) => t.id > tab.asks!.task && t.meta?.steered === undefined && isOwnerQuestionReply(t));
+			if (!answered) {
+				const steered = history.filter((t) => t.id > tab.asks!.task && t.meta?.steered !== undefined && isOwnerQuestionReply(t)).map((t) => t.created);
+				const told = steered.length ? Math.max(...steered) : undefined;
+				if (told !== undefined) tab.asks.questions = tab.asks.questions.filter(({ q }) => (q.when ?? askedTask?.started ?? askedTask?.created ?? 0) > told);
+				if (tab.asks.questions.length) return this.hintAsks(tab);
+			}
 		}
 		tab.asks = undefined;
 	}
@@ -3939,7 +3980,10 @@ export class PineTui {
 		const p = (e.payload ?? {}) as any;
 		const [ns, , kind] = e.topic.split("/");
 		this.logEvent(e);
-		if (e.topic === "pine/skills" || e.topic === "pine/automations") void this.refreshSkills();
+		if (e.topic === "pine/skills" || e.topic === "pine/automations") {
+			this.invalidateSkills();
+			void this.refreshSkills();
+		}
 
 		if (ns === "approval") {
 			if (e.topic === "approval/requested") {
@@ -3962,8 +4006,21 @@ export class PineTui {
 			return;
 		}
 		if (e.topic === "pine/conversation") return void this.followed(p);
-		if (e.topic === "pine/settings") return void (p.key === "ui.toolCalls" && this.refreshToolCalls());
-		if (e.topic === "pine/agents") return void this.client.agents().then((a) => (this.agents = a)).catch(() => {});
+		if (e.topic === "pine/settings") {
+			if (p.key === "ui.toolCalls") void this.refreshToolCalls();
+			else if (p.key === "defaults.chatTitles") void this.refreshPins();
+			else if (p.key === "defaults.standardSkills") {
+				this.invalidateSkills();
+				void this.refreshSkills();
+			}
+			return;
+		}
+		if (e.topic === "pine/agents") {
+			this.invalidateSkills();
+			void this.refreshSkills();
+			void this.client.agents().then((a) => (this.agents = a)).catch(() => {});
+			return;
+		}
 		// Something changed on a board: the pane reads it again while it shows the boards.
 		if (e.topic === "pine/board") return void (this.codeOpen && this.code.view === "board" && this.code.touch());
 		// Agent opened a file in the side pane (`open_file` tool).
@@ -4037,8 +4094,8 @@ export class PineTui {
 			if (i >= 0) tab.awaiting.splice(i, 1);
 			else {
 				this.user(tab, ownerWords(p.prompt, p), p.kind === "prompt" ? "elsewhere" : p.kind);
-				// Written elsewhere into the turn that asked, after its questions: they are answered.
-				if (tab.asks?.task === Number(p.task)) this.closeAsks(tab);
+				// Only an owner reply steered after the questions answers them (`ANSWERED_BY_MESSAGE`).
+				if (tab.asks && isOwnerQuestionReply(p) && Number(p.by) > tab.asks.task) this.closeAsks(tab);
 			}
 			this.tui.requestRender();
 			return;
@@ -4084,6 +4141,7 @@ export class PineTui {
 					for (let n = 0; n < Number(p.images ?? 0); n++) this.picture(own, `picture ${n + 1}`, () => this.client.taskImage(p.task, n));
 				}
 				own.roots.add(p.task);
+				if (own.asks && own.asks.task !== p.task && isOwnerQuestionReply(p)) this.closeAsks(own);
 				own.running.add(p.task);
 				if (own.running.size === 1) {
 					own.startedAt = Date.now();
@@ -4136,7 +4194,7 @@ export class PineTui {
 			if (!this.tabs.length) await this.openTab(agent, "main");
 			else if (showing.includes(this.active)) this.activate(this.tabs[0]);
 			if (showing.length) this.saveTabs();
-		} else if (p.change === "pin") void this.refreshPins();
+		} else if (p.change === "pin" || p.change === "title") void this.refreshPins();
 		// Its folder was changed, or a worktree made or discarded, in another UI: the bar says where it works now.
 		else if (p.change === "folder" && showing.length) await this.followWorktree(showing[0]);
 		else if (p.change === "model" && showing.length) {
@@ -4281,8 +4339,8 @@ export class PineTui {
 		switch (kind) {
 			case "started": {
 				if (depth <= 0) {
-					// The agent's next turn: what the last one asked is no longer open.
-					if (tab.asks && tab.asks.task !== p.task) this.closeAsks(tab);
+					// Only a new owner reply turn closes earlier open questions (`ANSWERED_BY_MESSAGE`).
+					if (tab.asks && tab.asks.task !== p.task && isOwnerQuestionReply(p)) this.closeAsks(tab);
 					tab.running.add(p.task);
 					tab.startedAt = Date.now();
 					break;
