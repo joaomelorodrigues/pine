@@ -114,6 +114,8 @@ and the answer streams back. Off until the owner turns it on, for each peer.
 - **Share**: on the computer with the sign-in, **Settings > Pair > (peer) > Shared models**, one switch
   per provider, or `pine peer update <name> --models 'anthropic/*'` (`'*'` for all, `provider/model`
   for one, `none` to stop). It can only be set on that computer, not by the peer. No agent tool sets it.
+  An SSH pairing is known only to the computer that made it: to share over SSH, pair from the one with the
+  sign-in as well.
 - **Use**: on the other computer the models are called `peer-<name>/<provider>/<model>` and are in the
   model menu under `Shared by <name>`. pine never picks one by itself.
 - **Limit**: `--model-rate <n>` requests an hour (`0`: no limit), at most 8 at a time. One answer with
