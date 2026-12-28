@@ -6,7 +6,7 @@ import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/sea
 import { Compartment, EditorState, type Range, RangeSet, StateEffect, StateField } from "@codemirror/state";
 import { drawSelection, EditorView, gutter, GutterMarker, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from "@codemirror/view";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { colors, language, proseColors } from "./code-highlight.ts";
 import type { LineMark } from "./lib/diff-rows.ts";
 import { lineBreakOf, textWith } from "./line-breaks.ts";
@@ -99,6 +99,8 @@ export function Editor({ file, text, pretty, marks, readOnly, scrollTop, onScrol
 	const loading = useRef(false);
 	const shown = useRef(text);
 	const pendingScroll = useRef(0);
+	/** React is still committing while the editor is first made, so a block drawn then cannot be flushed. */
+	const syncDraw = useRef(false);
 	const restoreFrame = useRef<number>(undefined);
 	const restoreScroll = (v: EditorView) => {
 		if (!pendingScroll.current || restoreFrame.current !== undefined) return;
@@ -112,6 +114,7 @@ export function Editor({ file, text, pretty, marks, readOnly, scrollTop, onScrol
 		shown.current = text;
 		lineBreak.current = lineBreakOf(text) ?? "\n";
 		pendingScroll.current = scrollTop && scrollTop > 0 ? scrollTop : 0;
+		syncDraw.current = false;
 		const v = new EditorView({
 			parent: host.current!,
 			state: EditorState.create({
@@ -136,12 +139,16 @@ export function Editor({ file, text, pretty, marks, readOnly, scrollTop, onScrol
 							markdownLive({
 								draw: (at, what) => {
 									if (!drawnKeys.current.has(at)) drawnKeys.current.set(at, String(drawnCount.current++));
-									setDrawn((was) => {
+									const apply = () => setDrawn((was) => {
 										const now = new Map(was);
 										if (what === undefined) now.delete(at);
 										else now.set(at, what);
 										return now;
 									});
+									// Draw before CodeMirror measures: an empty block is short, then grows, and the scroll jumps.
+									// The first draw is inside React's commit, where flushSync cannot run.
+									if (what === undefined || !syncDraw.current) apply();
+									else flushSync(apply);
 								},
 								block: (text) => page.current?.block(text),
 								open: (url, outside) => page.current?.open(url, outside),
@@ -164,6 +171,7 @@ export function Editor({ file, text, pretty, marks, readOnly, scrollTop, onScrol
 			}),
 		});
 		view.current = v;
+		syncDraw.current = true;
 		const onDomScroll = () => {
 			if (restoreFrame.current !== undefined) return;
 			pendingScroll.current = 0;
@@ -180,6 +188,7 @@ export function Editor({ file, text, pretty, marks, readOnly, scrollTop, onScrol
 			v.scrollDOM.removeEventListener("scroll", onDomScroll);
 			v.destroy();
 			view.current = undefined;
+			syncDraw.current = false;
 		};
 		// A new file is a new editor; what it shows of the old one is replaced below.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
