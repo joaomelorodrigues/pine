@@ -739,11 +739,13 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 
 	const stash = () => {
 		if (!tab.stash()) return;
+		endVoice(true);
 		recall.current = -1;
 		close();
 		area.current?.focus();
 	};
 	const unstash = (id: number) => {
+		endVoice(true);
 		tab.unstash(id);
 		recall.current = -1;
 		close();
@@ -1215,6 +1217,8 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			store.revealReconnecting();
 			return;
 		}
+		// What is heard after this would write the whole message into the emptied input again.
+		endVoice(true);
 		const value = text.trim();
 		const skillRun = !isPeer && isSkillInvocation(value);
 		const slash = !isPeer && value.startsWith("/") && !value.startsWith("//") && !skillRun ? findSlash(value.slice(1)) : undefined;
