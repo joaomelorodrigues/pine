@@ -427,6 +427,8 @@ export interface WakeWordTriggerEvent {
 
 /** Deep-link target delivered when the owner taps a mobile system notification. */
 export interface NotificationTap {
+	/** Resolved by the phone from its own saved hosts. Never taken from the notification. */
+	sshHost?: string;
 	machineId?: string;
 	agent?: string;
 	session?: string;

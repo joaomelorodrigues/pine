@@ -298,6 +298,16 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		...(d?.denied === true ? { denied: true } : {}),
 	}));
 
+	// Only remember the public id for a saved SSH destination. The native side keeps the keys.
+	const pushHostKey = (host: string) => `pine.push.machine.${host}`;
+	const sshFor = (id: string): string | undefined => {
+		try {
+			return prefs.hosts.find((host) => !isPaired(host) && localStorage.getItem(pushHostKey(host)) === id);
+		} catch {
+			return undefined;
+		}
+	};
+
 	const cleanTap = (raw: unknown): NotificationTap | undefined => {
 		if (!raw || typeof raw !== "object") return undefined;
 		const d = raw as Record<string, unknown>;
@@ -310,7 +320,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		const questionId = typeof d.questionId === "number" && Number.isFinite(d.questionId) ? d.questionId : undefined;
 		if (!machineId && !agent && !approvalId && questionId === undefined) return undefined;
 		return {
-			...(machineId ? { machineId } : {}),
+			...(machineId ? { machineId, sshHost: sshFor(machineId) } : {}),
 			...(agent ? { agent } : {}),
 			...(session ? { session } : {}),
 			...(approvalId ? { approvalId } : {}),
@@ -337,11 +347,24 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 				}).catch(() => {});
 			}).catch(() => {});
 		}
+		const before = (await plugin.state()).state;
+		if (before.status !== "ready" || !before.host) return status;
 		const info = await plugin.call({ method: "GET", url: "/ui/push/info" }).catch(() => undefined);
 		const infoData = (info?.ok && info.data && typeof info.data === "object" ? info.data : undefined) as
 			| { machineId?: string; service?: string; hostPushKey?: string }
 			| undefined;
-		if (infoData?.machineId && infoData.service && infoData.hostPushKey) {
+		// A token refresh can race a switch. Never associate the response with the new machine.
+		const after = (await plugin.state()).state;
+		if (after.status !== "ready" || after.host !== before.host) return status;
+		if (infoData?.machineId && !isPaired(before.host) && prefs.hosts.includes(before.host)) {
+			try {
+				localStorage.setItem(pushHostKey(before.host), infoData.machineId);
+			} catch {
+				// Lack of local storage must not prevent registering for notifications.
+			}
+		}
+		// An SSH-only id routes taps locally and has no relay for inline actions.
+		if (infoData?.machineId && MACHINE_ID.test(infoData.machineId) && infoData.service && infoData.hostPushKey) {
 			await plugin.pushConfigure({
 				machineId: infoData.machineId,
 				service: infoData.service,
@@ -463,7 +486,10 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 				const { [host]: _gone, ...names } = prefs.names;
 				prefs = { ...prefs, names };
 			}
-			if (!isPaired(host)) await plugin.forgetHostKey({ host });
+			if (!isPaired(host)) {
+				try { localStorage.removeItem(pushHostKey(host)); } catch {}
+				await plugin.forgetHostKey({ host });
+			}
 			return { ...prefs };
 		}),
 		// Only a pairing link of an https service reaches the plugin, which reads it again with the core's parser.

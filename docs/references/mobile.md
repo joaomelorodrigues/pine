@@ -100,6 +100,8 @@ Switch machines at the bottom of the sidebar. If a connected pine has no model, 
 
 ## Push notifications
 
+Tap a notification to switch to the machine that sent it and open its conversation. For SSH connections, connect to each machine once after updating the app and daemon so the phone can remember its notification ID. Browser access can stay off. When a notification cannot be matched to a saved machine, Pine warns you and leaves the current conversation alone.
+
 Pine delivers end-to-end encrypted system notifications to Android (FCM HTTP v1) and iOS/iPadOS (APNs HTTP/2) through the stateless meeting relay. After connecting for the first time, Pine shows a one-time opt-in banner above the composer; you can also toggle them anytime in **Settings > General > System notifications**.
 
 | Detail | Behaviour |

@@ -2745,7 +2745,7 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	private pendingNotificationTap?: NotificationTap;
+	private pendingNotificationTap?: { tap: NotificationTap; host: string };
 	private pendingConversationLink?: { agent: string; session: string };
 	private pendingAssistUntil = 0;
 
@@ -2797,20 +2797,21 @@ export class Store extends Model {
 		if (agent) void this.openTab(agent, "main", true);
 	}
 
-	/** Handles a tap on a mobile push notification (switches paired machine if needed, then opens the tab). */
+	/** A notification belongs to one machine even when another has an agent with the same name. */
 	handleNotificationTap(tap: NotificationTap): void {
 		if (!tap.machineId && !tap.agent) return;
-		const targetHost = tap.machineId ? `paired:${tap.machineId}` : undefined;
-		if (targetHost && this.prefs.hosts.includes(targetHost) && this.service.host !== targetHost) {
-			this.pendingNotificationTap = tap;
-			void this.useMachine(targetHost);
+		const hosts = this.prefs.hosts;
+		const paired = tap.machineId && `paired:${tap.machineId}`;
+		// Older daemons sent no id. Only a single saved machine is unambiguous.
+		const host = paired ? (hosts.includes(paired) ? paired : tap.sshHost) : hosts.length === 1 ? hosts[0] : undefined;
+		this.pendingNotificationTap = undefined;
+		if (!host || !hosts.includes(host)) {
+			this.flash("Couldn't identify the machine that sent this notification. Connect to it and try again.", "warn", 6000);
 			return;
 		}
-		if (this.service.status !== "ready") {
-			this.pendingNotificationTap = tap;
-			return;
-		}
-		this.openNotificationTarget(tap);
+		this.pendingNotificationTap = { tap, host };
+		if (this.service.host !== host) void this.useMachine(host);
+		else this.flushPendingNotificationTap();
 	}
 
 	/** Opens a conversation requested by a deep link (`pine://conversation/...` or `#conversation=...`). */
@@ -2848,12 +2849,10 @@ export class Store extends Model {
 	}
 
 	private flushPendingNotificationTap(): void {
-		const tap = this.pendingNotificationTap;
-		if (!tap || this.service.status !== "ready") return;
-		const targetHost = tap.machineId ? `paired:${tap.machineId}` : undefined;
-		if (targetHost && this.prefs.hosts.includes(targetHost) && this.service.host !== targetHost) return;
+		const pending = this.pendingNotificationTap;
+		if (!pending || this.service.status !== "ready" || this.service.host !== pending.host) return;
 		this.pendingNotificationTap = undefined;
-		this.openNotificationTarget(tap);
+		if (this.prefs.hosts.includes(pending.host)) this.openNotificationTarget(pending.tap);
 	}
 
 	private openNotificationTarget(tap: NotificationTap): void {
@@ -3408,6 +3407,7 @@ export class Store extends Model {
 
 	/** Use the pine of a machine of the list, or with none this computer's: the window shows that pine's agents and its own tabs. */
 	async useMachine(host?: string): Promise<void> {
+		if (this.pendingNotificationTap?.host !== host) this.pendingNotificationTap = undefined;
 		if (host === this.service.host && this.service.status === "ready") return;
 		// No "this computer" to use: the bridge is never asked for it.
 		if (!host && !this.local) return;
