@@ -282,6 +282,8 @@ export interface RouteConfig {
  */
 export interface ScheduleConfig {
 	name: string;
+	/** A one-time reminder kept in pine.db. Only the scheduler sets this, never a config file. */
+	runtime?: true;
 	/** Five-field cron expression in local time. */
 	cron?: string;
 	/** Fixed interval such as "15m", in milliseconds. */
@@ -963,7 +965,7 @@ function loadRoutes(raw: unknown, problems: string[]): RouteConfig[] {
 }
 
 /** `file`: where the list stands. `agent`: the agent it belongs to, whose schedules need a task and are published under its name. */
-function loadSchedules(raw: unknown, problems: string[], file = "pine.json", agent?: string): ScheduleConfig[] {
+export function loadSchedules(raw: unknown, problems: string[], file = "pine.json", agent?: string): ScheduleConfig[] {
 	if (raw === undefined) return [];
 	if (!Array.isArray(raw)) {
 		problems.push(`${file}: schedules must be an array`);

@@ -6,11 +6,15 @@ Schedules trigger work at set times or on startup. Routes are declarative rules 
 
 A schedule runs repeatedly, once, or on each pine startup. It uses the same three scopes as sources, MCP servers, and skills ([setup.md](setup.md)):
 
-| Scope | Configured in | Woken when due | Lifecycle |
+| Scope | Config file for saved schedules | Woken when due | Lifecycle |
 |---|---|---|---|
 | Side conversation | `agent.json` (`session`) | That conversation | Removed when the conversation is removed; follows renames |
 | Agent (main conversation or "as an agent") | `agent.json` | Agent's `main` conversation | Stays until removed |
 | All agents (main agent only) | `pine.json` | Every agent's `main` conversation (when `task` is set) | Stays until removed |
+
+**One-time reminders.** When you ask an agent to remind you at a time (`at`) or after a delay (`in`), `add_schedule` stores the reminder in this Pine home's `data/pine.db`. This keeps the task out of the config files and exported agent bundles. Reminders survive a restart and appear in `pine schedules` even while the daemon is stopped.
+
+Editing a reminder keeps it local unless you turn it into a recurring or startup schedule. Schedules you create directly in a file, the app or the control API continue to use the config files. Existing entries stay where they are.
 
 Scheduled tasks count as the owner's own instructions: the agent runs with its normal tools and no outside-content taint. Pausing an agent (`subscriptionsPaused` in `agent.json`, the sidebar pause pill, or `POST /agents/<id>/subscriptions`) pauses its schedules too. Its own timers and startup runs don't fire, global task schedules skip it, and cron catch-up skips the paused window.
 

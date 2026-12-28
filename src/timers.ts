@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { loadConfig, type PineConfig, type RouteConfig, type ScheduleConfig, scheduleCountFor, subscriptionCountFor } from "./config.ts";
 import { editJson } from "./mcp-config.ts";
+import { reminder, restoreReminders, saveReminders } from "./reminders.ts";
 import { automationsChanged, type Router } from "./router.ts";
 import type { Bus, Kv } from "./store.ts";
 import { errText, type Logger, runAt } from "./util.ts";
@@ -229,6 +230,7 @@ export class Scheduler {
 	}
 
 	start(): void {
+		restoreReminders(this.cfg, this.kv, (message) => this.log.warn(message));
 		// The routes before the catching up: a catch-up publishes the wake-up of a schedule with a task, and a
 		// wake-up sent before its route is there reaches nobody while the time itself has been written down
 		// already, so the run would never come again.
@@ -360,7 +362,10 @@ export class Scheduler {
 					if (!current || current.s.every !== period || current.s.at !== e.s.at) return;
 					const now = Date.now();
 					this.fire(current, at, !period && now - at > 60_000);
-					if (!period) return void this.drop(e.scope === "global" ? undefined : e.scope, e.name);
+					if (!period) {
+						if (this.drop(e.scope === "global" ? undefined : e.scope, e.name)) automationsChanged(this.bus);
+						return;
+					}
 					// A late interval fires once. Skip missed periods without walking through them one by one.
 					due(at + period * (Math.floor((now - at) / period) + 1));
 				}, true);
@@ -401,48 +406,62 @@ export class Scheduler {
 		return this.all().filter((e) => e.scope === agentId || (e.scope === "global" && e.s.task)).map((e) => this.info(e, agentPaused || this.isPaused(e)));
 	}
 
-	/** Check a schedule that is to be added, before anybody is asked: its name, and that its times can be read. Returns it as it goes into the file. */
+	private checkName(name: unknown, replacing?: ScheduleConfig): void {
+		if (this.all().some((e) => e.name === name && e.s !== replacing)) throw new Error(`a schedule named "${name}" exists already. Pick another name, or remove that one first`);
+	}
+
+	/** Check a schedule before anybody is asked. Keep the exact instant until we know where it will be stored. */
 	check(raw: { name: string; task: string; cron?: string; every?: string; at?: string | number; start?: boolean; session?: string }, replacing?: ScheduleConfig): Record<string, unknown> {
 		const name = String(raw.name ?? "").trim();
 		if (!/^[a-z][a-z0-9_-]{0,39}$/.test(name)) throw new Error(`"${name}" is not a usable name: lowercase letters, digits, - and _, starting with a letter (for example morning, dentist)`);
-		if (this.all().some((e) => e.name === name && e.s !== replacing)) throw new Error(`a schedule named "${name}" exists already; pick another name, or remove that one first`);
+		this.checkName(name, replacing);
 		const task = String(raw.task ?? "").trim();
 		if (!task) throw new Error(`a schedule needs a "task": what you are to do when it is time, written so that it is self-contained`);
 		if (task.length > 4000) throw new Error("that task is too long for a schedule (4000 characters at most). Write the procedure down as a skill and name it in the task");
 		if (raw.cron) parseCron(raw.cron);
-		return { name, ...(raw.cron ? { cron: raw.cron.trim() } : {}), ...(raw.every ? { every: raw.every } : {}), ...(raw.at !== undefined ? { at: typeof raw.at === "number" ? localTime(raw.at) : raw.at } : {}), ...(raw.start ? { start: true } : {}), task, ...(raw.session && raw.session !== "main" ? { session: raw.session } : {}) };
+		return { name, ...(raw.cron ? { cron: raw.cron.trim() } : {}), ...(raw.every ? { every: raw.every } : {}), ...(raw.at !== undefined ? { at: raw.at } : {}), ...(raw.start ? { start: true } : {}), task, ...(raw.session && raw.session !== "main" ? { session: raw.session } : {}) };
 	}
 
 	private file = (agentId?: string) => (agentId ? path.join(this.cfg.agents[agentId].dir, "agent.json") : path.join(this.cfg.home, "pine.json"));
 
-	/**
-	 * Add a schedule while pine runs: to one agent's agent.json, or to pine.json for all agents.
-	 * The file is written and read back through the normal loader, so it is checked like one that
-	 * was there at the start; if it does not pass, the file is put back as it was.
-	 */
-	add(agentId: string | undefined, entry: Record<string, unknown>): ScheduleInfo {
-		return this.save(agentId, entry);
+	/** Only one-time schedules made by add_schedule start out in the private store. */
+	add(agentId: string | undefined, entry: Record<string, unknown>, origin: "owner" | "tool" = "owner"): ScheduleInfo {
+		// A different conversation may have taken the name while the owner was being asked.
+		if (origin === "tool") this.checkName(entry.name);
+		return this.save(agentId, entry, origin === "tool" && entry.at !== undefined);
 	}
 
-	private save(agentId: string | undefined, entry: Record<string, unknown>, replacing?: ScheduleConfig): ScheduleInfo {
-		const agent = agentId ? this.cfg.agents[agentId] : undefined;
-		if (agentId && !agent) throw new Error(`unknown agent "${agentId}"`);
+	/** Read a file-backed change back through the normal loader, restoring the original on failure. */
+	private saveConfig(agentId: string | undefined, entry: Record<string, unknown>, replacing?: ScheduleConfig): ScheduleConfig {
 		const file = this.file(agentId);
 		const before = fs.readFileSync(file, "utf8");
 		editJson(file, (json) => {
 			const schedules = Array.isArray(json.schedules) ? json.schedules : [];
-			json.schedules = [...(replacing ? schedules.filter((s: any) => s?.name !== replacing.name) : schedules), entry];
+			const kept = replacing && !replacing.runtime ? schedules.filter((s: any) => s?.name !== replacing.name) : schedules;
+			json.schedules = [...kept, typeof entry.at === "number" ? { ...entry, at: localTime(entry.at) } : entry];
 		});
-		let fresh: PineConfig;
 		try {
-			fresh = loadConfig(this.cfg.home);
+			const fresh = loadConfig(this.cfg.home);
+			const list = agentId ? fresh.agents[agentId].schedules : fresh.schedules;
+			const made = list.find((s) => s.name === entry.name)!;
+			// Turning a reminder into a recurring schedule moves it to config only after validation.
+			if (replacing?.runtime) {
+				const live = agentId ? this.cfg.agents[agentId].schedules : this.cfg.schedules;
+				saveReminders(this.kv, agentId, live.filter((s) => s !== replacing));
+			}
+			return made;
 		} catch (e) {
 			fs.writeFileSync(file, before);
 			throw new Error(errText(e).replace(/^[\s\S]*?schedules\[\d+\]: /, ""));
 		}
-		const list = agent ? fresh.agents[agent.id].schedules : fresh.schedules;
-		const made = list.find((s) => s.name === entry.name)!;
+	}
+
+	private save(agentId: string | undefined, entry: Record<string, unknown>, runtime: boolean, replacing?: ScheduleConfig): ScheduleInfo {
+		const agent = agentId ? this.cfg.agents[agentId] : undefined;
+		if (agentId && !agent) throw new Error(`unknown agent "${agentId}"`);
 		const live = agent ? agent.schedules : this.cfg.schedules;
+		const made = runtime ? reminder(entry, agentId) : this.saveConfig(agentId, entry, replacing);
+		if (runtime) saveReminders(this.kv, agentId, [...live.filter((s) => s !== replacing), made]);
 		if (replacing) {
 			live.splice(live.indexOf(replacing), 1);
 			const oldKey = scheduleKey(replacing.name, agentId);
@@ -457,16 +476,20 @@ export class Scheduler {
 		return this.info({ key: scheduleKey(made.name, agentId), name: made.name, scope: agent?.id ?? "global", s: made });
 	}
 
-	/** Take a schedule out of the configuration, leaving the file as it was before it was added. */
+	/** Firing, cancellation and conversation removal all delete from the schedule's own store. */
 	private drop(agentId: string | undefined, name: string): boolean {
 		const agent = agentId ? this.cfg.agents[agentId] : undefined;
 		const list = agent ? agent.schedules : this.cfg.schedules;
 		const at = list.findIndex((s) => s.name === name);
 		if (at < 0) return false;
-		editJson(this.file(agentId), (json) => {
-			json.schedules = (Array.isArray(json.schedules) ? json.schedules : []).filter((s: any) => s?.name !== name);
-			if (!json.schedules.length) delete json.schedules;
-		});
+		if (list[at].runtime) {
+			saveReminders(this.kv, agentId, list.filter((s) => s.name !== name));
+		} else {
+			editJson(this.file(agentId), (json) => {
+				json.schedules = (Array.isArray(json.schedules) ? json.schedules : []).filter((s: any) => s?.name !== name);
+				if (!json.schedules.length) delete json.schedules;
+			});
+		}
 		list.splice(at, 1);
 		this.kv.delete(`timer:${scheduleKey(name, agentId)}`);
 		if (agentId) this.clearPausedIfEmpty(agentId);
@@ -493,7 +516,7 @@ export class Scheduler {
 		const at = list.findIndex((s) => s.name === name);
 		if (at < 0) throw new Error(`there is no schedule "${name}" ${agent ? `of ${agent.id}` : "for all agents"}`);
 		const old = list[at];
-		return this.save(agentId, this.check(raw, old), old);
+		return this.save(agentId, this.check(raw, old), Boolean(old.runtime && raw.at !== undefined), old);
 	}
 
 	/** A conversation was removed: what was scheduled for it alone goes with it. */
@@ -507,11 +530,15 @@ export class Scheduler {
 	/** A conversation got another name: its schedules follow it. */
 	renameSession(agentId: string, from: string, to: string): void {
 		const agent = this.cfg.agents[agentId];
-		if (!agent?.schedules.some((s) => s.session === from)) return;
-		editJson(this.file(agentId), (json) => {
-			for (const s of Array.isArray(json.schedules) ? json.schedules : []) if (s?.session === from) s.session = to;
-		});
-		for (const s of agent.schedules) if (s.session === from) s.session = to;
+		const moving = agent?.schedules.filter((s) => s.session === from);
+		if (!moving?.length) return;
+		if (moving.some((s) => !s.runtime)) {
+			editJson(this.file(agentId), (json) => {
+				for (const s of Array.isArray(json.schedules) ? json.schedules : []) if (s?.session === from) s.session = to;
+			});
+		}
+		if (moving.some((s) => s.runtime)) saveReminders(this.kv, agentId, agent.schedules.map((s) => s.session === from ? { ...s, session: to } : s));
+		for (const s of moving) s.session = to;
 		this.wire();
 	}
 

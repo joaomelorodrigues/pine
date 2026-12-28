@@ -9,6 +9,7 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 | Category | Path / scope | Removal rule | Setting |
 |---|---|---|---|
 | Idle conversations | `agents/<id>/sessions/` | Days without a message. Never removes `main`, pinned, zoned, open-tab, subscribed, scheduled, route-named, or goal/swarm conversations | `cleanup.conversationDays` |
+| Pending one-time reminders created by `add_schedule` | `data/pine.db` | Removed when they fire, are cancelled, or lose their owning conversation or agent. Events and conversation history have their own retention rules. | Automatic |
 | Archived conversations | `agents/<id>/sessions/`, `data/peers/chats/` | Days after placing a conversation in the Archive zone before permanent removal (`0`: keep forever) | `cleanup.archiveDays` |
 | Ephemeral sessions | `data/pine.db`, `agents/<id>/sessions/_tasks/` -> `trash/<agent>/sessions/` | Days after finishing before moving standalone `_t...` runs (from `fresh: true` subscriptions, `session: "new"` schedules/routes, etc.) to Pine's trash, where they wait for `trashDays` before permanent deletion | `cleanup.ephemeralDays` |
 | Sub-agent & delegate logs | `agents/<id>/sessions/_tasks/` | Days after completion (or with parent conversation); final answer stays in thread | `cleanup.runDays` |

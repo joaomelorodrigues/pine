@@ -2747,7 +2747,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 							);
 							if (!decision.allow) throw new Error(`not scheduled (${decision.by}). Do not retry; tell your owner what you wanted to schedule.`);
 						}
-						const made = sched.add(scope === "global" ? undefined : agent.id, entry);
+						const made = sched.add(scope === "global" ? undefined : agent.id, entry, "tool");
 						const woken = scope === "global" ? "all agents are woken, each in their main conversation" : scope === "agent" ? `you are woken in your main conversation${inMain ? " (this one)" : ""}` : "you are woken here, in this conversation";
 						return ok(`Scheduled "${made.name}" for ${whose(scope)}: ${made.when}.${made.next && !at ? ` Next: ${localTime(made.next).replace("T", " ")}.` : ""} When it is time, ${woken} with the task. ${at ? "It removes itself once it has fired." : "It stays until it is removed (remove_schedule)."}${p.start ? " It does not run now: the first time is the next start of pine." : ""} Tell your owner when it will happen.`);
 					},
