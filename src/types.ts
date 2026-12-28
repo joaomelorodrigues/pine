@@ -145,8 +145,6 @@ export interface TaskMeta {
 	coalesced?: { items: string[]; dropped: number };
 	/** A run pine started by itself, with nobody there to answer (the weekly tidying): nothing in it asks the owner. */
 	unattended?: boolean;
-	/** Single-shot headless CLI run (`pine run`): uses a focused coding prompt and coding tools without interactive daemon tools. */
-	headless?: boolean;
 	/**
 	 * A one-off run that begins with a copy of what was said in this conversation of its agent's, and answers
 	 * for it: pine asking a conversation which files it still needs, without writing into it. The conversation
