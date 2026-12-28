@@ -20,7 +20,7 @@ Pine adopts a **three-tier decentralized catalog architecture** unified under a 
 ### 1. Git & local `marketplace.json` catalogs (Phase 1, #770 & #772)
 
 - **Format**: standard Agent Plugins / Claude marketplace manifests (`marketplace.json`, `.agents/plugins/marketplace.json`, `.claude-plugin/marketplace.json`) hosted in any Git repository or local folder, cached under `<home>/cache/catalogs/<id>`.
-- **Default removable tap**: `pmndre/pine-agents` ships pre-configured (`builtin: true`) for Pine-relevant agents only, and can be disabled or removed like any user-added tap.
+- **No pre-configured default catalogs**: fresh Pine installs start with `DEFAULT_CATALOGS = []` — users explicitly add Git, local, or ARD sources (such as `pmndre/pine-agents`) when they want to browse external agents.
 - **Two install modes**: bundles declaring `dev.pmndre.pine/` default to creating a new Pine agent (`mode: "agent"`); third-party Agent Plugins without `dev.pmndre.pine/` default to attaching `skills/` + `mcp.json` to an existing agent (`mode: "attach"`), with an option to scaffold a new agent.
 - **Safety invariants on install**: dry-run preview first, strict symlink/path confinement (`resolveConfined`), `.env` secret scanning on export and import, `MEMORY.md` and history never bundled, and imported automations (sources, routes, schedules) created disabled by default.
 - **Bidirectional provenance & 3-way sync**: every install writes `origin.json` (catalog, source, plugin, version, commit) and a clean baseline snapshot under `origin-base/`. The bundled `catalog-sync` skill performs agent-assisted 3-way pull merges and upstream PR staging while enforcing owner approval before applying diffs and never leaking `MEMORY.md`, personal data, or secrets upstream.

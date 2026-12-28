@@ -654,6 +654,8 @@ export const ExportAgent: Story = {
 	),
 	play: async ({ userEvent }) => {
 		const body = within(document.body);
+		await expect(body.getByRole("button", { name: /Export \.zip/i })).toBeInTheDocument();
+		await userEvent.click(await body.findByRole("button", { name: /Customize contents/i }));
 		const toolsCheckbox = await body.findByLabelText("TOOLS.md");
 		const memoryCheckbox = await body.findByLabelText("MEMORY.md");
 		await expect(toolsCheckbox).toHaveAttribute("aria-checked", "true");
@@ -668,7 +670,6 @@ export const ExportAgent: Story = {
 		await userEvent.type(body.getByLabelText(/Extra workspace files/i), "templates/brief.md");
 		await userEvent.click(body.getByRole("button", { name: "Add" }));
 		await expect(body.getByText("templates/brief.md")).toBeInTheDocument();
-		await expect(body.getByRole("button", { name: /Export \.zip/i })).toBeInTheDocument();
 	},
 };
 
@@ -711,8 +712,8 @@ export const ImportAgent: Story = {
 	),
 	play: async ({ userEvent }) => {
 		const body = within(document.body);
-		await userEvent.type(await body.findByLabelText("Source"), "https://github.com/pmndre/pine-social-bundle");
-		await userEvent.click(body.getByRole("button", { name: "Preview bundle" }));
+		await userEvent.type(await body.findByLabelText("Search agents or paste a source"), "https://github.com/pmndre/pine-social-bundle");
+		await userEvent.click(await body.findByRole("button", { name: "Preview" }));
 		await waitFor(async () => {
 			await expect(document.body.querySelector("[data-find=agent-import-preview]")).not.toBeNull();
 		});
@@ -942,23 +943,28 @@ function mockCatalogCalls() {
 	return () => void (window.pine.call = prev);
 }
 
-/** Settings > Agents > Catalogs: configured sources, search, kind filters, and browseable entries. */
+/** Settings > Agents > Import / Browse drill-down: complete agents only, partial skills/tools quietly noted. */
 export const CatalogsBrowse: Story = {
 	args: { section: "agents" },
 	beforeEach: mockCatalogCalls,
 	play: async ({ canvasElement, userEvent }) => {
 		const root = within(canvasElement);
-		const catalogsTab = await root.findByRole("tab", { name: /Catalogs/i });
-		await userEvent.click(catalogsTab);
+		await waitFor(async () => {
+			await expect(root.getByText("Shared with you")).toBeInTheDocument();
+			await expect(root.getByText("scout")).toBeInTheDocument();
+		});
+		const browseBtn = await root.findByRole("button", { name: /Import \/ Browse/i });
+		await userEvent.click(browseBtn);
 		await waitFor(async () => {
 			await expect(canvasElement.querySelector("[data-find=agent-catalogs]")).not.toBeNull();
 			await expect(root.getByText("pine-social")).toBeInTheDocument();
-			await expect(root.getByText("bigquery-toolkit")).toBeInTheDocument();
+			await expect(root.queryByText("bigquery-toolkit")).toBeNull();
+			await expect(root.getByText(/skipped — only complete agents install here/i)).toBeInTheDocument();
 		});
 	},
 };
 
-/** Catalogs tab with the inline Add catalog source panel expanded. */
+/** Import / Browse view with the collapsible Sources disclosure expanded. */
 export const CatalogsAddSource: Story = {
 	args: { section: "agents" },
 	beforeEach: mockCatalogCalls,
@@ -972,15 +978,15 @@ export const CatalogsAddSource: Story = {
 	},
 	play: async ({ userEvent }) => {
 		const body = within(document.body);
-		await userEvent.click(await body.findByRole("button", { name: "Add source" }));
+		await userEvent.click(await body.findByRole("button", { name: /Sources/i }));
 		await waitFor(async () => {
 			await expect(document.body.querySelector("[data-find=catalog-add-source]")).not.toBeNull();
 		});
-		await expect(body.getByRole("button", { name: "Add & refresh" })).toBeDisabled();
+		await expect(body.getByRole("button", { name: "Add" })).toBeDisabled();
 	},
 };
 
-/** Catalogs inline preview for installing a Pine agent with provenance, disabled automations, and missing .env vars. */
+/** Inline install preview for a complete catalog agent with disabled automations and missing .env vars. */
 export const CatalogsInstallPineAgent: Story = {
 	args: { section: "agents" },
 	beforeEach: mockCatalogCalls,
@@ -1006,29 +1012,18 @@ export const CatalogsInstallPineAgent: Story = {
 	},
 };
 
-/** Catalogs inline preview for attaching a third-party plugin to an existing agent by default. */
-export const CatalogsInstallPlugin: Story = {
+/** Settings > Agents > Shared with you: zero-modal drill-down to clone a shared remote agent. */
+export const AgentsSharedP2PClone: Story = {
 	args: { section: "agents" },
 	beforeEach: mockCatalogCalls,
-	render: () => {
-		store.agents = agents;
-		return (
-			<div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-4">
-				<CatalogsTab onOpenAgent={fn()} />
-			</div>
-		);
-	},
-	play: async ({ userEvent }) => {
-		const body = within(document.body);
-		await body.findByText("bigquery-toolkit");
-		const installButtons = body.getAllByRole("button", { name: "Install…" });
-		await userEvent.click(installButtons[2]);
+	play: async ({ canvasElement, userEvent }) => {
+		const root = within(canvasElement);
+		await root.findByText("scout");
+		await userEvent.click(await root.findByRole("button", { name: "Clone" }));
 		await waitFor(async () => {
-			await expect(document.body.querySelector("[data-find=catalog-install-preview]")).not.toBeNull();
-			await expect(body.getByRole("button", { name: "Attach to main" })).toBeEnabled();
+			await expect(canvasElement.querySelector("[data-find=catalog-p2p-clone-panel]")).not.toBeNull();
+			await expect(root.getByRole("button", { name: "Clone scout" })).toBeEnabled();
 		});
-		const secretInput = await body.findByLabelText("BIGQUERY_PROJECT_ID");
-		await expect(secretInput).toHaveAttribute("type", "password");
 	},
 };
 

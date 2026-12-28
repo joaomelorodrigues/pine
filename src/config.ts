@@ -553,15 +553,7 @@ export interface CatalogSourceConfig {
 
 export const CATALOG_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-export const DEFAULT_CATALOGS: readonly CatalogSourceConfig[] = [
-	{
-		id: "pmndre",
-		name: "Pine Official Agents",
-		source: "https://github.com/pmndre/pine-agents.git",
-		builtin: true,
-		enabled: true,
-	},
-];
+export const DEFAULT_CATALOGS: readonly CatalogSourceConfig[] = [];
 
 export interface PineConfig {
 	home: string;

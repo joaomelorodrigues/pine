@@ -145,8 +145,8 @@ export const PLACES: Static[] = [
 
 	// Agents
 	{ id: "new-agent", section: "agents", tab: "list", title: "New agent", about: "Create a new agent with its own instructions, model, and permissions.", words: "create add make agent" },
-	{ id: "catalogs", section: "agents", tab: "catalogs", title: "Catalogs", about: "Browse and install Pine agents and third-party plugins from Git or local marketplace catalogs.", words: "catalogs catalog marketplace taps tap plugins plugin agents install registry", find: at("agent-catalogs") },
-	{ id: "import-agent", section: "agents", tab: "import", title: "Import agent", about: "Import an Agent Plugins bundle from a git URL or local folder.", words: "import bundle plugin git zip agent", find: at("agent-import") },
+	{ id: "catalogs", section: "agents", tab: "catalogs", title: "Agent sources", about: "Manage Git, local, or registry sources for browsing complete agents.", words: "catalogs catalog sources marketplace taps tap agents install registry", find: at("agent-sources") },
+	{ id: "import-agent", section: "agents", tab: "browse", title: "Import or browse agents", about: "Install a complete agent from a Git link, .zip archive, local folder, or catalog source.", words: "import browse bundle plugin git zip agent install", find: at("agent-import-browse") },
 	{ id: "shared-instructions", section: "agents", tab: "shared", title: "Instructions for all agents", about: "Shared instruction files that every agent reads before replying.", words: "AGENTS.md TOOLS.md USER.md shared everybody prompt rules notes", find: at("shared-instructions") },
 
 	// Tools & Web (section: mcp)
@@ -197,7 +197,7 @@ export const AGENT_PLACES: Array<{ id: string; tab: string; path: string; title:
 	{ id: "notify", tab: "overview", path: "Overview", title: "Notifications", about: "Send a desktop notification when this agent finishes, stops, or needs your input while Pine is in the background.", words: "notify mute silence alert banner sound quiet autonomous" },
 	{ id: "conversations", tab: "overview", path: "Overview", title: "Conversations and workspace", about: "View this agent's chats and open its workspace folder.", words: "workspace folder files chats" },
 	{ id: "designs", tab: "overview", path: "Overview", title: "Designs", about: "View or clear this agent's saved design workspaces.", words: "designs artboard canvas clear folder" },
-	{ id: "export", tab: "export", path: "Export", title: "Export bundle", about: "Package this agent as a portable, secret-free Agent Plugins bundle (.zip archive or local folder).", words: "export download zip folder bundle plugin share backup memory tools skills mcp" },
+	{ id: "export", tab: "export", path: "Export", title: "Export agent", about: "Package this agent as a portable, secret-free bundle (.zip archive or local folder).", words: "export download zip folder bundle plugin share backup memory tools skills mcp" },
 	{ id: "remove", tab: "overview", path: "Overview", title: "Remove this agent", about: "Delete this agent along with its chats, skills, sources, schedules, and routes.", words: "delete", main: false },
 	{ id: "instructions", tab: "instructions", path: "Instructions", title: "Instructions", about: "Edit the instruction and memory files this agent reads before replying.", words: "AGENTS.md SOUL.md TOOLS.md MEMORY.md prompt files" },
 	{ id: "network", tab: "permissions", path: "Permissions", title: "Network for shell commands", about: "Let shell commands reach the internet in safe or manual mode.", words: "internet offline" },
