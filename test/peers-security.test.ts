@@ -21,16 +21,19 @@ import {
 	encodeFrame,
 	enforceControlAccess,
 	enforceIncomingDelegate,
+	enforcePeerAccess,
 	generatePeerIdentity,
 	identityFromPrivateKey,
 	PeerChannel,
 	PeerError,
 	peerIdFromPublicKey,
+	peerRights,
 	type PeerRecord,
 	RateLimiter,
 } from "../src/peer-protocol.ts";
 
 import { enforceIncomingModelCall, lendable, lentOptions, messagesFromPeer, modelLentTo, PEER_API, readLentModels } from "../src/peer-models.ts";
+
 
 /** Create a connected pair of in-memory Duplex streams (zero sockets, zero timers). */
 function duplexPair(): [Duplex, Duplex] {
@@ -468,4 +471,18 @@ test("Rule 19: a model definition from a peer keeps only known fields, and forei
 	const [ours, theirs] = messagesFromPeer([said(PEER_API), said("anthropic-messages")], real) as any[];
 	assert.equal(ours.api, "anthropic-messages");
 	assert.notEqual(theirs.api, "anthropic-messages");
+});
+
+test("Rule 19: a peer with models alone reaches nothing else, whatever else is asked for it", () => {
+	const rights = peerRights({ access: "models", trust: "owner", agents: ["*"], approval: "auto", rateLimit: 0, files: true });
+	assert.deepEqual({ ...rights, rateLimit: 0 }, { access: "models", trust: "untrusted", agents: [], approval: "ask", rateLimit: 0, files: false });
+
+	const peer = makePeer({ name: "bob", ...rights, models: ["*"] });
+	for (const open of ["ping", "catalog", "model.stream"]) enforcePeerAccess(peer, open);
+	for (const closed of ["delegate", "control.info", "control.http", "control.http.open", "control.sse.open", "a2a.card", "a2a.send", "a2a.get", "a2a.bundle", "something.new"]) {
+		assert.throws(() => enforcePeerAccess(peer, closed), (err: unknown) => err instanceof PeerError && err.code === "forbidden", closed);
+	}
+	// The gates behind it hold on their own.
+	assert.throws(() => enforceControlAccess(peer, "GET", "/agents"), PeerError);
+	assert.deepEqual(catalogForPeer(peer, [{ id: "main" }]), []);
 });

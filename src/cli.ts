@@ -1617,9 +1617,11 @@ async function main(): Promise<void> {
 						: v.split(",").map((s) => s.trim()).filter(Boolean)
 					: undefined;
 			const commonOpts = () => {
+				if (flags.access !== undefined && flags.access !== "full" && flags.access !== "models") throw new Error("--access is full or models");
 				if (flags.auto && flags.ask) throw new Error("give --auto or --ask, not both");
 				if (flags.files && flags["no-files"]) throw new Error("give --files or --no-files, not both");
 				return {
+					...(typeof flags.access === "string" ? { access: flags.access } : {}),
 					...(typeof flags.trust === "string" ? { trust: flags.trust } : {}),
 					...(flags.agents !== undefined ? { agents: parseAgents(flags.agents) } : {}),
 					...(flags.auto ? { approval: "auto" } : flags.ask ? { approval: "ask" } : {}),
@@ -1666,34 +1668,34 @@ async function main(): Promise<void> {
 					const remote = p.remoteAgents?.length ? p.remoteAgents.map((a: any) => `${a.id}@${p.name}`).join(", ") : "none cached";
 					const exposed = p.agents?.length ? p.agents.join(", ") : "none";
 					const quota = p.rateLimit > 0 ? ` · quota ${p.usage}/${p.rateLimit}/h` : "";
-					out(`  ${p.name} [${p.online ? "online" : "offline"}, ${p.transport}${p.sshHost ? ` ${p.sshHost}` : ""}]  trust ${p.trust} · approval ${p.approval}${quota} · files ${p.files ? "on" : "off"}\n    local exposed: ${exposed}\n    remote agents: ${remote}\n    models shared: ${p.models?.length ? `${p.models.join(", ")}${p.modelRate > 0 ? ` (${p.modelUsage}/${p.modelRate}/h)` : ""}` : "none"} · models from it: ${p.borrowed?.length ? p.borrowed.join(", ") : "none"}`);
+					out(`  ${p.name}${p.access === "models" ? ", models only" : ""} [${p.online ? "online" : "offline"}, ${p.transport}${p.sshHost ? ` ${p.sshHost}` : ""}]  trust ${p.trust} · approval ${p.approval}${quota} · files ${p.files ? "on" : "off"}\n    local exposed: ${exposed}\n    remote agents: ${remote}\n    models shared: ${p.models?.length ? `${p.models.join(", ")}${p.modelRate > 0 ? ` (${p.modelUsage}/${p.modelRate}/h)` : ""}` : "none"} · models from it: ${p.borrowed?.length ? p.borrowed.join(", ") : "none"}`);
 				}
 				return;
 			}
 			if (sub === "add") {
 				const name = rest[1];
 				const sshHost = typeof flags.ssh === "string" ? flags.ssh.trim() : "";
-				if (!name || !sshHost) throw new Error("usage: pine peer add <name> --ssh <host> [--trust owner|untrusted] [--agents a,b]");
+				if (!name || !sshHost) throw new Error("usage: pine peer add <name> --ssh <host> [--access full|models] [--trust owner|untrusted] [--agents a,b]");
 				const r = (await api.post("/peers/add", { name, sshHost, ...commonOpts() })) as any;
 				return out(`Paired peer "${r.peer.name}" via SSH (${r.peer.sshHost}), trust: ${r.peer.trust}, remote agents: ${r.peer.remoteAgents.map((a: any) => `${a.id}@${r.peer.name}`).join(", ") || "none"}.`);
 			}
 			if (sub === "invite") {
 				const name = rest[1];
-				if (!name) throw new Error("usage: pine peer invite <name> [--trust untrusted|owner] [--agents a,b] [--auto|--ask] [--rate N] [--files]");
+				if (!name) throw new Error("usage: pine peer invite <name> [--access full|models] [--trust untrusted|owner] [--agents a,b] [--auto|--ask] [--rate N] [--files]");
 				const r = (await api.post("/peers/invite", { name, ...commonOpts() })) as any;
 				out(`Single-use invite for "${r.invite.name}" (expires in 10 min, trust: ${r.invite.trust}, exposes: ${r.invite.agents.join(", ") || "none"}):`);
 				return out(r.invite.link);
 			}
 			if (sub === "join") {
 				const link = rest[1];
-				if (!link) throw new Error("usage: pine peer join <link> [--name <alias>] [--trust untrusted|owner] [--agents a,b]");
+				if (!link) throw new Error("usage: pine peer join <link> [--name <alias>] [--access full|models] [--trust untrusted|owner] [--agents a,b]");
 				const r = (await api.post("/peers/join", { link, ...(typeof flags.name === "string" ? { name: flags.name } : {}), ...commonOpts() })) as any;
 				return out(`Joined peer "${r.peer.name}" (trust: ${r.peer.trust}, local exposed: ${r.peer.agents.join(", ") || "none"}, remote agents: ${r.peer.remoteAgents.map((a: any) => `${a.id}@${r.peer.name}`).join(", ") || "none"}).`);
 			}
 			if (sub === "update") {
 				const name = rest[1];
 				const badSsh = flags.ssh !== undefined && (typeof flags.ssh !== "string" || !flags.ssh.trim());
-				if (!name || badSsh) throw new Error("usage: pine peer update <name> [--rename <new>] [--ssh <host>] [--trust owner|untrusted] [--agents a,b] [--auto|--ask] [--rate N] [--files|--no-files] [--models '*'|provider/*|provider/model,...|none] [--model-rate N]");
+				if (!name || badSsh) throw new Error("usage: pine peer update <name> [--rename <new>] [--access full|models] [--ssh <host>] [--trust owner|untrusted] [--agents a,b] [--auto|--ask] [--rate N] [--files|--no-files] [--models '*'|provider/*|provider/model,...|none] [--model-rate N]");
 				const r = (await api.post("/peers/update", {
 					name,
 					...(typeof flags.rename === "string" ? { rename: flags.rename } : {}),
@@ -1702,7 +1704,7 @@ async function main(): Promise<void> {
 					...(typeof flags["model-rate"] === "string" ? { modelRate: Number(flags["model-rate"]) } : {}),
 					...commonOpts(),
 				})) as any;
-				return out(`Updated peer "${r.peer.name}" (trust: ${r.peer.trust}, approval: ${r.peer.approval}, rate: ${r.peer.rateLimit}/h, files: ${r.peer.files ? "on" : "off"}, exposes: ${r.peer.agents.join(", ") || "none"}, shares models: ${r.peer.models.join(", ") || "none"}${r.peer.sshHost ? `, ssh: ${r.peer.sshHost}` : ""}).`);
+				return out(`Updated peer "${r.peer.name}" (access: ${r.peer.access}, trust: ${r.peer.trust}, approval: ${r.peer.approval}, rate: ${r.peer.rateLimit}/h, files: ${r.peer.files ? "on" : "off"}, exposes: ${r.peer.agents.join(", ") || "none"}, shares models: ${r.peer.models.join(", ") || "none"}${r.peer.sshHost ? `, ssh: ${r.peer.sshHost}` : ""}).`);
 			}
 			if (sub === "remove") {
 				const name = rest[1];

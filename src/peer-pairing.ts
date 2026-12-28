@@ -3,7 +3,7 @@
 // Pure Node (node:crypto) with injectable clocks so expiry, single-use replay rejection,
 // SAS derivation, 1-second inert Allow, and 3-refusal pause are tested deterministically.
 import crypto from "node:crypto";
-import type { PeerApproval, PeerTrust } from "./peer-protocol.ts";
+import type { PeerAccess, PeerApproval, PeerTrust } from "./peer-protocol.ts";
 
 export const INVITE_TTL_MS = 10 * 60 * 1000;
 export const BONJOUR_PEER_TYPE = "pine-peer";
@@ -25,6 +25,7 @@ export function resolveMeetService(configured?: string, envService?: string): st
 
 export interface InviteOptions {
 	name: string;
+	access?: PeerAccess;
 	trust: PeerTrust;
 	agents: string[];
 	approval: PeerApproval;
@@ -37,6 +38,7 @@ export interface InviteOptions {
 export interface PendingInvite {
 	id: string;
 	name: string;
+	access?: PeerAccess;
 	trust: PeerTrust;
 	agents: string[];
 	approval: PeerApproval;
@@ -54,6 +56,7 @@ export interface PendingInvite {
 export interface CreatedInvite {
 	id: string;
 	name: string;
+	access?: PeerAccess;
 	trust: PeerTrust;
 	agents: string[];
 	approval: PeerApproval;
@@ -141,6 +144,7 @@ export class InviteStore {
 		const record: PendingInvite = {
 			id,
 			name: opts.name,
+			...(opts.access ? { access: opts.access } : {}),
 			trust: opts.trust,
 			agents: [...opts.agents],
 			approval: opts.approval,
@@ -157,6 +161,7 @@ export class InviteStore {
 		return {
 			id,
 			name: record.name,
+			...(record.access ? { access: record.access } : {}),
 			trust: record.trust,
 			agents: [...record.agents],
 			approval: record.approval,

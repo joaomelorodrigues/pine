@@ -1903,11 +1903,11 @@ export const api = {
 	logout: (provider: string) => post<{ ok: boolean }>("/models/logout", { provider }),
 	peers: () => get<PeersStatus>("/peers"),
 	peersSetSettings: (body: { enabled?: boolean; visible?: boolean; service?: string }) => post<PeersStatus>("/peers/settings", body),
-	peersAdd: (body: { name: string; sshHost: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/add", body),
-	peersInvite: (body: { name: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ invite: PeerInvite & { link: string } }>("/peers/invite", body),
+	peersAdd: (body: { name: string; sshHost: string; access?: PeerAccess; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/add", body),
+	peersInvite: (body: { name: string; access?: PeerAccess; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ invite: PeerInvite & { link: string } }>("/peers/invite", body),
 	peersRevokeInvite: (id: string) => post<{ revoked: boolean }>("/peers/invite/revoke", { id }),
-	peersJoin: (body: { link: string; name?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/join", body),
-	peersUpdate: (body: { name: string; rename?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean; models?: string[]; modelRate?: number }) => post<{ peer: PeerSummary }>("/peers/update", body),
+	peersJoin: (body: { link: string; name?: string; access?: PeerAccess; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/join", body),
+	peersUpdate: (body: { name: string; rename?: string; access?: PeerAccess; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean; models?: string[]; modelRate?: number }) => post<{ peer: PeerSummary }>("/peers/update", body),
 	peersRemove: (name: string) => post<{ removed: boolean }>("/peers/remove", { name }),
 	peersRefresh: (name: string) => post<{ agents: PeerRemoteAgent[] }>("/peers/refresh", { name }),
 	peersNearby: () => get<{ peers: NearbyPeer[] }>("/peers/nearby"),
@@ -1969,8 +1969,12 @@ export interface PeerRemoteAgent {
 	description?: string;
 }
 
+export type PeerAccess = "full" | "models";
+
 export interface PeerSummary {
 	name: string;
+	/** What it may do on this computer: everything, or only use the models shared with it. An older daemon sends none. */
+	access?: PeerAccess;
 	peerId: string;
 	shortId: string;
 	trust: PeerTrust;

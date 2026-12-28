@@ -77,9 +77,24 @@ with external guest and remote-agent text marked as untrusted data.
 | `<peer>.agents` | `[]` | Local agent IDs this peer may call (`["*"]` for all agents, or an explicit list). |
 | `<peer>.approval` | `"ask"` | `"ask"` (queue owner approval in **Needs you** before running) or `"auto"` (run immediately). |
 | `<peer>.rateLimit` | `20` | Rolling hourly cap on incoming requests (`0` = unlimited). |
+| `<peer>.access` | `full` | `full`, or `models` (kept in `data/peers/models-only.json`): it may only use shared models. |
 | `<peer>.models` | `[]` | This pine's models the peer may use with this pine's sign-ins: `"*"`, `"provider/*"` or `"provider/model"`. |
 | `<peer>.modelRate` | `0` | Rolling hourly cap on its model requests (`0` = unlimited). |
 | `<peer>.files` | `false` | Allow sending and receiving file copies via sandboxed handover (`files`/`give_files`, chat attachments). |
+
+## Access
+
+Each computer decides what the other may do on it.
+
+| Access | What the paired computer may do here |
+|---|---|
+| `full` | Everything its owner trust allows: agents, files, settings. The default, for your own computers. |
+| `models` | Use the models you share with it, and nothing else: no agents, chats, files, settings or terminal. |
+
+Choose it when pairing (the dialog, or `--access models` with `pine peer invite`, `join` and `add`) or later in
+**Settings > Pair > (peer)**. Going to `models` closes its open connections at once; work it already started
+in a conversation here goes on until you stop it. An SSH account on this computer is access of its own: this
+setting does not limit it. Pairing over **Nearby** starts with `full`.
 
 ## Sharing models
 
@@ -99,6 +114,9 @@ and the answer streams back. Off until the owner turns it on, for each peer.
 - **What to know**: the usage counts on the sharing computer's account, that computer must be on, and
   what the conversation holds passes through it (pine there keeps none of it). A provider's terms may
   not allow a personal subscription to be used by somebody else.
+- **A computer that is not yours**: pair it with access `Models only` (above), or it can do here what you can.
+  Whoever lends a model also decides what it answers, and so what an agent on it does: use the models of
+  people you trust.
 - **Not shared**: ACP programs, hidden providers, and models a pine itself borrows.
 - **Stopping**: turning it off ends answers in progress. Both computers need a pine with this feature.
   Renaming a peer changes the name of its models too.
@@ -140,7 +158,7 @@ and pruned after `cleanup.conversationDays`.
 | `pine peer add <name> --ssh <host>` | Pair a remote pine over SSH (`--trust owner\|untrusted`, `--agents *\|a,b`, `--approval auto\|ask`, `--rate <n>`, `--files\|--no-files`). |
 | `pine peer invite [--name <hint>]` | Create a single-use 10-minute `pine://peer#...` invite link (`--trust`, `--agents`, `--approval`, `--rate`, `--files`, `--ttl <sec>`). |
 | `pine peer join <pine://peer#...>` | Accept a single-use invite link and pair over WebRTC P2P (`--name <name>`, `--trust`, `--agents`, `--approval`, `--rate`, `--files`). |
-| `pine peer update <name>` | Change a peer's permission sheet (`--trust`, `--agents`, `--approval`, `--rate`, `--files\|--no-files`, `--ssh <host>`, `--models <list>\|none`, `--model-rate <n>`). |
+| `pine peer update <name>` | Change a peer's permission sheet (`--trust`, `--agents`, `--approval`, `--rate`, `--files\|--no-files`, `--ssh <host>`, `--models <list>\|none`, `--model-rate <n>`, `--access full\|models`). |
 | `pine peer remove <name>` | Revoke a peer immediately and close any open channel. |
 | `pine peer refresh [name]` | Re-fetch remote agent rosters from connected peers. |
 | `pine peer stdio` | Run by `ssh <host> pine peer stdio` to bridge stdin/stdout to the local daemon's `/peers/stdio` endpoint. |

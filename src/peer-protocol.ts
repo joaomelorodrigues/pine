@@ -12,8 +12,16 @@ export type PeerTrust = Trust; // "owner" | "untrusted"
 export type PeerApproval = "ask" | "auto";
 export type PeerTransportKind = "webrtc" | "ssh";
 
+/**
+ * What a paired computer may do here. "full": the owner's own computer, by its trust and agents. "models": it may
+ * ask for the models the owner lends it (src/peer-models.ts) and nothing else (`enforcePeerAccess`).
+ */
+export type PeerAccess = "full" | "models";
+
 export interface PeerRecord {
 	name: string;
+	/** Absent is "full". */
+	access?: "models";
 	peerId: string;
 	/** Raw 32-byte Ed25519 public key encoded as base64url (empty for SSH-only peers without P2P key). */
 	publicKey: string;
@@ -565,6 +573,29 @@ export class RateLimiter {
 	clear(peerKey: string): void {
 		this.hits.delete(peerKey);
 	}
+}
+
+/** What a peer that may only use models can ask for. Everything else, what is added later too, is closed to it. */
+const MODELS_ONLY_METHODS = new Set(["ping", "catalog", "model.stream"]);
+
+/** First gate of every request of a peer (Rule 19). */
+export function enforcePeerAccess(peer: Pick<PeerRecord, "name" | "access">, method: string): void {
+	if (peer.access === "models" && !MODELS_ONLY_METHODS.has(method)) {
+		throw new PeerError("forbidden", "this computer may only use shared models here");
+	}
+}
+
+/** The rights a peer's record holds by its access and what else was asked for: "models" leaves none of the others. */
+export function peerRights(opts: { access?: PeerAccess; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }): Pick<PeerRecord, "access" | "trust" | "agents" | "approval" | "rateLimit" | "files"> {
+	if (opts.access === "models") return { access: "models", trust: "untrusted", agents: [], approval: "ask", rateLimit: DEFAULT_PEER_RATE_LIMIT, files: false };
+	const owner = (opts.trust ?? "owner") === "owner";
+	return {
+		trust: owner ? "owner" : "untrusted",
+		agents: opts.agents ? [...opts.agents] : owner ? ["*"] : [],
+		approval: opts.approval ?? (owner ? "auto" : "ask"),
+		rateLimit: opts.rateLimit ?? (owner ? 0 : DEFAULT_PEER_RATE_LIMIT),
+		files: opts.files ?? owner,
+	};
 }
 
 /** Whether `peer` is allowed to see or call `agentId` among the daemon's local agents. */

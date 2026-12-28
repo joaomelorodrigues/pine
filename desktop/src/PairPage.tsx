@@ -26,7 +26,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { cn } from "cn";
-import { api, type NearbyPeer, type PeerSummary, type PeerTrust } from "./api.ts";
+import { api, type NearbyPeer, type PeerAccess, type PeerSummary, type PeerTrust } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import type { AccessChange } from "./bridge.ts";
 import {
@@ -70,6 +70,7 @@ function isSshHost(h: string | undefined): h is string {
 function peerSubtitle(p: PeerSummary): string {
 	const parts: string[] = [];
 	parts.push(p.online ? "Online" : "Offline");
+	if (p.access === "models") parts.push("Models only");
 	if (p.remoteAgents.length > 0) {
 		parts.push(`${p.remoteAgents.length} agent${p.remoteAgents.length === 1 ? "" : "s"}`);
 	}
@@ -300,7 +301,7 @@ export function PairPage({
 		}
 	};
 
-	const addSshAndPair = async (rawHost: string) => {
+	const addSshAndPair = async (rawHost: string, access: PeerAccess) => {
 		const trimmed = rawHost.trim();
 		if (!trimmed) return;
 		const before = new Set(s.prefs.hosts);
@@ -312,7 +313,7 @@ export function PairPage({
 		const existing = (store.peersStatus?.peers ?? []).map((p) => p.name);
 		const alias = peerAliasFromHost(addedHost, store.nameOf(addedHost), existing);
 		try {
-			const res = await api.peersAdd({ name: alias, sshHost: addedHost, trust: "owner", agents: ["*"] });
+			const res = await api.peersAdd({ name: alias, sshHost: addedHost, access, trust: "owner", agents: ["*"] });
 			await s.refreshPeers();
 			toast.add({ title: `Paired ${res.peer.name}` });
 		} catch {
