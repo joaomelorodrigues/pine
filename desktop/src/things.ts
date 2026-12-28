@@ -2,7 +2,8 @@
 // schedules, routes, skills, MCP servers): how one is said in words, whom it concerns, the sign that a list
 // changed, and the one dialog a route, a schedule or a skill opens in, wherever its row was clicked.
 // No React and no page: Settings.tsx draws the dialog (`ThingDialog`), App.tsx holds it over whatever is in front.
-import type { AskQuestion, Route, Schedule, Skill, SourceInfo, Extension } from "./api.ts";
+import { api, type AskQuestion, type Route, type Schedule, type Skill, type SourceInfo, type Extension } from "./api.ts";
+import type { AutomationLists } from "./lenses.ts";
 import { LISTS, Model, store } from "./model.ts";
 import type { Place } from "./settings-index.ts";
 import { short } from "./text.ts";
@@ -29,6 +30,23 @@ export const whenShort = (x: Schedule) => (x.every ? `every ${x.every}` : x.at ?
 export { LISTS };
 /** Says that one of the lists changed, so that every list on screen asks again (`LISTS`). */
 export const changed = () => LISTS.touch();
+
+let automations: { host: string; v: number; lists: Promise<AutomationLists>; known?: AutomationLists } | undefined;
+/** The automations as last heard of, for a list that cannot wait: `automationLists` has the present ones. */
+export const knownAutomations = () => (automations?.host === (store.service.host ?? "") ? automations.known : undefined);
+/** The automations of every agent, asked for again only once one of them changed: `@` wants them at every key. */
+export function automationLists(): Promise<AutomationLists> {
+	const host = store.service.host ?? "";
+	if (automations?.host === host && automations.v === LISTS.v) return automations.lists;
+	const lists = Promise.all([api.sources(), api.schedules(), api.routes()]).then(([sources, schedules, routes]) => ({ sources, schedules, routes }));
+	const asked: NonNullable<typeof automations> = { host, v: LISTS.v, lists, known: knownAutomations() };
+	automations = asked;
+	lists.then(
+		(known) => void (asked.known = known),
+		() => void (automations === asked && (automations = undefined)),
+	);
+	return lists;
+}
 
 // A time in milliseconds as pine.json writes it: 5m, 30s, 2h.
 export const span = (ms: number) => (ms % 3_600_000 === 0 ? `${ms / 3_600_000}h` : ms % 60_000 === 0 ? `${ms / 60_000}m` : ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`);

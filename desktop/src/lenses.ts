@@ -768,6 +768,12 @@ export function ownersOf(a: Automation, main: string): string[] {
 
 export const automationKey = (a: Automation) => (a.kind === "source" ? `source:${a.source.scope}:${a.source.name}` : a.kind === "schedule" ? `schedule:${a.schedule.scope}:${a.schedule.name}` : `route:${a.route.name}`);
 
+/** What `@` writes for an automation: `@schedule:morning@books`, and `@schedule:morning` where it is for all agents. */
+export function automationMention(a: Automation): string {
+	const [name, of] = a.kind === "source" ? [a.source.name, a.source.scope] : a.kind === "schedule" ? [a.schedule.name, a.schedule.scope] : [a.route.name, a.route.of];
+	return `${a.kind}:${name}${of && of !== "global" ? `@${of}` : ""}`;
+}
+
 /** A section of the Automations lens: a kind's, an agent's (`EVERY` for what is for all of them), or the one list (optionally nested via `children`). */
 export interface AutomationSection {
 	key: string;
