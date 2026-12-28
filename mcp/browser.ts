@@ -1481,15 +1481,26 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		}
 		if (current?.notice && Array.isArray(msg.result?.content)) msg.result.content.unshift({ type: "text", text: current.notice });
 		if (!current) return io.send(msg);
-		// What the tabs are after the agent's own call is what it has seen. (A closed browser is not asked: asking would open it again.)
-		// Without a window the agent has now seen what the owner's hand left: nothing is compared again until it moves.
-		if ((!headed && !hosted) || closed) {
-			seen = undefined;
-			shared = false;
-			if (closed && !waiting.length) retireChild();
-			return answered(msg, current);
-		}
 		const after = async () => {
+			// Playwright blocks the next call until the chooser is handled. When the agent cannot
+			// use the upload tool, cancel it here, with no paths, before releasing the queue.
+			if (!closed && !toolAllowed("browser_file_upload", o)) {
+				const chooser = /^### Modal state\r?\n- \[File chooser\]: can be handled by browser_file_upload\r?$/m;
+				const part = msg.result?.content?.find((p: any) => p.type === "text" && chooser.test(p.text));
+				if (part) {
+					const cancelled = await ask("tools/call", { name: "browser_file_upload", arguments: {} }, 5000);
+					if (!cancelled.error && !cancelled.result?.isError) {
+						part.text = part.text.replace(chooser, "pine: file uploads are unavailable here. The file chooser was cancelled. No file was selected.");
+					}
+				}
+			}
+			// A closed browser is not asked: asking would open it again.
+			if ((!headed && !hosted) || closed) {
+				seen = undefined;
+				shared = false;
+				if (closed && !waiting.length) retireChild();
+				return;
+			}
 			// If the last Chrome tab was just closed (by browser_tabs close or by the owner),
 			// do not call tabsNow() — Playwright's ensureTab() would immediately recreate the tab group.
 			if (inChrome) {
