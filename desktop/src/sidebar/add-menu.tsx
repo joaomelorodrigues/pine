@@ -1,3 +1,4 @@
+import { shownAgent } from "../peer-names.ts";
 import { cn } from "cn";
 import { ChevronDownIcon, PlusIcon } from "lucide-react";
 import { cloneElement, type ReactElement, type ReactNode } from "react";
@@ -38,7 +39,7 @@ export function AgentItems({ agents = store.agentsActivityFirst(), onPick }: { a
 			{agents.map((a) => (
 				<DropdownMenuItem key={a.id} data-agent={a.id} onClick={() => onPick(a.id)}>
 					<AgentAvatar agent={a} size="xs" />
-					<span className="min-w-0 flex-1 truncate">{a.id}</span>
+					<span className="min-w-0 flex-1 truncate">{shownAgent(a.id)}</span>
 				</DropdownMenuItem>
 			))}
 		</>
@@ -53,7 +54,7 @@ function PeerAgentItems({ agents, onPick }: { agents: AgentInfo[]; onPick: (agen
 				return (
 					<DropdownMenuItem key={a.id} data-agent={a.id} onClick={() => onPick(a.id)}>
 						<AgentAvatar agent={a} size="xs" />
-						<span className="min-w-0 flex-1 truncate">{a.id}</span>
+						<span className="min-w-0 flex-1 truncate">{shownAgent(a.id)}</span>
 						{entry ? (
 							<span
 								aria-label={entry.online ? "Online" : "Offline"}

@@ -1970,7 +1970,10 @@ export interface PeerRemoteAgent {
 }
 
 export interface PeerSummary {
+	/** Its address, as in `main@<name>`; `computerName()` is what the owner reads. */
 	name: string;
+	/** An older daemon sends none. */
+	label?: string;
 	peerId: string;
 	shortId: string;
 	trust: PeerTrust;
@@ -1989,6 +1992,10 @@ export interface PeerSummary {
 
 export interface RemoteTargetEntry {
 	target: string;
+	/** What it is called; an older daemon sends none. */
+	label?: string;
+	/** Whether it is that pine's main agent. */
+	main?: boolean;
 	agent: string;
 	peer: string;
 	description?: string;
@@ -2003,6 +2010,7 @@ export interface RemoteTargetEntry {
 export interface PeerInvite {
 	id: string;
 	name: string;
+	label?: string;
 	trust: PeerTrust;
 	agents: string[];
 	approval: PeerApproval;

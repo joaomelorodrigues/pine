@@ -39,6 +39,7 @@ import {
 } from "./BrowserAccess.tsx";
 import { computerWord, isLocalHome, isPaired, isPeerHost, localHomeOf, OFFICIAL_SERVICE, peerHostOf } from "./machines.ts";
 import { store, useModel } from "./model.ts";
+import { computerName } from "./peer-names.ts";
 import { PairDialog, peerAliasFromHost, PeerDetailView, PendingInvitesList } from "./Peers.tsx";
 import { Disclosure, Failed, FLUSH_LIST, Page, Section, SettingsItem, SettingsRows } from "./settings-parts.tsx";
 import { errText, tilde } from "./text.ts";
@@ -289,7 +290,7 @@ export function PairPage({
 				trust,
 				...(trust === "owner" ? { agents: ["*"] } : {}),
 			});
-			toast.add({ title: `Paired ${res.peer.name}` });
+			toast.add({ title: `Paired ${res.peer.label ?? res.peer.name}` });
 			await s.refreshPeers();
 			setPolledNearby((prev) => prev.filter((x) => x.peerId !== n.peerId));
 		} catch (e) {
@@ -314,7 +315,7 @@ export function PairPage({
 		try {
 			const res = await api.peersAdd({ name: alias, sshHost: addedHost, trust: "owner", agents: ["*"] });
 			await s.refreshPeers();
-			toast.add({ title: `Paired ${res.peer.name}` });
+			toast.add({ title: `Paired ${res.peer.label ?? res.peer.name}` });
 		} catch {
 			toast.add({
 				title: `Added ${addedHost}`,
@@ -331,7 +332,7 @@ export function PairPage({
 			const alias = peerAliasFromHost(h, s.nameOf(h), existing);
 			const res = await api.peersAdd({ name: alias, sshHost: h, trust: "owner", agents: ["*"] });
 			await s.refreshPeers();
-			toast.add({ title: `Paired ${res.peer.name}`, description: "Its agents are now available in Pine." });
+			toast.add({ title: `Paired ${res.peer.label ?? res.peer.name}`, description: "Its agents are now available in Pine." });
 		} catch (e) {
 			setError(errText(e));
 		} finally {
@@ -388,7 +389,7 @@ export function PairPage({
 					media={<DeviceIcon icon={<LaptopIcon />} online={p.online} />}
 					title={
 						<>
-							<span className="min-w-0 wrap-anywhere">{p.name}</span>
+							<span className="min-w-0 wrap-anywhere">{computerName(p.name)}</span>
 							{isActive ? <Badge variant="secondary">Active</Badge> : null}
 						</>
 					}

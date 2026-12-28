@@ -13,7 +13,10 @@ export type PeerApproval = "ask" | "auto";
 export type PeerTransportKind = "webrtc" | "ssh";
 
 export interface PeerRecord {
+	/** The address, as in `main@<name>`: set at pairing, never changed. */
 	name: string;
+	/** What the owner calls the computer (src/peer-name.ts). */
+	label?: string;
 	peerId: string;
 	/** Raw 32-byte Ed25519 public key encoded as base64url (empty for SSH-only peers without P2P key). */
 	publicKey: string;
@@ -41,6 +44,8 @@ export interface PeerIdentity {
 
 export interface RemoteAgentInfo {
 	id: string;
+	/** Whether it is that pine's main agent. */
+	main?: boolean;
 	description?: string;
 	model?: string;
 	thinking?: string;

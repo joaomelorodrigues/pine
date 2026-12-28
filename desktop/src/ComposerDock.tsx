@@ -1,3 +1,4 @@
+import { shownAgent } from "./peer-names.ts";
 import { cn } from "cn";
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -195,7 +196,7 @@ export function ComposerRailView({
 			const q = items[0].questions;
 			return (
 				<FoldedQuestionBar
-					from={`${q.agent} asks`}
+					from={`${shownAgent(q.agent)} asks`}
 					questions={q.asked}
 					onExpand={() => onFold(false)}
 				/>
@@ -268,7 +269,7 @@ export function ComposerRailView({
 							key={`${q.task}:${q.draft?.nonce ?? 0}`}
 							questions={q.asked}
 							numbers={q.numbers}
-							from={`${q.agent} asks`}
+							from={`${shownAgent(q.agent)} asks`}
 							outside={q.outside}
 							autoFocus={
 								isActive &&
@@ -451,7 +452,7 @@ export function ComposerRailView({
 												key={`${q.task}:${q.draft?.nonce ?? 0}`}
 												questions={q.asked}
 												numbers={q.numbers}
-												from={`${q.agent} asks`}
+												from={`${shownAgent(q.agent)} asks`}
 												outside={q.outside}
 												autoFocus={
 													isActive &&

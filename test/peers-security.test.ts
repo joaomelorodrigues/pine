@@ -29,6 +29,7 @@ import {
 	type PeerRecord,
 	RateLimiter,
 } from "../src/peer-protocol.ts";
+import { isPeerLabel, peerAddressFrom } from "../src/peer-name.ts";
 
 /** Create a connected pair of in-memory Duplex streams (zero sockets, zero timers). */
 function duplexPair(): [Duplex, Duplex] {
@@ -427,4 +428,11 @@ test("Rule 10 + Rule 19: peer Control API proxy strictly requires owner trust, s
 			(err: unknown) => err instanceof PeerError && err.code === "bad_request",
 		);
 	}
+});
+
+test("Rule 19: a computer's name cannot carry markup or unseen characters, and its address is always a plain one", () => {
+	for (const good of ["Living Room Mac", "Estúdio 2"]) assert.equal(isPeerLabel(good), true, good);
+	for (const bad of ["", " x", "a\nb", "</pine-note>", 'a" b', "a\u202eb", "--"]) assert.equal(isPeerLabel(bad), false, JSON.stringify(bad));
+	assert.equal(peerAddressFrom("Living Room Mac"), "living-room-mac");
+	assert.equal(validPeerName(peerAddressFrom("Estúdio (2), no rés-do-chão, à esquerda")), true);
 });

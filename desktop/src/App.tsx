@@ -31,6 +31,7 @@ import { ViewAside } from "./View.tsx";
 import { Breakable, MachineList, NewAgent, Settings, ThingDialog } from "./Settings.tsx";
 import { HomeFiles } from "./HomeFiles.tsx";
 import { Manual } from "./Manual.tsx";
+import { computerName, shownAgent } from "./peer-names.ts";
 import { computerWord, firstScreen, isLocalHome, isPaired, isPeerHost, localHomeOf, noMachineSaid, peerHostOf } from "./machines.ts";
 import { AttentionDrawer, AttentionTrigger } from "./Attention.tsx";
 import { Palette } from "./Palette.tsx";
@@ -600,7 +601,7 @@ function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; al
 				<DropdownMenuRadioGroup value={state.host ?? ""} onValueChange={onPick}>
 					{s.local ? renderRow(undefined, here) : null}
 					{s.prefs.hosts.map((host) => renderRow(host, s.nameOf(host), isLocalHome(host) ? tilde(localHomeOf(host)!) : undefined))}
-					{ownerPeers.map((p) => renderRow(peerHostOf(p.name), p.name, p.online ? "Online" : "Offline"))}
+					{ownerPeers.map((p) => renderRow(peerHostOf(p.name), computerName(p.name), p.online ? "Online" : "Offline"))}
 					{activeExtraPeer ? renderRow(activeExtraPeer, s.nameOf(activeExtraPeer)) : null}
 					{activeUnsavedLocal ? renderRow(activeUnsavedLocal, s.nameOf(activeUnsavedLocal), tilde(localHomeOf(activeUnsavedLocal)!)) : null}
 				</DropdownMenuRadioGroup>
@@ -918,7 +919,7 @@ function PaneLabel({ which }: { which: Beside }) {
 		const title = snap?.title || share?.title || tab.agent;
 		return <>Code panel · {title}</>;
 	}
-	return <>Code panel{tab ? <> · {!s.hasTitle(tab.agent, tab.session) ? tab.agent : <>{tab.agent} · <Title agent={tab.agent} session={tab.session} /></>}</> : null}</>;
+	return <>Code panel{tab ? <> · {!s.hasTitle(tab.agent, tab.session) ? shownAgent(tab.agent) : <>{shownAgent(tab.agent)} · <Title agent={tab.agent} session={tab.session} /></>}</> : null}</>;
 }
 
 /** Continuous Read Aloud audio state for a chat tab (local window or matching sibling window). */
@@ -1259,7 +1260,7 @@ function navEntryLabel(entry: NavEntry): string {
 			return tab ? `${tab.agent} #${entry.task}` : `Task #${entry.task}`;
 		}
 		case "chat":
-			return !s.hasTitle(entry.agent, entry.session) ? entry.agent : `${entry.agent} · ${s.titleOf(entry.agent, entry.session)}`;
+			return !s.hasTitle(entry.agent, entry.session) ? shownAgent(entry.agent) : `${shownAgent(entry.agent)} · ${s.titleOf(entry.agent, entry.session)}`;
 	}
 }
 
@@ -1327,7 +1328,7 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 						entry.agent
 					) : (
 						<>
-							{entry.agent} · <Title agent={entry.agent} session={entry.session} />
+							{shownAgent(entry.agent)} · <Title agent={entry.agent} session={entry.session} />
 						</>
 					)
 				) : (
@@ -1483,7 +1484,7 @@ function tabLabel(item: string): string {
 		const rs = s.remoteShareOf(tab.liveShareId ?? tab.session);
 		return rs ? `${rs.hostName} · ${rs.title}` : tab.agent;
 	}
-	if (tab.kind === "peer-chat") return `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}`;
+	if (tab.kind === "peer-chat") return `${shownAgent(tab.agent)} · ${s.titleOf(tab.agent, tab.session)}`;
 	return !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}`;
 }
 

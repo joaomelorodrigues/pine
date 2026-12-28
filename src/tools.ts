@@ -1275,7 +1275,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						const remote = p.remoteAgents.length ? p.remoteAgents.map((a) => `${a.id}@${p.name}`).join(", ") : "none cached";
 						const exposed = p.agents.length ? p.agents.join(", ") : "none";
 						const quota = p.rateLimit > 0 ? `, quota ${p.usage}/${p.rateLimit}/h` : "";
-						return `- ${p.name} [${p.online ? "online" : "offline"}, ${p.transport}${p.sshHost ? ` ${p.sshHost}` : ""}]: trust ${p.trust === "owner" ? "owner" : "untrusted (~u)"}, approval ${p.approval}${quota}, files ${p.files ? "on" : "off"} · exposes local: ${exposed} · remote agents: ${remote}`;
+						return `- ${p.name}, called "${p.label}" [${p.online ? "online" : "offline"}, ${p.transport}${p.sshHost ? ` ${p.sshHost}` : ""}]: trust ${p.trust === "owner" ? "owner" : "untrusted (~u)"}, approval ${p.approval}${quota}, files ${p.files ? "on" : "off"} · exposes local: ${exposed} · remote agents: ${remote}`;
 					});
 					return ok(`${st.peers.length} paired peer${st.peers.length === 1 ? "" : "s"} (this Pine: ${st.shortId}):\n${lines.join("\n")}`);
 				},

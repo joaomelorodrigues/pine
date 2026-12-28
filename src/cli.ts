@@ -80,9 +80,9 @@ Peers
                                   pair a Pine over SSH (runs "pine peer stdio" on the remote host)
   pine peer invite <name> [--trust untrusted|owner] [--agents a,b] [--auto|--ask] [--rate N] [--files]
                                   create a single-use P2P invite link (pine://peer#..., 10 min TTL)
-  pine peer join <link> [--name <alias>] [--trust untrusted|owner] [--agents a,b]
+  pine peer join <link> [--name <name>] [--trust untrusted|owner] [--agents a,b]
                                   accept a peer invite link (exposes no local agents by default)
-  pine peer update <name> [--rename <new>] [--ssh <host>] [--trust ...] [--agents ...] [--auto|--ask] [--rate N] [--files|--no-files]
+  pine peer update <name> [--rename <what to call it>] [--ssh <host>] [--trust ...] [--agents ...] [--auto|--ask] [--rate N] [--files|--no-files]
   pine peer remove <name>         revoke a peer immediately
   pine peer stdio                 bridge stdin/stdout to the local daemon peer channel (used over SSH)
   pine share a2a card <share-id> [--agent <id>] [--json]
@@ -1666,7 +1666,7 @@ async function main(): Promise<void> {
 					const remote = p.remoteAgents?.length ? p.remoteAgents.map((a: any) => `${a.id}@${p.name}`).join(", ") : "none cached";
 					const exposed = p.agents?.length ? p.agents.join(", ") : "none";
 					const quota = p.rateLimit > 0 ? ` · quota ${p.usage}/${p.rateLimit}/h` : "";
-					out(`  ${p.name} [${p.online ? "online" : "offline"}, ${p.transport}${p.sshHost ? ` ${p.sshHost}` : ""}]  trust ${p.trust} · approval ${p.approval}${quota} · files ${p.files ? "on" : "off"}\n    local exposed: ${exposed}\n    remote agents: ${remote}`);
+					out(`  ${p.name}, called "${p.label ?? p.name}" [${p.online ? "online" : "offline"}, ${p.transport}${p.sshHost ? ` ${p.sshHost}` : ""}]  trust ${p.trust} · approval ${p.approval}${quota} · files ${p.files ? "on" : "off"}\n    local exposed: ${exposed}\n    remote agents: ${remote}`);
 				}
 				return;
 			}
@@ -1686,21 +1686,21 @@ async function main(): Promise<void> {
 			}
 			if (sub === "join") {
 				const link = rest[1];
-				if (!link) throw new Error("usage: pine peer join <link> [--name <alias>] [--trust untrusted|owner] [--agents a,b]");
+				if (!link) throw new Error("usage: pine peer join <link> [--name <name>] [--trust untrusted|owner] [--agents a,b]");
 				const r = (await api.post("/peers/join", { link, ...(typeof flags.name === "string" ? { name: flags.name } : {}), ...commonOpts() })) as any;
 				return out(`Joined peer "${r.peer.name}" (trust: ${r.peer.trust}, local exposed: ${r.peer.agents.join(", ") || "none"}, remote agents: ${r.peer.remoteAgents.map((a: any) => `${a.id}@${r.peer.name}`).join(", ") || "none"}).`);
 			}
 			if (sub === "update") {
 				const name = rest[1];
 				const badSsh = flags.ssh !== undefined && (typeof flags.ssh !== "string" || !flags.ssh.trim());
-				if (!name || badSsh) throw new Error("usage: pine peer update <name> [--rename <new>] [--ssh <host>] [--trust owner|untrusted] [--agents a,b] [--auto|--ask] [--rate N] [--files|--no-files]");
+				if (!name || badSsh) throw new Error("usage: pine peer update <name> [--rename <what to call it>] [--ssh <host>] [--trust owner|untrusted] [--agents a,b] [--auto|--ask] [--rate N] [--files|--no-files]");
 				const r = (await api.post("/peers/update", {
 					name,
 					...(typeof flags.rename === "string" ? { rename: flags.rename } : {}),
 					...(typeof flags.ssh === "string" ? { sshHost: flags.ssh.trim() } : {}),
 					...commonOpts(),
 				})) as any;
-				return out(`Updated peer "${r.peer.name}" (trust: ${r.peer.trust}, approval: ${r.peer.approval}, rate: ${r.peer.rateLimit}/h, files: ${r.peer.files ? "on" : "off"}, exposes: ${r.peer.agents.join(", ") || "none"}${r.peer.sshHost ? `, ssh: ${r.peer.sshHost}` : ""}).`);
+				return out(`Updated peer "${r.peer.name}" (called "${r.peer.label}", trust: ${r.peer.trust}, approval: ${r.peer.approval}, rate: ${r.peer.rateLimit}/h, files: ${r.peer.files ? "on" : "off"}, exposes: ${r.peer.agents.join(", ") || "none"}${r.peer.sshHost ? `, ssh: ${r.peer.sshHost}` : ""}).`);
 			}
 			if (sub === "remove") {
 				const name = rest[1];

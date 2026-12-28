@@ -3,6 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
+import { shownAgent } from "./peer-names.ts";
 import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMediaQuery } from "usehooks-ts";
@@ -1435,7 +1436,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 										onClick={() => store.askAgentAboutGuest(tab, item.name, item.text)}
 									>
 										<ReplyIcon data-icon="inline-start" />
-										Ask {tab.agent}
+										Ask {shownAgent(tab.agent)}
 									</Button>
 								) : null}
 								<CopyMessageButton text={item.text} />
@@ -1754,7 +1755,7 @@ function Letter({ tab }: { tab: Tab }) {
 	const home = ready?.home;
 	return (
 		<WelcomeLetter
-			main={tab.agent}
+			main={shownAgent(tab.agent)}
 			home={home ? tilde(home) : "~/.pine"}
 			here={Boolean(home) && !store.remote}
 			settings={(section, find) => {
@@ -1856,15 +1857,15 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 								align="center"
 								tooltip="Switch agent before sending the first message"
 								trigger={
-									<Button variant="ghost" size="sm" data-control="agent" className="max-w-full" aria-label={`Agent: ${tab.agent}. Click to switch agent`}>
-										<span className="truncate">{tab.agent}</span>
+									<Button variant="ghost" size="sm" data-control="agent" className="max-w-full" aria-label={`Agent: ${shownAgent(tab.agent)}. Click to switch agent`}>
+										<span className="truncate">{shownAgent(tab.agent)}</span>
 										<ChevronDownIcon data-icon="inline-end" />
 									</Button>
 								}
 							/>
 						</h1>
 					) : (
-						<h1 data-slot="welcome-name">{tab.agent}</h1>
+						<h1 data-slot="welcome-name">{shownAgent(tab.agent)}</h1>
 					)}
 				</EmptyTitle>
 				{/* A long path is broken where the line ends, not pushed out of it. */}
