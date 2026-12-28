@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseEnv } from "node:util";
 import { type AskConfig, askProblem } from "./ask.ts";
+import { matchRemoteDelegate, PEER_NAME_RE, REMOTE_AGENT_RE } from "./peer-target.ts";
 import { resolveMeetService } from "./peer-pairing.ts";
 import { loadPermissions, type PermissionRule } from "./permissions.ts";
 import type { ReplyTarget } from "./types.ts";
@@ -1664,10 +1665,6 @@ export function delegateTargets(cfg: PineConfig, from: AgentConfig): AgentConfig
 	return Object.values(cfg.agents).filter((a) => a.id !== from.id && (from.delegates.includes(a.id) || (all && a.id !== main)));
 }
 
-/** Valid peer alias: lowercase alphanumeric + hyphens, 1–32 chars, starting with alphanumeric. */
-export const PEER_NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
-const REMOTE_AGENT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
-
 export function validPeerName(name: string): boolean {
 	return typeof name === "string" && PEER_NAME_RE.test(name);
 }
@@ -1695,25 +1692,4 @@ export function isRemoteDelegatePattern(pattern: string): boolean {
 	return leftOk && rightOk;
 }
 
-/**
- * Whether `patterns` (an agent's `delegates` list) permits delegating to `<agentId>@<peerName>`.
- * Security invariant (Rule 19): bare `"*"` is strictly local-only for non-main agents.
- * The main agent sees all paired remote targets by default in owner turns (`isMain && patterns.includes("*")`);
- * untrusted runs must ALWAYS match an explicit remote pattern (`"<agent>@<peer>"`, `"*@<peer>"`, or `"*@*"`).
- */
-export function matchRemoteDelegate(
-	patterns: string[],
-	agentId: string,
-	peerName: string,
-	opts?: { isMain?: boolean; trust?: "owner" | "untrusted" },
-): boolean {
-	if (!REMOTE_AGENT_RE.test(agentId) || !PEER_NAME_RE.test(peerName)) return false;
-	if (opts?.isMain && opts?.trust !== "untrusted" && patterns.includes("*")) return true;
-	for (const p of patterns) {
-		if (p === "*@*") return true;
-		if (p === `*@${peerName}`) return true;
-		if (p === `${agentId}@*`) return true;
-		if (p === `${agentId}@${peerName}`) return true;
-	}
-	return false;
-}
+export { matchRemoteDelegate, PEER_NAME_RE };

@@ -97,6 +97,7 @@ src/
   remote.ts           SSH and WSL (connectWsl) remote daemon tunnel (Node built-ins only)
   peers.ts            Pine-to-Pine PeerManager: identity, invites, rosters, remote delegate, direct chats
   peer-protocol.ts    Ed25519 mutual auth, length-prefixed framing, RPC multiplexer, SAS derivation
+  peer-target.ts      who may delegate to `<agent>@<peer>`; Node-free, shared with the app
   peer-pairing.ts     single-use pine://peer# invites, LAN SAS/refusal throttle, rate limits, matching
   peer-transport.ts   WebRTC P2P (/meet/), Bonjour LAN (_pine-peer._tcp), and direct SSH stdio transports
   workspace-view.ts   code pane: sandboxed git, listings, putInto/inFolder owner edits, homeWrite

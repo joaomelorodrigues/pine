@@ -437,7 +437,7 @@ export function formatCompactionSummary(summary: string): string {
 
 const WEB_URL = /https?:\/\/[^\s<>"`]+/gi;
 const TRAILING_URL_PUNCT = /[.,;:!?'")\]}»”’…]/;
-const MENTION = /(^|[\s([{"'`])(@([A-Za-z0-9][A-Za-z0-9._:-]{0,63}))/g;
+const MENTION = /(^|[\s([{"'`])(@([A-Za-z0-9][A-Za-z0-9._:-]{0,63}(?:@[a-z0-9][a-z0-9-]{0,31})?))/g;
 const TRAILING_MENTION_PUNCT = /[.,!?;:]+$/;
 const MENTION_CONTINUATION = /[A-Za-z0-9._:/\\#@-]/;
 
@@ -493,7 +493,7 @@ export function splitLinks(text: string): LinkSegment[] {
 
 /**
  * Splits plain text into literal runs and `@handle` mentions (including qualified `@agent:owner`
- * handles), matching Pine's room mention syntax while skipping emails, file paths (`@src/a.ts`),
+ * handles, and `@agent@computer` of a paired one), matching Pine's room mention syntax while skipping emails, file paths (`@src/a.ts`),
  * scoped packages (`@types/node`), and line references (`@app.ts#10`).
  */
 export function splitMentions(text: string): LinkSegment[] {

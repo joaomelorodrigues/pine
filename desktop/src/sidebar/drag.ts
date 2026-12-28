@@ -23,6 +23,8 @@ export interface DragSource {
 let dragging: Held[] | undefined;
 /** Origin metadata for the active sidebar drag (set for folder drags; undefined for conversation row drags). */
 let dragSource: DragSource | undefined;
+/** The agent whose header is being dragged: only a composer takes it. */
+let draggingAgent: string | undefined;
 /** Innermost drop target currently hovered during a drag so nested targets (e.g. an AgentSection inside the main list) never highlight simultaneously. */
 let activeTarget: symbol | undefined;
 
@@ -100,7 +102,17 @@ export function startDrag(e: ReactDragEvent, held: Held[], title: string, of?: s
 	setTimeout(() => ghost.remove());
 }
 
+/** A drag of an agent's header starts: let go on a composer, it mentions the agent. */
+export function startAgentDrag(e: ReactDragEvent, agent: string): void {
+	draggingAgent = agent;
+	e.dataTransfer.effectAllowed = "copy";
+	e.dataTransfer.setData("text/plain", `@${agent}`);
+}
+
+export const heldAgent = (): string | undefined => draggingAgent;
+
 export function endDrag(): void {
+	draggingAgent = undefined;
 	if (!dragging && !dragSource && !activeTarget) return;
 	dragging = undefined;
 	dragSource = undefined;

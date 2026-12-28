@@ -751,7 +751,7 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 		assert.equal(matchRoomAgent("@dev:paul hi", roster)?.agent.id, "dev");
 		assert.equal(matchRoomAgent("@main:antoine clone it", roster)?.agent.grantId, "g1");
 		assert.deepEqual(
-			extractMentionedHandles("@main:paul and @main:antoine play tic tac toe, email foo@bar.com, um ... @dev!"),
+			extractMentionedHandles("@main:paul and @main:antoine play tic tac toe, email foo@bar.com, um ... @dev! not @ops@studio"),
 			["main:paul", "main:antoine", "dev"],
 		);
 		assert.deepEqual(

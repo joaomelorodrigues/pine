@@ -241,6 +241,9 @@ filters persist per window separately for All agents and each single agent):
 - **Quotes & bookmarks**: Select text in an answer for **Quote** (adds badge above composer; click
   to jump), **Reply** (inline per-quote reply), or **Bookmark** (private saved list; survives
   renames and carries to branches).
+- **Mentioning agents**: Type `@` for **Agents** and, under **Peers**, the agents of paired computers
+  (`@dev@studio`), or drag an agent from the sidebar onto the composer. A peer's agent is greyed out while it
+  is offline or where the chat's agent may not hand it work (`delegates`, [peers.md](peers.md)).
 - **Conversation references & deep links**: Attach up to 10 other conversations as chips above the
   composer via sidebar right-click (**Copy Reference**, **Reference Here**, or multi-select
   **Reference N Here**), dragging a sidebar conversation or open chat tab onto the composer,
