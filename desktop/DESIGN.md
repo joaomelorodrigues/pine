@@ -218,7 +218,7 @@ changes them everywhere at once.
 | The tab in front | The side bar shows it: its agent, its row unfolded, highlighted and in sight. The list never moves for what is already in sight, nor under a click in the list itself |
 | Zones, the first sections | Built-in `Pinned` and `Archive` wells plus cross-agent custom zones, all hidden when empty and revealed on drag, and reorderable by header drag or `Alt+↑`/`Alt+↓`. Zones default to `Global defaults` (mirroring the main list's grouping, sort, filters, rails, and alignment). Each zone's `⋯` (and right-click) menu holds per-zone `Group by`, `Sort by`, `Show`, `Layout`, and `Global defaults` (checked by default, greying out those four options; unchecking seeds independent per-zone settings), alongside an independent `Only show in zone` (omitted on Archive), rename, color, and remove. When at least one toggleable zone is populated, the sidebar's global `≡` view menu offers a tri-state `Only show in zones` master toggle (`✓` all / `–` mixed / unchecked none) that updates Pinned and all custom zones at once (and sets the default for new zones) without closing the menu. |
 | Ephemeral, the last section | Ephemeral sessions (`_t...`) stay dimmed at rest (`text-faint/60` title and time, `text-faint/45` icon, muted `ephemeral` badge; full ink when active or hovered). They're always grouped into a collapsible `Ephemeral` section, closed by default and placed last underneath all other sessions: inside each agent when grouped by agent, or at the bottom of the list in time, folder, ungrouped, and single-agent views. |
-| With whom something is started, where the place does not say | In the side bar, a single shown agent starts directly; several (or All agents) open an agent menu at the Plus (`StartWith`). Keyboard `⌘T` / empty-state New opens the unified draft screen (defaulting to the one agent shown, else the active agent or main, switchable before sending); automations open the form dialog with its agent selector inside |
+| With whom something is started, where the place does not say | In the side bar, a single shown agent starts directly; several (or All agents) open an agent menu at the Plus (`StartWith`). Keyboard `⌘T` / empty-state New opens the unified draft screen (defaulting to the one agent shown, else the active agent or main, switchable before sending); automations open their form with its agent selector inside |
 | An option of a menu | Offered only where it does something: no way to group by what there is one of |
 | How the list is shown (the agents shown, grouping, order, filters), a fold, a pin, a name the owner gave | Kept with the window: the side bar comes back as it was left. What is not at its default lights the menu's button, and Reset to defaults undoes it |
 | The order (Sort by) | One for the whole list, in every grouping. In `C/view-menu`, reorder checked levels by drag or Alt+↑/↓. Keep the held row opaque, mark the destination and preserve checks. Escape cancels a drag. |
@@ -251,6 +251,25 @@ non-blocking contextual primer above the composer (`Item` `variant="outline"` `s
   progress and error recovery rather than bouncing the owner into Settings.
 - **Quiet and one-time.** Never block typing or sending, never re-show once dismissed or once the
   capability is already installed/enabled, and never render on platforms that don't support it.
+
+## In-flow over modals
+
+Keep configuration and multi-step work in-flow. Settings forms, detail editors, import/export,
+pairing, and any multi-step or content-rich flow open as a `<Page back>` drill-down
+(`settings-parts:Page`) or an inline `Collapsible` / `Disclosure` — matching chat approvals and
+questionnaires, which stay inline above the composer.
+
+- **Settings and entry points into Settings.** Build every Settings form (including single-field
+  key or folder prompts) as a `<Page back>` sub-page or inline disclosure. Entry points outside
+  Settings (sidebar, `AgentView`) navigate to that Settings sub-page with a back target instead of
+  stacking a form dialog over chat.
+- **Where `Dialog` and `AlertDialog` belong.** Reserve modals for blocking binary confirmations
+  (`ConfirmDialog` / `AlertDialog`, `AccessTurnOnDialog`, incoming pairing) and short global
+  overlays over the active workspace (`Palette`, media `LightboxDialog`, `Keys and commands`,
+  `ShareDialog`, `QuickAskDialog`, `PublishDialog`, `EditFavoriteDialog`, startup notices).
+- **Migrate as you touch.** Existing `SettingsDialog` and `ThingDialog` modals in `Settings.tsx`,
+  `Peers.tsx`, and `DevicePairing.tsx` are legacy. When adding or editing a flow there, convert it
+  to `<Page back>` or an inline disclosure rather than adding or extending a modal.
 
 ## When a request and stock disagree
 
@@ -496,7 +515,7 @@ inspector. The dock has its own drag and sizing logic in `App:TabRow`. The same 
 | `Section`, `SettingsRows`, `Disclosure` | Group headings and actions sit 8 above the card. Inset rows 14 and separate them with hairlines. Minimum height 44 for fields, 52 for providers and local servers. Align controls across cards: at @448 **field group** use a 192 px column. `ACTION_GRID` splits it into two 92 px buttons with an 8 px gap. `SELECT_ACTION_GRID` pairs a 192 px selector with a 92 px action on one line from @576 **page**, folding into `ACTION_GRID` below. `SECTION_ACTION` holds repeated section header buttons on a shared 160 px column. On narrow screens use half the row for short choices and stack longer controls below their labels. Put explanations beside labels in accessible popovers. Keep warnings and errors visible. |
 | `Settings` | `C/subscription-pill` 18 high, sides 6, gap 4, 11/11 with 6px dot; hit area ≥24. Use `LIST` and `Wrapped` for long options. Paths and saved permission rules wrap clear of the removal column. Keep saved rules at 12/16. Rule action and Rule target use monospace at the [ordinary editing size](#type-space-and-edges): 16/24 below 768, 14/20 from 768. Link errors to their fields. A validation summary must reopen the right tab and focus the first invalid field above Save. |
 | `TrashSection` | Browser 460 high. Split at @672 **Trash**, list 256 wide; otherwise stack with list ≤192 high. Records 12/10, gap 10; locked folder entries 12/8, gap 8, type 12/16. These aren't tree rows. Use the shared file preview, `Failed` Alert and destructive confirmation. |
-| Add, edit, publish and sign-in | Use the same forms from the side bar and Settings. Common width caps 512/576, complex source and route forms 672/768. `PublishDialog` ≤512, payload 96–240. `SettingsDialog` and `DialogFields` reserve at least 96 for the field viewport. Even a list capped at 50, 55 or 65vh has to fit **with** header, validation, actions and margins. Keep Back, Cancel and Save reachable. |
+| Add, edit, publish and sign-in | Follow [In-flow over modals](#in-flow-over-modals): build Settings create, edit, import, export, and pairing flows as `<Page back>` drill-downs or inline `Collapsible` disclosures, shared with sidebar and `AgentView` entry points. For `PublishDialog` (≤512, payload 96–240) and legacy `SettingsDialog` / `DialogFields` not yet migrated (common width caps 512/576, complex source and route forms 672/768), reserve at least 96 for the field viewport so lists capped at 50–65vh still fit **with** header, validation, actions and margins, and keep Back, Cancel and Save reachable. |
 | `Manual` | Chapter ≤768 including sides 24, 40 at @512, top 32, bottom 40. Section gap 32, results 24. Use the shared reading, search and table rules. Show a two-line plain excerpt. Strip emphasis from prose but keep literal bars and double underscores in code. Keep anchors and previous/next chapter controls reachable. |
 | Manual search in `Manual` and `Palette` | Use `hooks/use-manual-search` and the same plain title for display and row lookup. Undo table escapes. A Palette choice replaces any open Manual search and highlights the requested row. While waiting, don't offer stale results or show No matches. If the lookup fails, offer Try again. In Palette, put it after any other matches as a normal command row. Keep those matches usable during retry and scroll back to the first row. |
 
