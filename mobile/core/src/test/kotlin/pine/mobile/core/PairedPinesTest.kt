@@ -136,7 +136,7 @@ class PairedPinesTest {
 		computer.command("meeting limits")
 		computer.command("cut $device")
 		val trouble = sees("the trouble") { it.optString("status") == "error" }
-		assertEquals("The meeting service is over its limits for now. Try again later; this phone keeps trying meanwhile.", trouble.getString("message"))
+		assertEquals("The connection service is over its limits for now. Try again later; this phone keeps trying meanwhile.", trouble.getString("message"))
 		assertEquals(host, trouble.getString("host"))
 		computer.command("meeting normal")
 		sees("connected again, by itself") { it.optString("status") == "ready" }
@@ -169,7 +169,7 @@ class PairedPinesTest {
 		within(10_000, "three waits asked for: $waits") { waits.size >= 3 }
 		assertEquals(listOf(backoff(0), backoff(1), backoff(2)), waits.take(3))
 		assertTrue(backoff(0) < backoff(1) && backoff(1) < backoff(2), "each wait longer than the one before")
-		assertEquals("The meeting service is over its limits for now. Try again later; this phone keeps trying meanwhile.", page.last!!.getString("message"))
+		assertEquals("The connection service is over its limits for now. Try again later; this phone keeps trying meanwhile.", page.last!!.getString("message"))
 		computer.command("meeting normal")
 		sees("reached again without the owner") { it.optString("status") == "ready" }
 		assertEquals(2, computer.connections(device))

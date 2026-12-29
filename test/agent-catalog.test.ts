@@ -219,6 +219,36 @@ test("default pmndre catalog is pre-configured, and disabling or removing it per
 	assert.deepEqual(listCatalogs(cfg3), []);
 });
 
+test("adding, disabling, or removing a catalog persists across loadConfig restarts", async (t) => {
+	const home = makePineHome(t);
+	const tmp = makeTempDir(t, "pine-cat-persist-");
+	const dir = path.join(tmp, "tap");
+	fs.mkdirSync(dir, { recursive: true });
+	fs.writeFileSync(path.join(dir, "marketplace.json"), JSON.stringify({ name: "My Tap", plugins: [] }));
+
+	const cfg1 = loadConfig(home);
+	assert.equal(cfg1.catalogs[0]?.id, "pmndre");
+
+	// Adding a catalog persists across reload.
+	const added = await addCatalog(cfg1, { id: "my-tap", name: "My Tap", source: dir });
+	assert.equal(added.id, "my-tap");
+	assert.equal(added.enabled, true);
+	const cfg2 = loadConfig(home);
+	assert.equal(cfg2.catalogs.some((c) => c.id === "my-tap" && c.enabled), true);
+
+	// Disabling persists across reload.
+	const disabled = setCatalogEnabled(cfg2, "my-tap", false);
+	assert.equal(disabled.enabled, false);
+	const cfg3 = loadConfig(home);
+	assert.equal(cfg3.catalogs.find((c) => c.id === "my-tap")?.enabled, false);
+
+	// Removing persists across reload.
+	removeCatalog(cfg3, "my-tap");
+	const cfg4 = loadConfig(home);
+	assert.equal(cfg4.catalogs.some((c) => c.id === "my-tap"), false);
+	assert.equal(cfg4.catalogs[0]?.id, "pmndre");
+});
+
 test("git bare/file catalog: commit pinning, refresh after commit, path traversal and escaping symlink rejection", async (t) => {
 	const tmp = makeTempDir(t, "pine-git-cat-");
 	const workDir = path.join(tmp, "work");
@@ -344,12 +374,18 @@ test("Control API /catalogs CRUD + refresh + install (agent & attach) and CLI pi
 	const crossOrigin = await fetch(`${base}/catalogs`, { headers: { ...headers, origin: "https://evil.example" } });
 	assert.equal(crossOrigin.status, 403);
 
-	// GET /catalogs returns default pmndre catalog.
+	// GET /catalogs returns the default pmndre catalog.
 	const list1 = await fetch(`${base}/catalogs`, { headers }).then((r) => r.json() as Promise<{ catalogs: any[] }>);
 	assert.ok(list1.catalogs.some((c) => c.id === "pmndre" && c.builtin === true && c.enabled === true));
 
-	// PATCH /catalogs/pmndre disables it.
-	const patchRes = await fetch(`${base}/catalogs/pmndre`, {
+	// POST /catalogs adds a catalog, PATCH disables it, and DELETE removes it.
+	const tempAdd = await fetch(`${base}/catalogs`, {
+		method: "POST",
+		headers,
+		body: JSON.stringify({ id: "temp-tap", name: "Temp Tap", source: catDir, refresh: false }),
+	});
+	assert.equal(tempAdd.status, 200);
+	const patchRes = await fetch(`${base}/catalogs/temp-tap`, {
 		method: "PATCH",
 		headers,
 		body: JSON.stringify({ enabled: false }),
@@ -358,10 +394,9 @@ test("Control API /catalogs CRUD + refresh + install (agent & attach) and CLI pi
 	const patched = (await patchRes.json()) as { catalog: any };
 	assert.equal(patched.catalog.enabled, false);
 
-	// DELETE /catalogs/pmndre removes it.
-	const delRes = await fetch(`${base}/catalogs/pmndre`, { method: "DELETE", headers });
+	const delRes = await fetch(`${base}/catalogs/temp-tap`, { method: "DELETE", headers });
 	assert.equal(delRes.status, 200);
-	assert.deepEqual(await delRes.json(), { removed: true, id: "pmndre" });
+	assert.deepEqual(await delRes.json(), { removed: true, id: "temp-tap" });
 
 	// 404 on unknown catalog.
 	const missingRes = await fetch(`${base}/catalogs/does-not-exist/refresh`, { method: "POST", headers, body: "{}" });

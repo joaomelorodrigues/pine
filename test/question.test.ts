@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { askedAs, questionOptions } from "../src/tools.ts";
+import { askedAs, askedOf, questionMediaList, questionOptions } from "../src/tools.ts";
 import { harness, MCP_STUB, mockMsg, textOf, until, type Harness } from "./support/harness.ts";
 
 const owner = { trust: "owner" as const };
@@ -446,4 +446,25 @@ test("questionOptions: accepts local image/video/audio media paths (and image al
 	assert.equal(out[13].media, "clips/cut.webm");
 	assert.equal(out[14].media, "takes/voice.wav");
 	assert.equal(out[15].media, "takes/music.mp3");
+
+	// Shared question-level media uses the same local-only boundary and deduplicates.
+	assert.deepEqual(
+		questionMediaList([
+			"ref/01.jpg",
+			"  ref/02.png  ",
+			"ref/01.jpg",
+			"https://evil.example/a.jpg",
+			"data:image/png;base64,AAAA",
+			"file:///etc/passwd.png",
+			"vector.svg",
+			"shot.jpg?token=1",
+			"bad\x00.mp4",
+			"clips/demo.mp4",
+			"takes/clip.mp3",
+		]),
+		["ref/01.jpg", "ref/02.png", "clips/demo.mp4", "takes/clip.mp3"],
+	);
+	assert.deepEqual(questionMediaList("ref/single.webp"), ["ref/single.webp"]);
+	assert.deepEqual(askedOf({ question: "Right person?", media: ["a.jpg", "https://evil.example/x.jpg", "b.png"], options: ["Yes", "No"] })?.media, ["a.jpg", "b.png"]);
+	assert.equal(askedOf({ question: "Right person?", media: ["https://evil.example/x.jpg"], options: ["Yes", "No"] })?.media, undefined);
 });

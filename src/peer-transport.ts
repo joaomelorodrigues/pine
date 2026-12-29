@@ -9,7 +9,9 @@ import { Bonjour } from "bonjour-service";
 import WebSocket from "ws";
 import type { DataChannel, PeerConnection } from "node-datachannel";
 import { BONJOUR_PEER_TYPE, normalizeMeetService } from "./peer-pairing.ts";
-import { PeerError, type PeerIdentity, signMeetProof } from "./peer-protocol.ts";
+import { PeerError, type PeerIdentity, signMeetProof, sshEd25519Blob } from "./peer-protocol.ts";
+import { RELAY_FALLBACK_MS } from "./access/relay-codec.ts";
+import { acceptRelayStream, dialRelayStream, type RelayHostSigner, waitForRelayReady } from "./access/relay-tunnel.ts";
 import { remotePineScript, sshArgs, sshHost } from "./remote.ts";
 import { errText, type Logger } from "./util.ts";
 import {
@@ -283,17 +285,30 @@ function createRtcPair(
 	};
 }
 
-function wsUrlFor(serviceUrl: string, pathname: string, id: string): string {
+function wsUrlFor(serviceUrl: string, pathname: string, id: string, extra?: Record<string, string>): string {
 	const u = new URL(serviceUrl);
 	u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
 	u.pathname = pathname;
 	u.searchParams.set("id", id);
+	if (extra) {
+		for (const [k, v] of Object.entries(extra)) u.searchParams.set(k, v);
+	}
 	return u.toString();
+}
+
+function peerRelaySigner(identity: PeerIdentity): RelayHostSigner {
+	const priv = crypto.createPrivateKey({ key: identity.privateKeyPem, format: "pem", type: "pkcs8" });
+	return {
+		machineId: identity.peerId,
+		publicKeyBlob: sshEd25519Blob(identity.publicKey),
+		sign: (data: Buffer) => crypto.sign(null, data, priv),
+	};
 }
 
 /**
  * Passive `/meet/host` listener: proves ownership of `identity` and accepts incoming WebRTC
- * DataChannel connections from peers, handing each open `Duplex` to `onStream`.
+ * DataChannel connections (with automatic E2E-encrypted WebSocket relay fallback) from peers
+ * and live share guests, handing each open `Duplex` to `onStream`.
  */
 export class MeetHost {
 	private identity: PeerIdentity;
@@ -308,6 +323,8 @@ export class MeetHost {
 	private reconnectTimer?: ReturnType<typeof setTimeout>;
 	private iceServers: string[] = DEFAULT_STUN;
 	private sessions = new Map<string, ReturnType<typeof createRtcPair>>();
+	private relaySockets = new Set<WebSocket>();
+	private signer: RelayHostSigner;
 
 	constructor(opts: {
 		identity: PeerIdentity;
@@ -321,6 +338,7 @@ export class MeetHost {
 		this.log = opts.log;
 		this.onStream = opts.onStream;
 		this.onStatus = opts.onStatus;
+		this.signer = peerRelaySigner(opts.identity);
 	}
 
 	get isOnline(): boolean {
@@ -329,8 +347,7 @@ export class MeetHost {
 
 	start(): void {
 		if (!webrtcAvailable()) {
-			this.log.info(`WebRTC peer host disabled (${webrtcReason() || "node-datachannel not installed"})`);
-			return;
+			this.log.info(`WebRTC unavailable (${webrtcReason() || "node-datachannel not installed"}); peer host using encrypted relay fallback`);
 		}
 		this.stopped = false;
 		void this.connect();
@@ -344,6 +361,12 @@ export class MeetHost {
 		}
 		for (const s of this.sessions.values()) s.close();
 		this.sessions.clear();
+		for (const rws of this.relaySockets) {
+			try {
+				rws.close();
+			} catch {}
+		}
+		this.relaySockets.clear();
 		try {
 			this.ws?.close();
 		} catch {}
@@ -386,12 +409,13 @@ export class MeetHost {
 			}
 			if (msg?.t === "challenge" && typeof msg.nonce === "string") {
 				const proof = signMeetProof(this.identity, msg.nonce, origin);
-				ws.send(JSON.stringify({ t: "proof", ...proof }));
+				ws.send(JSON.stringify({ t: "proof", ...proof, relay: true }));
 			} else if (msg?.t === "waiting") {
 				this.backoffMs = 1000;
 				this.setOnline(true);
-				this.log.info(`peer WebRTC host listening at ${this.service} (id ${this.identity.peerId.slice(0, 8)})`);
+				this.log.info(`peer host listening at ${this.service} (id ${this.identity.peerId.slice(0, 8)})`);
 			} else if (msg?.t === "open" && typeof msg.s === "string") {
+				if (!webrtcAvailable()) return;
 				const sid: string = msg.s;
 				try {
 					const pair = createRtcPair("answer", this.iceServers, (d) => {
@@ -409,6 +433,29 @@ export class MeetHost {
 				} catch (err) {
 					this.log.warn(`failed to accept incoming peer WebRTC session: ${errText(err)}`);
 				}
+			} else if (msg?.t === "relay" && typeof msg.s === "string" && typeof msg.r === "string") {
+				const existing = this.sessions.get(msg.s);
+				if (existing) {
+					this.sessions.delete(msg.s);
+					existing.close();
+				}
+				if (this.stopped) return;
+				const relayUrl = wsUrlFor(this.service, "/meet/relay", this.identity.peerId, { r: msg.r });
+				const rws = new WebSocket(relayUrl);
+				this.relaySockets.add(rws);
+				rws.once("close", () => this.relaySockets.delete(rws));
+				void (async () => {
+					try {
+						const stream = await acceptRelayStream(rws, this.signer, undefined, { awaitReady: true });
+						if (this.stopped) return stream.destroy();
+						this.onStream(stream);
+					} catch (err) {
+						this.log.debug(`peer relay accept failed: ${errText(err)}`);
+						try {
+							rws.close();
+						} catch {}
+					}
+				})();
 			} else if (msg?.t === "signal" && typeof msg.s === "string" && msg.d) {
 				this.sessions.get(msg.s)?.signal(msg.d as Signal);
 			} else if (msg?.t === "close" && typeof msg.s === "string") {
@@ -432,33 +479,46 @@ export class MeetHost {
 	}
 }
 
-/** Dial a remote peer over `/meet/join` + WebRTC DataChannel and resolve with the open Duplex byte stream. */
+/**
+ * Dial a remote peer over `/meet/join`, trying direct WebRTC DataChannel first and automatically
+ * falling back to an end-to-end encrypted WebSocket relay tunnel (`pine-relay-v1`) if direct
+ * connection fails, stalls, or WebRTC is unavailable.
+ */
 export async function dialWebRtcPeer(
 	serviceUrl: string,
 	targetPeerId: string,
 	peerLabel: string,
 	timeoutMs = CONNECT_TIMEOUT_MS,
 ): Promise<Duplex> {
-	if (!webrtcAvailable()) {
-		throw new PeerError("offline", `cannot reach peer "${peerLabel}" via P2P: node-datachannel is not available on this system`);
-	}
+	const hasRtc = webrtcAvailable();
 	const service = normalizeMeetService(serviceUrl);
-	const iceServers = await fetchIceServers(service);
+	const iceServers = hasRtc ? await fetchIceServers(service) : [];
 	const url = wsUrlFor(service, "/meet/join", targetPeerId);
 
 	return await new Promise<Duplex>((resolve, reject) => {
 		let settled = false;
+		let relaying = false;
+		let canRelay = false;
 		let pair: ReturnType<typeof createRtcPair> | undefined;
+		let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
 		const ws = new WebSocket(url);
 		const timer = setTimeout(() => {
 			fail(new PeerError("offline", `peer "${peerLabel}" is offline (signaling timed out)`));
 		}, timeoutMs);
 		timer.unref?.();
 
+		const clearTimers = () => {
+			clearTimeout(timer);
+			if (fallbackTimer) {
+				clearTimeout(fallbackTimer);
+				fallbackTimer = undefined;
+			}
+		};
+
 		const fail = (err: Error) => {
 			if (settled) return;
 			settled = true;
-			clearTimeout(timer);
+			clearTimers();
 			pair?.close();
 			try {
 				ws.close();
@@ -466,7 +526,34 @@ export async function dialWebRtcPeer(
 			reject(err);
 		};
 
-		ws.on("message", (raw) => {
+		const startRelay = () => {
+			if (settled || relaying || !canRelay) return;
+			relaying = true;
+			if (fallbackTimer) {
+				clearTimeout(fallbackTimer);
+				fallbackTimer = undefined;
+			}
+			const prev = pair;
+			pair = undefined;
+			prev?.close();
+			if (ws.readyState !== WebSocket.OPEN) {
+				return fail(new PeerError("offline", `peer "${peerLabel}" is unreachable`));
+			}
+			ws.off("message", onSignaling);
+			const readyP = waitForRelayReady(ws, Math.min(timeoutMs, 10_000));
+			ws.send(JSON.stringify({ t: "relay" }));
+			void readyP
+				.then(() => dialRelayStream(ws, targetPeerId, Math.min(timeoutMs, 10_000)))
+				.then((stream) => {
+					if (settled) return stream.destroy();
+					settled = true;
+					clearTimers();
+					resolve(stream);
+				})
+				.catch((err) => fail(err instanceof PeerError ? err : new PeerError("offline", errText(err))));
+		};
+
+		const onSignaling = (raw: unknown) => {
 			let msg: any;
 			try {
 				msg = JSON.parse(String(raw));
@@ -474,40 +561,56 @@ export async function dialWebRtcPeer(
 				return;
 			}
 			if (msg?.t === "ready") {
+				canRelay = msg.relay === true;
+				if (!hasRtc) {
+					if (canRelay) return startRelay();
+					return fail(new PeerError("offline", `cannot reach peer "${peerLabel}": node-datachannel is not available and the peer does not support encrypted relay`));
+				}
 				try {
 					pair = createRtcPair(
 						"offer",
 						iceServers,
 						(d) => {
-							if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: "signal", d }));
+							if (!relaying && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: "signal", d }));
 						},
 						timeoutMs,
 					);
+					if (canRelay) {
+						const wait = Math.min(RELAY_FALLBACK_MS, Math.max(1000, timeoutMs - 4000));
+						fallbackTimer = setTimeout(() => startRelay(), wait);
+						fallbackTimer.unref?.();
+					}
 					pair.stream
 						.then((stream) => {
-							if (settled) {
+							if (settled || relaying) {
 								stream.destroy();
 								return;
 							}
 							settled = true;
-							clearTimeout(timer);
+							clearTimers();
 							try {
 								ws.close();
 							} catch {}
 							resolve(stream);
 						})
-						.catch(fail);
+						.catch((err) => {
+							if (relaying) return;
+							if (canRelay) startRelay();
+							else fail(err);
+						});
 				} catch (err) {
-					fail(err instanceof Error ? err : new Error(String(err)));
+					if (canRelay) startRelay();
+					else fail(err instanceof Error ? err : new Error(String(err)));
 				}
-			} else if (msg?.t === "signal" && msg.d) {
+			} else if (msg?.t === "signal" && msg.d && !relaying) {
 				pair?.signal(msg.d as Signal);
 			}
-		});
+		};
 
-		ws.on("error", () => fail(new PeerError("offline", `peer "${peerLabel}" is offline`)));
+		ws.on("message", onSignaling);
+		ws.on("error", () => !settled && !relaying && fail(new PeerError("offline", `peer "${peerLabel}" is offline`)));
 		ws.on("close", (code) => {
-			if (!settled) {
+			if (!settled && !relaying) {
 				const reason = code === 4404 ? `peer "${peerLabel}" is offline` : `peer "${peerLabel}" is unreachable (meet code ${code})`;
 				fail(new PeerError("offline", reason));
 			}

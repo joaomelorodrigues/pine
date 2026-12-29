@@ -366,7 +366,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 							<EmptyHeader>
 								<EmptyMedia variant="icon"><Spinner /></EmptyMedia>
 								<EmptyTitle>Joining shared chat…</EmptyTitle>
-								<EmptyDescription>Connecting to the host over P2P.</EmptyDescription>
+								<EmptyDescription>Connecting to the host…</EmptyDescription>
 							</EmptyHeader>
 						</Empty>
 					</div>
@@ -705,7 +705,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 						<span className="inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-muted/40 px-2.5 py-0.5 text-xs text-muted-foreground">
 							<RadioIcon className="size-3 text-info" aria-hidden="true" />
 							<MarkerContent>
-								Joined {hostName}&apos;s chat via live reference · P2P encrypted
+								Joined {hostName}&apos;s chat · End-to-end encrypted
 							</MarkerContent>
 						</span>
 					</Marker>
@@ -724,7 +724,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 					) : !snapshot && connecting ? (
 						<div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
 							<Spinner />
-							<span>Connecting to {hostName} over P2P…</span>
+							<span>Connecting to {hostName}…</span>
 						</div>
 					) : !snapshot && !online ? (
 						<Empty className="my-8">
@@ -1268,7 +1268,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 							<div className="flex min-w-0 items-center gap-1.5">
 								<span className={cn("size-1.5 shrink-0 rounded-full", online ? "bg-add" : "bg-muted-foreground/45")} aria-hidden="true" />
 								<span className="truncate">
-									{online ? `Hosted on ${hostName} · P2P encrypted` : `${hostName} is offline`}
+									{online ? `Hosted on ${hostName} · End-to-end encrypted` : `${hostName} is offline`}
 								</span>
 								{!online && !connecting ? (
 									<button
@@ -1324,7 +1324,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 								{share.revoked
 									? `Revoked by ${hostName}`
 									: online
-										? `Read-only live view · Hosted on ${hostName} · P2P encrypted`
+										? `Read-only live view · Hosted on ${hostName} · End-to-end encrypted`
 										: `${hostName} is offline`}
 							</span>
 						</span>

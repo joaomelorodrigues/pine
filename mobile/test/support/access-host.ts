@@ -112,10 +112,10 @@ type AccessHost = {
 	stop(): Promise<void>;
 };
 type Pairing = { open(): { link: string; expires: Date }; cancel(): void; handler: unknown; nearbyNonce(): string; rotateNearbyNonce(): void };
-type Plain = { send(text: string): void; close(code: number, reason: string): void };
+type Plain = { send(data: string | ArrayBuffer | Uint8Array): void; close(code: number, reason: string): void };
 type MeetModule = {
-	route(url: URL): { kind: "host" | "join"; id: string } | null;
-	inMemory(): { connect(kind: "host" | "join", id: string, origin: string, socket: Plain): { message(data: unknown): Promise<void>; closed(): void } };
+	route(url: URL): { kind: "host" | "join"; id: string } | { kind: "relay"; id: string; r: string } | null;
+	inMemory(): { connect(kind: "host" | "join" | "relay", id: string, origin: string, socket: Plain, relayToken?: string): { message(data: unknown): Promise<void>; closed(): void } };
 };
 type WsSocket = Plain & { on(event: string, fn: (...args: any[]) => void): void; once(event: string, fn: () => void): void; terminate(): void };
 type WsServer = {
@@ -167,7 +167,7 @@ if (!serviceLine) {
 }
 
 // The meeting service, with what the `meeting` command changes about a join for this computer's id.
-type Mode = "normal" | "swap" | "hold" | "limits";
+type Mode = "normal" | "swap" | "hold" | "limits" | "block-webrtc";
 let mode: Mode = "normal";
 let machineId = "";
 let impostor: AccessHost | undefined;
@@ -185,8 +185,16 @@ meetingServer.on("upgrade", (req, socket, head) => {
 		if (ours && mode === "limits") return ws.close(4429, "Over the limits (the helper was told so).");
 		if (ours && mode === "hold") return ws.send(JSON.stringify({ t: "ready" }));
 		const id = ours && mode === "swap" && impostor ? impostor.machineId : to.id;
-		const connection = meetings.connect(to.kind, id, `http://${req.headers.host}`, ws);
-		ws.on("message", (data: Buffer, binary: boolean) => void connection.message(binary ? data : data.toString()));
+		const connection = meetings.connect(to.kind, id, `http://${req.headers.host}`, ws, to.kind === "relay" ? to.r : undefined);
+		ws.on("message", (data: Buffer, binary: boolean) => {
+			if (ours && mode === "block-webrtc" && !binary) {
+				try {
+					const parsed = JSON.parse(data.toString());
+					if (parsed?.t === "signal") return;
+				} catch {}
+			}
+			void connection.message(binary ? data : data.toString());
+		});
 		ws.once("close", () => connection.closed());
 	});
 });
@@ -318,7 +326,7 @@ async function run(words: string[]): Promise<object> {
 			return { nonce: pairing!.nearbyNonce() };
 		case "meeting": {
 			const next = rest[0] as Mode;
-			if (!["normal", "swap", "hold", "limits"].includes(next)) throw new Error("The modes are normal, swap, hold and limits.");
+			if (!["normal", "swap", "hold", "limits", "block-webrtc"].includes(next)) throw new Error("The modes are normal, swap, hold, limits and block-webrtc.");
 			if (next === "swap") impostor ??= await waitingHost(path.join(home, "impostor"));
 			mode = next;
 			return next === "swap" ? { mode, impostor: impostor!.machineId } : { mode };

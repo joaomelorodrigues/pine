@@ -207,18 +207,18 @@ struct PeerTests {
 
 			try await rig.host.command("meeting limits")
 			let e2 = try await #require(throws: RemoteError.self) { try await rig.connected() }
-			#expect(e2.message == "The meeting service is over its limits for now. Try again later; this phone keeps trying meanwhile.")
+			#expect(e2.message == "The connection service is over its limits for now. Try again later; this phone keeps trying meanwhile.")
 
 			try await rig.host.command("meeting hold")
 			let started = ContinuousClock.now
 			let e3 = try await #require(throws: RemoteError.self) { try await rig.connected() }
-			#expect(e3.message == "Test Mac is there, but no direct connection could be made from this network. Try another network (another Wi-Fi, or your phone's data); this phone keeps trying meanwhile.")
+			#expect(e3.message == "Could not connect to Test Mac from this network right now. Check your connection; this phone keeps trying meanwhile.")
 			#expect(ContinuousClock.now - started < .seconds(4), "within the time to the open channel")
 
 			rig.routes.set("https://nowhere.test", "http://127.0.0.1:\(try freePort())")
 			let nowhere = PairedComputer(id: rig.host.machineId, service: "https://nowhere.test", name: nil)
 			let e4 = try await #require(throws: RemoteError.self) { try await rig.remote.connect(paired: nowhere) }
-			#expect(e4.message == "Could not connect to your computer. The meeting service could not be reached. Check the network, then try again.")
+			#expect(e4.message == "Could not connect to your computer. The connection service could not be reached. Check the network, then try again.")
 			#expect(PairedWords(label: YOUR_COMPUTER).peer(.absent).hasPrefix("Your computer does not answer"))
 
 			for e in [e1, e2, e3, e4] {
@@ -227,6 +227,24 @@ struct PeerTests {
 			}
 			#expect(words.peer(.limits) == e2.message)
 			#expect(rig.daemon.seen.isEmpty)
+		}
+	}
+
+	@Test("when direct WebRTC signals are blocked, falls back automatically to the end-to-end encrypted WebSocket relay")
+	func relayFallback() async throws {
+		try await withPeer(meet: .seconds(6)) { rig in
+			try await rig.host.command("meeting block-webrtc")
+			let large = String(repeating: "S", count: 96 * 1024)
+			let answer = "{\"ok\":true,\"echo\":\"\(large)\"}"
+			rig.daemon[route: "/relay-check"] = { x in
+				x.head(200, ["content-type": "application/json"], length: answer.utf8.count)
+				x.write(answer)
+			}
+			let s = try await rig.connected()
+			let res = try #require(await s.call(method: "GET", url: "/relay-check").data as? [String: Any])
+			#expect(res["ok"] as? Bool == true)
+			#expect(res["echo"] as? String == large)
+			await s.stop()
 		}
 	}
 

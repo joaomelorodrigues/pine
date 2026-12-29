@@ -153,7 +153,7 @@ export const PLACES: Static[] = [
 	// Agents
 	{ id: "new-agent", section: "agents", tab: "list", title: "New agent", about: "Create a new agent with its own instructions, model, and permissions.", words: "create add make agent" },
 	{ id: "catalogs", section: "agents", tab: "catalogs", title: "Catalogs", about: "Browse and install Pine agents and third-party plugins from Git or local marketplace catalogs.", words: "catalogs catalog marketplace taps tap plugins plugin agents install registry", find: at("agent-catalogs") },
-	{ id: "import-agent", section: "agents", tab: "import", title: "Import agent", about: "Import an Agent Plugins bundle from a git URL or local folder.", words: "import bundle plugin git zip agent", find: at("agent-import") },
+	{ id: "import-agent", section: "agents", tab: "import", title: "Import agent", about: "Import an Agent Plugins bundle from a git URL, .zip archive, or local folder.", words: "import bundle plugin git zip agent", find: at("agent-import") },
 	{ id: "shared-instructions", section: "agents", tab: "shared", title: "Instructions for all agents", about: "Shared instruction files that every agent reads before replying.", words: "AGENTS.md TOOLS.md USER.md shared everybody prompt rules notes", find: at("shared-instructions") },
 
 	// Tools & Web (section: mcp)
@@ -187,11 +187,11 @@ export const PLACES: Static[] = [
 	// Pair (single Devices screen + collapsed Advanced)
 	{ id: "peers-list", section: "pair", title: "Devices", about: "Paired computers, phones, browsers, and nearby devices on this network.", words: "peer pair device computer phone browser nearby trust sandbox owner qr code ssh", find: at("peers-list"), when: (s) => s.local },
 	{ id: "peers-this", section: "pair", title: "Visible on this network", about: "Let your other devices find this computer on the same Wi-Fi without a link.", words: "visible network bonjour lan discoverable", find: "[data-setting=peers-this]", when: (s) => s.local },
-	{ id: "access-computer", section: "pair", path: ["Advanced"], title: "Phones & browsers access", about: "Turn remote access for paired phones and browsers on or off, or open Pine at login.", words: "browser access remote phone mobile web pair qr open at login startup", find: "[data-setting=access]", when: (s) => s.access },
-	{ id: "peers-service", section: "pair", path: ["Advanced"], title: "Signaling service", about: "WebRTC meeting service used to connect computers, phones, and browsers.", words: "peers meet signaling webrtc browser access worker url", find: "[data-setting=peers-service]", when: (s) => s.local },
-	{ id: "access-relay", section: "pair", path: ["Advanced"], title: "Relay server (TURN)", about: "A TURN relay server that passes traffic through when a direct connection is blocked.", words: "turn stun nat network mobile browser access", find: "[data-setting=access-relay]", when: (s) => s.access },
+	{ id: "access-login", section: "pair", title: "Open Pine at login", about: "Start Pine when you sign in so this computer stays reachable.", words: "login startup autostart boot", find: "[data-setting=access-login]", when: (s) => s.access },
+	{ id: "access-computer", section: "pair", path: ["Advanced"], title: "Allow remote connections", about: "Keep this computer reachable from your paired computers, phones, and browsers while Pine is open.", words: "browser access remote phone mobile web pair qr p2p relay", find: "[data-setting=access]", when: (s) => s.local },
+	{ id: "peers-service", section: "pair", path: ["Advanced"], title: "Connection service", about: "Helps your devices find this computer and relays encrypted traffic when a direct link isn't possible.", words: "peers meet signaling webrtc relay browser access worker url", find: "[data-setting=peers-service]", when: (s) => s.local },
 	{ id: "access-test-services", section: "pair", path: ["Advanced"], title: "Test services", about: "Allow preview builds of the web client to pair with this computer while testing.", words: "preview pr test sensitive browser access", find: "[data-setting=access-test-services]", when: (s) => s.access },
-	{ id: "machine-needs", section: "pair", path: ["Advanced"], title: "SSH requirements", about: "What a remote computer needs set up before you can connect over SSH.", words: "environments ssh key authorized_keys setup", find: at("machine-needs") },
+	{ id: "machine-needs", section: "pair", title: "Machine requirements", about: "What a remote computer needs set up before you can connect over SSH.", words: "environments ssh key authorized_keys setup", find: at("machine-needs"), when: (s) => !s.local },
 ];
 
 /** The fields of an agent's page, found for each agent, with the tab they live on. */

@@ -5,8 +5,7 @@
 // through as they are.
 import net from "node:net";
 import { Duplex } from "node:stream";
-import { lookup } from "node:dns/promises";
-import type { DataChannel, IceServer as IceServerConfig, PeerConnection } from "node-datachannel";
+import type { DataChannel, PeerConnection } from "node-datachannel";
 import {
 	acquireNdc,
 	closePeer,
@@ -19,7 +18,6 @@ import {
 	isOverlayAddress,
 	isOverlayHostCandidate,
 	LOW,
-	type NdcModule,
 	nextPeerId,
 	OVERLAY_DELAY_MS,
 	PEER_MTU,
@@ -39,22 +37,10 @@ export interface IceServer {
 
 /**
  * How a connection reached the other peer: inside the same network, directly over IPv4 or IPv6, or
- * through the owner's relay (TURN) server.
+ * through the end-to-end encrypted relay fallback.
  */
-import type { PeerPath, RelayTry } from "./prefs.ts";
-export type { PeerPath, RelayTry };
-
-/**
- * A relay (TURN) server of the owner's own: where it is, and the user name and password it takes.
- * It is reached over UDP: the library is built on libjuice, which has no TURN over TCP or TLS. Only
- * the computer's side has one.
- */
-export interface RelayServer {
-	hostname: string;
-	port: number;
-	username: string;
-	password: string;
-}
+import type { PeerPath } from "./prefs.ts";
+export type { PeerPath };
 
 /** Message-framed bulk data channel (`pine-bulk`) with bounded SCTP backpressure. */
 export interface BulkChannel {
@@ -88,13 +74,6 @@ export interface Peer {
 export interface PeerOptions {
 	/** The servers that help (STUN). Empty: only the addresses of this computer's own interfaces. */
 	ice: IceServer[];
-	/**
-	 * The owner's relay server, besides `ice`: the computer reserves an address on it and offers it as
-	 * one more candidate. ICE still prefers a direct path; the relay is used where none is found.
-	 */
-	relay?: RelayServer;
-	/** Tests only: no candidate but the relay's, so that two peers on one computer can only meet through it. */
-	onlyRelay?: boolean;
 	/** Sends a message to the other peer (through the meeting service). */
 	send(d: Signal): void;
 	/** How long the channel may take to open, in milliseconds. */
@@ -122,9 +101,8 @@ function start(options: PeerOptions, mode: "answer" | "offer-native"): Peer {
 	let pc: PeerConnection;
 	try {
 		pc = new ndc.PeerConnection(nextPeerId("pine"), {
-			iceServers: iceServersOf(options.ice, options.relay),
+			iceServers: iceServersOf(options.ice),
 			mtu: PEER_MTU,
-			...(options.onlyRelay ? { iceTransportPolicy: "relay" as const } : {}),
 		});
 	} catch (e) {
 		releaseNdc(ndc);
@@ -289,91 +267,9 @@ function start(options: PeerOptions, mode: "answer" | "offer-native"): Peer {
 	};
 }
 
-/**
- * The servers a connection is handed: the STUN servers of the service's list, and a TURN entry from
- * the owner's own setting alone (`relay`), never from the service's list.
- */
-export function iceServersOf(ice: IceServer[], relay?: RelayServer): Array<string | IceServerConfig> {
-	const servers: Array<string | IceServerConfig> = ice.flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls])).filter((u) => /^stuns?:/.test(u));
-	if (relay) servers.push(iceServerOf(relay));
-	return servers;
-}
-
-/**
- * The relay as node-datachannel takes it: an object, so that no user name or password is written
- * into a URL. Both are always strings, empty or not: the library throws for a relay without both.
- */
-export function iceServerOf(relay: RelayServer): IceServerConfig {
-	return { hostname: relay.hostname, port: relay.port, relayType: "TurnUdp", username: relay.username, password: relay.password };
-}
-
-/**
- * What a try of a relay found (defined in `./prefs.ts`). `usable`: it gave this computer an address. `refused`: it answered
- * and gave none, which a TURN server does when the user name or password is wrong (the library does
- * not say which error the server sent, so another refusal reads the same). `silent`: nothing came
- * back in time. `unknown`: its name was not found. `unavailable`: the library cannot run here.
- */
-
-/**
- * Tries to reserve an address on a relay: a connection of its own that gathers relay candidates
- * only, closed as soon as one comes, or gathering ends without one, or `ms` is over. Never throws,
- * and says nothing of the password.
- */
-export async function tryRelay(relay: RelayServer, ms = 5000): Promise<RelayTry> {
-	let ndc: NdcModule;
-	try {
-		ndc = requireDatachannel();
-	} catch {
-		return "unavailable";
-	}
-	if (!net.isIP(relay.hostname)) {
-		try {
-			await lookup(relay.hostname);
-		} catch {
-			return "unknown";
-		}
-	}
-	acquireNdc(ndc);
-	let pc: PeerConnection;
-	try {
-		pc = new ndc.PeerConnection(nextPeerId("pine-relay"), { iceServers: [iceServerOf(relay)], iceTransportPolicy: "relay", mtu: PEER_MTU });
-	} catch {
-		releaseNdc(ndc);
-		return "refused";
-	}
-	return new Promise<RelayTry>((resolve) => {
-		let done = false;
-		let dc: DataChannel | undefined;
-		const end = (result: RelayTry) => {
-			if (done) return;
-			done = true;
-			clearTimeout(timer);
-			// Closed outside the library's own callback, which may be the one ending the try. The
-			// channel first: one left to the library's cleanup after its connection closed is freed
-			// memory there, and the app crashes. Resolve only after closing so callers never race
-			// teardown against a subsequent try or server shutdown.
-			setImmediate(() => {
-				try {
-					pc.onLocalCandidate(() => {});
-					pc.onGatheringStateChange(() => {});
-				} catch {
-					// already closed
-				}
-				closePeer(pc, dc ? [dc] : []);
-				releaseNdc(ndc);
-				resolve(result);
-			});
-		};
-		const timer = setTimeout(() => end("silent"), ms);
-		pc.onLocalCandidate((candidate) => / typ relay\b/.test(candidate) && end("usable"));
-		pc.onGatheringStateChange((state) => state === "complete" && end("refused"));
-		try {
-			// A channel is what starts gathering; it never opens.
-			dc = pc.createDataChannel("relay-try");
-		} catch {
-			end("refused");
-		}
-	});
+/** The STUN servers from the service's list (never TURN servers named by a service). */
+export function iceServersOf(ice: IceServer[]): string[] {
+	return ice.flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls])).filter((u) => /^stuns?:/.test(u));
 }
 
 /** The path of the pair a connection chose: through the relay when either end is an address on it, else by the addresses. */

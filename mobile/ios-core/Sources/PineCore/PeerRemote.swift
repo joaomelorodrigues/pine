@@ -17,9 +17,9 @@ struct PairedWords {
 	func peer(_ reason: PeerClosed.Reason) -> String {
 		switch reason {
 		case .absent: "\(atStart) does not answer: it is off, asleep, or Pine is closed. This phone keeps trying, and connects when \(label) is back."
-		case .noPath: "\(atStart) is there, but no direct connection could be made from this network. Try another network (another Wi-Fi, or your phone's data); this phone keeps trying meanwhile."
-		case .limits: "The meeting service is over its limits for now. Try again later; this phone keeps trying meanwhile."
-		case .noService: "Could not connect to \(label). The meeting service could not be reached. Check the network, then try again."
+		case .noPath: "Could not connect to \(label) from this network right now. Check your connection; this phone keeps trying meanwhile."
+		case .limits: "The connection service is over its limits for now. Try again later; this phone keeps trying meanwhile."
+		case .noService: "Could not connect to \(label). The connection service could not be reached. Check the network, then try again."
 		}
 	}
 
@@ -32,8 +32,8 @@ struct PairedWords {
 	var cut: String { "Could not connect to \(label). The connection to the computer closed before authentication finished." }
 }
 
-/** Fast first-attempt ICE/signaling budget before retrying with the full `meet`. */
-private let FAST_MEET: Duration = .seconds(8)
+/** Fast first-attempt ICE + relay fallback budget before retrying with the full `meet`. */
+private let FAST_MEET: Duration = .seconds(10)
 /** Fast first-attempt native Ed25519 handshake budget (normal handshakes complete in <300ms). */
 private let FAST_HANDSHAKE: Duration = .seconds(5)
 /** Retry native Ed25519 handshake budget (never reuse the 60s SSH `answerDuration`). */

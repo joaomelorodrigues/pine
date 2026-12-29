@@ -240,15 +240,30 @@ final class NativeChannelPair: NativeChannels, @unchecked Sendable {
 	private var bulkDrainWaiters: [CheckedContinuation<Void, Never>] = []
 	private let controlWriteTurn = Turn()
 	private let bulkWriteTurn = Turn()
+	private let relay: RelaySession?
 
 	let controlStream: AsyncStream<[UInt8]>
 	let bulkStream: AsyncStream<[UInt8]>
-	private let controlContinuation: AsyncStream<[UInt8]>.Continuation
-	private let bulkContinuation: AsyncStream<[UInt8]>.Continuation
+	private let controlContinuation: AsyncStream<[UInt8]>.Continuation?
+	private let bulkContinuation: AsyncStream<[UInt8]>.Continuation?
 
-	var isOpen: Bool { lock.withLock { !over } }
+	var isOpen: Bool {
+		if let relay { return relay.isOpen }
+		return lock.withLock { !over }
+	}
+
+	fileprivate init(relay: RelaySession) {
+		self.relay = relay
+		self.signal = { _ in }
+		self.handler = nil
+		self.controlStream = relay.controlStream
+		self.bulkStream = relay.bulkStream
+		self.controlContinuation = nil
+		self.bulkContinuation = nil
+	}
 
 	fileprivate init(ice: [String], signal: @escaping @Sendable ([String: Any]) -> Void, events: @escaping (NativePairEvent) -> Void) throws {
+		self.relay = nil
 		self.signal = signal
 		self.handler = events
 		var cCont: AsyncStream<[UInt8]>.Continuation!
@@ -269,8 +284,8 @@ final class NativeChannelPair: NativeChannels, @unchecked Sendable {
 		guard made >= 0 else {
 			NativeLinks.shared.remove(token)
 			token = 0
-			controlContinuation.finish()
-			bulkContinuation.finish()
+			controlContinuation?.finish()
+			bulkContinuation?.finish()
 			throw PeerClosed(.noPath, "No connection could be offered to the computer.")
 		}
 		pc = made
@@ -419,6 +434,10 @@ final class NativeChannelPair: NativeChannels, @unchecked Sendable {
 
 	/** Sends bytes on `pine-control`, serialized and split into `PEER_PIECE` chunks with bounded SCTP pacing. */
 	func sendControl(_ bytes: [UInt8]) async throws {
+		if let relay {
+			try await relay.sendControl(bytes)
+			return
+		}
 		try await controlWriteTurn.run {
 			var offset = 0
 			while offset < bytes.count {
@@ -443,6 +462,10 @@ final class NativeChannelPair: NativeChannels, @unchecked Sendable {
 
 	/** Sends one framed binary packet (`<= PEER_PIECE` bytes) on `pine-bulk` with bounded SCTP pacing. */
 	func sendBulkFrame(_ frame: [UInt8]) async throws {
+		if let relay {
+			try await relay.sendBulkFrame(frame)
+			return
+		}
 		try await bulkWriteTurn.run {
 			while self.isOpen && self.bulkBuffered > HIGH {
 				await self.waitDrain(isBulk: true)
@@ -461,6 +484,10 @@ final class NativeChannelPair: NativeChannels, @unchecked Sendable {
 	}
 
 	func close() {
+		if let relay {
+			relay.close()
+			return
+		}
 		let (cb, del, cWaiters, bWaiters) = lock.withLock { () -> (((NativePairEvent) -> Void)?, Handles?, [CheckedContinuation<Void, Never>], [CheckedContinuation<Void, Never>]) in
 			if over { return (nil, nil, [], []) }
 			over = true
@@ -482,8 +509,8 @@ final class NativeChannelPair: NativeChannels, @unchecked Sendable {
 			}
 			return (fn, info, cw, bw)
 		}
-		controlContinuation.finish()
-		bulkContinuation.finish()
+		controlContinuation?.finish()
+		bulkContinuation?.finish()
 		for w in cWaiters { w.resume() }
 		for w in bWaiters { w.resume() }
 		cb?(.ended)
@@ -501,19 +528,25 @@ final class NativeChannelPair: NativeChannels, @unchecked Sendable {
 	}
 }
 
-/** Signaling meeting for opening a two-channel native WebRTC `NativeChannelPair`. */
+/** Signaling meeting for opening a two-channel native WebRTC `NativeChannelPair`, with automatic encrypted WS relay fallback. */
 private final class NativeMeeting: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
 	private let lock = NSLock()
 	private let url: URL
+	private let machineId: String
 	private let iceTask: Task<[String], Never>
 	private var session: URLSession!
 	private var task: URLSessionWebSocketTask!
 	private var continuation: CheckedContinuation<NativeChannelPair, Error>?
 	private var timeout: Task<Void, Never>?
+	private var fallbackTask: Task<Void, Never>?
 	private var pair: NativeChannelPair?
 	private var starting = false
 	private var opened = false
 	private var answered = false
+	private var canRelay = false
+	private var relaying = false
+	private var handedToRelay = false
+	private var limitDuration: Duration = .seconds(20)
 	private var pending: [(String, String?)] = []
 	private var earlySignals: [[String: Any]] = []
 	private var overlayDeadline: ContinuousClock.Instant?
@@ -521,8 +554,9 @@ private final class NativeMeeting: NSObject, URLSessionWebSocketDelegate, @unche
 	private var deferredLocal: [[String: Any]] = []
 	private var overlayFlush: Task<Void, Never>?
 
-	init(url: URL, iceTask: Task<[String], Never>) {
+	init(url: URL, machineId: String, iceTask: Task<[String], Never>) {
 		self.url = url
+		self.machineId = machineId
 		self.iceTask = iceTask
 	}
 
@@ -534,6 +568,7 @@ private final class NativeMeeting: NSObject, URLSessionWebSocketDelegate, @unche
 		return try await withTaskCancellationHandler {
 			try await withCheckedThrowingContinuation { c in
 				lock.withLock {
+					limitDuration = limit
 					continuation = c
 					timeout = Task.detached { [weak self] in
 						do { try await Task.sleep(for: limit) } catch { return }
@@ -553,11 +588,13 @@ private final class NativeMeeting: NSObject, URLSessionWebSocketDelegate, @unche
 		}
 	}
 
-	private func finish(_ result: Result<NativeChannelPair, Error>) {
+	private func finish(_ result: Result<NativeChannelPair, Error>, keepSocket: Bool = false) {
 		let (c, pair) = lock.withLock { () -> (CheckedContinuation<NativeChannelPair, Error>?, NativeChannelPair?) in
 			guard continuation != nil else { return (nil, nil) }
 			timeout?.cancel()
 			timeout = nil
+			fallbackTask?.cancel()
+			fallbackTask = nil
 			overlayFlush?.cancel()
 			overlayFlush = nil
 			deferredRemote.removeAll()
@@ -570,17 +607,44 @@ private final class NativeMeeting: NSObject, URLSessionWebSocketDelegate, @unche
 		iceTask.cancel()
 		switch result {
 		case .success:
-			task.cancel(with: .normalClosure, reason: Data("Native channels open.".utf8))
+			if !keepSocket {
+				task.cancel(with: .normalClosure, reason: Data("Native channels open.".utf8))
+				session.finishTasksAndInvalidate()
+			}
 		case .failure:
 			task.cancel()
 			pair?.close()
+			session.finishTasksAndInvalidate()
 		}
-		session.finishTasksAndInvalidate()
 		c.resume(with: result)
 	}
 
+	private func startRelay() {
+		let pairToClose: NativeChannelPair? = lock.withLock {
+			guard continuation != nil, canRelay, !relaying else { return nil }
+			relaying = true
+			fallbackTask?.cancel()
+			fallbackTask = nil
+			overlayFlush?.cancel()
+			overlayFlush = nil
+			deferredLocal.removeAll()
+			deferredRemote.removeAll()
+			earlySignals.removeAll()
+			let prev = pair
+			pair = nil
+			return prev
+		}
+		let shouldSend = lock.withLock { relaying && continuation != nil && !handedToRelay }
+		pairToClose?.close()
+		guard shouldSend else { return }
+		task.send(.string("{\"t\":\"relay\"}")) { [weak self] err in
+			if err != nil { self?.finish(.failure(PeerClosed(.noPath))) }
+		}
+	}
+
 	private func send(_ d: [String: Any]) {
-		guard let data = try? JSONSerialization.data(withJSONObject: ["t": "signal", "d": d]) else { return }
+		let ok = lock.withLock { !relaying && continuation != nil }
+		guard ok, let data = try? JSONSerialization.data(withJSONObject: ["t": "signal", "d": d]) else { return }
 		task.send(.string(String(decoding: data, as: UTF8.self))) { _ in }
 	}
 
@@ -595,16 +659,21 @@ private final class NativeMeeting: NSObject, URLSessionWebSocketDelegate, @unche
 				case .data(let d): text = String(decoding: d, as: UTF8.self)
 				@unknown default: text = ""
 				}
-				self.heard(text)
-				self.receive()
+				if self.heard(text) {
+					self.receive()
+				}
 			case .failure:
-				self.ended(code: self.task.closeCode.rawValue)
+				let handed = self.lock.withLock { self.handedToRelay }
+				if !handed {
+					self.ended(code: self.task.closeCode.rawValue)
+				}
 			}
 		}
 	}
 
 	private func ended(code: Int) {
-		let wasOpen = lock.withLock { opened }
+		let (wasOpen, handed) = lock.withLock { (opened, handedToRelay) }
+		if handed { return }
 		if !wasOpen { return finish(.failure(PeerClosed(.noService))) }
 		finish(.failure(whyClosed(code == 0 ? 1006 : code)))
 	}
@@ -691,35 +760,73 @@ private final class NativeMeeting: NSObject, URLSessionWebSocketDelegate, @unche
 		}
 	}
 
-	private func heard(_ text: String) {
-		guard let message = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return }
+	private func heard(_ text: String) -> Bool {
+		guard let message = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return true }
+		if message["t"] as? String == "relay_ready" {
+			let shouldHandshake = lock.withLock { () -> Bool in
+				guard relaying, !handedToRelay, continuation != nil else { return false }
+				handedToRelay = true
+				return true
+			}
+			guard shouldHandshake else { return false }
+			Task.detached { [weak self] in
+				guard let self else { return }
+				do {
+					let relay = try await RelaySession.handshake(session: self.session, task: self.task, expectedMachineId: self.machineId)
+					let stillWaiting = self.lock.withLock { self.continuation != nil }
+					if !stillWaiting {
+						relay.close()
+						return
+					}
+					self.finish(.success(NativeChannelPair(relay: relay)), keepSocket: true)
+				} catch let e as PeerClosed {
+					self.finish(.failure(e))
+				} catch {
+					self.finish(.failure(PeerClosed(.noPath)))
+				}
+			}
+			return false
+		}
 		if message["t"] as? String == "ready" {
+			let relayOk = (message["relay"] as? Bool) == true
 			let shouldStart = lock.withLock { () -> Bool in
 				if starting || pair != nil || continuation == nil { return false }
 				starting = true
+				canRelay = relayOk
+				if relayOk {
+					let wait = min(RELAY_FALLBACK_DURATION, max(.seconds(1), limitDuration / 2))
+					fallbackTask = Task.detached { [weak self] in
+						do { try await Task.sleep(for: wait) } catch { return }
+						self?.startRelay()
+					}
+				}
 				return true
 			}
-			guard shouldStart else { return }
+			guard shouldStart else { return true }
 			Task.detached { [weak self] in
 				guard let self else { return }
 				let ice = await self.iceTask.value
 				let ok = self.lock.withLock { () -> Bool in
-					if self.continuation == nil { return false }
+					if self.continuation == nil || self.relaying { return false }
 					self.overlayDeadline = ContinuousClock.now + OVERLAY_DELAY
 					return true
 				}
 				if !ok { return }
 				do {
 					let made = try NativeChannelPair(ice: ice, signal: { [weak self] d in self?.sendOrDelay(d) }) { [weak self] event in
+						guard let self else { return }
 						switch event {
 						case .bothOpen:
-							if let self, let pair = self.lock.withLock({ self.pair }) { self.finish(.success(pair)) }
+							let active = self.lock.withLock { !self.relaying ? self.pair : nil }
+							if let active { self.finish(.success(active)) }
 						case .ended:
-							self?.finish(.failure(PeerClosed(.noPath)))
+							let fallback = self.lock.withLock { self.canRelay && !self.relaying }
+							if fallback { self.startRelay() }
+							else if self.lock.withLock({ !self.relaying }) { self.finish(.failure(PeerClosed(.noPath))) }
 						}
 					}
 					let (kept, queued) = self.lock.withLock { () -> (Bool, [[String: Any]]) in
-						if self.continuation == nil { return (false, []) }
+						if self.continuation == nil || self.relaying { return (false, []) }
 						self.pair = made
 						let queued = self.earlySignals
 						self.earlySignals.removeAll()
@@ -731,18 +838,24 @@ private final class NativeMeeting: NSObject, URLSessionWebSocketDelegate, @unche
 						for d in queued { self.applySignal(d, to: made) }
 					}
 				} catch {
-					self.finish(.failure(error))
+					if self.lock.withLock({ self.canRelay && !self.relaying }) {
+						self.startRelay()
+					} else {
+						self.finish(.failure(error))
+					}
 				}
 			}
-			return
+			return true
 		}
-		guard message["t"] as? String == "signal", let d = message["d"] as? [String: Any] else { return }
+		guard message["t"] as? String == "signal", let d = message["d"] as? [String: Any] else { return true }
 		let livePair: NativeChannelPair? = lock.withLock {
+			if relaying { return nil }
 			if let pair = self.pair { return pair }
 			if starting && continuation != nil { earlySignals.append(d) }
 			return nil
 		}
 		if let livePair { applySignal(d, to: livePair) }
+		return true
 	}
 
 	func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
@@ -775,5 +888,5 @@ func openNativePeer(service: String, id: String, within limit: Duration, route: 
 		iceTask.cancel()
 		throw PeerClosed(.noService)
 	}
-	return try await NativeMeeting(url: url, iceTask: iceTask).run(within: limit, cancel: cancel)
+	return try await NativeMeeting(url: url, machineId: id, iceTask: iceTask).run(within: limit, cancel: cancel)
 }

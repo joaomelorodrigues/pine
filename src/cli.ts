@@ -12,6 +12,7 @@ import { allSkillsWithExtensions, allUnreadSkills, listAllSkills } from "./skill
 import { readEvents } from "./tui/client.ts";
 import { cliOutput } from "./tui/text.ts";
 import { whenText } from "./timers.ts";
+import { restoreReminders } from "./reminders.ts";
 import { expandHome, since } from "./util.ts";
 
 const HELP = `pine - PI neural engine
@@ -383,6 +384,7 @@ async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown)
 						`${r.dryRun ? "Dry run: would import" : "Installed"} agent ${r.id} from ${catalogId}/${pluginName} (workspace: ${r.workspace}).`,
 						`  skills: ${some(r.skills)} · MCP servers: ${some(r.mcpServers)}`,
 						...(r.missingEnv?.length ? [`  missing .env keys: ${r.missingEnv.join(", ")}`] : []),
+						...(r.warnings?.length ? r.warnings.map((w: string) => `  warning: ${w}`) : []),
 					].join("\n"),
 				);
 			}
@@ -392,6 +394,7 @@ async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown)
 					`${r.dryRun ? "Dry run: would attach" : "Attached"} plugin ${r.plugin} from ${catalogId} to agent ${r.agentId}.`,
 					`  skills: ${some(r.skills)} · MCP servers: ${some(r.mcpServers)}`,
 					...(r.missingEnv?.length ? [`  missing .env keys: ${r.missingEnv.join(", ")}`] : []),
+					...(r.warnings?.length ? r.warnings.map((w: string) => `  warning: ${w}`) : []),
 				].join("\n"),
 			);
 		}
@@ -573,12 +576,27 @@ async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown)
 const when = (ts: number) => new Date(ts).toLocaleString("sv-SE");
 const line = (e: any) => `${when(e.ts)}  #${String(e.id).padEnd(5)} ${e.topic.padEnd(34)} ${e.trust === "owner" ? "owner    " : "untrusted"} ${e.source.padEnd(14)} ${JSON.stringify(e.payload).slice(0, 160)}`;
 
+/** Offline listings also include reminders. Looking at a new home must not create or migrate a database. */
+async function readReminders(cfg: PineConfig): Promise<void> {
+	const file = path.join(cfg.dataDir, "pine.db");
+	if (!fs.existsSync(file)) return;
+	const { DatabaseSync } = await import("node:sqlite");
+	const { Kv } = await import("./store.ts");
+	const db = new DatabaseSync(file, { readOnly: true });
+	try {
+		restoreReminders(cfg, new Kv(db), (message) => console.warn(message));
+	} finally {
+		db.close();
+	}
+}
+
 /** pine agent list | add | remove: with a running daemon through it, without one in the files. */
 async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) => void): Promise<void> {
 	const { applyAgentChange, checkAgentChange, eraseAgent, holdingsOf, renameAgent } = await import("./admin.ts");
 	const { AGENT_TOOLS, checkNewAgent, createAgent, instructionsWith } = await import("./agent-admin.ts");
 	const { flags, rest, multi } = parseArgs(argv.filter((a, i, all) => !(a === "--home" || all[i - 1] === "--home")));
 	const sub = rest.shift() ?? "list";
+	if (sub === "list" || sub === "remove") await readReminders(cfg);
 	const some = (list: string[]) => list.join(", ") || "none";
 	// A running daemon does it at once, for the sessions and sources that are live. Without one the files are changed.
 	// The daemon of THIS home: one that answers on the port and takes this home's token. Another
@@ -774,6 +792,7 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 					`  skills: ${some(res.skills)} · MCP servers: ${some(res.mcpServers)}`,
 					...(res.missingEnv.length ? [`  missing .env keys: ${res.missingEnv.join(", ")}`] : []),
 					...(disabledParts.length ? [`  imported disabled: ${disabledParts.join(" · ")}`] : []),
+					...(res.warnings?.length ? res.warnings.map((w) => `  warning: ${w}`) : []),
 				].join("\n"),
 			);
 		}
@@ -1268,6 +1287,7 @@ async function main(): Promise<void> {
 	}
 
 	if (cmd === "schedules") {
+		await readReminders(cfg);
 		const list = [...cfg.schedules.map((s) => ({ s, whom: s.task ? "all agents" : `event ${s.topic} only`, paused: false })), ...Object.values(cfg.agents).flatMap((a) => a.schedules.map((s) => ({ s, whom: s.session ? `conversation ${s.session} of ${a.id}` : `agent ${a.id}`, paused: a.subscriptionsPaused })))];
 		if (!list.length) return out("nothing is scheduled. An agent schedules something when you ask it to (\"every morning at seven ...\", \"remind me at five\"), or write it under \"schedules\"; see docs/references/events.md");
 		for (const { s, whom, paused } of list) {

@@ -178,7 +178,7 @@ In the Pine app, steered messages display "not read yet" or "read HH:MM". Until 
 
 | Tool | Behaviour |
 |---|---|
-| `question` | One question per call (optional `header` ≤ 12 chars, ≥2 `options` with labels, optional descriptions, and optional local `media` paths for images, videos, or audio, `multiSelect`). Returns immediately; the agent ends its turn or continues independent work. |
+| `question` | One question per call (optional `header` ≤ 12 chars, optional shared reference `media` array of local image/video/audio paths, ≥2 `options` with labels, optional descriptions, and optional local `media` paths, `multiSelect`). Returns immediately; the agent ends its turn or continues independent work. |
 
 You answer with your next normal message (which settles all open questions in that conversation), by picking an option in the app, or individually via `POST /questions/<id>/answer` and `POST /questions/<id>/cancel` ([api.md](api.md#questions)). Open questions stay open across turns started by schedules, events, or other conversations until you settle them. A turn that calls `question` blocks a goal and puts a swarm into `waiting`.
 

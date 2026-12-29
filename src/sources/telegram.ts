@@ -387,7 +387,8 @@ export default async function telegram(source: SourceApi): Promise<void> {
 			const chat = ownerChat();
 			if (chat === undefined) return;
 			const options: Array<{ label: string; description?: string; media?: string; image?: string }> = Array.isArray(q.options) ? q.options : [];
-			const head = `${q.agent} asks${q.header ? ` (${truncate(String(q.header), 12)})` : ""}:\n${truncate(String(q.question), 1200)}`;
+			const mediaRefs: string[] = Array.isArray(q.media) ? q.media.filter((m: unknown): m is string => typeof m === "string" && Boolean(m.trim())) : [];
+			const head = `${q.agent} asks${q.header ? ` (${truncate(String(q.header), 12)})` : ""}:\n${truncate(String(q.question), 1200)}${mediaRefs.length ? `\n${mediaRefs.map((m) => `[${truncate(m, 60)}]`).join(" ")}` : ""}`;
 			const list = options.map((x, i) => {
 				const ref = x.media ?? x.image;
 				return `${i + 1}. ${truncate(String(x.label), 80)}${ref ? ` [${truncate(String(ref), 60)}]` : ""}${x.description ? `: ${truncate(String(x.description), 200)}` : ""}`;

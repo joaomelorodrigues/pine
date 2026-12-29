@@ -91,7 +91,7 @@ function ShareCreateBody({
 			<div className="flex flex-col gap-0.5 px-3.5 pt-3 pb-2">
 				<div className="text-xs font-medium text-foreground">Share this chat</div>
 				<div className="text-xs text-muted-foreground">
-					Opens live in Pine or any browser. P2P encrypted.
+					Opens live in Pine or any browser. End-to-end encrypted.
 				</div>
 			</div>
 
@@ -526,7 +526,7 @@ export function ShareChat({ tab, open, onOpenChange, anchor }: { tab: Tab; open:
 				<SheetContent side="bottom" showCloseButton={false} finalFocus={anchor} className="gap-0 p-0">
 					<SheetHeader className="sr-only">
 						<SheetTitle>Share this chat</SheetTitle>
-						<SheetDescription>Share this chat live over P2P</SheetDescription>
+						<SheetDescription>Share this chat live</SheetDescription>
 					</SheetHeader>
 					{body}
 				</SheetContent>

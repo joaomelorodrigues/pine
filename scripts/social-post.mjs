@@ -1118,30 +1118,76 @@ async function linkedinRest(url, init, ctx) {
 }
 
 /**
+ * Retries an idempotent fetch operation on transient network errors or retryable HTTP statuses
+ * (408/429/5xx). Never use for non-idempotent post creation endpoints.
+ * @param {() => Promise<Response>} run
+ * @param {{ attempts?: number; baseDelayMs?: number; label?: string }} [opts]
+ * @returns {Promise<Response>}
+ */
+async function retryTransientResponse(run, { attempts = 4, baseDelayMs = 1500, label = "HTTP request" } = {}) {
+	for (let attempt = 0; attempt < attempts; attempt++) {
+		try {
+			const res = await run();
+			if (X_RETRY_STATUSES.has(res.status) && attempt + 1 < attempts) {
+				const retryAfter = Number(res.headers?.get?.("retry-after"));
+				const delayMs =
+					Number.isFinite(retryAfter) && retryAfter > 0
+						? Math.min(30_000, retryAfter * 1000)
+						: baseDelayMs * 2 ** attempt;
+				await res.body?.cancel();
+				if (delayMs > 0) await sleep(delayMs);
+				continue;
+			}
+			return res;
+		} catch (err) {
+			if (attempt + 1 < attempts) {
+				const delayMs = baseDelayMs * 2 ** attempt;
+				if (delayMs > 0) await sleep(delayMs);
+				continue;
+			}
+			throw new Error(`${label} failed after ${attempts} attempts: ${formatErrorWithCause(err)}`, {
+				cause: err,
+			});
+		}
+	}
+	throw new Error(`${label} failed after ${attempts} attempts`);
+}
+
+/**
  * Uploads an MP4 video to LinkedIn via /rest/videos and waits until AVAILABLE.
  * @param {string} videoPath
  * @param {string} personUrn
  * @param {{ env: Record<string, string>; versionBox: { version?: string } }} ctx
+ * @param {{ retryBaseDelayMs?: number; statusPollDelayMs?: number }} [opts]
  */
-async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
+async function uploadVideoToLinkedin(
+	videoPath,
+	personUrn,
+	ctx,
+	{ retryBaseDelayMs = 1500, statusPollDelayMs = 3000 } = {},
+) {
 	const prepared = ensureH264UploadCopy(videoPath, { maxBitrateMbps: 16 });
 	try {
 		const data = await fs.openAsBlob(prepared.path);
-		const initRes = await linkedinRest(
-			"https://api.linkedin.com/rest/videos?action=initializeUpload",
-			{
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					initializeUploadRequest: {
-						owner: personUrn,
-						fileSizeBytes: data.size,
-						uploadCaptions: false,
-						uploadThumbnail: false,
+		const initRes = await retryTransientResponse(
+			() =>
+				linkedinRest(
+					"https://api.linkedin.com/rest/videos?action=initializeUpload",
+					{
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({
+							initializeUploadRequest: {
+								owner: personUrn,
+								fileSizeBytes: data.size,
+								uploadCaptions: false,
+								uploadThumbnail: false,
+							},
+						}),
 					},
-				}),
-			},
-			ctx,
+					ctx,
+				),
+			{ attempts: 3, baseDelayMs: retryBaseDelayMs, label: "LinkedIn initializeUpload" },
 		);
 		const initJson = await initRes.json().catch(() => ({}));
 		if (!initRes.ok || !initJson?.value?.video) {
@@ -1154,17 +1200,30 @@ async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
 
 		/** @type {string[]} */
 		const uploadedPartIds = [];
-		for (const part of uploadInstructions) {
-			const slice = data.slice(Number(part.firstByte), Number(part.lastByte) + 1);
-			const putRes = await fetch(part.uploadUrl, {
-				method: "PUT",
-				headers: { "Content-Type": "application/octet-stream" },
-				body: slice,
-				signal: AbortSignal.timeout(DEFAULT_UPLOAD_TIMEOUT_MS),
-			});
+		for (let idx = 0; idx < uploadInstructions.length; idx++) {
+			const part = uploadInstructions[idx];
+			const partBytes = new Uint8Array(
+				await data.slice(Number(part.firstByte), Number(part.lastByte) + 1).arrayBuffer(),
+			);
+			const putRes = await retryTransientResponse(
+				() =>
+					fetch(part.uploadUrl, {
+						method: "PUT",
+						headers: { "Content-Type": "application/octet-stream" },
+						body: partBytes,
+						signal: AbortSignal.timeout(DEFAULT_UPLOAD_TIMEOUT_MS),
+					}),
+				{
+					attempts: 5,
+					baseDelayMs: retryBaseDelayMs,
+					label: `LinkedIn video part ${idx + 1}/${uploadInstructions.length} PUT`,
+				},
+			);
 			if (!putRes.ok) {
 				const errText = await putRes.text();
-				throw new Error(`LinkedIn video part PUT failed (${putRes.status}): ${errText}`);
+				throw new Error(
+					`LinkedIn video part ${idx + 1}/${uploadInstructions.length} PUT failed (${putRes.status}): ${errText}`,
+				);
 			}
 			await putRes.body?.cancel();
 			const etag = putRes.headers.get("etag");
@@ -1172,21 +1231,25 @@ async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
 			uploadedPartIds.push(etag);
 		}
 
-		const finRes = await linkedinRest(
-			"https://api.linkedin.com/rest/videos?action=finalizeUpload",
-			{
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					finalizeUploadRequest: {
-						video,
-						uploadToken,
-						uploadedPartIds,
+		const finRes = await retryTransientResponse(
+			() =>
+				linkedinRest(
+					"https://api.linkedin.com/rest/videos?action=finalizeUpload",
+					{
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({
+							finalizeUploadRequest: {
+								video,
+								uploadToken,
+								uploadedPartIds,
+							},
+						}),
+						timeoutMs: DEFAULT_UPLOAD_TIMEOUT_MS,
 					},
-				}),
-				timeoutMs: DEFAULT_UPLOAD_TIMEOUT_MS,
-			},
-			ctx,
+					ctx,
+				),
+			{ attempts: 3, baseDelayMs: retryBaseDelayMs, label: "LinkedIn finalizeUpload" },
 		);
 		if (!finRes.ok) {
 			const errText = await finRes.text();
@@ -1196,11 +1259,15 @@ async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
 		await finRes.body?.cancel();
 		// Poll video status until AVAILABLE
 		for (let i = 0; i < 60; i++) {
-			await sleep(3000);
-			const stRes = await linkedinRest(
-				`https://api.linkedin.com/rest/videos/${encodeURIComponent(video)}`,
-				{ method: "GET" },
-				ctx,
+			if (statusPollDelayMs > 0) await sleep(statusPollDelayMs);
+			const stRes = await retryTransientResponse(
+				() =>
+					linkedinRest(
+						`https://api.linkedin.com/rest/videos/${encodeURIComponent(video)}`,
+						{ method: "GET" },
+						ctx,
+					),
+				{ attempts: 3, baseDelayMs: retryBaseDelayMs, label: "LinkedIn video status" },
 			);
 			const stJson = await stRes.json().catch(() => ({}));
 			if (!stRes.ok) {
@@ -1222,7 +1289,7 @@ async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
 /**
  * Posts a single compiled-video update on LinkedIn.
  * @param {{ text: string; title?: string; videoPath?: string; videoUrl?: string; videoUrls?: string[]; prNumbers?: number[]; authorUrn?: string }} liPlan
- * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; keepCompiled?: string | null; urlCache?: Map<string, string>; compiledCache?: Map<string, any>; fps?: number; compileOpts?: any; compiledVideo?: { path: string; chapters: any[]; chaptersText: string } | null }} opts
+ * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; keepCompiled?: string | null; urlCache?: Map<string, string>; compiledCache?: Map<string, any>; fps?: number; compileOpts?: any; compiledVideo?: { path: string; chapters: any[]; chaptersText: string } | null; uploadRetryDelayMs?: number; statusPollDelayMs?: number }} opts
  */
 async function postToLinkedin(
 	liPlan,
@@ -1236,6 +1303,8 @@ async function postToLinkedin(
 		fps = 60,
 		compileOpts = null,
 		compiledVideo = null,
+		uploadRetryDelayMs = 1500,
+		statusPollDelayMs = 3000,
 	},
 ) {
 	if (!liPlan || !liPlan.text) return { skipped: true, reason: "no linkedin post in plan" };
@@ -1296,7 +1365,10 @@ async function postToLinkedin(
 	const ctx = { env, versionBox: {} };
 	let videoUrn = null;
 	if (finalVideoPath) {
-		videoUrn = await uploadVideoToLinkedin(finalVideoPath, authorUrn, ctx);
+		videoUrn = await uploadVideoToLinkedin(finalVideoPath, authorUrn, ctx, {
+			retryBaseDelayMs: uploadRetryDelayMs,
+			statusPollDelayMs,
+		});
 	}
 
 	/** @type {Record<string, unknown>} */

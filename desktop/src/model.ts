@@ -29,7 +29,7 @@ import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody,
 import { runnable } from "./runnable.ts";
 import { attachedFiles } from "../../src/attached.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
-import { isUntrustedSession, MAX_REFERENCES, parseReferenceUrls, referenceUrl, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
+import { isUntrustedSession, MAX_REFERENCES, parseReferenceUrl, parseReferenceUrls, referenceUrl, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
 import { type DesignPin, type DesignScope, type DesignSelection, type DesignState, type DesignTouch, EMPTY_DESIGN, formatDesignPinsForPrompt, MAX_DESIGN_CHIPS, sanitizeDesignState, type SentDesignChip, stripDesignRefsNote } from "../../src/design.ts";
 import { silent } from "../../src/silent.ts";
 import type { PinnedMessage } from "../../src/pins.ts";
@@ -2042,12 +2042,14 @@ export class Store extends Model {
 			});
 		}
 		this.applyAppState(first);
-		// A pairing link the app was opened with (the mobile app's): asked about here, never paired with by itself.
-		if (this.canPair)
-			bridge.onPairLink?.((link: string) => {
-				const why = this.askToPair(link);
-				if (why) this.flash(why, "bad", 8000);
-			});
+		// A link the app was opened with (mobile App Link or custom pine:// scheme): conversation links open directly, pairing links ask first.
+		bridge.onPairLink?.((link: string) => {
+			const conv = parseReferenceUrl(link);
+			if (conv) return void this.openConversationLink(conv);
+			if (!this.canPair) return;
+			const why = this.askToPair(link);
+			if (why) this.flash(why, "bad", 8000);
+		});
 		// Content shared from another app on mobile: staged into the composer after picking a target, never sent automatically.
 		bridge.onShare?.((share) => this.receiveShare(share));
 		// Tapping a delivered mobile push notification switches machine (if needed) and opens the conversation.
@@ -2505,11 +2507,15 @@ export class Store extends Model {
 	 */
 	askToPair(text: string): string | undefined {
 		if (!this.canPasteLink) return undefined;
+		const trimmed = text.trim();
+		if (/^pine:\/\/peer#/i.test(trimmed) || /#peer=/i.test(trimmed)) {
+			return "That's a computer-to-computer invite link. For a phone or browser, open Pine on your computer and choose Pine > Add a device.";
+		}
 		const link = readPairLink(text);
 		const http = link ? undefined : httpService(text);
-		if (http) return `This pairing link reaches your computer through ${http} over http, but this ${this.device} pairs only over https, so the link was not used. Pair with a link from an https meeting service, or connect over SSH instead.`;
+		if (http) return `This pairing link reaches your computer through ${http} over http, but this ${this.device} pairs only over https, so the link was not used. Pair with a link from an https connection service, or connect over SSH instead.`;
 		if (!link) return "That is not a pairing link. On your computer, choose Pine > Add a device, and copy the link shown there.";
-		this.pairAsk = { ...link, link: text.trim() };
+		this.pairAsk = { ...link, link: trimmed };
 		this.touch();
 		return undefined;
 	}
@@ -2528,7 +2534,8 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	private pendingNotificationTap?: NotificationTap;
+	private pendingNotificationTap?: { tap: NotificationTap; host: string };
+	private pendingConversationLink?: { agent: string; session: string };
 	private pendingAssistUntil = 0;
 
 	/**
@@ -2578,29 +2585,62 @@ export class Store extends Model {
 		if (agent) void this.openTab(agent, "main", true);
 	}
 
-	/** Handles a tap on a mobile push notification (switches paired machine if needed, then opens the tab). */
+	/** A notification belongs to one machine even when another has an agent with the same name. */
 	handleNotificationTap(tap: NotificationTap): void {
 		if (!tap.machineId && !tap.agent) return;
-		const targetHost = tap.machineId ? `paired:${tap.machineId}` : undefined;
-		if (targetHost && this.prefs.hosts.includes(targetHost) && this.service.host !== targetHost) {
-			this.pendingNotificationTap = tap;
-			void this.useMachine(targetHost);
+		const hosts = this.prefs.hosts;
+		const paired = tap.machineId && `paired:${tap.machineId}`;
+		// Older daemons sent no id. Only a single saved machine is unambiguous.
+		const host = paired ? (hosts.includes(paired) ? paired : tap.sshHost) : hosts.length === 1 ? hosts[0] : undefined;
+		this.pendingNotificationTap = undefined;
+		if (!host || !hosts.includes(host)) {
+			this.flash("Couldn't identify the machine that sent this notification. Connect to it and try again.", "warn", 6000);
 			return;
 		}
+		this.pendingNotificationTap = { tap, host };
+		if (this.service.host !== host) void this.useMachine(host);
+		else this.flushPendingNotificationTap();
+	}
+
+	/** Opens a conversation requested by a deep link (`pine://conversation/...` or `#conversation=...`). */
+	async openConversationLink(ref: { agent: string; session: string }): Promise<void> {
 		if (this.service.status !== "ready") {
-			this.pendingNotificationTap = tap;
+			this.pendingConversationLink = ref;
 			return;
 		}
-		this.openNotificationTarget(tap);
+		if (!this.agent(ref.agent)) {
+			const agents = await this.askAgents().catch(() => this.agents);
+			this.agents = agents;
+		}
+		const where = this.remote ?? `this ${computerWord(this.platform)}`;
+		if (!this.agent(ref.agent)) {
+			this.flash(`There is no agent called ${ref.agent} on ${where}.`, "warn", 6000);
+			return;
+		}
+		const hasNow = () =>
+			ref.session === "main" ||
+			Boolean(this.convOf(ref.agent, ref.session)) ||
+			this.tabs.some((t) => t.kind === "chat" && t.agent === ref.agent && t.session === ref.session);
+		if (!hasNow()) await this.refreshOneAgent(ref.agent);
+		if (!hasNow()) {
+			this.flash(`Conversation ${ref.agent}/${ref.session} was not found on ${where}.`, "warn", 6000);
+			return;
+		}
+		await this.openTab(ref.agent, ref.session, true);
+	}
+
+	private flushPendingConversationLink(): void {
+		const ref = this.pendingConversationLink;
+		if (!ref || this.service.status !== "ready") return;
+		this.pendingConversationLink = undefined;
+		void this.openConversationLink(ref);
 	}
 
 	private flushPendingNotificationTap(): void {
-		const tap = this.pendingNotificationTap;
-		if (!tap || this.service.status !== "ready") return;
-		const targetHost = tap.machineId ? `paired:${tap.machineId}` : undefined;
-		if (targetHost && this.prefs.hosts.includes(targetHost) && this.service.host !== targetHost) return;
+		const pending = this.pendingNotificationTap;
+		if (!pending || this.service.status !== "ready" || this.service.host !== pending.host) return;
 		this.pendingNotificationTap = undefined;
-		this.openNotificationTarget(tap);
+		if (this.prefs.hosts.includes(pending.host)) this.openNotificationTarget(pending.tap);
 	}
 
 	private openNotificationTarget(tap: NotificationTap): void {
@@ -3142,6 +3182,7 @@ export class Store extends Model {
 
 	/** Use the pine of a machine of the list, or with none this computer's: the window shows that pine's agents and its own tabs. */
 	async useMachine(host?: string): Promise<void> {
+		if (this.pendingNotificationTap?.host !== host) this.pendingNotificationTap = undefined;
 		if (host === this.service.host && this.service.status === "ready") return;
 		// No "this computer" to use: the bridge is never asked for it.
 		if (!host && !this.local) return;
@@ -4174,7 +4215,7 @@ export class Store extends Model {
 			const needsPeers = /enable peer|peers\.enabled/i.test(msg);
 			toast.add({
 				title: "Could not create chat link",
-				description: needsPeers ? "Enable P2P peers in Settings > Pair to share live chats." : msg,
+				description: needsPeers ? "Turn on Allow remote connections in Settings > Pair > Advanced to share live chats." : msg,
 				type: "warning",
 				timeout: 6500,
 				...(needsPeers
@@ -4207,7 +4248,7 @@ export class Store extends Model {
 		this.activate(pendingTab);
 		const toastId = toast.add({
 			title: "Joining shared chat…",
-			description: "Connecting over P2P…",
+			description: "Connecting…",
 			type: "loading",
 			timeout: 0,
 		});
@@ -4239,7 +4280,7 @@ export class Store extends Model {
 			}
 			toast.add({
 				title: `Joined ${redeemed.hostName}'s chat`,
-				description: redeemed.role === "chat" ? "Live P2P chat · type @ to ask or invite agents" : "Live P2P read-only view",
+				description: redeemed.role === "chat" ? "Live chat · type @ to ask or invite agents" : "Live read-only view",
 				type: "success",
 				timeout: 4500,
 			});
@@ -8124,6 +8165,7 @@ export class Store extends Model {
 			tab.folder = undefined;
 			tab.repo = false;
 			tab.draftProbe = undefined;
+			tab.codeTick++;
 			tab.touch();
 			this.touch();
 			return;
@@ -8139,6 +8181,7 @@ export class Store extends Model {
 		setup.base = opts?.base;
 		tab.folder = folder;
 		tab.repo = undefined;
+		tab.codeTick++;
 		tab.touch();
 		this.touch();
 		const run = (async () => {
@@ -8538,6 +8581,7 @@ export class Store extends Model {
 		void bridge.pushSync?.().catch(() => {});
 		if (!this.pushPrimerDismissed && !this.pushStatus) void this.refreshPushStatus();
 		this.flushPendingNotificationTap();
+		this.flushPendingConversationLink();
 		this.flushPendingAssist();
 		if (this.hasGit() && Date.now() - this.gitLastAt > 3000) void this.refreshGit();
 	}
@@ -11335,6 +11379,11 @@ export class Store extends Model {
 		const chat = tab?.kind === "chat" ? tab : undefined;
 		// A folder opened with the app from the Finder is this computer's.
 		if (name.startsWith("folder:")) return this.remote ? this.flash(`That folder is on this computer, but the app uses the pine on ${this.remote}. Use this ${computerWord(this.platform)}'s pine to open it.`, "warn", 7000) : this.openFolder(name.slice(7));
+		if (name.startsWith("conversation:")) {
+			const ref = parseReferenceUrl(`pine://conversation/${name.slice("conversation:".length)}`);
+			if (ref) return this.openConversationLink(ref);
+			return;
+		}
 		if (name.startsWith("approval:")) {
 			const id = name.slice(9);
 			const owner = this.tabs.find((t) => t.approvals.has(id));

@@ -1188,7 +1188,7 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 	const q = query.trim();
 	const session = tab.viewSession;
 	// What git says of the folder's files, for the color of their icons; nothing where it is no repository.
-	const git = useLoad(async () => api.changes(tab.agent, session, undefined, tab.viewFolder).catch(() => undefined), [tab.key, session, tab.viewFolder, tab.codeTick + manualTick]);
+	const git = useLoad(async () => file ? undefined : api.changes(tab.agent, session, undefined, tab.viewFolder).catch(() => undefined), [tab.key, session, tab.viewFolder, tick, Boolean(file)]);
 	const tone = useMemo(() => gitTones(git.data), [git.data]);
 	const coarse = useMediaQuery("(pointer: coarse)");
 	const root = tab.folder ?? tab.workspace;

@@ -75,10 +75,12 @@ export interface RestoredAttachment {
 	mimeType?: string;
 }
 
-/** A question an agent asked its owner (`question`), as pine cleaned it: a header of 12 characters, two or more options or none. */
+/** A question an agent asked its owner (`question`), as pine cleaned it: a header of 12 characters, optional shared reference media, two or more options or none. */
 export interface AskedQuestion {
 	question: string;
 	header?: string;
+	/** Local image, video, or audio paths shown as shared reference media above the options (never URLs). */
+	media?: string[];
 	/** Two or more answers to pick from, or none: then the owner answers in words. */
 	options?: Array<{ label: string; description?: string; media?: string }>;
 	/** Several options may be picked. Only with options. */

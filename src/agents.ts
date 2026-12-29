@@ -151,7 +151,7 @@ const contextOf = (session: any, acp?: AcpHost): ContextUse | undefined => {
 	if (!u) return undefined;
 	// Right after a compaction pi has no count until the model answers again: until then it is pi's own estimate of what is left.
 	const tokens: number | undefined = u.tokens ?? session.sessionManager?.buildSessionProjection?.().messages.reduce((n: number, m: any) => n + estimateTokens(m), 0);
-	const percent = u.percent ?? (tokens === undefined ? undefined : (100 * tokens) / u.contextWindow);
+	const percent = u.percent ?? (tokens === undefined || !u.contextWindow ? undefined : (100 * tokens) / u.contextWindow);
 	return { tokens, window: u.contextWindow, percent: percent === undefined ? undefined : Math.round(percent) };
 };
 
@@ -267,8 +267,8 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
 	return `${intro}
 
 <working>
-- Answer directly; call tools now. Verify every requirement, path, format, and edge case against files/tests/output before stopping (profile perf; check data); stay in scope.${ownerTurn ? "\n- Use question for owner choices instead of plain text (one call each)." : ""}
-- Be warm, plain, and concise unless SOUL.md or AGENTS.md says otherwise. Unless asked for detail, use 1–2 sentences for simple questions and stay under ~10–15 lines. No filler or recaps. Show file paths clearly.
+- Answer directly; call tools now. Verify every requirement, path, format, and edge case against files/tests/output before stopping (profile perf; check data); stay in scope.${ownerTurn ? "\n- Use question for owner choices/confirmations (one call each); attach local media via media/options[].media instead of ![caption](path)." : ""}
+- Be warm, plain, concise unless SOUL.md/AGENTS.md says otherwise: 1–2 sentences for simple asks, under ~10–15 lines, no filler/recaps; show file paths clearly.
 - Use read/edit/write for files (edit: one call per file with exact unique matches; write: new files or rewrites). Use web tools over curl when available.
 - Maintain these files in your own workspace (never in an opened project folder; create as needed; changes apply ${ownerTurn ? "via <pine-note> on later turns" : "on the next turn"}):
   - AGENTS.md: purpose and standing workflow rules.
@@ -276,7 +276,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
   - TOOLS.md: your own tool defaults and setup notes (overrides shared TOOLS.md).
   - MEMORY.md: lasting owner preferences/facts only — never task logs/summaries; skip when unattended; prune as it grows.
 - ${ownerFiles}
-- Save long plans, designs, specs, or detailed breakdowns in full as a .md file in the current folder${ownerTurn ? ", open it with open_file," : ""} and send only a brief summary and path in chat. Show local images, video, or audio once with ![caption](path) (no extra link; never play audio via shell; in safe/manual modes only files inside your workspace, designs/, or the open folder render, so save or copy there first). Download remote media first; do not re-embed images already returned by a tool. Fold short optional snippets in <details><summary>label</summary>...</details>.
+- Save long plans/specs/reports as .md in the current folder${ownerTurn ? " (open_file)" : ""} and send a brief summary + path. Show standalone local media once with ![caption](path) (no extra link; never play audio via shell; safe/manual renders workspace/designs/open folder only; download remote media first; do not re-embed images already returned by a tool). Fold snippets in <details><summary>label</summary>...</details>.
 </working>
 
 <limits>
@@ -12420,8 +12420,17 @@ export class AgentManager {
 							// What to do with it is said here, where the file has just arrived: a tool that made the file
 							// says "play it" or "attach it" in its own words, and a link without the "!" is what a model
 							// writes by habit, which shows nothing and plays nothing.
-							const kind = /\.(wav|mp3|m4a|ogg|flac)$/i.test(p.path) ? "sound" : /\.(png|jpe?g|gif|webp|mp4|mov|webm)$/i.test(p.path) ? "picture" : undefined;
-							const how = kind === "sound" ? `\nTo play it to your owner, write ![what is heard](${p.path}) in your answer, once. With the "!" in front: a plain link [..](..) plays nothing.` : kind ? `\nTo show it to your owner, write ![short caption](${p.path}) in your answer. With the "!" in front: a plain link [..](..) shows nothing.` : "";
+							const canAsk = !live.unattended && !profile.leaf;
+							const kind = /\.(wav|mp3|m4a|ogg|flac|aiff?)$/i.test(p.path) ? "sound" : /\.(png|jpe?g|gif|webp|mp4|mov|webm|m4v)$/i.test(p.path) ? "picture" : undefined;
+							const how = kind === "sound"
+								? canAsk
+									? `\nTo ask your owner to pick or confirm using this audio, attach ${p.path} to question (media or options[].media) instead of Markdown. Otherwise, to play it in your answer, write ![what is heard](${p.path}) once (with "!" in front: a plain link [..](..) plays nothing).`
+									: `\nTo play it to your owner, write ![what is heard](${p.path}) in your answer, once. With the "!" in front: a plain link [..](..) plays nothing.`
+								: kind
+									? canAsk
+										? `\nTo ask your owner to pick or confirm using this file, attach ${p.path} to question (media or options[].media) instead of Markdown. Otherwise, to show it in your answer, write ![short caption](${p.path}) (with "!" in front: a plain link [..](..) shows nothing).`
+										: `\nTo show it to your owner, write ![short caption](${p.path}) in your answer. With the "!" in front: a plain link [..](..) shows nothing.`
+									: "";
 							return { content: [{ type: "text" as const, text: `saved ${p.path}: ${got.bytes} bytes, sha256 ${got.sha256}${got.type ? `, ${got.type}` : ""}${how}` }], details: {} };
 						},
 					}),

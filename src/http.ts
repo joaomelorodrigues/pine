@@ -12,8 +12,8 @@ import { type AcpProgress, AcpSignIns, available as acpAvailable, install as acp
 import { checkAgentId } from "./admin.ts";
 import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
 import { CodeNeeded, type Vault } from "./vault.ts";
-import { exportAgentBundle, exportAgentBundleZipEntries, inspectAgentExport, previewExportAgentBundle } from "./agent-bundle.ts";
-import { addCatalog, CatalogNotFoundError, listCatalogs, refreshCatalog, removeCatalog, setCatalogEnabled } from "./agent-catalog.ts";
+import { exportAgentBundle, exportAgentBundleZipEntries, inspectAgentExport, MAX_IMPORT_ZIP_BYTES, previewExportAgentBundle } from "./agent-bundle.ts";
+import { addCatalog, CatalogNotFoundError, listCatalogs, refreshCatalog, removeCatalog, searchCatalog, setCatalogEnabled } from "./agent-catalog.ts";
 import { advanceCatalogBase, inspectCatalogSync, stageUpstreamBundle } from "./catalog-sync.ts";
 import { cloneP2PCatalogAgent, invokeP2PCatalogAgent, listP2PCatalogs, type P2PSourceKind, refreshP2PCatalogs } from "./p2p-catalog.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
@@ -826,11 +826,12 @@ export class HttpServer {
 			const isShareA2ASend =
 				(parts[0] === "shares" && parts[1] === "remote" && parts.length === 5 && parts[3] === "a2a" && parts[4] === "send") ||
 				url.pathname === "/catalogs/p2p/invoke";
-			// (So does a file's text from an editor or imported design file: room for JSON/base64.)
+			// (So does a file's text from an editor, imported design file, or uploaded `.zip` agent bundle: room for JSON/base64.)
 			const isFile =
 				(parts[0] === "agents" && parts[2] === "view" && parts[3] === "write" && parts.length === 4) ||
 				(parts[0] === "home" && parts[1] === "write" && parts.length === 2) ||
-				(parts[0] === "agents" && parts[2] === "design" && (parts[3] === "import-file" || (parts[3] === "frame" && parts[4] === "write")));
+				(parts[0] === "agents" && parts[2] === "design" && (parts[3] === "import-file" || (parts[3] === "frame" && parts[4] === "write"))) ||
+				url.pathname === "/agents/import";
 			const body = (await this.json(req, isPrompt || isPeerChat || isShareUpload || isShareA2ASend || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
 			const changed = await this.owner.post(parts, body, () => res.setTimeout(0));
 			if (changed !== undefined) return send(200, changed);
@@ -1291,6 +1292,18 @@ export class HttpServer {
 					throw new HttpError(400, errText(e));
 				}
 			}
+			if (parts[0] === "catalogs" && parts[2] === "search" && parts.length === 3) {
+				if (typeof body.query !== "string" || !body.query.trim()) throw new HttpError(400, "query required");
+				if (body.pageSize !== undefined && (typeof body.pageSize !== "number" || !Number.isFinite(body.pageSize))) {
+					throw new HttpError(400, "pageSize must be a number");
+				}
+				try {
+					return send(200, await searchCatalog(this.cfg, parts[1], body.query.trim(), body.pageSize));
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
+			}
 			if (parts[0] === "catalogs" && parts[2] === "install" && parts.length === 3) {
 				if (typeof body.plugin !== "string" || !body.plugin.trim()) throw new HttpError(400, "plugin required");
 				if (body.mode !== undefined && body.mode !== "agent" && body.mode !== "attach") {
@@ -1352,8 +1365,11 @@ export class HttpServer {
 			}
 			// Import an Agent Plugins 1.1.0 bundle (preview when dryRun: true, live-reloaded agent when false).
 			if (url.pathname === "/agents/import") {
-				if (typeof body.source !== "string" || !body.source.trim()) throw new HttpError(400, "source required");
+				const hasSource = typeof body.source === "string" && body.source.trim().length > 0;
+				const hasZip = typeof body.zipBase64 === "string" && body.zipBase64.trim().length > 0;
+				if (!hasSource && !hasZip) throw new HttpError(400, "source or zipBase64 required");
 				if (body.id !== undefined && typeof body.id !== "string") throw new HttpError(400, "id must be a string");
+				if (body.filename !== undefined && typeof body.filename !== "string") throw new HttpError(400, "filename must be a string");
 				if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") throw new HttpError(400, "dryRun must be a boolean");
 				if (body.env !== undefined && (!body.env || typeof body.env !== "object" || Array.isArray(body.env) || Object.values(body.env).some((v: unknown) => typeof v !== "string"))) {
 					throw new HttpError(400, "env must be an object of string values");
@@ -1361,8 +1377,36 @@ export class HttpServer {
 				const dryRun = body.dryRun === true;
 				const env = !dryRun && body.env ? (body.env as Record<string, string>) : undefined;
 				const targetId = typeof body.id === "string" && body.id.trim() ? body.id.trim() : undefined;
+				let uploadDir: string | undefined;
 				try {
-					const imported = await this.manager.importAgent(body.source.trim(), { ...(targetId ? { id: targetId } : {}), dryRun, ...(env ? { env } : {}) });
+					let importSource = hasSource ? body.source.trim() : "";
+					let provenanceSource: string | undefined;
+					if (hasZip) {
+						const rawBase64 = body.zipBase64.trim();
+						if (rawBase64.length > Math.ceil((MAX_IMPORT_ZIP_BYTES * 4) / 3) + 1024) {
+							throw new Error(`bundle zip archive exceeds ${Math.round(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MiB limit`);
+						}
+						const zipBuf = Buffer.from(rawBase64, "base64");
+						if (zipBuf.length === 0 || zipBuf.length > MAX_IMPORT_ZIP_BYTES) {
+							throw new Error(`invalid bundle zip archive size`);
+						}
+						if (zipBuf.length < 4 || zipBuf[0] !== 0x50 || zipBuf[1] !== 0x4b) {
+							throw new Error("uploaded file is not a valid ZIP archive");
+						}
+						const rawName = path.basename(typeof body.filename === "string" && body.filename.trim() ? body.filename.trim() : "bundle.zip");
+						const safeBase = rawName.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+/, "") || "bundle.zip";
+						const safeName = safeBase.toLowerCase().endsWith(".zip") ? safeBase : `${safeBase}.zip`;
+						uploadDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-import-upload-"));
+						importSource = path.join(uploadDir, safeName);
+						fs.writeFileSync(importSource, zipBuf, { mode: 0o600 });
+						provenanceSource = safeName;
+					}
+					const imported = await this.manager.importAgent(importSource, {
+						...(targetId ? { id: targetId } : {}),
+						dryRun,
+						...(env ? { env } : {}),
+						...(provenanceSource ? { provenance: { source: provenanceSource } } : {}),
+					});
 					return send(200, {
 						id: imported.id,
 						...(imported.description ? { description: imported.description } : {}),
@@ -1374,10 +1418,18 @@ export class HttpServer {
 						missingEnv: imported.missingEnv,
 						automations: imported.disabledItems,
 						disabledItems: imported.disabledItems,
+						...(imported.warnings?.length ? { warnings: imported.warnings } : {}),
+						...(imported.ignoredComponents?.length ? { ignoredComponents: imported.ignoredComponents } : {}),
 						dryRun: imported.dryRun,
 					});
 				} catch (e) {
 					throw new HttpError(400, errText(e));
+				} finally {
+					if (uploadDir) {
+						try {
+							fs.rmSync(uploadDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+						} catch {}
+					}
 				}
 			}
 			// Export an existing agent as a secret-free Agent Plugins 1.1.0 ZIP archive or folder (or preview when dryRun: true).

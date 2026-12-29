@@ -1378,7 +1378,7 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 					<Badge variant="outline" className="shrink-0 gap-1.5 text-xs font-normal text-muted-foreground">
 						<span className="size-1.5 rounded-full bg-add" aria-hidden="true" />
 						<span>Live</span>
-						<span className="hidden sm:inline">· P2P</span>
+						<span className="hidden sm:inline">· Encrypted</span>
 					</Badge>
 				) : null}
 			</header>
@@ -1429,7 +1429,7 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 								{connDetail ||
 									(state.status === "offline"
 										? "Reconnecting automatically as soon as the host comes back online."
-										: "Establishing an encrypted peer-to-peer connection.")}
+										: "Establishing an end-to-end encrypted connection.")}
 							</EmptyDescription>
 						</EmptyHeader>
 						{state.status === "offline" ? (

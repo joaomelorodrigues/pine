@@ -17,6 +17,7 @@ import { introducedKey } from "./hatch.ts";
 import { DEFAULT_THEME, listThemes } from "./themes.ts";
 import { listViews, viewInForce } from "./views.ts";
 import { editJson } from "./mcp-config.ts";
+import { reminder, remindersKey } from "./reminders.ts";
 import { isInside, realish, skillFolders } from "./security.ts";
 import { SlotBook } from "./slots.ts";
 import { placeOf } from "./snapshots.ts";
@@ -488,7 +489,7 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 	return { lines, warnings, mode, json: (raw) => steps.forEach((s) => s(raw)), instructions, soul, tooling };
 }
 
-/** Keep restart-only timeouts and temporary modes across unrelated edits. */
+/** Keep restart-only timeouts, temporary modes and one-time reminders across unrelated edits. */
 export function reloadAgent(cfg: PineConfig, id: string, current?: AgentConfig, mode?: Mode): AgentConfig {
 	const fresh = loadConfig(cfg.home).agents[id];
 	if (!fresh) throw new Error("the agent was not found after the change");
@@ -496,6 +497,9 @@ export function reloadAgent(cfg: PineConfig, id: string, current?: AgentConfig, 
 	const { bashTimeoutSec, taskTimeoutSec } = current ?? cfg.defaults;
 	Object.assign(fresh, { bashTimeoutSec, taskTimeoutSec });
 	if (current && mode === undefined) Object.assign(fresh, { mode: current.mode, level: current.level, modeSet: current.modeSet });
+	for (const s of current?.schedules ?? []) {
+		if (s.runtime && !fresh.schedules.some((other) => other.name === s.name)) fresh.schedules.push(reminder(s, id));
+	}
 	return fresh;
 }
 
@@ -704,7 +708,7 @@ export function checkAgentId(cfg: PineConfig, id: string, from?: string): void {
 
 /** The prefixes of what pine stores per conversation as "<prefix>:<agent>:<conversation>", and of pinned messages, which are the agent's. */
 const BY_CONVERSATION = ["taint", "keep", "allowed", "folder", "worktree", "nudge", "nudge-dismiss", "todos", "todos-at", "design", "turns", "undone", "prefix", "note", "timedOut", "branch", "visited", "goal", "swarm", "reactions", "title", "name", "model", "thinking", "mode", "chrome", "refgrant", "pinned-messages"];
-const AGENT_KEYS = [introducedKey, (id: string) => `verdict:${id}`, (id: string) => `background:${id}`, (id: string) => `background-picture:${id}`];
+const AGENT_KEYS = [introducedKey, (id: string) => `verdict:${id}`, (id: string) => `background:${id}`, (id: string) => `background-picture:${id}`, remindersKey];
 
 /** The offline CLI has no live slot book. Apply the same eviction rules to the saved one. */
 function forgetSlots(kv: Kv, id: string): void {
@@ -954,7 +958,7 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	} catch (e) {
 		problem = errText(e);
 		// pine goes on with the agent as it was, under its new name and in its new folder, until the configuration is corrected.
-		cfg.agents[to] = { ...agent, id: to, dir: after, workspace: moved(agent.workspace) };
+		cfg.agents[to] = { ...agent, id: to, dir: after, workspace: moved(agent.workspace), schedules: agent.schedules.map((s) => s.runtime ? reminder(s, to) : s) };
 	}
 	return { id: to, routes, addresses, problem };
 }

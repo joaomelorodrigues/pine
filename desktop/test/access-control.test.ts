@@ -6,11 +6,9 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { type AccessControl, type AccessPrefs, type AccessState, type Announcement, createAccessControl, type Host, readAccessPrefs, relayAddress } from "../../src/access/control.ts";
+import { type AccessControl, type AccessPrefs, type AccessState, type Announcement, createAccessControl, type Host, readAccessPrefs } from "../../src/access/control.ts";
 import { OFFICIAL_SERVICE } from "../src/machines.ts";
 import type { AccessHostOptions, Cipher } from "../../src/access/host.ts";
-import { type RelayServer, type RelayTry, tryRelay } from "../../src/access/peer.ts";
-import { silentUdpPort, startTurn, TURN_PASSWORD, TURN_USER } from "./support/turn.ts";
 import { startStandIn } from "./support/stand-in.ts";
 import type { Device } from "../../src/access/store.ts";
 
@@ -34,8 +32,7 @@ const SERVICE = "https://pine.example.workers.dev";
 const daemonLine = JSON.stringify({ base: "http://127.0.0.1:9", token: "t", mode: "attached", started: false, home: "/h" });
 
 /** `waitMs`: how long the stand-in phone waits before it uses a pairing link (its own default otherwise). */
-/** `tryRelay`: a stand-in for the try of a relay; the real one otherwise, with a short wait for a relay that does not answer. */
-function make(more: { prefs?: Partial<AccessPrefs>; cipher?: Cipher | undefined; folder?: string; official?: string; waitMs?: number; nonceMs?: number; tryRelay?: (relay: RelayServer) => Promise<RelayTry> } = {}) {
+function make(more: { prefs?: Partial<AccessPrefs>; cipher?: Cipher | undefined; folder?: string; official?: string; waitMs?: number; nonceMs?: number } = {}) {
 	const folder = more.folder ?? mkdtempSync(path.join(tmpdir(), "pine-access-control-"));
 	folders.push(folder);
 	let prefs: AccessPrefs = { enabled: false, openAtLogin: false, ...more.prefs };
@@ -66,7 +63,6 @@ function make(more: { prefs?: Partial<AccessPrefs>; cipher?: Cipher | undefined;
 			hosts.push(host);
 			return host;
 		},
-		tryRelay: more.tryRelay ?? ((relay) => tryRelay(relay, 800)),
 		announce: (what) => void calls.announced.push(what),
 		nonceMs: more.nonceMs,
 		asked: (request) => void calls.asked.push(request),
@@ -210,7 +206,7 @@ test("access control: a no, or a pairing cancelled, adds nothing and notifies no
 });
 
 async function paired() {
-	const made = make({ tryRelay: stubTry().tryRelay });
+	const made = make();
 	await made.control.set({ enabled: true });
 	await made.control.openPairing();
 	await until("the owner is asked", async () => (await made.control.state()).request !== undefined);
@@ -257,146 +253,10 @@ test("access control: left on, the host starts with the app, and stops with it",
 	assert.equal((await control.state()).status, "off");
 });
 
-// ---- the owner's relay (TURN) server ----------------------------------------------------------
-
-/** What the sealed file holds, opened with the test's cipher. */
-const sealed = (folder: string) => cipher.open(readFileSync(path.join(folder, "access.bin")));
-
-/** A try of a relay that answers at once, and notes what it was handed: no try outlives its test. */
-const stubTry = () => {
-	const tried: RelayServer[] = [];
-	return { tried, tryRelay: async (relay: RelayServer): Promise<RelayTry> => (tried.push(relay), "usable") };
-};
-
-test("access control: a relay's address is turn:, a host and a port, over UDP; nothing else is taken", () => {
-	assert.deepEqual(relayAddress(" turn:relay.example.com:3478 "), { address: "turn:relay.example.com:3478", hostname: "relay.example.com", port: 3478 });
-	assert.deepEqual(relayAddress("turn:relay.example.com:3478?transport=udp"), { address: "turn:relay.example.com:3478?transport=udp", hostname: "relay.example.com", port: 3478 });
-	assert.deepEqual(relayAddress("turn:[2001:db8::1]:3478"), { address: "turn:[2001:db8::1]:3478", hostname: "2001:db8::1", port: 3478 });
-	assert.equal(relayAddress("turn:203.0.113.5").address, "turn:203.0.113.5:3478");
-	// The library pine connects with reaches a relay over UDP only: TCP and TLS are refused with what to write instead.
-	for (const tcp of ["turns:relay.example.com", "turns:relay.example.com:443?transport=tcp", "turns:relay.example.com:5349?transport=udp", "turn:relay.example.com:443?transport=tcp"]) {
-		assert.throws(() => relayAddress(tcp), /turn:relay\.example\.com:3478/, tcp);
-	}
-	for (const bad of ["stun:relay.example.com:3478", "https://relay.example.com", "turn:user:pw@relay.example.com:3478", "turn:relay.example.com:99999", "turn:relay.example.com:3478?transport=sctp", "turn:", "turn:[nothing]:3478", "turn:relay.example.com:3478 extra"]) {
-		assert.throws(() => relayAddress(bad), /turn:host:port/, bad);
-	}
-	assert.deepEqual(readAccessPrefs({ relay: { address: "turn:relay.example.com:3478", username: "me", password: "never read" } }).relay, { address: "turn:relay.example.com:3478", username: "me" });
-	assert.equal(readAccessPrefs({ relay: { address: "file:///etc/passwd", username: "me" } }).relay, undefined);
-});
-
-test("access control: a relay is kept with its address and user name in the preferences and its password in the sealed file only; the page is told a password is set, never the password", async () => {
-	const turn = await startTurn();
-	try {
-		const { control, folder, prefs, calls } = make({ prefs: { enabled: true } });
-		await control.start();
-		const state = await control.set({ relay: { address: `turn:127.0.0.1:${turn.port}`, username: TURN_USER, password: TURN_PASSWORD } });
-		assert.deepEqual(prefs().relay, { address: `turn:127.0.0.1:${turn.port}`, username: TURN_USER });
-		assert.ok(!JSON.stringify(prefs()).includes(TURN_PASSWORD), "the password is not in the preferences");
-		assert.equal(JSON.parse(sealed(folder)).relayPassword, TURN_PASSWORD, "the password is in the sealed file");
-		assert.ok(!readFileSync(path.join(folder, "access.bin")).includes(TURN_PASSWORD), "and not in the clear");
-		assert.deepEqual(state.relay && { address: state.relay.address, username: state.relay.username, password: state.relay.password }, { address: `turn:127.0.0.1:${turn.port}`, username: TURN_USER, password: true });
-		assert.equal(state.relay?.check?.result, "trying");
-		// The host was started again with the relay, and its password from its own store, not from the options.
-		assert.equal(calls.starts, 2);
-		assert.deepEqual(calls.hostOptions[1].relay, { hostname: "127.0.0.1", port: turn.port, username: TURN_USER });
-		assert.ok(!JSON.stringify(calls.hostOptions[1].relay).includes(TURN_PASSWORD));
-		await until("the try is done", async () => (await control.state()).relay?.check?.result !== "trying");
-		const tried = await control.state();
-		assert.equal(tried.relay?.check?.result, "usable");
-		assert.equal(tried.relay?.check?.why, undefined, "a relay that works has no reason for a failure");
-		for (const told of [...calls.changes, tried, state]) assert.ok(!JSON.stringify(told).includes(TURN_PASSWORD), "no state the page reads has the password");
-		// Saved again with an empty password: the kept one stays.
-		await control.set({ relay: { address: `turn:127.0.0.1:${turn.port}`, username: TURN_USER, password: "" } });
-		assert.equal(JSON.parse(sealed(folder)).relayPassword, TURN_PASSWORD);
-		assert.equal((await control.state()).relay?.password, true);
-		await until("the second try is done", async () => (await control.state()).relay?.check?.result !== "trying");
-	} finally {
-		await turn.close();
-	}
-});
-
-test("access control: saving the relay's fields empty removes the relay and its password", async () => {
-	const { control, folder, prefs } = make({ tryRelay: stubTry().tryRelay });
-	await control.set({ relay: { address: "turn:127.0.0.1:9", username: "me", password: "secret-of-the-relay" } });
-	assert.equal(JSON.parse(sealed(folder)).relayPassword, "secret-of-the-relay");
-	const state = await control.set({ relay: { address: "", username: "", password: "" } });
-	assert.equal(prefs().relay, undefined);
-	assert.equal(state.relay, undefined);
-	assert.equal(JSON.parse(sealed(folder)).relayPassword, undefined, "the password is gone from the file");
-	assert.ok(JSON.parse(sealed(folder)).hostKey, "the host key is kept");
-});
-
-test("access control: the try says why a relay cannot be used, and the relay is kept all the same", async () => {
-	const turn = await startTurn();
-	const silent = await silentUdpPort();
-	try {
-		const { control, prefs } = make();
-		const result = async (address: string, password: string) => {
-			await control.set({ relay: { address, username: TURN_USER, password } });
-			await until("the try is done", async () => (await control.state()).relay?.check?.result !== "trying");
-			return (await control.state()).relay!.check!;
-		};
-		// Why, as a word for a program (`why`); the sentence beside it is the owner's to read.
-		const refused = await result(`turn:127.0.0.1:${turn.port}`, "not-the-password");
-		assert.deepEqual({ result: refused.result, why: refused.why }, { result: "failed", why: "refused" });
-		assert.ok(refused.message && !refused.message.includes("not-the-password") && !refused.message.includes(TURN_USER), "said in a sentence that repeats neither the user name nor the password");
-		assert.equal(prefs().relay?.address, `turn:127.0.0.1:${turn.port}`, "kept");
-		const quiet = await result(`turn:127.0.0.1:${silent.port}`, TURN_PASSWORD);
-		assert.deepEqual({ result: quiet.result, why: quiet.why }, { result: "failed", why: "silent" });
-		assert.equal(prefs().relay?.address, `turn:127.0.0.1:${silent.port}`, "kept");
-		const nowhere = await result("turn:relay.example.invalid:3478", TURN_PASSWORD);
-		assert.deepEqual({ result: nowhere.result, why: nowhere.why }, { result: "failed", why: "unknown" });
-	} finally {
-		await silent.close();
-		await turn.close();
-	}
-});
-
-test("access control: a relay whose address or user name changed, saved without a password, is not given the password of the one before", async () => {
-	const stub = stubTry();
-	const { control, folder } = make({ tryRelay: stub.tryRelay });
-	const password = async () => JSON.parse(sealed(folder)).relayPassword;
-	await control.set({ relay: { address: "turn:relay-a.example:3478", username: "me", password: "password-of-a" } });
-	// The same relay saved again without a password keeps its password.
-	await control.set({ relay: { address: "turn:relay-a.example:3478", username: "me", password: "" } });
-	assert.equal(await password(), "password-of-a");
-	for (const relay of [{ address: "turn:relay-b.example:3478", username: "me" }, { address: "turn:relay-a.example:3479", username: "me" }, { address: "turn:relay-a.example:3478", username: "someone-else" }]) {
-		await control.set({ relay: { address: "turn:relay-a.example:3478", username: "me", password: "password-of-a" } });
-		const state = await control.set({ relay: { ...relay, password: "" } });
-		assert.equal(await password(), undefined, `forgotten for ${JSON.stringify(relay)}`);
-		assert.equal(state.relay?.password, false, "the page is told no password is kept");
-		await until("the try is done", async () => (await control.state()).relay?.check?.result !== "trying");
-		assert.equal(stub.tried.at(-1)?.password, "", "the try was not handed the password of the one before");
-	}
-});
-
-test("access control: an address that is not a relay's is refused and nothing is written", async () => {
-	const { control, folder, prefs, calls } = make({ prefs: { enabled: true } });
-	await control.start();
-	await assert.rejects(control.set({ relay: { address: "https://relay.example.com", username: "me", password: "pw" } }), /turn:host:port/);
-	assert.equal(prefs().relay, undefined);
-	assert.equal(JSON.parse(sealed(folder)).relayPassword, undefined);
-	assert.equal(calls.starts, 1, "the host was not restarted");
-});
-
-test("access control: changing the relay starts the host again with it, and unpairs nobody; off and on again, the host has it still", async () => {
-	const { control, calls } = await paired();
-	const before = (await control.state()).devices;
-	await control.set({ relay: { address: "turn:relay.example.invalid:3478", username: "me", password: "pw" } });
-	assert.equal(calls.starts, 2);
-	assert.equal(calls.hostOptions[1].relay?.port, 3478);
-	assert.deepEqual((await control.state()).devices.map((d) => d.id), before.map((d) => d.id));
-	await control.set({ enabled: false });
-	await control.set({ enabled: true });
-	assert.equal(calls.starts, 3);
-	assert.equal(calls.hostOptions[2].relay?.hostname, "relay.example.invalid");
-	assert.equal((await control.state()).devices.length, 1);
-});
-
-test("access control: where the keychain cannot be used, no relay is kept", async () => {
-	const { control, prefs } = make({ cipher: undefined });
-	await assert.rejects(control.set({ relay: { address: "turn:relay.example.com:3478", username: "me", password: "pw" } }), /keychain/);
-	assert.equal(prefs().relay, undefined);
+test("access control: legacy TURN relay fields in preferences on disk are silently ignored", () => {
+	const parsed = readAccessPrefs({ enabled: true, relay: { address: "turn:relay.example.com:3478", username: "me" } });
+	assert.equal(parsed.enabled, true);
+	assert.equal("relay" in parsed, false);
 });
 
 test("access control: visible on this network by default while browser access is on; the announcement carries the machine id and the service, and goes when visibility or access is turned off", async () => {

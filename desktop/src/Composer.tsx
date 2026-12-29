@@ -861,6 +861,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		area.current?.focus();
 	};
 	const unstash = (id: number) => {
+		endVoice(true);
 		tab.unstash(id);
 		recall.current = -1;
 		close();
