@@ -8,7 +8,7 @@
 import { type ToolCallsMode, transcriptItems } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo } from "./api.ts";
+import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type MemoryUpdate, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type BrowserAudioMap, type BrowserRoomAudio, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
@@ -238,6 +238,7 @@ export type Item = Base &
 		| { t: "goal"; goal: GoalInfo; full?: boolean }
 		| { t: "swarm"; swarm: SwarmInfo; full?: boolean }
 		| { t: "btw"; btwId: string; question: string; text: string; live: boolean; model?: string; error?: string; at: number }
+		| { t: "memory"; task: number; agent: string; update: MemoryUpdate }
 		| { t: "divider"; text: string }
 	);
 
@@ -290,7 +291,7 @@ export const chipMention = (label: string): string => {
 	return clean ? attachmentMention(clean) : "";
 };
 
-export type { Bookmark, DesignTouch, QuoteSource, SentDesignChip, SentQuote, SentReference };
+export type { Bookmark, DesignTouch, MemoryUpdate, QuoteSource, SentDesignChip, SentQuote, SentReference };
 
 export interface ReferenceCandidate {
 	agent: string;
@@ -703,6 +704,8 @@ export class Tab extends Model {
 	designFocus?: { workspace?: string; scope?: DesignScope; file?: string; kind?: DesignTouch["kind"]; nodeId?: string; selector?: string; lines?: { start: number; end: number }; seq: number };
 	/** Live `DesignTouch[]` recorded per running task before its final answer settles. */
 	designTouchesByTask = new Map<number, DesignTouch[]>();
+	/** Live `MemoryUpdate` recorded per running task before its final answer settles. */
+	memoryUpdatesByTask = new Map<number, MemoryUpdate>();
 	/** Incremented only when the agent itself updates design state (never on owner selection/pin clicks). */
 	designAgentTick = 0;
 	stashes: Stash[] = [];
@@ -905,7 +908,7 @@ export class Tab extends Model {
 
 	clear(): void {
 		this.items = [];
-		for (const live of [this.roots, this.ownerTurns, this.steeredOwnerReplies, this.settledQuestions, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals, this.designTouchesByTask]) live.clear();
+		for (const live of [this.roots, this.ownerTurns, this.steeredOwnerReplies, this.settledQuestions, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals, this.designTouchesByTask, this.memoryUpdatesByTask]) live.clear();
 		this.awaiting = [];
 		this.work = this.said = this.lastThought = this.steps = this.folded = this.questionDraft = this.suggestedReply = undefined;
 		this.thinking = false;
@@ -1387,6 +1390,8 @@ export class Store extends Model {
 	codeView: CodeView = "files";
 	/** Whether the Design canvas fills the entire window (ephemeral, never persisted). */
 	designFullscreen = false;
+	/** Monotonic focus request so AgentView jumps straight to a specific instruction file tab (e.g. `MEMORY.md`). */
+	agentFileFocus?: { key: "instructions" | "soul" | "tooling" | "memory" | "rules"; seq: number };
 	/** Last selected Changes range, restored when returning to Changes; defaults to Since base (Uncommitted outside a worktree). */
 	lastChangesRange: ChangesRange = "base";
 	/** Open file path in the Files view per conversation key ("agent:session") or "home" for the Files tab. */
@@ -7773,6 +7778,30 @@ export class Store extends Model {
 		if (!this.shown("code")) this.open("code");
 	}
 
+	/** Opens the side panel on the Agent tab focused on `MEMORY.md`. */
+	openAgentMemory(): void {
+		if (!this.codeTab) return;
+		this.agentFileFocus = { key: "memory", seq: (this.agentFileFocus?.seq ?? 0) + 1 };
+		this.setCodeView("agent");
+		if (!this.shown("code")) this.open("code");
+		else this.touch();
+	}
+
+	/** Applies an owner edit, undo, or restore on an inline `MEMORY.md` update card. */
+	async mutateMemoryUpdate(tab: Tab, item: Of<"memory">, action: "edit" | "revert" | "restore", text?: string): Promise<string | undefined> {
+		try {
+			const res = await api.updateMemory(tab.agent, item.task, action, text);
+			item.update = res.memoryUpdate;
+			item.v++;
+			tab.touch();
+			this.diskTick++;
+			this.touch();
+			return undefined;
+		} catch (e) {
+			return e instanceof Error ? e.message : String(e);
+		}
+	}
+
 	/** Toggles the side panel on the Participants tab. */
 	toggleParticipants(): void {
 		if (!this.codeTab) return;
@@ -8904,15 +8933,20 @@ export class Store extends Model {
 		if (t.status === "done") {
 			tab.suggestedReply = typeof t.meta?.suggestedReply === "string" && t.meta.suggestedReply ? t.meta.suggestedReply : undefined;
 			const toolImages = (t.meta?.toolImages ?? []).map((id, i) => ({ name: `generated image ${i + 1}`, url: media.tool(id, tab.peerName) }));
-			// NO_REPLY: the agent had nothing to say, which is shown as nothing (unless it produced tool images).
-			if (silent(t.result) && toolImages.length === 0) return;
+			// NO_REPLY: the agent had nothing to say, which is shown as nothing (unless it produced tool images or a memory update).
+			if (silent(t.result) && toolImages.length === 0) {
+				if (t.meta?.memoryUpdate) tab.add({ t: "memory", task: t.id, agent: t.agent, update: t.meta.memoryUpdate });
+				return;
+			}
 			if (t.result && !silent(t.result)) tab.lastAnswer = t.result;
 			const answerText = silent(t.result) ? "" : t.result || (toolImages.length ? "" : "(no answer)");
 			tab.add({ t: "answer", task: t.id, agent: t.meta?.responder?.name ?? t.agent, text: answerText, live: false, ...(t.meta?.responder ? { responder: t.meta.responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(t.meta?.designTouches?.length ? { designTouches: t.meta.designTouches } : {}), at: t.finished ?? t.created });
+			if (t.meta?.memoryUpdate) tab.add({ t: "memory", task: t.id, agent: t.agent, update: t.meta.memoryUpdate });
 		} else {
 			tab.suggestedReply = undefined;
 			if (t.status === "cancelled") tab.note("Stopped", "muted");
 			else if (t.status === "failed") this.failed(tab, t.error);
+			if (t.meta?.memoryUpdate) tab.add({ t: "memory", task: t.id, agent: t.agent, update: t.meta.memoryUpdate });
 		}
 	}
 
@@ -14526,6 +14560,19 @@ export class Store extends Model {
 			}
 			return;
 		}
+		if (kind === "memory_update" && typeof p.agent === "string" && typeof p.session === "string") {
+			if (Number(p.depth ?? 0) > 0) return;
+			const taskId = typeof p.task === "number" ? p.task : Number(p.task);
+			if (!Number.isFinite(taskId)) return;
+			const update = (p.memoryUpdate as MemoryUpdate | null | undefined) ?? null;
+			for (const tab of this.tabs) {
+				if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session || !allow(tab)) continue;
+				this.applyMemoryUpdate(tab, taskId, p.agent, update, false);
+			}
+			this.diskTick++;
+			this.dirty.add(this);
+			return;
+		}
 		if (kind === "join_event" && typeof p.agent === "string" && typeof p.session === "string" && p.joinEvent) {
 			const at = Number(e.ts) || Date.now();
 			const jp = p.joinEvent as ChatParticipantMeta;
@@ -15029,6 +15076,32 @@ export class Store extends Model {
 		if (speed.read || speed.write) tab.speed = speed;
 	}
 
+	/** Syncs a task's `MEMORY.md` update into its inline card (or buffers it until the turn settles). */
+	private applyMemoryUpdate(tab: Tab, task: number, agent: string, update: MemoryUpdate | null | undefined, settle = false): void {
+		const existing = tab.items.findLast((it): it is Of<"memory"> => it.t === "memory" && it.task === task);
+		if (!update) {
+			tab.memoryUpdatesByTask.delete(task);
+			if (existing) {
+				tab.remove(existing);
+				this.dirty.add(tab);
+			}
+			return;
+		}
+		if (existing) {
+			existing.update = update;
+			existing.v++;
+			this.dirty.add(tab);
+			return;
+		}
+		if (settle) {
+			tab.memoryUpdatesByTask.delete(task);
+			tab.add({ t: "memory", task, agent, update });
+			this.dirty.add(tab);
+		} else {
+			tab.memoryUpdatesByTask.set(task, update);
+		}
+	}
+
 	/** Replay one buffered event from `GET /agents/<id>/live` into a tab catching up mid-turn. */
 	private replayLive(tab: Tab, e: PineEvent, beforeBySteer?: Map<number, string>): void {
 		const p = (e.payload ?? {}) as any;
@@ -15165,6 +15238,11 @@ export class Store extends Model {
 					ans.designTouches = touches;
 					ans.v++;
 				}
+				break;
+			}
+			case "memory_update": {
+				if (depth > 0) break;
+				this.applyMemoryUpdate(tab, Number(p.task), p.agent ?? tab.agent, (p.memoryUpdate as MemoryUpdate | null | undefined) ?? null, false);
 				break;
 			}
 			case "delta": {
@@ -15425,17 +15503,24 @@ export class Store extends Model {
 						tab.add({ t: "answer", task: p.task, agent: responder?.name ?? p.agent ?? tab.agent, text: hasText ? p.text : "", live: false, ...(responder ? { responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(touches?.length ? { designTouches: touches } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
 						if (!replay && depth === 0 && hasText) this.readAloudHooks?.onDelta(tab, p.task, p.text);
 					}
+					const memoryUpdate = (p.memoryUpdate as MemoryUpdate | undefined) ?? tab.memoryUpdatesByTask.get(p.task);
+					if (memoryUpdate) this.applyMemoryUpdate(tab, p.task, p.agent ?? tab.agent, memoryUpdate, true);
 					if (!tab.busy) tab.suggestedReply = typeof p.suggestedReply === "string" && p.suggestedReply ? p.suggestedReply : undefined;
 				} else if (p.status === "cancelled") {
 					tab.designTouchesByTask.delete(p.task);
 					if (!tab.busy) tab.suggestedReply = undefined;
 					tab.note("Stopped");
+					const memoryUpdate = (p.memoryUpdate as MemoryUpdate | undefined) ?? tab.memoryUpdatesByTask.get(p.task);
+					if (memoryUpdate) this.applyMemoryUpdate(tab, p.task, p.agent ?? tab.agent, memoryUpdate, true);
 				} else if (p.status === "failed") {
 					tab.designTouchesByTask.delete(p.task);
 					if (!tab.busy) tab.suggestedReply = undefined;
 					this.failed(tab, p.error);
+					const memoryUpdate = (p.memoryUpdate as MemoryUpdate | undefined) ?? tab.memoryUpdatesByTask.get(p.task);
+					if (memoryUpdate) this.applyMemoryUpdate(tab, p.task, p.agent ?? tab.agent, memoryUpdate, true);
 				} else {
 					tab.designTouchesByTask.delete(p.task);
+					tab.memoryUpdatesByTask.delete(p.task);
 					if (!tab.busy) tab.suggestedReply = undefined;
 					tab.note(`${p.status}${p.error && p.error !== p.status ? `: ${p.error}` : ""}`, "bad");
 				}

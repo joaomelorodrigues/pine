@@ -4,6 +4,9 @@ import type { DesignTouch, SentDesignChip } from "./design.ts";
 import type { ChatParticipantMeta } from "./live-links.ts";
 import type { SentQuote } from "./quotes.ts";
 import type { SentReference } from "./references.ts";
+import type { MemoryUpdate } from "./memory-diff.ts";
+
+export type { MemoryUpdate };
 /** Where a handler's answer should go: an event on `topic` whose payload is `payload` plus `text`. */
 export interface ReplyTarget {
 	topic: string;
@@ -99,6 +102,8 @@ export interface TaskMeta {
 	references?: SentReference[];
 	designChips?: SentDesignChip[];
 	designTouches?: DesignTouch[];
+	/** Persistent diff of `MEMORY.md` modified during this owner turn (never forwarded to guests/peers). */
+	memoryUpdate?: MemoryUpdate;
 	/**
 	 * What a UI shows of the message instead of `prompt`: with `quotes`, what was typed after them; without,
 	 * the owner's own words where pine wrote its own around them (the first message of a goal or a swarm),

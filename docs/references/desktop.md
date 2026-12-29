@@ -241,6 +241,11 @@ filters persist per window separately for All agents and each single agent):
 - **Quotes & bookmarks**: Select text in an answer for **Quote** (adds badge above composer; click
   to jump), **Reply** (inline per-quote reply), or **Bookmark** (private saved list; survives
   renames and carries to branches).
+- **Inline memory updates**: Whenever an agent updates its `MEMORY.md` during an owner turn, an
+  inline diff card appears below the turn in the conversation (outside folded work). Use **Edit**
+  to modify the updated snippet inline (`⌘↩`/`Ctrl+↩` to save, `Esc` to cancel, or **Full file** to
+  open `MEMORY.md` in the Agent panel), or **Undo** to revert the change (switching to a compact
+  marker with **Restore**). Memory update cards are owner-only and never shared with guests or peers.
 - **Conversation references & deep links**: Attach up to 10 other conversations as chips above the
   composer via sidebar right-click (**Copy Reference**, **Reference Here**, or multi-select
   **Reference N Here**), dragging a sidebar conversation or open chat tab onto the composer,
@@ -363,7 +368,7 @@ agent steps show at the top. Tabs appear in this order:
 | `Terminal` | Local login shell (`$SHELL`, PowerShell on Windows) in the folder. Hidden on remote pines. |
 | `Browser` | Conversation's embedded browser (`⇧⌘B`; "The browser"). |
 | `Design` | Multi-frame HTML/image design canvas (`⇧⌘U`; [design.md](design.md)). |
-| `Agent` | Editable purpose, model, reasoning, mode; delegates, skills, MCP servers, sources, schedules, routes, inline instruction editors (`MEMORY.md` read-only), and **Manage** links to Settings. |
+| `Agent` | Editable purpose, model, reasoning, mode; delegates, skills, MCP servers, sources, schedules, routes, inline instruction editors (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`), and **Manage** links to Settings. |
 | `Running` | Conditional (shown while background commands run or `/code running`): port links, tail output, Stop. |
 | `Board` | Conditional (shown when a board exists or `/code board`): tasks by state, inline answers for blocked tasks, Take back / Reopen / Done / Remove, notes, add task, Clear ([boards.md](boards.md)). |
 
@@ -442,7 +447,7 @@ The daemon validates and saves changes. Settings that need a restart are marked 
 | Group | Page | What you configure |
 |---|---|---|
 | Core | `Models` | **Providers**: missing-model alerts, browser OAuth subscriptions, API keys, Hide/Show per provider (`providers.hidden`), **More options** to replace a key or sign out, collapsible local model servers (auto-detects Ping including offline `~/.ping` models, Pinecone, llama.cpp, Ollama, and LM Studio in **Connect a server**; per-server **Refresh** and **More options** → **Remove server**; per-model concurrency `limits.models`). Change **Default model** (`defaults.model`) at the bottom of this tab. **Coding agents (ACP)**: install, sign in to, refresh or remove Agent Client Protocol CLIs ([acp.md](acp.md)). **Decision models**: typed-question models for routes. |
-| Core | `Agents` | Shared home instructions (`AGENTS.md`, `TOOLS.md`, `USER.md`) and per-agent pages with tabs: **Overview** (avatar/initials, name, model/reasoning, scroll behavior, `subagents.wait`, `standardSkills`, per-agent notifications, workspace & `designs/` path/clear), **Instructions** (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, read-only `MEMORY.md`), **Permissions** (mode, shell net, built-ins, delegates, route `listen` list, extra folders), **Capabilities** (skills + writable skill folders, MCP, sources, schedules, routes), and **Cleanup** (per-agent overrides). |
+| Core | `Agents` | Shared home instructions (`AGENTS.md`, `TOOLS.md`, `USER.md`) and per-agent pages with tabs: **Overview** (avatar/initials, name, model/reasoning, scroll behavior, `subagents.wait`, `standardSkills`, per-agent notifications, workspace & `designs/` path/clear), **Instructions** (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`), **Permissions** (mode, shell net, built-ins, delegates, route `listen` list, extra folders), **Capabilities** (skills + writable skill folders, MCP, sources, schedules, routes), and **Cleanup** (per-agent overrides). |
 | Capabilities | `Tools & Web` | **Web search** (`defaults.search`, Brave/Keenable API keys validated on save), **Browser** (`defaults.browser`, browser install, Chrome/Brave/Edge extension), and shared **MCP servers** (+ **Agents' own** links). |
 | Capabilities | `Skills` | **Standard skills** (`defaults.standardSkills` for `~/.agents/skills` and project `.agents/skills` / `.claude/skills`), shared skills (create/edit/delete), and **Agents' own** links. |
 | Capabilities | `Extensions` | Installed extensions (check updates, install from npm/git/path, remove) and **In pi** migration list ([extensions.md](extensions.md)). |

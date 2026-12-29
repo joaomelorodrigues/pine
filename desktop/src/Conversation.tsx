@@ -52,6 +52,7 @@ import { SwirlMarker } from "@/components/swirl-marker";
 import { ConversationChip } from "@/components/conversation-chip";
 import { DesignChip, designTouchChipProps, sentDesignChipProps } from "@/components/design-chip";
 import { DesignPreviewSlot, isDesignFrameTouch, selectLatestDesignPreview } from "@/components/design-preview";
+import { MemoryUpdateCard } from "@/components/memory-update-card";
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
 import { ConversationShareControl } from "@/components/share-popover";
@@ -1686,6 +1687,16 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 		}
 		case "btw":
 			return <BtwCard item={item} tab={tab} />;
+		case "memory":
+			return (
+				<MemoryUpdateCard
+					update={item.update}
+					onEdit={(nextText) => store.mutateMemoryUpdate(tab, item, "edit", nextText)}
+					onRevert={() => store.mutateMemoryUpdate(tab, item, "revert")}
+					onRestore={() => store.mutateMemoryUpdate(tab, item, "restore")}
+					onOpenFull={tab.kind === "chat" ? () => store.openAgentMemory() : undefined}
+				/>
+			);
 		case "divider":
 			return (
 				<Marker variant="separator">

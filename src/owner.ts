@@ -929,6 +929,19 @@ export class OwnerApi {
 			return { code: done.code, out: done.out };
 		}
 
+		if (parts[0] === "agents" && parts[2] === "memory" && parts[3] === "update" && parts.length === 4) {
+			this.agent(parts[1]);
+			const taskId = Number(body.task);
+			if (!Number.isInteger(taskId) || taskId <= 0) throw new Refusal(400, "task required: positive task id");
+			const action = String(body.action ?? "");
+			if (action !== "edit" && action !== "revert" && action !== "restore") throw new Refusal(400, 'action must be "edit", "revert", or "restore"');
+			if (action === "edit") {
+				if (typeof body.text !== "string") throw new Refusal(400, "text required when action is edit");
+				if (body.text.length > MAX_TEXT) throw new Refusal(400, `that is too long for MEMORY.md (${body.text.length} characters, at most ${MAX_TEXT})`);
+			}
+			return manager.mutateMemoryUpdate(parts[1], taskId, { action, text: typeof body.text === "string" ? body.text : undefined });
+		}
+
 		if (parts[0] === "agents" && parts[2] === "view" && (parts[3] === "write" || parts[3] === "files")) {
 			this.agent(parts[1]);
 			const root = manager.viewRoot(parts[1], str(body.session) ?? "main", str(body.folder));

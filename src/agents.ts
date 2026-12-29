@@ -40,6 +40,7 @@ import { type CatalogInstallResult, installFromCatalog, type InstallFromCatalogO
 import type { Router } from "./router.ts";
 import { fitQuotes, type SentQuote, shortQuotes, withQuotes } from "./quotes.ts";
 import { conversationLink, formatReferencesNote, isUntrustedSession, readReferences, type SentReference } from "./references.ts";
+import { applyMemoryEdit, buildMemoryUpdate, restoreMemoryUpdate, revertMemoryUpdate } from "./memory-diff.ts";
 import { Refusal } from "./owner.ts";
 import {
 	designFrameKind,
@@ -7968,6 +7969,24 @@ export class AgentManager {
 			/** The addresses of browser_navigate calls that have not ended, by call. */
 			const going = new Map<string, unknown>();
 			const designWrites = new Map<string, { target: { workspace: string; rel: string; exists: boolean }; scope: DesignScope; root: string; args: any; tool: string }>();
+			const memoryPath = path.join(agent.workspace, "MEMORY.md");
+			const trackMemory = live.trust === "owner" && !live.leaf && !live.guestShare && !isA2ASession(live.key);
+			const memoryCalls = new Set<string>();
+			let memoryBefore: string | undefined;
+			const targetsMemory = (toolName: string, args: any): boolean => {
+				if (!trackMemory) return false;
+				const base = toolName.replace(/^mcp_pine_/, "");
+				if ((base === "write" || base === "edit") && typeof args?.path === "string") {
+					const baseDir = live!.folder ?? agent.workspace;
+					const given = tilde(args.path);
+					const resolved = realish(path.isAbsolute(given) ? given : path.resolve(baseDir, given));
+					return resolved === realish(memoryPath);
+				}
+				if (base === "bash" && typeof args?.command === "string") {
+					return /\bMEMORY\.md\b/i.test(args.command);
+				}
+				return false;
+			};
 			/**
 			 * Semantic progress watchdog for HTTP model streams: undici's bodyTimeout resets on raw
 			 * TCP bytes (including SSE `ping` and `: keepalive` comments that pi-ai discards), so a
@@ -8161,6 +8180,10 @@ export class AgentManager {
 							if (agentTarget) designWrites.set(String(e.toolCallId), { target: agentTarget, scope: "agent", root: agentRoot, args: e.args, tool: e.toolName });
 						}
 					}
+					if (targetsMemory(String(e.toolName), e.args)) {
+						if (memoryBefore === undefined) memoryBefore = ownText(this.readInstructionFile(agent, undefined, memoryPath) ?? "");
+						memoryCalls.add(String(e.toolCallId));
+					}
 					// A question is said when it was asked, not when the model began the call (which may never run: its
 					// arguments cut off, or refused): its start goes out with its end, below, carrying what was asked.
 					if (e.toolName !== "question") this.publishLive(task, `agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "start", tool: e.toolName, subject: truncate(toolSubject(e.toolName, e.args), 300) }, live_);
@@ -8216,6 +8239,17 @@ export class AgentManager {
 								...(isShared && ws && ws.frames.length > 1 ? { detail: `${ws.frames.length} frames` } : {}),
 								at: Date.now(),
 							});
+						} catch {
+							// Best-effort UI enrichment; never fail tool handling.
+						}
+					}
+					const wasMemoryCall = memoryCalls.delete(String(e.toolCallId));
+					if (wasMemoryCall && !e.isError && memoryBefore !== undefined) {
+						try {
+							const after = ownText(this.readInstructionFile(agent, undefined, memoryPath) ?? "");
+							const update = buildMemoryUpdate(memoryBefore, after);
+							task.meta.memoryUpdate = update;
+							this.publishLive(task, `agent/${agent.id}/memory_update`, { ...ids, memoryUpdate: update ?? null }, live_);
 						} catch {
 							// Best-effort UI enrichment; never fail tool handling.
 						}
@@ -8868,7 +8902,7 @@ export class AgentManager {
 		}
 		this.log.info(`task #${task.id} ${task.agent}/${task.session} ${status}${error ? `: ${error}` : ""}${stats ? ` (${stats.ms} ms, ${stats.turns} turns, ${stats.tools.length} tool calls, ${stats.input} tokens read${stats.cached ? ` + ${stats.cached} from cache` : ""}${speedText(speedOf(stats.timing)) ? `, ${speedText(speedOf(stats.timing))}` : ""})` : ""}`);
 		this.liveTurns.delete(task.id);
-		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}), ...(task.meta.designTouches?.length ? { designTouches: task.meta.designTouches } : {}) }, { source, cause, hop: true });
+		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}), ...(task.meta.designTouches?.length ? { designTouches: task.meta.designTouches } : {}), ...(task.meta.memoryUpdate ? { memoryUpdate: task.meta.memoryUpdate } : {}) }, { source, cause, hop: true });
 		if (task.depth > 0) this.recordLive(task, ev);
 		if (task.reply && status !== "cancelled" && !(status === "done" && silent(text))) {
 			const body = status === "done" ? text || "(no answer)" : `${task.agent} could not finish: ${error ?? status}`;
@@ -11691,6 +11725,36 @@ export class AgentManager {
 		task.meta.designTouches = next;
 		const ids = { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth };
 		this.publishLive(task, `agent/${task.agent}/design_touch`, { ...ids, touches: next }, { persist: false, source: `agent:${task.agent}` });
+	}
+
+	/** Owner-only inline edit, undo, or restore of a turn's recorded `MEMORY.md` update. */
+	mutateMemoryUpdate(agentId: string, taskId: number, op: { action: "edit" | "revert" | "restore"; text?: string }): { memoryUpdate: NonNullable<Task["meta"]["memoryUpdate"]> } {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) throw new Refusal(404, `unknown agent "${agentId}"`);
+		const task = this.tasks.get(taskId);
+		if (!task || task.agent !== agentId) throw new Refusal(404, `task #${taskId} was not found for agent "${agentId}"`);
+		const currentUpdate = task.meta.memoryUpdate;
+		if (!currentUpdate) throw new Refusal(404, `task #${taskId} has no recorded memory update`);
+
+		const memoryPath = path.join(agent.workspace, "MEMORY.md");
+		const currentText = ownText(this.readInstructionFile(agent, undefined, memoryPath) ?? "");
+		const res =
+			op.action === "edit"
+				? applyMemoryEdit(currentText, currentUpdate, op.text ?? "")
+				: op.action === "revert"
+					? revertMemoryUpdate(currentText, currentUpdate)
+					: restoreMemoryUpdate(currentText, currentUpdate);
+		if (!res.ok) throw new Refusal(409, res.error);
+
+		// Replace atomically without following symlinks (same pattern as applyAgentChange).
+		fs.rmSync(memoryPath, { force: true });
+		fs.writeFileSync(memoryPath, res.nextText, { mode: 0o600, flag: "wx" });
+
+		const nextMeta = { ...task.meta, memoryUpdate: res.nextUpdate };
+		this.tasks.update(task.id, { meta: nextMeta });
+		const ids = { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth };
+		this.bus.publish(`agent/${agent.id}/memory_update`, { ...ids, memoryUpdate: res.nextUpdate }, { persist: false, source: "pine" });
+		return { memoryUpdate: res.nextUpdate };
 	}
 
 	/** Updates a conversation's Design pane state and notifies UIs on `pine/design`. */

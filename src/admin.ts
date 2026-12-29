@@ -55,6 +55,8 @@ export interface AgentChange {
 	soul?: string;
 	/** The whole new text of its TOOLS.md: its own defaults and preferences for its tools. Empty takes them back. */
 	tooling?: string;
+	/** The whole new text of its MEMORY.md: notes remembered across conversations. Empty clears it. */
+	memory?: string;
 	/** "default" goes back to pine's default model. */
 	model?: string;
 	thinking?: string;
@@ -129,7 +131,7 @@ const folder = (given: string) => {
  * Check a change to an agent and say what it does, line by line, with what makes it wider.
  * Nothing is written. Throws with what is wrong and how it would be right.
  */
-export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: AgentChange, models: string[]): { lines: string[]; warnings: string[]; mode?: Mode; json: (raw: any) => void; instructions?: string; soul?: string; tooling?: string } {
+export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: AgentChange, models: string[]): { lines: string[]; warnings: string[]; mode?: Mode; json: (raw: any) => void; instructions?: string; soul?: string; tooling?: string; memory?: string } {
 	const lines: string[] = [];
 	const warnings: string[] = [];
 	const steps: Array<(raw: any) => void> = [];
@@ -443,8 +445,10 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 	// Its own tooling can be empty: then only what holds for all agents holds for it.
 	const tooling = change.tooling?.trim();
 	if (tooling !== undefined) lines.push(tooling ? `the agent's own defaults and preferences for tools (the agent's TOOLS.md) replaced by:\n${tooling.length > 1200 ? `${tooling.slice(0, 1200)}...` : tooling}` : "the agent's own defaults and preferences for tools (the agent's TOOLS.md) taken back: the file is emptied");
-	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, initials, scroll, notify, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget, listen, context, standardSkills, subagentWait, cleanup");
-	return { lines, warnings, mode, json: (raw) => steps.forEach((s) => s(raw)), instructions, soul, tooling };
+	const memory = change.memory?.trim();
+	if (change.memory !== undefined) lines.push(memory ? `memory (the agent's MEMORY.md) replaced by:\n${memory.length > 1200 ? `${memory.slice(0, 1200)}...` : memory}` : "memory (the agent's MEMORY.md) cleared: the file is emptied");
+	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, initials, scroll, notify, instructions, soul, tooling, memory, model, thinking, mode, tools, delegates, network, read, write, forget, listen, context, standardSkills, subagentWait, cleanup");
+	return { lines, warnings, mode, json: (raw) => steps.forEach((s) => s(raw)), instructions, soul, tooling, memory };
 }
 
 /** Keep restart-only timeouts, temporary modes and one-time reminders across unrelated edits. */
@@ -466,7 +470,7 @@ export function reloadAgent(cfg: PineConfig, id: string, current?: AgentConfig, 
  * with everything else: if the configuration does not load, the file is as it was and nothing
  * has changed.
  */
-export function applyAgentChange(cfg: PineConfig, agent: AgentConfig, checked: { json: (raw: any) => void; mode?: Mode; instructions?: string; soul?: string; tooling?: string }): void {
+export function applyAgentChange(cfg: PineConfig, agent: AgentConfig, checked: { json: (raw: any) => void; mode?: Mode; instructions?: string; soul?: string; tooling?: string; memory?: string }): void {
 	const file = path.join(agent.dir, "agent.json");
 	const before = fs.readFileSync(file, "utf8");
 	try {
@@ -479,7 +483,7 @@ export function applyAgentChange(cfg: PineConfig, agent: AgentConfig, checked: {
 	}
 	// The workspace is the agent's to write. A file of that name is taken away and a new one
 	// made, never written through: what lies there could be a link to somewhere else.
-	for (const [name, text] of [["AGENTS.md", checked.instructions], ["SOUL.md", checked.soul], ["TOOLS.md", checked.tooling]] as const) {
+	for (const [name, text] of [["AGENTS.md", checked.instructions], ["SOUL.md", checked.soul], ["TOOLS.md", checked.tooling], ["MEMORY.md", checked.memory]] as const) {
 		if (text === undefined) continue;
 		const target = path.join(agent.workspace, name);
 		fs.rmSync(target, { force: true });

@@ -7,7 +7,7 @@
 // in the same dialog Settings opens (`openThing`) or at its place in Settings. A row says whom the thing is
 // for only when that is not this agent: "all agents" or "this conversation".
 import { BlocksIcon, BookIcon, CheckIcon, ChevronRightIcon, ClockIcon, FolderIcon, GitBranchIcon, PlugIcon, SettingsIcon, TriangleAlertIcon, ZapIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentFacts } from "@/components/agent-facts";
 import { Pulse } from "@/components/pulse";
@@ -124,6 +124,11 @@ function AgentDetails({ tab }: { tab: Tab }) {
 	const servers = useLoad(() => api.mcp(peer), [id, peer, ...again]);
 	const [texts, setTexts, saved, refreshing] = usePendingEdits<string>(detail.data);
 	const [writing, setWriting] = useState(false);
+	const instructionsRef = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		if (!s.agentFileFocus) return;
+		instructionsRef.current?.scrollIntoView({ block: "nearest" });
+	}, [s.agentFileFocus?.seq]);
 	const busy = writing || refreshing;
 	if (!info) return null;
 	// What this conversation has: the agent's own, what is for all agents, and what is for this conversation alone.
@@ -263,11 +268,13 @@ function AgentDetails({ tab }: { tab: Tab }) {
 				) : null}
 
 				{/* The agent's own files, as on its page in Settings: read, changed and saved here too. */}
-				<AgentSection title="Instructions" part="instructions" manage={manage("instructions")} error={state(detail).error}>
-					<div className={cn("min-w-0", INSET)}>
-						{detail.data ? <AgentFiles id={id} files={detail.data.files} texts={texts} onText={(key, v) => setTexts((was) => ({ ...was, [key]: v }))} onSave={() => void save()} /> : <FilesSkeleton />}
-					</div>
-				</AgentSection>
+				<div ref={instructionsRef}>
+					<AgentSection title="Instructions" part="instructions" manage={manage("instructions")} error={state(detail).error}>
+						<div className={cn("min-w-0", INSET)}>
+							{detail.data ? <AgentFiles id={id} files={detail.data.files} texts={texts} focus={s.agentFileFocus} onText={(key, v) => setTexts((was) => ({ ...was, [key]: v }))} onSave={() => void save()} /> : <FilesSkeleton />}
+						</div>
+					</AgentSection>
+				</div>
 
 				{detail.data ? (
 					<AgentSection title="Workspace">
