@@ -1159,7 +1159,41 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 }
 
 /**
- * The menu at the right end of the window's top row: the code panel, view, events and home files, then settings and
+ * Toggle button for the conversation's code panel (`⌥⌘B`), sitting beside Attention and the window menu at the right
+ * end of the top row. Reflects whether the panel is currently visible via `aria-pressed`.
+ */
+function CodePanelTrigger({ noDrag }: { noDrag?: boolean }) {
+	const s = useModel(store);
+	const shown = s.shown("code");
+	return (
+		<HoverTooltip>
+			<TooltipTrigger
+				render={
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						data-slot="code-panel-trigger"
+						data-toggle="code"
+						aria-label="Code panel"
+						aria-pressed={shown}
+						disabled={!s.codeTab}
+						className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]")}
+						onClick={() => s.toggle("code")}
+					/>
+				}
+			>
+				<CodeXmlIcon />
+			</TooltipTrigger>
+			<TooltipContent side="bottom">
+				Code panel
+				<Kbd>{shortcut("⌥⌘B")}</Kbd>
+			</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
+/**
+ * The menu at the right end of the window's top row: view, events and home files, then settings and
  * manual (and off a Mac, where the window has no menu bar, the app's native menus).
  */
 function WindowControls() {
@@ -1176,11 +1210,6 @@ function WindowControls() {
 			</HoverTooltip>
 			<DropdownMenuContent align="end" className="w-fit min-w-52">
 				<DropdownMenuGroup>
-					<DropdownMenuCheckboxItem data-window-menu="code" data-toggle="code" checked={s.shown("code")} disabled={!s.codeTab} closeOnClick onCheckedChange={() => s.toggle("code")}>
-						<CodeXmlIcon />
-						Code panel
-						<DropdownMenuShortcut>{shortcut("⌥⌘B")}</DropdownMenuShortcut>
-					</DropdownMenuCheckboxItem>
 					{s.hasView ? (
 						<DropdownMenuCheckboxItem data-window-menu="view" data-toggle="view" checked={s.shown("view")} closeOnClick onCheckedChange={() => s.toggle("view")}>
 							<RadarIcon />
@@ -1682,6 +1711,7 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 				<>
 					<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
 					<AttentionTrigger noDrag />
+					<CodePanelTrigger noDrag />
 					<WindowControls />
 				</>
 			) : sides.top ? (
@@ -1752,6 +1782,7 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 			</div>
 			<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
 			<AttentionTrigger noDrag />
+			<CodePanelTrigger noDrag />
 			<WindowControls />
 		</header>
 	);

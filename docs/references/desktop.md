@@ -107,9 +107,10 @@ for you across connected machines.
   and the borderless, responsive **activity monitor** (`!` needs you > `×` failed > green new answer
   > pulsing grey working > queued: spaced unstacked when room allows, stacked when tighter, and
   collapsing to `+N` with an **Activity** grid popover — including a one-click **Clear new** action
-  when unread answers are present — only when overflowing), with open drag space between them. Right
-  of the tab bar sits the **window menu (`☰`)** opening **Code panel** (`⌥⌘B`), **View** (`⇧⌘O`),
-  **Events**, **Files**, **Settings** (`⌘,`), and **Manual** (plus app menus on Linux/Windows).
+  when unread answers are present — only when overflowing), with open drag space between them. On
+  the right end of the tab bar sit **Attention** (`⇧⌘N`), **Code panel** (`⌥⌘B`), and the **window
+  menu (`☰`)** opening **View** (`⇧⌘O`), **Events**, **Files**, **Settings** (`⌘,`), and **Manual**
+  (plus app menus on Linux/Windows).
 - **Favorites rail**: A 52 px icon strip beside the conversation list (and inside the mobile drawer)
   for one-click access to **Quick ask** (`⌘J`, pinned at position #1 above `main` by default),
   **agents**, **folders**, and **saved sidebar views** (lens, scope, folder, grouping, and filters).
