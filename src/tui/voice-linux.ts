@@ -203,6 +203,11 @@ export class Chunker {
 		this.carry = Buffer.from(buf);
 	}
 
+	/** What was said since the last cut. */
+	pending(): Buffer {
+		return Buffer.concat(this.frames);
+	}
+
 	/** The end of the sound: what is left is the last piece. */
 	end(): void {
 		if (this.carry.length >= 2) this.frame(this.carry);

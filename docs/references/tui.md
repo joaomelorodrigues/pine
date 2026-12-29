@@ -139,6 +139,8 @@ Click `🎤`, press `ctrl+r`, or run `/voice [language]`. Words stream into the 
 | `Windows` | `System.Speech`, compiled once with .NET Framework 4 `csc.exe` (enable `.NET Framework 4.8 Advanced Services` if missing). Install Speech recognition for the language in **Settings > Time & language > Language & region** and allow desktop microphone access |
 | `Linux` | Local `whisper.cpp` plus a recorder and model (below). Audio chunks on pauses (at most 6 s per chunk); silence is skipped |
 
+On `macOS` and `Windows` (x64), **Cohere Transcribe 2** recognises the words instead when its model is installed: it follows a speaker who mixes languages in one sentence. Put [`cohere-transcribe-2.0-Q8_0.gguf`](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf) (2.4 GB; about 2.7 GB of memory while dictating) into `~/.local/share/pine/voice`; pine downloads nothing. It knows Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese; for any other `/voice` language the system's recogniser is used. Windows needs the [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) 14.40 or newer for it.
+
 Linux lookup paths:
 
 | Piece | Where pine looks | Install |

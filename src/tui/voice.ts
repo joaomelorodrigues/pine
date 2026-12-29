@@ -4,6 +4,8 @@
 // this runs in the daemon: the microphone is where the owner sits, which is where the UI runs.
 // Each system has its own recogniser, behind a helper that speaks the same lines of JSON:
 //
+// - macOS and Windows, when the owner installed the model: Cohere Transcribe 2 (voice-cohere.ts), fed
+//   by the system's helper below. Otherwise that helper recognises the words itself:
 // - macOS: the system's speech recognition, through voice.swift, which this file builds with
 //   `swiftc` on first use and keeps.
 // - Windows: the system's desktop speech recogniser (System.Speech), through voice.cs, built with
@@ -20,6 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import { buildCsharp, csc, frameworkDir } from "../csharp.ts";
 import { prebuilt } from "../prebuilt.ts";
+import { cohereLanguage, cohereModel, cohereRuns } from "./voice-cohere.ts";
 import { type Look, linuxVoice } from "./voice-linux.ts";
 
 export const VOICE_SOURCE = path.join(import.meta.dirname, "voice.swift");
@@ -27,6 +30,8 @@ export const VOICE_SOURCE = path.join(import.meta.dirname, "voice.swift");
 export const VOICE_CS = path.join(import.meta.dirname, "voice.cs");
 /** The helper on Linux, run with Node. */
 export const VOICE_LINUX = path.join(import.meta.dirname, `voice-whisper${import.meta.filename.endsWith(".ts") ? ".ts" : ".js"}`);
+/** The helper that recognises with Cohere Transcribe 2, run with Node. */
+export const VOICE_COHERE = path.join(import.meta.dirname, `voice-cohere-helper${import.meta.filename.endsWith(".ts") ? ".ts" : ".js"}`);
 
 /**
  * What the helper says when the system asks the owner whether it may listen. A program without
@@ -88,8 +93,8 @@ export async function buildVoice(dir: string, source: string = VOICE_SOURCE, run
 export interface VoiceTools {
 	/** Why there is no voice input here, in a sentence for the owner. Undefined: there is. */
 	unavailable?: string;
-	/** The command that listens: it writes what it hears as lines of JSON and ends when its input is closed. May take a while the first time (the helper is built). */
-	program(): Promise<string[]>;
+	/** The command that listens (for `language`, or the system's): it writes what it hears as lines of JSON and ends when its input is closed. May take a while the first time (the helper is built). */
+	program(language?: string): Promise<string[]>;
 }
 
 /** System.Speech.dll of .NET Framework 4, for the compiler: beside it, in its WPF folder, or in the assembly cache. */
@@ -127,6 +132,17 @@ const defaultDir = (platform: string) =>
 	platform === "win32" ? path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "pine-voice") : path.join(os.homedir(), "Library", "Caches", "pine-voice");
 
 /**
+ * The command that listens on a Mac or on Windows, where `capture` is the system's helper: Cohere
+ * Transcribe 2 when it is there and knows the language, else the system's helper by itself.
+ */
+export function withCohere(capture: string, language: string | undefined, opts: { node?: string; helper?: string; model?: string } = {}): string[] {
+	const helper = opts.helper ?? VOICE_COHERE;
+	const model = opts.model ?? cohereModel();
+	if (!model || !cohereLanguage(language ?? Intl.DateTimeFormat().resolvedOptions().locale) || !cohereRuns(helper)) return [capture];
+	return [opts.node ?? process.execPath, helper, "--capture", capture, "--model", model];
+}
+
+/**
  * Voice input as this system has it: the helper on a Mac and on Windows, whisper.cpp on Linux
  * when the owner installed it, and a sentence wherever a piece is missing. `dir` is where a
  * helper that is built goes.
@@ -134,7 +150,7 @@ const defaultDir = (platform: string) =>
 export function voiceTools(platform: string = process.platform, dir = defaultDir(platform), opts: VoiceOptions = {}): VoiceTools {
 	const none = (why: string): VoiceTools => ({ unavailable: why, program: () => Promise.reject(new Error(why)) });
 	let built: Promise<string> | undefined;
-	const once = (build: () => Promise<string>) => async () => [await (built ??= build().catch((e) => ((built = undefined), Promise.reject(e))))];
+	const once = (build: () => Promise<string>) => async (language?: string) => withCohere(await (built ??= build().catch((e) => ((built = undefined), Promise.reject(e)))), language);
 	if (platform === "darwin") return { program: once(() => buildVoice(dir)) };
 	if (platform === "win32") {
 		const compiler = opts.compiler === undefined ? csc() : opts.compiler;
@@ -205,8 +221,9 @@ export class Listening {
 	stop(): void {
 		if (this.over || this.deadline) return;
 		this.child?.stdin?.end();
-		// A helper that does not come to an end is ended, and what it had heard is kept.
-		this.deadline = setTimeout(() => this.cancel(true), 8000).unref();
+		// A helper that does not come to an end is ended, and what it had heard is kept. Cohere on a slow
+		// computer has up to half a minute of speech left to recognise.
+		this.deadline = setTimeout(() => this.cancel(true), 30_000).unref();
 	}
 
 	cancel(keep = false): void {

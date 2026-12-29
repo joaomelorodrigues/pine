@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { csc } from "../../src/csharp.ts";
 import { parseNativeReferenceUrl } from "../../src/references.ts";
 import { handleReleaseFallback } from "../../src/releases.ts";
-import { buildVoice, buildVoiceWindows, Listening, NO_CSC, NOT_HERE, voiceTools } from "../../src/tui/voice.ts";
+import { buildVoice, buildVoiceWindows, Listening, NO_CSC, NOT_HERE, voiceTools, withCohere } from "../../src/tui/voice.ts";
 import { findProgram, RECORDERS, thisComputer } from "../../src/tui/voice-linux.ts";
 import { BROWSER_SWITCHES, type Bounds, BrowserHost } from "./browser-host.ts";
 import type { AccessControl } from "../../src/access/control.ts";
@@ -502,6 +502,13 @@ function hasVisibleWindow(): boolean {
 
 function syncWakeWordVisibility(): void {
 	wakeWord?.setPaused("hidden", !hasVisibleWindow());
+}
+
+/** `capture`, or Cohere Transcribe 2 fed by it, when `tui` (pine's src/tui) has its helper and there is a Node to run it. */
+function cohereOr(capture: string, tui: string, language: string | undefined): string[] {
+	const helper = [".js", ".ts"].map((ext) => path.join(tui, `voice-cohere-helper${ext}`)).find((f) => fs.existsSync(f));
+	const node = launch && (launch.argv.length > 1 ? launch.argv[0] : onPath("node", launch.env));
+	return helper && node ? withCohere(capture, language, { node, helper }) : [capture];
 }
 
 async function resolveWakePcmCommand(): Promise<string[]> {
@@ -2658,7 +2665,8 @@ function wire(): void {
 		refreshBadges();
 	});
 	// Dictating a message. The words are recognised on this computer by the helper the terminal UI
-	// uses too (src/tui/voice.ts): voice.swift on a Mac, voice.cs on Windows, whisper.cpp on Linux.
+	// uses too (src/tui/voice.ts): voice.swift on a Mac, voice.cs on Windows (both with Cohere
+	// Transcribe 2 when it is installed), whisper.cpp on Linux.
 	handle("pine:voice-start", async (w, language?: string) => {
 		// Two starts in the same window can overlap while the helper builds.
 		const prev = voice;
@@ -2677,12 +2685,14 @@ function wire(): void {
 					const source = [...(app.isPackaged ? [path.join(process.resourcesPath, "pine")] : []), path.join(APP_ROOT, "..")].map((root) => path.join(root, "src", "tui", "voice.cs")).find((f) => fs.existsSync(f));
 					if (!source) throw new Error("this app has no voice input on Windows because the voice helper's source was not found. Update the app.");
 					if (!csc()) throw new Error(NO_CSC);
-					command = [buildVoiceWindows(path.join(app.getPath("userData"), "voice"), { source })];
+					// Only Cohere needs pine's own Node: without one, Windows recognises as before.
+					launch ??= await findPine(APP_ROOT, RESOURCES).catch(() => undefined);
+					command = cohereOr(buildVoiceWindows(path.join(app.getPath("userData"), "voice"), { source }), path.dirname(source), lang);
 				} else if (isMac) {
 					launch ??= await findPine(APP_ROOT, RESOURCES);
 					const source = path.join(pineRoot(launch) ?? "", "src", "tui", "voice.swift");
 					if (!fs.existsSync(source)) throw new Error("this pine has no voice input because the voice helper's source was not found. Update pine.");
-					command = [await buildVoice(path.join(app.getPath("userData"), "voice"), source)];
+					command = cohereOr(await buildVoice(path.join(app.getPath("userData"), "voice"), source), path.dirname(source), lang);
 				} else {
 					launch ??= await findPine(APP_ROOT, RESOURCES);
 					const root = pineRoot(launch) ?? "";

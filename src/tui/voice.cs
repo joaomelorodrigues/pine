@@ -13,7 +13,9 @@
 //
 // It listens until its input is closed, which is how the UI says "that was all".
 // `--locale de-DE` names the language; `--check` only says what is there; `--file <wav>` reads a
-// recording instead of the microphone. The helper decides nothing and keeps nothing.
+// recording instead of the microphone. `--pcm` recognises nothing: it streams what it hears as raw
+// 16 kHz mono signed 16-bit little-endian PCM to stdout (with the JSON lines on stderr), for
+// voice-cohere-helper.ts. The helper decides nothing and keeps nothing.
 //
 // C# 5, for the compiler every Windows carries: no string interpolation, no expression bodies.
 using System;
@@ -21,6 +23,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Speech.Recognition;
 using System.Text;
 using System.Threading;
@@ -29,6 +32,8 @@ static class Voice
 {
 	static readonly object Gate = new object();
 	static readonly Stream Stdout = Console.OpenStandardOutput();
+	// Where the lines of JSON go: stderr while stdout carries sound.
+	static Stream lines = Stdout;
 	static readonly ManualResetEvent Over = new ManualResetEvent(false);
 	static readonly ManualResetEvent Stopped = new ManualResetEvent(false);
 	// What is settled, and what is shown: the settled words and those still being heard.
@@ -55,8 +60,8 @@ static class Voice
 		byte[] bytes = Encoding.ASCII.GetBytes(json + "\n");
 		lock (Gate)
 		{
-			Stdout.Write(bytes, 0, bytes.Length);
-			Stdout.Flush();
+			lines.Write(bytes, 0, bytes.Length);
+			lines.Flush();
 		}
 	}
 
@@ -91,10 +96,140 @@ static class Voice
 
 	const string AddOne = "Add one in Settings > Time & language > Language & region: choose the language, then Language options, and install Speech recognition (Windows 10: Settings > Time & Language > Language). Windows recognises English, German, French, Spanish, Japanese and Chinese this way.";
 
+	// The sound input of Windows (winmm), which turns any microphone's sound into the format asked for.
+	[StructLayout(LayoutKind.Sequential, Pack = 1)]
+	struct WaveFormat
+	{
+		public ushort Tag, Channels;
+		public uint Rate, BytesPerSecond;
+		public ushort BlockAlign, Bits, Extra;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	struct WaveHeader
+	{
+		public IntPtr Data;
+		public uint Length, Recorded;
+		public IntPtr User;
+		public uint Flags, Loops;
+		public IntPtr Next, Reserved;
+	}
+
+	[DllImport("winmm.dll")]
+	static extern uint waveInOpen(out IntPtr handle, IntPtr device, ref WaveFormat format, IntPtr callback, IntPtr instance, uint flags);
+	[DllImport("winmm.dll")]
+	static extern uint waveInPrepareHeader(IntPtr handle, IntPtr header, int size);
+	[DllImport("winmm.dll")]
+	static extern uint waveInAddBuffer(IntPtr handle, IntPtr header, int size);
+	[DllImport("winmm.dll")]
+	static extern uint waveInStart(IntPtr handle);
+	[DllImport("winmm.dll")]
+	static extern uint waveInReset(IntPtr handle);
+	[DllImport("winmm.dll")]
+	static extern uint waveInClose(IntPtr handle);
+
+	const string NoMicrophone = "Connect one, or choose one in Settings > System > Sound > Input, and allow desktop apps to use it in Settings > Privacy & security > Microphone, then try again.";
+
+	// Streams the microphone until the input is closed. The buffers stay where they are for as long
+	// as Windows writes into them, and are given back by the end of the program.
+	static int StreamMicrophone()
+	{
+		WaveFormat format = new WaveFormat();
+		format.Tag = 1;
+		format.Channels = 1;
+		format.Rate = 16000;
+		format.BytesPerSecond = 32000;
+		format.BlockAlign = 2;
+		format.Bits = 16;
+		AutoResetEvent filled = new AutoResetEvent(false);
+		IntPtr device;
+		uint problem = waveInOpen(out device, new IntPtr(-1), ref format, filled.SafeWaitHandle.DangerousGetHandle(), IntPtr.Zero, 0x50000);
+		if (problem != 0) Fail("microphone", "Windows has no microphone to listen with (sound error " + problem + "). " + NoMicrophone);
+		const int Count = 8, Bytes = 3200;
+		int size = Marshal.SizeOf(typeof(WaveHeader));
+		IntPtr[] headers = new IntPtr[Count];
+		for (int i = 0; i < Count; i++)
+		{
+			WaveHeader header = new WaveHeader();
+			header.Data = Marshal.AllocHGlobal(Bytes);
+			header.Length = Bytes;
+			headers[i] = Marshal.AllocHGlobal(size);
+			Marshal.StructureToPtr(header, headers[i], false);
+			waveInPrepareHeader(device, headers[i], size);
+			waveInAddBuffer(device, headers[i], size);
+		}
+		problem = waveInStart(device);
+		if (problem != 0) Fail("microphone", "Windows could not start the microphone (sound error " + problem + "). " + NoMicrophone);
+		Out("{\"type\":\"ready\"}");
+		Thread input = new Thread(() =>
+		{
+			Stream stdin = Console.OpenStandardInput();
+			byte[] ignored = new byte[256];
+			try { while (stdin.Read(ignored, 0, ignored.Length) > 0) { } }
+			catch (IOException) { }
+			Stopped.Set();
+			filled.Set();
+		});
+		input.IsBackground = true;
+		input.Start();
+		byte[] sound = new byte[Bytes];
+		int at = 0;
+		for (bool last = false; !last;)
+		{
+			filled.WaitOne();
+			last = Stopped.WaitOne(0);
+			// Hands back every buffer, the one being filled with what it has.
+			if (last) waveInReset(device);
+			for (int n = 0; n < Count; n++)
+			{
+				WaveHeader header = (WaveHeader)Marshal.PtrToStructure(headers[at], typeof(WaveHeader));
+				if ((header.Flags & 1) == 0) break;
+				Marshal.Copy(header.Data, sound, 0, (int)header.Recorded);
+				try { Stdout.Write(sound, 0, (int)header.Recorded); }
+				catch (IOException) { return 0; }
+				if (!last) waveInAddBuffer(device, headers[at], size);
+				at = (at + 1) % Count;
+			}
+			Stdout.Flush();
+		}
+		waveInClose(device);
+		return 0;
+	}
+
+	// A recording for `--pcm`: a WAV that is in the format already.
+	static int StreamFile(string file)
+	{
+		byte[] wav = File.ReadAllBytes(file);
+		int at = 12;
+		bool fits = false;
+		while (at + 8 <= wav.Length)
+		{
+			string name = Encoding.ASCII.GetString(wav, at, 4);
+			int length = Math.Min(BitConverter.ToInt32(wav, at + 4), wav.Length - at - 8);
+			if (length < 0) break;
+			if (name == "fmt " && length >= 16) fits = BitConverter.ToInt16(wav, at + 8) == 1 && BitConverter.ToInt16(wav, at + 10) == 1 && BitConverter.ToInt32(wav, at + 12) == 16000 && BitConverter.ToInt16(wav, at + 22) == 16;
+			if (name == "data" && fits)
+			{
+				Out("{\"type\":\"ready\"}");
+				Stdout.Write(wav, at + 8, length);
+				Stdout.Flush();
+				return 0;
+			}
+			at += 8 + length + (length & 1);
+		}
+		Fail("audio", "the recording is not a WAV file of 16 kHz, 16 bits and one channel.");
+		return 1;
+	}
+
 	static int Main(string[] args)
 	{
 		string locale = Arg(args, "--locale");
 		string file = Arg(args, "--file");
+		if (Array.IndexOf(args, "--pcm") >= 0)
+		{
+			lines = Console.OpenStandardError();
+			return file != null ? StreamFile(file) : StreamMicrophone();
+		}
 		CultureInfo wanted = null;
 		if (locale != null)
 		{

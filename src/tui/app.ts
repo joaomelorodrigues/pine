@@ -2810,7 +2810,7 @@ export class PineTui {
 		this.tui.requestRender();
 		let command: string[];
 		try {
-			command = await tools.program();
+			command = await tools.program(this.voiceLanguage);
 		} catch (e) {
 			if (this.voice !== mine) return;
 			this.voice = undefined;
