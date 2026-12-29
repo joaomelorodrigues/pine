@@ -10,11 +10,11 @@ type Story = StoryObj<typeof meta>;
 const text = "The first failed because the cache held an old copy of the lockfile, so the install took the versions of last week.";
 const reply = "Then clear it in the workflow before every install, and say how much longer the build takes.";
 
-export const QuoteChip: Story = { args: { text, onOpen: fn(), onReply: fn(), onRemove: fn() } };
+export const QuoteChip: Story = { args: { text, calloutToken: '@"The first failed because the…"', onCallout: fn(), onOpen: fn(), onReply: fn(), onRemove: fn() } };
 
-export const Replied: Story = { args: { text, reply, onOpen: fn(), onReply: fn(), onRemove: fn() } };
+export const Replied: Story = { args: { text, reply, calloutToken: '@"The first failed because the…"', onCallout: fn(), onOpen: fn(), onReply: fn(), onRemove: fn() } };
 
-export const Replying: Story = { args: { text, reply, replying: true, onOpen: fn(), onReply: fn(), onRemove: fn() } };
+export const Replying: Story = { args: { text, reply, replying: true, calloutToken: '@"The first failed because the…"', onCallout: fn(), onOpen: fn(), onReply: fn(), onRemove: fn() } };
 
 export const ReplySelection: Story = {
 	args: { text, onOpen: fn(), onReply: fn(), onRemove: fn() },

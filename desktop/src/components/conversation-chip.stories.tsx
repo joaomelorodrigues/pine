@@ -14,11 +14,13 @@ const samplePreview = {
 	messages: [{ id: "a1", role: "assistant" as const, text: "Done: checkout session created server-side, webhook verifies signature, tests pass." }],
 };
 
-/** In the composer: with remove button and click-to-open. */
+/** In the composer: clicking the chip opens it, `@` inserts its callout into the prompt, and X removes it. */
 export const InComposer: Story = {
 	args: {
 		reference: ref,
 		preview: samplePreview,
+		calloutToken: '@"Stripe checkout"',
+		onCallout: fn(),
 		onOpen: fn(),
 		onRemove: fn(),
 	},
