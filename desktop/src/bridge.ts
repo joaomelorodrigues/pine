@@ -1,5 +1,6 @@
 // What the page has of the world outside itself: the bridge the preload script exposes.
 import type { ChatParticipantMeta, RoomAgentInfo, ShareAgentWorkingState, SharePresenceEvent, ShareRole, ShareSeenState } from "../../src/live-links.ts";
+import type { CanvasDoc, CanvasSessionState, CanvasStateOp, CanvasUpdateEvent, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import type { Bridge } from "../electron/preload.ts";
 import type { NearbyFound } from "./machines.ts";
 import type { Look } from "./theme.ts";
@@ -184,6 +185,9 @@ export interface GuestShareSnapshot {
 	agents?: RoomAgentInfo[];
 	seen?: ShareSeenState[];
 	workingAgents?: ShareAgentWorkingState[];
+	canvas?: CanvasSessionState;
+	hasDesign?: boolean;
+	cursors?: SurfaceCursor[];
 }
 
 export type GuestShareState =
@@ -197,7 +201,9 @@ export type GuestShareUpdate =
 	| { kind: "state"; state: GuestShareState }
 	| { kind: "event"; event: GuestShareStreamEvent }
 	| { kind: "meta"; title?: string; agent?: string; session?: string; agents?: RoomAgentInfo[] }
-	| { kind: "presence"; presence: SharePresenceEvent };
+	| { kind: "presence"; presence: SharePresenceEvent }
+	| { kind: "canvas"; canvas: CanvasUpdateEvent }
+	| { kind: "design"; snapshot: SharedDesignSnapshot | null };
 
 /** What the bridge's `state()` answers when the page starts. */
 export interface AppState {
@@ -467,6 +473,14 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	guestShareTyping?: (active: boolean, name?: string) => void;
 	/** Send ephemeral read receipt in a `role === "chat"` shared conversation (web client share links only). */
 	guestShareSeen?: (taskId: number, name?: string) => void;
+	guestShareCanvasList?: () => Promise<{ state: CanvasSessionState; cursors: SurfaceCursor[] }>;
+	guestShareCanvasGet?: (id: string) => Promise<{ doc: CanvasDoc; cursors: SurfaceCursor[] }>;
+	guestShareCanvasPatch?: (id: string, ops: CanvasStateOp[], name?: string) => Promise<{ id: string; rev: number; state: Record<string, unknown> }>;
+	guestShareCanvasWrite?: (payload: Record<string, unknown>) => Promise<{ doc: CanvasDoc }>;
+	guestShareCanvasSend?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; taskId: number; ts: number }>;
+	guestShareCanvasErrors?: (id: string, version: number, errors: unknown[], name?: string) => void;
+	guestShareDesignGet?: () => Promise<{ snapshot: SharedDesignSnapshot | null; cursors: SurfaceCursor[] }>;
+	guestShareCursor?: (payload: Record<string, unknown>) => void;
 	/** Other running local pine daemons on this computer, discovered via `pine list --json`. The desktop app's only. */
 	localDaemons?: Bridge["localDaemons"];
 	/** WSL on Windows: its distributions, and the pine the app carries brought into one. The desktop app's only. */

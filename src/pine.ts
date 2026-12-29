@@ -329,6 +329,17 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			},
 			onGrantRevoked: (grantId) => void agents.cleanupGrantSessions(grantId),
 			askGuestAgent: (o) => agents.askGuestAgent(o),
+			canvasState: (agentId, session) => agents.canvas.sessionState(agentId, session),
+			canvasGet: (agentId, session, id) => agents.canvas.get(agentId, session, id),
+			canvasWrite: (agentId, session, opts) =>
+				opts.edits?.length
+					? agents.canvas.edit(agentId, session, { id: opts.id ?? "", edits: opts.edits, title: opts.title, open: opts.open, actor: opts.actor, source: "shares" })
+					: agents.canvas.write(agentId, session, { id: opts.id, title: opts.title, html: opts.html, state: opts.state, open: opts.open, actor: opts.actor, source: "shares" }),
+			canvasPatch: (agentId, session, opts) => agents.canvas.patchState(agentId, session, { ...opts, source: "shares" }),
+			canvasErrors: (agentId, session, opts) => agents.canvas.reportErrors(agentId, session, opts),
+			canvasUpdateCursor: (agentId, session, input, excludeGrantId) => agents.canvas.updateCursor(agentId, session, input, excludeGrantId),
+			canvasListCursors: (agentId, session) => agents.canvas.listCursors(agentId, session),
+			designSnapshot: (agentId, session) => agents.sharedDesignSnapshot(agentId, session),
 			a2a: a2aHost,
 		},
 	});
@@ -374,6 +385,8 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	startup.defer(() => remoteShares.stop());
 	agents.shares = shares;
 	agents.remoteShares = remoteShares;
+	agents.canvas.onChange = (agentId, session, ev) => shares.notifyCanvasChanged(agentId, session, ev);
+	agents.canvas.onCursor = (agentId, session, cursor, excludeGrantId) => shares.broadcastCursor(agentId, session, cursor, excludeGrantId);
 	peers.setShareManager(shares);
 	peers.setA2AProvider(a2aHost);
 	peers.setDelegateExecutor((call) => agents.runPeerDelegate(call));

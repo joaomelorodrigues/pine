@@ -904,6 +904,22 @@ export function webBridge(deps: WebBridgeDeps) {
 		},
 		guestShareTyping: async () => undefined,
 		guestShareSeen: async () => undefined,
+		guestShareCanvasList: async () => ({ state: { open: false, items: [] }, cursors: [] }),
+		guestShareCanvasGet: async () => {
+			throw new Error("Canvas is only available in a shared conversation.");
+		},
+		guestShareCanvasPatch: async () => {
+			throw new Error("Canvas is only available in a shared conversation.");
+		},
+		guestShareCanvasWrite: async () => {
+			throw new Error("Canvas is only available in a shared conversation.");
+		},
+		guestShareCanvasSend: async () => {
+			throw new Error("Canvas is only available in a shared conversation.");
+		},
+		guestShareCanvasErrors: async () => undefined,
+		guestShareDesignGet: async () => ({ snapshot: null, cursors: [] }),
+		guestShareCursor: async () => undefined,
 		/**
 		 * The network is back, the window regained focus, or visibility changed:
 		 * - When hidden, record when hiding started and wake reconnect loops so they park.

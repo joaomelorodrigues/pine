@@ -33,6 +33,7 @@ import {
 import { importDtcgResolver, isDtcgResolverDocument, serializeDtcgResolver } from "../../src/design-resolver.ts";
 import { importDtcgTokens, serializeDtcgTokens } from "../../src/design-tokens.ts";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { CursorOverlay } from "@/components/cursor-overlay";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -253,6 +254,11 @@ const ImageFrameStage = memo(function ImageFrameStage({
 export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const { agent, design, focusSeq, agentTick, codeTick } = useTabDesignState(tab);
 	const fullscreen = useSyncExternalStore(store.subscribe, () => store.designFullscreen);
+	const designCursors = useSyncExternalStore(
+		store.subscribe,
+		() => store.roomCursorsOf(`${tab.agent}:${tab.session}`),
+	);
+	const lastDesignCursorSentRef = useRef(0);
 	const fullscreenRef = useRef(fullscreen);
 	fullscreenRef.current = fullscreen;
 	const diskTick = useSyncExternalStore(DISK.subscribe, DISK.version);
@@ -2128,6 +2134,18 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 	const onShieldPointerMove = useCallback(
 		(e: React.PointerEvent<HTMLDivElement>) => {
+			if (workspaceRef.current && store.hasChatGuests(tab.agent, tab.session)) {
+				const now = performance.now();
+				if (now - lastDesignCursorSentRef.current >= 50) {
+					lastDesignCursorSentRef.current = now;
+					const rect = canvasRef.current?.getBoundingClientRect();
+					if (rect && rect.width > 0 && rect.height > 0) {
+						const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+						const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+						void api.canvasCursor(tab.agent, tab.session, { surface: "design", targetId: workspaceRef.current.slug, x: +x.toFixed(4), y: +y.toFixed(4), visible: true }).catch(() => {});
+					}
+				}
+			}
 			const sess = pointerSessionRef.current;
 			if (sess && sess.pointerId === e.pointerId) {
 				const dx = e.clientX - sess.lastX;
@@ -3274,6 +3292,11 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 							{/* Crisp 1× screen-space overlays: hover box, selection ring + 8 handles, workspace pins */}
 							<div data-slot="design-overlays" className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+								<CursorOverlay
+									cursors={designCursors.filter((c) => c.surface === "design" && (!c.targetId || c.targetId === workspace.slug))}
+									excludeActorId="host"
+									mode="normalized"
+								/>
 								<div
 									ref={hoverBoxRef}
 									data-slot="design-hover-box"

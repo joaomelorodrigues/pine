@@ -31,6 +31,7 @@ import { safeLocalFilePath } from "./markdown-clean.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
 import { conversationLink, isUntrustedSession, MAX_REFERENCES, parseReferenceUrl, parseReferenceUrls, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
 import { type DesignPin, type DesignScope, type DesignSelection, type DesignState, type DesignTouch, EMPTY_DESIGN, formatDesignPinsForPrompt, MAX_DESIGN_CHIPS, sanitizeDesignState, type SentDesignChip, stripDesignRefsNote } from "../../src/design.ts";
+import { type CanvasSessionState, type CanvasUpdateEvent, CURSOR_TTL_MS, EMPTY_CANVAS_STATE, PRESENCE_TTL_MS, type SharedDesignSnapshot, type SurfaceCursor } from "../../src/canvas.ts";
 import { silent } from "../../src/silent.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, OFFICIAL_SERVICE, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
@@ -701,6 +702,7 @@ export class Tab extends Model {
 	bookmarks: Bookmark[] = [];
 	/** The conversation's live Design pane state (open artboards, selected element, pinned annotations). */
 	design: DesignState = { ...EMPTY_DESIGN, files: [], pins: [] };
+	canvas: CanvasSessionState = { ...EMPTY_CANVAS_STATE, items: [] };
 	/** Incremented when the Design pane should jump to & pulse a specific workspace, frame, or element. */
 	designFocus?: { workspace?: string; scope?: DesignScope; file?: string; kind?: DesignTouch["kind"]; nodeId?: string; selector?: string; lines?: { start: number; end: number }; seq: number };
 	/** Live `DesignTouch[]` recorded per running task before its final answer settles. */
@@ -1230,6 +1232,13 @@ export class Store extends Model {
 	guestDisplayName = "";
 	/** Live snapshot per redeemed remote share id, updated from P2P stream events. */
 	liveShareSnapshots = new Map<string, GuestShareSnapshot>();
+	/** Live shared Design snapshot per redeemed remote share id. */
+	liveShareDesigns = new Map<string, SharedDesignSnapshot | null>();
+	/** Latest pushed Canvas event per room key (`"agent:session"` or `"live:<id>"`). */
+	canvasEvents = new Map<string, { seq: number; event: CanvasUpdateEvent }>();
+	/** Latest agent `canvas.run` RPC request per owner conversation key (`"agent:session"`). */
+	canvasRuns = new Map<string, { seq: number; canvasId: string; runId: string; code: string }>();
+	private canvasEventSeq = 0;
 	/** Live A2A v1.0 tasks observed or triggered per remote share id (newest first). */
 	liveShareA2ATasks = new Map<string, A2ATask[]>();
 	/** Remote share ids currently connecting over WebRTC. */
@@ -1239,15 +1248,18 @@ export class Store extends Model {
 	private redeemingLiveLinks = new Map<string, Tab>();
 	/** Last connection error per remote share id. */
 	liveShareErrors = new Map<string, string>();
-	/** Ephemeral shared-room presence (`typing`, `seen`, `working` room agents) keyed by `"agent:session"` or `"live:<id>"`. */
+	/** Ephemeral shared-room presence (`typing`, `seen`, `working` room agents, and live `cursors`) keyed by `"agent:session"` or `"live:<id>"`. */
 	roomPresence = new Map<
 		string,
 		{
 			typing: Map<string, ShareTypingState>;
 			seen: Map<string, ShareSeenState>;
 			working: Map<string, ShareAgentWorkingState>;
+			cursors: Map<string, SurfaceCursor>;
+			cursorsList: SurfaceCursor[];
 		}
 	>();
+	private readonly emptyCursors: SurfaceCursor[] = [];
 	private presenceCleanTimer?: number;
 	private typingSentAt = new Map<string, number>();
 	private seenSentMax = new Map<string, number>();
@@ -4232,7 +4244,7 @@ export class Store extends Model {
 	private ensureRoomPresence(key: string) {
 		let entry = this.roomPresence.get(key);
 		if (!entry) {
-			entry = { typing: new Map(), seen: new Map(), working: new Map() };
+			entry = { typing: new Map(), seen: new Map(), working: new Map(), cursors: new Map(), cursorsList: [] };
 			this.roomPresence.set(key, entry);
 		}
 		return entry;
@@ -4249,6 +4261,10 @@ export class Store extends Model {
 		for (const w of snap.workingAgents ?? []) {
 			if (w.active) entry.working.set(`${w.grantId ?? "host"}:${w.agent}`, w);
 		}
+		for (const c of snap.cursors ?? []) {
+			entry.cursors.set(`${c.surface}:${c.targetId}:${c.actorId}`, c);
+		}
+		entry.cursorsList = [...entry.cursors.values()];
 	}
 
 	applyRoomPresence(key: string, ev: SharePresenceEvent): void {
@@ -4273,10 +4289,61 @@ export class Store extends Model {
 			} else {
 				entry.working.delete(k);
 			}
+		} else if (ev.kind === "cursor") {
+			const k = `${ev.surface}:${ev.targetId}:${ev.actorId}`;
+			if (ev.visible === false && ev.data === undefined) {
+				entry.cursors.delete(k);
+			} else {
+				entry.cursors.set(k, {
+					surface: ev.surface,
+					targetId: ev.targetId,
+					actorId: ev.actorId,
+					name: ev.name,
+					actorKind: ev.actorKind,
+					color: ev.color,
+					...(typeof ev.x === "number" ? { x: ev.x } : {}),
+					...(typeof ev.y === "number" ? { y: ev.y } : {}),
+					visible: ev.visible !== false,
+					...(ev.label ? { label: ev.label } : {}),
+					...(ev.data !== undefined ? { data: ev.data } : {}),
+					ts: ev.ts,
+				});
+				this.schedulePresenceSweep();
+			}
+			entry.cursorsList = [...entry.cursors.values()];
 		}
-		const tab = this.tabs.find((t) => t.key === key);
+		const tab = this.tabs.find((t) => t.key === key || (t.kind === "live-share" && `live:${t.liveShareId}` === key));
 		if (tab) this.dirty.add(tab);
 		this.dirty.add(this);
+	}
+
+	roomCursorsOf(key: string): SurfaceCursor[] {
+		const entry = this.roomPresence.get(key);
+		return entry ? entry.cursorsList : this.emptyCursors;
+	}
+
+	canvasEventOf(key: string): { seq: number; event: CanvasUpdateEvent } | undefined {
+		return this.canvasEvents.get(key);
+	}
+
+	canvasRunOf(key: string): { seq: number; canvasId: string; runId: string; code: string } | undefined {
+		return this.canvasRuns.get(key);
+	}
+
+	liveShareSnapshotOf(id: string): GuestShareSnapshot | undefined {
+		return this.liveShareSnapshots.get(id);
+	}
+
+	liveShareDesignOf(id: string): SharedDesignSnapshot | null | undefined {
+		return this.liveShareDesigns.get(id);
+	}
+
+	get remoteShareDisplayName(): string {
+		return this.guestDisplayName;
+	}
+
+	get hostDisplayName(): string {
+		return this.guestDisplayName || "You";
 	}
 
 	private schedulePresenceSweep(): void {
@@ -4302,6 +4369,20 @@ export class Store extends Model {
 						const tab = this.tabs.find((t) => t.key === key);
 						if (tab) tab.touch();
 					} else hasActive = true;
+				}
+				let cursorsChanged = false;
+				for (const [k, v] of entry.cursors) {
+					const ttl = v.data !== undefined ? PRESENCE_TTL_MS : CURSOR_TTL_MS;
+					if (now - v.ts > ttl) {
+						entry.cursors.delete(k);
+						cursorsChanged = true;
+						changed = true;
+					} else hasActive = true;
+				}
+				if (cursorsChanged) {
+					entry.cursorsList = [...entry.cursors.values()];
+					const tab = this.tabs.find((t) => t.key === key || (t.kind === "live-share" && `live:${t.liveShareId}` === key));
+					if (tab) tab.touch();
 				}
 			}
 			if (changed) this.touch();
@@ -7897,7 +7978,7 @@ export class Store extends Model {
 
 	/** Sets the active view of the side panel and persists it with the window layout. */
 	setCodeView(view: CodeView): void {
-		if (view !== "design" && this.designFullscreen) this.designFullscreen = false;
+		if (view !== "design" && view !== "canvas" && this.designFullscreen) this.designFullscreen = false;
 		const changedRange = isChangesRange(view) && this.lastChangesRange !== view;
 		if (isChangesRange(view)) this.lastChangesRange = view;
 		if (this.codeView === view && !changedRange) return;
@@ -7968,6 +8049,21 @@ export class Store extends Model {
 
 	toggleDesignFullscreen(): void {
 		this.setDesignFullscreen(!this.designFullscreen);
+	}
+
+	setCanvasFullscreen(open: boolean): void {
+		if (open) {
+			if (!this.codeTab) return;
+			const changed = !this.designFullscreen;
+			this.designFullscreen = true;
+			if (this.codeView !== "canvas") this.setCodeView("canvas");
+			if (!this.shown("code")) this.open("code");
+			else if (changed) this.touch();
+			return;
+		}
+		if (!this.designFullscreen) return;
+		this.designFullscreen = false;
+		this.touch();
 	}
 
 	/** Open file path in the Files view for a conversation key ("agent:session") or "home" for the Files tab. */
@@ -8552,6 +8648,7 @@ export class Store extends Model {
 				}
 				if (boards === tab.boardAsked) tab.boards = opened.boards ?? [];
 				if (opened.design && tab.designAgentTick === designTick) tab.design = sanitizeDesignState(opened.design, EMPTY_DESIGN);
+				if (opened.canvas) tab.canvas = opened.canvas;
 				else if (!opened.design && tab === this.active) void this.refreshDesign(tab);
 				if (tab === this.active && tab.folder && !SPARING) void this.refreshSkillsFor(tab);
 				rawTodos = opened.todos ?? [];
@@ -14188,6 +14285,64 @@ export class Store extends Model {
 			if (t?.kind === "chat" && (p.scope === "global" || (p.agent === t.agent && (p.scope === "agent" || p.session === t.session)))) void this.refreshBoards(t);
 			return;
 		}
+		// Canvas playground updates (create/write/edit, live state patches, errors, open/close, delete).
+		if (e.topic === "pine/canvas" && typeof p?.agent === "string" && typeof p?.session === "string") {
+			const key = `${p.agent}:${p.session}`;
+			const ev = p as CanvasUpdateEvent;
+			this.canvasEvents.set(key, { seq: ++this.canvasEventSeq, event: ev });
+			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
+			if ((ev.kind === "list" || ev.kind === "delete") && ev.state) {
+				if (tab) {
+					tab.canvas = ev.state;
+					tab.touch();
+				}
+				const fromAgent = typeof e.source === "string" && e.source.startsWith("agent:");
+				if (fromAgent && ev.kind === "list") {
+					if (tab && tab === this.codeTab) {
+						this.pendingCodeViews.delete(key);
+						if (ev.state.open) {
+							this.setCodeView("canvas");
+							if (!this.shown("code")) this.open("code");
+						} else if (this.isOpen("code") && this.codeView === "canvas") {
+							this.close("code");
+						}
+					} else if (ev.state.open) {
+						this.pendingCodeViews.set(key, "canvas");
+					}
+				}
+			} else if (ev.kind === "doc") {
+				if (tab) {
+					if (ev.sessionState) tab.canvas = ev.sessionState;
+					tab.touch();
+				}
+				const fromAgent = typeof e.source === "string" && e.source.startsWith("agent:");
+				if (fromAgent && ev.open !== false) {
+					if (tab && tab === this.codeTab) {
+						this.pendingCodeViews.delete(key);
+						this.setCodeView("canvas");
+						if (!this.shown("code")) this.open("code");
+					} else {
+						this.pendingCodeViews.set(key, "canvas");
+					}
+				}
+			} else if (tab) {
+				tab.touch();
+			}
+			this.dirty.add(this);
+			return;
+		}
+		if (e.topic === "pine/canvas_cursor" && typeof p?.agent === "string" && typeof p?.session === "string" && p.cursor) {
+			this.applyRoomPresence(`${p.agent}:${p.session}`, { kind: "cursor", ...(p.cursor as SurfaceCursor) });
+			return;
+		}
+		if (e.topic === "pine/canvas_run" && typeof p?.agent === "string" && typeof p?.session === "string" && typeof p?.runId === "string" && typeof p?.canvasId === "string" && typeof p?.code === "string") {
+			const key = `${p.agent}:${p.session}`;
+			this.canvasRuns.set(key, { seq: ++this.canvasEventSeq, canvasId: p.canvasId, runId: p.runId, code: p.code });
+			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
+			if (tab) this.dirty.add(tab);
+			this.dirty.add(this);
+			return;
+		}
 		// Design pane state changed (e.g. the agent called the `design` tool to open/update artboards or clear pins).
 		if (e.topic === "pine/design") {
 			const agent = typeof p.agent === "string" ? p.agent : "";
@@ -14285,6 +14440,36 @@ export class Store extends Model {
 			}
 			if (p.kind === "presence" && p.presence && typeof p.presence === "object") {
 				this.applyRoomPresence(`live:${id}`, p.presence as SharePresenceEvent);
+				return;
+			}
+			if (p.kind === "canvas" && p.canvas && typeof p.canvas === "object") {
+				const ev = p.canvas as CanvasUpdateEvent;
+				this.canvasEvents.set(`live:${id}`, { seq: ++this.canvasEventSeq, event: ev });
+				if (cur) {
+					if ((ev.kind === "list" || ev.kind === "delete") && ev.state) {
+						this.liveShareSnapshots.set(id, { ...cur, canvas: ev.state });
+					} else if (ev.kind === "doc" && ev.sessionState) {
+						this.liveShareSnapshots.set(id, { ...cur, canvas: ev.sessionState });
+					}
+				}
+				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+				if (open) {
+					this.dirty.add(open);
+					if (open === this.codeTab && ev.kind === "doc" && ev.open !== false) {
+						this.setCodeView("canvas");
+						if (!this.shown("code")) this.open("code");
+					}
+				}
+				this.dirty.add(this);
+				return;
+			}
+			if (p.kind === "design") {
+				const snap = (p.snapshot ?? null) as SharedDesignSnapshot | null;
+				this.liveShareDesigns.set(id, snap);
+				if (cur) this.liveShareSnapshots.set(id, { ...cur, hasDesign: Boolean(snap) });
+				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+				if (open) this.dirty.add(open);
+				this.dirty.add(this);
 				return;
 			}
 			if (p.kind === "meta" && cur) {

@@ -7,6 +7,7 @@ import type { SentReference } from "../../src/references.ts";
 import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInfo, ShareRole } from "../../src/live-links.ts";
 import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
+import type { CanvasDoc, CanvasHtmlEdit, CanvasSessionState, CanvasStateOp, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
 import type { MemoryUpdate } from "../../src/memory-diff.ts";
@@ -1533,6 +1534,7 @@ export interface OpenConversation {
 	programs: Program[];
 	boards: BoardBrief[];
 	design?: DesignState;
+	canvas?: CanvasSessionState;
 	nudge?: WorktreeNudge | null;
 }
 
@@ -1600,6 +1602,31 @@ export const api = {
 	computer: (agent: string, session: string) => get<ComputerState>(`${a(agent)}/computer${s(session)}`),
 	computerFocus: (agent: string, session: string) => post<{ ok: boolean }>(`${a(agent)}/computer/focus`, { session }),
 	design: (agent: string, session: string) => get<DesignState>(`${a(agent)}/design${s(session)}`),
+	canvasList: (agent: string, session: string) => get<{ state: CanvasSessionState; cursors: SurfaceCursor[] }>(`${a(agent)}/canvas${s(session)}`),
+	canvasDoc: (agent: string, session: string, id: string, version?: number) =>
+		get<{ doc: CanvasDoc; cursors: SurfaceCursor[] }>(`${a(agent)}/canvas/doc?session=${e(session)}&id=${e(id)}${version !== undefined ? `&version=${version}` : ""}`),
+	canvasOpen: (agent: string, session: string, patch: { open?: boolean; activeId?: string }) =>
+		post<{ state: CanvasSessionState }>(`${a(agent)}/canvas`, { session, ...patch }),
+	canvasWrite: (
+		agent: string,
+		session: string,
+		body: { id?: string; title?: string; html?: string; edits?: CanvasHtmlEdit[]; state?: Record<string, unknown>; open?: boolean },
+	) => post<{ doc: CanvasDoc }>(`${a(agent)}/canvas/write`, { session, ...body }),
+	canvasPatch: (agent: string, session: string, id: string, ops: CanvasStateOp[]) =>
+		post<{ id: string; rev: number; state: Record<string, unknown> }>(`${a(agent)}/canvas/patch`, { session, id, ops }),
+	canvasDelete: (agent: string, session: string, id: string) =>
+		post<{ state: CanvasSessionState }>(`${a(agent)}/canvas/delete`, { session, id }),
+	canvasErrors: (agent: string, session: string, id: string, version: number, errors: Array<{ kind: "console" | "uncaught" | "blocked"; text: string }>) =>
+		post<{ errors: unknown[] }>(`${a(agent)}/canvas/errors`, { session, id, version, errors }),
+	canvasCursor: (
+		agent: string,
+		session: string,
+		body: { surface: "canvas" | "design"; targetId: string; x?: number; y?: number; visible?: boolean; label?: string; data?: unknown },
+	) => post<{ cursor: SurfaceCursor }>(`${a(agent)}/canvas/cursor`, { session, ...body }),
+	canvasSend: (agent: string, session: string, body: { id: string; text?: string; data?: unknown; target?: string }) =>
+		post<{ taskId: number }>(`${a(agent)}/canvas/send`, { session, ...body }),
+	canvasRunResult: (agent: string, session: string, body: { runId: string; ok: boolean; value?: unknown; error?: string }) =>
+		post<{ ok: boolean }>(`${a(agent)}/canvas/run-result`, { session, ...body }),
 	setDesign: (
 		agent: string,
 		session: string,
@@ -2041,6 +2068,23 @@ export const api = {
 		post<{ ok: boolean; answer?: string; taskId?: number }>("/shares/remote/run-local", { id, agent, text, wait: false }),
 	remoteShareTyping: (id: string, active: boolean) => post<{ ok: boolean }>("/shares/remote/typing", { id, active }),
 	remoteShareSeen: (id: string, taskId: number) => post<{ ok: boolean }>("/shares/remote/seen", { id, taskId }),
+	remoteShareCursor: (
+		id: string,
+		body: { surface: "canvas" | "design"; targetId: string; x?: number; y?: number; visible?: boolean; label?: string; data?: unknown },
+	) => post<{ ok: boolean }>("/shares/remote/cursor", { id, ...body }),
+	remoteShareCanvasList: (id: string) => get<{ state: CanvasSessionState; cursors: SurfaceCursor[] }>(`/shares/remote/${e(id)}/canvas`),
+	remoteShareCanvasDoc: (id: string, canvasId: string) => get<{ doc: CanvasDoc; cursors: SurfaceCursor[] }>(`/shares/remote/${e(id)}/canvas/doc?id=${e(canvasId)}`),
+	remoteShareCanvasWrite: (
+		shareId: string,
+		body: { id?: string; title?: string; html?: string; edits?: CanvasHtmlEdit[]; state?: Record<string, unknown>; open?: boolean },
+	) => post<{ doc: CanvasDoc }>("/shares/remote/canvas/write", { shareId, ...body }),
+	remoteShareCanvasPatch: (shareId: string, id: string, ops: CanvasStateOp[]) =>
+		post<{ id: string; rev: number; state: Record<string, unknown> }>("/shares/remote/canvas/patch", { shareId, id, ops }),
+	remoteShareCanvasErrors: (shareId: string, id: string, version: number, errors: Array<{ kind: "console" | "uncaught" | "blocked"; text: string }>) =>
+		post<{ ok: boolean }>("/shares/remote/canvas/errors", { shareId, id, version, errors }),
+	remoteShareCanvasSend: (shareId: string, body: { id: string; text?: string; data?: unknown; target?: string }) =>
+		post<{ ok: boolean; taskId: number; ts: number }>("/shares/remote/canvas/send", { shareId, ...body }),
+	remoteShareDesign: (id: string) => get<{ snapshot: SharedDesignSnapshot | null; cursors: SurfaceCursor[] }>(`/shares/remote/${e(id)}/design`),
 	remoteShareLeave: (id: string) => post<{ ok: boolean }>("/shares/remote/leave", { id }),
 	remoteShareProfile: (displayName: string) => post<{ displayName: string }>("/shares/remote/profile", { displayName }),
 	remoteShareA2ACards: (id: string, agent?: string) =>

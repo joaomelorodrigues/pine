@@ -36,6 +36,15 @@ import {
 	type SharePresenceEvent,
 	type ShareRole,
 } from "./live-links.ts";
+import type {
+	CanvasDoc,
+	CanvasHtmlEdit,
+	CanvasSessionState,
+	CanvasStateOp,
+	CanvasUpdateEvent,
+	SharedDesignSnapshot,
+	SurfaceCursor,
+} from "./canvas.ts";
 import { authenticateChannel, PeerChannel, PeerError, type PeerIdentity, RateLimiter } from "./peer-protocol.ts";
 import { dialWebRtcPeer } from "./peer-transport.ts";
 import {
@@ -650,6 +659,26 @@ export class RemoteShareManager {
 					this.bus?.publish("pine/remote-share-event", { id, kind: "presence", presence }, { source: "shares", persist: false });
 					return;
 				}
+				if (method === "share.canvas" && params && typeof params === "object") {
+					const canvas = params as CanvasUpdateEvent;
+					if (rec.lastSnapshot) {
+						if (canvas.kind === "list" || canvas.kind === "delete") {
+							rec.lastSnapshot = { ...rec.lastSnapshot, canvas: canvas.state };
+						} else if (canvas.kind === "doc" && canvas.sessionState) {
+							rec.lastSnapshot = { ...rec.lastSnapshot, canvas: canvas.sessionState };
+						}
+					}
+					this.bus?.publish("pine/remote-share-event", { id, kind: "canvas", canvas }, { source: "shares", persist: false });
+					return;
+				}
+				if (method === "share.design" && params && typeof params === "object") {
+					const d = params as { snapshot?: SharedDesignSnapshot | null };
+					if (rec.lastSnapshot) {
+						rec.lastSnapshot = { ...rec.lastSnapshot, hasDesign: Boolean(d.snapshot) };
+					}
+					this.bus?.publish("pine/remote-share-event", { id, kind: "design", snapshot: d.snapshot ?? null }, { source: "shares", persist: false });
+					return;
+				}
 				if (method === "share.event" && params && typeof params === "object") {
 					const ev = params as GuestStreamEvent;
 					rec.lastSeenAt = this.now();
@@ -758,6 +787,101 @@ export class RemoteShareManager {
 		}
 		if (!embeds.length) return answer;
 		return answer.trim() ? `${embeds.join("\n\n")}\n\n${answer}` : embeds.join("\n\n");
+	}
+
+	/** Send ephemeral cursor / presence update on a remote shared room's Canvas or Design surface. */
+	sendCursor(
+		id: string,
+		opts: {
+			surface: "canvas" | "design";
+			targetId: string;
+			x?: number;
+			y?: number;
+			visible?: boolean;
+			label?: string;
+			data?: unknown;
+			agent?: string;
+		},
+	): void {
+		const rec = this.shares.get(id);
+		if (!rec || rec.revoked) return;
+		const ch = this.live.get(id);
+		if (!ch || ch.isClosed) return;
+		ch.notify("share.cursor", {
+			surface: opts.surface,
+			targetId: opts.targetId,
+			name: this.guestDisplayName,
+			...(typeof opts.x === "number" ? { x: opts.x } : {}),
+			...(typeof opts.y === "number" ? { y: opts.y } : {}),
+			...(typeof opts.visible === "boolean" ? { visible: opts.visible } : {}),
+			...(typeof opts.label === "string" ? { label: opts.label } : {}),
+			...("data" in opts && rec.role === "chat" ? { data: opts.data } : {}),
+			...(typeof opts.agent === "string" ? { agent: opts.agent } : {}),
+		});
+	}
+
+	async canvasList(id: string): Promise<CanvasSessionState & { cursors?: SurfaceCursor[] }> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		const channel = await this.ensureChannel(rec);
+		const res = await channel.call<{ state: CanvasSessionState; cursors?: SurfaceCursor[] }>("share.canvas_list", {});
+		if (rec.lastSnapshot) rec.lastSnapshot = { ...rec.lastSnapshot, canvas: res.state };
+		return { ...res.state, cursors: res.cursors };
+	}
+
+	async canvasGet(id: string, canvasId: string): Promise<CanvasDoc & { cursors?: SurfaceCursor[] }> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		const channel = await this.ensureChannel(rec);
+		const res = await channel.call<{ doc: CanvasDoc; cursors?: SurfaceCursor[] }>("share.canvas_get", { id: canvasId });
+		return { ...res.doc, cursors: res.cursors };
+	}
+
+	async canvasWrite(
+		id: string,
+		opts: { id?: string; title?: string; html?: string; edits?: CanvasHtmlEdit[]; state?: Record<string, unknown>; open?: boolean },
+	): Promise<CanvasDoc> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		const channel = await this.ensureChannel(rec);
+		const res = await channel.call<{ doc: CanvasDoc }>("share.canvas_write", { ...opts, name: this.guestDisplayName });
+		return res.doc;
+	}
+
+	async canvasPatch(id: string, canvasId: string, ops: CanvasStateOp[]): Promise<{ id: string; rev: number; state: Record<string, unknown> }> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		const channel = await this.ensureChannel(rec);
+		return channel.call<{ id: string; rev: number; state: Record<string, unknown> }>("share.canvas_patch", {
+			id: canvasId,
+			ops,
+			name: this.guestDisplayName,
+		});
+	}
+
+	async canvasErrors(id: string, canvasId: string, version: number, errors: Array<{ kind: "console" | "uncaught" | "blocked"; text: string }>): Promise<void> {
+		const rec = this.shares.get(id);
+		if (!rec || rec.role !== "chat" || rec.revoked) return;
+		const ch = this.live.get(id);
+		if (!ch || ch.isClosed) return;
+		await ch.call("share.canvas_errors", { id: canvasId, version, errors, name: this.guestDisplayName }).catch(() => {});
+	}
+
+	async canvasSend(id: string, opts: { id: string; text?: string; data?: unknown; target?: string }): Promise<{ ok: boolean; taskId: number; ts: number }> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		const channel = await this.ensureChannel(rec);
+		return channel.call<{ ok: boolean; taskId: number; ts: number }>("share.canvas_send", { ...opts, name: this.guestDisplayName });
+	}
+
+	async designGet(id: string): Promise<{ snapshot: SharedDesignSnapshot | null; cursors: SurfaceCursor[] }> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		const channel = await this.ensureChannel(rec);
+		return channel.call<{ snapshot: SharedDesignSnapshot | null; cursors: SurfaceCursor[] }>("share.design_get", {});
 	}
 
 	/** Send ephemeral typing status to a connected `"chat"` remote share. */

@@ -1,0 +1,50 @@
+# Canvas
+
+Canvas is an interactive HTML playground in the Code panel (**Canvas** tab, `/canvas`) where agents and people build and operate live apps together (drawing boards, games, todos, calculators, charts, and small tools) with shared state, live multi-user cursors, and direct agent interaction.
+
+Canvases live inside a conversation (stored in Pine's SQLite database and removed or moved along with the conversation) and sync live across the owner, invited host agents, shared-session guests (Pine desktop and web browser), and guest-brought agents.
+
+## Sandbox and `window.pine` runtime
+
+Every canvas renders inside an opaque-origin `<iframe sandbox="allow-scripts">` under `DESIGN_CSP` (`connect-src 'none'`, `frame-src 'none'`, `object-src 'none'`). It has no network access, no storage or cookies, and no access to daemon tokens. All communication with Pine runs over a private `MessageChannel` port transferred before any script executes.
+
+Pine injects `window.pine` before your inline `<script>` runs:
+
+| API | What it does |
+|---|---|
+| `pine.state.value` / `pine.state.rev` | Current shared JSON state object (up to 1 MiB) and monotonic revision number. |
+| `pine.state.get()` | Resolves to a copy of the current shared state. |
+| `pine.state.watch(fn)` | Calls `fn(state, { rev, by })` immediately and on every local or remote state change; returns an unsubscribe function. |
+| `pine.state.set(path, value)` | Atomically sets a key or nested path (`"count"` or `["todos", "a1"]`) and broadcasts to all viewers and agents. |
+| `pine.state.delete(path)` | Atomically removes a key or nested path. |
+| `pine.state.merge(obj, path?)` | Shallow-merges an object at the root or a nested path. |
+| `pine.state.push(path, value, max?)` | Appends an item to an array at `path`, optionally capped to the newest `max` entries. |
+| `pine.state.patch(ops)` | Applies an atomic batch of `{ op: "set" \| "delete" \| "merge" \| "push", path, value, max? }` ops. |
+| `pine.presence.me` | Current viewer descriptor: `{ id, name, color, kind, role }`. |
+| `pine.presence.list()` / `pine.presence.watch(fn)` | Live list of active viewers, agents, and their ephemeral presence payloads. |
+| `pine.presence.set(data)` | Broadcasts ephemeral JSON (up to 4 KB, rate-limited) to everyone viewing the canvas. |
+| `pine.send(payload)` | Sends a string or `{ text?, data?, target? }` into the conversation as the interacting user (with optional `@agent` target). Refused in read-only viewer mode. |
+| `pine.download(blob, filename)` | Prompts the user to save a file as `application/octet-stream` outside the sandbox. |
+| `pine.meta` | `{ id, version, readOnly }`. |
+
+## Agent tool: `canvas`
+
+| Action | What it does |
+|---|---|
+| `list` | Lists canvases in the conversation with version, state revision, active viewer count, and error count. |
+| `create` / `write` | Creates a new canvas or writes a new HTML version (up to 2 MiB, keeps up to 12 versions, clears prior errors, and opens the Canvas tab unless `open: false`). Accepts optional initial `state`. |
+| `edit` | Applies exact unique `{ old, new }[]` replacements to the current HTML to create the next version. |
+| `read` | Reads the current (or specific `version`) HTML source. |
+| `state` | Reads the live shared JSON state, active viewers/cursors, and runtime errors. |
+| `patch_state` | Applies atomic `ops` to `pine.state`, updating every open viewer live without reloading HTML. |
+| `cursor` | Shows or moves the agent's live colored cursor at normalized `(x, y)` in `0..1` with an optional `label`. |
+| `errors` | Reads console, uncaught, and CSP errors captured from open frames (also surfaced in `<pine-note>`). |
+| `run` | Runs an async JS snippet inside an open owner frame and returns the JSON result (up to 1 MiB). |
+| `open` / `close` / `delete` | Focuses a canvas in the Canvas tab, closes the tab, or deletes a canvas. |
+
+## Shared sessions, Design, and multi-user cursors
+
+- **Shared sessions**: Guests joining a shared conversation (in Pine's live-share tab or in the web client) get live access to the room's **Canvas** and a read-only view of the room's **Design** workspace.
+- **Permissions**: `"chat"` guests can interact with `pine.state`, broadcast `pine.presence`, trigger `pine.send`, and create or edit canvases. `"viewer"` guests can view canvases and Designs and broadcast ephemeral pointer cursors, while state writes and `pine.send` stay blocked.
+- **Invited agents**: Local host agents invited into a shared room and guest-brought agents operating in a `"chat"` room automatically target the shared room's Canvas when calling the `canvas` tool.
+- **Multi-user cursors**: Pointer movement over Canvas and shared Design surfaces broadcasts colored name-tagged cursors (plus agent cursors from `canvas({ action: "cursor" })`) to everyone viewing that surface.

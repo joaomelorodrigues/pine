@@ -29,6 +29,7 @@ import { type ExtensionInfo, install as installExtension, listExtensions, newer 
 import { localTime } from "./timers.ts";
 import { agoText, sizeText } from "./cleanup.ts";
 import { cleanDesignFile, type DesignPreset, type DesignScope, formatDesignStatus, isDesignPreset, isDesignScope, slugifyWorkspaceName } from "./design.ts";
+import { type CanvasHtmlEdit, type CanvasStateOp } from "./canvas.ts";
 import { isDesignExportFormat } from "./design-export.ts";
 import { copyDesignWorkspace, ensureDesignWorkspace, exportWorkspaceFrameFile, listDesignWorkspaces, moveDesignWorkspace, readDesignWorkspace, resolveWorkspaceDir, saveWorkspaceExport, syncWorkspaceFrames } from "./design-store.ts";
 import { cleanName, errText, expandHome, matchesAny, parseDuration, programName, safeName, since, truncate } from "./util.ts";
@@ -1922,6 +1923,237 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					}
 					const warn = missing.length ? `\nNote: not found on disk yet in ${wsDir}: ${missing.join(", ")}` : "";
 					return ok(`Opened ${targetScope}-scoped Design workspace "${synced.name}" (${synced.slug}) at ${wsDir}${next.activeFile ? `, focused on ${next.activeFile}` : ""}.\n${framesDesc}${warn}`);
+				},
+			}),
+			defineTool({
+				name: "canvas",
+				label: "Canvas playground",
+				description: [
+					"Build and operate live interactive HTML apps/playgrounds in the Canvas tab (games, drawing boards, todos, calculators, charts, tools) shared live across the owner, shared-session guests, and room agents.",
+					"Canvases run in a sandboxed iframe (`connect-src 'none'`) with an injected `window.pine` bridge:",
+					"- `pine.state.get()` / `pine.state.value` / `pine.state.watch(fn)` / `pine.state.set(key, val)` / `pine.state.patch(ops)` — shared persistent JSON state (<= 1 MiB) synced live across all viewers and agents.",
+					"- `pine.presence.me` / `pine.presence.watch(fn)` / `pine.presence.set(data)` — ephemeral live per-viewer presence (<= 4 KB) + automatic multi-user cursors.",
+					"- `pine.send({ text?, data?, target? })` — sends structured input from the app straight into the conversation (with optional `@agent` target).",
+					"- `pine.download(blob, filename)` — asks the user to save a generated file.",
+					'Actions: "list", "create"/"write" (HTML + optional initial state; auto-opens Canvas), "edit" (exact `{ old, new }[]` replacements), "read" (current or older `version`), "state" (read live JSON state + viewers + errors), "patch_state" (atomic `ops`: `{ op: "set"|"delete"|"merge"|"push", path, value }`), "cursor" (show/move your live agent cursor at normalized `x`,`y` in 0..1 with optional `label`), "errors" (runtime console/uncaught errors), "run" (eval async JS in open owner frame), "open", "close", "delete".',
+				].join("\n"),
+				parameters: Type.Object({
+					action: Type.Union([
+						Type.Literal("list"),
+						Type.Literal("create"),
+						Type.Literal("write"),
+						Type.Literal("edit"),
+						Type.Literal("read"),
+						Type.Literal("state"),
+						Type.Literal("patch_state"),
+						Type.Literal("cursor"),
+						Type.Literal("errors"),
+						Type.Literal("run"),
+						Type.Literal("open"),
+						Type.Literal("close"),
+						Type.Literal("delete"),
+					], { description: "Canvas action to perform" }),
+					id: Type.Optional(Type.String({ description: 'Canvas slug id (e.g. "chess", "todo-board"). Omit to target the active canvas or derive from title.' })),
+					title: Type.Optional(Type.String({ description: 'Display title (for "create"/"write"/"edit")' })),
+					html: Type.Optional(Type.String({ description: 'Full standalone HTML document (inline CSS & JS using window.pine) for "create"/"write"' })),
+					edits: Type.Optional(Type.Array(Type.Object({ old: Type.String(), new: Type.String() }), { description: 'Exact unique replacements for "edit"' })),
+					state: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: 'Initial or replacement JSON state object for "create"/"write"' })),
+					ops: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Unknown()), { description: 'Atomic state ops for "patch_state": { op: "set"|"delete"|"merge"|"push", path: string[], value?: any, max?: number }' })),
+					version: Type.Optional(Type.Number({ description: 'Version number to read (for "read")' })),
+					x: Type.Optional(Type.Number({ description: 'Normalized cursor X in 0..1 (for "cursor")' })),
+					y: Type.Optional(Type.Number({ description: 'Normalized cursor Y in 0..1 (for "cursor")' })),
+					label: Type.Optional(Type.String({ description: 'Short cursor action label (for "cursor", e.g. "Placing X")' })),
+					visible: Type.Optional(Type.Boolean({ description: 'Set false to hide agent cursor (for "cursor")' })),
+					code: Type.Optional(Type.String({ description: 'Async function body to evaluate inside an open Canvas frame (for "run")' })),
+					waitMs: Type.Optional(Type.Number({ description: 'Timeout in ms for "run" (default 10000, max 30000)' })),
+					open: Type.Optional(Type.Boolean({ description: 'Auto-open Canvas tab on create/write/edit (default true)' })),
+				}),
+				execute: async (_id, p) => {
+					const session = live.perm.startsWith(`${agent.id}:`) ? live.perm.slice(agent.id.length + 1) : live.key;
+					const target = manager.canvasTargetOf(agent.id, session, live.current?.task);
+					const actor = manager.canvasActorForAgent(agent.id);
+
+					if (target.kind === "remote") {
+						const rs = manager.remoteShares;
+						if (!rs) throw new Error("remote shared room is not connected");
+						if (p.action === "list") {
+							const st = await rs.canvasList(target.shareId);
+							if (!st.items.length) return ok("No canvases in this shared room yet. Call canvas create with html to build one.");
+							return ok(st.items.map((i) => `- ${i.id} ("${i.title}", v${i.version}, rev ${i.rev}${i.id === st.activeId ? ", active" : ""})`).join("\n"));
+						}
+						if (p.action === "create" || p.action === "write") {
+							const doc = await rs.canvasWrite(target.shareId, {
+								id: p.id,
+								title: p.title,
+								html: p.html,
+								state: p.state,
+								open: p.open,
+							});
+							return ok(`Wrote shared room canvas "${doc.title}" (${doc.id}) v${doc.version} (rev ${doc.rev}).`);
+						}
+						if (p.action === "edit") {
+							if (!p.id) throw new Error("id is required for edit");
+							if (!Array.isArray(p.edits) || !p.edits.length) throw new Error("edits array is required");
+							const doc = await rs.canvasWrite(target.shareId, {
+								id: p.id,
+								title: p.title,
+								edits: p.edits as CanvasHtmlEdit[],
+								open: p.open,
+							});
+							return ok(`Edited shared room canvas "${doc.title}" (${doc.id}) -> v${doc.version}.`);
+						}
+						if (p.action === "read" || p.action === "state" || p.action === "errors") {
+							const st = await rs.canvasList(target.shareId);
+							const cid = p.id || st.activeId;
+							if (!cid) throw new Error("no active canvas in this shared room");
+							const doc = await rs.canvasGet(target.shareId, cid);
+							if (p.action === "read") return ok(`Canvas "${doc.title}" (${doc.id}) v${doc.version}:\n\n${doc.html}`);
+							if (p.action === "errors") {
+								return ok(doc.errors.length ? doc.errors.map((e) => `[${e.kind}] ${e.text}`).join("\n") : `No errors on canvas "${doc.id}" v${doc.version}.`);
+							}
+							return ok(JSON.stringify({ id: doc.id, title: doc.title, version: doc.version, rev: doc.rev, state: doc.state, errors: doc.errors }, null, 2));
+						}
+						if (p.action === "patch_state") {
+							const st = await rs.canvasList(target.shareId);
+							const cid = p.id || st.activeId;
+							if (!cid) throw new Error("no active canvas in this shared room");
+							if (!Array.isArray(p.ops) || !p.ops.length) throw new Error("ops array is required");
+							const res = await rs.canvasPatch(target.shareId, cid, p.ops as CanvasStateOp[]);
+							return ok(`Patched shared canvas "${res.id}" state -> rev ${res.rev}.`);
+						}
+						if (p.action === "cursor") {
+							const st = await rs.canvasList(target.shareId);
+							const cid = p.id || st.activeId || "";
+							rs.sendCursor(target.shareId, {
+								surface: "canvas",
+								targetId: cid,
+								x: p.x,
+								y: p.y,
+								visible: p.visible,
+								label: p.label,
+								agent: agent.id,
+							});
+							return ok(`Updated agent cursor on shared canvas${cid ? ` "${cid}"` : ""}.`);
+						}
+						throw new Error(`action "${p.action}" is only available on the host room`);
+					}
+
+					const tAgent = target.agent;
+					const tSess = target.session;
+					const curState = manager.canvas.sessionState(tAgent, tSess);
+					const resolveId = (required = true) => {
+						const id = p.id?.trim() || curState.activeId;
+						if (!id && required) throw new Error("no active canvas; give id or create one first");
+						return id;
+					};
+
+					if (p.action === "list") {
+						if (!curState.items.length) return ok("No canvases in this conversation yet. Call canvas create with html to build one.");
+						return ok(
+							curState.items
+								.map((i) => {
+									const viewers = manager.canvas.listCursors(tAgent, tSess, { surface: "canvas", targetId: i.id }).length;
+									return `- ${i.id} ("${i.title}", v${i.version}, rev ${i.rev}, ${viewers} viewing${i.errorCount ? `, ${i.errorCount} errors` : ""}${i.id === curState.activeId ? ", active" : ""})`;
+								})
+								.join("\n"),
+						);
+					}
+					if (p.action === "create" || p.action === "write") {
+						const doc = manager.canvas.write(tAgent, tSess, {
+							id: p.id,
+							title: p.title,
+							html: p.html,
+							state: p.state,
+							open: p.open,
+							actor,
+							source: `agent:${agent.id}`,
+						});
+						return ok(`Wrote canvas "${doc.title}" (${doc.id}) v${doc.version} (rev ${doc.rev}).${p.open !== false ? " Opened in Canvas tab." : ""}`);
+					}
+					if (p.action === "edit") {
+						const cid = resolveId()!;
+						if (!Array.isArray(p.edits) || !p.edits.length) throw new Error("edits array is required for edit");
+						const doc = manager.canvas.edit(tAgent, tSess, {
+							id: cid,
+							edits: p.edits as CanvasHtmlEdit[],
+							title: p.title,
+							open: p.open,
+							actor,
+							source: `agent:${agent.id}`,
+						});
+						return ok(`Edited canvas "${doc.title}" (${doc.id}) -> v${doc.version}.`);
+					}
+					if (p.action === "read") {
+						const cid = resolveId()!;
+						const doc = manager.canvas.get(tAgent, tSess, cid, p.version);
+						if (!doc) throw new Error(`no such canvas "${cid}"`);
+						return ok(`Canvas "${doc.title}" (${doc.id}) v${doc.version} (rev ${doc.rev}):\n\n${doc.html}`);
+					}
+					if (p.action === "state") {
+						const cid = resolveId()!;
+						const doc = manager.canvas.get(tAgent, tSess, cid);
+						if (!doc) throw new Error(`no such canvas "${cid}"`);
+						const presence = manager.canvas.listCursors(tAgent, tSess, { surface: "canvas", targetId: doc.id });
+						return ok(JSON.stringify({ id: doc.id, title: doc.title, version: doc.version, rev: doc.rev, state: doc.state, presence, errors: doc.errors }, null, 2));
+					}
+					if (p.action === "patch_state") {
+						const cid = resolveId()!;
+						if (!Array.isArray(p.ops) || !p.ops.length) throw new Error("ops array is required for patch_state");
+						const res = manager.canvas.patchState(tAgent, tSess, {
+							id: cid,
+							ops: p.ops as CanvasStateOp[],
+							actor,
+							source: `agent:${agent.id}`,
+						});
+						return ok(`Patched canvas "${res.id}" state -> rev ${res.rev}.`);
+					}
+					if (p.action === "cursor") {
+						const cid = resolveId(false) ?? "";
+						manager.canvas.updateCursor(tAgent, tSess, {
+							surface: "canvas",
+							targetId: cid,
+							actorId: actor.id,
+							name: actor.name,
+							actorKind: "agent",
+							color: actor.color,
+							x: p.x,
+							y: p.y,
+							visible: p.visible,
+							label: p.label,
+						});
+						return ok(`Updated agent cursor on canvas${cid ? ` "${cid}"` : ""}.`);
+					}
+					if (p.action === "errors") {
+						const cid = resolveId()!;
+						const doc = manager.canvas.get(tAgent, tSess, cid);
+						if (!doc) throw new Error(`no such canvas "${cid}"`);
+						if (!doc.errors.length) return ok(`No runtime errors on canvas "${doc.id}" v${doc.version}.`);
+						return ok(
+							`Runtime errors on canvas "${doc.id}" v${doc.version} (untrusted runtime text):\n` +
+								doc.errors.map((e) => `- [${e.kind}] (${e.name}) ${e.text}`).join("\n"),
+						);
+					}
+					if (p.action === "run") {
+						const cid = resolveId()!;
+						if (typeof p.code !== "string" || !p.code.trim()) throw new Error("code is required for run");
+						const res = await manager.canvas.requestRun(tAgent, tSess, cid, p.code, p.waitMs);
+						return ok(JSON.stringify(res, null, 2));
+					}
+					if (p.action === "open") {
+						const cid = resolveId(false);
+						const st = manager.canvas.setOpen(tAgent, tSess, { open: true, ...(cid ? { activeId: cid } : {}), source: `agent:${agent.id}` });
+						return ok(`Opened Canvas tab${st.activeId ? ` on "${st.activeId}"` : ""}.`);
+					}
+					if (p.action === "close") {
+						manager.canvas.setOpen(tAgent, tSess, { open: false, source: `agent:${agent.id}` });
+						return ok("Closed Canvas tab.");
+					}
+					if (p.action === "delete") {
+						const cid = resolveId()!;
+						manager.canvas.delete(tAgent, tSess, cid, `agent:${agent.id}`);
+						return ok(`Deleted canvas "${cid}".`);
+					}
+					throw new Error(`unknown canvas action "${p.action}"`);
 				},
 			}),
 			defineTool({

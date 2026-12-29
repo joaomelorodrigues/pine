@@ -106,6 +106,16 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 			ask<{ ok: boolean; answer: string; taskId: number; agent: string; hostName: string }>("guestShareAsk", agent, text, name, grantId),
 		guestShareTyping: (active: boolean, name?: string) => void ask("guestShareTyping", active, name).catch(() => undefined),
 		guestShareSeen: (taskId: number, name?: string) => void ask("guestShareSeen", taskId, name).catch(() => undefined),
+		guestShareCanvasList: () => ask<{ state: any; cursors: any[] }>("guestShareCanvasList"),
+		guestShareCanvasGet: (id: string) => ask<{ doc: any; cursors: any[] }>("guestShareCanvasGet", id),
+		guestShareCanvasPatch: (id: string, ops: unknown[], name?: string) =>
+			ask<{ id: string; rev: number; state: Record<string, unknown> }>("guestShareCanvasPatch", id, ops, name),
+		guestShareCanvasWrite: (payload: Record<string, unknown>) => ask<{ doc: any }>("guestShareCanvasWrite", payload),
+		guestShareCanvasSend: (payload: Record<string, unknown>) => ask<{ ok: boolean; taskId: number; ts: number }>("guestShareCanvasSend", payload),
+		guestShareCanvasErrors: (id: string, version: number, errors: unknown[], name?: string) =>
+			void ask("guestShareCanvasErrors", id, version, errors, name).catch(() => undefined),
+		guestShareDesignGet: () => ask<{ snapshot: any; cursors: any[] }>("guestShareDesignGet"),
+		guestShareCursor: (payload: Record<string, unknown>) => void ask("guestShareCursor", payload).catch(() => undefined),
 		// What only the desktop app has, refused or done nothing.
 		reveal: async () => {},
 		notify: async () => {},

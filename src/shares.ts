@@ -38,6 +38,18 @@ import {
 	type ShareSeenState,
 	type ShareTypingState,
 } from "./live-links.ts";
+import {
+	actorColorFor,
+	type CanvasActor,
+	type CanvasDoc,
+	type CanvasHtmlEdit,
+	type CanvasSessionState,
+	type CanvasStateOp,
+	type CanvasUpdateEvent,
+	MAX_CANVAS_SEND_BYTES,
+	type SharedDesignSnapshot,
+	type SurfaceCursor,
+} from "./canvas.ts";
 import { normalizeMeetService } from "./peer-pairing.ts";
 import { type FrameReader, PeerChannel, PeerError, peerIdFromPublicKey, RateLimiter, type RemoteHello } from "./peer-protocol.ts";
 import { isUntrustedSession } from "./references.ts";
@@ -375,6 +387,9 @@ export interface GuestSnapshot {
 	agents?: RoomAgentInfo[];
 	seen?: ShareSeenState[];
 	workingAgents?: ShareAgentWorkingState[];
+	canvas?: CanvasSessionState;
+	hasDesign?: boolean;
+	cursors?: SurfaceCursor[];
 }
 
 export interface ShareConversationInfo {
@@ -469,6 +484,23 @@ export interface ShareDataProvider {
 		onSpoke?: () => void;
 		signal: AbortSignal;
 	}): Promise<{ answer: string; taskId: number; silent?: boolean }>;
+	canvasState?(agent: string, session: string): CanvasSessionState;
+	canvasGet?(agent: string, session: string, id: string): CanvasDoc | undefined;
+	canvasWrite?(
+		agent: string,
+		session: string,
+		opts: { id?: string; title?: string; html?: string; edits?: CanvasHtmlEdit[]; state?: Record<string, unknown>; open?: boolean; actor: CanvasActor },
+	): CanvasDoc;
+	canvasPatch?(agent: string, session: string, opts: { id: string; ops: CanvasStateOp[]; actor: CanvasActor }): { id: string; rev: number; state: Record<string, unknown> };
+	canvasErrors?(agent: string, session: string, opts: { id: string; version: number; errors: Array<{ kind: "console" | "uncaught" | "blocked"; text: string }>; actor: CanvasActor }): unknown;
+	canvasUpdateCursor?(
+		agent: string,
+		session: string,
+		input: { surface: "canvas" | "design"; targetId: string; actorId: string; name: string; actorKind: "host" | "guest" | "agent"; color?: string; x?: number; y?: number; visible?: boolean; label?: string; data?: unknown },
+		excludeGrantId?: string,
+	): SurfaceCursor;
+	canvasListCursors?(agent: string, session: string): SurfaceCursor[];
+	designSnapshot?(agent: string, session: string): SharedDesignSnapshot | undefined;
 	/** Optional opt-in A2A v1.0 over WebRTC PeerChannel handler (zero open ports). */
 	a2a?: ShareA2AProvider;
 }
@@ -1269,6 +1301,58 @@ export class ShareManager {
 		}
 	}
 
+	/** Broadcast a live Canvas change to all connected guests in `(agent, session)`. */
+	notifyCanvasChanged(agent: string, session: string, ev: CanvasUpdateEvent): void {
+		for (const g of this.grants.values()) {
+			if (g.agent !== agent || g.session !== session) continue;
+			const set = this.liveByGrant.get(g.id);
+			if (!set) continue;
+			for (const conn of set) {
+				if (!conn.channel.isClosed) {
+					try {
+						conn.channel.notify("share.canvas", ev);
+					} catch {}
+				}
+			}
+		}
+	}
+
+	/** Notify all connected guests in `(agent, session)` that the Design pane changed. */
+	notifyDesignChanged(agent: string, session: string): void {
+		let hasLive = false;
+		for (const g of this.grants.values()) {
+			if (g.agent === agent && g.session === session && (this.liveByGrant.get(g.id)?.size ?? 0) > 0) {
+				hasLive = true;
+				break;
+			}
+		}
+		if (!hasLive) return;
+		const snap = this.provider?.designSnapshot?.(agent, session);
+		for (const g of this.grants.values()) {
+			if (g.agent !== agent || g.session !== session) continue;
+			const set = this.liveByGrant.get(g.id);
+			if (!set) continue;
+			for (const conn of set) {
+				if (!conn.channel.isClosed) {
+					try {
+						conn.channel.notify("share.design", { snapshot: snap ?? null });
+					} catch {}
+				}
+			}
+		}
+	}
+
+	/** Broadcast an ephemeral live cursor / presence entry to connected guests in `(agent, session)`. */
+	broadcastCursor(agent: string, session: string, cursor: SurfaceCursor, excludeGrantId?: string): void {
+		const ev: SharePresenceEvent = { kind: "cursor", ...cursor };
+		this.broadcastPresence(agent, session, ev, excludeGrantId);
+	}
+
+	/** Host display name for attribution on Canvas and shared rooms. */
+	hostDisplayName(): string {
+		return this.hostNameOf();
+	}
+
 	private broadcastPresence(agent: string, session: string, ev: SharePresenceEvent, excludeGrantId?: string): void {
 		for (const g of this.grants.values()) {
 			if (g.agent !== agent || g.session !== session) continue;
@@ -2000,8 +2084,44 @@ export class ShareManager {
 					: undefined;
 
 		const handlePresence = (current: ShareGrantRecord, method: string, params: unknown) => {
-			if (current.role !== "chat") return;
 			const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+			if (method === "share.cursor") {
+				const rate = this.rateLimiter.consume(`cursor:${current.id}`, 1200);
+				if (!rate.ok) return;
+				const surface = p.surface === "design" ? "design" : "canvas";
+				const targetId = typeof p.targetId === "string" ? p.targetId.slice(0, 160) : "";
+				const guestName = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
+				const reqAgent = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : undefined;
+				const brought = reqAgent ? current.broughtAgents?.find((a) => a.id === reqAgent) : undefined;
+				const actorKind = brought ? ("agent" as const) : ("guest" as const);
+				const actorId = brought ? `guest-agent:${current.id}:${brought.id}` : `guest:${current.id}`;
+				const name = brought ? `${brought.id} (${guestName})` : guestName;
+				const color = brought?.color ?? actorColorFor(actorId);
+				// Viewers may broadcast ephemeral pointer position only (never presence `data` payloads).
+				const data = current.role === "chat" && "data" in p ? p.data : undefined;
+				try {
+					this.provider?.canvasUpdateCursor?.(
+						current.agent,
+						current.session,
+						{
+							surface,
+							targetId,
+							actorId,
+							name,
+							actorKind,
+							color,
+							x: typeof p.x === "number" ? p.x : undefined,
+							y: typeof p.y === "number" ? p.y : undefined,
+							visible: typeof p.visible === "boolean" ? p.visible : undefined,
+							label: typeof p.label === "string" ? p.label : undefined,
+							...(data !== undefined ? { data } : {}),
+						},
+						current.id,
+					);
+				} catch {}
+				return;
+			}
+			if (current.role !== "chat") return;
 			const rk = this.roomKey(current.agent, current.session);
 			if (method === "share.typing") {
 				const active = Boolean(p.active);
@@ -2084,9 +2204,130 @@ export class ShareManager {
 				const pres = this.roomPresence(current.agent, current.session);
 				if (pres.seen.length) snapshot.seen = pres.seen;
 				if (pres.workingAgents.length) snapshot.workingAgents = pres.workingAgents;
+				const canvasSt = this.provider.canvasState?.(current.agent, current.session);
+				if (canvasSt) snapshot.canvas = canvasSt;
+				const cursors = this.provider.canvasListCursors?.(current.agent, current.session);
+				if (cursors?.length) snapshot.cursors = cursors;
+				snapshot.hasDesign = Boolean(this.provider.designSnapshot?.(current.agent, current.session));
 				conn.allowedMedia = allowedMedia;
 				conn.wsMedia = wsMedia;
 				return snapshot;
+			}
+			if (method === "share.canvas_list") {
+				const state = this.provider?.canvasState?.(current.agent, current.session) ?? { open: false, items: [] };
+				const cursors = this.provider?.canvasListCursors?.(current.agent, current.session) ?? [];
+				return { state, cursors };
+			}
+			if (method === "share.canvas_get") {
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const cid = typeof p.id === "string" ? p.id.trim() : "";
+				if (!cid) throw new PeerError("bad_request", "canvas id is required");
+				const doc = this.provider?.canvasGet?.(current.agent, current.session, cid);
+				if (!doc) throw new PeerError("bad_request", `no such canvas "${cid}"`);
+				const cursors = (this.provider?.canvasListCursors?.(current.agent, current.session) ?? []).filter(
+					(c) => c.surface === "canvas" && c.targetId === doc.id,
+				);
+				return { doc, cursors };
+			}
+			if (method === "share.design_get") {
+				const snapshot = this.provider?.designSnapshot?.(current.agent, current.session) ?? null;
+				const cursors = (this.provider?.canvasListCursors?.(current.agent, current.session) ?? []).filter((c) => c.surface === "design");
+				return { snapshot, cursors };
+			}
+			if (method === "share.cursor") {
+				handlePresence(current, "share.cursor", params);
+				return { ok: true };
+			}
+			if (method === "share.canvas_patch") {
+				if (current.role !== "chat") throw new PeerError("forbidden", "this shared conversation is read-only");
+				if (!this.provider?.canvasPatch) throw new PeerError("internal", "canvas is not configured");
+				const rate = this.rateLimiter.consume(`canvas:${current.id}`, 240);
+				if (!rate.ok) throw new PeerError("rate_limited", "canvas update rate limit exceeded");
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const cid = typeof p.id === "string" ? p.id.trim() : "";
+				if (!cid || !Array.isArray(p.ops)) throw new PeerError("bad_request", "id and ops required");
+				const guestName = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
+				const actor: CanvasActor = { id: `guest:${current.id}`, name: guestName, kind: "guest", color: actorColorFor(`guest:${current.id}`) };
+				try {
+					return this.provider.canvasPatch(current.agent, current.session, { id: cid, ops: p.ops as CanvasStateOp[], actor });
+				} catch (e) {
+					throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));
+				}
+			}
+			if (method === "share.canvas_write") {
+				if (current.role !== "chat") throw new PeerError("forbidden", "this shared conversation is read-only");
+				if (!this.provider?.canvasWrite) throw new PeerError("internal", "canvas is not configured");
+				const rate = this.rateLimiter.consume(`canvas-write:${current.id}`, 30);
+				if (!rate.ok) throw new PeerError("rate_limited", "canvas write rate limit exceeded");
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const guestName = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
+				const actor: CanvasActor = { id: `guest:${current.id}`, name: guestName, kind: "guest", color: actorColorFor(`guest:${current.id}`) };
+				try {
+					const doc = this.provider.canvasWrite(current.agent, current.session, {
+						id: typeof p.id === "string" ? p.id : undefined,
+						title: typeof p.title === "string" ? p.title : undefined,
+						html: typeof p.html === "string" ? p.html : undefined,
+						edits: Array.isArray(p.edits) ? (p.edits as CanvasHtmlEdit[]) : undefined,
+						state: p.state && typeof p.state === "object" && !Array.isArray(p.state) ? (p.state as Record<string, unknown>) : undefined,
+						open: typeof p.open === "boolean" ? p.open : true,
+						actor,
+					});
+					return { doc };
+				} catch (e) {
+					throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));
+				}
+			}
+			if (method === "share.canvas_errors") {
+				if (current.role !== "chat") return { ok: true };
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				if (typeof p.id !== "string" || typeof p.version !== "number" || !Array.isArray(p.errors)) return { ok: false };
+				const guestName = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
+				const actor: CanvasActor = { id: `guest:${current.id}`, name: guestName, kind: "guest", color: actorColorFor(`guest:${current.id}`) };
+				this.provider?.canvasErrors?.(current.agent, current.session, {
+					id: p.id,
+					version: p.version,
+					errors: p.errors as Array<{ kind: "console" | "uncaught" | "blocked"; text: string }>,
+					actor,
+				});
+				return { ok: true };
+			}
+			if (method === "share.canvas_send") {
+				if (current.role !== "chat") throw new PeerError("forbidden", "this shared conversation is read-only");
+				const rate = this.rateLimiter.consume(current.id, DEFAULT_SHARE_MSG_RATE);
+				if (!rate.ok) throw new PeerError("rate_limited", "rate limit exceeded; try again later");
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const cid = typeof p.id === "string" ? p.id.trim() : "";
+				const doc = cid ? this.provider?.canvasGet?.(current.agent, current.session, cid) : undefined;
+				if (!doc) throw new PeerError("bad_request", "canvas not found");
+				const rawText = typeof p.text === "string" ? p.text.trim() : "";
+				const dataStr = p.data !== undefined ? JSON.stringify(p.data) : "";
+				if (!rawText && !dataStr) throw new PeerError("bad_request", "text or data required");
+				if (Buffer.byteLength(rawText, "utf8") + Buffer.byteLength(dataStr, "utf8") > MAX_CANVAS_SEND_BYTES) {
+					throw new PeerError("bad_request", `canvas send exceeds ${MAX_CANVAS_SEND_BYTES} byte limit`);
+				}
+				const guestName = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
+				const targetPrefix = typeof p.target === "string" && p.target.trim() ? `${p.target.trim().startsWith("@") ? p.target.trim() : `@${p.target.trim()}`} ` : "";
+				const summary = `${targetPrefix}[Canvas: ${doc.title}] ${rawText || dataStr.slice(0, 240)}${rawText && dataStr ? `\n${dataStr.slice(0, 1200)}` : ""}`;
+				const posted = this.provider?.postGuestMessage?.({
+					agent: current.agent,
+					session: current.session,
+					grantId: current.id,
+					guestName,
+					text: summary.slice(0, MAX_SHARE_MESSAGE_BYTES),
+				});
+				if (!posted) throw new PeerError("internal", "guest posting is not configured");
+				try {
+					const gen = this.provider?.resetRoomChain?.(current.agent, current.session);
+					this.provider?.onGuestRoomMessage?.({
+						agent: current.agent,
+						session: current.session,
+						grantId: current.id,
+						guestName,
+						text: summary.slice(0, MAX_SHARE_MESSAGE_BYTES),
+						...(gen !== undefined ? { generation: gen } : {}),
+					});
+				} catch {}
+				return { ok: true, taskId: posted.taskId, ts: posted.ts };
 			}
 			if (method === "share.media") {
 				if (!this.provider) throw new PeerError("internal", "share provider is not configured");

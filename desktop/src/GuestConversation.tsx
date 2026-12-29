@@ -11,6 +11,7 @@ import {
 	FilmIcon,
 	FolderIcon,
 	GitBranchIcon,
+	LayersIcon,
 	Link2OffIcon,
 	ListChecksIcon,
 	MessageSquareIcon,
@@ -19,11 +20,12 @@ import {
 	ShieldCheckIcon,
 	ShieldIcon,
 	ShieldOffIcon,
+	SparklesIcon,
 	TriangleAlertIcon,
 	UnplugIcon,
 	XIcon,
 } from "lucide-react";
-import { Fragment, memo, useEffect, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport } from "@/components/chat-scroll";
 import { EventRow } from "@/components/event-row";
@@ -46,6 +48,8 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
 import { bridge, type GuestShareEntry, type GuestShareSnapshot, type GuestShareState, type GuestShareTurn } from "./bridge.ts";
+import { CanvasSurface, createWebGuestCanvasTransport, SharedDesignView } from "./Canvas.tsx";
+import type { CanvasSessionState, CanvasUpdateEvent, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import { OwnerTurn } from "./Conversation.tsx";
 import { formatJoinNotice } from "./event-format.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
@@ -1251,6 +1255,18 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 	const [workingAgents, setWorkingAgents] = useState<ShareAgentWorkingState[]>(() =>
 		"snapshot" in initial && initial.snapshot?.workingAgents ? initial.snapshot.workingAgents : [],
 	);
+	const [sidePane, setSidePane] = useState<"canvas" | "design" | null>(() =>
+		"snapshot" in initial && initial.snapshot?.canvas?.open && initial.snapshot.canvas.items.length ? "canvas" : null,
+	);
+	const [canvasState, setCanvasState] = useState<CanvasSessionState | undefined>(() =>
+		"snapshot" in initial ? initial.snapshot?.canvas : undefined,
+	);
+	const [canvasEvent, setCanvasEvent] = useState<{ seq: number; event: CanvasUpdateEvent } | undefined>(undefined);
+	const [designSnapshot, setDesignSnapshot] = useState<SharedDesignSnapshot | null | undefined>(undefined);
+	const [cursors, setCursors] = useState<SurfaceCursor[]>(() =>
+		"snapshot" in initial && initial.snapshot?.cursors ? initial.snapshot.cursors : [],
+	);
+	const canvasSeqRef = useRef(0);
 	const guestNameRef = useRef<string>(bridge.initialState?.prefs.storage?.["pine.guestName"]?.trim() || "Guest");
 	const lastSeenSentRef = useRef(0);
 
@@ -1262,11 +1278,39 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 				if ("snapshot" in update.state && update.state.snapshot) {
 					if (update.state.snapshot.seen) setSeenList(update.state.snapshot.seen);
 					if (update.state.snapshot.workingAgents) setWorkingAgents(update.state.snapshot.workingAgents);
+					if (update.state.snapshot.canvas) {
+						setCanvasState(update.state.snapshot.canvas);
+						if (update.state.snapshot.canvas.open && update.state.snapshot.canvas.items.length) {
+							setSidePane((cur) => cur ?? "canvas");
+						}
+					}
+					if (update.state.snapshot.cursors) setCursors(update.state.snapshot.cursors);
 				}
+				return;
+			}
+			if (update.kind === "canvas") {
+				const ev = update.canvas;
+				setCanvasEvent({ seq: ++canvasSeqRef.current, event: ev });
+				if ((ev.kind === "list" || ev.kind === "delete") && ev.state) setCanvasState(ev.state);
+				else if (ev.kind === "doc" && ev.sessionState) setCanvasState(ev.sessionState);
+				if (ev.kind === "doc" && ev.open !== false) setSidePane("canvas");
+				return;
+			}
+			if (update.kind === "design") {
+				setDesignSnapshot(update.snapshot);
 				return;
 			}
 			if (update.kind === "presence") {
 				const p = update.presence;
+				if (p.kind === "cursor") {
+					const k = `${p.surface}:${p.targetId}:${p.actorId}`;
+					setCursors((prev) => {
+						const rest = prev.filter((x) => `${x.surface}:${x.targetId}:${x.actorId}` !== k);
+						if (p.visible === false && p.data === undefined) return rest;
+						return [...rest, p];
+					});
+					return;
+				}
 				if (p.kind === "typing") {
 					setTypers((prev) => {
 						const key = p.grantId ?? "host";
@@ -1356,6 +1400,28 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 	const connHost = "hostName" in state ? state.hostName : snapshot?.hostName;
 	const connDetail = "detail" in state ? state.detail : undefined;
 
+	const webCanvasTransport = useMemo(
+		() =>
+			snapshot
+				? createWebGuestCanvasTransport({
+						shareId: snapshot.shareId,
+						role: snapshot.role === "chat" ? "chat" : "viewer",
+						guestName: guestNameRef.current,
+					})
+				: undefined,
+		[snapshot?.shareId, snapshot?.role],
+	);
+	const fetchWebDesign = useCallback(
+		() => bridge.guestShareDesignGet?.() ?? Promise.resolve({ snapshot: null, cursors: [] }),
+		[],
+	);
+	const sendWebDesignCursor = useCallback(
+		(payload: { targetId: string; x?: number; y?: number; visible?: boolean }) => {
+			bridge.guestShareCursor?.({ surface: "design", ...payload, name: guestNameRef.current });
+		},
+		[],
+	);
+
 	return (
 		<div className="flex h-full min-h-0 w-full flex-col bg-background text-sm text-foreground">
 			<header
@@ -1374,6 +1440,27 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 						</span>
 					) : null}
 				</div>
+				{snapshot && state.status === "live" ? (
+					<div className="flex items-center gap-1">
+						<Button
+							variant={sidePane === "canvas" ? "secondary" : "ghost"}
+							size="xs"
+							onClick={() => setSidePane((p) => (p === "canvas" ? null : "canvas"))}
+						>
+							<SparklesIcon data-icon="inline-start" />
+							<span>Canvas</span>
+							{canvasState?.items.length ? <Badge variant="secondary" className="ml-0.5 h-4 px-1 text-[10px]">{canvasState.items.length}</Badge> : null}
+						</Button>
+						<Button
+							variant={sidePane === "design" ? "secondary" : "ghost"}
+							size="xs"
+							onClick={() => setSidePane((p) => (p === "design" ? null : "design"))}
+						>
+							<LayersIcon data-icon="inline-start" />
+							<span>Design</span>
+						</Button>
+					</div>
+				) : null}
 				{state.status === "live" ? (
 					<Badge variant="outline" className="shrink-0 gap-1.5 text-xs font-normal text-muted-foreground">
 						<span className="size-1.5 rounded-full bg-add" aria-hidden="true" />
@@ -1443,58 +1530,80 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 					</Empty>
 				</div>
 			) : (
-				<>
-					<ChatScrollProvider autoScroll defaultScrollPosition="end">
-						<LightboxGalleryProvider>
-							<ChatScrollArea className="@container-size min-h-24 flex-1">
-								<ChatScrollViewport>
-									<ChatScrollContent className={TRANSCRIPT} aria-busy={snapshot.running}>
-										{snapshot.turns.length === 0 ? (
-											<ChatScrollItem className="my-auto">
-												<Empty>
-													<EmptyHeader>
-														<EmptyTitle>No messages yet</EmptyTitle>
-														<EmptyDescription>New messages from this conversation will appear here live.</EmptyDescription>
-													</EmptyHeader>
-												</Empty>
-											</ChatScrollItem>
-										) : (
-											snapshot.turns.map((turn) => (
-												<GuestTurnView
-													key={turn.taskId}
-													turn={turn}
-													myShareId={snapshot.shareId}
-													hostName={snapshot.hostName}
-													agentInfo={snapshot.agent}
-													canChat={snapshot.role === "chat"}
-													seenReceipt={
-														snapshot.role === "chat" && turn.taskId === lastMyTaskId
-															? { seenBy: otherSeenList.filter((s) => s.taskId >= turn.taskId).map((s) => s.who) }
-															: undefined
-													}
-												/>
-											))
-										)}
-									</ChatScrollContent>
-								</ChatScrollViewport>
-								<ChatScrollButton />
-							</ChatScrollArea>
-						</LightboxGalleryProvider>
-					</ChatScrollProvider>
-					{snapshot.role === "chat" && typeof bridge.guestSharePost === "function" ? (
-						<GuestComposer
-							snapshot={snapshot}
-							online={state.status === "live"}
-							typers={otherTypers}
-							workingAgents={workingAgents}
-							onDisplayNameChange={(n) => {
-								guestNameRef.current = n;
-							}}
-						/>
-					) : (
-						<GuestDisabledComposer snapshot={snapshot} />
-					)}
-				</>
+				<div className="flex min-h-0 flex-1 overflow-hidden">
+					<div className="flex min-h-0 min-w-0 flex-1 flex-col">
+						<ChatScrollProvider autoScroll defaultScrollPosition="end">
+							<LightboxGalleryProvider>
+								<ChatScrollArea className="@container-size min-h-24 flex-1">
+									<ChatScrollViewport>
+										<ChatScrollContent className={TRANSCRIPT} aria-busy={snapshot.running}>
+											{snapshot.turns.length === 0 ? (
+												<ChatScrollItem className="my-auto">
+													<Empty>
+														<EmptyHeader>
+															<EmptyTitle>No messages yet</EmptyTitle>
+															<EmptyDescription>New messages from this conversation will appear here live.</EmptyDescription>
+														</EmptyHeader>
+													</Empty>
+												</ChatScrollItem>
+											) : (
+												snapshot.turns.map((turn) => (
+													<GuestTurnView
+														key={turn.taskId}
+														turn={turn}
+														myShareId={snapshot.shareId}
+														hostName={snapshot.hostName}
+														agentInfo={snapshot.agent}
+														canChat={snapshot.role === "chat"}
+														seenReceipt={
+															snapshot.role === "chat" && turn.taskId === lastMyTaskId
+																? { seenBy: otherSeenList.filter((s) => s.taskId >= turn.taskId).map((s) => s.who) }
+																: undefined
+														}
+													/>
+												))
+											)}
+										</ChatScrollContent>
+									</ChatScrollViewport>
+									<ChatScrollButton />
+								</ChatScrollArea>
+							</LightboxGalleryProvider>
+						</ChatScrollProvider>
+						{snapshot.role === "chat" && typeof bridge.guestSharePost === "function" ? (
+							<GuestComposer
+								snapshot={snapshot}
+								online={state.status === "live"}
+								typers={otherTypers}
+								workingAgents={workingAgents}
+								onDisplayNameChange={(n) => {
+									guestNameRef.current = n;
+								}}
+							/>
+						) : (
+							<GuestDisabledComposer snapshot={snapshot} />
+						)}
+					</div>
+					{sidePane && webCanvasTransport ? (
+						<aside className="flex min-h-0 w-[min(52vw,680px)] shrink-0 flex-col border-l bg-background max-md:fixed max-md:inset-0 max-md:z-40 max-md:w-full">
+							{sidePane === "canvas" ? (
+								<CanvasSurface
+									transport={webCanvasTransport}
+									externalState={canvasState}
+									externalDocEvent={canvasEvent}
+									externalCursors={cursors}
+								/>
+							) : (
+								<SharedDesignView
+									fetchDesign={fetchWebDesign}
+									sendCursor={sendWebDesignCursor}
+									externalSnapshot={designSnapshot}
+									cursors={cursors}
+									myActorId={`guest:${snapshot.shareId}`}
+								/>
+							)}
+						</aside>
+					) : null}
+				</div>
 			)}
 		</div>
 	);

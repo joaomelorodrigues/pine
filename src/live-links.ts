@@ -80,10 +80,27 @@ export interface ShareAgentWorkingState {
 	ts: number;
 }
 
+/** Ephemeral live cursor / presence entry on a shared Canvas or Design surface. */
+export interface ShareCursorState {
+	surface: "canvas" | "design";
+	targetId: string;
+	actorId: string;
+	name: string;
+	actorKind: "host" | "guest" | "agent";
+	color: string;
+	x?: number;
+	y?: number;
+	visible?: boolean;
+	label?: string;
+	data?: unknown;
+	ts: number;
+}
+
 export type SharePresenceEvent =
 	| ({ kind: "typing" } & ShareTypingState)
 	| ({ kind: "seen" } & ShareSeenState)
-	| ({ kind: "working" } & ShareAgentWorkingState);
+	| ({ kind: "working" } & ShareAgentWorkingState)
+	| ({ kind: "cursor" } & ShareCursorState);
 
 /** Relative URL path prefix used inside markdown embeds `![alt](__pine_share__/<token>)` for P2P-safe room media (no URI scheme so rehype-sanitize keeps it without adding custom protocols). */
 export const SHARE_MEDIA_PREFIX = "__pine_share__/";

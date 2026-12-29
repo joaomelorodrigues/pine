@@ -527,6 +527,22 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 						emit("guestShare", { kind: "presence", presence: params as any } satisfies GuestShareUpdate);
 						return;
 					}
+					if (method === "share.canvas" && params && typeof params === "object") {
+						const canvasEv = params as any;
+						if (snapshot && (canvasEv.kind === "list" || canvasEv.kind === "delete") && canvasEv.state) {
+							snapshot = { ...snapshot, canvas: canvasEv.state };
+						} else if (snapshot && canvasEv.kind === "doc" && canvasEv.sessionState) {
+							snapshot = { ...snapshot, canvas: canvasEv.sessionState };
+						}
+						emit("guestShare", { kind: "canvas", canvas: canvasEv } satisfies GuestShareUpdate);
+						return;
+					}
+					if (method === "share.design" && params && typeof params === "object") {
+						const d = params as { snapshot?: any };
+						if (snapshot) snapshot = { ...snapshot, hasDesign: Boolean(d.snapshot) };
+						emit("guestShare", { kind: "design", snapshot: d.snapshot ?? null } satisfies GuestShareUpdate);
+						return;
+					}
 					if (method === "share.event" && snapshot && params && typeof params === "object") {
 						const ev = params as GuestShareStreamEvent;
 						snapshot = applyGuestShareEvent(snapshot, ev);
@@ -777,6 +793,40 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") return;
 			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
 			await channel.call("share.seen", { taskId: Math.floor(taskId), ...(cleanName ? { name: cleanName } : {}) }).catch(() => {});
+		},
+		async guestShareCanvasList(): Promise<{ state: any; cursors: any[] }> {
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared conversation is offline.");
+			return channel.call("share.canvas_list", {});
+		},
+		async guestShareCanvasGet(id: string): Promise<{ doc: any; cursors: any[] }> {
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared conversation is offline.");
+			return channel.call("share.canvas_get", { id });
+		},
+		async guestShareCanvasPatch(id: string, ops: unknown[], name?: string): Promise<{ id: string; rev: number; state: Record<string, unknown> }> {
+			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") throw new Error("This shared conversation is read-only.");
+			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
+			return channel.call("share.canvas_patch", { id, ops, ...(cleanName ? { name: cleanName } : {}) });
+		},
+		async guestShareCanvasWrite(payload: Record<string, unknown>): Promise<{ doc: any }> {
+			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") throw new Error("This shared conversation is read-only.");
+			return channel.call("share.canvas_write", payload);
+		},
+		async guestShareCanvasSend(payload: Record<string, unknown>): Promise<{ ok: boolean; taskId: number; ts: number }> {
+			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") throw new Error("This shared conversation is read-only.");
+			return channel.call("share.canvas_send", payload);
+		},
+		async guestShareCanvasErrors(id: string, version: number, errors: unknown[], name?: string): Promise<void> {
+			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") return;
+			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
+			await channel.call("share.canvas_errors", { id, version, errors, ...(cleanName ? { name: cleanName } : {}) }).catch(() => {});
+		},
+		async guestShareDesignGet(): Promise<{ snapshot: any; cursors: any[] }> {
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared conversation is offline.");
+			return channel.call("share.design_get", {});
+		},
+		async guestShareCursor(payload: Record<string, unknown>): Promise<void> {
+			if (!channel || channel.isClosed || state.status !== "live") return;
+			await channel.call("share.cursor", payload).catch(() => {});
 		},
 		call: deny,
 		use: deny,

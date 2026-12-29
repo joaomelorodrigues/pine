@@ -121,6 +121,25 @@ export const METHODS = {
 		Number.isFinite(args[0]) &&
 		args[0] > 0 &&
 		(args[1] === undefined || (typeof args[1] === "string" && args[1].length <= 60)),
+	guestShareCanvasList: (args: unknown[]) => args.length === 0,
+	guestShareCanvasGet: (args: unknown[]) => args.length === 1 && typeof args[0] === "string" && args[0].length > 0 && args[0].length <= 64,
+	guestShareCanvasPatch: (args: unknown[]) =>
+		args.length >= 2 &&
+		args.length <= 3 &&
+		typeof args[0] === "string" &&
+		Array.isArray(args[1]) &&
+		(args[2] === undefined || (typeof args[2] === "string" && args[2].length <= 60)),
+	guestShareCanvasWrite: (args: unknown[]) => args.length === 1 && Boolean(args[0]) && typeof args[0] === "object" && !Array.isArray(args[0]),
+	guestShareCanvasSend: (args: unknown[]) => args.length === 1 && Boolean(args[0]) && typeof args[0] === "object" && !Array.isArray(args[0]),
+	guestShareCanvasErrors: (args: unknown[]) =>
+		args.length >= 3 &&
+		args.length <= 4 &&
+		typeof args[0] === "string" &&
+		typeof args[1] === "number" &&
+		Array.isArray(args[2]) &&
+		(args[3] === undefined || typeof args[3] === "string"),
+	guestShareDesignGet: (args: unknown[]) => args.length === 0,
+	guestShareCursor: (args: unknown[]) => args.length === 1 && Boolean(args[0]) && typeof args[0] === "object" && !Array.isArray(args[0]),
 } satisfies Record<string, (args: unknown[]) => boolean>;
 
 export type Method = keyof typeof METHODS;

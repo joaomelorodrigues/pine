@@ -56,7 +56,9 @@ import {
 	sanitizeDesignState,
 	type SentDesignChip,
 } from "./design.ts";
-import { copyDesignWorkspace, listDesignWorkspaces, pruneOldDesigns, readDesignWorkspace, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
+import { bundleWorkspaceFrame, copyDesignWorkspace, listDesignWorkspaces, pruneOldDesigns, readDesignWorkspace, readWorkspaceAsset, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
+import { actorColorFor, type CanvasActor, formatCanvasNote, MAX_CANVAS_SEND_BYTES, type SharedDesignFrame, type SharedDesignSnapshot } from "./canvas.ts";
+import { CanvasStore } from "./canvas-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
 import type { Bus, KeptQuestion, Kv, State, TaskStore } from "./store.ts";
@@ -819,6 +821,8 @@ export interface SubmitOptions {
 	quotes?: SentQuote[];
 	references?: SentReference[];
 	designChips?: SentDesignChip[];
+	/** Shared-room conversation whose Canvas this delegated room-agent turn operates on. */
+	canvasTarget?: { agent: string; session: string };
 	/**
 	 * What a UI shows of the message, where `prompt` holds words of pine's for the agent: the owner's
 	 * own words in the first message of a goal or a swarm, and of a note of pine's (`notify`) what it
@@ -1117,6 +1121,8 @@ export class AgentManager {
 	tasks: TaskStore;
 	/** Tasks and notes that several runs share (src/boards.ts). */
 	boards: Boards;
+	/** Per-conversation interactive HTML Canvas playgrounds and live multi-user cursors (src/canvas-store.ts). */
+	canvas: CanvasStore;
 	/** Board task IDs kept claimed across turns while a conversation has active background commands, keyed by `"agent:session"`. */
 	private bgClaims = new Map<string, Set<number>>();
 	private bgProgressTimer?: NodeJS.Timeout;
@@ -1406,6 +1412,7 @@ export class AgentManager {
 		this.goals = new Goals(this, deps.log, sessionKey);
 		this.swarms = new Swarms(this, deps.log, sessionKey);
 		this.btw = new BtwManager(this, deps.log, sessionKey);
+		this.canvas = new CanvasStore(deps.kv, deps.bus);
 		this.programs.onEnded = (conversation) => void this.tellEnded(conversation);
 		this.programs.onChange = (conversation) => this.backgroundChanged(conversation);
 		this.snapshots = new Snapshots(path.join(deps.cfg.dataDir, "snapshots"));
@@ -2661,6 +2668,7 @@ export class AgentManager {
 				quotes,
 				references,
 				designChips,
+				...(o.canvasTarget ? { canvasTarget: o.canvasTarget } : {}),
 				body,
 				trust,
 				tainted: o.tainted,
@@ -4749,6 +4757,7 @@ export class AgentManager {
 			programs: this.programsOf(agentId, session),
 			boards: this.boardsFor(agentId, session),
 			design: this.designOf(agentId, session),
+			canvas: this.canvas.sessionState(agentId, session),
 			nudge: this.worktreeNudgeOf(agentId, session),
 		};
 	}
@@ -5787,6 +5796,7 @@ export class AgentManager {
 				removed = true;
 			}
 			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "title", "todos", "todos-at", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss", "ensure"])) removed = true;
+			this.canvas.dropConversation(agentId, key);
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
 			this.shares?.removeSession(agentId, key);
 		}
@@ -6202,6 +6212,7 @@ export class AgentManager {
 		this.goals.rename(agentId, a, b);
 		this.swarms.rename(agentId, a, b);
 		this.btw.rename(agentId, a, b);
+		this.canvas.moveConversation(agentId, a, agentId, b);
 		this.shares?.renameSession(agentId, a, b);
 		const verdict = this.kv.get<Verdict>(`verdict:${agentId}`);
 		if (verdict?.released) {
@@ -6420,6 +6431,7 @@ export class AgentManager {
 			const nextSlug = movedSessionDesignSlugs.get(prevDesign.workspace);
 			if (nextSlug) this.kv.set(`design:${toAgent}:${to}`, { ...prevDesign, workspace: nextSlug, scope: "session" });
 		}
+		this.canvas.moveConversation(agentId, from, toAgent, to);
 		const name = this.nameOf(agentId, from);
 		if (name) this.nameSession(toAgent, to, name);
 		const title = this.kv.get<StoredTitle>(`title:${agentId}:${from}`);
@@ -10671,6 +10683,7 @@ export class AgentManager {
 				trust: "owner",
 				level: roomLevel,
 				priority: 10,
+				canvasTarget: { agent: hostAgent.id, session: sessionKey(session) },
 				...(ctxImages.length ? { contextImages: ctxImages } : {}),
 				label: truncate(`@${targetCfg.id} in ${hostAgent.id}: ${opts.prompt}`, 80),
 			});
@@ -11790,7 +11803,132 @@ export class AgentManager {
 		const next = sanitizeDesignState(patch, cur);
 		this.kv.set(`design:${perm}`, next);
 		this.bus.publish("pine/design", { agent: agentId, session: key, source, state: next }, { persist: false, source: source === "agent" ? `agent:${agentId}` : "pine" });
+		this.shares?.notifyDesignChanged(agentId, key);
 		return next;
+	}
+
+	/** Read-only Design snapshot projected to shared-room guests for a conversation. */
+	sharedDesignSnapshot(agentId: string, session: string): SharedDesignSnapshot | undefined {
+		const state = this.designOf(agentId, session);
+		if (!state.workspace) return undefined;
+		const scope: DesignScope = state.scope === "session" ? "session" : "agent";
+		const root = this.designsDir(agentId, session, scope);
+		if (!root) return undefined;
+		const ws = readDesignWorkspace(root, state.workspace);
+		if (!ws || !ws.frames.length) return undefined;
+		const frames: SharedDesignFrame[] = [];
+		let totalBytes = 0;
+		const MAX_TOTAL_BYTES = 12 * 1024 * 1024;
+		for (const f of ws.frames.slice(0, 12)) {
+			if (f.kind === "html") {
+				const bundled = bundleWorkspaceFrame(root, ws.slug, f.file);
+				if (!bundled) continue;
+				const frameBytes = Buffer.byteLength(bundled.html, "utf8");
+				if (totalBytes + frameBytes > MAX_TOTAL_BYTES) continue;
+				totalBytes += frameBytes;
+				frames.push({
+					file: f.file,
+					kind: "html",
+					...(f.label ? { label: f.label } : {}),
+					x: f.x,
+					y: f.y,
+					width: f.width,
+					height: f.height,
+					html: bundled.html,
+					assets: bundled.assets,
+				});
+			} else {
+				const asset = readWorkspaceAsset(root, ws.slug, f.file);
+				if (!asset || totalBytes + asset.bytes.length > MAX_TOTAL_BYTES) continue;
+				totalBytes += asset.bytes.length;
+				frames.push({
+					file: f.file,
+					kind: "image",
+					...(f.label ? { label: f.label } : {}),
+					x: f.x,
+					y: f.y,
+					width: f.width,
+					height: f.height,
+					imageDataUrl: `data:${asset.mime};base64,${asset.bytes.toString("base64")}`,
+				});
+			}
+		}
+		if (!frames.length) return undefined;
+		return {
+			workspace: ws.slug,
+			name: ws.name,
+			scope,
+			...(state.activeFile ? { activeFile: state.activeFile } : {}),
+			frames,
+			updatedAt: Date.now(),
+		};
+	}
+
+	/** Resolve which conversation's Canvas (local or remote shared room) an agent turn operates on. */
+	canvasTargetOf(agentId: string, session: string, task?: Task): { kind: "local"; agent: string; session: string } | { kind: "remote"; shareId: string } {
+		const mapped = task?.meta?.canvasTarget;
+		if (mapped?.agent && mapped.session && this.cfg.agents[mapped.agent]) {
+			return { kind: "local", agent: mapped.agent, session: sessionKey(mapped.session) };
+		}
+		const clean = sessionKey(session);
+		if (clean.startsWith("room-live-") || clean.startsWith("room-")) {
+			const shareId = clean.slice("room-".length);
+			if (shareId && this.remoteShares?.hasShare(shareId)) {
+				return { kind: "remote", shareId };
+			}
+		}
+		return { kind: "local", agent: agentId, session: clean };
+	}
+
+	/** Submit a structured interaction sent from a Canvas (`window.pine.send(...)`) into the conversation. */
+	sendCanvasMessage(
+		agentId: string,
+		session: string,
+		opts: {
+			canvasId: string;
+			text?: string;
+			data?: unknown;
+			target?: string;
+			actor?: CanvasActor;
+		},
+	): { taskId: number } {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		const key = sessionKey(session);
+		const doc = this.canvas.get(agentId, key, opts.canvasId);
+		if (!doc) throw new Error(`no such canvas "${opts.canvasId}"`);
+		const rawText = typeof opts.text === "string" ? opts.text.trim() : "";
+		const dataStr = opts.data !== undefined ? JSON.stringify(opts.data) : "";
+		if (Buffer.byteLength(rawText, "utf8") + Buffer.byteLength(dataStr, "utf8") > MAX_CANVAS_SEND_BYTES) {
+			throw new Error(`canvas send payload exceeds ${MAX_CANVAS_SEND_BYTES} byte limit`);
+		}
+		if (!rawText && !dataStr) throw new Error("canvas send requires text or data");
+		const targetPrefix = typeof opts.target === "string" && opts.target.trim() ? `${opts.target.trim().startsWith("@") ? opts.target.trim() : `@${opts.target.trim()}`} ` : "";
+		const shown = rawText
+			? `${targetPrefix}[Canvas: ${doc.title}] ${rawText}`
+			: `${targetPrefix}[Canvas: ${doc.title}] ${truncate(dataStr, 240)}`;
+		const prompt = `${targetPrefix}<canvas-send id="${doc.id}" title="${doc.title}" version="${doc.version}" rev="${doc.rev}">\n${rawText ? `${rawText}\n` : ""}${dataStr ? `data: ${dataStr}\n` : ""}</canvas-send>`;
+		const task = this.submit({
+			agent: agentId,
+			session: key,
+			prompt,
+			shown,
+			kind: "prompt",
+			trust: "owner",
+			via: "app",
+			whenBusy: "steer",
+		});
+		return { taskId: task.id };
+	}
+
+	/** Actor descriptor for an agent operating on a Canvas. */
+	canvasActorForAgent(agentId: string): CanvasActor {
+		const a = this.cfg.agents[agentId];
+		return {
+			id: `agent:${agentId}`,
+			name: agentId,
+			kind: "agent",
+			color: actorColorFor(`agent:${agentId}`, a?.color),
+		};
 	}
 
 	/** Opens an existing file inside the conversation's folder (or workspace) in the owner's side-panel file viewer via `pine/file`. */
@@ -13187,6 +13325,16 @@ export class AgentManager {
 		const designWsDir = designState?.workspace ? resolveWorkspaceDir(designRoot, designState.workspace) : undefined;
 		const designNote = designState ? formatDesignNote(designState, designWsDir) : undefined;
 		if (designNote) lines.push(designNote);
+		if (live.trust === "owner") {
+			const cTarget = this.canvasTargetOf(agent.id, designPermSess, live.current?.task);
+			if (cTarget.kind === "local") {
+				const cState = this.canvas.sessionState(cTarget.agent, cTarget.session);
+				const activeDoc = cState.activeId ? this.canvas.get(cTarget.agent, cTarget.session, cState.activeId) : undefined;
+				const viewers = cState.activeId ? this.canvas.listCursors(cTarget.agent, cTarget.session, { surface: "canvas", targetId: cState.activeId }).length : 0;
+				const canvasNote = formatCanvasNote(cState, { activeErrors: activeDoc?.errors, activeViewers: viewers });
+				if (canvasNote) lines.push(canvasNote);
+			}
+		}
 		// Where the owner reads the answer decides what a code block is there: in the Pine app a shell block runs with a press.
 		if (via === "app") lines.push("Your owner is in the Pine app. To suggest a command for them to run, write a code block marked bash: the app shows a Run button in their terminal in this folder; do not run it yourself or write a helper script. Pine reports the result (and once at ~10s if still running). For a series of commands one after another, give only the next one with a one-line note.");
 		if (live.folder) lines.push(`Your owner opened the folder ${live.folder} for this conversation. Your shell and file tools start there, and you may read and change what is in it without asking. Your own workspace (${agent.workspace}) is still yours.`);

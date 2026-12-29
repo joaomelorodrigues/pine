@@ -24,6 +24,7 @@ import { Editor } from "./Editor.tsx";
 import { Markdown, Video, type Where } from "./markdown.tsx";
 import { isMarkdownFile } from "./markdown-clean.ts";
 import { BoardTab } from "./Board.tsx";
+import { CanvasPanel, LiveShareDesignPanel } from "./Canvas.tsx";
 import { bridge } from "./bridge.ts";
 import { onMediaContextMenu } from "./media-menu.ts";
 import { BROWSER_AUDIO, changeRanges, changesRange, type ChangesRange, type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
@@ -1049,10 +1050,14 @@ export function CodePanel({ tab }: { tab: Tab }) {
 	const browserAudio = !isPeer && !isLiveShare ? store.browserAudioOf(tab.agent, tab.session) : undefined;
 	const rawView = store.codeView;
 	const view: CodeView = isLiveShare
-		? "participants"
-		: isPeer && (rawView === "design" || rawView === "running" || rawView === "board")
+		? rawView === "canvas" || rawView === "design"
+			? rawView
+			: "participants"
+		: isPeer && (rawView === "design" || rawView === "canvas" || rawView === "running" || rawView === "board")
 			? "files"
 			: rawView;
+	const liveShareSnap = isLiveShare && tab.liveShareId ? store.liveShareSnapshotOf(tab.liveShareId) : undefined;
+	const canvasCount = isLiveShare ? (liveShareSnap?.canvas?.items.length ?? 0) : tab.canvas.items.length;
 	const setView = (v: CodeView) => store.setCodeView(v);
 	const range = isLiveShare ? undefined : changesRange(view, tab);
 	const strip = useFileTabStrip(view, true);
@@ -1085,10 +1090,19 @@ export function CodePanel({ tab }: { tab: Tab }) {
 					<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => setView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
 						<TabsList ref={strip} variant="line" activateOnFocus>
 							{isLiveShare ? (
-								<TabsTrigger value="participants" data-view="participants" data-count={participantsCount || undefined}>
-									Participants
-									{participantsCount ? <Badge variant="secondary">{participantsCount}</Badge> : null}
-								</TabsTrigger>
+								<>
+									<TabsTrigger value="participants" data-view="participants" data-count={participantsCount || undefined}>
+										Participants
+										{participantsCount ? <Badge variant="secondary">{participantsCount}</Badge> : null}
+									</TabsTrigger>
+									<TabsTrigger value="canvas" data-view="canvas" data-count={canvasCount || undefined}>
+										Canvas
+										{canvasCount ? <Badge variant="secondary">{canvasCount}</Badge> : null}
+									</TabsTrigger>
+									<TabsTrigger value="design" data-view="design">
+										Design
+									</TabsTrigger>
+								</>
 							) : (
 								<>
 									<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
@@ -1120,10 +1134,16 @@ export function CodePanel({ tab }: { tab: Tab }) {
 										) : null}
 									</div>
 									{isPeer ? null : (
-										<TabsTrigger value="design" data-view="design" data-count={tab.design.pins.length || undefined}>
-											Design
-											{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
-										</TabsTrigger>
+										<>
+											<TabsTrigger value="design" data-view="design" data-count={tab.design.pins.length || undefined}>
+												Design
+												{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
+											</TabsTrigger>
+											<TabsTrigger value="canvas" data-view="canvas" data-count={canvasCount || undefined}>
+												Canvas
+												{canvasCount ? <Badge variant="secondary">{canvasCount}</Badge> : null}
+											</TabsTrigger>
+										</>
 									)}
 									<TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>
 									{/* Only while the conversation is shared, or the owner asked for the tab: right beside Agent. */}
@@ -1181,7 +1201,9 @@ export function CodePanel({ tab }: { tab: Tab }) {
 			) : view === "browser" ? (
 				<BrowserView key={panelKey(tab)} tab={tab} />
 			) : view === "design" ? (
-				<DesignPanel key={panelKey(tab)} tab={tab} />
+				isLiveShare ? <LiveShareDesignPanel key={panelKey(tab)} tab={tab} /> : <DesignPanel key={panelKey(tab)} tab={tab} />
+			) : view === "canvas" ? (
+				<CanvasPanel key={panelKey(tab)} tab={tab} />
 			) : view === "terminal" ? (
 				remoteHost ? <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>No terminal here</EmptyTitle><EmptyDescription>The terminal is a shell on this computer, but this conversation works on {remoteHost}. Open a terminal there with ssh.</EmptyDescription></EmptyHeader></Empty> : <TerminalView tab={tab} />
 			) : (

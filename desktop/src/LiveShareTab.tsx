@@ -1,6 +1,6 @@
 // Live Guest Tab (`tab.kind === "live-share"`): renders a P2P-shared conversation hosted on
 // another Pine ("viewer" read-only or "chat" with unlocked guest composer and editable display name).
-import { ArrowUpIcon, CheckCheckIcon, CheckIcon, FilmIcon, ListChecksIcon, LogOutIcon, PencilIcon, PlusIcon, RadioIcon, RefreshCwIcon, ShieldCheckIcon, UsersIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, CheckCheckIcon, CheckIcon, FilmIcon, ListChecksIcon, LogOutIcon, PencilIcon, PlusIcon, RadioIcon, RefreshCwIcon, ShieldCheckIcon, SparklesIcon, UsersIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { AgentAvatar } from "@/components/agent-avatar";
@@ -651,6 +651,21 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 				</Breadcrumb>
 
 				<div className="flex shrink-0 items-center gap-1.5">
+					<Button
+						variant={s.shown("code") && s.codeView === "canvas" ? "secondary" : "ghost"}
+						size="xs"
+						onClick={() => {
+							if (s.shown("code") && s.codeView === "canvas") store.close("code");
+							else {
+								store.setCodeView("canvas");
+								if (!s.shown("code")) store.open("code");
+							}
+						}}
+					>
+						<SparklesIcon data-icon="inline-start" />
+						Canvas
+						{snapshot?.canvas?.items.length ? <Badge variant="secondary" className="ml-0.5 h-4 px-1 text-[10px]">{snapshot.canvas.items.length}</Badge> : null}
+					</Button>
 					<Button
 						variant={s.shown("code") && s.codeView === "participants" ? "secondary" : "ghost"}
 						size="xs"

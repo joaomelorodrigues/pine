@@ -573,6 +573,12 @@ export class HttpServer {
 						if (sub === "nudge") return send(200, { nudge: this.manager.worktreeNudgeOf(needAgent(), session) });
 						if (sub === "bookmarks") return send(200, this.manager.bookmarksOf(needAgent(), session));
 						if (sub === "design") return send(200, this.manager.designOf(needAgent(), session));
+						if (sub === "canvas") {
+							const aId = needAgent();
+							const state = this.manager.canvas.sessionState(aId, session);
+							const cursors = this.manager.canvas.listCursors(aId, session);
+							return send(200, { state, cursors });
+						}
 						if (sub === "folders") return send(200, this.manager.folders(needAgent(), q.get("in") || undefined));
 						if (sub === "export") return send(200, await inspectAgentExport(this.cfg, needAgent()));
 					} else if (parts.length === 4) {
@@ -601,6 +607,21 @@ export class HttpServer {
 							const found = parts[3] === "find" ? { files: await findFiles(root, (q.get("q") ?? "").slice(0, 200)) } : parts[3] === "grep" ? { files: await grepFiles(root, (q.get("q") ?? "").slice(0, 200)) } : parts[3] === "changes" ? { root, ...(await changes(root, from)), worktree: await this.worktreeLine(agentId, session), ...(since ? { since } : {}) } : parts[3] === "diff" ? await diffOf(root, rel, from) : parts[3] === "tree" ? listDir(root, rel) : parts[3] === "file" ? readText(root, rel, q.has("max") ? Math.max(1, Math.min(MAX_EDIT, Math.floor(num("max") || 0))) : undefined) : undefined;
 							if (!found) throw new HttpError(404, "nothing there");
 							return send(200, found);
+						}
+						if (sub === "canvas" && parts[3] === "doc") {
+							const aId = needAgent();
+							const cid = q.get("id")?.trim() ?? "";
+							const verRaw = q.get("version");
+							const ver = verRaw !== null && verRaw !== "" ? Number(verRaw) : undefined;
+							try {
+								const doc = this.manager.canvas.get(aId, session, cid, Number.isInteger(ver) ? ver : undefined);
+								if (!doc) throw new HttpError(404, "no such canvas");
+								const cursors = this.manager.canvas.listCursors(aId, session, { surface: "canvas", targetId: doc.id });
+								return send(200, { doc, cursors });
+							} catch (e) {
+								if (e instanceof HttpError) throw e;
+								throw new HttpError(400, errText(e));
+							}
 						}
 						if (sub === "design") {
 							const agentId = needAgent();
@@ -703,6 +724,46 @@ export class HttpServer {
 						try {
 							const pic = await this.remoteShares.fetchMedia(parts[2], ref, reqWidth);
 							return sendPicture(pic, reqWidth ? null : q.get("w"));
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
+					if (parts.length === 4 && parts[3] === "canvas") {
+						res.setTimeout(0);
+						try {
+							const resCanvas = await this.remoteShares.canvasList(parts[2]);
+							return send(200, { state: { open: resCanvas.open, activeId: resCanvas.activeId, items: resCanvas.items }, cursors: resCanvas.cursors ?? [] });
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
+					if (parts.length === 5 && parts[3] === "canvas" && parts[4] === "doc") {
+						const cid = q.get("id")?.trim() ?? "";
+						if (!cid) throw new HttpError(400, "id required");
+						res.setTimeout(0);
+						try {
+							const doc = await this.remoteShares.canvasGet(parts[2], cid);
+							return send(200, { doc, cursors: doc.cursors ?? [] });
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
+					if (parts.length === 4 && parts[3] === "design") {
+						res.setTimeout(0);
+						try {
+							return send(200, await this.remoteShares.designGet(parts[2]));
 						} catch (err) {
 							if (err instanceof PeerError) {
 								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "offline" ? 503 : 500;
@@ -822,6 +883,8 @@ export class HttpServer {
 				(parts[0] === "agents" && parts[2] === "view" && parts[3] === "write" && parts.length === 4) ||
 				(parts[0] === "home" && parts[1] === "write" && parts.length === 2) ||
 				(parts[0] === "agents" && parts[2] === "design" && (parts[3] === "import-file" || (parts[3] === "frame" && parts[4] === "write"))) ||
+				(parts[0] === "agents" && parts[2] === "canvas" && (parts[3] === "write" || parts[3] === "patch" || parts[3] === "run-result")) ||
+				(parts[0] === "shares" && parts[1] === "remote" && parts[2] === "canvas" && (parts[3] === "write" || parts[3] === "patch")) ||
 				url.pathname === "/agents/import";
 			const body = (await this.json(req, isPrompt || isPeerChat || isShareUpload || isShareA2ASend || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
 			const changed = await this.owner.post(parts, body, () => res.setTimeout(0));
@@ -1871,6 +1934,102 @@ export class HttpServer {
 				const session = String(body.session ?? "main");
 				return send(200, { ok: await this.manager.computerFocus(parts[1], session) });
 			}
+			// Conversation Canvas playground state, writes, state patches, live cursors, errors, and agent run results.
+			if (parts[0] === "agents" && parts[2] === "canvas") {
+				const agentId = parts[1];
+				if (!this.cfg.agents[agentId]) throw new HttpError(404, "no such agent");
+				const session = typeof body.session === "string" && body.session.trim() ? body.session.trim() : "main";
+				const hostName = this.shares?.hostDisplayName() || os.hostname();
+				const ownerActor = { id: "host", name: hostName, kind: "host" as const };
+				try {
+					if (parts.length === 3) {
+						return send(200, {
+							state: this.manager.canvas.setOpen(agentId, session, {
+								...(typeof body.open === "boolean" ? { open: body.open } : {}),
+								...(typeof body.activeId === "string" ? { activeId: body.activeId } : {}),
+								source: "pine",
+							}),
+						});
+					}
+					if (parts[3] === "write" && parts.length === 4) {
+						const doc = Array.isArray(body.edits)
+							? this.manager.canvas.edit(agentId, session, {
+									id: String(body.id ?? ""),
+									edits: body.edits,
+									title: typeof body.title === "string" ? body.title : undefined,
+									open: typeof body.open === "boolean" ? body.open : true,
+									actor: ownerActor,
+									source: "pine",
+								})
+							: this.manager.canvas.write(agentId, session, {
+									id: typeof body.id === "string" ? body.id : undefined,
+									title: typeof body.title === "string" ? body.title : undefined,
+									html: typeof body.html === "string" ? body.html : undefined,
+									state: body.state && typeof body.state === "object" && !Array.isArray(body.state) ? body.state : undefined,
+									open: typeof body.open === "boolean" ? body.open : true,
+									actor: ownerActor,
+									source: "pine",
+								});
+						return send(200, { doc });
+					}
+					if (parts[3] === "patch" && parts.length === 4) {
+						if (typeof body.id !== "string" || !Array.isArray(body.ops)) throw new HttpError(400, "id and ops required");
+						return send(200, this.manager.canvas.patchState(agentId, session, { id: body.id, ops: body.ops, actor: ownerActor, source: "pine" }));
+					}
+					if (parts[3] === "delete" && parts.length === 4) {
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						return send(200, { state: this.manager.canvas.delete(agentId, session, body.id, "pine") });
+					}
+					if (parts[3] === "errors" && parts.length === 4) {
+						if (typeof body.id !== "string" || typeof body.version !== "number" || !Array.isArray(body.errors)) {
+							throw new HttpError(400, "id, version, and errors required");
+						}
+						return send(200, { errors: this.manager.canvas.reportErrors(agentId, session, { id: body.id, version: body.version, errors: body.errors, actor: ownerActor }) });
+					}
+					if (parts[3] === "cursor" && parts.length === 4) {
+						const surface = body.surface === "design" ? "design" : "canvas";
+						const targetId = typeof body.targetId === "string" ? body.targetId : "";
+						const cursor = this.manager.canvas.updateCursor(agentId, session, {
+							surface,
+							targetId,
+							actorId: "host",
+							name: hostName,
+							actorKind: "host",
+							x: typeof body.x === "number" ? body.x : undefined,
+							y: typeof body.y === "number" ? body.y : undefined,
+							visible: typeof body.visible === "boolean" ? body.visible : undefined,
+							label: typeof body.label === "string" ? body.label : undefined,
+							data: "data" in body ? body.data : undefined,
+						});
+						return send(200, { cursor });
+					}
+					if (parts[3] === "send" && parts.length === 4) {
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						return send(
+							200,
+							this.manager.sendCanvasMessage(agentId, session, {
+								canvasId: body.id,
+								text: typeof body.text === "string" ? body.text : undefined,
+								data: body.data,
+								target: typeof body.target === "string" ? body.target : undefined,
+								actor: ownerActor,
+							}),
+						);
+					}
+					if (parts[3] === "run-result" && parts.length === 4) {
+						if (typeof body.runId !== "string") throw new HttpError(400, "runId required");
+						const settled = this.manager.canvas.resolveRun(body.runId, {
+							ok: Boolean(body.ok),
+							...("value" in body ? { value: body.value } : {}),
+							...(typeof body.error === "string" ? { error: body.error } : {}),
+						});
+						return send(200, { ok: settled });
+					}
+				} catch (e) {
+					if (e instanceof HttpError) throw e;
+					throw new HttpError(400, errText(e));
+				}
+			}
 			// Conversation Design pane state synced between the owner's UI and the daemon (so the agent knows what is open/selected/pinned).
 			if (parts[0] === "agents" && parts[2] === "design" && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
@@ -2278,6 +2437,64 @@ export class HttpServer {
 						if (typeof body.id !== "string" || typeof body.taskId !== "number") throw new HttpError(400, "id and taskId required");
 						this.remoteShares.sendSeen(body.id, body.taskId);
 						return send(200, { ok: true });
+					}
+					if (url.pathname === "/shares/remote/cursor") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						this.remoteShares.sendCursor(body.id, {
+							surface: body.surface === "design" ? "design" : "canvas",
+							targetId: typeof body.targetId === "string" ? body.targetId : "",
+							x: typeof body.x === "number" ? body.x : undefined,
+							y: typeof body.y === "number" ? body.y : undefined,
+							visible: typeof body.visible === "boolean" ? body.visible : undefined,
+							label: typeof body.label === "string" ? body.label : undefined,
+							...("data" in body ? { data: body.data } : {}),
+						});
+						return send(200, { ok: true });
+					}
+					if (url.pathname === "/shares/remote/canvas/write") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.shareId !== "string") throw new HttpError(400, "shareId required");
+						res.setTimeout(0);
+						const doc = await this.remoteShares.canvasWrite(body.shareId, {
+							id: typeof body.id === "string" ? body.id : undefined,
+							title: typeof body.title === "string" ? body.title : undefined,
+							html: typeof body.html === "string" ? body.html : undefined,
+							edits: Array.isArray(body.edits) ? body.edits : undefined,
+							state: body.state && typeof body.state === "object" && !Array.isArray(body.state) ? body.state : undefined,
+							open: typeof body.open === "boolean" ? body.open : true,
+						});
+						return send(200, { doc });
+					}
+					if (url.pathname === "/shares/remote/canvas/patch") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.shareId !== "string" || typeof body.id !== "string" || !Array.isArray(body.ops)) {
+							throw new HttpError(400, "shareId, id, and ops required");
+						}
+						res.setTimeout(0);
+						return send(200, await this.remoteShares.canvasPatch(body.shareId, body.id, body.ops));
+					}
+					if (url.pathname === "/shares/remote/canvas/errors") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.shareId !== "string" || typeof body.id !== "string" || typeof body.version !== "number" || !Array.isArray(body.errors)) {
+							throw new HttpError(400, "shareId, id, version, and errors required");
+						}
+						await this.remoteShares.canvasErrors(body.shareId, body.id, body.version, body.errors);
+						return send(200, { ok: true });
+					}
+					if (url.pathname === "/shares/remote/canvas/send") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.shareId !== "string" || typeof body.id !== "string") throw new HttpError(400, "shareId and id required");
+						res.setTimeout(0);
+						return send(
+							200,
+							await this.remoteShares.canvasSend(body.shareId, {
+								id: body.id,
+								text: typeof body.text === "string" ? body.text : undefined,
+								data: body.data,
+								target: typeof body.target === "string" ? body.target : undefined,
+							}),
+						);
 					}
 					if (parts[1] === "remote" && parts[2] && parts[3] === "a2a" && parts.length === 5) {
 						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");

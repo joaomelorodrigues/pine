@@ -85,13 +85,38 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "code", title: "Code panel", about: "Agent, files, changes, running programs, board, terminal, browser and design for the current conversation", hint: "[agent|files|changes|base|turn|running|board|terminal|browser|design|off]", keys: "⌥⌘B",
+		name: "code", title: "Code panel", about: "Agent, files, changes, running programs, board, terminal, browser, design and canvas for the current conversation", hint: "[agent|files|changes|base|turn|running|board|terminal|browser|design|canvas|off]", keys: "⌥⌘B",
 		run: (args) => {
 			const word = args.trim().toLowerCase();
 			if (!word) return store.command("code");
 			if (word === "off") return void (store.close("code"), store.touch());
-			if (!["agent", "changes", "base", "turn", "files", "running", "board", "terminal", "browser", "design"].includes(word)) return store.flash("The panel shows: agent, files, changes, base, turn, running, board, terminal, browser, design.");
+			if (!["agent", "changes", "base", "turn", "files", "running", "board", "terminal", "browser", "design", "canvas"].includes(word)) return store.flash("The panel shows: agent, files, changes, base, turn, running, board, terminal, browser, design, canvas.");
 			return store.command(`code-${word}`);
+		},
+	},
+	{
+		name: "canvas",
+		title: "Canvas",
+		about: "Interactive HTML playground shared across you, agents, and room guests (`fullscreen`, `off`)",
+		hint: "[id|fullscreen|off]",
+		chat: true,
+		run: async (args, tab) => {
+			const t = chat(tab);
+			if (!t) return;
+			const raw = args.trim();
+			const lower = raw.toLowerCase();
+			if (lower === "fullscreen" || lower === "fs") {
+				store.setCanvasFullscreen(!(store.shown("code") && store.codeView === "canvas" && store.designFullscreen));
+				return;
+			}
+			if (lower === "off") {
+				if (store.shown("code") && store.codeView === "canvas") store.close("code");
+				void api.canvasOpen(t.agent, t.session, { open: false }).catch(() => {});
+				return;
+			}
+			store.setCodeView("canvas");
+			if (!store.shown("code")) store.open("code");
+			if (raw) void api.canvasOpen(t.agent, t.session, { open: true, activeId: raw }).catch(() => {});
 		},
 	},
 	{ name: "terminal", title: "Terminal", about: "Your own shell in the conversation's folder, in the code panel", keys: "⌃`", chat: true, run: () => store.command("code-terminal") },
