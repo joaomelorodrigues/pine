@@ -157,7 +157,7 @@ async function command(source, m) {
 
 async function request(m) {
 	if (m.do === "enter") return { tabs: await enter(String(m.room), String(m.title ?? "pine")) };
-	if (m.do === "open") return open(String(m.room), String(m.title ?? "pine"), typeof m.url === "string" ? m.url : "about:blank");
+	if (m.do === "open") return open(String(m.room), String(m.title ?? "pine"), typeof m.url === "string" ? m.url : "about:blank", m.newWindow === true);
 	if (m.do === "close") return close(m.tabId);
 	if (m.do === "leave") return leave(String(m.room));
 	if (m.do === "clear") return clear(String(m.room));
@@ -166,21 +166,28 @@ async function request(m) {
 
 // ---- a conversation's group --------------------------------------------------------------------
 
-/** The group of a conversation, if it is still there. */
-async function groupOf(room) {
-	const id = groups[room];
-	if (id === undefined) return undefined;
-	try {
-		await chrome.tabGroups.get(id);
-		return id;
-	} catch {
-		delete groups[room];
-		save();
-		return undefined;
+const rawGroupIds = (v) => (Array.isArray(v) ? v.filter(Number.isInteger) : Number.isInteger(v) ? [v] : []);
+
+/** The live groups of a conversation, oldest first (pruning any the owner closed). */
+async function groupsOf(room) {
+	const raw = rawGroupIds(groups[room]);
+	if (!raw.length) return [];
+	const live = [];
+	for (const id of raw) {
+		try {
+			await chrome.tabGroups.get(id);
+			live.push(id);
+		} catch {}
 	}
+	if (live.length !== raw.length || !Array.isArray(groups[room])) {
+		if (live.length) groups[room] = live;
+		else delete groups[room];
+		save();
+	}
+	return live;
 }
 
-const roomOfGroup = (groupId) => Object.keys(groups).find((room) => groups[room] === groupId);
+const roomOfGroup = (groupId) => Object.keys(groups).find((room) => rawGroupIds(groups[room]).includes(groupId));
 
 /** Attaches to a tab. Nothing when Chrome does not let anybody attach there (its own pages, the web store). */
 async function attach(tabId, room) {
@@ -207,29 +214,30 @@ async function attach(tabId, room) {
  */
 const awake = (tabId) => chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
 
-/** A conversation's browser is here from now on: every tab of its group is its agent's. */
+/** A conversation's browser is here from now on: every tab of its groups is its agent's. */
 async function enter(room, title) {
 	rooms.set(room, { title });
-	const groupId = await groupOf(room);
 	const found = [];
-	if (groupId === undefined) return found;
-	for (const tab of await chrome.tabs.query({ groupId })) {
-		const targetInfo = await attach(tab.id, room);
-		if (targetInfo) found.push({ tabId: tab.id, targetInfo });
+	for (const groupId of await groupsOf(room)) {
+		for (const tab of await chrome.tabs.query({ groupId })) {
+			const targetInfo = await attach(tab.id, room);
+			if (targetInfo) found.push({ tabId: tab.id, targetInfo });
+		}
 	}
 	return found;
 }
 
-/** A new tab in the conversation's group, which is made with its first tab. Never in front: the owner may be typing elsewhere. */
-async function open(room, title, url) {
-	let groupId = await groupOf(room);
+/** A new tab in the conversation's group, which is made with its first tab. Never in front unless newWindow is requested. */
+async function open(room, title, url, newWindow = false) {
+	const existing = await groupsOf(room);
+	let groupId = newWindow ? undefined : existing[0];
 	let windowId;
 	if (groupId !== undefined) windowId = (await chrome.tabGroups.get(groupId)).windowId;
-	else windowId = (await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => undefined))?.id;
+	else if (!newWindow) windowId = (await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => undefined))?.id;
 	let tab;
 	if (windowId === undefined) {
-		// No window at all: the browser runs without one (on a Mac, after the last one was closed).
-		const created = await chrome.windows.create({ url: "about:blank", focused: false });
+		// Either a dedicated foreground window was requested, or no normal window exists at all (on a Mac, after the last one was closed).
+		const created = await chrome.windows.create({ url: "about:blank", focused: newWindow === true });
 		tab = created.tabs[0];
 		windowId = created.id;
 	} else tab = await chrome.tabs.create({ windowId, url: "about:blank", active: false });
@@ -238,7 +246,7 @@ async function open(room, title, url) {
 		if (groupId === undefined) {
 			groupId = await chrome.tabs.group({ tabIds: [tab.id], createProperties: { windowId } });
 			await chrome.tabGroups.update(groupId, { title, color: COLOR });
-			groups[room] = groupId;
+			groups[room] = [...existing, groupId];
 		} else await chrome.tabs.group({ tabIds: [tab.id], groupId });
 		mine[tab.id] = room;
 		save();
@@ -248,6 +256,12 @@ async function open(room, title, url) {
 		return { tabId: tab.id, targetInfo };
 	} catch (e) {
 		delete mine[tab.id];
+		if (groupId !== undefined && !existing.includes(groupId)) {
+			const rest = rawGroupIds(groups[room]).filter((id) => id !== groupId);
+			if (rest.length) groups[room] = rest;
+			else delete groups[room];
+			save();
+		}
 		await chrome.tabs.remove(tab.id).catch(() => {});
 		throw e;
 	} finally {
@@ -278,14 +292,14 @@ async function leave(room) {
 
 /** The agent is done with its browser here: the tabs pine opened for this conversation are closed. The owner's stay. */
 async function clear(room) {
-	const gid = await groupOf(room);
+	const gids = new Set(await groupsOf(room));
 	for (const [id, of] of Object.entries(mine)) {
 		if (of !== room) continue;
 		const tabId = Number(id);
 		delete mine[id];
 		gone(tabId);
 		const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-		if (tab && gid !== undefined && tab.groupId === gid) {
+		if (tab && gids.has(tab.groupId)) {
 			await chrome.tabs.remove(tabId).catch(() => {});
 		}
 	}
@@ -359,7 +373,9 @@ chrome.tabGroups.onRemoved.addListener(async (group) => {
 	await ready;
 	const room = roomOfGroup(group.id);
 	if (room === undefined) return;
-	delete groups[room];
+	const rest = rawGroupIds(groups[room]).filter((id) => id !== group.id);
+	if (rest.length) groups[room] = rest;
+	else delete groups[room];
 	save();
 });
 
@@ -509,11 +525,11 @@ chrome.runtime.onMessage.addListener((m, _sender, reply) => {
 	void ready.then(async () => {
 		const list = [];
 		for (const room of Object.keys(groups)) {
-			const groupId = await groupOf(room);
-			if (groupId === undefined) continue;
-			const group = await chrome.tabGroups.get(groupId).catch(() => undefined);
-			const inGroup = await chrome.tabs.query({ groupId }).catch(() => []);
-			list.push({ title: group?.title || "pine", tabs: inGroup.length, working: rooms.has(room) });
+			for (const groupId of await groupsOf(room)) {
+				const group = await chrome.tabGroups.get(groupId).catch(() => undefined);
+				const inGroup = await chrome.tabs.query({ groupId }).catch(() => []);
+				list.push({ title: group?.title || "pine", tabs: inGroup.length, working: rooms.has(room) });
+			}
 		}
 		reply({ connected, why, groups: list });
 	});

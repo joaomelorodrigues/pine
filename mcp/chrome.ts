@@ -226,6 +226,8 @@ export class ChromeHost {
 	private readonly rooms = new Map<string, Room>();
 	private readonly byTab = new Map<number, { room: Room; tab: Tab }>();
 	private readonly asked = new Map<number, { resolve(value: any): void; reject(e: Error): void; timer?: NodeJS.Timeout; tab?: Tab }>();
+	/** Rooms whose next Target.createTarget should open in a new foreground browser window (one-shot). */
+	private readonly nextNewWindow = new Set<string>();
 	private server?: WebSocketServer;
 	private web?: http.Server;
 	private port = 0;
@@ -300,7 +302,27 @@ export class ChromeHost {
 			return;
 		}
 		if (req.method === "POST" && at[1] === "bye") {
+			this.nextNewWindow.delete(at[0]);
 			await this.ask({ do: "clear", room: at[0] }, 30_000).catch(() => {});
+			res.writeHead(204).end();
+			return;
+		}
+		if (req.method === "POST" && at[1] === "new-window") {
+			const body = await new Promise<string>((resolve) => {
+				let text = "";
+				req.on("data", (chunk) => {
+					if (text.length < 1024) text += String(chunk);
+				});
+				req.on("end", () => resolve(text));
+				req.on("error", () => resolve(""));
+			});
+			let on = true;
+			try {
+				const parsed = JSON.parse(body);
+				if (typeof parsed?.on === "boolean") on = parsed.on;
+			} catch {}
+			if (on) this.nextNewWindow.add(at[0]);
+			else this.nextNewWindow.delete(at[0]);
 			res.writeHead(204).end();
 			return;
 		}
@@ -310,6 +332,7 @@ export class ChromeHost {
 	close(): void {
 		for (const waiting of this.asked.values()) clearTimeout(waiting.timer), waiting.reject(new Error("the browser is gone"));
 		this.asked.clear();
+		this.nextNewWindow.clear();
 		for (const room of this.rooms.values()) {
 			room.ws?.close(1001, "the browser is gone");
 			this.release(room);
@@ -482,6 +505,7 @@ export class ChromeHost {
 		ws.on("close", () => {
 			// The browser server let go (pine stopped, the conversation rests): the tabs stay where they are, and nobody is attached.
 			if (this.rooms.get(key) !== room) return;
+			this.nextNewWindow.delete(key);
 			this.release(room);
 			this.rooms.delete(key);
 			void this.ask({ do: "leave", room: key }, 30_000).catch(() => {});
@@ -634,7 +658,8 @@ export class ChromeHost {
 					return reply({ windowId: 1, bounds: { left: 0, top: 0, width: 1280, height: 800, windowState: "normal" } });
 				case "Target.createTarget": {
 					const url = typeof m.params?.url === "string" && goes(m.params.url) ? m.params.url : "about:blank";
-					const made = await this.ask({ do: "open", room: room.key, title: groupTitle(room.key), url }, 30_000);
+					const newWindow = this.nextNewWindow.delete(room.key);
+					const made = await this.ask({ do: "open", room: room.key, title: groupTitle(room.key), url, ...(newWindow ? { newWindow: true } : {}) }, 30_000);
 					if (room.ws !== ws) return;
 					const tab = this.add(room, made.tabId, made.targetInfo);
 					return tab ? reply({ targetId: tab.id }) : fail("the browser opened no tab");

@@ -189,7 +189,7 @@ const BROWSER_BRIEF: Record<string, string> = {
 	browser_find: "search the page text for words or a regular expression",
 	browser_wait_for: "wait for text to appear or to go, or for a number of seconds",
 	browser_navigate_back: "go back one page",
-	browser_tabs: "list, open, close or select a tab",
+	browser_tabs: 'list, open, close or select a tab (in Pine in Chrome, action "new" with newWindow: true opens a new foreground browser window when your owner asks for a separate window)',
 	browser_take_screenshot: "a picture of the page or of one element",
 	browser_console_messages: "what the page wrote to the console",
 	browser_handle_dialog: "answer a dialog the page opened",
@@ -198,7 +198,7 @@ const BROWSER_BRIEF: Record<string, string> = {
 	browser_close: "close the page, when your owner asks for that (a page you have read can stay open)",
 	browser_show: "show the browser as a window on your owner's screen",
 	browser_hide: "take the browser's window off your owner's screen again",
-	browser_to_chrome: 'switch to Pine in Chrome: opens a "pine" tab group inside your owner\'s real browser (Chrome, Brave or Edge) where all their logins and auth are already present. When Pine in Chrome is connected and not already active (see <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals, logins/auth) — or when your owner says "my browser", "Chrome", "Brave", "your tab group" or "the extension"',
+	browser_to_chrome: 'switch to Pine in Chrome: opens a "pine" tab group inside your owner\'s real browser (Chrome, Brave or Edge) where all their logins and auth are already present. When Pine in Chrome is connected and not already active (see <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals, logins/auth) — or when your owner says "my browser", "Chrome", "Brave", "your tab group" or "the extension". Pass newWindow: true only when your owner explicitly asks for a new or separate browser window',
 	browser_to_pine: "switch back to Pine's built-in Playwright browser (isolated, no personal logins): ALWAYS call this before browser_navigate for localhost, 127.0.0.1, dev servers, app debugging, and local MCP/preview services when currently in Pine in Chrome",
 };
 

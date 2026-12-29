@@ -140,8 +140,16 @@ export const CHROME_TOOLS = [
 	{
 		name: "browser_to_chrome",
 		description:
-			"Switch to Pine in Chrome: opens a \"pine\" tab group inside your owner's real browser (Chrome, Brave or Edge) where all their logins, cookies, and auth are already present. When Pine in Chrome is connected and not already active (shown in <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals/dashboards, anything needing login or auth) — or when your owner says \"my browser\", \"Chrome\" or \"Brave\" or speaks of a tab of theirs. You work only in the tabs of that group; your owner drags a tab into the group to hand it to you. It stays this way for this conversation.",
-		inputSchema: { type: "object", properties: {} },
+			"Switch to Pine in Chrome: opens a \"pine\" tab group inside your owner's real browser (Chrome, Brave or Edge) where all their logins, cookies, and auth are already present. When Pine in Chrome is connected and not already active (shown in <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals/dashboards, anything needing login or auth) — or when your owner says \"my browser\", \"Chrome\" or \"Brave\" or speaks of a tab of theirs. You work only in the tabs of that group; your owner drags a tab into the group to hand it to you. It stays this way for this conversation. Pass newWindow: true only when your owner explicitly asks for a new/separate browser window (opens a fresh foreground window for the tab group instead of using their active window).",
+		inputSchema: {
+			type: "object",
+			properties: {
+				newWindow: {
+					type: "boolean",
+					description: "Set true only when your owner explicitly asks to open in a new or separate browser window (brought to the front). Leave out for the normal tab group in their active window.",
+				},
+			},
+		},
 	},
 	{
 		name: "browser_to_pine",
@@ -918,6 +926,8 @@ export interface BrowserServer {
 	bye?(host: string): Promise<void>;
 	/** Tabs currently attached in the owner's own browser for this room (read-only, never creates a tab). */
 	chromeTabs?(host: string): Promise<Array<{ title: string; url: string }> | undefined>;
+	/** Tells the owner's own browser host whether the next created tab should open in a new foreground window. */
+	chromeNewWindow?(host: string, on: boolean): Promise<void>;
 	/** Optional cache file and key for Playwright's `tools/list` so idle sessions never spawn `@playwright/mcp` until a browser tool is called. */
 	toolsCache?: ToolsCache;
 }
@@ -1062,7 +1072,25 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			target.kill();
 		} catch {}
 	};
-	const filterTools = (raw: any[]) => [...raw.filter((t) => t.name !== BROWSER_INPUT.name), BROWSER_INPUT, ...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o));
+	const withNewWindow = (t: any) => {
+		if (t?.name !== "browser_tabs" || !(o.window === true && typeof o.chromeFile === "string")) return t;
+		const schema = t.inputSchema && typeof t.inputSchema === "object" ? t.inputSchema : { type: "object", properties: {} };
+		const props = schema.properties && typeof schema.properties === "object" ? schema.properties : {};
+		return {
+			...t,
+			inputSchema: {
+				...schema,
+				properties: {
+					...props,
+					newWindow: {
+						type: "boolean",
+						description: 'Pine in Chrome only, used with action "new": set true only when your owner explicitly asks to open the tab in a new or separate browser window (brought to the front).',
+					},
+				},
+			},
+		};
+	};
+	const filterTools = (raw: any[]) => [...raw.filter((t) => t.name !== BROWSER_INPUT.name).map(withNewWindow), BROWSER_INPUT, ...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o));
 	// Never forward a caller's code or filename to Playwright's script runner. Only the
 	// checked plan crosses the private IPC channel, once, for the current guarded call.
 	let playing: { call: any; id: number; plan?: BrowserPlan } | undefined;
@@ -1165,6 +1193,10 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	};
 
 	const forward = (msg: any) => {
+		if (msg.params?.name === "browser_tabs" && msg.params.arguments && "newWindow" in msg.params.arguments) {
+			const { newWindow: _drop, ...rest } = msg.params.arguments;
+			msg = { jsonrpc: msg.jsonrpc, id: msg.id, method: msg.method, params: { ...msg.params, arguments: rest } };
+		}
 		if (msg.params?.name === "browser_press_key" && typeof msg.params.arguments?.key === "string") {
 			msg.params.arguments.key = browserShortcut(msg.params.arguments.key);
 		}
@@ -1214,6 +1246,19 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		const startedChild = child;
 		try {
 			const toolName = String(msg.params?.name ?? "");
+			const wantsNewWindow = toolName === "browser_tabs" && msg.params?.arguments?.action === "new" && msg.params?.arguments?.newWindow === true;
+			const armAndForward = async (payload: any) => {
+				if (wantsNewWindow && inChrome && hosted) {
+					const targetHost = hosted;
+					await io.chromeNewWindow?.(targetHost, true).catch(() => {});
+					if (inFlight !== msg || child !== startedChild) {
+						void io.chromeNewWindow?.(targetHost, false).catch(() => {});
+						return;
+					}
+					msg.armedNewWindow = targetHost;
+				}
+				forward(payload);
+			};
 			// If the owner already closed the Chrome tab group, clear local state before calling
 			// browser_tabs(list) — Playwright's ensureTab() would otherwise recreate an about:blank tab group.
 			const liveChrome = await chromeLive();
@@ -1225,7 +1270,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					if (hosted && msg.params?.arguments?.action !== "list") void io.bye?.(hosted).catch(() => {});
 					return answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: toolName === "browser_close" ? "No open page." : "No open tabs." }] } }, msg);
 				}
-				return void forward(msg);
+				return void (await armAndForward(msg));
 			}
 			// Never block browser_close on owner-tab changes.
 			if (toolName === "browser_close") return void forward(msg);
@@ -1241,7 +1286,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					}
 				}
 				if (inFlight !== msg || child !== startedChild) return;
-				forward(payload);
+				await armAndForward(payload);
 			};
 			if (!now || front === undefined) return void (await dispatch(msg));
 			if (front !== now.current) await call("browser_tabs", { action: "select", index: front }, 10_000);
@@ -1340,6 +1385,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		});
 	const answered = (msg: unknown, expected?: any) => {
 		if (expected !== undefined && inFlight !== expected) return;
+		if (inFlight?.armedNewWindow) void io.chromeNewWindow?.(inFlight.armedNewWindow, false).catch(() => {});
 		io.send(msg);
 		inFlight = undefined;
 		next();
@@ -1748,12 +1794,13 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	 * browsers, where the one that is left still answers (an app that quit does not); the owner's own browser
 	 * keeps its logins to itself and takes none: nothing is carried into it or out of it.
 	 */
-	const moveNow = async (host: string | undefined, toChrome: boolean) => {
-		if (host === hosted && inChrome === (toChrome && host !== undefined) && child) return;
+	const moveNow = async (host: string | undefined, toChrome: boolean, newWindow = false): Promise<boolean> => {
+		if (host === hosted && inChrome === (toChrome && host !== undefined) && child) return false;
 		const at = page;
 		const carry = !inChrome && !(toChrome && host !== undefined);
 		const left = inChrome ? hosted : undefined;
 		const state = path.join(io.scratch, `state-${process.pid}-${Date.now()}.json`);
+		let openedNew = false;
 		try {
 			const kept = carry && at !== undefined && !failure(await ask("tools/call", { name: "browser_storage_state", arguments: { filename: state } }, 5000));
 			// The replacement starts with no page. Its navigation reply arrives before its tab list.
@@ -1769,7 +1816,15 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					? at
 					: undefined;
 			// In the owner's browser the page gets a tab of its own: the tabs that are in the group are theirs.
-			if (safeAt !== undefined && inChrome) await ask("tools/call", { name: "browser_tabs", arguments: { action: "new" } }, 20_000);
+			if (safeAt !== undefined && inChrome) {
+				if (newWindow && host) await io.chromeNewWindow?.(host, true).catch(() => {});
+				try {
+					await ask("tools/call", { name: "browser_tabs", arguments: { action: "new" } }, 20_000);
+					openedNew = true;
+				} finally {
+					if (newWindow && host) await io.chromeNewWindow?.(host, false).catch(() => {});
+				}
+			}
 			if (safeAt !== undefined && !failure(await ask("tools/call", { name: "browser_navigate", arguments: { url: safeAt } }, 60_000))) {
 				// A host's browser is the owner's too: populate lastTabs/seen before flipping `open` to true.
 				seen = host ? await tabsNow() : undefined;
@@ -1779,6 +1834,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			restoring = false;
 			fs.rmSync(state, { force: true });
 		}
+		return openedNew;
 	};
 	/** Between two calls, like anything this server does itself. */
 	const move = (host: string | undefined, toChrome: boolean) => between(() => moveNow(host, toChrome));
@@ -1806,19 +1862,30 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				}
 				return say(`The browser is pine's own again. The tabs you opened in your owner's browser are closed; theirs stay open, and you no longer see them.${page === undefined ? "" : ` You are on ${page} again, without your owner's logins.`}`);
 			}
+			const newWindow = msg.params?.arguments?.newWindow === true;
 			const at = await io.chrome?.();
 			if (!at) return say(NO_CHROME, true);
 			wantChrome = true;
-			if (!inChrome || hosted !== at) await moveNow(at, true);
-			else await ensureChild(false);
-			// Without a page there is no tab, and without a tab no group for the owner to drag one into.
-			if (page === undefined && !(await tabsNow().catch(() => undefined))?.tabs.length) await call("browser_navigate", { url: "about:blank" });
+			let openedNew = false;
+			try {
+				if (!inChrome || hosted !== at) openedNew = await moveNow(at, true, newWindow);
+				else await ensureChild(false);
+				if (newWindow && !openedNew) {
+					await io.chromeNewWindow?.(at, true).catch(() => {});
+					await call("browser_tabs", { action: "new" }, 20_000);
+				} else if (page === undefined && !(await tabsNow().catch(() => undefined))?.tabs.length) {
+					// Without a page there is no tab, and without a tab no group for the owner to drag one into.
+					await call("browser_navigate", { url: "about:blank" });
+				}
+			} finally {
+				if (newWindow) await io.chromeNewWindow?.(at, false).catch(() => {});
+			}
 			const tabs = await tabsNow();
 			if (tabs?.tabs.length) await call("browser_tabs", { action: "select", index: tabs.current });
 			seen = tabs;
 			const others = (tabs?.tabs ?? []).filter((t) => t.url && t.url !== "about:blank" && t.url !== page);
 			say(
-				`Your browser is now a tab group named pine in your owner's own browser, with their logins. Tell them it is there. You work only in the tabs of that group: the ones you open, and the ones your owner drags into it to hand them to you. Your owner uses these tabs too, so look at a page (browser_snapshot) before you act on it. In these tabs you have a pointer of your own, which your owner sees on the page with the label pine: when they speak of the mouse or the cursor on a page, they mean that one. browser_hover moves it over an element and browser_click clicks one; browser_mouse_move_xy moves it to a free position. Never move your owner's real mouse or press their keys for something on a page. browser_to_pine moves back to pine's own browser.${page === undefined ? "" : `\nYou are on: ${page}`}${others.length ? `\nTabs your owner put into the group:\n${others.map((t) => `- ${shown(t.title, 120) || "a page"} (${shown(t.url, 300)})`).join("\n")}\nbrowser_tabs lists and selects them.` : ""}`,
+				`Your browser is now a tab group named pine in your owner's own browser${newWindow ? " (opened in a new foreground window)" : ""}, with their logins. Tell them it is there. You work only in the tabs of that group: the ones you open, and the ones your owner drags into it to hand them to you. Your owner uses these tabs too, so look at a page (browser_snapshot) before you act on it. In these tabs you have a pointer of your own, which your owner sees on the page with the label pine: when they speak of the mouse or the cursor on a page, they mean that one. browser_hover moves it over an element and browser_click clicks one; browser_mouse_move_xy moves it to a free position. Never move your owner's real mouse or press their keys for something on a page. browser_to_pine moves back to pine's own browser.${page === undefined ? "" : `\nYou are on: ${page}`}${others.length ? `\nTabs your owner put into the group:\n${others.map((t) => `- ${shown(t.title, 120) || "a page"} (${shown(t.url, 300)})`).join("\n")}\nbrowser_tabs lists and selects them.` : ""}`,
 			);
 		} catch (e) {
 			say(`The browser could not be moved: ${e instanceof Error ? e.message : String(e)}`, true);
@@ -1926,6 +1993,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					}
 					const cancelled = inFlight;
 					const stuckChild = child;
+					if (cancelled.armedNewWindow) void io.chromeNewWindow?.(cancelled.armedNewWindow, false).catch(() => {});
 					if (cancelled.params?.name === BROWSER_INPUT.name) cancelInput(cancelled);
 					else if (stuckChild) write(msg);
 					// If Playwright ignores cancellation and stays wedged, retire the child so subsequent calls are not starved.
@@ -2187,6 +2255,18 @@ if (import.meta.main) {
 					if (!res.ok) return undefined;
 					const data = (await res.json().catch(() => undefined)) as { tabs?: Array<{ title?: string; url?: string }> } | undefined;
 					return Array.isArray(data?.tabs) ? data.tabs.map((t) => ({ title: String(t.title ?? ""), url: String(t.url ?? "") })) : undefined;
+				}
+			: undefined,
+		chromeNewWindow: o.room
+			? async (host, on) => {
+					const res = await fetch(`${host.replace(/^ws:/, "http:")}/${encodeURIComponent(o.room!)}/new-window`, {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({ on }),
+						redirect: "error",
+						signal: AbortSignal.timeout(5_000),
+					});
+					await res.body?.cancel().catch(() => {});
 				}
 			: undefined,
 	});
