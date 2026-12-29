@@ -732,8 +732,9 @@ html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
 }
 
 /* xterm.js v6 applies theme.background only to .xterm-scrollable-element, leaving .xterm-viewport
-   with a hardcoded #000 behind it. Clear it so the terminal inherits the panel's surface. */
-.xterm .xterm-viewport {
+   with a hardcoded #000 behind it. Clear it so the terminal inherits the panel's surface regardless
+   of stylesheet import order (main app vs Storybook). */
+[data-slot="terminal"] .xterm .xterm-viewport {
 	background-color: transparent;
 }
 
