@@ -5469,6 +5469,8 @@ export class Store extends Model {
 	/** The agents the side bar shows across every lens (all of them for an empty list): the picker's "All agents", or one agent alone for a click on its row. Each agent keeps its own view. */
 	setScope(scope: string[]): void {
 		this.scope = [...new Set(scope)];
+		// Switching agent scope leaves any ephemeral folder-scoped favorite view behind.
+		this.folderFilter = undefined;
 		// What is selected is what the owner sees: a list that shows other things has nothing selected.
 		this.selected = new Set();
 		this.keepSideView();
