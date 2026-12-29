@@ -57,6 +57,8 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["design export pdf png", /^design($|#)/],
 		["design tokens dtcg oklch figma variables", /^design($|#)/],
 		["designDays cleanup", /^(cleanup|configuration)($|#)/],
+		["canvas interactive html playground widget", /^canvas($|#)/],
+		["window.pine state presence cursors", /^canvas($|#)/],
 		["lightbox slideshow filmstrip", /^desktop($|#)/],
 		["mermaid flowchart diagram", /^desktop($|#)/],
 		["sidebar curved straight flush rail", /^desktop($|#)/],

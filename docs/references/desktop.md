@@ -2,8 +2,8 @@
 
 **Pine** is pine's desktop app for macOS, Linux, and Windows. It talks to the pine daemon over the
 control API—sharing the same conversations, approvals, and state as the terminal UI and
-Telegram—and adds a multi-pane workspace, code editor, terminal, embedded browser, Design canvas,
-visual View panel, Settings, Manual, media players, and notifications. Contributor build/test
+Telegram—and adds a multi-pane workspace, code editor, terminal, embedded browser, Design and
+Canvas tabs, visual View panel, Settings, Manual, media players, and notifications. Contributor build/test
 internals live in [dev/desktop.md](../dev/desktop.md).
 
 ## Getting and updating it
@@ -346,10 +346,11 @@ All TUI commands ([tui.md](tui.md)) work in the composer and palette:
 | Command / Shortcut | Action |
 |---|---|
 | `/untaint` | Clear outside-content mark (**Trust thread**) without resetting. |
-| `/code [tab\|off]` / `⌥⌘B` | Toggle Code panel (`changes`, `base`, `turn`, `files`, `terminal`, `browser`, `design`, `agent`, `running`, `board`, `off`). |
+| `/code [tab\|off]` / `⌥⌘B` | Toggle Code panel (`changes`, `base`, `turn`, `files`, `terminal`, `browser`, `design`, `canvas`, `agent`, `running`, `board`, `off`). |
 | `/terminal` / `` ⌃` `` | Open Terminal tab in Code panel. |
 | `/browser` / `⇧⌘B` | Open Browser tab in Code panel. |
 | `/design [ws\|off]` / `⇧⌘U` | Open Design tab in Code panel ([design.md](design.md)). |
+| `/canvas [id\|fullscreen\|off]` | Open Canvas playground in Code panel ([canvas.md](canvas.md)). |
 | `/stash` / `⇧⌘S` | Stash current draft. |
 | `/share [full]` | Share the current conversation as Markdown via the native share sheet (`full` includes thinking and tool output; shown only where native sharing is supported). |
 | `/voice [lang]` / `⌃R` | Toggle local dictation. |
@@ -372,6 +373,7 @@ agent steps show at the top. Tabs appear in this order:
 | `Terminal` | Local login shell (`$SHELL`, PowerShell on Windows) in the folder. Hidden on remote pines. |
 | `Browser` | Conversation's embedded browser (`⇧⌘B`; "The browser"). |
 | `Design` | Multi-frame HTML/image design canvas (`⇧⌘U`; [design.md](design.md)). |
+| `Canvas` | Live interactive HTML playground shared with agents and room guests (`/canvas`; [canvas.md](canvas.md)). |
 | `Agent` | Editable purpose, model, reasoning, mode; delegates, skills, MCP servers, sources, schedules, routes, inline instruction editors (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`), and **Manage** links to Settings. |
 | `Running` | Conditional (shown while background commands run or `/code running`): port links, tail output, Stop. |
 | `Board` | Conditional (shown when a board exists or `/code board`): tasks by state, inline answers for blocked tasks, Take back / Reopen / Done / Remove, notes, add task, Clear ([boards.md](boards.md)). |

@@ -116,6 +116,8 @@ src/
   theme-colors.ts     theme -> pine hex color roles (Node-free; shared with Storybook)
   views.ts            panel views in <home>/views, seeding built-ins & views/AGENTS.md guide
   view-kit.ts         pine/view runtime/types for sandboxed view frames (Node/DOM-free)
+  canvas.ts           interactive HTML Canvas playground schema, op validation, starter HTML, and `<pine-note>` formatting
+  canvas-store.ts     SQLite-backed per-conversation Canvas store, live cursors/presence, error capture, and `run` RPC
   manual.ts           BM25 search over docs/SKILL.md and docs/references/ + SYNONYMS
   env-file.ts         .env secret read/write/remove
   update.ts           pine update (git or npm)

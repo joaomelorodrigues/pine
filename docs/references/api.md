@@ -191,6 +191,23 @@ Manages design pane state and workspaces under `agents/<id>/designs/` ([design.m
 | `POST /agents/<id>/design/import-folder` | `{ sourceDir, name? }`: import folder as a design workspace |
 | `POST /agents/<id>/design/export` | `{ workspace, file, format: "pdf" \| "png", width?, height?, scale? }`: render offline and stream attachment download |
 
+## Canvas playground
+
+Manages per-conversation interactive HTML playgrounds, shared JSON state, runtime errors, and live multi-user cursors ([canvas.md](canvas.md)).
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /agents/<id>/canvas?session=` | Current Canvas panel state `{ state, cursors }` (open flag, active canvas id, summaries, and active surface cursors) |
+| `GET /agents/<id>/canvas/doc?session=&id=&version=` | Read one canvas `{ doc, cursors }` (HTML source, shared JSON state, version history, and reported errors) |
+| `POST /agents/<id>/canvas` | `{ session?, open?, activeId? }`: open/close the Canvas tab or switch the active canvas |
+| `POST /agents/<id>/canvas/write` | `{ session?, id?, title?, html?, edits?, state?, open? }`: create, write, or search/replace edit a canvas HTML version |
+| `POST /agents/<id>/canvas/patch` | `{ session?, id, ops }`: apply atomic `set`/`delete`/`merge`/`push` ops to shared `pine.state` |
+| `POST /agents/<id>/canvas/cursor` | `{ session?, surface?: "canvas" \| "design", targetId?, x?, y?, visible?, label?, data? }`: broadcast the host's live cursor or ephemeral presence |
+| `POST /agents/<id>/canvas/send` | `{ session?, id, text?, data?, target? }`: send a structured `pine.send` message into the conversation |
+| `POST /agents/<id>/canvas/errors` | `{ session?, id, version, errors }`: report frame console, uncaught, or CSP errors back to the daemon |
+| `POST /agents/<id>/canvas/run-result` | `{ runId, ok, value?, error? }`: settle a pending `canvas({ action: "run" })` evaluation from an open owner frame |
+| `POST /agents/<id>/canvas/delete` | `{ session?, id }`: delete a canvas from the conversation |
+
 ## Embedded browser
 
 Controls the bundled browser of an owner conversation ([mcp.md](mcp.md)).
@@ -288,6 +305,7 @@ Owner-only endpoints for pairing, permissions, LAN discovery, and direct peer ch
 | `POST /peers/nearby/pair`, `POST /peers/nearby/answer` | Initiate a Bonjour LAN pairing `{ peerId, name?, trust?, agents? }` (returns 4-digit SAS) or answer an incoming request `{ id, allow, name?, trust?, agents? }` |
 | `GET /peers/chats`, `GET /peers/chat?peer=&agent=&session=`, `POST /peers/chat`, `POST /peers/chat/cancel`, `POST /peers/chat/delete` | List, read, send a direct owner message (`{ peer, agent, session?, text, title?, attachments?, wait? }`, zero local model turns; `wait: false` returns `202` immediately and streams completion on `peer/chat-updated`), cancel an in-flight turn, or delete a persisted peer chat transcript |
 | `GET /peers/stdio` (WebSocket) | Loopback bearer-authenticated stream upgrade used by `pine peer stdio` over SSH |
-| `GET /shares` | List active read-only conversation shares (pending invites and paired guest browsers with live online status; optional `?agent=&session=`) |
-| `POST /shares/invite` | Create a single-use 24 h P2P read-only share link (`https://<service>/#share=<peerId>.<secret>`) for `{ agent, session }` |
+| `GET /shares` | List active conversation shares (pending invites and paired guests with live online status and `viewer`/`chat` role; optional `?agent=&session=`) |
+| `POST /shares/invite` | Create a single-use 24 h P2P share link (`https://<service>/#share=<peerId>.<secret>`) for `{ agent, session, role?: "viewer" \| "chat" }` |
 | `POST /shares/invite/revoke`, `POST /shares/grant/revoke`, `POST /shares/stop` | Cancel a pending link (`{ id }`), revoke a paired guest immediately (`{ id }`), or revoke all shares for `{ agent, session }` |
+| `POST /shares/remote/cursor`, `POST /shares/remote/canvas/{write,patch,errors,send}` | Proxy live cursors and Canvas mutations from a connected Pine guest tab (`{ shareId, … }`) to the host room |

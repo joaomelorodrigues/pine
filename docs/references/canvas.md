@@ -1,8 +1,14 @@
 # Canvas
 
-Canvas is an interactive HTML playground in the Code panel (**Canvas** tab, `/canvas`) where agents and people build and operate live apps together (drawing boards, games, todos, calculators, charts, and small tools) with shared state, live multi-user cursors, and direct agent interaction.
+Canvas is a live HTML playground in the Code panel (**Canvas** tab, `/canvas`). Agents and people build and use apps there together—drawing boards, games, todos, calculators, charts, or quick tools—with shared state, live multi-user cursors, and direct agent interaction.
 
-Canvases live inside a conversation (stored in Pine's SQLite database and removed or moved along with the conversation) and sync live across the owner, invited host agents, shared-session guests (Pine desktop and web browser), and guest-brought agents.
+Every canvas belongs to its conversation in Pine's SQLite database, so moving or deleting the conversation brings its canvases along. Changes sync live across the owner, invited host agents, shared-session guests (desktop and web), and guest-brought agents.
+
+## Opening and toolbar
+
+- **Open Canvas**: click **Canvas** in the Code panel (`⌥⌘B` / `Ctrl+Alt+B`) or run `/canvas` (`/canvas <id>`, `/canvas fullscreen`, `/canvas off`).
+- **Create & edit**: hit **+ New** for a blank shared sketchpad right away, or ask an agent to build something. From the toolbar you can switch canvases, edit HTML source inline, reload the frame, see who's viewing, and open runtime errors with an **Ask agent to fix** button.
+- **Fullscreen**: toggle **Fullscreen** (or run `/canvas fullscreen`) to fill the window. Press `Esc` or click **Exit fullscreen** to return.
 
 ## Sandbox and `window.pine` runtime
 
