@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { QuoteIcon, ReplyIcon } from "lucide-react";
+import { PinIcon, QuoteIcon, ReplyIcon } from "lucide-react";
 import { useRef } from "react";
 import { fn, within } from "storybook/test";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -18,6 +18,7 @@ export const SelectionToolbar: Story = {
 		<Bar {...args}>
 			<SelectionToolbarButton icon={QuoteIcon} label="Quote" onClick={fn()} />
 			<SelectionToolbarButton icon={ReplyIcon} label="Reply" hint="Quote the selected text and reply to it" onClick={fn()} />
+			<SelectionToolbarButton icon={PinIcon} label="Pin" onClick={fn()} />
 		</Bar>
 	),
 };
@@ -27,6 +28,7 @@ export const WhileStreaming: Story = {
 		<Bar {...args}>
 			<SelectionToolbarButton icon={QuoteIcon} label="Quote" onClick={fn()} />
 			<SelectionToolbarButton icon={ReplyIcon} label="Reply" hint="Quote the selected text and reply to it" onClick={fn()} />
+			<SelectionToolbarButton icon={PinIcon} label="Pin" onClick={fn()} />
 		</Bar>
 	),
 };
@@ -66,6 +68,7 @@ export const DockedAboveComposer: Story = {
 			<Bar docked>
 				<SelectionToolbarButton icon={QuoteIcon} label="Quote" onClick={fn()} />
 				<SelectionToolbarButton icon={ReplyIcon} label="Reply" hint="Quote the selected text and reply to it" onClick={fn()} />
+				<SelectionToolbarButton icon={PinIcon} label="Pin" onClick={fn()} />
 			</Bar>
 			<div className="rounded-lg border border-input px-3 py-2 text-xs text-muted-foreground">Ask anything…</div>
 		</div>
@@ -78,6 +81,7 @@ export const DockedWhileStreaming: Story = {
 			<Bar docked>
 				<SelectionToolbarButton icon={QuoteIcon} label="Quote" onClick={fn()} />
 				<SelectionToolbarButton icon={ReplyIcon} label="Reply" hint="Quote the selected text and reply to it" onClick={fn()} />
+				<SelectionToolbarButton icon={PinIcon} label="Pin" onClick={fn()} />
 			</Bar>
 			<div className="rounded-lg border border-input px-3 py-2 text-xs text-muted-foreground">Ask anything…</div>
 		</div>

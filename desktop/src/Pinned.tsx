@@ -1,6 +1,6 @@
 // The Pinned tab of the panel: the messages the owner pinned with this agent, from all its conversations.
 // They are the agent's (src/pins.ts): one whose conversation is gone is still here, in full.
-import { ArrowUpRightIcon, CopyIcon, PinIcon, PinOffIcon } from "lucide-react";
+import { ArrowUpRightIcon, CopyIcon, PinIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 import { ConfirmButton } from "@/components/confirm-dialog";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -29,7 +29,7 @@ function Pin({ agent, pin, chat, onOpen, onUnpin }: { agent: string; pin: Pinned
 		<li data-slot="pinned-message" className="flex min-w-0 flex-col gap-1.5 rounded-lg border px-3 py-2.5">
 			<div className="flex items-start gap-2">
 				<div className="min-w-0 flex-1 text-xs text-muted-foreground">
-					<p className="truncate"><span className="font-medium text-foreground">{who}</span> · <time dateTime={new Date(pin.at).toISOString()} title={new Date(pin.at).toLocaleString()}>{ago(pin.at)}</time></p>
+					<p className="truncate"><span className="font-medium text-foreground">{who}</span> · <time dateTime={new Date(pin.at).toISOString()} title={new Date(pin.at).toLocaleString()}>{ago(pin.at)}</time>{pin.excerpt ? " · Excerpt" : null}</p>
 					<p className="truncate" title={chat}>{chat ?? "No longer in a chat"}</p>
 				</div>
 				<div className="flex shrink-0 text-muted-foreground">
@@ -45,17 +45,17 @@ function Pin({ agent, pin, chat, onOpen, onUnpin }: { agent: string; pin: Pinned
 					</HoverTooltip>
 					{pin.session ? (
 						<HoverTooltip>
-							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Unpin the message" onClick={onUnpin} />}><PinOffIcon /></TooltipTrigger>
-							<TooltipContent>Unpin</TooltipContent>
+							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Remove the pin" onClick={onUnpin} />}><Trash2Icon /></TooltipTrigger>
+							<TooltipContent>Remove pin</TooltipContent>
 						</HoverTooltip>
 					) : (
-						// Nowhere else any more: unpinning it is deleting it.
-						<ConfirmButton variant="ghost" size="icon-xs" label={<PinOffIcon />} ariaLabel="Unpin the message" title="Unpin this message?" description="It is no longer in this agent's chats, so it can't be pinned again." confirmLabel="Unpin" onConfirm={onUnpin} />
+						// Nowhere else any more: removing the pin deletes it.
+						<ConfirmButton variant="ghost" size="icon-xs" label={<Trash2Icon />} ariaLabel="Remove the pin" title="Remove this pin?" description="It is no longer in this agent's chats, so it can't be pinned again." confirmLabel="Remove" onConfirm={onUnpin} />
 					)}
 				</div>
 			</div>
 			<div className={cn("min-w-0 text-sm wrap-anywhere", folds && !open && "max-h-40 overflow-hidden mask-b-from-70%")} inert={folds && !open}>
-				{pin.part === "answer" ? <Markdown text={pin.text} where={{ agent, session: pin.session }} /> : <p className="whitespace-pre-wrap">{pin.text}</p>}
+				{pin.part === "answer" && !pin.excerpt ? <Markdown text={pin.text} where={{ agent, session: pin.session }} /> : <p className="whitespace-pre-wrap">{pin.text}</p>}
 			</div>
 			{folds ? <Button variant="ghost" size="xs" className="-ml-2 self-start" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show less" : "Show more"}</Button> : null}
 		</li>
@@ -68,7 +68,7 @@ export function PinnedList({ agent, pins, titleOf, onOpen, onUnpin }: { agent: s
 			<EmptyHeader>
 				<EmptyMedia variant="icon"><PinIcon /></EmptyMedia>
 				<EmptyTitle>No pinned messages</EmptyTitle>
-				<EmptyDescription>Choose Pin in a message's … menu. It stays here for {agentName(agent)}, even when the chat is deleted.</EmptyDescription>
+				<EmptyDescription>Choose Pin in a message's … menu, or select some of its text. What you pin stays here for {agentName(agent)}, even when the chat is deleted.</EmptyDescription>
 			</EmptyHeader>
 		</Empty>
 	);
@@ -76,7 +76,7 @@ export function PinnedList({ agent, pins, titleOf, onOpen, onUnpin }: { agent: s
 		<ScrollArea className="flex min-h-0 min-w-0 flex-1 cursor-auto flex-col select-text *:data-[slot=scroll-area-viewport]:scroll-fade">
 			<ScrollContent>
 				<ul className="flex flex-col gap-2 p-2.5">
-					{pins.map((pin) => <Pin key={`${pin.task}-${pin.part}`} agent={agent} pin={pin} chat={pin.session && titleOf(pin.session)} onOpen={() => onOpen(pin)} onUnpin={() => onUnpin(pin)} />)}
+					{pins.map((pin) => <Pin key={pin.id} agent={agent} pin={pin} chat={pin.session && titleOf(pin.session)} onOpen={() => onOpen(pin)} onUnpin={() => onUnpin(pin)} />)}
 				</ul>
 			</ScrollContent>
 		</ScrollArea>
@@ -92,7 +92,7 @@ export function Pinned({ agent }: { agent: string }) {
 	return (
 		<>
 			{read.error ? <Alert variant="destructive" className="m-2.5 w-auto"><AlertDescription className="wrap-anywhere">{read.error}</AlertDescription></Alert> : null}
-			{pins.length || !read.error ? <PinnedList agent={agent} pins={pins} titleOf={(session) => store.titleOf(agent, session)} onOpen={(pin) => void store.showPin(agent, pin.session!, pin)} onUnpin={(pin) => void store.unpinMessage(agent, pin.task, pin.part)} /> : null}
+			{pins.length || !read.error ? <PinnedList agent={agent} pins={pins} titleOf={(session) => store.titleOf(agent, session)} onOpen={(pin) => void store.showPin(agent, pin.session!, pin)} onUnpin={(pin) => void store.unpinMessage(agent, pin.id)} /> : null}
 		</>
 	);
 }

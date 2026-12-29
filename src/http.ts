@@ -1745,10 +1745,13 @@ export class HttpServer {
 			}
 			if (parts[0] === "agents" && parts[2] === "pinned-messages" && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
-				if (body.pinned === false) return send(200, { removed: this.manager.unpinMessage(parts[1], body.task, body.part) });
+				if (body.pinned === false) {
+					if (typeof body.id !== "string" || !body.id) throw new HttpError(400, "id: the pinned message's id");
+					return send(200, { removed: this.manager.unpinMessage(parts[1], body.id) });
+				}
 				if (typeof body.session !== "string" || !body.session) throw new HttpError(400, "session: the conversation's name");
 				try {
-					return send(200, this.manager.pinMessage(parts[1], body.session, body.task, body.part, body.text));
+					return send(200, this.manager.pinMessage(parts[1], body.session, body.task, body.part, body.text, body.excerpt === true));
 				} catch (e) {
 					throw new HttpError(400, errText(e));
 				}

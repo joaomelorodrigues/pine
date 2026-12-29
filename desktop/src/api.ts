@@ -1521,8 +1521,8 @@ export const api = {
 			throw e;
 		}
 	},
-	pinMessage: (agent: string, session: string, task: number, part: PinnedMessage["part"], text: string) => post<PinnedMessage>(`${a(agent)}/pinned-messages`, { session, task, part, text }),
-	unpinMessage: (agent: string, task: number, part: PinnedMessage["part"]) => post<{ removed: boolean }>(`${a(agent)}/pinned-messages`, { task, part, pinned: false }),
+	pinMessage: (agent: string, session: string, task: number, part: PinnedMessage["part"], text: string, excerpt = false) => post<PinnedMessage>(`${a(agent)}/pinned-messages`, { session, task, part, text, excerpt }),
+	unpinMessage: (agent: string, id: string) => post<{ removed: boolean }>(`${a(agent)}/pinned-messages`, { id, pinned: false }),
 	/** Hands a conversation to another agent: a copy for that agent, and the original removed. Not an agent's own one. */
 	moveSession: (agent: string, session: string, to: string) => post<{ agent: string; session: string; tasks: number; outside?: string; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/move`, { session, to }),
 	closeSession: (agent: string, session: string) => post<{ unsubscribed: string[] }>(`${a(agent)}/close`, { session }),

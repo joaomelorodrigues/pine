@@ -201,8 +201,8 @@ for you across connected machines.
 - **Inline compaction summaries**: Compaction boundaries show live progress while shortening, then
   collapse to **Conversation summarised** with before/after token counts; click to load and render
   the Markdown summary inline.
-- **Quotes**: Select text in an answer for **Quote** (adds badge above composer; click to jump) or
-  **Reply** (inline per-quote reply).
+- **Quotes**: Select text in an answer for **Quote** (adds badge above composer; click to jump),
+  **Reply** (inline per-quote reply) or **Pin** (that text alone, with the pinned messages).
 - **Pinned messages**: **Pin** in a message's `…` menu keeps it, yours or the agent's, in the panel's **Pinned**
   tab, which has the pinned messages of all the agent's chats. A pin keeps the text and belongs to the agent: it
   stays when the chat is reset or deleted and goes when the agent is deleted. Files and pictures are not kept with it. Agents are not told of pins.

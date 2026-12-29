@@ -5139,18 +5139,21 @@ export class AgentManager {
 	/** Pinned messages took the place of bookmarks, excerpts kept with a conversation: what an older pine left becomes pins, once. */
 	private pinBookmarks(): void {
 		for (const [key, list] of this.kv.entries<Array<{ text?: unknown; source?: { task?: unknown; part?: unknown }; created?: number }> | null>("bookmarks:")) {
-			const agentId = key.split(":")[1];
 			for (const { text, source, created } of Array.isArray(list) ? list : []) {
 				const { task, part } = source ?? {};
 				if (!Number.isSafeInteger(task) || (part !== "prompt" && part !== "answer") || typeof text !== "string") continue;
-				const of = this.tasks.get(task as number);
-				const whole = part === "answer" ? of?.result : (of?.meta.body ?? of?.prompt);
-				const at = (part === "answer" ? of?.finished : undefined) ?? of?.created ?? created ?? 0;
-				const pin: PinnedMessage = { task: task as number, part, text: whole && whole.length <= MAX_PIN_CHARS ? whole : text, at, pinned: created ?? at };
-				this.kv.set(`pinned-messages:${agentId}:${task}-${part}`, pin);
+				this.keepPin(key.split(":")[1], task as number, part, text, true, created);
 			}
 		}
 		this.kv.forget("bookmarks:");
+	}
+
+	private keepPin(agentId: string, task: number, part: PinnedMessage["part"], text: string, excerpt: boolean, pinned = Date.now()): PinnedMessage {
+		const of = this.tasks.get(task);
+		const id = `${task}-${part}${excerpt ? `-${createHash("sha256").update(text).digest("hex").slice(0, 16)}` : ""}`;
+		const pin: PinnedMessage = { id, task, part, text, ...(excerpt ? { excerpt } : {}), at: (part === "answer" ? of?.finished : undefined) ?? of?.created ?? pinned, pinned };
+		this.kv.set(`pinned-messages:${agentId}:${id}`, pin);
+		return pin;
 	}
 
 	/** The messages the owner pinned with an agent, the last pinned first (src/pins.ts). No agent is told of them. */
@@ -5167,23 +5170,19 @@ export class AgentManager {
 			.sort((a, b) => b.pinned - a.pinned);
 	}
 
-	/** The owner pins a message, with its text as it was shown. Only the control API gets here. */
-	pinMessage(agentId: string, session: string, task: unknown, part: unknown, text: unknown): PinnedMessage {
+	/** The owner pins a message, or an excerpt of it, with its text as it was shown. Only the control API gets here. */
+	pinMessage(agentId: string, session: string, task: unknown, part: unknown, text: unknown, excerpt = false): PinnedMessage {
 		if (part !== "prompt" && part !== "answer") throw new Error('part: "prompt" for your message, "answer" for the agent\'s');
 		if (typeof text !== "string" || !text.trim()) throw new Error("text: the message's text, not empty");
 		if (text.length > MAX_PIN_CHARS) throw new Error(`a pinned message has at most ${MAX_PIN_CHARS} characters`);
 		const of = Number.isSafeInteger(task) ? this.tasks.get(task as number) : undefined;
 		if (!of || of.agent !== agentId || sessionKey(of.session) !== sessionKey(session)) throw new Error("task: the number of a message in this conversation");
-		const key = `pinned-messages:${agentId}:${of.id}-${part}`;
-		if (!this.kv.get(key) && this.pinnedMessages(agentId).length >= MAX_PINS) throw new Error(`an agent has at most ${MAX_PINS} pinned messages; unpin one first`);
-		const pin: PinnedMessage = { task: of.id, part, text, at: part === "answer" ? (of.finished ?? of.created) : of.created, pinned: Date.now() };
-		this.kv.set(key, pin);
-		return { ...pin, session: of.session };
+		if (this.pinnedMessages(agentId).length >= MAX_PINS) throw new Error(`an agent has at most ${MAX_PINS} pinned messages; unpin one first`);
+		return { ...this.keepPin(agentId, of.id, part, text, excerpt), session: of.session };
 	}
 
-	/** Its conversation may be gone: a pin is found by its message alone. */
-	unpinMessage(agentId: string, task: unknown, part: unknown): boolean {
-		const key = `pinned-messages:${agentId}:${task}-${part}`;
+	unpinMessage(agentId: string, id: string): boolean {
+		const key = `pinned-messages:${agentId}:${id}`;
 		if (!this.kv.get(key)) return false;
 		this.kv.delete(key);
 		return true;

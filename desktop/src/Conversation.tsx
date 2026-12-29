@@ -838,8 +838,8 @@ function ReactButton({ tab, task, part }: { tab: Tab; task: number; part: "promp
 	);
 }
 
-/** Whether a message is pinned, listened for as its reaction is. */
-const usePinned = (tab: Tab, task: number, part: "prompt" | "answer"): boolean => useSyncExternalStore(tab.subscribe, () => store.isPinned(tab.agent, task, part));
+/** The pin of a message, if any, listened for as its reaction is. */
+const usePinned = (tab: Tab, task: number, part: "prompt" | "answer"): string | undefined => useSyncExternalStore(tab.subscribe, () => store.pinOf(tab.agent, task, part));
 
 /** The pin and the reaction on a bubble's lower edge; a click takes either off. */
 function MessageMarks({ tab, task, part }: { tab: Tab; task: number; part: "prompt" | "answer" }) {
@@ -848,7 +848,7 @@ function MessageMarks({ tab, task, part }: { tab: Tab; task: number; part: "prom
 	if (!on && !pinned) return null;
 	return (
 		<BubbleReactions align={part === "prompt" ? "start" : "end"} className="ring-background">
-			{pinned ? <Button variant="ghost" size="icon-xs" className="rounded-full" data-slot="pinned" aria-label="Pinned. Unpin the message" onClick={() => void store.unpinMessage(tab.agent, task, part)}><PinIcon /></Button> : null}
+			{pinned ? <Button variant="ghost" size="icon-xs" className="rounded-full" data-slot="pinned" aria-label="Pinned. Unpin the message" onClick={() => void store.unpinMessage(tab.agent, pinned)}><PinIcon /></Button> : null}
 			{on ? <Button variant="ghost" size="xs" data-slot="reaction" className="h-6 rounded-full px-1.5 text-sm" aria-label={`Your reaction ${on}. Take it off`} onClick={() => void store.react(tab, task, part, on)}>{on}</Button> : null}
 		</BubbleReactions>
 	);
@@ -881,7 +881,7 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 	const pick = (id: string) => {
 		if (id === "reply") onReply?.();
 		if (id.startsWith("react:") && react) void store.react(tab, react.task, react.part, id.slice("react:".length));
-		if (id === "pin" && react) void (pinned ? store.unpinMessage(tab.agent, react.task, react.part) : store.pinMessage(tab, react.task, react.part, text));
+		if (id === "pin" && react) void (pinned ? store.unpinMessage(tab.agent, pinned) : store.pinMessage(tab, react.task, react.part, text));
 		if (id === "copy") void navigator.clipboard.writeText(text).then(() => store.flash("Copied the message.", "good"), () => store.flash("Could not copy the message.", "warn"));
 		if (id === "quote") onQuote?.();
 		if (id === "speak") readAloud.toggleBubble(tab, bubbleId, text);
@@ -2855,10 +2855,19 @@ export function Conversation({ tab }: { tab: Tab }) {
 	const streaming = Boolean(source && typeof source !== "string" && source.part === "answer" && tab.items.some((it) => it.t === "answer" && it.task === source.task && it.live));
 	const peer = tab.kind === "peer-chat";
 	const chat = tab.kind === "chat" || peer;
+	// Only what stands in a message is pinned: that is what the pin goes back to.
+	const pinnable = !peer && source && typeof source !== "string" && source.part !== "questions" ? { task: source.task, part: source.part } : undefined;
+	const pinSelection = () => {
+		if (!selected || !pinnable) return;
+		void store.pinMessage(tab, pinnable.task, pinnable.part, selected.text.trim(), true).then((ok) => ok && store.flash("Pinned the selected text.", "good"));
+		window.getSelection()?.removeAllRanges();
+		unselect();
+	};
 	const selectionActions = selected && chat ? (
 		<>
 			<SelectionToolbarButton icon={QuoteIcon} label="Quote" data-action="quote" onClick={() => quote(false)} />
 			<SelectionToolbarButton icon={ReplyIcon} label="Reply" data-action="reply" hint="Quote the selected text and reply to it" onClick={() => quote(true)} />
+			{pinnable ? <SelectionToolbarButton icon={PinIcon} label="Pin" data-action="pin" onClick={pinSelection} /> : null}
 		</>
 	) : null;
 	// Where the conversation goes when the owner sends a message: the agent's `scroll`, "top" when it says

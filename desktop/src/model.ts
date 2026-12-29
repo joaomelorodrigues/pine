@@ -11174,8 +11174,9 @@ export class Store extends Model {
 		return this.pinnedMessages.get(agent) ?? [];
 	}
 
-	isPinned(agent: string, task: number, part: PinnedMessage["part"]): boolean {
-		return this.pinsOf(agent).some((p) => p.task === task && p.part === part);
+	/** The pin of a whole message; an excerpt of it is another. */
+	pinOf(agent: string, task: number, part: PinnedMessage["part"]): string | undefined {
+		return this.pinsOf(agent).find((p) => p.task === task && p.part === part && !p.excerpt)?.id;
 	}
 
 	async loadPins(agent: string): Promise<void> {
@@ -11191,15 +11192,17 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	async pinMessage(tab: Tab, task: number, part: PinnedMessage["part"], text: string): Promise<void> {
+	async pinMessage(tab: Tab, task: number, part: PinnedMessage["part"], text: string, excerpt = false): Promise<boolean> {
 		this.keepTab(tab);
-		const pin = await this.attempt(() => api.pinMessage(tab.agent, tab.session, task, part, text));
-		if (pin) this.setPins(tab.agent, [pin, ...this.pinsOf(tab.agent).filter((p) => p.task !== task || p.part !== part)]);
+		const pin = await this.attempt(() => api.pinMessage(tab.agent, tab.session, task, part, text, excerpt));
+		if (!pin) return false;
+		this.setPins(tab.agent, [pin, ...this.pinsOf(tab.agent).filter((p) => p.id !== pin.id)]);
+		return true;
 	}
 
-	async unpinMessage(agent: string, task: number, part: PinnedMessage["part"]): Promise<void> {
-		if (!(await this.attempt(() => api.unpinMessage(agent, task, part)))) return;
-		this.setPins(agent, this.pinsOf(agent).filter((p) => p.task !== task || p.part !== part));
+	async unpinMessage(agent: string, id: string): Promise<void> {
+		if (!(await this.attempt(() => api.unpinMessage(agent, id)))) return;
+		this.setPins(agent, this.pinsOf(agent).filter((p) => p.id !== id));
 	}
 
 	/** Goes to a pinned message in its conversation, opened first when it has no tab. */
