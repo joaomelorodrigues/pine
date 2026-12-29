@@ -198,9 +198,12 @@ Manages per-conversation interactive HTML playgrounds, shared JSON state, runtim
 | Endpoint | Purpose |
 |---|---|
 | `GET /agents/<id>/canvas?session=` | Current Canvas panel state `{ state, cursors }` (open flag, active canvas id, summaries, and active surface cursors) |
-| `GET /agents/<id>/canvas/doc?session=&id=&version=` | Read one canvas `{ doc, cursors }` (HTML source, shared JSON state, version history, and reported errors) |
+| `GET /agents/<id>/canvas/doc?session=&id=&version=` | Read one canvas `{ doc, cursors }` (HTML source, shared JSON state, on-disk asset list, version history, and reported errors) |
+| `GET /agents/<id>/canvas/asset?session=&id=&file=` | Read one relative asset file from a canvas folder as `{ path, mime, hash, data }` (base64) |
 | `POST /agents/<id>/canvas` | `{ session?, open?, activeId? }`: open/close the Canvas tab or switch the active canvas |
 | `POST /agents/<id>/canvas/write` | `{ session?, id?, title?, html?, edits?, state?, open? }`: create, write, or search/replace edit a canvas HTML version |
+| `POST /agents/<id>/canvas/sync` | `{ session?, id, open?, force? }`: sync on-disk `index.html` and asset changes and broadcast live to viewers |
+| `POST /agents/<id>/canvas/import-folder` | `{ session?, sourceDir, title?, id?, open? }`: import an owner-chosen folder containing a root `index.html` into the conversation's canvases |
 | `POST /agents/<id>/canvas/patch` | `{ session?, id, ops }`: apply atomic `set`/`delete`/`merge`/`push` ops to shared `pine.state` |
 | `POST /agents/<id>/canvas/cursor` | `{ session?, surface?: "canvas" \| "design", targetId?, x?, y?, visible?, label?, data? }`: broadcast the host's live cursor or ephemeral presence |
 | `POST /agents/<id>/canvas/send` | `{ session?, id, text?, data?, target? }`: send a structured `pine.send` message into the conversation |
@@ -308,4 +311,4 @@ Owner-only endpoints for pairing, permissions, LAN discovery, and direct peer ch
 | `GET /shares` | List active conversation shares (pending invites and paired guests with live online status and `viewer`/`chat` role; optional `?agent=&session=`) |
 | `POST /shares/invite` | Create a single-use 24 h P2P share link (`https://<service>/#share=<peerId>.<secret>`) for `{ agent, session, role?: "viewer" \| "chat" }` |
 | `POST /shares/invite/revoke`, `POST /shares/grant/revoke`, `POST /shares/stop` | Cancel a pending link (`{ id }`), revoke a paired guest immediately (`{ id }`), or revoke all shares for `{ agent, session }` |
-| `POST /shares/remote/cursor`, `POST /shares/remote/canvas/{write,patch,errors,send}` | Proxy live cursors and Canvas mutations from a connected Pine guest tab (`{ shareId, … }`) to the host room |
+| `GET /shares/remote/<id>/canvas/{doc,asset}`, `POST /shares/remote/cursor`, `POST /shares/remote/canvas/{write,patch,errors,send}` | Proxy live cursors, on-demand canvas assets, and Canvas mutations from a connected Pine guest tab (`{ shareId, … }`) to the host room |

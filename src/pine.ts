@@ -331,6 +331,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			askGuestAgent: (o) => agents.askGuestAgent(o),
 			canvasState: (agentId, session) => agents.canvas.sessionState(agentId, session),
 			canvasGet: (agentId, session, id) => agents.canvas.get(agentId, session, id),
+			canvasAsset: (agentId, session, id, file) => agents.canvas.readAsset(agentId, session, id, file),
 			canvasWrite: (agentId, session, opts) =>
 				opts.edits?.length
 					? agents.canvas.edit(agentId, session, { id: opts.id ?? "", edits: opts.edits, title: opts.title, open: opts.open, actor: opts.actor, source: "shares" })

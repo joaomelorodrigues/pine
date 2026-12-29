@@ -6,6 +6,9 @@ export const CANVAS_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const MAX_CANVASES_PER_CONV = 30;
 export const MAX_CANVAS_HTML_BYTES = 2 * 1024 * 1024;
 export const MAX_CANVAS_STATE_BYTES = 1 * 1024 * 1024;
+export const MAX_CANVAS_ASSET_BYTES = 25 * 1024 * 1024;
+export const MAX_CANVAS_FOLDER_FILES = 500;
+export const MAX_CANVAS_FOLDER_BYTES = 100 * 1024 * 1024;
 export const MAX_CANVAS_PRESENCE_BYTES = 4 * 1024;
 export const MAX_CANVAS_SEND_BYTES = 64 * 1024;
 export const MAX_CANVAS_ERRORS = 20;
@@ -54,12 +57,28 @@ export interface CanvasItem {
 	errorCount: number;
 }
 
+/** Relative asset file stored inside a disk-backed canvas folder. */
+export interface CanvasAssetEntry {
+	/** Relative POSIX path inside the canvas folder (e.g. "app.js", "assets/hero.png", "demo.mp4"). */
+	path: string;
+	mime: string;
+	size: number;
+	/** Stable cache tag that changes whenever the file's mtime or size changes. */
+	hash: string;
+	/** True when referenced directly by index.html or its stylesheets (eagerly pre-loaded into blob URLs). */
+	referenced?: boolean;
+}
+
 /** Full canvas document including HTML source, shared JSON state, version list, and runtime errors. */
 export interface CanvasDoc extends CanvasItem {
 	html: string;
 	state: Record<string, unknown>;
 	errors: CanvasError[];
 	versions: CanvasVersionSummary[];
+	/** Relative assets stored in this canvas's folder on disk (images, video, audio, CSS, JS, fonts, JSON). */
+	assets?: CanvasAssetEntry[];
+	/** On-disk folder path for this canvas (host-only; stripped before sending to shared-room guests). */
+	dir?: string;
 }
 
 /** Per-conversation Canvas panel state (open/active canvas + summaries). */
@@ -344,7 +363,7 @@ export function applyCanvasHtmlEdits(source: string, edits: CanvasHtmlEdit[]): s
 /** Compact `<pine-note>` section describing active canvases and recent errors for the agent. */
 export function formatCanvasNote(
 	state: CanvasSessionState,
-	opts?: { activeErrors?: CanvasError[]; activeViewers?: number },
+	opts?: { activeErrors?: CanvasError[]; activeViewers?: number; canvasesDir?: string },
 ): string | undefined {
 	if (!state.items.length) return undefined;
 	const active = state.activeId ? state.items.find((i) => i.id === state.activeId) : undefined;
@@ -352,7 +371,8 @@ export function formatCanvasNote(
 	const listStr = state.items
 		.map((i) => `${i.id} ("${i.title}", v${i.version}, rev ${i.rev}${i.errorCount ? `, ${i.errorCount} error${i.errorCount === 1 ? "" : "s"}` : ""}${i.id === state.activeId ? ", active" : ""})`)
 		.join("; ");
-	lines.push(`Canvas playground (${state.open ? "open" : "closed"}${opts?.activeViewers ? `, ${opts.activeViewers} viewing` : ""}): ${listStr}. Use the canvas tool to read/edit HTML, read/patch shared pine.state, move your cursor, or run JS in open frames.`);
+	const dirNote = opts?.canvasesDir ? ` Files & assets live in ${opts.canvasesDir}/<id>/ (index.html + images/video/audio/JS/CSS).` : "";
+	lines.push(`Canvas playground (${state.open ? "open" : "closed"}${opts?.activeViewers ? `, ${opts.activeViewers} viewing` : ""}): ${listStr}.${dirNote} Use the canvas tool to read/edit HTML, sync disk edits, read/patch shared pine.state, move your cursor, or run JS in open frames.`);
 	if (active && opts?.activeErrors?.length) {
 		const preview = opts.activeErrors
 			.slice(0, 5)

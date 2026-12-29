@@ -837,6 +837,17 @@ export class RemoteShareManager {
 		return { ...res.doc, cursors: res.cursors };
 	}
 
+	async canvasAsset(id: string, canvasId: string, file: string): Promise<{ path: string; mime: string; hash: string; bytes: Buffer }> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		const channel = await this.ensureChannel(rec);
+		const res = await channel.call<{ path: string; mime: string; hash: string; dataBase64: string }>("share.canvas_asset", {
+			id: canvasId,
+			file,
+		});
+		return { path: res.path, mime: res.mime, hash: res.hash, bytes: Buffer.from(res.dataBase64, "base64") };
+	}
+
 	async canvasWrite(
 		id: string,
 		opts: { id?: string; title?: string; html?: string; edits?: CanvasHtmlEdit[]; state?: Record<string, unknown>; open?: boolean },

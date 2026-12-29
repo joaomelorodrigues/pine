@@ -1431,6 +1431,7 @@ export const agentSkillsDir = (agent: Pick<AgentConfig, "dir">) => path.join(age
 export const agentDesignsDir = (agent: Pick<AgentConfig, "dir">) => path.join(agent.dir, "designs");
 export const conversationsDir = (agent: Pick<AgentConfig, "dir">) => path.join(agent.dir, "conversations");
 export const sessionDesignsDir = (agent: Pick<AgentConfig, "dir">, session: string) => path.join(conversationsDir(agent), safeName(session.replace(/~u$/, "")), "designs");
+export const sessionCanvasesDir = (agent: Pick<AgentConfig, "dir">, session: string) => path.join(conversationsDir(agent), safeName(session.replace(/~u$/, "")), "canvases");
 
 /** The main agent: the one pine.json names; without that entry the one called "main", else the first one. */
 export function mainAgentId(cfg: PineConfig): string {

@@ -491,6 +491,7 @@ export interface ShareDataProvider {
 	}): Promise<{ answer: string; taskId: number; silent?: boolean }>;
 	canvasState?(agent: string, session: string): CanvasSessionState;
 	canvasGet?(agent: string, session: string, id: string): CanvasDoc | undefined;
+	canvasAsset?(agent: string, session: string, id: string, file: string): { path: string; mime: string; bytes: Buffer; hash: string } | undefined;
 	canvasWrite?(
 		agent: string,
 		session: string,
@@ -1317,6 +1318,9 @@ export class ShareManager {
 
 	/** Broadcast a live Canvas change to all connected guests in `(agent, session)`. */
 	notifyCanvasChanged(agent: string, session: string, ev: CanvasUpdateEvent): void {
+		// Never expose the host's local filesystem path (`doc.dir`) to shared-room guests.
+		const wireEv: CanvasUpdateEvent =
+			ev.kind === "doc" && ev.doc.dir !== undefined ? { ...ev, doc: { ...ev.doc, dir: undefined } } : ev;
 		for (const g of this.grants.values()) {
 			if (g.agent !== agent || g.session !== session) continue;
 			const set = this.liveByGrant.get(g.id);
@@ -1324,7 +1328,7 @@ export class ShareManager {
 			for (const conn of set) {
 				if (!conn.channel.isClosed) {
 					try {
-						conn.channel.notify("share.canvas", ev);
+						conn.channel.notify("share.canvas", wireEv);
 					} catch {}
 				}
 			}
@@ -2269,12 +2273,25 @@ export class ShareManager {
 				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
 				const cid = typeof p.id === "string" ? p.id.trim() : "";
 				if (!cid) throw new PeerError("bad_request", "canvas id is required");
-				const doc = this.provider?.canvasGet?.(current.agent, current.session, cid);
-				if (!doc) throw new PeerError("bad_request", `no such canvas "${cid}"`);
+				const rawDoc = this.provider?.canvasGet?.(current.agent, current.session, cid);
+				if (!rawDoc) throw new PeerError("bad_request", `no such canvas "${cid}"`);
+				const doc = rawDoc.dir !== undefined ? { ...rawDoc, dir: undefined } : rawDoc;
 				const cursors = (this.provider?.canvasListCursors?.(current.agent, current.session) ?? []).filter(
 					(c) => c.surface === "canvas" && c.targetId === doc.id,
 				);
 				return { doc, cursors };
+			}
+			if (method === "share.canvas_asset") {
+				if (!this.provider?.canvasAsset) throw new PeerError("internal", "canvas assets are not configured");
+				const rate = this.rateLimiter.consume(`canvas-asset:${current.id}`, 300);
+				if (!rate.ok) throw new PeerError("rate_limited", "canvas asset rate limit exceeded");
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const cid = typeof p.id === "string" ? p.id.trim() : "";
+				const file = typeof p.file === "string" ? p.file.trim() : "";
+				if (!cid || !file) throw new PeerError("bad_request", "canvas id and file are required");
+				const asset = this.provider.canvasAsset(current.agent, current.session, cid, file);
+				if (!asset) throw new PeerError("forbidden", "canvas asset not found");
+				return { path: asset.path, mime: asset.mime, hash: asset.hash, dataBase64: asset.bytes.toString("base64") };
 			}
 			if (method === "share.design_get") {
 				const snapshot = this.provider?.designSnapshot?.(current.agent, current.session) ?? null;
@@ -2310,15 +2327,20 @@ export class ShareManager {
 				const guestName = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
 				const actor: CanvasActor = { id: `guest:${current.id}`, name: guestName, kind: "guest", color: actorColorFor(`guest:${current.id}`) };
 				try {
-					const doc = this.provider.canvasWrite(current.agent, current.session, {
-						id: typeof p.id === "string" ? p.id : undefined,
+					// Participants follow the owner's selected view: never let a guest write switch the room away from another active canvas.
+					const curCanvas = this.provider.canvasState?.(current.agent, current.session);
+					const targetId = typeof p.id === "string" ? p.id.trim() : undefined;
+					const allowOpen = !curCanvas?.activeId || (targetId !== undefined && targetId === curCanvas.activeId);
+					const rawDoc = this.provider.canvasWrite(current.agent, current.session, {
+						id: targetId,
 						title: typeof p.title === "string" ? p.title : undefined,
 						html: typeof p.html === "string" ? p.html : undefined,
 						edits: Array.isArray(p.edits) ? (p.edits as CanvasHtmlEdit[]) : undefined,
 						state: p.state && typeof p.state === "object" && !Array.isArray(p.state) ? (p.state as Record<string, unknown>) : undefined,
-						open: typeof p.open === "boolean" ? p.open : true,
+						open: allowOpen && (typeof p.open === "boolean" ? p.open : true),
 						actor,
 					});
+					const doc = rawDoc.dir !== undefined ? { ...rawDoc, dir: undefined } : rawDoc;
 					return { doc };
 				} catch (e) {
 					throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));

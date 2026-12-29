@@ -1605,6 +1605,12 @@ export const api = {
 	canvasList: (agent: string, session: string) => get<{ state: CanvasSessionState; cursors: SurfaceCursor[] }>(`${a(agent)}/canvas${s(session)}`),
 	canvasDoc: (agent: string, session: string, id: string, version?: number) =>
 		get<{ doc: CanvasDoc; cursors: SurfaceCursor[] }>(`${a(agent)}/canvas/doc?session=${e(session)}&id=${e(id)}${version !== undefined ? `&version=${version}` : ""}`),
+	canvasAsset: (agent: string, session: string, id: string, file: string) =>
+		get<{ path: string; mime: string; hash: string; data: string }>(`${a(agent)}/canvas/asset?session=${e(session)}&id=${e(id)}&file=${e(file)}`),
+	canvasSync: (agent: string, session: string, id: string, force = true) =>
+		post<{ doc: CanvasDoc; changed: boolean }>(`${a(agent)}/canvas/sync`, { session, id, force }),
+	canvasImportFolder: (agent: string, session: string, sourceDir: string, title?: string) =>
+		post<{ doc: CanvasDoc }>(`${a(agent)}/canvas/import-folder`, { session, sourceDir, ...(title ? { title } : {}) }),
 	canvasOpen: (agent: string, session: string, patch: { open?: boolean; activeId?: string }) =>
 		post<{ state: CanvasSessionState }>(`${a(agent)}/canvas`, { session, ...patch }),
 	canvasWrite: (
@@ -2074,6 +2080,8 @@ export const api = {
 	) => post<{ ok: boolean }>("/shares/remote/cursor", { id, ...body }),
 	remoteShareCanvasList: (id: string) => get<{ state: CanvasSessionState; cursors: SurfaceCursor[] }>(`/shares/remote/${e(id)}/canvas`),
 	remoteShareCanvasDoc: (id: string, canvasId: string) => get<{ doc: CanvasDoc; cursors: SurfaceCursor[] }>(`/shares/remote/${e(id)}/canvas/doc?id=${e(canvasId)}`),
+	remoteShareCanvasAsset: (id: string, canvasId: string, file: string) =>
+		get<{ path: string; mime: string; hash: string; data: string }>(`/shares/remote/${e(id)}/canvas/asset?id=${e(canvasId)}&file=${e(file)}`),
 	remoteShareCanvasWrite: (
 		shareId: string,
 		body: { id?: string; title?: string; html?: string; edits?: CanvasHtmlEdit[]; state?: Record<string, unknown>; open?: boolean },

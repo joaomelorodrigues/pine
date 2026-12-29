@@ -475,6 +475,7 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	guestShareSeen?: (taskId: number, name?: string) => void;
 	guestShareCanvasList?: () => Promise<{ state: CanvasSessionState; cursors: SurfaceCursor[] }>;
 	guestShareCanvasGet?: (id: string) => Promise<{ doc: CanvasDoc; cursors: SurfaceCursor[] }>;
+	guestShareCanvasAsset?: (id: string, file: string) => Promise<{ path: string; mime: string; hash: string; data: string }>;
 	guestShareCanvasPatch?: (id: string, ops: CanvasStateOp[], name?: string) => Promise<{ id: string; rev: number; state: Record<string, unknown> }>;
 	guestShareCanvasWrite?: (payload: Record<string, unknown>) => Promise<{ doc: CanvasDoc }>;
 	guestShareCanvasSend?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; taskId: number; ts: number }>;

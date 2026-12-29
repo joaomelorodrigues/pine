@@ -808,6 +808,11 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared conversation is offline.");
 			return channel.call("share.canvas_get", { id });
 		},
+		async guestShareCanvasAsset(id: string, file: string): Promise<{ path: string; mime: string; hash: string; data: string }> {
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared conversation is offline.");
+			const res = await channel.call<{ path: string; mime: string; hash: string; dataBase64: string }>("share.canvas_asset", { id, file });
+			return { path: res.path, mime: res.mime, hash: res.hash, data: res.dataBase64 };
+		},
 		async guestShareCanvasPatch(id: string, ops: unknown[], name?: string): Promise<{ id: string; rev: number; state: Record<string, unknown> }> {
 			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") throw new Error("This shared conversation is read-only.");
 			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;

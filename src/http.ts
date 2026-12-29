@@ -623,6 +623,15 @@ export class HttpServer {
 								throw new HttpError(400, errText(e));
 							}
 						}
+						if (sub === "canvas" && parts[3] === "asset") {
+							const aId = needAgent();
+							const cid = q.get("id")?.trim() ?? "";
+							const file = q.get("file")?.trim() ?? "";
+							if (!cid || !file) throw new HttpError(400, "id and file required");
+							const asset = this.manager.canvas.readAsset(aId, session, cid, file);
+							if (!asset) throw new HttpError(404, "no such canvas asset");
+							return send(200, { path: asset.path, mime: asset.mime, hash: asset.hash, data: asset.bytes.toString("base64") });
+						}
 						if (sub === "design") {
 							const agentId = needAgent();
 							const rawSess = q.get("session")?.trim() || undefined;
@@ -755,6 +764,22 @@ export class HttpServer {
 						} catch (err) {
 							if (err instanceof PeerError) {
 								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
+					if (parts.length === 5 && parts[3] === "canvas" && parts[4] === "asset") {
+						const cid = q.get("id")?.trim() ?? "";
+						const file = q.get("file")?.trim() ?? "";
+						if (!cid || !file) throw new HttpError(400, "id and file required");
+						res.setTimeout(0);
+						try {
+							const asset = await this.remoteShares.canvasAsset(parts[2], cid, file);
+							return send(200, { path: asset.path, mime: asset.mime, hash: asset.hash, data: asset.bytes.toString("base64") });
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
 								throw new HttpError(status, err.message);
 							}
 							throw err;
@@ -2024,6 +2049,29 @@ export class HttpServer {
 							...(typeof body.error === "string" ? { error: body.error } : {}),
 						});
 						return send(200, { ok: settled });
+					}
+					if (parts[3] === "sync" && parts.length === 4) {
+						if (typeof body.id !== "string" || !body.id.trim()) throw new HttpError(400, "id required");
+						const synced = this.manager.canvas.syncFromDisk(agentId, session, body.id.trim(), {
+							actor: ownerActor,
+							source: "pine",
+							open: typeof body.open === "boolean" ? body.open : true,
+							force: body.force === true,
+						});
+						if (!synced) throw new HttpError(404, "no such canvas on disk");
+						return send(200, synced);
+					}
+					if (parts[3] === "import-folder" && parts.length === 4) {
+						if (typeof body.sourceDir !== "string" || !body.sourceDir.trim()) throw new HttpError(400, "sourceDir required");
+						const doc = await this.manager.canvas.importFolder(agentId, session, {
+							sourceDir: body.sourceDir.trim(),
+							title: typeof body.title === "string" ? body.title : undefined,
+							id: typeof body.id === "string" ? body.id : undefined,
+							actor: ownerActor,
+							source: "pine",
+							open: typeof body.open === "boolean" ? body.open : true,
+						});
+						return send(200, { doc });
 					}
 				} catch (e) {
 					if (e instanceof HttpError) throw e;

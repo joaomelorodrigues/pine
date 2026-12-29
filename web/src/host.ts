@@ -908,6 +908,9 @@ export function webBridge(deps: WebBridgeDeps) {
 		guestShareCanvasGet: async () => {
 			throw new Error("Canvas is only available in a shared conversation.");
 		},
+		guestShareCanvasAsset: async () => {
+			throw new Error("Canvas is only available in a shared conversation.");
+		},
 		guestShareCanvasPatch: async () => {
 			throw new Error("Canvas is only available in a shared conversation.");
 		},

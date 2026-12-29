@@ -1293,7 +1293,7 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 				setCanvasEvent({ seq: ++canvasSeqRef.current, event: ev });
 				if ((ev.kind === "list" || ev.kind === "delete") && ev.state) setCanvasState(ev.state);
 				else if (ev.kind === "doc" && ev.sessionState) setCanvasState(ev.sessionState);
-				if (ev.kind === "doc" && ev.open !== false) setSidePane("canvas");
+				if ((ev.kind === "doc" && ev.open !== false) || (ev.kind === "list" && ev.state.open && ev.state.activeId)) setSidePane("canvas");
 				return;
 			}
 			if (update.kind === "design") {

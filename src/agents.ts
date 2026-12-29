@@ -23,7 +23,7 @@ import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { allUnreadSkills, bundledSkillDirsFor, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
 import { AwakeClock, SleepLock } from "./awake.ts";
 import { loadedFor } from "./extensions.ts";
-import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
+import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionCanvasesDir, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { buildCompactionPrompt, buildConsolidationPrompt, collectCompactionFiles, extractInitialRequest, formatCompactionFiles, pinOriginalRequest, shouldConsolidateCompaction } from "./compaction.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs, supportsNativeVideo } from "./models.ts";
@@ -58,7 +58,7 @@ import {
 } from "./design.ts";
 import { bundleWorkspaceFrame, copyDesignWorkspace, listDesignWorkspaces, pruneOldDesigns, readDesignWorkspace, readWorkspaceAsset, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
 import { actorColorFor, type CanvasActor, formatCanvasNote, MAX_CANVAS_SEND_BYTES, type SharedDesignFrame, type SharedDesignSnapshot } from "./canvas.ts";
-import { CanvasStore } from "./canvas-store.ts";
+import { CanvasStore, resolveCanvasFileTarget } from "./canvas-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
 import type { Bus, KeptQuestion, Kv, State, TaskStore } from "./store.ts";
@@ -1432,7 +1432,9 @@ export class AgentManager {
 		this.goals = new Goals(this, deps.log, sessionKey);
 		this.swarms = new Swarms(this, deps.log, sessionKey);
 		this.btw = new BtwManager(this, deps.log, sessionKey);
-		this.canvas = new CanvasStore(deps.kv, deps.bus);
+		this.canvas = new CanvasStore(deps.kv, deps.bus, {
+			resolveDir: (agentId, session) => this.canvasesDir(agentId, session),
+		});
 		this.programs.onEnded = (conversation) => void this.tellEnded(conversation);
 		this.programs.onChange = (conversation) => this.backgroundChanged(conversation);
 		this.snapshots = new Snapshots(path.join(deps.cfg.dataDir, "snapshots"));
@@ -5793,12 +5795,15 @@ export class AgentManager {
 		for (const name of servers) removeServer(this.cfg, name, agentId);
 		if (own) {
 			const sessDesigns = sessionDesignsDir(agent, keys[0]);
-			if (fs.existsSync(sessDesigns)) {
-				await removeAll(conversationsDir(agent), [sessDesigns]);
-				const convParent = path.dirname(sessDesigns);
-				if (fs.existsSync(convParent) && !fs.readdirSync(convParent).length) fs.rmdirSync(convParent);
-				if (fs.existsSync(conversationsDir(agent)) && !fs.readdirSync(conversationsDir(agent)).length) fs.rmdirSync(conversationsDir(agent));
+			const sessCanvases = sessionCanvasesDir(agent, keys[0]);
+			for (const dir of [sessDesigns, sessCanvases]) {
+				if (fs.existsSync(dir)) {
+					await removeAll(conversationsDir(agent), [dir]);
+				}
 			}
+			const convParent = path.dirname(sessDesigns);
+			if (fs.existsSync(convParent) && !fs.readdirSync(convParent).length) fs.rmdirSync(convParent);
+			if (fs.existsSync(conversationsDir(agent)) && !fs.readdirSync(conversationsDir(agent)).length) fs.rmdirSync(conversationsDir(agent));
 		}
 		if (own && keys[0] !== "main") dropConversationSkills(agent, keys[0]);
 		if (own) this.schedules?.closeSession(agentId, keys[0]);
@@ -8027,6 +8032,7 @@ export class AgentManager {
 			/** The addresses of browser_navigate calls that have not ended, by call. */
 			const going = new Map<string, unknown>();
 			const designWrites = new Map<string, { target: { workspace: string; rel: string; exists: boolean }; scope: DesignScope; root: string; args: any; tool: string }>();
+			const canvasWrites = new Map<string, { id: string; rel: string; session: string }>();
 			const memoryPath = path.join(agent.workspace, "MEMORY.md");
 			const trackMemory = live.trust === "owner" && !live.leaf && !live.guestShare && !isA2ASession(live.key);
 			const memoryCalls = new Set<string>();
@@ -8237,6 +8243,11 @@ export class AgentManager {
 							const agentTarget = resolveDesignFileTarget(agentRoot, e.args.path, baseDir);
 							if (agentTarget) designWrites.set(String(e.toolCallId), { target: agentTarget, scope: "agent", root: agentRoot, args: e.args, tool: e.toolName });
 						}
+						const sessCanvasRoot = sessionCanvasesDir(agent, permSess);
+						const canvasTarget = resolveCanvasFileTarget(sessCanvasRoot, e.args.path, baseDir);
+						if (canvasTarget) {
+							canvasWrites.set(String(e.toolCallId), { id: canvasTarget.id, rel: canvasTarget.rel, session: permSess });
+						}
 					}
 					if (targetsMemory(String(e.toolName), e.args)) {
 						if (memoryBefore === undefined) memoryBefore = ownText(this.readInstructionFile(agent, undefined, memoryPath) ?? "");
@@ -8261,6 +8272,17 @@ export class AgentManager {
 					// An address it opened is offered to the owner again where the browser has no page (GET /agents/<id>/browser).
 					if (shown === "browser_navigate" && going.has(String(e.toolCallId))) this.visit(live!.perm, going.get(String(e.toolCallId)));
 					going.delete(String(e.toolCallId));
+					const pendingCanvas = canvasWrites.get(String(e.toolCallId));
+					canvasWrites.delete(String(e.toolCallId));
+					if (pendingCanvas && !e.isError) {
+						try {
+							this.canvas.syncFromDisk(agent.id, pendingCanvas.session, pendingCanvas.id, {
+								actor: this.canvasActorForAgent(agent.id),
+								source: `agent:${agent.id}`,
+								open: true,
+							});
+						} catch {}
+					}
 					const pendingDesign = designWrites.get(String(e.toolCallId));
 					designWrites.delete(String(e.toolCallId));
 					if (pendingDesign && !e.isError) {
@@ -11154,11 +11176,15 @@ export class AgentManager {
 				if (!roots.secrets.includes(r)) roots.secrets.push(r);
 			}
 		}
-		// Session-scoped designs live under `conversations/<session>/designs/` and are writable only by that conversation.
+		// Session-scoped designs and canvases live under `conversations/<session>/` and are writable only by that conversation.
 		if (trust === "owner") {
-			const sessDesigns = realish(sessionDesignsDir(agent, this.permSession(task)));
-			for (const list of [roots.ownedWrite, roots.write, roots.ownedRead, roots.read]) {
-				if (!list.includes(sessDesigns)) list.push(sessDesigns);
+			const permSess = this.permSession(task);
+			const sessDesigns = realish(sessionDesignsDir(agent, permSess));
+			const sessCanvases = realish(sessionCanvasesDir(agent, permSess));
+			for (const dir of [sessDesigns, sessCanvases]) {
+				for (const list of [roots.ownedWrite, roots.write, roots.ownedRead, roots.read]) {
+					if (!list.includes(dir)) list.push(dir);
+				}
 			}
 		}
 		// Extensions installed into pine's home (src/extensions.ts), and the skills their packages bring.
@@ -11810,6 +11836,13 @@ export class AgentManager {
 		if (!agent) return undefined;
 		if (scope === "session" && session) return sessionDesignsDir(agent, sessionKey(session));
 		return agentDesignsDir(agent);
+	}
+
+	/** Returns the session-scoped canvases folder holding `<canvas-id>/` directories for a conversation. */
+	canvasesDir(agentId: string, session: string): string | undefined {
+		const agent = this.cfg.agents[agentId];
+		if (!agent || !session) return undefined;
+		return sessionCanvasesDir(agent, sessionKey(session));
 	}
 
 	/** Records a Design file/zone/export touched during an active task and publishes a live update. */
@@ -13397,7 +13430,11 @@ export class AgentManager {
 				const cState = this.canvas.sessionState(cTarget.agent, cTarget.session);
 				const activeDoc = cState.activeId ? this.canvas.get(cTarget.agent, cTarget.session, cState.activeId) : undefined;
 				const viewers = cState.activeId ? this.canvas.listCursors(cTarget.agent, cTarget.session, { surface: "canvas", targetId: cState.activeId }).length : 0;
-				const canvasNote = formatCanvasNote(cState, { activeErrors: activeDoc?.errors, activeViewers: viewers });
+				const canvasNote = formatCanvasNote(cState, {
+					activeErrors: activeDoc?.errors,
+					activeViewers: viewers,
+					canvasesDir: this.canvasesDir(cTarget.agent, cTarget.session),
+				});
 				if (canvasNote) lines.push(canvasNote);
 			} else if (cTarget.kind === "remote") {
 				const cState = this.remoteShares?.get(cTarget.shareId)?.snapshot?.canvas;

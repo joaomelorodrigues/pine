@@ -1934,8 +1934,9 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					"- `pine.state.get()` / `pine.state.value` / `pine.state.watch(fn)` / `pine.state.set(key, val)` / `pine.state.patch(ops)` — shared persistent JSON state (<= 1 MiB) synced live across all viewers and agents.",
 					"- `pine.presence.me` / `pine.presence.watch(fn)` / `pine.presence.set(data)` — ephemeral live per-viewer presence (<= 4 KB) + automatic multi-user cursors.",
 					"- `pine.send({ text?, data?, target? })` — sends structured input from the app straight into the conversation (with optional `@agent` target).",
+					"- `pine.asset(path)` / `await pine.loadAsset(path)` — resolves relative files in this canvas's on-disk folder (`index.html`, `.js`, `.css`, images, videos, audio, fonts, JSON) to sandboxed `blob:` URLs (static `<img src>`, `<video src>`, `<script src>`, `<link href>` resolve automatically too).",
 					"- `pine.download(blob, filename)` — asks the user to save a generated file.",
-					'Actions: "list", "create"/"write" (HTML + optional initial state; auto-opens Canvas), "edit" (exact `{ old, new }[]` replacements), "read" (current or older `version`), "state" (read live JSON state + viewers + errors), "patch_state" (atomic `ops`: `{ op: "set"|"delete"|"merge"|"push", path, value }`), "cursor" (show/move your live agent cursor at normalized `x`,`y` in 0..1 with optional `label`), "errors" (runtime console/uncaught errors), "run" (eval async JS in open owner frame), "open", "close", "delete".',
+					'Actions: "list", "create"/"write" (HTML + optional initial state; auto-opens Canvas), "edit" (exact `{ old, new }[]` replacements), "read" (current or older `version`), "sync" (push changes made directly on disk in the canvas folder live to all viewers), "state" (read live JSON state + viewers + errors), "patch_state" (atomic `ops`: `{ op: "set"|"delete"|"merge"|"push", path, value }`), "cursor" (show/move your live agent cursor at normalized `x`,`y` in 0..1 with optional `label`), "errors" (runtime console/uncaught errors), "run" (eval async JS in open owner frame), "open", "close", "delete".',
 				].join("\n"),
 				parameters: Type.Object({
 					action: Type.Union([
@@ -1944,6 +1945,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						Type.Literal("write"),
 						Type.Literal("edit"),
 						Type.Literal("read"),
+						Type.Literal("sync"),
 						Type.Literal("state"),
 						Type.Literal("patch_state"),
 						Type.Literal("cursor"),
@@ -2050,14 +2052,18 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					};
 
 					if (p.action === "list") {
-						if (!curState.items.length) return ok("No canvases in this conversation yet. Call canvas create with html to build one.");
+						const rootDir = manager.canvasesDir(tAgent, tSess);
+						if (!curState.items.length) {
+							return ok(`No canvases in this conversation yet. Call canvas create with html to build one${rootDir ? ` (files live under ${rootDir}/<id>/)` : ""}.`);
+						}
 						return ok(
-							curState.items
-								.map((i) => {
-									const viewers = manager.canvas.listCursors(tAgent, tSess, { surface: "canvas", targetId: i.id }).length;
-									return `- ${i.id} ("${i.title}", v${i.version}, rev ${i.rev}, ${viewers} viewing${i.errorCount ? `, ${i.errorCount} errors` : ""}${i.id === curState.activeId ? ", active" : ""})`;
-								})
-								.join("\n"),
+							(rootDir ? `Canvases folder: ${rootDir}\n` : "") +
+								curState.items
+									.map((i) => {
+										const viewers = manager.canvas.listCursors(tAgent, tSess, { surface: "canvas", targetId: i.id }).length;
+										return `- ${i.id} ("${i.title}", v${i.version}, rev ${i.rev}, ${viewers} viewing${i.errorCount ? `, ${i.errorCount} errors` : ""}${i.id === curState.activeId ? ", active" : ""})`;
+									})
+									.join("\n"),
 						);
 					}
 					if (p.action === "create" || p.action === "write") {
@@ -2070,7 +2076,19 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 							actor,
 							source: `agent:${agent.id}`,
 						});
-						return ok(`Wrote canvas "${doc.title}" (${doc.id}) v${doc.version} (rev ${doc.rev}).${p.open !== false ? " Opened in Canvas tab." : ""}`);
+						return ok(`Wrote canvas "${doc.title}" (${doc.id}) v${doc.version} (rev ${doc.rev})${doc.dir ? ` at ${doc.dir}` : ""}.${p.open !== false ? " Opened in Canvas tab." : ""}`);
+					}
+					if (p.action === "sync") {
+						const cid = resolveId()!;
+						const synced = manager.canvas.syncFromDisk(tAgent, tSess, cid, {
+							actor,
+							source: `agent:${agent.id}`,
+							open: p.open,
+							force: true,
+						});
+						if (!synced) throw new Error(`no index.html found on disk for canvas "${cid}"`);
+						const assetCount = synced.doc.assets?.length ?? 0;
+						return ok(`Synced canvas "${synced.doc.title}" (${synced.doc.id}) -> v${synced.doc.version} (${assetCount} asset${assetCount === 1 ? "" : "s"}${synced.doc.dir ? `, ${synced.doc.dir}` : ""}).`);
 					}
 					if (p.action === "edit") {
 						const cid = resolveId()!;
