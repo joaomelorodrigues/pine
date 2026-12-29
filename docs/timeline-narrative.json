@@ -1,0 +1,82 @@
+{
+	"v": 1,
+	"lastSha": "3ff664c",
+	"ages": [
+		{
+			"id": "I",
+			"label": "Foundation",
+			"from": "2026-11-11",
+			"to": "2026-11-17"
+		},
+		{
+			"id": "II",
+			"label": "Surfaces & Pairing",
+			"from": "2026-11-18",
+			"to": "2026-11-25"
+		},
+		{
+			"id": "III",
+			"label": "Security & ACP",
+			"from": "2026-11-26",
+			"to": "2026-12-13"
+		},
+		{
+			"id": "IV",
+			"label": "P2P, Voice & A2A",
+			"from": "2026-12-14"
+		}
+	],
+	"milestones": [
+		{
+			"date": "2026-11-20",
+			"label": "Pairing #47",
+			"pr": 47,
+			"author": "Antoine Bernier"
+		},
+		{
+			"date": "2026-11-22",
+			"label": "Swarm",
+			"author": "Paul Henschel"
+		},
+		{
+			"date": "2026-12-03",
+			"label": "ACP #176",
+			"pr": 176,
+			"author": "Paul Henschel"
+		},
+		{
+			"date": "2026-12-12",
+			"label": "Origin Trust",
+			"pr": 393,
+			"author": "Paul Henschel"
+		},
+		{
+			"date": "2026-12-15",
+			"label": "Peers & Share",
+			"pr": 509,
+			"author": "Antoine Bernier",
+			"featured": true
+		},
+		{
+			"date": "2026-12-21",
+			"label": "Live Share",
+			"pr": 616,
+			"author": "Paul Henschel"
+		},
+		{
+			"date": "2026-12-27",
+			"label": "A2A & ARD",
+			"pr": 780,
+			"author": "Antoine Bernier"
+		}
+	],
+	"focus": {
+		"Paul Henschel": "Local OS, Security, CUA, Swarms, Live Share",
+		"Antoine Bernier": "WebRTC Pairing, Mobile/Web, Share, Voice, A2A/ARD",
+		"Community": "Tests, local ACP, targeted fixes"
+	},
+	"aliases": {
+		"drcmda": "Paul Henschel",
+		"Antoine BERNIER": "Antoine Bernier"
+	}
+}

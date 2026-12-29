@@ -10,8 +10,26 @@ import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, Des
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
 import type { MemoryUpdate } from "../../src/memory-diff.ts";
+import type {
+	ReleaseTimeline,
+	TimelineAge,
+	TimelineMilestone,
+	TimelineModule,
+	TimelinePoint,
+	TimelineReleaseMark,
+	TimelineSeries,
+} from "../../src/releases.ts";
 
-export type { MemoryUpdate };
+export type {
+	MemoryUpdate,
+	ReleaseTimeline,
+	TimelineAge,
+	TimelineMilestone,
+	TimelineModule,
+	TimelinePoint,
+	TimelineReleaseMark,
+	TimelineSeries,
+};
 
 export interface ReleaseHighlight {
 	prNumber?: number;
@@ -1790,6 +1808,15 @@ export const api = {
 		try {
 			const res = await get<{ release: ReleaseSummary | null }>(`/releases/latest${fresh ? "?fresh=1" : ""}`);
 			return res?.release ?? null;
+		} catch {
+			return null;
+		}
+	},
+	/** Deterministic AoE2-style release timeline (cached on the daemon), or null when unavailable/unsupported. */
+	releaseTimeline: async (fresh = false): Promise<ReleaseTimeline | null> => {
+		try {
+			const res = await get<{ timeline: ReleaseTimeline | null }>(`/releases/timeline${fresh ? "?fresh=1" : ""}`);
+			return res?.timeline ?? null;
 		} catch {
 			return null;
 		}

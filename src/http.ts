@@ -16,7 +16,7 @@ import { advanceCatalogBase, inspectCatalogSync, stageUpstreamBundle } from "./c
 import { cloneP2PCatalogAgent, invokeP2PCatalogAgent, listP2PCatalogs, type P2PSourceKind, refreshP2PCatalogs } from "./p2p-catalog.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
 import { MediaThumbs, parseThumbWidth } from "./media-thumbs.ts";
-import { latestRelease, recentReleases, releaseByTag, releaseMedia } from "./releases.ts";
+import { latestRelease, recentReleases, releaseByTag, releaseMedia, releaseTimeline } from "./releases.ts";
 import type { Notices } from "./notices.ts";
 import type { AgentManager } from "./agents.ts";
 import { mainAgentId, type PineConfig, purposeOf, RESERVED_TOPICS } from "./config.ts";
@@ -473,6 +473,7 @@ export class HttpServer {
 				if (url.pathname === "/releases/list") return send(200, { releases: await recentReleases(this.cfg.home, { fresh: q.get("fresh") === "1" }) });
 				if (url.pathname === "/releases/tag") return send(200, { release: await releaseByTag(this.cfg.home, q.get("tag") ?? "") });
 				if (url.pathname === "/releases/latest") return send(200, { release: await latestRelease(this.cfg.home, { fresh: q.get("fresh") === "1" }) });
+				if (url.pathname === "/releases/timeline") return send(200, { timeline: await releaseTimeline(this.cfg.home, { fresh: q.get("fresh") === "1" }) });
 				if (url.pathname === "/releases/media") {
 					const target = q.get("url") ?? "";
 					return sendPicture(await releaseMedia(this.cfg.home, target), q.get("w"));
