@@ -11579,7 +11579,7 @@ export class Store extends Model {
 						mine.v++;
 						// Queued: it goes on waiting, now as its task, until that starts.
 						this.waitAs(tab, mine, task);
-					} else {
+					} else if (mine.task === undefined) {
 						// When it came, until the daemon's event says it on its own clock.
 						mine.steer ??= { task, into: steered, at: Date.now() };
 						tab.steeredOwnerReplies.set(task, { into: steered, at: mine.steer.at ?? Date.now() });
@@ -15094,9 +15094,23 @@ export class Store extends Model {
 				} else if (p.compact) {
 					own.add({ t: "compact", task: Number(p.task), status: "running", text: "Shortening the conversation: the earlier part becomes a summary…" });
 				} else if (p.requeued) {
-					// An unread steered message was requeued when its turn ended: it lands here as its own turn starts.
-					const mine = own.items.find((it): it is Of<"user"> => it.t === "user" && Boolean(it.waits) && Boolean(it.steer) && !it.steer?.read && ownMessage(p.prompt, said(it)));
-					if (mine) this.unwait(own, mine);
+					// An unread steered message was requeued when its turn ended: promote its bubble to the new task so it lands above its own answer without doubling.
+					const from = typeof p.requeuedFrom === "number" ? p.requeuedFrom : undefined;
+					const mine =
+						(from !== undefined ? own.items.find((it): it is Of<"user"> => it.t === "user" && it.steer?.task === from) : undefined) ??
+						own.items.find((it): it is Of<"user"> => it.t === "user" && Boolean(it.waits) && Boolean(it.steer) && !it.steer?.read && ownMessage(p.prompt, said(it)));
+					if (mine) {
+						const oldId = mine.steer?.task;
+						if (oldId !== undefined) own.steeredOwnerReplies.delete(oldId);
+						mine.steer = undefined;
+						mine.task = Number(p.task);
+						if (mine.images?.length && oldId !== undefined) {
+							const oldPrefix = `/tasks/${oldId}/images/`;
+							mine.images = mine.images.map((img, n) => (img.url.includes(oldPrefix) ? { ...img, url: media.task(Number(p.task), n) } : img));
+						}
+						mine.v++;
+						this.unwait(own, mine);
+					}
 					if (p.kind === "prompt" && own.stopped && Date.now() - own.stopped.at < STOP_GRACE) own.stopped.spared.add(p.task);
 				} else if (!own.roots.has(p.task)) {
 					// What came with it and was not typed here: a photo sent on Telegram, a picture a camera saved, or a message from another conversation.

@@ -178,6 +178,8 @@ export interface TaskMeta {
 	via?: "app";
 	/** A steered message that the work it was meant for did not read any more; it is answered as work of its own. */
 	requeued?: boolean;
+	/** The superseded steered task id that this requeued turn replaced. */
+	requeuedFrom?: number;
 	/** A scheduled task already retried once after OS sleep interrupted it before any tools ran. */
 	sleepRetried?: boolean;
 	/** The owner's answer to this one question (its id in `GET /questions`), which leaves the turn's other questions open. */

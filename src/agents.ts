@@ -810,6 +810,10 @@ export interface SubmitOptions {
 	whenBusy?: "queue" | "steer";
 	/** See TaskMeta.requeued. */
 	requeued?: boolean;
+	/** See TaskMeta.requeuedFrom. */
+	requeuedFrom?: number;
+	/** Internal: preserve structured metadata when requeuing an unread steered task without re-formatting `prompt`. */
+	preservedMeta?: Pick<Task["meta"], "attachments" | "quotes" | "references" | "designChips" | "body">;
 	/** See TaskMeta.sleepRetried. */
 	sleepRetried?: boolean;
 	/** See TaskMeta.coalesced. */
@@ -1000,10 +1004,26 @@ interface Steering {
 	event?: PineEvent;
 	level?: Level;
 	read: boolean;
+	/** See TaskMeta.via: kept when it is answered as work of its own. */
+	via?: "app";
 	/** See TaskMeta.answers: kept when it is answered as work of its own. */
 	answers?: number;
 	/** Earlier unread background events from the same source dropped before this one. */
 	dropped?: number;
+	/** Unread steered task ids superseded when coalesced into one requeued task. */
+	superseded?: number[];
+}
+
+/**
+ * Whether user message text emitted by pi matches a steered entry.
+ * pi normalizes queued image attachments on delivery (`_normalizeQueuedMessageImages`), which may
+ * append `[Image ...]` hint lines (resize/conversion/omission notes) separated by `\n\n`.
+ */
+export function steeredMessageMatches(said: string, read: string, hasImages: boolean): boolean {
+	if (read === said) return true;
+	if (!hasImages || !read.startsWith(`${said}\n\n`)) return false;
+	const tail = read.slice(said.length + 2);
+	return tail.length > 0 && tail.split("\n").every((line) => line.startsWith("[Image") && line.endsWith("]"));
 }
 
 export interface Live {
@@ -2561,7 +2581,7 @@ export class AgentManager {
 				// owner's own message is said to be theirs; anything else goes in as it came.
 				const said = trust === "owner" && steered.kind === "prompt" ? `<pine-note>\n${STEER_NOTE}\n</pine-note>\n\n${text}` : text;
 				const steerImages = ctxImgs.length ? [...(images ?? []), ...ctxImgs] : images;
-				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, label: o.label, sourceKey, images: steerImages, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, answers: o.answers };
+				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, label: o.label, sourceKey, images: steerImages, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, via: trust === "owner" && o.via === "app" ? "app" : undefined, answers: o.answers };
 				// Bound unread steered background events per source (not per topic/label) so a slow run
 				// cannot accumulate an unbounded backlog of expired alerts inside pi's steering queue.
 				let pruned = false;
@@ -2638,7 +2658,7 @@ export class AgentManager {
 			reply: o.reply,
 			meta: {
 				images,
-				...(attachments ? { attachments } : {}),
+				...((attachments ?? (o.requeued ? o.preservedMeta?.attachments : undefined)) ? { attachments: attachments ?? o.preservedMeta?.attachments } : {}),
 				...(shareMedia ? { shareMedia } : {}),
 				notify: o.notify ? { ...o.notify, untold: true } : undefined,
 				chain: o.parent ? [...(o.parent.meta.chain ?? []), o.parent.agent] : [],
@@ -2660,16 +2680,17 @@ export class AgentManager {
 				// started (`~u`) or a one-off.
 				...(ephemeral && trust === "owner" && o.copyOf && !o.copyOf.endsWith("~u") && this.tasks.sessions(agent.id).some((x) => x.session === o.copyOf) ? { copyOf: o.copyOf } : {}),
 				requeued: o.requeued,
+				...(o.requeuedFrom !== undefined ? { requeuedFrom: o.requeuedFrom } : {}),
 				...(o.sleepRetried ? { sleepRetried: true } : {}),
 				...(o.coalesced ? { coalesced: o.coalesced } : {}),
 				answers: o.answers,
 				compact: o.compact,
 				via: trust === "owner" && o.via === "app" ? "app" : undefined,
-				quotes,
-				references,
-				designChips,
+				quotes: quotes ?? (o.requeued ? o.preservedMeta?.quotes : undefined),
+				references: references ?? (o.requeued ? o.preservedMeta?.references : undefined),
+				designChips: designChips ?? (o.requeued ? o.preservedMeta?.designChips : undefined),
 				...(o.canvasTarget ? { canvasTarget: o.canvasTarget } : {}),
-				body,
+				body: body ?? (o.requeued ? o.preservedMeta?.body : undefined),
 				trust,
 				tainted: o.tainted,
 				level,
@@ -7878,7 +7899,7 @@ export class AgentManager {
 		try {
 			this.tasks.update(task.id, { status: "running", started, meta: task.meta });
 			if (task.kind !== "subagent" && !task.session.startsWith("_t")) this.adoptBgClaims(`${agent.id}:${task.session}`, task.id);
-			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, trust: task.meta.trust, ...(task.meta.tainted ? { tainted: true } : {}), ...(task.meta.answers !== undefined ? { answers: task.meta.answers } : {}), label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), ...(usedModel ? { model: usedModel } : {}), thinking: usedThinking, prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, designChips: task.meta.designChips, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000), ...(task.meta.ambient ? { silentStart: true } : {}) }, { source, cause: this.causeOf(task) });
+			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, trust: task.meta.trust, ...(task.meta.tainted ? { tainted: true } : {}), ...(task.meta.answers !== undefined ? { answers: task.meta.answers } : {}), label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), ...(usedModel ? { model: usedModel } : {}), thinking: usedThinking, prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, ...(task.meta.requeuedFrom !== undefined ? { requeuedFrom: task.meta.requeuedFrom } : {}), compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, designChips: task.meta.designChips, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000), ...(task.meta.ambient ? { silentStart: true } : {}) }, { source, cause: this.causeOf(task) });
 		} catch (e) {
 			slot.release();
 			releaseBg();
@@ -8133,7 +8154,7 @@ export class AgentManager {
 				} else if (e.type === "message_end" && e.message?.role === "user") {
 					// The work has read a message that was steered into it.
 					const read = (Array.isArray(e.message.content) ? e.message.content : [{ type: "text", text: e.message.content }]).filter((c: any) => c.type === "text").map((c: any) => String(c.text)).join("");
-					const waiting = live!.steering.find((x) => !x.read && x.said === read);
+					const waiting = live!.steering.find((x) => !x.read && steeredMessageMatches(x.said, read, Boolean(x.images?.length)));
 					if (waiting) {
 						const before = replyBeforeSteer;
 						replyBeforeSteer = undefined;
@@ -8543,10 +8564,21 @@ export class AgentManager {
 							dropped: skipped,
 							images: imgs.length ? imgs.slice(-4) : undefined,
 							tainted: g.items.find((x) => x.tainted)?.tainted,
+							superseded: g.items.map((x) => x.id),
 						};
 					}
 					for (const s of pending) {
 						try {
+							const orig = s.superseded ? undefined : this.tasks.get(s.id);
+							const preservedMeta = orig
+								? {
+										attachments: orig.meta.attachments,
+										quotes: orig.meta.quotes,
+										references: orig.meta.references,
+										designChips: orig.meta.designChips,
+										body: orig.meta.body,
+									}
+								: undefined;
 							const requeued = this.submit({
 								agent: agent.id,
 								session: parsed.session,
@@ -8561,10 +8593,19 @@ export class AgentManager {
 								event: s.event,
 								priority: isBgEvent(s.kind, s.reply, s.answers) ? 0 : 10,
 								requeued: true,
+								requeuedFrom: s.id,
+								via: s.via,
+								preservedMeta,
 								...(s.dropped !== undefined ? { coalesced: { items: [s.text], dropped: s.dropped } } : {}),
 								answers: s.answers,
 							});
 							if (s.answers !== undefined && requeued.id) this.tasks.repointQuestionAnswer(s.id, requeued.id);
+							// Remove superseded unread steered placeholder row(s) so history and UIs do not double the message.
+							const superseded = (s.superseded ?? [s.id]).filter((id) => !this.tasks.get(id)?.meta.before);
+							if (superseded.length) {
+								this.tasks.take(superseded);
+								for (const id of superseded) this.taints.delete(id);
+							}
 						} catch (requeueErr) {
 							// Never let a queue-full / shutdown error during requeue abort cleanup and wedge live.current.
 							this.log.warn(`could not requeue steered message #${s.id} for ${agent.id}:${parsed.session}`, errText(requeueErr));
