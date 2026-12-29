@@ -712,6 +712,13 @@ export class Tab extends Model {
 	stashes: Stash[] = [];
 	inputs: string[] = [];
 	files = new Set<string>();
+	private lastHasDraft = false;
+	/** Notified when composer draft content changes; `flipped` is true only when `hasDraft` transitions false <-> true. */
+	onDraftChange?: (tab: Tab, flipped: boolean) => void;
+
+	syncDraftState(): void {
+		this.lastHasDraft = this.hasDraft;
+	}
 
 	touchDraft(): void {
 		if (this.preview) {
@@ -719,6 +726,11 @@ export class Tab extends Model {
 			this.touch();
 		}
 		this.draftModel.touch();
+		const now = this.hasDraft;
+		const flipped = now !== this.lastHasDraft;
+		this.lastHasDraft = now;
+		if (flipped) this.touch();
+		this.onDraftChange?.(this, flipped);
 	}
 
 	// the event log
@@ -1424,8 +1436,9 @@ export class Store extends Model {
 	private badged = -1;
 	/** The tabs of last time are open (there may be none): until then the window shows that pine is starting. */
 	opened = false;
-	/** Unsent composer drafts and stashes, kept per environment (`host ?? ""`) then conversation key (`agent:session`). */
+	/** Unsent composer drafts and stashes, kept per environment (`host ?? ""`) then conversation key (`agent:session`) and persisted across restarts. */
 	private drafts = hydrateStoredDrafts();
+	private draftPersistTimer?: ReturnType<typeof setTimeout>;
 	private ephemeralMeta = new Map<string, { origin?: string; last: number; tasks: number }>();
 	private ephemeralOriginPending = new Set<string>();
 	/** Closed conversations cache history; open ones share a snapshot until the tab or its stream changes. */
@@ -1574,6 +1587,16 @@ export class Store extends Model {
 			this.stateRead = true;
 			if (initial.state.status === "error") this.stayInGate = true;
 		}
+		if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+			const flush = () => this.persistDraftsNow();
+			window.addEventListener("pagehide", flush);
+			window.addEventListener("beforeunload", flush);
+			if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+				document.addEventListener("visibilitychange", () => {
+					if (document.visibilityState === "hidden") flush();
+				});
+			}
+		}
 	}
 
 	private applyAppState(first: AppState): void {
@@ -1620,18 +1643,56 @@ export class Store extends Model {
 	private saveOpenDrafts(env = this.activeEnv ?? this.envKey()): void {
 		const kept = this.envDrafts(env);
 		for (const tab of this.tabs) {
-			if (tab.kind !== "chat") continue;
-			if (tab.drafted || tab.stashes.length) kept.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes, at: Date.now() });
+			if (tab.kind !== "chat" || tab.draftSetup) continue;
+			if (tab.hasDraft) kept.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes, at: Date.now() });
 			else kept.delete(tab.key);
 		}
 		this.persistDraftsNow();
 	}
 
+	private attachDraftHook(tab: Tab): void {
+		tab.syncDraftState();
+		tab.onDraftChange = () => this.schedulePersistDrafts();
+	}
+
+	private schedulePersistDrafts(): void {
+		if (this.draftPersistTimer !== undefined) clearTimeout(this.draftPersistTimer);
+		this.draftPersistTimer = setTimeout(() => {
+			this.draftPersistTimer = undefined;
+			this.persistDraftsNow();
+		}, 350);
+	}
+
 	private persistDraftsNow(): void {
+		if (this.draftPersistTimer !== undefined) {
+			clearTimeout(this.draftPersistTimer);
+			this.draftPersistTimer = undefined;
+		}
 		if (typeof localStorage === "undefined") return;
 		const now = Date.now();
+		const activeEnv = this.activeEnv ?? this.envKey();
 		const out: Record<string, Record<string, StoredDraft>> = {};
-		for (const [env, merged] of this.drafts) {
+		const envKeys = new Set<string>([...this.drafts.keys(), activeEnv]);
+		for (const env of envKeys) {
+			const merged = new Map<string, KeptDraft>(this.drafts.get(env) ?? []);
+			if (env === activeEnv) {
+				for (const tab of this.tabs) {
+					if (tab.kind !== "chat" || tab.draftSetup) continue;
+					if (tab.hasDraft) {
+						merged.set(tab.key, {
+							draft: tab.draft,
+							attachments: tab.attachments,
+							quotes: tab.quotes,
+							references: tab.references,
+							designRefs: tab.designRefs,
+							stashes: tab.stashes,
+							at: merged.get(tab.key)?.at ?? now,
+						});
+					} else {
+						merged.delete(tab.key);
+					}
+				}
+			}
 			const list: Array<[string, StoredDraft]> = [];
 			for (const [key, kept] of merged) {
 				const serialized = serializeKeptDraft(kept, now);
@@ -2094,7 +2155,9 @@ export class Store extends Model {
 		for (const key of [...this.codeFiles.keys()]) if (key.startsWith(`${id}:`)) this.codeFiles.delete(key);
 		for (const key of [...this.scrolls.keys()]) if (key.startsWith(`chat:${id}:`) || key.startsWith(`file:${id}:`)) this.scrolls.delete(key);
 		const drafts = this.envDrafts();
-		for (const key of [...drafts.keys()]) if (key.startsWith(`${id}:`)) drafts.delete(key);
+		let draftRemoved = false;
+		for (const key of [...drafts.keys()]) if (key.startsWith(`${id}:`)) ((drafts.delete(key)), (draftRemoved = true));
+		if (draftRemoved) this.persistDraftsNow();
 		this.keepSidebar(false);
 		this.saveTabs();
 		if (!this.tabs.length && this.agents[0]) await this.openTab((this.agents.find((a) => a.main) ?? this.agents[0]).id, "main", false);
@@ -2122,6 +2185,7 @@ export class Store extends Model {
 				map.set(moved(key), value);
 			}
 		}
+		this.persistDraftsNow();
 		for (const [key, jobs] of [...this.backgrounds]) {
 			const nextKey = moved(key);
 			if (nextKey === key) continue;
@@ -2729,6 +2793,7 @@ export class Store extends Model {
 		const prefs = await this.attempt(() => (options ? bridge.forgetHost(host, options) : bridge.forgetHost(host)));
 		if (prefs) {
 			this.drafts.delete(host);
+			this.persistDraftsNow();
 			this.envSidebars.delete(host);
 			if (typeof bridge.windowLayout !== "function") this.persistEnvSidebars();
 			this.prefs = prefs;
@@ -6574,6 +6639,7 @@ export class Store extends Model {
 		const drafts = this.envDrafts();
 		const kept = drafts.get(tab.key);
 		if (kept) ((tab.draft = kept.draft), (tab.attachments = kept.attachments), (tab.quotes = kept.quotes), (tab.references = kept.references ?? []), (tab.designRefs = kept.designRefs ?? []), (tab.stashes = kept.stashes ?? []), drafts.delete(tab.key));
+		this.attachDraftHook(tab);
 		const prev = tab.preview ? this.replaceablePreview() : undefined;
 		if (prev) this.replacePreview(prev, tab);
 		else this.tabs.push(tab);
@@ -7673,17 +7739,21 @@ export class Store extends Model {
 	discardDraft(agent: string, session: string): void {
 		const key = `${agent}:${session}`;
 		this.envDrafts().delete(key);
-		this.persistDraftsNow();
 		for (const tab of this.tabs) {
 			if (tab.kind !== "chat" || tab.key !== key) continue;
+			for (const file of tab.attachments) if (file.preview) URL.revokeObjectURL(file.preview);
+			for (const stash of tab.stashes) for (const file of stash.attachments) if (file.preview) URL.revokeObjectURL(file.preview);
 			tab.draft = "";
 			tab.attachments = [];
 			tab.quotes = [];
 			tab.references = [];
 			tab.designRefs = [];
 			tab.stashes = [];
-			tab.touchDraft();
+			tab.replying = undefined;
+			tab.syncDraftState();
+			tab.draftModel.touch();
 		}
+		this.persistDraftsNow();
 		this.touch();
 	}
 
@@ -7745,9 +7815,12 @@ export class Store extends Model {
 		const draft = got.draft;
 		if (tab) {
 			// Open here already: the draft comes along only where this one has none.
-			if (draft && !(tab.draft.trim() || tab.attachments.length || tab.quotes.length || tab.references.length)) ((tab.draft = draft.draft), (tab.attachments = draft.attachments), (tab.quotes = draft.quotes ?? []), (tab.references = draft.references ?? []), tab.touch());
+			if (draft && !(tab.draft.trim() || tab.attachments.length || tab.quotes.length || tab.references.length)) ((tab.draft = draft.draft), (tab.attachments = draft.attachments), (tab.quotes = draft.quotes ?? []), (tab.references = draft.references ?? []), tab.touchDraft(), tab.touch());
 		} else {
-			if (draft) this.envDrafts().set(key, { draft: draft.draft, attachments: draft.attachments, quotes: draft.quotes ?? [], references: draft.references ?? [] });
+			if (draft) {
+				this.envDrafts().set(key, { draft: draft.draft, attachments: draft.attachments, quotes: draft.quotes ?? [], references: draft.references ?? [], at: Date.now() });
+				this.persistDraftsNow();
+			}
 			await this.openTab(agent, session, true, false);
 			tab = this.tabs.find((t) => t.kind === "chat" && t.key === key);
 			if (!tab) return;
@@ -7845,7 +7918,12 @@ export class Store extends Model {
 					this.navHistory.removeSession(tab.agent, tab.session);
 					continue;
 				}
-				if (tab.drafted || tab.stashes.length) this.envDrafts().set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes });
+				if (tab.hasDraft) {
+					this.envDrafts().set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes, at: Date.now() });
+					this.persistDraftsNow();
+				} else if (this.envDrafts().delete(tab.key)) {
+					this.persistDraftsNow();
+				}
 				// The conversation's terminal ends with its last tab.
 				if (!this.tabs.some((t) => t.kind === "chat" && t.key === tab.key)) void bridge.termClose(tab.key).catch(() => {});
 				// What a conversation was subscribed to on its own ends when its tab closes (not for an agent's main one).
@@ -9926,6 +10004,13 @@ export class Store extends Model {
 			this.chatOrder.set(agent, order.map((x) => (`${agent}:${x}` === fromKey ? toKey.slice(toKey.indexOf(":") + 1) : x)));
 			this.keepSidebar(false, true);
 		}
+		const drafts = this.envDrafts();
+		const keptDraft = drafts.get(fromKey);
+		if (keptDraft) {
+			drafts.delete(fromKey);
+			drafts.set(toKey, keptDraft);
+			this.persistDraftsNow();
+		}
 	}
 
 	async rename(agent: string, session: string, to: string): Promise<string | undefined> {
@@ -10013,7 +10098,7 @@ export class Store extends Model {
 			this.pins.delete(key);
 			this.taints.delete(key);
 			this.sessionModes.delete(key);
-			this.envDrafts().delete(key);
+			if (this.envDrafts().delete(key)) this.persistDraftsNow();
 			this.codeFiles.delete(key);
 			this.scrolls.delete(`chat:${key}`);
 			if (this.conversationPreviews.delete(key)) PREVIEWS.touch();
