@@ -51,7 +51,9 @@ Every schedule also publishes an `owner`-trusted event on its `topic`, so a glob
 
 ### When the computer was asleep or off
 
-Nothing runs while the computer sleeps or is off. Missed `cron` times (see `catchUp`) and overdue `at` schedules run afterwards: right away when pine starts, or once the computer has stayed awake for about 2 minutes, since a sleeping laptop also wakes for seconds at a time. This works the same on macOS, Windows, and Linux. The agent is told that the run is late and why, and the Pine app and the terminal UI tell the owner (not for an agent with `notify: false`). For a schedule that must be on time, keep the computer awake or run pine on one that is always on.
+Nothing runs while the computer sleeps or is off. Missed `cron` times (see `catchUp`) and overdue `at` or `every` schedules wait until the computer has stayed awake for about 2 minutes, since a sleeping laptop also wakes briefly for maintenance, or run right away when pine starts. This works the same on macOS, Windows, and Linux. The agent is told that the run is late and why, and the Pine app and the terminal UI tell the owner (not for an agent with `notify: false`).
+
+Once a task starts, pine holds an OS sleep lock (`caffeinate -i -s` on macOS, `systemd-inhibit` on Linux) until the queue goes idle. On macOS, `-s` keeps a plugged-in Mac in DarkWake with the screen off so a running task finishes instead of getting cut off; on battery, macOS ignores `-s` so a closed laptop still sleeps. If the computer sleeps mid-run anyway, task and stream timeouts pause across the gap, sleep-interrupted failures don't trip the background circuit breaker, and a scheduled task that fails before calling any tools retries once after a short settle delay. For a schedule that must fire on the dot, keep the computer awake or run pine on a machine that stays on.
 
 ### When pine starts
 

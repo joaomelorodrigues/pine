@@ -21,6 +21,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { allUnreadSkills, bundledSkillDirsFor, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
+import { AwakeClock, SleepLock } from "./awake.ts";
 import { loadedFor } from "./extensions.ts";
 import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
@@ -782,6 +783,8 @@ export interface SubmitOptions {
 	whenBusy?: "queue" | "steer";
 	/** See TaskMeta.requeued. */
 	requeued?: boolean;
+	/** See TaskMeta.sleepRetried. */
+	sleepRetried?: boolean;
 	/** See TaskMeta.coalesced. */
 	coalesced?: { items: string[]; dropped: number };
 	/** See TaskMeta.answers. */
@@ -905,6 +908,7 @@ export const bgCircuitTiming = {
 };
 
 const isBgEvent = (kind: TaskKind, reply?: ReplyTarget, answers?: number) => kind === "event" && !reply && answers === undefined;
+const isScheduledTask = (t: Task) => t.kind === "event" && t.meta.trust === "owner" && Boolean(t.meta.label?.startsWith("schedule:"));
 const bgSourceKey = (event?: Pick<PineEvent, "source">, label?: string) => event?.source || label || "";
 const formatCoalescedBg = (items: string[], dropped: number) => {
 	const note = dropped > 0 ? `[${dropped} earlier ${dropped === 1 ? "event" : "events"} from this source ${dropped === 1 ? "was" : "were"} skipped while the previous turn ran]\n\n` : "";
@@ -930,6 +934,10 @@ export interface RunContext {
 	handedOff?: boolean;
 	/** This run called `question` while a goal was active: pause further non-question tools until answered. */
 	goalPaused?: boolean;
+	/** Total estimated OS sleep time (ms) observed while this task was running. */
+	sleptMs?: number;
+	/** Wall-clock timestamp of the most recent OS wake observed while this task was running. */
+	lastWakeAt?: number;
 }
 
 /** What goes in front of a message of the owner's that is given to running work. */
@@ -1073,6 +1081,7 @@ export interface AgentManagerDeps {
 	boards: Boards;
 	approvals: Approvals;
 	log: Logger;
+	awake?: AwakeClock;
 }
 
 export class AgentManager {
@@ -1100,6 +1109,10 @@ export class AgentManager {
 	private bgWaiting = new Map<number, Limiter>();
 	/** Consecutive background failure tracking per agent for circuit-breaking broken providers. */
 	private bgFailures = new Map<string, { count: number; until: number; lastError: string; lastLogAt: number }>();
+	private awake: AwakeClock;
+	private ownsAwake: boolean;
+	private sleepLock: SleepLock;
+	private sleepRetries = new Set<NodeJS.Timeout>();
 	/** Which slot of a llama.cpp server each conversation's requests go to. */
 	private slots: SlotBook;
 	private askingSlots = new Set<string>();
@@ -1348,6 +1361,9 @@ export class AgentManager {
 		this.boards.onChange = (board, what, item, cause) => this.boardChanged(board, what, item, cause as PineEvent | null | undefined);
 		this.approvals = deps.approvals;
 		this.log = deps.log;
+		this.awake = deps.awake ?? new AwakeClock();
+		this.ownsAwake = !deps.awake;
+		this.sleepLock = new SleepLock(deps.log);
 		this.acp = new AcpHost(deps.cfg, deps.log, (id) => this.acpConversation(id));
 		cleanStalePiMcp(deps.cfg.dataDir);
 		this.limiter = new Limiter(deps.cfg.limits.maxConcurrentRuns, () => this.syncQueue(this.limiter));
@@ -2612,6 +2628,7 @@ export class AgentManager {
 				// started (`~u`) or a one-off.
 				...(ephemeral && trust === "owner" && o.copyOf && !o.copyOf.endsWith("~u") && this.tasks.sessions(agent.id).some((x) => x.session === o.copyOf) ? { copyOf: o.copyOf } : {}),
 				requeued: o.requeued,
+				...(o.sleepRetried ? { sleepRetried: true } : {}),
 				...(o.coalesced ? { coalesced: o.coalesced } : {}),
 				answers: o.answers,
 				compact: o.compact,
@@ -7689,6 +7706,10 @@ export class AgentManager {
 		this.modelsWatcher = undefined;
 		for (const t of this.warmTimers.values()) clearTimeout(t);
 		this.warmTimers.clear();
+		for (const t of this.sleepRetries) clearTimeout(t);
+		this.sleepRetries.clear();
+		this.sleepLock.stop();
+		if (this.ownsAwake) this.awake.stop();
 		this.programs.close();
 		this.denials.stop();
 		this.approvals.denyAll("shutdown");
@@ -7705,11 +7726,16 @@ export class AgentManager {
 		await this.acp.stop();
 	}
 
+	private syncSleepLock(): void {
+		this.sleepLock.sync(this.running.size > 0 || this.waiting.size > 0 || this.bgWaiting.size > 0 || this.sleepRetries.size > 0);
+	}
+
 	private enqueue(task: Task): void {
 		const next = (this.lanes.get(`${task.agent}:${task.session}`) ?? Promise.resolve())
 			.then(() => this.execute(task))
 			.catch((e) => {
 				this.running.delete(task.id);
+				this.syncSleepLock();
 				this.liveTurns.delete(task.id);
 				this.settleWaiters({ id: task.id, agent: task.agent, status: "failed", text: "", error: errText(e) });
 				this.log.error(`task #${task.id} crashed`, e);
@@ -7750,18 +7776,22 @@ export class AgentManager {
 		if (isBg) {
 			const agentLim = this.bgAgentLimiter(agent.id);
 			this.bgWaiting.set(task.id, agentLim);
+			this.syncSleepLock();
 			try {
 				bgAgentSlot = await agentLim.tryAcquire(task.priority, task.id);
 			} finally {
 				this.bgWaiting.delete(task.id);
+				this.syncSleepLock();
 			}
 			if (!bgAgentSlot) return;
 			if (this.stopping || this.tasks.get(task.id)?.status !== "pending") return releaseBg();
 			this.bgWaiting.set(task.id, this.bgGlobalLimiter);
+			this.syncSleepLock();
 			try {
 				bgGlobalSlot = await this.bgGlobalLimiter.tryAcquire(task.priority, task.id);
 			} finally {
 				this.bgWaiting.delete(task.id);
+				this.syncSleepLock();
 			}
 			if (!bgGlobalSlot) return releaseBg();
 			const current = this.tasks.get(task.id);
@@ -7773,11 +7803,13 @@ export class AgentManager {
 		const limiter = this.limiterOf(ref);
 		const perModel = limiter !== this.limiter ? ref : undefined;
 		this.waiting.set(task.id, { task, limiter, model: perModel, since: Date.now() });
+		this.syncSleepLock();
 		let slot: Slot | undefined;
 		try {
 			slot = await limiter.tryAcquire(task.priority, task.id);
 		} finally {
 			this.waiting.delete(task.id);
+			this.syncSleepLock();
 		}
 		if (!slot) return releaseBg();
 		const lane = `${task.agent}:${task.session}`;
@@ -7792,6 +7824,7 @@ export class AgentManager {
 		task.meta = stored.meta;
 		const ctx: RunContext & { live?: Live } = { task, slot };
 		this.running.set(task.id, ctx);
+		this.syncSleepLock();
 		const started = Date.now();
 		task.started = started;
 		if (task.depth === 0 || (task.kind === "thread" && !task.session.startsWith("_t"))) this.liveTurns.set(task.id, []);
@@ -7813,6 +7846,7 @@ export class AgentManager {
 			releaseBg();
 			this.liveTurns.delete(task.id);
 			this.running.delete(task.id);
+			this.syncSleepLock();
 			return this.finish(task, "failed", "", errText(e), undefined);
 		}
 
@@ -7832,6 +7866,11 @@ export class AgentManager {
 				: this.cfg.limits.backgroundTimeoutSec
 			: agent.taskTimeoutSec;
 		const timeoutError = () => (isBg ? `timed out after ${timeoutSec} s` : `timed out after ${timeoutSec} s with no activity`);
+		const unsubWake = this.awake.onWake((e) => {
+			ctx.sleptMs = (ctx.sleptMs ?? 0) + e.sleptMs;
+			ctx.lastWakeAt = e.to;
+			this.log.info(`task #${task.id} ${agent.id}/${task.session}: system woke after ${Math.round(e.sleptMs / 1000)} s asleep`);
+		});
 		try {
 			await this.ensureModelsFresh();
 			if (ctx.cancelled) throw new Error("cancelled");
@@ -7934,16 +7973,16 @@ export class AgentManager {
 			 * TCP bytes (including SSE `ping` and `: keepalive` comments that pi-ai discards), so a
 			 * stalled upstream proxy can otherwise hold a turn open until taskTimeoutSec.
 			 */
-			let streamTimer: NodeJS.Timeout | undefined;
+			let streamTimer: (() => void) | undefined;
 			let gotDelta = false;
 			const clearStreamWatch = () => {
-				clearTimeout(streamTimer);
+				streamTimer?.();
 				streamTimer = undefined;
 			};
 			const armStreamWatch = (ms: number, phase: "headers" | "stream") => {
 				clearStreamWatch();
 				if (this.isAcp(live!) || !(ms > 0)) return;
-				streamTimer = setTimeout(() => {
+				streamTimer = this.awake.setTimeout(() => {
 					streamTimer = undefined;
 					if (ctx.cancelled || ctx.timedOut || ctx.interrupted) return;
 					const sec = +(ms / 1000).toFixed(2);
@@ -7952,19 +7991,18 @@ export class AgentManager {
 						: `model stream stalled (no progress for ${sec} s)`;
 					ctx.slot.cancel();
 					void live!.session.abort().catch(() => {});
-				}, ms);
-				streamTimer.unref();
+				}, ms, true);
 			};
-			let taskTimer: NodeJS.Timeout | undefined;
+			let taskTimer: (() => void) | undefined;
 			let taskTimerPaused = false;
 			const clearTaskTimer = () => {
-				clearTimeout(taskTimer);
+				taskTimer?.();
 				taskTimer = undefined;
 			};
 			const armTaskTimer = () => {
 				clearTaskTimer();
 				if (!(timeoutSec > 0) || taskTimerPaused || ctx.cancelled || ctx.timedOut) return;
-				taskTimer = setTimeout(() => {
+				taskTimer = this.awake.setTimeout(() => {
 					taskTimer = undefined;
 					if (ctx.cancelled || ctx.timedOut) return;
 					ctx.timedOut = true;
@@ -8383,6 +8421,7 @@ export class AgentManager {
 			status = ctx.cancelled ? "cancelled" : "failed";
 			error = ctx.cancelled ? "cancelled" : ctx.timedOut ? timeoutError() : (streamStalled ?? errText(e));
 		} finally {
+			unsubWake();
 			slot.release();
 			releaseBg();
 			stats.ms = Date.now() - started;
@@ -8468,8 +8507,9 @@ export class AgentManager {
 				else this.armIdle(live);
 			}
 		}
+		const slept = Boolean(ctx.sleptMs);
 		if (status === "done") this.recordBgOutcome(agent.id, true);
-		else if (isBg && status === "failed" && !ctx.cancelled) this.recordBgOutcome(agent.id, false, error);
+		else if (isBg && status === "failed" && !ctx.cancelled && !slept) this.recordBgOutcome(agent.id, false, error);
 		// What the task left in its conversation's folder, for the owner's undo. A sub-agent's work is recorded when the task above it ends.
 		const top = task.meta.root ?? task.id;
 		try {
@@ -8481,11 +8521,53 @@ export class AgentManager {
 			// stopped (a restart, the owner's stop) or set aside, and a list nobody keeps would stand "in work" for good.
 			if (status === "done" && live && stepsBefore !== undefined && JSON.stringify(this.todos(live.perm)) === stepsBefore) this.dropSteps(live, task);
 			this.finish(task, status, text, error, stats);
+			// If OS sleep interrupted a scheduled task before any tools ran (e.g. DarkWake on battery),
+			// retry it once after a brief settle window so Wi-Fi/DNS can reconnect.
+			if (!this.stopping && slept && status === "failed" && !ctx.cancelled && isScheduledTask(task) && stats.tools.length === 0 && !task.meta.sleepRetried) {
+				const settleMs = ctx.lastWakeAt !== undefined ? Math.max(0, 5_000 - (Date.now() - ctx.lastWakeAt)) : 0;
+				this.log.info(`task #${task.id} ${agent.id}/${task.session} failed after system sleep (${error}); retrying scheduled task once${settleMs ? ` in ${Math.ceil(settleMs / 1000)} s` : ""}`);
+				const retry = () => {
+					if (this.stopping) return;
+					const parsed = parseSessionKey(task.session);
+					try {
+						this.submit({
+							agent: agent.id,
+							session: task.session.startsWith("_t") ? "new" : parsed.session,
+							level: parsed.level ?? task.meta.level,
+							prompt: task.prompt,
+							trust: task.meta.trust,
+							kind: task.kind,
+							label: task.meta.label,
+							images: task.meta.images,
+							tainted: task.meta.tainted,
+							reply: task.reply,
+							priority: task.priority,
+							whenBusy: "steer",
+							requeued: true,
+							sleepRetried: true,
+						});
+					} catch (retryErr) {
+						this.log.warn(`could not retry scheduled task #${task.id} for ${agent.id}/${task.session} after sleep`, errText(retryErr));
+					}
+				};
+				if (settleMs > 0) {
+					const timer = setTimeout(() => {
+						this.sleepRetries.delete(timer);
+						retry();
+						this.syncSleepLock();
+					}, settleMs);
+					timer.unref();
+					this.sleepRetries.add(timer);
+				} else {
+					retry();
+				}
+			}
 			// The run may have written a skill file, or put one right.
 			this.lookAtSkills();
 		} finally {
 			this.running.delete(task.id);
 			this.contextImages.delete(task.id);
+			this.syncSleepLock();
 		}
 	}
 

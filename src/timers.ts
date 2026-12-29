@@ -397,7 +397,7 @@ export class Scheduler {
 		// The minute before this one: a schedule due in this very minute still fires.
 		const before = minuteOf(Date.now()) - 1;
 		for (const e of this.all()) if (e.s.cron && this.kv.get<number | null>(`timer:${e.key}`) == null) this.kv.set(`timer:${e.key}`, before);
-		const ticking = entries.some((e) => e.s.cron || e.s.at !== undefined);
+		const ticking = entries.some((e) => e.s.cron || e.s.at !== undefined || e.s.every !== undefined);
 		if (ticking) {
 			// Nobody looked at the clock until now, which is no sign of sleep.
 			if (!this.ticking) {
@@ -429,12 +429,12 @@ export class Scheduler {
 					const current = this.all().find((x) => x.key === e.key);
 					if (!current || current.s.every !== period || current.s.at !== e.s.at) return;
 					const now = Date.now();
-					// A one-off runs only once, so not in the seconds a sleeping computer is up for.
-					if (!period && !this.awake(now)) return wait(now + LOOK_MS);
+					// Don't fire an overdue schedule during a brief maintenance wake before the computer stays awake.
+					if (!this.awake(now)) return wait(now + LOOK_MS);
 					this.fire(current, at, !period && now - at >= LATE_MS);
 					if (!period) {
 						if (this.drop(e.scope === "global" ? undefined : e.scope, e.name)) {
-							if (this.ticking && !this.all().some((x) => !this.isPaused(x) && (x.s.cron || x.s.at !== undefined))) this.arm();
+							if (this.ticking && !this.all().some((x) => !this.isPaused(x) && (x.s.cron || x.s.at !== undefined || x.s.every !== undefined))) this.arm();
 							automationsChanged(this.bus);
 						}
 						return;
