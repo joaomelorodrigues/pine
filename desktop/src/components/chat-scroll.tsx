@@ -61,7 +61,7 @@ export interface ChatScrollHandle {
 	scrollToEnd: (opts?: ScrollToOptions) => boolean;
 	scrollToStart: (opts?: ScrollToOptions) => boolean;
 	scrollToMessage: (messageId: string, opts?: ScrollToMessageOptions) => boolean;
-	/** Leave follow/anchor mode before the browser reveals a search result or a bookmark. */
+	/** Leave follow/anchor mode before the browser reveals a search result. */
 	yieldToFree: () => void;
 	/** Called when the owner sends a message: anchors it to the top (`"top"`) or follows at the end (`"follow"`). */
 	onOwnerSend: (messageId: string, mode: ScrollMode) => void;

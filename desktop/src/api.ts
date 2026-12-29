@@ -8,7 +8,7 @@ import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInf
 import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { CanvasDoc, CanvasHtmlEdit, CanvasSessionState, CanvasStateOp, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
-import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
+import type { PinnedMessage } from "../../src/pins.ts";
 import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
 import type { MemoryUpdate } from "../../src/memory-diff.ts";
 import type {
@@ -1529,7 +1529,6 @@ export interface OpenConversation {
 	worktree: WorktreeInfo | null;
 	goal?: GoalInfo;
 	swarm?: SwarmInfo;
-	bookmarks: Bookmark[];
 	todos: Todo[];
 	programs: Program[];
 	boards: BoardBrief[];
@@ -1571,16 +1570,17 @@ export const api = {
 		post<{ zones: Zone[]; archived?: Record<string, number> }>("/zones", { action: "set", items, zone }),
 	archiveSessions: (items: Array<{ agent: string; session: string }>, archived: boolean) =>
 		post<{ archived: Record<string, number>; zones: Zone[] }>("/zones", { action: "archive", items, archived }),
-	bookmarks: async (agent: string, session: string): Promise<Bookmark[]> => {
+	/** None from an older pine, which has no such route. */
+	pinnedMessages: async (agent: string): Promise<PinnedMessage[]> => {
 		try {
-			return await get<Bookmark[]>(`${a(agent)}/bookmarks${s(session)}`);
+			return await get<PinnedMessage[]>(`${a(agent)}/pinned-messages`);
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 404) return [];
 			throw e;
 		}
 	},
-	addBookmark: (agent: string, session: string, mark: NewBookmark) => post<Bookmark>(`${a(agent)}/bookmarks`, { session, action: "add", ...mark }),
-	removeBookmark: (agent: string, session: string, id: string) => post<{ removed: boolean }>(`${a(agent)}/bookmarks`, { session, action: "remove", id }),
+	pinMessage: (agent: string, session: string, task: number, part: PinnedMessage["part"], text: string, excerpt = false) => post<PinnedMessage>(`${a(agent)}/pinned-messages`, { session, task, part, text, excerpt }),
+	unpinMessage: (agent: string, id: string) => post<{ removed: boolean }>(`${a(agent)}/pinned-messages`, { id, pinned: false }),
 	/** Hands a conversation to another agent: a copy for that agent, and the original removed. Not an agent's own one. */
 	moveSession: (agent: string, session: string, to: string) => post<{ agent: string; session: string; tasks: number; outside?: string; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/move`, { session, to }),
 	closeSession: (agent: string, session: string) => post<{ unsubscribed: string[] }>(`${a(agent)}/close`, { session }),

@@ -885,7 +885,7 @@ there is no tool for it, and it is how the owner hands a conversation on, never 
 to reach another's. It is `branchFile` and `tasks.copy` into the other agent, then `removeSession`
 of the original: no third road. What goes along is what a branch takes (what was said, the
 folder the owner opened where `folderProblem` lets the other agent work there, the pin, the
-name, bookmarks, and model or thinking overrides). What does not go along is whatever belonged
+name, and model or thinking overrides). What does not go along is whatever belonged
 to the first agent or was granted to it there: conversation permissions and grants
 (`AgentManager.grants`/`.allowed`), its frozen instruction files (`prefix:`: the other agent
 begins with its own), and what was set up for the conversation alone, which

@@ -7,11 +7,11 @@
 //
 // A quote without a source is text and nothing more: the owner may quote anything in a conversation (a note
 // of pine's, a line of work, an event), but only a place that is found again after a reload, an undo or a
-// branch is a source, so only those go back to where they came from and can be bookmarked. The rest is made by
+// branch is a source, so only those go back to where they came from. The rest is made by
 // the page or not kept by the daemon. Should one of them need a way back, give it a place of its own rather
 // than a search of the whole conversation by its text (first match, offsets that move with the history):
 // - what the daemon keeps by task (an event, a note of pine's such as a summary or a failed turn) gets a new
-//   `QuotePart`, so that `remapBookmarks` and `store.ts` follow it through branches and undo;
+//   `QuotePart`, so that `store.ts` follows it through branches and undo;
 // - inside a source, a text that repeats is told apart as the W3C Web Annotation `TextQuoteSelector` does
 //   (https://www.w3.org/TR/annotation-model/#text-quote-selector): the exact text with some characters
 //   before and after it, the offsets kept as a hint only (Hypothesis' client resolves it that way).

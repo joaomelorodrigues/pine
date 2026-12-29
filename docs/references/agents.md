@@ -209,7 +209,7 @@ Fork a conversation from any of your completed messages (or the end) to explore 
 
 Unnamed branches become `<session>-branch`, `<session>-branch-2`, etc. With `worktree`, the branch runs on git branch `pine/<name>` in its own worktree ([coding.md](coding.md)).
 
-- **Copied:** history up to `at`, task records and tool media, frozen instruction prefix, opened folder, per-conversation `model`, `thinking` and persisted `mode`, remapped bookmarks, and branch back-reference.
+- **Copied:** history up to `at`, task records and tool media, frozen instruction prefix, opened folder, per-conversation `model`, `thinking` and persisted `mode`, and branch back-reference.
 - **Not copied:** tool/path/network grants, ephemeral modes (`bypass`/`plan`), conversation-scoped setup (sources, MCP servers, skills, schedules), goal, swarm, pin, or `/undo` file snapshots (`/undo` only covers the branch's own turns).
 - **Refused on:** working conversations, pending/running messages, `~u` sessions, or stricter-mode (`~`) threads.
 
@@ -224,7 +224,7 @@ Hand an existing conversation to another agent; owner-only (no agent tool).
 
 Moving copies the conversation to the target agent and removes the original. Moving `main` generates a fresh key (`s<timestamp>`); colliding keys get `-2`, `-3`, etc.
 
-- **Copied:** full history (including tool outputs), task records and tool media, opened folder (if the target agent may work there; otherwise target's workspace), per-conversation `model` and `thinking` (when different from target defaults), remapped bookmarks, display name, and pin.
+- **Copied:** full history (including tool outputs), task records and tool media, opened folder (if the target agent may work there; otherwise target's workspace), per-conversation `model` and `thinking` (when different from target defaults), display name, and pin.
 - **Not copied:** per-conversation `mode`, grants, frozen instruction prefix (target loads its own instructions), conversation-scoped setup (sources, MCP servers, skills, schedules — removed with the original), goal, swarm, or `/undo` history.
 - **Refused on:** working or pending conversations, conversations in a worktree (merge or discard first), `~u` sessions, or stricter-mode (`~`) threads.
 

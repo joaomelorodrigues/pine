@@ -18,6 +18,7 @@ import { Printed } from "@/components/printed";
 import { SideSheet } from "@/components/side-sheet";
 import { agentBasePath, api, type Change, type GitBrief, type GitPrBrief, media, mediaSrcSet } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
+import { Pinned } from "./Pinned.tsx";
 import { hasParticipantsForTab, participantsCountForTab, ParticipantsPanel } from "@/components/participants-panel";
 import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
@@ -1053,7 +1054,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 		? rawView === "canvas" || rawView === "design"
 			? rawView
 			: "participants"
-		: isPeer && (rawView === "design" || rawView === "canvas" || rawView === "running" || rawView === "board")
+		: isPeer && (rawView === "pinned" || rawView === "design" || rawView === "canvas" || rawView === "running" || rawView === "board")
 			? "files"
 			: rawView;
 	const liveShareSnap = isLiveShare && tab.liveShareId ? store.liveShareSnapshotOf(tab.liveShareId) : undefined;
@@ -1063,6 +1064,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 	const strip = useFileTabStrip(view, true);
 	const openFile = store.codeFile(tab.key);
 	const setFile = (file?: string) => (store.setCodeFile(tab.key, file), redraw((n) => n + 1));
+	const pins = store.pinsOf(tab.agent).length;
 	// The tasks of its boards that are not settled yet: what the tab's number says.
 	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
 	const hasParticipants = hasParticipantsForTab(tab);
@@ -1146,6 +1148,13 @@ export function CodePanel({ tab }: { tab: Tab }) {
 										</>
 									)}
 									<TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>
+									{/* The agent's, whichever of its conversations is in front. */}
+									{isPeer ? null : (
+										<TabsTrigger value="pinned" data-view="pinned" data-count={pins || undefined}>
+											Pinned
+											{pins ? <Badge variant="secondary">{pins}</Badge> : null}
+										</TabsTrigger>
+									)}
 									{/* Only while the conversation is shared, or the owner asked for the tab: right beside Agent. */}
 									{!isPeer && (hasParticipants || view === "participants") ? (
 										<TabsTrigger value="participants" data-view="participants" data-count={participantsCount || undefined}>
@@ -1181,6 +1190,8 @@ export function CodePanel({ tab }: { tab: Tab }) {
 		>
 			{view === "agent" ? (
 				<AgentView tab={tab} />
+			) : view === "pinned" ? (
+				<Pinned key={tab.agent} agent={tab.agent} />
 			) : view === "participants" ? (
 				<ParticipantsPanel tab={tab} />
 			) : range ? (

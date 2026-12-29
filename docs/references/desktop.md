@@ -222,7 +222,7 @@ filters persist per window separately for All agents and each single agent):
 ### Header, scrolling, and transcript
 
 - **Breadcrumb header**: Displays a clickable path (`parent branch › title`), **Read aloud** toggle,
-  bookmark count, and context usage. Where a conversation works (folder, branch, and worktree
+  and context usage. Where a conversation works (folder, branch, and worktree
   actions) lives in the permanent footer bar below the composer.
 - **First-prompt hover card**: Hovering or focusing the conversation title opens a HoverCard with
   the full opening prompt, timestamp, quotes, and attachments whenever it contains unseen text or
@@ -242,9 +242,12 @@ filters persist per window separately for All agents and each single agent):
 - **Inline compaction summaries**: Compaction boundaries show live progress while shortening, then
   collapse to **Conversation summarised** with before/after token counts; click to load and render
   the Markdown summary inline.
-- **Quotes & bookmarks**: Select text in an answer for **Quote** (adds badge above composer; click
-  to jump), **Reply** (inline per-quote reply), or **Bookmark** (private saved list; survives
-  renames and carries to branches).
+- **Quotes**: Select text in an answer for **Quote** (adds badge above composer; click to jump),
+  **Reply** (inline per-quote reply) or **Pin** (that text alone, with the pinned messages).
+- **Pinned messages**: **Pin** under a message keeps it, yours or the agent's, in the code panel's **Pinned**
+  tab, which has the pinned messages of all the agent's conversations. A pin keeps the text and belongs to the
+  agent: it stays when the conversation is reset or deleted and goes when the agent is deleted. Files and
+  pictures are not kept with it. Agents are not told of pins.
 - **Inline memory updates**: Whenever an agent updates its `MEMORY.md` during an owner turn, an
   inline diff card appears below the turn in the conversation (outside folded work). Use **Edit**
   to modify the updated snippet inline (`⌘↩`/`Ctrl+↩` to save, `Esc` to cancel, or **Full file** to

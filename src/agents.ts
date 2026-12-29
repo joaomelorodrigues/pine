@@ -59,7 +59,7 @@ import {
 import { bundleWorkspaceFrame, copyDesignWorkspace, listDesignWorkspaces, pruneOldDesigns, readDesignWorkspace, readWorkspaceAsset, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
 import { actorColorFor, type CanvasActor, formatCanvasNote, MAX_CANVAS_SEND_BYTES, type SharedDesignFrame, type SharedDesignSnapshot } from "./canvas.ts";
 import { CanvasStore } from "./canvas-store.ts";
-import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
+import { MAX_PIN_CHARS, MAX_PINS, type PinnedMessage } from "./pins.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
 import type { Bus, KeptQuestion, Kv, State, TaskStore } from "./store.ts";
 import { asksAtEnd, type Board, type BoardItem, type BoardProgress, type Boards, formatProgress, normalizeProgress, sameProgress, verdictOf } from "./boards.ts";
@@ -1405,6 +1405,7 @@ export class AgentManager {
 			this.kv.get<Record<string, Array<Page | undefined>>>("slot-pages") ?? undefined,
 			(all) => { if (!this.stopping) this.kv.set("slot-pages", all); },
 		);
+		this.pinBookmarks();
 		this.programs = new Programs(path.join(deps.cfg.dataDir, "programs"));
 		this.views = new BrowserViews(path.join(deps.cfg.dataDir, "browser-view"));
 		this.computerViews = new ComputerViews(path.join(deps.cfg.dataDir, "computer-views"));
@@ -3626,7 +3627,7 @@ export class AgentManager {
 				fs.renameSync(dir, `${dir}.reset-${Date.now()}`);
 				found = true;
 			}
-			this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "title", "refgrant"]);
+			this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "title", "refgrant"]);
 		}
 		const detached = this.detachedOf(agentId, keys);
 		// What was said in it is not its history any more: a UI reads a conversation from its tasks.
@@ -4752,7 +4753,6 @@ export class AgentManager {
 			worktree: worktree ?? null,
 			goal: this.goals.get(agentId, session),
 			swarm: this.swarms.get(agentId, session),
-			bookmarks: this.bookmarksOf(agentId, session),
 			todos: this.todosOf(agentId, session),
 			programs: this.programsOf(agentId, session),
 			boards: this.boardsFor(agentId, session),
@@ -4971,28 +4971,55 @@ export class AgentManager {
 		return [...list.filter((s) => s.pinned), ...list.filter((s) => !s.pinned)];
 	}
 
-	bookmarksOf(agentId: string, session: string): Bookmark[] {
+	/** Pinned messages took the place of bookmarks, excerpts kept with a conversation: what an older pine left becomes pins, once. */
+	private pinBookmarks(): void {
+		for (const [key, list] of this.kv.entries<Array<{ text?: unknown; source?: { task?: unknown; part?: unknown }; created?: number }> | null>("bookmarks:")) {
+			for (const { text, source, created } of Array.isArray(list) ? list : []) {
+				const { task, part } = source ?? {};
+				if (!Number.isSafeInteger(task) || (part !== "prompt" && part !== "answer") || typeof text !== "string") continue;
+				this.keepPin(key.split(":")[1], task as number, part, text, true, created);
+			}
+		}
+		this.kv.forget("bookmarks:");
+	}
+
+	private keepPin(agentId: string, task: number, part: PinnedMessage["part"], text: string, excerpt: boolean, pinned = Date.now()): PinnedMessage {
+		const of = this.tasks.get(task);
+		const id = `${task}-${part}${excerpt ? `-${createHash("sha256").update(text).digest("hex").slice(0, 16)}` : ""}`;
+		const pin: PinnedMessage = { id, task, part, text, ...(excerpt ? { excerpt } : {}), at: (part === "answer" ? of?.finished : undefined) ?? of?.created ?? pinned, pinned };
+		this.kv.set(`pinned-messages:${agentId}:${id}`, pin);
+		return pin;
+	}
+
+	/** The messages the owner pinned with an agent, the last pinned first (src/pins.ts). No agent is told of them. */
+	pinnedMessages(agentId: string): PinnedMessage[] {
 		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
-		return bookmarkList(this.kv.get(`bookmarks:${agentId}:${sessionKey(session)}`));
+		return this.kv
+			.entries<PinnedMessage | null>(`pinned-messages:${agentId}:`)
+			.flatMap(([, pin]) => {
+				if (!pin) return [];
+				// Looked up each time, so that a renamed conversation is found and a removed one is not.
+				const of = this.tasks.get(pin.task);
+				return [{ ...pin, session: of?.agent === agentId ? of.session : undefined }];
+			})
+			.sort((a, b) => b.pinned - a.pinned);
 	}
 
-	addBookmark(agentId: string, session: string, value: unknown): Bookmark {
-		const read = readBookmark(value);
-		if (typeof read === "string") throw new Error(read);
-		const list = this.bookmarksOf(agentId, session);
-		const same = list.find((b) => JSON.stringify(b.source) === JSON.stringify(read.source) && b.start === read.start && b.end === read.end);
-		if (same) return same;
-		if (list.length >= MAX_BOOKMARKS) throw new Error(`a conversation has at most ${MAX_BOOKMARKS} bookmarks; remove one first`);
-		const made: Bookmark = { id: randomUUID(), ...read, created: Date.now() };
-		this.kv.set(`bookmarks:${agentId}:${sessionKey(session)}`, [...list, made]);
-		return made;
+	/** The owner pins a message, or an excerpt of it, with its text as it was shown. Only the control API gets here. */
+	pinMessage(agentId: string, session: string, task: unknown, part: unknown, text: unknown, excerpt = false): PinnedMessage {
+		if (part !== "prompt" && part !== "answer") throw new Error('part: "prompt" for your message, "answer" for the agent\'s');
+		if (typeof text !== "string" || !text.trim()) throw new Error("text: the message's text, not empty");
+		if (text.length > MAX_PIN_CHARS) throw new Error(`a pinned message has at most ${MAX_PIN_CHARS} characters`);
+		const of = Number.isSafeInteger(task) ? this.tasks.get(task as number) : undefined;
+		if (!of || of.agent !== agentId || sessionKey(of.session) !== sessionKey(session)) throw new Error("task: the number of a message in this conversation");
+		if (this.pinnedMessages(agentId).length >= MAX_PINS) throw new Error(`an agent has at most ${MAX_PINS} pinned messages; unpin one first`);
+		return { ...this.keepPin(agentId, of.id, part, text, excerpt), session: of.session };
 	}
 
-	removeBookmark(agentId: string, session: string, id: string): boolean {
-		const list = this.bookmarksOf(agentId, session);
-		const kept = list.filter((b) => b.id !== id);
-		if (kept.length === list.length) return false;
-		this.kv.set(`bookmarks:${agentId}:${sessionKey(session)}`, kept.length ? kept : null);
+	unpinMessage(agentId: string, id: string): boolean {
+		const key = `pinned-messages:${agentId}:${id}`;
+		if (!this.kv.get(key)) return false;
+		this.kv.delete(key);
 		return true;
 	}
 
@@ -5795,7 +5822,7 @@ export class AgentManager {
 				fs.rmSync(path.join(root, name), { recursive: true, force: true });
 				removed = true;
 			}
-			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "title", "todos", "todos-at", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss", "ensure"])) removed = true;
+			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "title", "todos", "todos-at", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss", "ensure"])) removed = true;
 			this.canvas.dropConversation(agentId, key);
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
 			this.shares?.removeSession(agentId, key);
@@ -6176,7 +6203,7 @@ export class AgentManager {
 				map.delete(was);
 				if (had !== undefined) map.set(now, had);
 			}
-			for (const mark of ["taint", "keep", "allowed", "prefix", "note", "timedOut", "visited", "bookmarks", "title", "todos", "todos-at", "design", "name", "refgrant"]) {
+			for (const mark of ["taint", "keep", "allowed", "prefix", "note", "timedOut", "visited", "title", "todos", "todos-at", "design", "name", "refgrant"]) {
 				const had = this.kv.get(`${mark}:${agentId}:${a}${end}`);
 				this.kv.set(`${mark}:${agentId}:${a}${end}`, null);
 				if (had !== undefined && had !== null) this.kv.set(`${mark}:${agentId}:${b}${end}`, had);
@@ -6337,8 +6364,6 @@ export class AgentManager {
 		if (thinking) this.kv.set(`thinking:${agentId}:${to}`, thinking);
 		const mode = this.kv.get<string>(`mode:${agentId}:${from}`);
 		if (mode) this.kv.set(`mode:${agentId}:${to}`, mode);
-		const bookmarks = remapBookmarks(this.bookmarksOf(agentId, from), ids);
-		if (bookmarks.length) this.kv.set(`bookmarks:${agentId}:${to}`, bookmarks);
 		this.kv.set(`branch:${agentId}:${to}`, { from, at: msg.id });
 		if (called) this.nameSession(agentId, to, called);
 		this.log.info(`the conversation ${from} of ${agentId} was branched after message #${msg.id} into ${to}${marks.taint ? " (it holds outside content)" : ""}`);
@@ -6412,8 +6437,6 @@ export class AgentManager {
 		if (model && model !== (target.model ?? this.cfg.defaults.model)) this.kv.set(`model:${toAgent}:${to}`, model);
 		const thinking = this.kv.get<string>(`thinking:${agentId}:${from}`);
 		if (thinking && thinking !== target.thinking) this.kv.set(`thinking:${toAgent}:${to}`, thinking);
-		const bookmarks = remapBookmarks(this.bookmarksOf(agentId, from), ids);
-		if (bookmarks.length) this.kv.set(`bookmarks:${toAgent}:${to}`, bookmarks);
 		// Session-scoped designs move with the conversation (as safe copies); agent-scoped designs stay with the source agent.
 		const srcSessionDesigns = sessionDesignsDir(agent, from);
 		const dstSessionDesigns = sessionDesignsDir(target, to);

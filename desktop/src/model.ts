@@ -33,7 +33,7 @@ import { conversationLink, isUntrustedSession, MAX_REFERENCES, parseReferenceUrl
 import { type DesignPin, type DesignScope, type DesignSelection, type DesignState, type DesignTouch, EMPTY_DESIGN, formatDesignPinsForPrompt, MAX_DESIGN_CHIPS, sanitizeDesignState, type SentDesignChip, stripDesignRefsNote } from "../../src/design.ts";
 import { type CanvasSessionState, type CanvasUpdateEvent, CURSOR_TTL_MS, EMPTY_CANVAS_STATE, PRESENCE_TTL_MS, type SharedDesignSnapshot, type SurfaceCursor } from "../../src/canvas.ts";
 import { silent } from "../../src/silent.ts";
-import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
+import type { PinnedMessage } from "../../src/pins.ts";
 import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, OFFICIAL_SERVICE, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
 import { agentSectionKey, clampSectionColor, zoneSectionKey } from "./section-colors.ts";
@@ -293,7 +293,7 @@ export const chipMention = (label: string): string => {
 	return clean ? attachmentMention(clean) : "";
 };
 
-export type { Bookmark, DesignTouch, MemoryUpdate, QuoteSource, SentDesignChip, SentQuote, SentReference };
+export type { DesignTouch, MemoryUpdate, QuoteSource, SentDesignChip, SentQuote, SentReference };
 
 export interface ReferenceCandidate {
 	agent: string;
@@ -699,7 +699,6 @@ export class Tab extends Model {
 	/** Explicit `@`-referenced Design artboards attached in this tab's composer. */
 	designRefs: SentDesignChip[] = [];
 	replying?: number;
-	bookmarks: Bookmark[] = [];
 	/** The conversation's live Design pane state (open artboards, selected element, pinned annotations). */
 	design: DesignState = { ...EMPTY_DESIGN, files: [], pins: [] };
 	canvas: CanvasSessionState = { ...EMPTY_CANVAS_STATE, items: [] };
@@ -3158,6 +3157,7 @@ export class Store extends Model {
 
 	private resetReads(): void {
 		this.loadEpoch++;
+		this.pinnedMessages.clear();
 		this.refreshes.clear();
 		this.convInFlight.clear();
 		this.convAgain.clear();
@@ -8571,7 +8571,7 @@ export class Store extends Model {
 			learnHome(info.workspace);
 		}
 		if (fresh) {
-			// Brand-new conversation: no history, goal, swarm, bookmarks, todos, or leftover programs exist yet.
+			// Brand-new conversation: no history, goal, swarm, todos, or leftover programs exist yet.
 			tab.loaded = true;
 			tab.programsRead = true;
 			tab.held = undefined;
@@ -8617,6 +8617,8 @@ export class Store extends Model {
 		if (stale()) return;
 		const boards = ++tab.boardAsked;
 		const programs = this.programReads.get(tab);
+		// Once for all of the agent's tabs; the Pinned tab reads them again when it is opened.
+		if (!this.pinnedMessages.has(agent)) (this.pinnedMessages.set(agent, []), void this.loadPins(agent).catch(() => this.pinnedMessages.delete(agent)));
 		// Fetch conversation metadata (single `/open` round-trip) and history in one parallel wave; fall back for older daemons.
 		let rawTodos: Todo[] | undefined;
 		const designTick = tab.designAgentTick;
@@ -8641,7 +8643,6 @@ export class Store extends Model {
 				tab.nudge = opened.nudge ?? undefined;
 				if (opened.goal) tab.goal = opened.goal;
 				if (opened.swarm) tab.swarm = opened.swarm;
-				tab.bookmarks = opened.bookmarks ?? [];
 				if (programs === this.programReads.get(tab)) {
 					tab.programs = opened.programs ?? [];
 					tab.programsRead = true;
@@ -8665,7 +8666,7 @@ export class Store extends Model {
 		]);
 		if (stale()) return;
 		if (!openedOk && (historyRes.ok || this.connected)) {
-			const [folder, goal, tree, nudge, model, thinking, mode, swarm, bookmarks, todos] = await Promise.all([
+			const [folder, goal, tree, nudge, model, thinking, mode, swarm, todos] = await Promise.all([
 				api.folder(agent, session).catch(() => undefined),
 				api.goal(agent, session).catch(() => undefined),
 				api.worktree(agent, session).catch(() => undefined),
@@ -8674,7 +8675,6 @@ export class Store extends Model {
 				api.sessionThinking(agent, session).catch(() => undefined),
 				api.sessionMode(agent, session).catch(() => undefined),
 				api.swarm(agent, session).catch(() => undefined),
-				api.bookmarks(agent, session).catch(() => [] as Bookmark[]),
 				api.todos(agent, session).catch(() => [] as Todo[]),
 			]);
 			if (stale()) return;
@@ -8695,7 +8695,6 @@ export class Store extends Model {
 			if (nudge) tab.nudge = nudge.nudge ?? undefined;
 			if (goal?.goal) tab.goal = goal.goal;
 			if (swarm?.swarm) tab.swarm = swarm.swarm;
-			tab.bookmarks = bookmarks;
 			rawTodos = todos;
 			if (tab === this.active) {
 				void this.pollPrograms();
@@ -11821,7 +11820,6 @@ export class Store extends Model {
 		t.clear();
 		t.context = t.contextTokens = t.contextWindow = t.cost = t.cacheShare = t.goal = t.swarm = undefined;
 		t.tokens = { input: 0, output: 0, cached: 0, reasoning: 0 };
-		t.bookmarks = [];
 		const key = `${t.agent}:${t.session}`;
 		this.taints.delete(key);
 		this.titles.delete(key);
@@ -13809,28 +13807,48 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	async addBookmark(tab: Tab, mark: NewBookmark): Promise<void> {
-		this.keepTab(tab);
-		const made = await this.attempt(() => api.addBookmark(tab.agent, tab.session, mark));
-		if (!made) return;
-		if (!tab.bookmarks.some((b) => b.id === made.id)) tab.bookmarks = [...tab.bookmarks, made];
-		tab.touch();
+	/** The messages the owner pinned, by agent: they are the agent's, whatever becomes of the conversation (src/pins.ts). */
+	private pinnedMessages = new Map<string, PinnedMessage[]>();
+
+	pinsOf(agent: string): PinnedMessage[] {
+		return this.pinnedMessages.get(agent) ?? [];
 	}
 
-	async removeBookmark(tab: Tab, id: string): Promise<void> {
-		this.keepTab(tab);
-		if (!(await this.attempt(() => api.removeBookmark(tab.agent, tab.session, id)))) return;
-		tab.bookmarks = tab.bookmarks.filter((b) => b.id !== id);
-		tab.touch();
+	/** The pin of a whole message; an excerpt of it is another. */
+	pinOf(agent: string, task: number, part: PinnedMessage["part"]): string | undefined {
+		return this.pinsOf(agent).find((p) => p.task === task && p.part === part && !p.excerpt)?.id;
 	}
 
-	pendingBookmark?: { key: string; bookmark: Bookmark };
+	async loadPins(agent: string): Promise<void> {
+		const epoch = this.loadEpoch;
+		const list = await api.pinnedMessages(agent);
+		if (epoch === this.loadEpoch) this.setPins(agent, list);
+	}
 
-	showBookmark(key: string, bookmark: Bookmark): void {
-		const tab = this.tabs.find((t) => t.kind === "chat" && t.key === key);
-		this.pendingBookmark = { key, bookmark };
-		if (tab && tab !== this.active) this.activate(tab);
-		this.ask_("show-bookmark");
+	private setPins(agent: string, list: PinnedMessage[]): void {
+		this.pinnedMessages.set(agent, list);
+		// A message shows its pin by its own tab.
+		for (const t of this.tabs) if (t.agent === agent) t.touch();
+		this.touch();
+	}
+
+	async pinMessage(tab: Tab, task: number, part: PinnedMessage["part"], text: string, excerpt = false): Promise<boolean> {
+		this.keepTab(tab);
+		const pin = await this.attempt(() => api.pinMessage(tab.agent, tab.session, task, part, text, excerpt));
+		if (!pin) return false;
+		this.setPins(tab.agent, [pin, ...this.pinsOf(tab.agent).filter((p) => p.id !== pin.id)]);
+		return true;
+	}
+
+	async unpinMessage(agent: string, id: string): Promise<void> {
+		if (!(await this.attempt(() => api.unpinMessage(agent, id)))) return;
+		this.setPins(agent, this.pinsOf(agent).filter((p) => p.id !== id));
+	}
+
+	/** Goes to a pinned message in its conversation, opened first when it has no tab. */
+	async showPin(agent: string, session: string, pin: PinnedMessage): Promise<void> {
+		await this.openTab(agent, session, true, true, undefined, false, true);
+		this.showQuote(`${agent}:${session}`, { task: pin.task, part: pin.part as "prompt" | "answer" });
 	}
 
 	pendingQuote?: { key: string; source: QuoteSource };
@@ -14247,7 +14265,11 @@ export class Store extends Model {
 			return;
 		}
 		if (e.source === "timer") return void this.tellLateSchedule(e);
-		if (e.topic === "pine/conversation") return void (WORK.touch(), this.followed(p));
+		if (e.topic === "pine/conversation") {
+			// Where a pinned message is found, if anywhere, goes with its conversation.
+			if ((p.change === "remove" || p.change === "rename") && this.pinsOf(p.agent).length) void this.loadPins(p.agent).catch(() => {});
+			return void (WORK.touch(), this.followed(p));
+		}
 		if (e.topic === "pine/background" && typeof p.agent === "string" && typeof p.session === "string") {
 			const key = `${p.agent}:${p.session}`;
 			const rawJobs: Array<{ id: number; command: string; started: number; ports?: number[] }> = Array.isArray(p.jobs) ? p.jobs : [];
