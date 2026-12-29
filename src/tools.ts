@@ -1930,7 +1930,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				label: "Canvas playground",
 				description: [
 					"Build and operate live interactive HTML apps/playgrounds in the Canvas tab (games, drawing boards, todos, calculators, charts, tools) shared live across the owner, shared-session guests, and room agents.",
-					"Canvases run in a sandboxed iframe (`connect-src 'none'`) with an injected `window.pine` bridge:",
+					"Canvases run in a sandboxed iframe (`sandbox=\"allow-scripts\"`, `connect-src 'none'`, `form-action 'none'`; `<form>` submit events work in JS via `onsubmit` + `preventDefault()`, never navigating) with an injected `window.pine` bridge:",
 					"- `pine.state.get()` / `pine.state.value` / `pine.state.watch(fn)` / `pine.state.set(key, val)` / `pine.state.patch(ops)` — shared persistent JSON state (<= 1 MiB) synced live across all viewers and agents.",
 					"- `pine.presence.me` / `pine.presence.watch(fn)` / `pine.presence.set(data)` — ephemeral live per-viewer presence (<= 4 KB) + automatic multi-user cursors.",
 					"- `pine.send({ text?, data?, target? })` — sends structured input from the app straight into the conversation (with optional `@agent` target).",
@@ -1992,10 +1992,12 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 							return ok(`Wrote shared room canvas "${doc.title}" (${doc.id}) v${doc.version} (rev ${doc.rev}).`);
 						}
 						if (p.action === "edit") {
-							if (!p.id) throw new Error("id is required for edit");
+							const st = await rs.canvasList(target.shareId);
+							const cid = p.id || st.activeId || st.items[0]?.id;
+							if (!cid) throw new Error("no active canvas in this shared room");
 							if (!Array.isArray(p.edits) || !p.edits.length) throw new Error("edits array is required");
 							const doc = await rs.canvasWrite(target.shareId, {
-								id: p.id,
+								id: cid,
 								title: p.title,
 								edits: p.edits as CanvasHtmlEdit[],
 								open: p.open,
@@ -2004,7 +2006,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						}
 						if (p.action === "read" || p.action === "state" || p.action === "errors") {
 							const st = await rs.canvasList(target.shareId);
-							const cid = p.id || st.activeId;
+							const cid = p.id || st.activeId || st.items[0]?.id;
 							if (!cid) throw new Error("no active canvas in this shared room");
 							const doc = await rs.canvasGet(target.shareId, cid);
 							if (p.action === "read") return ok(`Canvas "${doc.title}" (${doc.id}) v${doc.version}:\n\n${doc.html}`);
@@ -2015,7 +2017,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						}
 						if (p.action === "patch_state") {
 							const st = await rs.canvasList(target.shareId);
-							const cid = p.id || st.activeId;
+							const cid = p.id || st.activeId || st.items[0]?.id;
 							if (!cid) throw new Error("no active canvas in this shared room");
 							if (!Array.isArray(p.ops) || !p.ops.length) throw new Error("ops array is required");
 							const res = await rs.canvasPatch(target.shareId, cid, p.ops as CanvasStateOp[]);
@@ -2023,7 +2025,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						}
 						if (p.action === "cursor") {
 							const st = await rs.canvasList(target.shareId);
-							const cid = p.id || st.activeId || "";
+							const cid = p.id || st.activeId || st.items[0]?.id || "";
 							rs.sendCursor(target.shareId, {
 								surface: "canvas",
 								targetId: cid,

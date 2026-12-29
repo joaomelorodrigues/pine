@@ -92,6 +92,8 @@ export interface AskedQuestion {
 	when?: number;
 }
 
+export type CanvasTargetRef = { kind?: "local"; agent: string; session: string } | { kind: "remote"; shareId: string };
+
 export interface TaskMeta {
 	/**
 	 * For a task another agent handed on: the files its run gave back with give_files, as the copies
@@ -105,7 +107,7 @@ export interface TaskMeta {
 	/** Persistent diff of `MEMORY.md` modified during this owner turn (never forwarded to guests/peers). */
 	memoryUpdate?: MemoryUpdate;
 	/** Shared-room conversation whose Canvas this delegated room-agent turn operates on. */
-	canvasTarget?: { agent: string; session: string };
+	canvasTarget?: CanvasTargetRef;
 	/**
 	 * What a UI shows of the message instead of `prompt`: with `quotes`, what was typed after them; without,
 	 * the owner's own words where pine wrote its own around them (the first message of a goal or a swarm),

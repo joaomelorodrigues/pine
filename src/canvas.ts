@@ -391,7 +391,8 @@ export function blankCanvasHtml(title = "Playground"): string {
   .spacer { flex: 1; min-width: 4px; }
   .hint { color: var(--muted); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   @media (max-width: 560px) { .hint { display: none; } }
-  canvas { flex: 1; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+  .stage { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
 </style>
 </head>
 <body>
@@ -404,10 +405,12 @@ export function blankCanvasHtml(title = "Playground"): string {
     <span class="hint" id="meta">Draw together or ask the agent to build anything here</span>
     <button class="btn" id="ask">Send to agent</button>
   </div>
-  <canvas id="board"></canvas>
+  <div class="stage" id="stage"><canvas id="board"></canvas></div>
 </div>
 <script>
+(() => {
 const PALETTE = ["#eef1f6", "#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#a855f7"];
+const BASE = 1000;
 let color = PALETTE[1];
 const colorsEl = document.getElementById("colors");
 for (const c of PALETTE) {
@@ -420,47 +423,79 @@ for (const c of PALETTE) {
   };
   colorsEl.appendChild(b);
 }
+const stage = document.getElementById("stage");
 const cv = document.getElementById("board");
 const ctx = cv.getContext("2d");
 let strokes = [];
 let draft = null;
+let vw = 1;
+let vh = 1;
 
+function metrics() {
+  const scale = Math.max(1, Math.min(vw, vh)) / BASE;
+  return { cx: vw / 2, cy: vh / 2, scale };
+}
+function isLegacyStroke(s) {
+  if (s.space === "iso") return false;
+  return s.pts.every((p) => Array.isArray(p) && p[0] >= 0 && p[0] <= 1 && p[1] >= 0 && p[1] <= 1);
+}
+function toBoard(e) {
+  const r = stage.getBoundingClientRect();
+  const m = metrics();
+  const x = (e.clientX - r.left - m.cx) / m.scale + BASE / 2;
+  const y = (e.clientY - r.top - m.cy) / m.scale + BASE / 2;
+  return [+x.toFixed(2), +y.toFixed(2)];
+}
+function toScreen(pt, m, legacy) {
+  const x = legacy ? pt[0] * BASE : pt[0];
+  const y = legacy ? pt[1] * BASE : pt[1];
+  return [m.cx + (x - BASE / 2) * m.scale, m.cy + (y - BASE / 2) * m.scale];
+}
 function resize() {
-  const r = cv.getBoundingClientRect();
+  const r = stage.getBoundingClientRect();
+  if (r.width < 1 || r.height < 1) return;
+  vw = r.width;
+  vh = r.height;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  cv.width = Math.max(1, Math.floor(r.width * dpr));
-  cv.height = Math.max(1, Math.floor(r.height * dpr));
+  const w = Math.max(1, Math.round(vw * dpr));
+  const h = Math.max(1, Math.round(vh * dpr));
+  if (cv.width !== w || cv.height !== h) {
+    cv.width = w;
+    cv.height = h;
+  }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   draw();
 }
 function draw() {
-  const r = cv.getBoundingClientRect();
-  ctx.clearRect(0, 0, r.width, r.height);
+  ctx.clearRect(0, 0, vw, vh);
+  const m = metrics();
+  const lwScale = Math.max(0.5, (m.scale * BASE) / 600);
   const all = draft ? [...strokes, draft] : strokes;
   for (const s of all) {
     if (!s || !Array.isArray(s.pts) || s.pts.length < 2) continue;
+    const legacy = isLegacyStroke(s);
     ctx.strokeStyle = s.color || "#3b82f6";
-    ctx.lineWidth = s.width || 2.5;
+    ctx.lineWidth = Math.max(1.25, (s.width || 2.5) * lwScale);
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.beginPath();
-    ctx.moveTo(s.pts[0][0] * r.width, s.pts[0][1] * r.height);
-    for (let i = 1; i < s.pts.length; i++) ctx.lineTo(s.pts[i][0] * r.width, s.pts[i][1] * r.height);
+    const p0 = toScreen(s.pts[0], m, legacy);
+    ctx.moveTo(p0[0], p0[1]);
+    for (let i = 1; i < s.pts.length; i++) {
+      const pi = toScreen(s.pts[i], m, legacy);
+      ctx.lineTo(pi[0], pi[1]);
+    }
     ctx.stroke();
   }
 }
-function norm(e) {
-  const r = cv.getBoundingClientRect();
-  return [+(Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)))).toFixed(4), +(Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)))).toFixed(4)];
-}
 cv.onpointerdown = (e) => {
   cv.setPointerCapture(e.pointerId);
-  draft = { color, width: 2.5, pts: [norm(e)] };
+  draft = { color, width: 2.5, space: "iso", pts: [toBoard(e)] };
   draw();
 };
 cv.onpointermove = (e) => {
   if (!draft) return;
-  draft.pts.push(norm(e));
+  draft.pts.push(toBoard(e));
   draw();
 };
 const finish = () => {
@@ -496,8 +531,10 @@ window.pine?.state.watch((st) => {
   strokes = Array.isArray(st?.strokes) ? st.strokes : [];
   draw();
 });
+if (typeof ResizeObserver === "function") new ResizeObserver(resize).observe(stage);
 window.addEventListener("resize", resize);
 resize();
+})();
 </script>
 </body>
 </html>`;

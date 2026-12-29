@@ -106,7 +106,7 @@ import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as
 import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
 import { type Quota, Quotas } from "./quota.ts";
 import { Type } from "typebox";
-import type { AskedQuestion, AttachmentRef, ContextUse, CostUse, ImageRef, PineEvent, PublishOptions, ReplyTarget, RestoredAttachment, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
+import type { AskedQuestion, AttachmentRef, CanvasTargetRef, ContextUse, CostUse, ImageRef, PineEvent, PublishOptions, ReplyTarget, RestoredAttachment, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
 import { AUTO_SESSION, callTiming, cleanName, conversationTitle, errText, expandHome, type Logger, hashedKey, onPath, programName, safeName, since, sleep, speedOf, speedText, stripPromptSuffixes, truncate } from "./util.ts";
 
 const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
@@ -822,7 +822,7 @@ export interface SubmitOptions {
 	references?: SentReference[];
 	designChips?: SentDesignChip[];
 	/** Shared-room conversation whose Canvas this delegated room-agent turn operates on. */
-	canvasTarget?: { agent: string; session: string };
+	canvasTarget?: CanvasTargetRef;
 	/**
 	 * What a UI shows of the message, where `prompt` holds words of pine's for the agent: the owner's
 	 * own words in the first message of a goal or a swarm, and of a note of pine's (`notify`) what it
@@ -6474,7 +6474,7 @@ export class AgentManager {
 		const roomSess = sessionKey(`room-${shareId}`);
 		let gone = 0;
 		for (const agent of Object.values(this.cfg.agents)) {
-			const targets = [roomSess, `share-${shareId}-${agent.id}~u`];
+			const targets = [roomSess, `${roomSess}~safe`, `${roomSess}~manual`, `share-${shareId}-${agent.id}~u`];
 			for (const sess of targets) {
 				try {
 					if ((await this.removeSession(agent.id, sess)).removed) gone++;
@@ -6502,8 +6502,9 @@ export class AgentManager {
 
 	/** Whether an internal live-room backing session still belongs to an active remote share or host grant. */
 	private isInternalRoomSessionActive(agentId: string, session: string): boolean {
-		if (session.startsWith("room-live-")) {
-			const shareId = session.slice("room-".length);
+		const base = session.replace(/~[^~]+$/, "");
+		if (base.startsWith("room-live-")) {
+			const shareId = base.slice("room-".length);
 			return Boolean(this.remoteShares?.hasShare(shareId));
 		}
 		if (isGuestShareSession(session)) {
@@ -9618,12 +9619,25 @@ export class AgentManager {
 		return out;
 	}
 
-	/** Bounded, redacted excerpt of recent shared-room messages passed as untrusted context to sandboxed room replies (tail-preserved so newest turns are never dropped). */
+	/** Bounded, redacted excerpt of recent shared-room messages (plus active Canvas state) passed as untrusted context to sandboxed room replies (tail-preserved so newest turns are never dropped). */
 	roomContextForGuest(agentId: string, session: string): string {
 		const raw = this.recentTranscriptForInvited(agentId, session, 0);
-		if (!raw) return "";
-		const redacted = this.bus.redact ? this.bus.redact(raw) : raw;
-		return tailText(redacted, 4000);
+		const cState = this.canvas.sessionState(agentId, session);
+		let canvasSummary = "";
+		if (cState.items.length) {
+			const activeId = cState.activeId ?? cState.items[0]?.id;
+			const doc = activeId ? this.canvas.get(agentId, session, activeId) : undefined;
+			const listLine = cState.items.map((i) => `${i.id} ("${i.title}", v${i.version}, rev ${i.rev}${i.id === activeId ? ", active" : ""})`).join("; ");
+			const statePreview = doc ? truncate(JSON.stringify(doc.state), 1100) : "";
+			canvasSummary = `[Active Canvas playground: ${listLine}${statePreview ? `\nActive "${doc!.id}" state: ${statePreview}` : ""}]`;
+		}
+		if (!raw && !canvasSummary) return "";
+		const redactedTranscript = raw ? (this.bus.redact ? this.bus.redact(raw) : raw) : "";
+		const redactedCanvas = canvasSummary ? (this.bus.redact ? this.bus.redact(canvasSummary) : canvasSummary) : "";
+		if (!redactedCanvas) return tailText(redactedTranscript, 4000);
+		const budget = Math.max(800, 4000 - redactedCanvas.length - 2);
+		const clippedTranscript = redactedTranscript ? tailText(redactedTranscript, budget) : "";
+		return clippedTranscript ? `${clippedTranscript}\n\n${redactedCanvas}` : redactedCanvas;
 	}
 
 	/** Collect up to `maxImages` recent safe raster image refs from `extraRefs` + the last 6 turns of `(agentId, session)` (oldest to newest). */
@@ -9969,6 +9983,7 @@ export class AgentManager {
 							trust: "owner",
 							...(roomLevel ? { level: roomLevel } : {}),
 							priority: 10,
+							canvasTarget: { agent, session: sessionKey(session) },
 							...(ctxImages.length ? { contextImages: ctxImages } : {}),
 							label: truncate(`Room ${roomTitle}: ${cleanText}`, 80),
 						});
@@ -10228,6 +10243,7 @@ export class AgentManager {
 			level: "safe",
 			priority: opts.ambient ? 5 : 10,
 			ambient: opts.ambient,
+			canvasTarget: { kind: "remote", shareId: opts.shareId },
 			...(opts.images?.length ? { contextImages: opts.images } : {}),
 			label: truncate(`Room ${opts.hostName}: ${opts.text}`, 80),
 		});
@@ -11867,10 +11883,19 @@ export class AgentManager {
 	/** Resolve which conversation's Canvas (local or remote shared room) an agent turn operates on. */
 	canvasTargetOf(agentId: string, session: string, task?: Task): { kind: "local"; agent: string; session: string } | { kind: "remote"; shareId: string } {
 		const mapped = task?.meta?.canvasTarget;
-		if (mapped?.agent && mapped.session && this.cfg.agents[mapped.agent]) {
-			return { kind: "local", agent: mapped.agent, session: sessionKey(mapped.session) };
+		if (mapped) {
+			if (mapped.kind === "remote") {
+				if (mapped.shareId && this.remoteShares?.hasShare(mapped.shareId)) {
+					return { kind: "remote", shareId: mapped.shareId };
+				}
+			} else if (mapped.agent && mapped.session && this.cfg.agents[mapped.agent]) {
+				return { kind: "local", agent: mapped.agent, session: sessionKey(mapped.session) };
+			}
 		}
-		const clean = sessionKey(session);
+		// Strip level/trust suffixes (`~safe`, `~manual`, `~u`) before matching `room-<shareId>` so
+		// safe-capped guest room sessions (`room-live-<id>~safe`) still target the host room's Canvas.
+		const base = session.replace(/~[^~]+$/, "");
+		const clean = sessionKey(base);
 		if (clean.startsWith("room-live-") || clean.startsWith("room-")) {
 			const shareId = clean.slice("room-".length);
 			if (shareId && this.remoteShares?.hasShare(shareId)) {
@@ -13333,6 +13358,12 @@ export class AgentManager {
 				const viewers = cState.activeId ? this.canvas.listCursors(cTarget.agent, cTarget.session, { surface: "canvas", targetId: cState.activeId }).length : 0;
 				const canvasNote = formatCanvasNote(cState, { activeErrors: activeDoc?.errors, activeViewers: viewers });
 				if (canvasNote) lines.push(canvasNote);
+			} else if (cTarget.kind === "remote") {
+				const cState = this.remoteShares?.get(cTarget.shareId)?.snapshot?.canvas;
+				if (cState) {
+					const canvasNote = formatCanvasNote(cState);
+					if (canvasNote) lines.push(canvasNote);
+				}
 			}
 		}
 		// Where the owner reads the answer decides what a code block is there: in the Pine app a shell block runs with a press.

@@ -1346,6 +1346,45 @@ function installCanvasHooksOnce() {
 		},
 		{ passive: true },
 	);
+
+	// The canvas iframe intentionally stays `sandbox="allow-scripts"` (no `allow-forms`, `form-action 'none'`),
+	// which causes browsers to suppress native `<form>` submit events silently. Bridge submit-button clicks and
+	// Enter presses in form inputs into a JS `submit` event so `<form onsubmit>` handlers work while real form
+	// navigation remains impossible.
+	const dispatchFormSubmit = (form: HTMLFormElement, submitter: HTMLElement | null) => {
+		const skipValid = form.noValidate || (submitter as HTMLButtonElement | HTMLInputElement | null)?.formNoValidate === true;
+		if (!skipValid && typeof form.checkValidity === "function" && !form.checkValidity()) {
+			form.reportValidity?.();
+			return;
+		}
+		const subEv =
+			typeof SubmitEvent === "function"
+				? new SubmitEvent("submit", { bubbles: true, cancelable: true, ...(submitter ? { submitter } : {}) })
+				: new Event("submit", { bubbles: true, cancelable: true });
+		form.dispatchEvent(subEv);
+	};
+	document.addEventListener("click", (ev) => {
+		if (!canvasMode || ev.defaultPrevented) return;
+		const target = ev.target as Element | null;
+		const btn = target?.closest?.("button, input[type='submit'], input[type='image']") as HTMLButtonElement | HTMLInputElement | null;
+		if (!btn || btn.disabled) return;
+		if (btn.tagName === "BUTTON" && btn.type !== "submit") return;
+		const form = btn.form ?? btn.closest("form");
+		if (!form) return;
+		ev.preventDefault();
+		dispatchFormSubmit(form, btn);
+	});
+	document.addEventListener("keydown", (ev) => {
+		if (!canvasMode || ev.defaultPrevented || ev.key !== "Enter" || ev.isComposing || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+		const el = ev.target as HTMLInputElement | null;
+		if (!el || el.tagName !== "INPUT") return;
+		if (/^(?:button|submit|reset|image|checkbox|radio|file|color|range)$/i.test(el.type || "")) return;
+		const form = el.form ?? el.closest("form");
+		if (!form) return;
+		ev.preventDefault();
+		const submitter = form.querySelector<HTMLElement>("button:not([type]):not(:disabled), button[type='submit']:not(:disabled), input[type='submit']:not(:disabled)");
+		dispatchFormSubmit(form, submitter);
+	});
 }
 
 function installWindowPine() {

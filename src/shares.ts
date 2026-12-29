@@ -2116,7 +2116,7 @@ export class ShareManager {
 							label: typeof p.label === "string" ? p.label : undefined,
 							...(data !== undefined ? { data } : {}),
 						},
-						current.id,
+						brought ? undefined : current.id,
 					);
 				} catch {}
 				return;
