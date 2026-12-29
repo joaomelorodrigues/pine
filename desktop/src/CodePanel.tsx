@@ -22,6 +22,7 @@ import { Printed } from "@/components/printed";
 import { SHEET_CLOSE, SideSheet } from "@/components/side-sheet";
 import { agentBasePath, api, type Change, type GitBrief, type GitPrBrief, media, mediaSrcSet } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
+import { Pinned } from "./Pinned.tsx";
 import { hasParticipantsForTab, participantsCountForTab, ParticipantsPanel } from "@/components/participants-panel";
 import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
@@ -1475,13 +1476,13 @@ const RANGE_LABELS: Record<ChangesRange, string> = { base: "Since base", changes
 
 /** What of the panel a conversation has: another machine's agent has no canvas, commands or boards here. */
 const viewOf = (tab: Tab): CodeView =>
-	(tab.kind === "peer-chat" && ["design", "running", "board"].includes(store.codeView)) || (store.codeView === "agent" && store.agentOnItsPage(tab)) ? "files" : store.codeView;
+	(tab.kind === "peer-chat" && ["design", "running", "board", "pinned"].includes(store.codeView)) || (store.codeView === "agent" && store.agentOnItsPage(tab)) ? "files" : store.codeView;
 
 /**
  * The panel's tabs, in its own bar or, with `bar`, as the tabs of the group it is alone in (App's GroupBar).
  *
  * What is always there first, in the order it is used: the folder (Changes, Files), the owner's Terminal, the
- * agent's Browser and Design canvas, then the Agent. After them the two that are there only while they hold
+ * agent's Browser and Design canvas, then the Agent and its Pinned messages. After them the two that are there only while they hold
  * something, with their number, so that the others never move. In a narrow panel the row scrolls sideways, and
  * fades where it is cut. The padding is the room for the line under the tab in front, which stock draws below the
  * list.
@@ -1494,6 +1495,7 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 	const strip = useFileTabStrip(view, true);
 	const remoteHost = store.remote ?? (isPeer ? tab.peerName : undefined);
 	const changed = changedCount(tab);
+	const pins = store.pinsOf(tab.agent).length;
 	// The tasks of its boards that are not settled yet: what the tab's number says.
 	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
 	return (
@@ -1518,6 +1520,13 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 					</TabsTrigger>
 				)}
 				{store.agentOnItsPage(tab) ? null : <TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>}
+				{/* The agent's, whichever of its conversations is in front. */}
+				{isPeer ? null : (
+					<TabsTrigger value="pinned" data-view="pinned" data-count={pins || undefined}>
+						Pinned
+						{pins ? <Badge variant="secondary">{pins}</Badge> : null}
+					</TabsTrigger>
+				)}
 				{/* Only while a command of the conversation's is still running, or the owner asked for the tab. */}
 				{!isPeer && (tab.programs.length || view === "running") ? (
 					<TabsTrigger value="running" data-view="running" data-count={tab.programs.length}>
@@ -1587,6 +1596,8 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 		>
 			{view === "agent" ? (
 				<AgentView tab={tab} />
+			) : view === "pinned" ? (
+				<Pinned key={tab.agent} agent={tab.agent} />
 			) : view === "participants" ? (
 				<ParticipantsPanel tab={tab} />
 			) : range ? (

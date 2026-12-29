@@ -63,7 +63,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | Endpoint | Purpose |
 |---|---|
 | `GET /agents/<id>/sessions` | Conversation list: `session`, `name?`, task count, last use, `pinned`, `zone?`, `archived?`, `tab`, `folder`, `model`/`thinking`/`mode` overrides, removal date, `branch`, `worktree` |
-| `GET /agents/<id>/open?session=` | Combined snapshot for opening a conversation in a UI (history, state, overrides, folder, worktree, bookmarks, reactions, design, etc.) |
+| `GET /agents/<id>/open?session=` | Combined snapshot for opening a conversation in a UI (history, state, overrides, folder, worktree, reactions, design, etc.) |
 | `GET /agents/<id>/live?session=` | In-flight live events for an active turn in that conversation |
 | `POST /agents/<id>/pin` | `{ session, pinned? }`: pin (`pinned !== false`) or unpin (pinning removes from any custom zone or Archive) |
 | `GET /zones` | Cross-agent sidebar zones, unified order, and archived timestamps: `{ zones: [{ id, name, icon?, onlyHere, members }], pinnedAt, order, archived }` |
@@ -84,8 +84,8 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `POST /agents/<id>/btw/cancel` | `{ id }`: cancel an in-flight `/btw` side question (`{ cancelled }`) |
 | `GET /agents/<id>/swarm?session=` | `{ swarm }` (`objective`, `status`: `active\|waiting\|done\|paused\|limit`, round, `checking`, note) |
 | `POST /agents/<id>/swarm` | `{ session?, objective }` to start, or `{ session?, action: "pause" \| "resume" \| "clear" }` |
-| `GET /agents/<id>/bookmarks?session=` | Conversation bookmarks (≤ 200 items, `text` ≤ 10,000 chars) |
-| `POST /agents/<id>/bookmarks` | `{ session, action: "add", text, source, start, end }` or `{ session, action: "remove", id }` |
+| `GET /agents/<id>/pinned-messages` | The messages the owner pinned, kept with the agent: `[{ task, part, text, at, pinned, session? }]` (≤ 500, `text` ≤ 100,000 chars). No `session`: the message is gone from its conversation |
+| `POST /agents/<id>/pinned-messages` | `{ session, task, part: "prompt" \| "answer", text }` to pin, or `{ task, part, pinned: false }` to unpin |
 | `GET /agents/<id>/reactions?session=` | The owner's reactions: `[{ task, part, emoji, told? }]` (≤ 500) |
 | `POST /agents/<id>/reactions` | `{ session, task, part: "prompt" \| "answer", emoji }`: one emoji per message, `null` takes it off. Starts no turn; the agent is told in the note of its next one |
 | `GET /ui/tabs`, `POST /ui/tabs` | Get or save terminal UI tabs (`{ tabs, active, code?, notify? }`, ≤ 50 tabs) |

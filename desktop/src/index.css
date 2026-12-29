@@ -358,9 +358,6 @@ html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
 		background-color: var(--find-match);
 		color: var(--find-match-ink);
 	}
-	::highlight(pine-bookmark) {
-		background-color: color-mix(in oklab, var(--primary) 30%, transparent);
-	}
 	::highlight(pine-find-at) {
 		background-color: var(--find-current);
 		color: var(--find-current-ink);

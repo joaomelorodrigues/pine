@@ -579,8 +579,8 @@ export class HttpServer {
 						if (sub === "swarm") return send(200, { swarm: this.manager.swarms.get(needAgent(), session) });
 						if (sub === "worktree") return send(200, { worktree: (await this.manager.worktreeStatus(needAgent(), session)) ?? null });
 						if (sub === "nudge") return send(200, { nudge: this.manager.worktreeNudgeOf(needAgent(), session) });
-						if (sub === "bookmarks") return send(200, this.manager.bookmarksOf(needAgent(), session));
 						if (sub === "reactions") return send(200, this.manager.reactionsOf(needAgent(), session));
+						if (sub === "pinned-messages") return send(200, this.manager.pinnedMessages(needAgent()));
 						if (sub === "design") return send(200, this.manager.designOf(needAgent(), session));
 						if (sub === "folders") return send(200, this.manager.folders(needAgent(), q.get("in") || undefined));
 						if (sub === "export") return send(200, await inspectAgentExport(this.cfg, needAgent()));
@@ -1743,19 +1743,15 @@ export class HttpServer {
 					throw new HttpError(400, errText(e));
 				}
 			}
-			if (parts[0] === "agents" && parts[2] === "bookmarks" && parts.length === 3) {
+			if (parts[0] === "agents" && parts[2] === "pinned-messages" && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				if (body.pinned === false) return send(200, { removed: this.manager.unpinMessage(parts[1], body.task, body.part) });
 				if (typeof body.session !== "string" || !body.session) throw new HttpError(400, "session: the conversation's name");
 				try {
-					if (body.action === "add") return send(200, this.manager.addBookmark(parts[1], body.session, body));
-					if (body.action === "remove") {
-						if (typeof body.id !== "string" || !body.id) throw new HttpError(400, "id: the bookmark's id");
-						return send(200, { removed: this.manager.removeBookmark(parts[1], body.session, body.id) });
-					}
+					return send(200, this.manager.pinMessage(parts[1], body.session, body.task, body.part, body.text));
 				} catch (e) {
-					throw e instanceof HttpError ? e : new HttpError(400, errText(e));
+					throw new HttpError(400, errText(e));
 				}
-				throw new HttpError(400, 'action: "add" or "remove"');
 			}
 			if (parts[0] === "agents" && ["remove", "rename", "pin", "move"].includes(parts[2]) && parts.length === 3) {
 				const peerPin = parts[2] === "pin" && /^[^:@~\s]+@[^:@~\s]+$/.test(parts[1]);

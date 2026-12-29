@@ -8,7 +8,7 @@ import type { SentReference } from "../../src/references.ts";
 import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInfo, ShareRole } from "../../src/live-links.ts";
 import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
-import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
+import type { PinnedMessage } from "../../src/pins.ts";
 import type { Reaction } from "../../src/reactions.ts";
 import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
 
@@ -1476,7 +1476,6 @@ export interface OpenConversation {
 	worktree: WorktreeInfo | null;
 	goal?: GoalInfo;
 	swarm?: SwarmInfo;
-	bookmarks: Bookmark[];
 	/** Absent from an older pine. */
 	reactions?: Reaction[];
 	todos: Todo[];
@@ -1510,19 +1509,20 @@ export const api = {
 		})),
 	archiveSessions: (items: Array<{ agent: string; session: string }>, archived: boolean) =>
 		post<{ archived: Record<string, number>; zones: Zone[] }>("/zones", { action: "archive", items, archived }),
-	bookmarks: async (agent: string, session: string): Promise<Bookmark[]> => {
+	/** None from an older pine, which has no such route. */
+	reactions: (agent: string, session: string): Promise<Reaction[]> => get<Reaction[]>(`${a(agent)}/reactions${s(session)}`).catch(() => []),
+	react: (agent: string, session: string, task: number, part: Reaction["part"], emoji: string | null) => post<Reaction[]>(`${a(agent)}/reactions`, { session, task, part, emoji }),
+	/** None from an older pine, which has no such route. */
+	pinnedMessages: async (agent: string): Promise<PinnedMessage[]> => {
 		try {
-			return await get<Bookmark[]>(`${a(agent)}/bookmarks${s(session)}`);
+			return await get<PinnedMessage[]>(`${a(agent)}/pinned-messages`);
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 404) return [];
 			throw e;
 		}
 	},
-	/** None from an older pine, which has no such route. */
-	reactions: (agent: string, session: string): Promise<Reaction[]> => get<Reaction[]>(`${a(agent)}/reactions${s(session)}`).catch(() => []),
-	react: (agent: string, session: string, task: number, part: Reaction["part"], emoji: string | null) => post<Reaction[]>(`${a(agent)}/reactions`, { session, task, part, emoji }),
-	addBookmark: (agent: string, session: string, mark: NewBookmark) => post<Bookmark>(`${a(agent)}/bookmarks`, { session, action: "add", ...mark }),
-	removeBookmark: (agent: string, session: string, id: string) => post<{ removed: boolean }>(`${a(agent)}/bookmarks`, { session, action: "remove", id }),
+	pinMessage: (agent: string, session: string, task: number, part: PinnedMessage["part"], text: string) => post<PinnedMessage>(`${a(agent)}/pinned-messages`, { session, task, part, text }),
+	unpinMessage: (agent: string, task: number, part: PinnedMessage["part"]) => post<{ removed: boolean }>(`${a(agent)}/pinned-messages`, { task, part, pinned: false }),
 	/** Hands a conversation to another agent: a copy for that agent, and the original removed. Not an agent's own one. */
 	moveSession: (agent: string, session: string, to: string) => post<{ agent: string; session: string; tasks: number; outside?: string; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/move`, { session, to }),
 	closeSession: (agent: string, session: string) => post<{ unsubscribed: string[] }>(`${a(agent)}/close`, { session }),

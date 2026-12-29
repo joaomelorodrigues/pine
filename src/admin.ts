@@ -702,8 +702,8 @@ export function checkAgentId(cfg: PineConfig, id: string, from?: string): void {
 	if (fs.existsSync(path.join(cfg.home, "sandbox", id))) throw new Error(`the folder sandbox/${id} exists already`);
 }
 
-/** The prefixes of what pine stores per conversation as "<prefix>:<agent>:<conversation>". */
-const BY_CONVERSATION = ["taint", "keep", "allowed", "folder", "worktree", "nudge", "nudge-dismiss", "todos", "todos-at", "design", "turns", "undone", "prefix", "note", "timedOut", "branch", "visited", "goal", "swarm", "bookmarks", "reactions", "title", "name", "model", "thinking", "mode", "chrome", "refgrant"];
+/** The prefixes of what pine stores per conversation as "<prefix>:<agent>:<conversation>", and of pinned messages, which are the agent's. */
+const BY_CONVERSATION = ["taint", "keep", "allowed", "folder", "worktree", "nudge", "nudge-dismiss", "todos", "todos-at", "design", "turns", "undone", "prefix", "note", "timedOut", "branch", "visited", "goal", "swarm", "reactions", "title", "name", "model", "thinking", "mode", "chrome", "refgrant", "pinned-messages"];
 const AGENT_KEYS = [introducedKey, (id: string) => `verdict:${id}`, (id: string) => `background:${id}`, (id: string) => `background-picture:${id}`];
 
 /** The offline CLI has no live slot book. Apply the same eviction rules to the saved one. */

@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { BookmarkIcon, QuoteIcon, ReplyIcon } from "lucide-react";
+import { QuoteIcon, ReplyIcon } from "lucide-react";
 import { useRef } from "react";
 import { fn, within } from "storybook/test";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -18,7 +18,6 @@ export const SelectionToolbar: Story = {
 		<Bar {...args}>
 			<SelectionToolbarButton icon={QuoteIcon} label="Quote" onClick={fn()} />
 			<SelectionToolbarButton icon={ReplyIcon} label="Reply" hint="Quote the selected text and reply to it" onClick={fn()} />
-			<SelectionToolbarButton icon={BookmarkIcon} label="Bookmark" onClick={fn()} />
 		</Bar>
 	),
 };
@@ -28,19 +27,17 @@ export const WhileStreaming: Story = {
 		<Bar {...args}>
 			<SelectionToolbarButton icon={QuoteIcon} label="Quote" onClick={fn()} />
 			<SelectionToolbarButton icon={ReplyIcon} label="Reply" hint="Quote the selected text and reply to it" onClick={fn()} />
-			<SelectionToolbarButton icon={BookmarkIcon} label="Bookmark" hint="Bookmark it once the answer is done" disabled onClick={fn()} />
 		</Bar>
 	),
 };
 
-function Selecting({ docked, onQuote, onReply, onBookmark }: { docked?: boolean; onQuote: (text: string) => void; onReply: (text: string) => void; onBookmark: (text: string) => void }) {
+function Selecting({ docked, onQuote, onReply }: { docked?: boolean; onQuote: (text: string) => void; onReply: (text: string) => void }) {
 	const root = useRef<HTMLDivElement>(null);
 	const [selected, unselect] = useTextSelection(root, { keepOnScroll: docked });
 	const actions = selected ? (
 		<>
 			<SelectionToolbarButton icon={QuoteIcon} label="Quote" onClick={() => (onQuote(selected.text), window.getSelection()?.removeAllRanges(), unselect())} />
 			<SelectionToolbarButton icon={ReplyIcon} label="Reply" hint="Quote the selected text and reply to it" onClick={() => (onReply(selected.text), window.getSelection()?.removeAllRanges(), unselect())} />
-			<SelectionToolbarButton icon={BookmarkIcon} label="Bookmark" onClick={() => (onBookmark(selected.text), window.getSelection()?.removeAllRanges(), unselect())} />
 		</>
 	) : null;
 	return (
@@ -69,7 +66,6 @@ export const DockedAboveComposer: Story = {
 			<Bar docked>
 				<SelectionToolbarButton icon={QuoteIcon} label="Quote" onClick={fn()} />
 				<SelectionToolbarButton icon={ReplyIcon} label="Reply" hint="Quote the selected text and reply to it" onClick={fn()} />
-				<SelectionToolbarButton icon={BookmarkIcon} label="Bookmark" onClick={fn()} />
 			</Bar>
 			<div className="rounded-lg border border-input px-3 py-2 text-xs text-muted-foreground">Ask anything…</div>
 		</div>
@@ -82,7 +78,6 @@ export const DockedWhileStreaming: Story = {
 			<Bar docked>
 				<SelectionToolbarButton icon={QuoteIcon} label="Quote" onClick={fn()} />
 				<SelectionToolbarButton icon={ReplyIcon} label="Reply" hint="Quote the selected text and reply to it" onClick={fn()} />
-				<SelectionToolbarButton icon={BookmarkIcon} label="Bookmark" hint="Bookmark it once the answer is done" disabled onClick={fn()} />
 			</Bar>
 			<div className="rounded-lg border border-input px-3 py-2 text-xs text-muted-foreground">Ask anything…</div>
 		</div>
@@ -90,7 +85,7 @@ export const DockedWhileStreaming: Story = {
 };
 
 export const OverSelectedText: Story = {
-	render: () => <Selecting onQuote={fn()} onReply={fn()} onBookmark={fn()} />,
+	render: () => <Selecting onQuote={fn()} onReply={fn()} />,
 	// Selected as a person does, with the mouse: pressed, dragged and let go over the words.
 	play: async ({ canvas, userEvent }) => {
 		const answer = canvas.getByTestId("answer");
@@ -100,7 +95,7 @@ export const OverSelectedText: Story = {
 };
 
 export const DockedOverSelectedText: Story = {
-	render: () => <Selecting docked onQuote={fn()} onReply={fn()} onBookmark={fn()} />,
+	render: () => <Selecting docked onQuote={fn()} onReply={fn()} />,
 	play: async ({ canvas, userEvent }) => {
 		const answer = canvas.getByTestId("answer");
 		await userEvent.pointer([{ keys: "[MouseLeft>]", target: answer, offset: 4 }, { offset: 36 }, { keys: "[/MouseLeft]" }]);

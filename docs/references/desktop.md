@@ -168,7 +168,7 @@ for you across connected machines.
 ### Header, scrolling, and transcript
 
 - **Header line**: Only where it has something to say: a branch's path (`parent › title`), steps, live
-  sharing, or bookmarks. Where a conversation works (folder, branch, and worktree actions) is in the
+  sharing, or pins. Where a conversation works (folder, branch, and worktree actions) is in the
   footer bar below the composer.
 - **Context & subscription usage**: Hover the context percentage under the composer, beside the
   mode, for tokens, cost, cache share, speed, and (on Claude Pro/Max or ChatGPT sign-ins) 5-hour and
@@ -177,7 +177,7 @@ for you across connected machines.
 - **GitHub PR and CI state**: the preview card of a conversation and the Changes view name its branch,
   pull request (`#number`, open, merged, closed or draft), CI state and branch stack.
 - **Messages**: Both sides are in bubbles, yours in the agent's color where it has one and else in the
-  theme's brand color. **Reply**, **React** and a `…` menu (copy, quote, read aloud, branch, **Undo from
+  theme's brand color. **Reply**, **React** and a `…` menu (pin, copy, quote, read aloud, branch, **Undo from
   here…**) stand beside each message. The last is [`/undo`](coding.md) to that message: everything after
   it goes too, with its file changes, and `/redo` brings it back until you send another message. A
   reaction is one emoji on a message, yours or the agent's; the agent learns of it with your next message.
@@ -201,9 +201,11 @@ for you across connected machines.
 - **Inline compaction summaries**: Compaction boundaries show live progress while shortening, then
   collapse to **Conversation summarised** with before/after token counts; click to load and render
   the Markdown summary inline.
-- **Quotes & bookmarks**: Select text in an answer for **Quote** (adds badge above composer; click
-  to jump), **Reply** (inline per-quote reply), or **Bookmark** (private saved list; survives
-  renames and carries to branches).
+- **Quotes**: Select text in an answer for **Quote** (adds badge above composer; click to jump) or
+  **Reply** (inline per-quote reply).
+- **Pinned messages**: **Pin** in a message's `…` menu keeps it, yours or the agent's, in the panel's **Pinned**
+  tab, which has the pinned messages of all the agent's chats. A pin keeps the text and belongs to the agent: it
+  stays when the chat is reset or deleted and goes when the agent is deleted. Files and pictures are not kept with it. Agents are not told of pins.
 - **Mentioning automations**: `@` also lists schedules, sources and routes under the agent they belong to, last in
   the list. Picking one writes its kind, name and agent: `@schedule:morning@books` is the schedule `morning` of the
   agent `books`, and without an agent it is for all agents. The main agent's chat lists those of every agent, any

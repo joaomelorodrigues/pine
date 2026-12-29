@@ -975,7 +975,6 @@ test("agent detail?brief=1 skips counting workspace files and /open batches conv
 		assert.equal(open.body.worktree, null);
 		assert.equal(open.body.goal, undefined);
 		assert.equal(open.body.swarm, undefined);
-		assert.deepEqual(open.body.bookmarks, []);
 		assert.deepEqual(open.body.todos, []);
 		assert.deepEqual(open.body.programs, []);
 		assert.deepEqual(open.body.boards, []);

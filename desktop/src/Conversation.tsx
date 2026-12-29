@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { EllipsisIcon, SmilePlusIcon, ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, PinIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
+import { EllipsisIcon, SmilePlusIcon, ArrowUpRightIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, PinIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
 import { type ComponentProps, type CSSProperties, Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { ReadAloudInlineBars } from "@/components/read-aloud-control";
@@ -54,7 +54,6 @@ import { ConversationChip } from "@/components/conversation-chip";
 import { DesignChip, designTouchChipProps, sentDesignChipProps } from "@/components/design-chip";
 import { DesignPreviewSlot, isDesignFrameTouch, selectLatestDesignPreview } from "@/components/design-preview";
 import { QuoteChip } from "@/components/quote-chip";
-import { BookmarkList } from "@/components/bookmark-list";
 import { ConversationShareControl } from "@/components/share-popover";
 import { StepsCapsule } from "@/components/steps-capsule";
 import { shouldShowStickyUserTurn, type StickyUserStatus, StickyUserTurn } from "@/components/sticky-user-turn";
@@ -74,7 +73,7 @@ import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, SharedMedi
 import { useTick } from "./use-load.ts";
 import { resolveSilentEventGroups, type SilentEventGroup, silentGroupTimeSpan, silentGroupToolSummary } from "./silent-event-groups.ts";
 import { runs, type ToolCallsMode, transcriptItems, workShown } from "./work-runs.ts";
-import { type Bookmark, COMPUTER_USE_TOOL, type DesignTouch, isPick, type Item, mediaKind, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
+import { COMPUTER_USE_TOOL, type DesignTouch, isPick, type Item, mediaKind, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { isBubbleReadGlobally, readAloud, supportsSpeech } from "./read-aloud.ts";
 import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
@@ -531,7 +530,7 @@ function OwnerTurnDetails({
 	text?: string;
 	/** Beside the bubble (`MessageTools`). */
 	tools?: ReactNode;
-	/** On the bubble (`ReactionMark`), when there is one. */
+	/** On the bubble (`MessageMarks`), when there is one. */
 	mark?: ReactNode;
 	files?: string[];
 	images?: OwnerImage[];
@@ -693,7 +692,7 @@ function MessageTime({ at, className }: { at?: number; className?: string }) {
 }
 
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
-export function OwnerTurn({ at, text, tools, mark, from, files, images, references, onOpenReference, designChips, onOpenDesignChip, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { /** When it was sent: under the bubble, where the owner wants it on every message. */ at?: number; text?: string; /** Beside the bubble (`MessageTools`). */ tools?: ReactNode; /** On the bubble (`ReactionMark`). */ mark?: ReactNode; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; designChips?: SentDesignChip[]; onOpenDesignChip?: (chip: SentDesignChip) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
+export function OwnerTurn({ at, text, tools, mark, from, files, images, references, onOpenReference, designChips, onOpenDesignChip, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { /** When it was sent: under the bubble, where the owner wants it on every message. */ at?: number; text?: string; /** Beside the bubble (`MessageTools`). */ tools?: ReactNode; /** On the bubble (`MessageMarks`). */ mark?: ReactNode; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; designChips?: SentDesignChip[]; onOpenDesignChip?: (chip: SentDesignChip) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
 	const time = useMessageTimes() && at ? <When at={at} /> : null;
 	if (skeleton)
 		return (
@@ -839,13 +838,18 @@ function ReactButton({ tab, task, part }: { tab: Tab; task: number; part: "promp
 	);
 }
 
-/** The reaction on a bubble's lower edge; a click takes it off. */
-function ReactionMark({ tab, task, part }: { tab: Tab; task: number; part: "prompt" | "answer" }) {
+/** Whether a message is pinned, listened for as its reaction is. */
+const usePinned = (tab: Tab, task: number, part: "prompt" | "answer"): boolean => useSyncExternalStore(tab.subscribe, () => store.isPinned(tab.agent, task, part));
+
+/** The pin and the reaction on a bubble's lower edge; a click takes either off. */
+function MessageMarks({ tab, task, part }: { tab: Tab; task: number; part: "prompt" | "answer" }) {
 	const on = useReaction(tab, task, part);
-	if (!on) return null;
+	const pinned = usePinned(tab, task, part);
+	if (!on && !pinned) return null;
 	return (
 		<BubbleReactions align={part === "prompt" ? "start" : "end"} className="ring-background">
-			<Button variant="ghost" size="xs" data-slot="reaction" className="h-6 rounded-full px-1.5 text-sm" aria-label={`Your reaction ${on}. Take it off`} onClick={() => void store.react(tab, task, part, on)}>{on}</Button>
+			{pinned ? <Button variant="ghost" size="icon-xs" className="rounded-full" data-slot="pinned" aria-label="Pinned. Unpin the message" onClick={() => void store.unpinMessage(tab.agent, task, part)}><PinIcon /></Button> : null}
+			{on ? <Button variant="ghost" size="xs" data-slot="reaction" className="h-6 rounded-full px-1.5 text-sm" aria-label={`Your reaction ${on}. Take it off`} onClick={() => void store.react(tab, task, part, on)}>{on}</Button> : null}
 		</BubbleReactions>
 	);
 }
@@ -854,7 +858,7 @@ function ReactionMark({ tab, task, part }: { tab: Tab; task: number; part: "prom
  * Beside a bubble: reply, and a menu of the rest. The same on both sides. Shown while the pointer or
  * the focus is on the message, and always on a touch screen. `onUndo` takes the conversation back to before the message.
  */
-function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranch, onUndo, react }: { at?: number; /** The message a reaction goes on; none where there is no agent of this pine to tell. */ react?: { task: number; part: "prompt" | "answer" }; text: string; tab: Tab; bubbleId: string; task?: number; onReply?: () => void; onQuote?: () => void; onBranch?: () => void; onUndo?: () => void }) {
+function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranch, onUndo, react }: { at?: number; /** The message a reaction or a pin goes on; none where there is no agent of this pine to tell. */ react?: { task: number; part: "prompt" | "answer" }; text: string; tab: Tab; bubbleId: string; task?: number; onReply?: () => void; onQuote?: () => void; onBranch?: () => void; onUndo?: () => void }) {
 	const snap = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
 	const more = useRef<HTMLButtonElement>(null);
 	const speaking = snap.speakingSource === "bubble" && snap.speakingBubbleId === bubbleId;
@@ -862,9 +866,11 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 	// A phone has no room for three buttons beside a bubble: reply and react are in the menu there.
 	const phone = useIsMobile();
 	const on = useReaction(tab, react?.task ?? -1, react?.part ?? "answer");
+	const pinned = usePinned(tab, react?.task ?? -1, react?.part ?? "answer");
 	const items: MenuEntry[] = [
 		...(phone && onReply ? [{ id: "reply", label: "Reply" }] : []),
 		...(phone && react ? [{ id: "react", label: "React", items: REACTIONS.map((e) => ({ id: `react:${e}`, label: e, checked: e === on })) }] : []),
+		...(react ? [{ id: "pin", label: pinned ? "Unpin" : "Pin" }] : []),
 		{ id: "copy", label: "Copy" },
 		...(onQuote ? [{ id: "quote", label: "Quote" }] : []),
 		...(supportsSpeech(store.platform) ? [{ id: "speak", label: speaking ? "Stop reading" : "Read aloud", enabled: !reading }] : []),
@@ -875,6 +881,7 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 	const pick = (id: string) => {
 		if (id === "reply") onReply?.();
 		if (id.startsWith("react:") && react) void store.react(tab, react.task, react.part, id.slice("react:".length));
+		if (id === "pin" && react) void (pinned ? store.unpinMessage(tab.agent, react.task, react.part) : store.pinMessage(tab, react.task, react.part, text));
 		if (id === "copy") void navigator.clipboard.writeText(text).then(() => store.flash("Copied the message.", "good"), () => store.flash("Could not copy the message.", "warn"));
 		if (id === "quote") onQuote?.();
 		if (id === "speak") readAloud.toggleBubble(tab, bubbleId, text);
@@ -1525,7 +1532,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 						)}
 					</span>
 				) : undefined;
-			const mark = userTools && task !== undefined ? <ReactionMark tab={tab} task={task} part="prompt" /> : undefined;
+			const mark = userTools && task !== undefined ? <MessageMarks tab={tab} task={task} part="prompt" /> : undefined;
 			return <OwnerTurn at={item.at} text={item.text} tools={userTools} mark={mark} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session, true, true, undefined, false, true)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined || item.roomOnly ? undefined : () => void branchMenu(tab, task)} footer={item.roomOnly ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><UsersIcon className="size-3" />Guests only</span> : steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : receiptNode} actions={userActions} />;
 		}
 		case "guest": {
@@ -1707,7 +1714,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 							<div className="flex w-full min-w-0 gap-1">
 								<Bubble variant="secondary" className={tools ? "max-w-[calc(100%-5.5rem)] max-md:max-w-[calc(100%-2.75rem)] has-data-[slot=bubble-reactions]:mb-3" : "max-w-[92%]"}>
 									<BubbleContent className="rounded-2xl px-3.5 py-2.5">{bodyNode}</BubbleContent>
-									{tools && tab.kind === "chat" ? <ReactionMark tab={tab} task={item.task} part="answer" /> : null}
+									{tools && tab.kind === "chat" ? <MessageMarks tab={tab} task={item.task} part="answer" /> : null}
 								</Bubble>
 								{tools}
 							</div>
@@ -2334,7 +2341,7 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
 
 /**
  * What a conversation is, in one line at its top, as a path from general to specific: what it
- * branched from and which conversation or task it is; plus steps and bookmarks
+ * branched from and which conversation or task it is; plus steps
  * on the right. Whose it is, its tab says; where it works, the composer footer bar says.
  * Beside the list of agents the title bar and the side bar name it: then only a branch has the path, and a line with
  * nothing on it is not there.
@@ -2413,7 +2420,7 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 					</BreadcrumbItem>
 				</BreadcrumbList>
 			</Breadcrumb>}
-			<div data-slot="head-actions" className="flex max-w-2/3 shrink-0 items-center gap-1 @max-xs:[&_[data-slot=bookmarks-button]_[data-slot=badge]]:hidden">
+			<div data-slot="head-actions" className="flex max-w-2/3 shrink-0 items-center gap-1">
 				{stepItems?.length ? <StepsCapsule items={stepItems} live={store.isWorking(tab)} /> : null}
 				{peer ? (
 					<Button variant="ghost" size="xs" className="text-muted-foreground hover:text-foreground" onClick={() => store.openSettings("pair")} title="Manage in Settings > Pair">
@@ -2423,7 +2430,6 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 				) : chat ? (
 					<>
 						<ConversationShareControl agent={tab.agent} session={tab.session} />
-						<BookmarkList bookmarks={tab.bookmarks} onOpen={(b) => store.showBookmark(tab.key, b)} onRemove={(b) => void store.removeBookmark(tab, b.id)} />
 					</>
 				) : null}
 				{/* A conversation has it beside its mode, under the composer; a task has no composer. */}
@@ -2505,7 +2511,7 @@ function QuoteJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | null
 		if (!want || want.key !== tab.key || store.active !== tab) return;
 		store.pendingQuote = undefined;
 		const el = quoteTarget(root.current, want.source);
-		if (!el) return store.flash("The quoted message is no longer in this conversation.", "muted");
+		if (!el) return store.flash("That message is no longer in this conversation.", "muted");
 		const row = typeof want.source === "string" ? undefined : el.closest<HTMLElement>("[data-message-id]");
 		if (row?.dataset.messageId) scrollToMessage(row.dataset.messageId, { align: "center", behavior: "smooth" });
 		else scrollToStart({ behavior: "smooth" });
@@ -2516,87 +2522,6 @@ function QuoteJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | null
 		if (store.pendingQuote?.key !== tab.key) return;
 		const frame = requestAnimationFrame(go);
 		return () => cancelAnimationFrame(frame);
-	}, []);
-	return null;
-}
-
-const squash = (text: string) => text.replace(/\s+/g, "");
-
-function selectionMark(el: HTMLElement, range?: Range, selectedText?: string): { text: string; start: number; end: number } | undefined {
-	const sel = window.getSelection();
-	const active = range ?? (sel?.rangeCount ? sel.getRangeAt(0) : undefined);
-	if (!active) return undefined;
-	if (!el.contains(active.startContainer)) return undefined;
-	const whole = el.contains(active.endContainer);
-	const inside = active.cloneRange();
-	if (!whole) inside.setEnd(el, el.childNodes.length);
-	const before = document.createRange();
-	before.selectNodeContents(el);
-	before.setEnd(inside.startContainer, inside.startOffset);
-	const start = before.toString().length;
-	const end = start + inside.toString().length;
-	const text = (whole ? (selectedText ?? sel?.toString() ?? inside.toString()) : inside.toString()).trim();
-	return end > start && text ? { text, start, end } : undefined;
-}
-
-function bookmarkRange(el: HTMLElement, b: Bookmark): Range | undefined {
-	const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-	const range = new Range();
-	let at = 0;
-	let started = false;
-	for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-		const next = at + node.data.length;
-		if (!started && b.start < next) {
-			range.setStart(node, b.start - at);
-			started = true;
-		}
-		if (started && b.end <= next) {
-			range.setEnd(node, b.end - at);
-			return squash(range.toString()) === squash(b.text) ? range : undefined;
-		}
-		at = next;
-	}
-	return undefined;
-}
-
-function BookmarkJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | null> }) {
-	const { scrollToMessage, scrollToStart, yieldToFree } = useChatScroll();
-	const unmark = useRef<(() => void) | undefined>(undefined);
-	const go = () => {
-		const want = store.pendingBookmark;
-		if (!want || want.key !== tab.key || store.active !== tab) return;
-		store.pendingBookmark = undefined;
-		const { bookmark } = want;
-		const el = quoteTarget(root.current, bookmark.source);
-		if (!el) return store.flash("The bookmarked message is no longer in this conversation.", "muted");
-		const range = bookmarkRange(el, bookmark);
-		const remove = range && highlight("pine-bookmark", [range], 1);
-		if (range && remove) {
-			yieldToFree();
-			const holder = range.startContainer.parentElement;
-			holder?.closest("details:not([open])")?.setAttribute("open", "");
-			holder?.scrollIntoView({ block: "center", behavior: "smooth" });
-			unmark.current?.();
-			const timer = setTimeout(() => unmark.current?.(), 2250);
-			unmark.current = () => {
-				clearTimeout(timer);
-				remove();
-				unmark.current = undefined;
-			};
-			return;
-		}
-		const row = typeof bookmark.source === "string" ? undefined : el.closest<HTMLElement>("[data-message-id]");
-		if (row?.dataset.messageId) scrollToMessage(row.dataset.messageId, { align: "center", behavior: "smooth" });
-		else scrollToStart({ behavior: "smooth" });
-		flash(row ?? el);
-	};
-	useSignal("show-bookmark", go);
-	useEffect(() => {
-		const frame = store.pendingBookmark?.key === tab.key ? requestAnimationFrame(go) : undefined;
-		return () => {
-			if (frame !== undefined) cancelAnimationFrame(frame);
-			unmark.current?.();
-		};
 	}, []);
 	return null;
 }
@@ -2928,26 +2853,12 @@ export function Conversation({ tab }: { tab: Tab }) {
 		unselect();
 	};
 	const streaming = Boolean(source && typeof source !== "string" && source.part === "answer" && tab.items.some((it) => it.t === "answer" && it.task === source.task && it.live));
-	// A turn's questions change form (one line each, in full, split by a steered message) as they are folded
-	// and answered: a bookmark's place in them would not be found again. They are quoted, not bookmarked.
-	// Text that is not in a source (a note of pine's, a line of work) is quoted without a way back, and not bookmarked.
 	const peer = tab.kind === "peer-chat";
 	const chat = tab.kind === "chat" || peer;
-	const bookmarkable = !peer && Boolean(source) && !(source && typeof source !== "string" && source.part === "questions");
-	const bookmark = () => {
-		if (!selected || !source || streaming || !bookmarkable) return;
-		const el = quoteTarget(scroller.current, source);
-		const mark = el ? selectionMark(el, selected.range, selected.text) : undefined;
-		if (!mark) return;
-		void store.addBookmark(tab, { ...mark, source });
-		window.getSelection()?.removeAllRanges();
-		unselect();
-	};
 	const selectionActions = selected && chat ? (
 		<>
 			<SelectionToolbarButton icon={QuoteIcon} label="Quote" data-action="quote" onClick={() => quote(false)} />
 			<SelectionToolbarButton icon={ReplyIcon} label="Reply" data-action="reply" hint="Quote the selected text and reply to it" onClick={() => quote(true)} />
-			{bookmarkable ? <SelectionToolbarButton icon={BookmarkIcon} label="Bookmark" data-action="bookmark" hint={streaming ? "Bookmark it once the answer is done" : undefined} disabled={streaming} onClick={bookmark} /> : null}
 		</>
 	) : null;
 	// Where the conversation goes when the owner sends a message: the agent's `scroll`, "top" when it says
@@ -2972,7 +2883,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 	const initialScroll = useRef<number | undefined>(undefined);
 	if (loaded && initialScroll.current === undefined) initialScroll.current = chat ? store.scrollOf(`chat:${tab.key}`) : 0;
 	const savedScroll = initialScroll.current ?? 0;
-	const hasPendingJump = store.pendingQuote?.key === tab.key || store.pendingBookmark?.key === tab.key || store.pendingFind?.key === tab.key || finding;
+	const hasPendingJump = store.pendingQuote?.key === tab.key || store.pendingFind?.key === tab.key || finding;
 	const setupTab = store.isSetup(tab);
 	const above = store.cardAbove(tab);
 	// What the card above the composer tells the composer (`HostedCard`): one for this view of the conversation.
@@ -2986,7 +2897,6 @@ export function Conversation({ tab }: { tab: Tab }) {
 	const [shownCount, setShownCount] = useState(() => (wantAll || tab.items.length <= 200 ? Infinity : 120));
 	if (wantAll && shownCount !== Infinity) setShownCount(Infinity);
 	useSignal("show-quote", () => { if (store.active === tab) setShownCount(Infinity); });
-	useSignal("show-bookmark", () => { if (store.active === tab) setShownCount(Infinity); });
 	useEffect(() => {
 		if (!loaded || shownCount >= tab.items.length) return;
 		const id = window.requestAnimationFrame(() => {
@@ -3159,7 +3069,6 @@ export function Conversation({ tab }: { tab: Tab }) {
 				>
 					{finding ? <FindBar key={looked ?? ""} initial={looked} root={scroller} close={() => (setFinding(false), setLooked(undefined))} /> : null}
 					<QuoteJump tab={tab} root={scroller} />
-					<BookmarkJump tab={tab} root={scroller} />
 					<ChatScrollSync sent={sent} mode={scroll} checkpoint={checkpoint} />
 					<PromptJump targetId={jumpPromptId} ready={visibleStart === 0} root={scroller} done={() => setJumpPromptId(undefined)} />
 					{/* However short the pane, the thread keeps comfortable room above a card (`COMPOSER_QUESTION_CARD_SCROLL`). */}
