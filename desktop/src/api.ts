@@ -2218,6 +2218,7 @@ export interface ShareInviteSummary {
 	role: ShareRole;
 	createdAt: number;
 	expiresAt: number;
+	uses?: number;
 }
 
 export interface ShareGrantSummary {

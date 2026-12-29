@@ -62,7 +62,7 @@ export const ChatShared: Story = {
 	args: {
 		label: "share: chat shared",
 		body: "Can chat",
-		meta: ["single-use", "24h"],
+		meta: ["reusable", "24h"],
 		pine: true,
 	},
 };

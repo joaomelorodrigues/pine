@@ -10,6 +10,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { csc } from "../../src/csharp.ts";
+import { parseLiveShareLink } from "../../src/live-links.ts";
 import { parseNativeReferenceUrl } from "../../src/references.ts";
 import { handleReleaseFallback } from "../../src/releases.ts";
 import { buildVoice, buildVoiceWindows, Listening, NO_CSC, NOT_HERE, voiceTools } from "../../src/tui/voice.ts";
@@ -1371,6 +1372,8 @@ async function pairFromAddress(url: string): Promise<void> {
 const pendingAddresses: string[] = [];
 /** Conversations handed via `pine://conversation/...` before initial windows are created. */
 const startupConversations: Array<{ agent: string; session: string }> = [];
+/** Live share links handed via `pine://live#...` before initial windows are created. */
+const startupLiveShares: string[] = [];
 
 function openConversationFromAddress(ref: { agent: string; session: string }): void {
 	if (!appStarted) {
@@ -1384,11 +1387,25 @@ function openConversationFromAddress(ref: { agent: string; session: string }): v
 	else target.pendingCommands.push(cmd);
 }
 
-/** Dispatches an OS-handed `pine:` URL (`pine://pair` or `pine://conversation/<agent>/<session>`). */
+function openLiveShareFromAddress(canonicalLink: string): void {
+	if (!appStarted) {
+		startupLiveShares.push(canonicalLink);
+		return;
+	}
+	const active = focusedWindow();
+	const target = active && !active.win.isDestroyed() ? showWindow(active) : ensureLocalWindow();
+	const cmd = `live-share:${canonicalLink}`;
+	if (target.ready) sendTo(target, "pine:menu", cmd);
+	else target.pendingCommands.push(cmd);
+}
+
+/** Dispatches an OS-handed `pine:` URL (`pine://pair`, `pine://conversation/<agent>/<session>`, or `pine://live#<service>.<peerId>.<secret>`). */
 async function handleProtocolAddress(url: string): Promise<void> {
 	if (pairAddress(url)) return pairFromAddress(url);
 	const conv = parseNativeReferenceUrl(url);
-	if (conv) openConversationFromAddress(conv);
+	if (conv) return openConversationFromAddress(conv);
+	const live = parseLiveShareLink(url);
+	if (live) openLiveShareFromAddress(`${live.service}/#share=${live.peerId}.${live.secret}`);
 }
 
 /** Where the app is the system's handler of `pine:`: a packed app, or a checkout that asks for it. Never in a test. */
@@ -3085,6 +3102,7 @@ else {
 		appStarted = true;
 		for (const dir of startupFolders.splice(0)) openFolder(dir);
 		for (const ref of startupConversations.splice(0)) openConversationFromAddress(ref);
+		for (const link of startupLiveShares.splice(0)) openLiveShareFromAddress(link);
 		// Off a Mac a folder the app was started with comes as an argument of this first start, not as an event.
 		const dir = isMac ? undefined : folderIn(process.argv);
 		if (dir) openFolder(dir);

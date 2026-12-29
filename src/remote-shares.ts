@@ -2,7 +2,7 @@
 //
 // Strictly isolated from `peers.json` (Settings > Pair stays your own machines only).
 // Owns:
-// - Redeeming single-use live reference links (`#share=` or `pine://live#`) over WebRTC P2P
+// - Redeeming live reference links (`#share=` or `pine://live#`) over WebRTC P2P
 // - Reconnecting with saved Ed25519 grants (`shareGrantId`), caching snapshots for offline read
 // - Forwarding live `share.event`, `share.meta`, and `share.revoked` notifications to the daemon Bus
 // - Routing `share.post` (guest room messages), `share.ask` (asking room agents), `share.agent_join` /
@@ -325,7 +325,7 @@ export class RemoteShareManager {
 		return rec ? this.toSummary(rec, true) : undefined;
 	}
 
-	/** Redeem a single-use live reference link over WebRTC P2P and persist the scoped remote grant. */
+	/** Redeem a live reference link over WebRTC P2P and persist the scoped remote grant. */
 	async redeem(
 		link: string,
 		opts: { displayName?: string } = {},

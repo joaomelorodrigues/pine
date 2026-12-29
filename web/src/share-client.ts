@@ -45,6 +45,8 @@ export type GuestShareBridgeDeps = {
 	shareLink?: ShareLink;
 	shareProblem?: string;
 	sharedId?: string;
+	/** Ask whether to open a fresh `#share=` link in the Pine app or continue in this browser before dialing. */
+	chooseShare?(link: ShareLink): Promise<void>;
 	onShareId?: (shareId: string) => void;
 	userAgent?: string;
 	serviceHost?: string;
@@ -271,7 +273,7 @@ function rejectAuthMessage(code: unknown, error: unknown): ShareAuthError {
 	}
 	return new ShareAuthError(
 		"invalid",
-		"Share links are single-use and expire after 24 hours. Ask the owner for a new link.",
+		"This share link is invalid, expired, or has been revoked. Ask the owner for a new link.",
 	);
 }
 
@@ -461,6 +463,10 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 
 	const run = async () => {
 		if (state.status === "invalid" || state.status === "revoked") return;
+		if (pendingInvite && deps.chooseShare) {
+			await deps.chooseShare(pendingInvite);
+			if (stopped) return;
+		}
 		const identity = await ensureGuestKey(deps.store);
 
 		if (!pendingInvite && deps.sharedId) {
@@ -485,7 +491,7 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			if (!peerId) {
 				emitState({
 					status: "invalid",
-					message: "Share links are single-use and expire after 24 hours. Ask the owner for a new link.",
+					message: "This share link is invalid, expired, or has been revoked. Ask the owner for a new link.",
 				});
 				return;
 			}

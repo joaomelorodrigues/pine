@@ -298,7 +298,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 						session: invite.session,
 						label: "share: chat shared",
 						body: invite.role === "chat" ? "Can chat" : "View only",
-						meta: ["single-use", "24h", ...(switchedToSafe ? ["safe mode"] : [])],
+						meta: ["reusable", "24h", ...(switchedToSafe ? ["safe mode"] : [])],
 					});
 				}
 			},

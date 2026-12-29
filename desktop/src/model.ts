@@ -2793,6 +2793,7 @@ export class Store extends Model {
 
 	private pendingNotificationTap?: { tap: NotificationTap; host: string };
 	private pendingConversationLink?: { agent: string; session: string };
+	private pendingLiveShareLink?: string;
 	private pendingAssistUntil = 0;
 
 	/**
@@ -2892,6 +2893,13 @@ export class Store extends Model {
 		if (!ref || this.service.status !== "ready") return;
 		this.pendingConversationLink = undefined;
 		void this.openConversationLink(ref);
+	}
+
+	private flushPendingLiveShareLink(): void {
+		const link = this.pendingLiveShareLink;
+		if (!link || this.service.status !== "ready") return;
+		this.pendingLiveShareLink = undefined;
+		void this.redeemLiveShare(link);
 	}
 
 	private flushPendingNotificationTap(): void {
@@ -4472,8 +4480,8 @@ export class Store extends Model {
 			const title = this.titleOf(agent, session);
 			const roleDesc =
 				role === "chat"
-					? "Single-use · chat & @ agents in this room · expires in 24 h"
-					: "Single-use · read-only · expires in 24 h";
+					? "Reusable · chat & @ agents in this room · expires in 24 h"
+					: "Reusable · read-only · expires in 24 h";
 			const canShare = Boolean(this.shareSupport && typeof bridge.share === "function");
 			toast.add({
 				title: copied ? "Chat link copied" : "Chat link created",
@@ -4515,6 +4523,10 @@ export class Store extends Model {
 
 	async redeemLiveShare(link: string): Promise<RemoteShareSummary | undefined> {
 		const clean = link.trim();
+		if (this.service.status !== "ready") {
+			this.pendingLiveShareLink = clean;
+			return undefined;
+		}
 		const inFlight = this.redeemingLiveLinks.get(clean);
 		if (inFlight) {
 			if (this.tabs.includes(inFlight)) this.activate(inFlight);
@@ -10775,6 +10787,7 @@ export class Store extends Model {
 		if (!this.pushPrimerDismissed && !this.pushStatus) void this.refreshPushStatus();
 		this.flushPendingNotificationTap();
 		this.flushPendingConversationLink();
+		this.flushPendingLiveShareLink();
 		this.flushPendingAssist();
 		if (this.hasGit() && Date.now() - this.gitLastAt > 3000) void this.refreshGit();
 	}
@@ -13875,6 +13888,11 @@ export class Store extends Model {
 		if (name.startsWith("conversation:")) {
 			const ref = parseReferenceUrl(`pine://conversation/${name.slice("conversation:".length)}`);
 			if (ref) return this.openConversationLink(ref);
+			return;
+		}
+		if (name.startsWith("live-share:")) {
+			const link = name.slice("live-share:".length);
+			if (parseLiveShareLink(link)) void this.redeemLiveShare(link);
 			return;
 		}
 		if (name.startsWith("approval:")) {

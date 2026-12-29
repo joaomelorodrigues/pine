@@ -1479,7 +1479,7 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 							</EmptyMedia>
 							<EmptyTitle>This link is no longer valid</EmptyTitle>
 							<EmptyDescription>
-								{state.message || "Share links are single-use and expire after 24 hours. Ask the owner for a new link."}
+								{state.message || "This share link is invalid, expired, or has been revoked. Ask the owner for a new link."}
 							</EmptyDescription>
 						</EmptyHeader>
 					</Empty>

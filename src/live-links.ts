@@ -164,6 +164,13 @@ export function formatHotRoomInstruction(opts: {
 const PEER_ID_RE = /^[A-Za-z0-9_-]{43}$/;
 const SHARE_SECRET_RE = /^[A-Za-z0-9_-]{22}$/;
 
+/** Build the custom-scheme deep link (`pine://live#<service>.<peerId>.<secret>`) that opens a shared chat in the Pine app. */
+export function liveShareAppUrl(service: string, peerId: string, secret: string): string {
+	const u = new URL(service);
+	const token = u.protocol === "http:" ? `http~${u.host}` : u.host;
+	return `pine://live#${token}.${peerId}.${secret}`;
+}
+
 /**
  * Parse a Pine live-reference link in either unified web form (`https://<host>/#share=<peerId>.<secret>`)
  * or Pine scheme alias (`pine://live#<service>.<peerId>.<secret>`). Returns `null` if not a live share link.

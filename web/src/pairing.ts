@@ -31,8 +31,8 @@ export function takeConversationLink(address: { href: string; hash: string }, re
 }
 
 /**
- * The read-only share link in `address`'s fragment (`#share=<peerId>.<secret>`), stripped from
- * the address immediately with `replace` so the single-use secret never stays in history,
+ * The share link in `address`'s fragment (`#share=<peerId>.<secret>`), stripped from
+ * the address immediately with `replace` so the secret never stays in history,
  * bookmarks, or reloads.
  */
 export function takeShareLink(address: { href: string; hash: string }, replace: (url: string) => void): { link?: ShareLink; problem?: string } {

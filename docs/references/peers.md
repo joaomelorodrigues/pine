@@ -30,9 +30,12 @@ Control API calls and `/events/stream` SSE events over the mutual-Ed25519 `PeerC
 
 Share any conversation live from the Share button next to `+` in the composer (or
 `POST /shares/invite`), including brand-new empty sessions before the first message. Every invite is
-a single-use 24-hour P2P link (`https://<service>/#share=<peerId>.<secret>`). Drop the link into
-another Pine chat or open it in a browser. No accounts, friend lists, or peer permission sheets are
-needed, and **Settings > Pair** stays strictly for your own machines.
+a reusable 24-hour P2P link (`https://<service>/#share=<peerId>.<secret>`) that stays valid until
+it expires or you revoke it. Opening the link in a browser offers **Open in the Pine app**
+(`pine://live#…`) or **Continue in this browser** before connecting, or you can paste the link
+directly into a Pine chat. Each joining client receives its own revocable Ed25519 grant. No
+accounts, friend lists, or peer permission sheets are needed, and **Settings > Pair** stays strictly
+for your own machines.
 
 | Mode (`role`) | What the recipient gets |
 |---|---|

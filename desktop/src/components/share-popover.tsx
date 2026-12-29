@@ -29,7 +29,7 @@ function inviteLabel(role: ShareRole): string {
 	return role === "chat" ? "Chat link" : "View-only link";
 }
 
-/** Composer Share popover body: create a single-use P2P link to this chat ("View only" or "Can chat"). */
+/** Composer Share popover body: create a reusable P2P link to this chat ("View only" or "Can chat"). */
 function ShareCreateBody({
 	agent,
 	session,
@@ -429,7 +429,7 @@ export function ParticipantsBody({
 					<Separator />
 					<div className="flex flex-col gap-1 px-3.5 py-2.5">
 						<div className="text-xs font-medium text-muted-foreground">
-							{plural(invites.length, "unused invite link")}
+							{plural(invites.length, "active share link")}
 						</div>
 						<div className="flex max-h-36 flex-col gap-2 overflow-y-auto pt-1">
 							{invites.map((inv) => {
@@ -444,7 +444,7 @@ export function ParticipantsBody({
 												{inviteLabel(inv.role)}
 											</div>
 											<div className="truncate text-[11px] leading-4 text-muted-foreground">
-												Not opened yet · expires {until(inv.expiresAt)}
+												{inv.uses ? `${plural(inv.uses, "join")} · expires ${until(inv.expiresAt)}` : `Expires ${until(inv.expiresAt)}`}
 											</div>
 										</div>
 										{cachedLink ? (
@@ -471,7 +471,7 @@ export function ParticipantsBody({
 														variant="ghost"
 														size="icon-xs"
 														disabled={busyId === inv.id}
-														aria-label="Cancel unused invite link"
+														aria-label="Revoke share link"
 														className="text-muted-foreground hover:text-destructive"
 														onClick={() => void revokeInvite(inv.id)}
 													/>
@@ -479,7 +479,7 @@ export function ParticipantsBody({
 											>
 												{busyId === inv.id ? <Spinner /> : <XIcon />}
 											</TooltipTrigger>
-											<TooltipContent>Cancel</TooltipContent>
+											<TooltipContent>Revoke</TooltipContent>
 										</HoverTooltip>
 									</div>
 								);
