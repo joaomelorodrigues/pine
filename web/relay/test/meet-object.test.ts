@@ -9,15 +9,17 @@ import { computerKey, ORIGIN } from "./meet-support.ts";
 
 class Ws implements HibernatingSocket {
 	sent: any[] = [];
+	sentBinary: Uint8Array[] = [];
 	closed: { code?: number; reason?: string } | null = null;
 	attachment: unknown = null;
 	accepted: "plain" | null = null;
 	accept() {
 		this.accepted = "plain";
 	}
-	send(text: string) {
+	send(data: string | ArrayBuffer | Uint8Array) {
 		if (this.closed) throw new Error("sent on a closed socket");
-		this.sent.push(JSON.parse(text));
+		if (typeof data === "string") this.sent.push(JSON.parse(data));
+		else this.sentBinary.push(data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data));
 	}
 	close(code?: number, reason?: string) {
 		this.closed ??= { code, reason };
@@ -51,18 +53,20 @@ function object(ctx: ReturnType<typeof state>, options = {}) {
 		return { socket: last, response: new Response(null, { status: 200, headers: { "x-upgraded": "1" } }) };
 	};
 	const meeting = new Meeting(ctx as any, {}, upgrade, options);
-	const open = async (path: string, id: string) => {
-		const response = await meeting.fetch(new Request(`${ORIGIN}${path}?id=${id}`, { headers: { Upgrade: "websocket" } }));
+	const open = async (path: string, id: string, extra = "") => {
+		const response = await meeting.fetch(new Request(`${ORIGIN}${path}?id=${id}${extra}`, { headers: { Upgrade: "websocket" } }));
 		return { response, ws: last };
 	};
 	return { meeting, open };
 }
 
-async function waiting(ctx: ReturnType<typeof state>, key = computerKey()) {
+async function waiting(ctx: ReturnType<typeof state>, key = computerKey(), relay = false) {
 	const o = object(ctx);
 	const { ws } = await o.open("/meet/host", key.id);
 	const { nonce } = ws.sent[0];
-	await o.meeting.webSocketMessage(ws, key.proof(nonce));
+	const proof = JSON.parse(key.proof(nonce));
+	if (relay) proof.relay = true;
+	await o.meeting.webSocketMessage(ws, JSON.stringify(proof));
 	assert.deepEqual(ws.sent.at(-1), { t: "waiting" });
 	return { ws, key, o };
 }
@@ -117,6 +121,48 @@ test("the object keeps no storage: everything it knows is on its sockets", async
 	(ctx as any).storage = storage;
 	const computer = await waiting(ctx);
 	await computer.o.open("/meet/join", computer.key.id);
+});
+
+test("relay fallback pairs client and host by single-use token, forwards binary across hibernation, and rejects bad tokens/text/oversize", async () => {
+	const ctx = state();
+	const computer = await waiting(ctx, computerKey(), true);
+	const { ws: client } = await computer.o.open("/meet/join", computer.key.id);
+	assert.deepEqual(client.sent, [{ t: "ready", relay: true }]);
+	const { s } = computer.ws.sent.at(-1);
+
+	// Client asks to switch to relay fallback.
+	await computer.o.meeting.webSocketMessage(client, JSON.stringify({ t: "relay" }));
+	const relayReq = computer.ws.sent.at(-1);
+	assert.equal(relayReq.t, "relay");
+	assert.equal(relayReq.s, s);
+	assert.match(relayReq.r, /^[A-Za-z0-9_-]{22}$/);
+
+	// Wrong token is refused before hibernation.
+	const wrong = await object(ctx).open("/meet/relay", computer.key.id, `&r=${"A".repeat(22)}`);
+	assert.equal(wrong.ws.closed?.code, CLOSE.absent);
+
+	// Host attaches across a hibernation wake with the exact single-use token.
+	const woken = object(ctx);
+	const { ws: hostRelay } = await woken.open("/meet/relay", computer.key.id, `&r=${relayReq.r}`);
+	assert.deepEqual(client.sent.at(-1), { t: "relay_ready" });
+	assert.deepEqual(hostRelay.sent.at(-1), { t: "relay_ready" });
+
+	// Reusing the same token is refused.
+	const replay = await object(ctx).open("/meet/relay", computer.key.id, `&r=${relayReq.r}`);
+	assert.equal(replay.ws.closed?.code, CLOSE.absent);
+
+	// Binary frames pass both ways across another hibernation wake; zero storage used.
+	const payload = new Uint8Array([1, 2, 3, 4, 5]);
+	await object(ctx).meeting.webSocketMessage(client, payload.buffer);
+	assert.deepEqual(hostRelay.sentBinary.at(-1), payload);
+	const reply = new Uint8Array([9, 8, 7]);
+	await object(ctx).meeting.webSocketMessage(hostRelay, reply.buffer);
+	assert.deepEqual(client.sentBinary.at(-1), reply);
+
+	// Text frames or oversized frames tear down both sides.
+	await object(ctx).meeting.webSocketMessage(client, "plaintext-not-allowed");
+	assert.equal(client.closed?.code, CLOSE.bad);
+	assert.equal(hostRelay.closed?.code, 1000);
 });
 
 test("a browser with no computer waiting is refused on a socket that is not kept for hibernation", async () => {

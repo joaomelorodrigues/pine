@@ -677,11 +677,15 @@ time). An unused test pairing closes the secondary host when it ends; once paire
 host stays up beside the owner's service (which never changes) until Test services is turned off,
 the service changes, or Pine stops, and removing a device cuts its sessions on both hosts
 (`desktop/test/access-control.test.ts`). The host key is kept encrypted with the keychain (Electron's safe
-storage), and a device's name is plain text of 60 characters at most. A relay (TURN) server the
-owner names in the app is the computer's alone, beside the service's STUN servers (a TURN entry
-from the service is dropped): its password is kept like the host key, in that encrypted file and
-never in `prefs.json`, and never reaches the page (which is told only that one is kept), a log,
-a status line or an error text. The pairing link
+storage), and a device's name is plain text of 60 characters at most. Direct WebRTC tries first
+using STUN servers only (any TURN entry returned by the service is dropped). When a direct peer
+link can't connect, the client upgrades to an end-to-end encrypted WebSocket tunnel
+(`pine-relay-v1`, `src/access/relay-codec.ts`) through the connection service's `/meet/relay`
+route: the Durable Object pairs the client and host sockets with a single-use token and forwards
+binary frames (max 128 KiB) in memory with zero storage, while the client verifies
+`SHA-256(hostBlob) === machineId` and the host's Ed25519 signature over both ephemeral X25519 keys
+before deriving AES-256-GCM directional keys or sending any plaintext (preventing MITM even from a
+compromised Worker). The pairing link
 (`#pair=<machine id>.<code>`, in the fragment, which no server sees) is the second way a host
 key is trusted in the web client, beside the owner's press on "Trust this key": the machine id
 is the fingerprint of that computer's host key, accepted once, for the machine that link names alone,

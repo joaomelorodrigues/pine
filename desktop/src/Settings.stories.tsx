@@ -1062,7 +1062,7 @@ export const AccessOffered: Story = {
 	play: async ({ canvasElement, userEvent }) => {
 		await expect(entries(canvasElement).slice(-2)).toEqual(["Storage", "Pair"]);
 		await userEvent.click(await within(canvasElement).findByRole("button", { name: /Advanced/i }));
-		await expect(within(canvasElement).findByText("Phones & browsers")).resolves.toBeVisible();
+		await expect(within(canvasElement).findByText("Allow remote connections")).resolves.toBeVisible();
 	},
 };
 

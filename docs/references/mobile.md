@@ -23,9 +23,9 @@ On first launch, the app generates one **Ed25519** SSH key on the device (encryp
 
 ## Pairing with a computer that runs the Pine app
 
-Pairing needs no SSH server setup, IP address, or manual key copy. Once paired, the phone reaches the computer peer to peer from anywhere; the meeting service handles only the initial WebRTC handshake.
+Pairing needs no SSH server setup, IP address, or manual key copy. Once paired, the phone connects directly peer-to-peer whenever possible and automatically falls back to an end-to-end encrypted WebSocket relay through the connection service on strict mobile or carrier NAT networks.
 
-1. In the Pine desktop app, enable **Phones & browsers** in **Settings > Pair** and click **Add a device** ([desktop.md](desktop.md#pairing-a-device)).
+1. In the Pine desktop app, click **Pair > Phone or browser** in **Settings > Pair** (or choose **Pine > Add a device** from the menu bar, [desktop.md](desktop.md#pairing-a-device)).
 2. Scan the QR code with your phone's camera, or tap **Copy link** and paste it into `Pairing link` on the first screen.
 3. Review the confirmation prompt (it names the meeting service if it is not Pine's default) and tap **Pair**.
 4. Verify the **4-digit code** matches on both screens, then click **Allow** on the computer. Tapping **Cancel** saves nothing.
@@ -65,10 +65,10 @@ The app does not bundle a camera scanner or request camera permission; your syst
 |---|---|
 | Background & wake | Locking the phone or backgrounding pauses retries and nearby browsing; work keeps running on the computer. When **Read aloud** is active, audio playback and the live stream stay active while locked (with lock-screen Stop controls; iOS auto-stops after 15 minutes idle). Otherwise, returning to the foreground probes the active connection and reconnects automatically without re-pairing, keeping your conversations visible across the first transient reconnect attempts before showing the gate screen, then reloading conversations and catching up open tabs |
 | Retry backoff | Paired connections retry transient failures starting at **1 second**, doubling up to **30 seconds**, while that computer is selected. Stops immediately on final errors ("no longer known" or changed key) |
-| `Forget` | In **Settings > Pair**, removes the computer from the phone only. Revoke access on the computer under **Settings > Pair > Phones & browsers > Remove** (cuts off the phone immediately) |
-| Relay (TURN) | Configured in the Pine desktop app ([desktop.md](desktop.md#a-relay-server-of-your-own-for-a-phone-that-cannot-connect-from-mobile-data)), not on the phone |
+| `Forget` | In **Settings > Pair**, removes the computer from the phone only. Revoke access on the computer under **Settings > Pair > Devices > Remove** (cuts off the phone immediately) |
+| Encrypted relay | Automatic fallback through the connection service when strict mobile networks block direct peer-to-peer ([desktop.md](desktop.md#automatic-encrypted-relay-fallback)); no setup needed |
 
-Connection error messages match the web client ([web.md](web.md#when-a-paired-computer-does-not-answer)). On a phone, "no longer known" can also mean the device key changed (e.g. switching between TestFlight and a sideloaded IPA), and "no direct connection could be made" usually means cellular carrier NAT blocks direct peers — try Wi-Fi or configure a TURN relay in the desktop app.
+Connection error messages match the web client ([web.md](web.md#when-a-paired-computer-does-not-answer)). On a phone, "no longer known" can also mean the device key changed (e.g. switching between TestFlight and a sideloaded IPA). When direct WebRTC is blocked by carrier NAT, Pine switches automatically to the end-to-end encrypted relay with no extra setup.
 
 ## Adding an SSH machine
 

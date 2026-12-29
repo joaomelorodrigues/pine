@@ -67,10 +67,10 @@ Enable **Phones & browsers** in **Settings > Pair** in the Pine desktop app and 
 
 | Message | Action |
 |---|---|
-| `<name> does not answer: it is off, asleep, or Pine is closed` | Wake the computer and open Pine with Browser access enabled |
-| `<name> is there, but no direct connection could be made from this network` | Network (often mobile data) blocks direct WebRTC peers; switch networks or set a TURN relay in the Pine desktop app ([desktop.md](desktop.md#a-relay-server-of-your-own-for-a-phone-that-cannot-connect-from-mobile-data)) |
-| `The meeting service is over its limits for now` | Wait a minute (20 requests/min per IP) |
-| `The meeting service could not be reached` | Check network connectivity or service status |
+| `<name> does not answer: it is off, asleep, or Pine is closed` | Wake the computer and open Pine with remote connections enabled in **Settings > Pair > Advanced** |
+| `Could not connect to <name> from this network` | Direct and relayed paths both failed; check network connectivity or switch networks while Pine retries |
+| `The connection service is over its limits for now` | Wait a minute (20 requests/min per IP) |
+| `The connection service could not be reached` | Check network connectivity or service status |
 | `This browser (or phone) is no longer known to <name>` | Device was removed in Pine or lost its site data/key; pair again |
 | `This pairing link has expired or was used already` | Generate a new QR code on the computer |
 | `Your computer refused this browser (or phone)` | Denied on the computer or digits mismatched; pair again |
@@ -84,9 +84,9 @@ One Cloudflare Worker serves all three parts from one origin with `observability
 |---|---|
 | Web bridge & sandboxed frame | The top-level bridge holds the WebCrypto key, SSH/WebRTC transport, and daemon token. The UI runs inside `<iframe sandbox="allow-scripts" allow="fullscreen">` under an opaque origin, talking only via a strict message protocol. If the iframe ever navigates/reloads, the outer bridge reloads the page so nothing goes to a replaced document |
 | SSH relay (`/ssh`) | Proxies raw SSH bytes (verifies `SSH-2.0-` / `SSH-` handshake) to checked public IPs and Tailscale Funnel `.ts.net` hosts only. SSH runs inside the browser, so the relay sees neither keys nor tokens. Rate limit: **20 connections/minute** per IP (shared with `/meet/*`). No state or logs |
-| Meeting service (`/meet/*`) | One Durable Object per machine ID (verified by host-key challenge signature). Relays at most **64 messages** of **16 KiB** within **30 seconds** per handshake; no storage, no logs. Serves STUN URLs only (`ICE`, default `stun:stun.cloudflare.com:3478`); TURN relays live only in the Pine desktop app |
+| Connection service (`/meet/*`) | One Durable Object per machine ID (verified by host-key challenge signature). Relays WebRTC signaling (at most **64 messages** of **16 KiB** within **30 seconds** per handshake) and, when a direct peer link can't connect, pairs two WebSockets in memory at `/meet/relay` (single-use token, binary frames up to **128 KiB**, zero storage, no logs) carrying `pine-relay-v1` end-to-end encrypted traffic (`X25519 + HKDF-SHA256 + AES-256-GCM`, authenticated by the computer's pinned Ed25519 host key). Serves STUN URLs only (`ICE`, default `stun:stun.cloudflare.com:3478`) |
 
-For paired computers, Pine uses its native two-channel WebRTC protocol (`pine-control` for multiplexed API calls/events + `pine-bulk` for streaming media and large payloads with `bulk_ack` flow control, mutual Ed25519 authentication, and zero daemon tokens on the client; see [ADR 0014](../adr/0014-native-webrtc-access.md)), falling back automatically to the legacy SSH-over-WebRTC channel against older hosts. The Remote Access host runs inside the Pine daemon itself (`<home>/data/access/`), so paired phones and browsers stay connected even when Pine Desktop is closed; Pine's control API stays closed to the network.
+For paired computers, Pine uses its native two-channel protocol (`pine-control` for multiplexed API calls/events + `pine-bulk` for streaming media and large payloads with `bulk_ack` flow control, mutual Ed25519 authentication, and zero daemon tokens on the client; see [ADR 0014](../adr/0014-native-access-transport.md)), trying direct WebRTC first and falling back automatically to the end-to-end encrypted `/meet/relay` WebSocket tunnel when direct NAT traversal fails. The Remote Access host runs inside the Pine daemon itself (`<home>/data/access/`), so paired phones and browsers stay connected even when Pine Desktop is closed; Pine's control API stays closed to the network.
 
 ## Deploying it
 
@@ -94,7 +94,7 @@ For paired computers, Pine uses its native two-channel WebRTC protocol (`pine-co
 2. Build the client: `npm run build` in `web/` (outputs `web/dist`).
 3. Deploy the Worker: `npx wrangler deploy --name <yours>` in `web/relay/`.
 
-Your deployment serves all three parts at `https://<yours>.<account>.workers.dev`. Set that URL in Pine's **Settings > Pair > Advanced** (`Browser access service address`). Keys and paired computers are origin-scoped, so re-pair after moving addresses.
+Your deployment serves all three parts at `https://<yours>.<account>.workers.dev`. Set that URL in Pine's **Settings > Pair > Advanced** (`Connection service`). Keys and paired computers are origin-scoped, so re-pair after moving addresses.
 
 | Worker variable | Meaning |
 |---|---|

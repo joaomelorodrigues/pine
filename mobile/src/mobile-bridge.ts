@@ -494,7 +494,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		}),
 		// Only a pairing link of an https service reaches the plugin, which reads it again with the core's parser.
 		pair: async (link: string) => {
-			if (!readPairLink(link)) throw new Error("That is not a pairing link: open Pine on your computer, go to Settings > Browser access, and add this device again.");
+			if (!readPairLink(link)) throw new Error("That is not a pairing link: open Pine on your computer, choose Pine > Add a device (or Settings > Pair), and try again.");
 			await plugin.pair({ link });
 		},
 		stopPairing: () => plugin.cancelPairing(),

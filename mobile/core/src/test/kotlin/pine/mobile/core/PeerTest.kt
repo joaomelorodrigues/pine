@@ -177,19 +177,19 @@ class PeerTest {
 		computer.pair(key)
 		val failures = listOf(
 			assertFailsWith<RemoteError> { remote.connect(host, paired(name = null, service = "https://nobody.test")) } to
-				"Could not connect to your computer. The meeting service could not be reached. Check the network, then try again.",
+				"Could not connect to your computer. The connection service could not be reached. Check the network, then try again.",
 			assertFailsWith<RemoteError> { remote.connect(PAIRED + elsewhere, paired(id = elsewhere)) } to
 				"Test Mac does not answer: it is off, asleep, or Pine is closed. This phone keeps trying, and connects when Test Mac is back.",
 			assertFailsWith<RemoteError> { remote.connect(PAIRED + elsewhere, paired(name = null, id = elsewhere)) } to
 				"Your computer does not answer: it is off, asleep, or Pine is closed. This phone keeps trying, and connects when your computer is back.",
 			computer.command("meeting limits").let { assertFailsWith<RemoteError> { remote.connect(host, paired()) } } to
-				"The meeting service is over its limits for now. Try again later; this phone keeps trying meanwhile.",
+				"The connection service is over its limits for now. Try again later; this phone keeps trying meanwhile.",
 		)
 		computer.command("meeting hold")
 		val t = System.currentTimeMillis()
 		val noPath = assertFailsWith<RemoteError> { remote(openMs = 1_000).connect(host, paired()) }
 		assertTrue(System.currentTimeMillis() - t < 3_000, "within its time to the open channel")
-		for ((e, words) in failures + (noPath to "Test Mac is there, but no direct connection could be made from this network. Try another network (another Wi-Fi, or your phone's data); this phone keeps trying meanwhile.")) {
+		for ((e, words) in failures + (noPath to "Could not connect to Test Mac from this network right now. Check your connection; this phone keeps trying meanwhile.")) {
 			assertEquals(words, e.message)
 			assertEquals("ssh", e.kind)
 			assertFalse(e is HostKeyError)
@@ -209,6 +209,27 @@ class PeerTest {
 		shelf.set("paired", JSONObject().put(host, JSONObject().put("service", computer.service)).toString())
 		assertNull(Pines(remote, KnownHosts(vault), shelf, SeenPage()).paired(host))
 		assertTrue(daemon.seen.isEmpty())
+	}
+
+	@Test
+	fun `when direct WebRTC signals are blocked, falls back automatically to the end-to-end encrypted WebSocket relay`() {
+		computer.pair(key)
+		computer.command("meeting block-webrtc")
+		val large = "R".repeat(96 * 1024)
+		daemon.routes["/relay-check"] = { x ->
+			val bytes = """{"ok":true,"echo":"$large"}""".toByteArray()
+			x.responseHeaders.add("content-type", "application/json")
+			x.sendResponseHeaders(200, bytes.size.toLong())
+			x.responseBody.write(bytes)
+		}
+		val s = remote(openMs = 6_000).connect(host, paired())
+		try {
+			val res = callDaemon(s, "GET", "/relay-check", null)
+			assertEquals(200, res.status)
+			assertEquals(large, (res.data as JSONObject).getString("echo"))
+		} finally {
+			s.stop()
+		}
 	}
 
 	@Test

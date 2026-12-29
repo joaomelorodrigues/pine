@@ -96,3 +96,31 @@ once into daemon-owned storage (`0600`) without breaking paired devices.
 - Paired computers remain reachable headless and without macOS App Nap interference when the
   desktop app is closed.
 - Real `user@host` SSH machines continue to use the existing SSH client path unchanged.
+
+## Amendment: Automatic End-to-End Encrypted WebSocket Relay Fallback (`pine-relay-v1`)
+
+Carrier-grade NATs (such as Starlink to 5G cellular) routinely block direct WebRTC peer connections.
+Asking owners to provision and configure a manual TURN server broke zero-config pairing and
+exposed complex networking jargon in Settings.
+
+To make remote access, computer-to-computer peers, and live shared chats work reliably on any
+network with zero setup:
+
+- **Direct-first, automatic relay fallback:** Clients still try direct WebRTC first (STUN only).
+  If WebRTC fails or doesn't open within the fallback window (~4.5 s), the client sends
+  `{ t: "relay" }` over its existing `/meet/join` socket.
+- **Stateless Worker pairing (`/meet/relay`):** The existing machine Durable Object issues a
+  single-use 16-byte token, asks the waiting host to attach on `/meet/relay?id=<id>&r=<token>`,
+  notifies both peers with `{ t: "relay_ready" }`, and forwards binary frames (up to 128 KiB)
+  verbatim in memory with full DO hibernation and zero storage.
+- **Host-pinned E2E encryption (`pine-relay-v1`):** Immediately after `relay_ready`, client and
+  host perform an ephemeral X25519 ECDH handshake authenticated by the host's pinned Ed25519 key
+  (`SHA-256(hostBlob) === machineId`, signed over `utf8("pine-relay-v1\n" + machineId + "\n") ||
+  clientEphPub || hostEphPub`). The client verifies identity and signature before deriving
+  directional HKDF-SHA256 / AES-256-GCM keys or transmitting any plaintext, guaranteeing
+  forward secrecy and MITM resistance even against a compromised Worker.
+- **Multiplexed channels:** Encrypted records carry `[u8 channel][u64be seq][ciphertext][16B tag]`
+  with strict monotonic sequence checking, mapping `channel 0` to `pine-control` (or peer stream)
+  and `channel 1` to `pine-bulk` across Node (`src/access/relay-tunnel.ts`), Web
+  (`web/src/relay-tunnel.ts`), iOS (`RelayTunnel.swift`), and Android (`RelayTunnel.kt`).
+- **TURN removed:** Manual TURN server settings, password storage, and UI have been removed.

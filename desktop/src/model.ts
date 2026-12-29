@@ -2726,11 +2726,15 @@ export class Store extends Model {
 	 */
 	askToPair(text: string): string | undefined {
 		if (!this.canPasteLink) return undefined;
+		const trimmed = text.trim();
+		if (/^pine:\/\/peer#/i.test(trimmed) || /#peer=/i.test(trimmed)) {
+			return "That's a computer-to-computer invite link. For a phone or browser, open Pine on your computer and choose Pine > Add a device.";
+		}
 		const link = readPairLink(text);
 		const http = link ? undefined : httpService(text);
-		if (http) return `This pairing link reaches your computer through ${http} over http, but this ${this.device} pairs only over https, so the link was not used. Pair with a link from an https meeting service, or connect over SSH instead.`;
+		if (http) return `This pairing link reaches your computer through ${http} over http, but this ${this.device} pairs only over https, so the link was not used. Pair with a link from an https connection service, or connect over SSH instead.`;
 		if (!link) return "That is not a pairing link. On your computer, choose Pine > Add a device, and copy the link shown there.";
-		this.pairAsk = { ...link, link: text.trim() };
+		this.pairAsk = { ...link, link: trimmed };
 		this.touch();
 		return undefined;
 	}
@@ -4386,7 +4390,7 @@ export class Store extends Model {
 			const needsPeers = /enable peer|peers\.enabled/i.test(msg);
 			toast.add({
 				title: "Could not create chat link",
-				description: needsPeers ? "Enable P2P peers in Settings > Pair to share live chats." : msg,
+				description: needsPeers ? "Turn on Allow remote connections in Settings > Pair > Advanced to share live chats." : msg,
 				type: "warning",
 				timeout: 6500,
 				...(needsPeers
@@ -4419,7 +4423,7 @@ export class Store extends Model {
 		this.activate(pendingTab, { reveal: false });
 		const toastId = toast.add({
 			title: "Joining shared chat…",
-			description: "Connecting over P2P…",
+			description: "Connecting…",
 			type: "loading",
 			timeout: 0,
 		});
@@ -4452,7 +4456,7 @@ export class Store extends Model {
 			this.revealLiveShare(redeemed.id);
 			toast.add({
 				title: `Joined ${redeemed.hostName}'s chat`,
-				description: redeemed.role === "chat" ? "Live P2P chat · type @ to ask or invite agents" : "Live P2P read-only view",
+				description: redeemed.role === "chat" ? "Live chat · type @ to ask or invite agents" : "Live read-only view",
 				type: "success",
 				timeout: 4500,
 			});

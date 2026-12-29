@@ -161,7 +161,7 @@ struct PinesPairingTests {
 			try await rig.host.command("meeting limits")
 			try await rig.host.command("cut \(device)")
 			try await eventually("the limits said") { page.status == "error" }
-			#expect(page.last?["message"] as? String == "The meeting service is over its limits for now. Try again later; this phone keeps trying meanwhile.")
+			#expect(page.last?["message"] as? String == "The connection service is over its limits for now. Try again later; this phone keeps trying meanwhile.")
 			try await rig.host.command("meeting normal")
 			try await eventually("reached again without the owner") { page.status == "ready" }
 			#expect(rig.connections(device) == 2)

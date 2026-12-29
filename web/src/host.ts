@@ -193,14 +193,14 @@ const atStart = (label: string) => (label === YOUR_COMPUTER ? "Your computer" : 
 /** What the owner is told when the way to the paired computer `label` cannot be opened. All three may pass by themselves, so the bridge keeps trying. */
 function peerTrouble(label: string, reason: PeerClosed["reason"]): string {
 	if (reason === "absent") return `${atStart(label)} does not answer: it is off, asleep, or Pine is closed. This browser keeps trying, and connects when ${label} is back.`;
-	if (reason === "no-path") return `${atStart(label)} is there, but no direct connection could be made from this network. Try another network (another Wi-Fi, or your phone's data); this browser keeps trying meanwhile.`;
-	return "The meeting service is over its limits for now. Try again later; this browser keeps trying meanwhile.";
+	if (reason === "no-path") return `Could not connect to ${label} from this network right now. Check your connection; this browser keeps trying meanwhile.`;
+	return "The connection service is over its limits for now. Try again later; this browser keeps trying meanwhile.";
 }
 /** The same, while pairing, when no name is known yet: nothing is tried again, since the link is for one use and two minutes. */
 const PAIR_TROUBLE: Record<PeerClosed["reason"], string> = {
 	absent: "Your computer does not answer: it is off, asleep, or Pine is closed. Open Pine on your computer and add this device again.",
-	"no-path": "Your computer is there, but no direct connection could be made from this network. Try another network (another Wi-Fi, or your phone's data), then add this device again at your computer.",
-	limits: "The meeting service is over its limits for now. Try again later: add this device again at your computer.",
+	"no-path": "Could not connect to your computer right now. Check your connection, then add this device again at your computer.",
+	limits: "The connection service is over its limits for now. Try again later: add this device again at your computer.",
 };
 const notKnown = (label: string) => `This browser is no longer known to ${label}. Open Pine on ${label} and add this device again.`;
 const PAIR_EXPIRED = "This pairing link has expired or was used already. Open Pine on your computer and add this device again.";
@@ -738,7 +738,7 @@ export function webBridge(deps: WebBridgeDeps) {
 		/** A user@host machine; a paired computer is added by its pairing link only. */
 		async addHost(host: string) {
 			await load();
-			if (!canAddHost) throw new Error("This address reaches no user@host machines: pair a computer instead, from Settings > Browser access in the Pine app on it.");
+			if (!canAddHost) throw new Error("This address reaches no user@host machines: pair a computer instead, from Settings > Pair in the Pine app on it.");
 			parseHost(host);
 			if (!kept.hosts.includes(host)) {
 				if (kept.hosts.length >= MAX_HOSTS) throw new Error(`There are ${MAX_HOSTS} machines already: forget one first.`);

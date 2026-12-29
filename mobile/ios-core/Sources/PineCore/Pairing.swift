@@ -55,9 +55,9 @@ enum PairWords {
 	static func trouble(_ reason: PeerClosed.Reason) -> String {
 		switch reason {
 		case .absent: "Your computer does not answer: it is off, asleep, or Pine is closed. Open Pine on your computer and add this device again."
-		case .noPath: "Your computer is there, but no direct connection could be made from this network. Try another network (another Wi-Fi, or your phone's data), then add this device again at your computer."
-		case .limits: "The meeting service is over its limits for now. Try again later: add this device again at your computer."
-		case .noService: "Could not reach your computer to pair with it. The meeting service could not be reached. Check the network, then add this device again at your computer."
+		case .noPath: "Could not connect to your computer right now. Check your connection, then add this device again at your computer."
+		case .limits: "The connection service is over its limits for now. Try again later: add this device again at your computer."
+		case .noService: "Could not reach your computer to pair with it. The connection service could not be reached. Check the network, then add this device again at your computer."
 		}
 	}
 

@@ -449,8 +449,7 @@ The daemon validates and saves changes. Settings that need a restart are marked 
 | System | `General` | **Appearance**: theme, window blur/backdrop and background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), **Speech language**, **Speech voice** (downloadable Supertonic 2 / 3 on-device neural packs, up to 300 MB total), **Wake word** (opt-in `"Hey Pine"` / `"Pine"` on-device spotter on macOS/Linux), notifications, worktree default, `ui.toolCalls`, `defaults.replySuggestions` (press Tab to accept a suggested reply), `defaults.chatTitles` (zero-turn conversation titles). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. **App & pine**: updates, daemon status and restart, Keep pine running, and **System & CLI** for the `pine` command and home folder. |
 | System | `Safety & Limits` | **Security & approvals** (`security.*`), **Saved permissions** (global and per-agent ordered `allow`/`ask`/`deny` rules), **Limits & timeouts** (`limits.*`, `defaults.bashTimeoutSec`, `defaults.taskTimeoutSec`), and **More agent defaults** (`defaults.subagentWait`, `defaults.introduce`, goal/swarm judges). |
 | System | `Storage` | **Disk usage**: per-agent breakdown (conversations, sub-agent history, workspace, **designs**, temp, caches, trash) with **Clear** (incl. Designs), **Tidy now**, **Review workspaces**, pine DB/log, and abandoned worktrees (Fold/Discard). **Trash**: inspect/restore/delete `~/.pine/trash/<agent>`. **Cleanup rules**: global `cleanup.*` rules including `cleanup.designDays` ([cleanup.md](cleanup.md)). |
-| System | `Environments` | Switch, save, add, or forget local pine homes and SSH/WSL machines. |
-| System | `Browser access` | Local desktop only: paired mobile/web devices, Bonjour discovery, and TURN relay. |
+| System | `Pair` | Paired phones, browsers, other computers (invite links, nearby LAN, SSH/WSL), `Visible on this network`, `Open Pine at login`, and `Advanced` connection service settings. |
 
 Secrets entered in Settings go directly to the daemon (`.env` / `auth.json`) and are never stored
 or displayed by the app.
@@ -499,9 +498,9 @@ contact or discovery runs until enabled in **Settings > Pair** on a local window
 
 | Control | Behavior |
 |---|---|
-| `Browser access` | Master switch. When on, listens at the signaling service while Pine is open. Off disconnects devices while keeping their keys. |
-| `Open Pine at login` | Offered when first enabled so this computer stays reachable after reboot. |
-| `Service address` | Default `https://pine-main.drcmda.workers.dev` or self-hosted ([web.md](web.md#deploying-it)). Changing requires re-pairing. |
+| `Allow remote connections` | Master switch under **Settings > Pair > Advanced**. When on, listens at the connection service while Pine is open so paired computers, phones, and browsers can connect (directly when possible, or through an end-to-end encrypted relay otherwise). Off disconnects devices while keeping their keys. |
+| `Open Pine at login` | Starts Pine when you sign in so this computer stays reachable after reboot. |
+| `Connection service` | Default `https://pine-main.drcmda.workers.dev` or self-hosted ([web.md](web.md#deploying-it)). Helps devices find this computer and relays encrypted traffic when direct connections are blocked. Changing requires re-pairing. |
 | `Add a device` | `⇧⌘D`, Pine/File menu, Dock, or `device` in palette. Generates a single-use QR code and link valid for 2 minutes (5 wrong codes close it). |
 | `Allow` / `Refuse` | Compare the 4-digit code shown on both devices before clicking **Allow** (2-minute timeout; desktop notification when backgrounded). |
 | `Devices` / `Remove` | Lists paired devices, connection mode (`same network`, `direct`, `relayed`), and immediate key revocation (**Remove**). |
@@ -524,18 +523,16 @@ Paired devices connect to the app's embedded SSH server using only allowed Ed255
 encrypted in the OS keychain; no shell, SFTP, or other ports; bound strictly to this computer's
 daemon).
 
-### A relay server of your own, for a phone that cannot connect from mobile data
+### Automatic encrypted relay fallback
 
-Configure `Relay server (TURN)` under **Settings > Pair > Advanced** when mobile networks block
-direct P2P (`turn:host:port` over UDP only—`turns:` and TCP are rejected—plus username/password,
-tested immediately on save; password stored encrypted; direct connections still try first).
+When strict carrier NATs or firewalls block a direct WebRTC connection (such as mobile data on 5G or CGNAT), Pine automatically falls back to an end-to-end encrypted WebSocket tunnel (`pine-relay-v1`) through the connection service (`/meet/relay`). No TURN server setup is needed. Both sides perform an ephemeral X25519 key exchange authenticated by the computer's pinned Ed25519 host key before deriving AES-256-GCM traffic keys, so the connection service forwards only opaque encrypted frames and can't read or modify traffic.
 
 | Error | Fix |
 |---|---|
-| `<name> does not answer` | Computer is asleep/off, Pine is closed, or Browser access is off. |
-| `no direct connection could be made` | Switch network or configure a `Relay server (TURN)`. |
+| `<name> does not answer` | Computer is asleep/off, Pine is closed, or remote connections are turned off in **Settings > Pair > Advanced**. |
+| `Could not connect to <name> from this network` | Check network connectivity or try switching Wi-Fi / mobile data; Pine keeps retrying automatically. |
 | `This browser/phone is no longer known` | Device was removed or browser storage cleared; pair again. |
-| Not found on same Wi-Fi | Ensure Browser access and `Visible on this network` are on, macOS local-network permission is granted, and Wi-Fi does not isolate clients. |
+| Not found on same Wi-Fi | Ensure `Visible on this network` is on in **Settings > Pair**, macOS local-network permission is granted, and Wi-Fi does not isolate clients. |
 
 ## What the app is careful about
 
@@ -547,4 +544,4 @@ tested immediately on save; password stored encrypted; direct connections still 
 | Zero auto-fetch | Remote images, videos, and audio never auto-load; clicking fetches through the daemon's private-network SSRF guard. |
 | Electron permissions | `pagePermits` allows only **`clipboard-sanitized-write`** (Copy buttons/terminal) and user-gesture **`fullscreen`** (inline `<video>` fullscreen), strictly for the app's own main frame at its own origin. Camera, microphone, geolocation, clipboard read, `automatic-fullscreen`, notifications, iframes, and browser tabs are all refused. |
 | Notifications | Only shown when no Pine window is focused; stripped of control/bidi characters and markdown; action buttons attach only to plain pending approvals (never inputs, sign-ins, or Always-here on critical/tainted actions). |
-| Outbound requests | Only GitHub (releases/updates) and, when Browser access is on, the signaling service (conversations never pass through it). |
+| Outbound requests | Only GitHub (releases/updates) and, when remote connections are on, the connection service (all relayed traffic is end-to-end encrypted with keys the service never sees). |

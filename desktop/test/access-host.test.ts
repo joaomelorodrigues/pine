@@ -14,6 +14,8 @@ import { ACCESS_FILE, type AccessHost, fileVault, type HostStatus, startAccessHo
 import { createPairing, type Pairing, type PairingRequest } from "../../src/access/pairing.ts";
 import { offerNative, type Peer, type Signal } from "../../src/access/peer.ts";
 import { AccessStore } from "../../src/access/store.ts";
+import { dialRelayTunnel, waitForRelayReady } from "../../src/access/relay-tunnel.ts";
+import { WebSocket } from "ws";
 import {
 	connectNativeAccess,
 	join,
@@ -23,7 +25,6 @@ import {
 	serveMeeting,
 	until,
 } from "./support/meeting.ts";
-import { startTurn, TURN_PASSWORD, TURN_USER } from "./support/turn.ts";
 
 let daemon: http.Server;
 let daemonPort: number;
@@ -284,18 +285,6 @@ test("access host: a browser that joins and leaves without an offer is let go of
 	await until(() => host.peers() === 0, "the computer let go of the peer", 1000);
 });
 
-test("access host: with a relay saved without a user name or password, a browser still connects", async () => {
-	const m = await meeting();
-	const { host, phone } = await setup(m.url, { relay: { hostname: "127.0.0.1", port: 9, username: "" } });
-	await until(() => host.status() === "waiting", "the host waits");
-	const browser = join(m.url, host.machineId);
-	const ch = await browser.native;
-	const client = await connectNativeAccess(ch.control, ch.bulk, { machineId: host.machineId, key: phone });
-	assert.equal((await client.request({ method: "GET", url: "/status" })).status, 200);
-	client.close();
-	browser.close();
-});
-
 test("access host: each connected device is listed with the kind of path its connection took", async () => {
 	const m = await meeting();
 	const events: Array<{ kind: string; tag?: any }> = [];
@@ -315,25 +304,32 @@ test("access host: each connected device is listed with the kind of path its con
 	browser.close();
 });
 
-test("access host: with the owner's relay, the computer offers an address on it, with the password from its own store; the browser is given no relay", async () => {
-	const turn = await startTurn();
-	try {
-		const m = await meeting();
-		const dir = folder();
-		const vault = fileVault(path.join(dir, ACCESS_FILE.plain));
-		await (await AccessStore.open(vault)).setRelayPassword(TURN_PASSWORD);
-		const { host, phone } = await setup(m.url, { folder: dir, relay: { hostname: "127.0.0.1", port: turn.port, username: TURN_USER } });
-		await until(() => host.status() === "waiting", "the host waits");
-		const browser = join(m.url, host.machineId);
-		const ch = await browser.native;
-		const client = await connectNativeAccess(ch.control, ch.bulk, { machineId: host.machineId, key: phone });
-		await until(() => turn.allocations() > 0, "the computer reserved an address on the relay");
-		assert.ok(!JSON.stringify(browser.received).includes(TURN_PASSWORD), "the password crossed nowhere");
-		client.close();
-		browser.close();
-	} finally {
-		await turn.close();
-	}
+test("access host: when direct WebRTC fails, a device falls back to the end-to-end encrypted WebSocket relay and reports path='relay'", async () => {
+	const m = await meeting();
+	const events: Array<{ kind: string; tag?: any }> = [];
+	const { host, phone } = await setup(m.url, { report: (e) => events.push(e) });
+	await until(() => host.status() === "waiting", "the host waits");
+
+	// Join on /meet/join, observe ready{relay:true}, then request encrypted WS relay fallback directly.
+	const ws = new WebSocket(`${m.url.replace(/^http/, "ws")}/meet/join?id=${host.machineId}`);
+	const ready = await new Promise<{ t: string; relay?: boolean }>((resolve, reject) => {
+		ws.once("error", reject);
+		ws.once("message", (d) => resolve(JSON.parse(String(d))));
+	});
+	assert.equal(ready.t, "ready");
+	assert.equal(ready.relay, true);
+
+	ws.send(JSON.stringify({ t: "relay" }));
+	await waitForRelayReady(ws, 5_000);
+	const tunnel = await dialRelayTunnel(ws, host.machineId, 5_000);
+	const client = await connectNativeAccess(tunnel.control, tunnel.bulk, { machineId: host.machineId, key: phone });
+	assert.equal((await client.request({ method: "GET", url: "/status" })).status, 200);
+	const [device] = host.connected();
+	assert.equal(device.path, "relay");
+	assert.equal(events[0].kind, "connected");
+	assert.equal(events[0].tag.path, "relay");
+	client.close();
+	tunnel.close();
 });
 
 test("access host: removing a device cuts its connection at once", async () => {
