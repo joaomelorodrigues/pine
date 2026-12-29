@@ -960,6 +960,49 @@ export interface AgentExportPreview {
 	dryRun: true;
 }
 
+export interface BundleProvenance {
+	catalog?: string;
+	source: string;
+	plugin: string;
+	version?: string;
+	commit?: string;
+	importedAt: string;
+	updatedAt?: string;
+	kind: "agent" | "plugin";
+}
+
+export type CatalogSyncArea = "instructions" | "files" | "skills" | "metadata";
+
+export type CatalogSyncState =
+	| "unchanged"
+	| "local-only"
+	| "upstream-only"
+	| "both-modified"
+	| "converged"
+	| "added-upstream"
+	| "deleted-upstream"
+	| "deleted-local";
+
+export interface CatalogSyncFileEntry {
+	path: string;
+	area: CatalogSyncArea;
+	state: CatalogSyncState;
+	binary?: boolean;
+}
+
+export interface CatalogSyncStatus {
+	agentId: string;
+	origin: BundleProvenance;
+	upstreamCommit?: string;
+	upstreamVersion?: string;
+	upstreamError?: string;
+	upToDate: boolean;
+	hasLocalChanges: boolean;
+	hasUpstreamChanges: boolean;
+	files: CatalogSyncFileEntry[];
+	untrackedWorkspaceFiles: string[];
+}
+
 export interface AgentDetail {
 	id: string;
 	main: boolean;
@@ -971,6 +1014,7 @@ export interface AgentDetail {
 	workspace: string;
 	designsDir?: string;
 	dir: string;
+	origin?: BundleProvenance;
 	model?: string;
 	defaultModel?: string;
 	thinking: string;
@@ -1808,6 +1852,8 @@ export const api = {
 	/** A view's code, its types taken away: run only in the view frame (View.tsx). */
 	viewCode: (id: string) => get<{ id: string; code: string } | { id: string; problem: string }>(`/views/${encodeURIComponent(id)}`),
 	agentDetail: (agent: string, brief = false) => get<AgentDetail>(`${a(agent)}/detail${brief ? "?brief=1" : ""}`),
+	agentCatalogStatus: (agent: string, opts?: { refresh?: boolean }) =>
+		get<CatalogSyncStatus>(`/catalogs/agents/${e(agent)}/status${opts?.refresh ? "?refresh=1" : ""}`),
 	// What it is for is the first paragraph of `instructions` (the daemon's `purposeOf`).
 	createAgent: (body: { id: string; instructions: string; model?: string; tools?: string[] }) => post<{ id: string; workspace: string }>("/agents", body),
 	importAgent: (body: { source?: string; zipBase64?: string; filename?: string; id?: string; dryRun?: boolean; env?: Record<string, string> }) => post<AgentImportResult>("/agents/import", body),

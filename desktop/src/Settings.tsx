@@ -1,14 +1,14 @@
 // Settings: everything about pine that is otherwise a command in a shell or a sentence to the
 // main agent. Each page asks the daemon what there is and tells it what to change; the daemon
 // checks every change as it checks the main agent's, and nothing here writes a file itself.
-import { AudioLinesIcon, BlocksIcon, DownloadIcon, EllipsisIcon, EyeOffIcon, BookIcon, BotIcon, Link2Icon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FileArchiveIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UploadIcon, UsersIcon, Volume2Icon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
+import { AudioLinesIcon, BlocksIcon, DownloadIcon, EllipsisIcon, EyeOffIcon, BookIcon, BotIcon, Link2Icon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FileArchiveIcon, FolderIcon, GitBranchIcon, GitMergeIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UploadIcon, UsersIcon, Volume2Icon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSeparator, FieldSet, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -25,7 +25,7 @@ import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "cn";
 import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, type AgentExportInventory, type AgentExportOptions, api, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type P2PCatalogEntry, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
+import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, type AgentExportInventory, type AgentExportOptions, api, type BundleProvenance, type CatalogSyncStatus, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type P2PCatalogEntry, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
 import { bridge, type PushStatus, type VoiceModelInfo, type VoiceModelsState, type WakeWordPhrase, type WakeWordState, type WindowMaterial } from "./bridge.ts";
 import { MAX_OPACITY, materialsFor, MIN_OPACITY } from "../electron/window-appearance.ts";
 import { useInterval } from "usehooks-ts";
@@ -1018,6 +1018,108 @@ function CleanupInput({ id, error, ...props }: ComponentProps<typeof Input> & { 
 	);
 }
 
+const displayOriginSource = (source: string): string => {
+	const trimmed = source.trim();
+	if (trimmed.startsWith("https://github.com/")) return trimmed.slice("https://github.com/".length).replace(/\.git$/, "");
+	return tilde(trimmed);
+};
+
+const shortCommit = (commit?: string): string | undefined => (commit ? commit.slice(0, 7) : undefined);
+
+/** Discreet provenance & chat-sync row shown only for agents installed from a catalog (`origin.json`). */
+function AgentOriginRow({ id, origin }: { id: string; origin: BundleProvenance }) {
+	const statusLoad = useLoad(() => api.agentCatalogStatus(id), [id]);
+	const [override, setOverride] = useState<CatalogSyncStatus>();
+	const [checking, setChecking] = useState(false);
+	useEffect(() => {
+		setOverride(undefined);
+	}, [id]);
+	const status = override ?? statusLoad.data;
+	const checkUpdates = async () => {
+		setChecking(true);
+		try {
+			const fresh = await store.attempt(() => api.agentCatalogStatus(id, { refresh: true }));
+			if (fresh) setOverride(fresh);
+		} finally {
+			setChecking(false);
+		}
+	};
+	const launchSync = (mode: "pull" | "push") => {
+		void store.openDraft({ agent: id, folder: "", draft: `/skill:catalog-sync ${mode}` });
+	};
+	const baseRev = shortCommit(origin.commit);
+	const upRev = shortCommit(status?.upstreamCommit);
+	const rev = baseRev && upRev && baseRev !== upRev ? `${baseRev} → ${upRev}` : baseRev;
+	const version =
+		origin.version && status?.upstreamVersion && status.upstreamVersion !== origin.version
+			? `v${origin.version} → v${status.upstreamVersion}`
+			: origin.version
+				? `v${origin.version}`
+				: undefined;
+	const summary = [
+		displayOriginSource(origin.source),
+		origin.plugin !== id ? origin.plugin : undefined,
+		version,
+		rev,
+		status?.hasUpstreamChanges && status.hasLocalChanges ? "local changes" : undefined,
+	]
+		.filter(Boolean)
+		.join(" · ");
+	const error = status?.upstreamError ?? statusLoad.error;
+	const badge = checking ? (
+		<Badge variant="secondary">Checking…</Badge>
+	) : statusLoad.loading && !status ? (
+		<Skeleton className="h-5 w-16 rounded-full" />
+	) : error ? (
+		<Badge variant="outline">Check failed</Badge>
+	) : status?.hasUpstreamChanges ? (
+		<Badge variant="default">Update available</Badge>
+	) : status?.hasLocalChanges ? (
+		<Badge variant="outline">Local changes</Badge>
+	) : status?.upToDate ? (
+		<Badge variant="secondary">Up to date</Badge>
+	) : null;
+	return (
+		<Field orientation="responsive" data-find="agent-origin">
+			<FieldContent className="min-w-0">
+				<FieldTitle className="flex-wrap">
+					Source
+					{badge}
+				</FieldTitle>
+				<FieldDescription className="wrap-anywhere">
+					<span className="font-mono">{summary}</span>
+				</FieldDescription>
+				{error ? <FieldDescription className="wrap-anywhere">{error}</FieldDescription> : null}
+			</FieldContent>
+			<Control>
+				<DropdownMenu>
+					<DropdownMenuTrigger render={<Button variant="outline" data-action="catalog-sync" disabled={checking} />}>
+						<GitMergeIcon data-icon="inline-start" />
+						Sync
+						<ChevronDownIcon data-icon="inline-end" />
+					</DropdownMenuTrigger>
+					<DropdownMenuContent align="end">
+						<DropdownMenuGroup>
+							<DropdownMenuItem data-action="catalog-sync-pull" onClick={() => launchSync("pull")}>
+								Pull updates in chat
+							</DropdownMenuItem>
+							<DropdownMenuItem data-action="catalog-sync-push" onClick={() => launchSync("push")}>
+								Contribute upstream in chat
+							</DropdownMenuItem>
+						</DropdownMenuGroup>
+						<DropdownMenuSeparator />
+						<DropdownMenuGroup>
+							<DropdownMenuItem data-action="catalog-sync-check" disabled={checking} onClick={() => void checkUpdates()}>
+								Check for updates
+							</DropdownMenuItem>
+						</DropdownMenuGroup>
+					</DropdownMenuContent>
+				</DropdownMenu>
+			</Control>
+		</Field>
+	);
+}
+
 function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const s = useModel(store);
 	useModel(DISK);
@@ -1315,6 +1417,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 									</Control>
 								)}
 							</Field>
+							{d.origin ? <AgentOriginRow id={d.id} origin={d.origin} /> : null}
 							{d.designsDir ? (
 								<Field orientation="responsive" data-find="agent-designs">
 									<FieldContent className="min-w-0">

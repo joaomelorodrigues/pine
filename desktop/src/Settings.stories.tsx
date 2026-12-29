@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, fn, waitFor, within } from "storybook/test";
-import type { AgentDetail, AgentInfo, CatalogView, McpServer, Overview, OwnBrowser, PermissionsList, Route, Schedule, Setting, WebSearch } from "./api.ts";
+import type { AgentDetail, AgentInfo, CatalogSyncStatus, CatalogView, McpServer, Overview, OwnBrowser, PermissionsList, Route, Schedule, Setting, WebSearch } from "./api.ts";
 import { store } from "./model.ts";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -92,6 +92,40 @@ const scout: AgentDetail = {
 	files: { instructions: "You look things up on the web.\n" },
 };
 
+const pineSocialDetail: AgentDetail = {
+	...scout,
+	id: "pine-social",
+	description: "PR demo reels and stable release announcements.",
+	color: "#0d9488",
+	workspace: "/Users/owner/.pine/agents/pine-social/workspace",
+	dir: "/Users/owner/.pine/agents/pine-social",
+	mode: "auto",
+	origin: {
+		catalog: "pmndre",
+		source: "https://github.com/pmndre/pine-agents.git",
+		plugin: "pine-social",
+		version: "1.0.1",
+		commit: "e9dac27c4f01b2a3c4d5e6f708192a3b4c5d6e7f",
+		importedAt: "2026-12-20T10:00:00.000Z",
+		kind: "agent",
+	},
+};
+
+const pineSocialStatus: CatalogSyncStatus = {
+	agentId: "pine-social",
+	origin: pineSocialDetail.origin!,
+	upstreamCommit: "4a1f9c2d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b",
+	upstreamVersion: "1.0.2",
+	upToDate: false,
+	hasLocalChanges: true,
+	hasUpstreamChanges: true,
+	files: [
+		{ path: "AGENTS.md", area: "instructions", state: "both-modified" },
+		{ path: "TOOLS.md", area: "instructions", state: "upstream-only" },
+	],
+	untrackedWorkspaceFiles: [],
+};
+
 /** One route of each kind: state set without an agent, a model's look passed on, an agent woken on that, a decision a filter reads, a pause between alarms. */
 const routes: Route[] = [
 	{ name: "mode", on: ["source/house/message"], when: { "payload.topic": "house/mode" }, set: { "house/mode": "{{payload.value}}" } },
@@ -111,6 +145,9 @@ const schedules: Schedule[] = [
 const answers: Record<string, unknown> = {
 	"/overview": overview,
 	"/agents/scout/detail": scout,
+	"/agents/pine-social/detail": pineSocialDetail,
+	"/catalogs/agents/pine-social/status": pineSocialStatus,
+	"/catalogs/agents/pine-social/status?refresh=1": pineSocialStatus,
 	"/settings": settings,
 	"/models": models,
 	// Signed-in accounts, a hidden provider, and both ways to connect.
@@ -317,6 +354,9 @@ export const Agents: Story = { args: { section: "agents" } };
 
 /** One agent's page: at the top its avatar in its color (coral), which opens the color, and its name, which renames it; then its model, mode, tools and files. */
 export const AgentPage: Story = { args: { section: "agents", agent: "scout" } };
+
+/** A catalog-installed agent shows its discreet Source row with sync status and chat launch actions under Conversations & workspace. */
+export const AgentPageCatalogOrigin: Story = { args: { section: "agents", agent: "pine-social" } };
 
 /** Extensions: those for all agents with their versions, the agents' own, and what pi has that pine does not, each with Install. */
 export const Extensions: Story = { args: { section: "extensions" } };

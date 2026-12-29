@@ -491,6 +491,8 @@ export interface DraftOptions {
 	reuse?: boolean;
 	/** When true, fall back to the repo's HEAD/default branch if `base` no longer exists. */
 	validateBase?: boolean;
+	/** Optional initial text pre-filled in the composer (never auto-sent). */
+	draft?: string;
 }
 
 function firstQueued(queue: Map<number, QueuedTask> | undefined): QueuedTask | undefined {
@@ -9799,6 +9801,11 @@ export class Store extends Model {
 			};
 			const reusable = (this.active && matches(this.active) ? this.active : undefined) ?? this.tabs.find(matches);
 			if (reusable) {
+				if (opts.draft !== undefined && !reusable.draft.trim()) {
+					reusable.draft = opts.draft;
+					reusable.touchDraft();
+					reusable.touch();
+				}
 				if (this.active !== reusable) this.activate(reusable);
 				this.ask_("focus-input");
 				return reusable;
@@ -9816,6 +9823,10 @@ export class Store extends Model {
 		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === id && t.session === session);
 		if (!tab) return undefined;
 		tab.draftSetup = draftSetup;
+		if (opts.draft !== undefined) {
+			tab.draft = opts.draft;
+			tab.touchDraft();
+		}
 		if (folder) {
 			await this.setDraftFolder(tab, folder, { worktree, base, validateBase: opts.validateBase });
 		}
