@@ -94,10 +94,18 @@ export interface WindowLayout {
 	showArchive?: boolean;
 	/** Whether ephemeral `_t...` sessions are shown in the sidebar list (default true). */
 	showEphemeral?: boolean;
+	/** User-defined sidebar exclusion rules (plain substring or `/regex/flags`). */
+	hideRules?: HideRule[];
 	/** Per-zone view overrides ("pinned", "archive", or custom zone ids) when "Global defaults" is unchecked. */
 	zoneViews?: Record<string, ZoneViewSaved>;
 	/** Pinned shortcuts shown in the favorites icon rail (agents, folders, and saved sidebar views). */
 	favorites?: SidebarFavorite[];
+}
+
+/** A user-defined sidebar exclusion rule (plain substring or `/regex/flags`). */
+export interface HideRule {
+	pattern: string;
+	enabled: boolean;
 }
 
 export const SIDEBAR_FAVORITE_ICONS = ["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"] as const;
@@ -176,10 +184,10 @@ export function cleanDockItem(raw: unknown): DockItem | undefined {
 }
 
 /** Chrome-only layout preserved as the fallback when reopening after all windows are closed. */
-export type ChromeLayout = Pick<WindowLayout, "sidebar" | "favoritesRail" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "zoneViews" | "favorites">;
+export type ChromeLayout = Pick<WindowLayout, "sidebar" | "favoritesRail" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "hideRules" | "zoneViews" | "favorites">;
 
 /** Per-environment sidebar configuration kept separately for each pine environment (`host ?? ""`). */
-export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "zoneViews" | "favorites">;
+export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "hideRules" | "zoneViews" | "favorites">;
 
 /** Options for opening a new desktop window via `bridge.newWindow`. */
 export interface NewWindowOptions {
@@ -544,6 +552,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 	const shown = cleanShown(r.shown);
 	const zoneViews = cleanZoneViews(r.zoneViews);
 	const favorites = cleanFavorites(r.favorites);
+	const hideRules = cleanHideRules(r.hideRules);
 	return {
 		...(host ? { host } : {}),
 		tabs,
@@ -576,6 +585,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(r.showArchive === false ? { showArchive: false } : {}),
 		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(hideRules ? { hideRules } : {}),
 		...(zoneViews ? { zoneViews } : {}),
 		...(favorites !== undefined ? { favorites } : {}),
 	};
@@ -598,6 +608,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 	const shown = cleanShown(r.shown);
 	const zoneViews = cleanZoneViews(r.zoneViews);
 	const favorites = cleanFavorites(r.favorites);
+	const hideRules = cleanHideRules(r.hideRules);
 	return {
 		sidebar: r.sidebar !== false,
 		...(r.favoritesRail === true ? { favoritesRail: true } : {}),
@@ -620,6 +631,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(r.showArchive === false ? { showArchive: false } : {}),
 		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(hideRules ? { hideRules } : {}),
 		...(zoneViews ? { zoneViews } : {}),
 		...(favorites !== undefined ? { favorites } : {}),
 	};
@@ -649,6 +661,7 @@ export function chromeOf(layout: WindowLayout): ChromeLayout {
 		...(layout.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(layout.showArchive === false ? { showArchive: false } : {}),
 		...(layout.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(cloneHideRules(layout.hideRules) ? { hideRules: cloneHideRules(layout.hideRules) } : {}),
 		...(cloneZoneViews(layout.zoneViews) ? { zoneViews: cloneZoneViews(layout.zoneViews) } : {}),
 		...(layout.favorites !== undefined ? { favorites: cloneFavorites(layout.favorites) } : {}),
 	};
@@ -670,6 +683,7 @@ export function sidebarOf(layout: Pick<ChromeLayout, keyof EnvSidebar>): EnvSide
 		...(layout.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(layout.showArchive === false ? { showArchive: false } : {}),
 		...(layout.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(cloneHideRules(layout.hideRules) ? { hideRules: cloneHideRules(layout.hideRules) } : {}),
 		...(cloneZoneViews(layout.zoneViews) ? { zoneViews: cloneZoneViews(layout.zoneViews) } : {}),
 		...(layout.favorites !== undefined ? { favorites: cloneFavorites(layout.favorites) } : {}),
 	};
@@ -705,6 +719,7 @@ export function cleanEnvSidebar(raw: unknown): EnvSidebar | undefined {
 	const shown = cleanShown(r.shown);
 	const zoneViews = cleanZoneViews(r.zoneViews);
 	const favorites = cleanFavorites(r.favorites);
+	const hideRules = cleanHideRules(r.hideRules);
 	return {
 		folded: cleanFolded(r.folded),
 		...(lens ? { lens } : {}),
@@ -719,9 +734,32 @@ export function cleanEnvSidebar(raw: unknown): EnvSidebar | undefined {
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(r.showArchive === false ? { showArchive: false } : {}),
 		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(hideRules ? { hideRules } : {}),
 		...(zoneViews ? { zoneViews } : {}),
 		...(favorites !== undefined ? { favorites } : {}),
 	};
+}
+
+function cleanHideRules(raw: unknown): HideRule[] | undefined {
+	if (!Array.isArray(raw)) return undefined;
+	const out: HideRule[] = [];
+	const seen = new Set<string>();
+	for (const entry of raw) {
+		if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+		const r = entry as Record<string, unknown>;
+		if (typeof r.pattern !== "string") continue;
+		const pattern = r.pattern.trim();
+		if (!pattern || pattern.length > 200 || pattern.includes("\0") || seen.has(pattern)) continue;
+		seen.add(pattern);
+		out.push({ pattern, enabled: r.enabled !== false });
+		if (out.length >= 50) break;
+	}
+	return out.length ? out : undefined;
+}
+
+function cloneHideRules(raw?: HideRule[]): HideRule[] | undefined {
+	if (!raw?.length) return undefined;
+	return raw.map((r) => ({ pattern: r.pattern, enabled: r.enabled }));
 }
 
 /** Sanitizes a map of per-environment sidebar configs (`host ?? ""` -> `EnvSidebar`), dropping removed remote hosts. */

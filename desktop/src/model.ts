@@ -38,6 +38,7 @@ import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.
 import { agentSectionKey, clampSectionColor, zoneSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
 import { EMPTY_TILE_STATUS, isWorkingBackground, STANDING_WEIGHT, type Standing, type TileStatus } from "./standing.ts";
+import { cleanHideRules, compileHideRules, matchesHidePattern, MAX_HIDE_RULES, parseHidePattern, type HideRule } from "./hide-rules.ts";
 import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewDraft, type PreviewMetadata } from "./conversation-preview.ts";
 import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isEphemeral, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
@@ -1300,6 +1301,8 @@ export class Store extends Model {
 	showArchive = localStorage.getItem("pine.showArchive") !== "false";
 	/** Whether ephemeral `_t...` sessions are shown in the sidebar list (default true). */
 	showEphemeral = localStorage.getItem("pine.showEphemeral") !== "false";
+	/** User-defined sidebar exclusion rules (plain substring or `/regex/flags`). */
+	hideRules: HideRule[] = cleanHideRules(localJson("pine.hideRules", [] as unknown[], Array.isArray));
 	/** Latest native mobile push status (Android/iOS only), used by the one-time contextual opt-in primer. */
 	pushStatus?: PushStatus;
 	/** True while the mobile notification primer is requesting OS permission and registering the device. */
@@ -1813,6 +1816,7 @@ export class Store extends Model {
 			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 			...(this.showArchive ? {} : { showArchive: false }),
 			...(this.showEphemeral ? {} : { showEphemeral: false }),
+			...(this.hideRules.length ? { hideRules: this.hideRules.map((r) => ({ ...r })) } : {}),
 			...(zoneViews ? { zoneViews } : {}),
 			...(this.favorites !== undefined ? { favorites: this.favorites } : {}),
 			...this.sideView(),
@@ -1835,6 +1839,7 @@ export class Store extends Model {
 		this.onlyShowInZones = saved?.onlyShowInZones !== false;
 		this.showArchive = saved?.showArchive !== false;
 		this.showEphemeral = saved?.showEphemeral !== false;
+		this.hideRules = cleanHideRules(saved?.hideRules);
 		this.zoneViews = this.loadZoneViews(saved?.zoneViews);
 		this.favorites = saved?.favorites !== undefined ? cleanFavorites(saved.favorites) : undefined;
 		this.folderFilter = undefined;
@@ -1852,6 +1857,7 @@ export class Store extends Model {
 			localStorage.setItem("pine.onlyShowInZones", this.onlyShowInZones ? "true" : "false");
 			localStorage.setItem("pine.showArchive", this.showArchive ? "true" : "false");
 			localStorage.setItem("pine.showEphemeral", this.showEphemeral ? "true" : "false");
+			localStorage.setItem("pine.hideRules", JSON.stringify(this.hideRules));
 			localStorage.setItem("pine.zoneViews", JSON.stringify(this.savedZoneViews() ?? {}));
 			if (this.favorites !== undefined) localStorage.setItem("pine.favorites", JSON.stringify(this.favorites));
 			else localStorage.removeItem("pine.favorites");
@@ -1902,6 +1908,7 @@ export class Store extends Model {
 			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 			...(this.showArchive ? {} : { showArchive: false }),
 			...(this.showEphemeral ? {} : { showEphemeral: false }),
+			...(this.hideRules.length ? { hideRules: this.hideRules.map((r) => ({ ...r })) } : {}),
 			...(zoneViews ? { zoneViews } : {}),
 			...(foldedZones ? { foldedZones } : {}),
 			...(side.grouped ? { grouped: side.grouped } : {}),
@@ -1923,6 +1930,7 @@ export class Store extends Model {
 		this.onlyShowInZones = remote.onlyShowInZones !== false;
 		this.showArchive = remote.showArchive !== false;
 		this.showEphemeral = remote.showEphemeral !== false;
+		this.hideRules = cleanHideRules(remote.hideRules);
 		this.zoneViews = this.loadZoneViews(remote.zoneViews);
 		if (remote.favorites !== undefined) this.favorites = cleanFavorites(remote.favorites);
 		// Sync top-level zone fold state while keeping local non-zone section folds intact.
@@ -4995,6 +5003,113 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/** Whether any custom hide rule is currently active. */
+	hasActiveHideRules(): boolean {
+		return this.hideRules.some((r) => r.enabled);
+	}
+
+	/** Adds and enables a hide rule (or re-enables an existing identical pattern). Returns false if invalid. */
+	addHideRule(raw: string): boolean {
+		const pattern = raw.trim();
+		const parsed = parseHidePattern(pattern);
+		if (!parsed.ok) return false;
+		const existing = this.hideRules.find((r) => r.pattern === pattern);
+		if (existing) {
+			if (!existing.enabled) {
+				this.hideRules = this.hideRules.map((r) => (r.pattern === pattern ? { ...r, enabled: true } : r));
+				this.keepSidebar(true, true);
+				this.touch();
+			}
+			return true;
+		}
+		if (this.hideRules.length >= MAX_HIDE_RULES) return false;
+		this.hideRules = [{ pattern, enabled: true }, ...this.hideRules];
+		this.keepSidebar(true, true);
+		this.touch();
+		return true;
+	}
+
+	/** Toggles one saved hide rule on or off without deleting it. */
+	toggleHideRule(pattern: string): void {
+		if (!this.hideRules.some((r) => r.pattern === pattern)) return;
+		this.hideRules = this.hideRules.map((r) => (r.pattern === pattern ? { ...r, enabled: !r.enabled } : r));
+		this.keepSidebar(true, true);
+		this.touch();
+	}
+
+	/** Permanently removes one saved hide rule. */
+	removeHideRule(pattern: string): void {
+		const next = this.hideRules.filter((r) => r.pattern !== pattern);
+		if (next.length === this.hideRules.length) return;
+		this.hideRules = next;
+		this.keepSidebar(true, true);
+		this.touch();
+	}
+
+	/** Turns all saved hide rules off without deleting them. */
+	disableAllHideRules(): void {
+		if (!this.hasActiveHideRules()) return;
+		this.hideRules = this.hideRules.map((r) => (r.enabled ? { ...r, enabled: false } : r));
+		this.keepSidebar(true, true);
+		this.touch();
+	}
+
+	/** Entries in scope eligible to be hidden by custom rules (excludes pinned, zoned, and archived conversations). */
+	private hideEligibleEntries(m = this.sideState()): Entry[] {
+		return this.scopedEntries().filter((e) => !isPinned(e.c) && !this.zoneOf(e.agent, e.c.session, m) && !this.isArchived(e.agent, e.c.session));
+	}
+
+	/** Validates a draft hide pattern and counts how many conversations in scope it would hide. */
+	previewHidePattern(raw: string): { ok: true; count: number } | { ok: false; error: string } {
+		const parsed = parseHidePattern(raw);
+		if (!parsed.ok) return parsed;
+		const m = this.sideState();
+		let count = 0;
+		for (const e of this.hideEligibleEntries(m)) {
+			if (matchesHidePattern(parsed, e.c.session, this.titleOf(e.agent, e.c.session))) count++;
+		}
+		return { ok: true, count };
+	}
+
+	/** Match counts for each saved hide rule across eligible conversations in scope. */
+	hideRuleCounts(): Map<string, number> {
+		const m = this.sideState();
+		const eligible = this.hideEligibleEntries(m);
+		const out = new Map<string, number>();
+		for (const rule of this.hideRules) {
+			const parsed = parseHidePattern(rule.pattern);
+			if (!parsed.ok) {
+				out.set(rule.pattern, 0);
+				continue;
+			}
+			let count = 0;
+			for (const e of eligible) {
+				if (matchesHidePattern(parsed, e.c.session, this.titleOf(e.agent, e.c.session))) count++;
+			}
+			out.set(rule.pattern, count);
+		}
+		return out;
+	}
+
+	/** Count of ephemeral conversations in scope eligible to be hidden by the Ephemeral toggle. */
+	ephemeralCount(): number {
+		const m = this.sideState();
+		let count = 0;
+		for (const e of this.hideEligibleEntries(m)) {
+			if (isEphemeral(e.c)) count++;
+		}
+		return count;
+	}
+
+	/** Whether a conversation is hidden by any enabled custom hide rule (pinned, zoned, and archived conversations are exempt). */
+	isHiddenByRule(agent: string, c: Conversation, m = this.sideState()): boolean {
+		const compiled = (m.compiledHideRules ??= compileHideRules(this.hideRules));
+		if (!compiled.length) return false;
+		if (isPinned(c) || this.zoneOf(agent, c.session, m) || this.isArchived(agent, c.session)) return false;
+		const title = this.titleOf(agent, c.session);
+		return compiled.some((r) => matchesHidePattern(r, c.session, title));
+	}
+
 	/** Aggregate state of "Only show in zone" across populated toggleable zones (Pinned + custom zones); `undefined` when none exist. */
 	onlyShowInZonesState(): "all" | "none" | "mixed" | undefined {
 		const values: boolean[] = [];
@@ -5202,6 +5317,7 @@ export class Store extends Model {
 		lensEmpty?: { empty: boolean; unfilteredEmpty: boolean };
 		allFilterCounts?: Partial<Record<Filter, number>>;
 		searchHits?: { q: string; keys: Set<string> };
+		compiledHideRules?: Array<{ pattern: string; test: (text: string) => boolean }>;
 	};
 
 	private sideState() {
@@ -5553,6 +5669,10 @@ export class Store extends Model {
 				this.showEphemeral = true;
 				changed = true;
 			}
+			if (this.hasActiveHideRules()) {
+				this.hideRules = this.hideRules.map((r) => (r.enabled ? { ...r, enabled: false } : r));
+				changed = true;
+			}
 			if (!this.onlyShowInZones || this.pinnedOnlyHere || this.zones.some((z) => !z.onlyHere)) {
 				this.onlyShowInZones = true;
 				this.pinnedOnlyHere = false;
@@ -5588,7 +5708,7 @@ export class Store extends Model {
 		const zonesAtDefault =
 			(this.zoneRawEntries("pinned").length === 0 || !this.pinnedOnlyHere) &&
 			this.zones.every((z) => this.zoneRawEntries(z.id).length === 0 || z.onlyHere);
-		return this.sidebarLayout === "curved" && this.showArchive && this.showEphemeral && zonesAtDefault;
+		return this.sidebarLayout === "curved" && this.showArchive && this.showEphemeral && !this.hasActiveHideRules() && zonesAtDefault;
 	}
 
 	/** The side bar's order for conversations across agents, by active standing, when each was last used, or title. */
@@ -5686,6 +5806,7 @@ export class Store extends Model {
 			const singles = FILTERS.all.map((f) => [f] as const);
 			for (const e of this.scopedEntries()) {
 				if (!this.showEphemeral && isEphemeral(e.c) && !isPinned(e.c) && !this.zoneOf(e.agent, e.c.session, m) && !this.isArchived(e.agent, e.c.session)) continue;
+				if (!this.isSearching() && this.isHiddenByRule(e.agent, e.c, m)) continue;
 				const state = standing(e);
 				const drafted = hasDraft(e);
 				for (const filter of singles) if (passes(filter, e.c.pinned, state, drafted)) out[filter[0]]++;
@@ -5965,7 +6086,7 @@ export class Store extends Model {
 		if (this.isPeerTarget(id)) return undefined;
 		const rows = this.agentRows(id);
 		const only = rows.get("main");
-		const visibleCount = this.showEphemeral ? rows.size : [...rows.values()].filter((c) => !isEphemeral(c)).length;
+		const visibleCount = [...rows.values()].filter((c) => (this.showEphemeral || !isEphemeral(c)) && !this.isHiddenByRule(id, c)).length;
 		return visibleCount === 1 && only && !only.tasks && !only.name && !only.topic && !only.folder && !only.pinned && !this.zoneOf(id, "main") && !this.isArchived(id, "main") && !this.titles.has(`${id}:main`) ? only : undefined;
 	}
 
@@ -6012,15 +6133,16 @@ export class Store extends Model {
 		const hiddenZones = this.hiddenByZoneKeys(m);
 		const pinnedOnly = !this.folderFilter && this.zoneOnlyHere("pinned");
 		const folder = this.folderFilter;
+		const q = this.searchQuery.trim().toLowerCase();
 		const rows = all.filter((c) => {
 			if (folder && (c.worktree?.repo ?? c.folder) !== folder) return false;
+			if (!q && this.isHiddenByRule(id, c, m)) return false;
 			return (this.showEphemeral || !isEphemeral(c)) && !(pinnedOnly && isPinned(c)) && !hiddenZones.has(`${id}:${c.session}`);
 		});
 		const filters = this.lensView("all").filters;
 		const { bySession, draftSessions } = this.standingMaps(m);
 		const standing = (c: Conversation) => bySession.get(conversationKey(id, c.session));
 		const hasDraft = (c: Conversation) => draftSessions.has(conversationKey(id, c.session));
-		const q = this.searchQuery.trim().toLowerCase();
 		const matches = this.conversationMatcher(q);
 		const keep = filters.length || q ? (c: Conversation) => passes(filters, c.pinned, standing(c), hasDraft(c)) && matches(id, c) : undefined;
 		const body = agentBody(rows, (session) => this.titleOf(id, session), keep, this.sort(), standing);
@@ -6042,6 +6164,7 @@ export class Store extends Model {
 			const pinnedOnly = !this.folderFilter && this.zoneOnlyHere("pinned");
 			const entries = this.scopedEntries().filter((e) => {
 				if (!this.showEphemeral && isEphemeral(e.c)) return false;
+				if (!q && this.isHiddenByRule(e.agent, e.c)) return false;
 				if (pinnedOnly && isPinned(e.c)) return false;
 				if (hiddenZones.has(`${e.agent}:${e.c.session}`)) return false;
 				const folder = e.c.worktree?.repo ?? e.c.folder;
@@ -6249,6 +6372,20 @@ export class Store extends Model {
 		});
 	}
 
+	/** Whether conversations hidden by active custom hide rules exist in the current scope and filters. */
+	hasHiddenByRules(): boolean {
+		if (this.isSearching() || !this.hasActiveHideRules()) return false;
+		const filters = this.lensView("all").filters;
+		const standing = this.entryStandings();
+		const hasDraft = this.entryDrafts();
+		const m = this.sideState();
+		return this.scopedEntries().some((e) => {
+			if (!this.showEphemeral && isEphemeral(e.c)) return false;
+			if (!this.isHiddenByRule(e.agent, e.c, m)) return false;
+			return !filters.length || passes(filters, e.c.pinned, standing(e), hasDraft(e));
+		});
+	}
+
 	/** Whether the Agents lens shows no rows (`empty`), and whether it also has nothing before filters (`unfilteredEmpty`). */
 	lensEmpty(): { empty: boolean; unfilteredEmpty: boolean } {
 		const m = this.sideState();
@@ -6259,7 +6396,7 @@ export class Store extends Model {
 		const hasVisiblePinned = !hideZones && this.pinnedEntries().length > 0;
 		const hasVisibleArchive = !hideZones && this.showArchive && this.archiveEntries().length > 0;
 		const empty = !hasVisiblePinned && !hasZoneMatch && !hasVisibleArchive && this.conversationTree().length === 0;
-		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.folderFilter && !this.isSearching() && this.showArchive && this.showEphemeral ? empty : this.allEntries().filter((e) => inScope(this.scope, e.agent)).length === 0;
+		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.folderFilter && !this.isSearching() && this.showArchive && this.showEphemeral && !this.hasActiveHideRules() ? empty : this.allEntries().filter((e) => inScope(this.scope, e.agent)).length === 0;
 		return (m.lensEmpty = { empty, unfilteredEmpty });
 	}
 
@@ -8102,6 +8239,7 @@ export class Store extends Model {
 				...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 				...(this.showArchive ? {} : { showArchive: false }),
 				...(this.showEphemeral ? {} : { showEphemeral: false }),
+				...(this.hideRules.length ? { hideRules: this.hideRules.map((r) => ({ ...r })) } : {}),
 				...(this.savedZoneViews() ? { zoneViews: this.savedZoneViews() } : {}),
 				...(this.favorites !== undefined ? { favorites: this.favorites } : {}),
 				...this.sideView(),
@@ -13368,6 +13506,7 @@ export class Store extends Model {
 		const candidates = this.scopedEntries().filter((e) => {
 			if (this.isArchived(e.agent, e.c.session)) return false;
 			if (!this.showEphemeral && isEphemeral(e.c)) return false;
+			if (!q && this.isHiddenByRule(e.agent, e.c)) return false;
 			if (filters.length && !passes(filters, e.c.pinned, standing(e), hasDraft(e))) return false;
 			return matches(e.agent, e.c);
 		});

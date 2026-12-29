@@ -1,7 +1,8 @@
-import { GripVerticalIcon, ListFilterIcon, MinusIcon } from "lucide-react";
+import { CheckIcon, GripVerticalIcon, ListFilterIcon, MinusIcon, PlusIcon, XIcon } from "lucide-react";
 import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -41,6 +42,28 @@ function splitChecked<T extends string>(options: Option<T>[], active: readonly T
 	return { checked, unchecked };
 }
 
+export type HideRuleItem = {
+	pattern: string;
+	enabled: boolean;
+	count: number;
+};
+
+export type HideMenuProps = {
+	/** Hide the populated Archive zone at rest while keeping its drag-reveal drop target active. */
+	archive?: { hidden: boolean; count: () => number; onChange: (hidden: boolean) => void };
+	/** Hide ephemeral `_t...` sessions in the sidebar list. */
+	ephemeral?: { hidden: boolean; count: () => number; onChange: (hidden: boolean) => void };
+	/** User-defined exclusion rules (plain text substring or `/regex/flags`), evaluated lazily when open. */
+	rules: () => HideRuleItem[];
+	/** Active custom rule patterns, used for the parent menu line's summary while the submenu is closed. */
+	activePatterns: readonly string[];
+	onToggleRule: (pattern: string) => void;
+	onAddRule: (pattern: string) => boolean;
+	onRemoveRule: (pattern: string) => void;
+	/** Live validation and match count for the inline draft pattern. */
+	preview: (raw: string) => { ok: true; count: number } | { ok: false; error: string };
+};
+
 export type ViewMenuItemsProps<G extends string, S extends string, F extends string, L extends string = string> = {
 	/** The grouping levels offered as checkboxes (excluding "none"), the default first. */
 	groups: Option<G>[];
@@ -64,14 +87,12 @@ export type ViewMenuItemsProps<G extends string, S extends string, F extends str
 	/** How many rows each filter keeps, asked when its submenu opens. */
 	count: () => Partial<Record<F, number>>;
 	onToggle: (value: F) => void;
+	/** Global exclusion submenu ("Hide"): Archive, Ephemeral, and inline custom pattern rules. */
+	hide?: HideMenuProps;
 	/** Sidebar presentation preference (e.g. flush vs tree rail), synced with Settings. */
 	layout?: { options: Option<L>[]; value: L; onChange: (value: L) => void };
 	/** Master toggle in global ViewMenu ("Only show in zones"): supports tri-state (`true` / `false` / `"mixed"`) and stays open on click. */
 	onlyHere?: { label: string; checked: boolean | "mixed"; onChange: (checked: boolean) => void };
-	/** Global ViewMenu toggle ("Show Archive"): shows or hides the populated Archive zone at rest while keeping its drag-reveal drop target active. */
-	showArchive?: { checked: boolean; onChange: (checked: boolean) => void };
-	/** Global ViewMenu toggle ("Show Ephemeral"): shows or hides ephemeral `_t...` sessions in the sidebar list. */
-	showEphemeral?: { checked: boolean; onChange: (checked: boolean) => void };
 	/** Per-zone mode: checked uses global sidebar settings and disables the options above; unchecked enables per-zone overrides. */
 	globalDefaults?: { checked: boolean; onChange: (checked: boolean) => void };
 	/** Whether nothing was changed: Reset to defaults has something to do when false. */
@@ -88,16 +109,24 @@ type ViewMenuProps<G extends string, S extends string, F extends string, L exten
 const labelOf = <T extends string>(options: Option<T>[], value: T) => options.find((o) => o.value === value)?.label ?? value;
 
 /**
- * Shared menu body for both the sidebar toolbar `ViewMenu` and per-zone `⋯` menus: Group by, Sort by, Show, Layout,
- * optional global toggles (`Only show in zones`, `Show Archive`, `Show Ephemeral`),
+ * Shared menu body for both the sidebar toolbar `ViewMenu` and per-zone `⋯` menus: Group by, Sort by, Show,
+ * optional Hide submenu (Archive, Ephemeral, and inline pattern rules), Layout, `Only show in zones`,
  * then either `Global defaults` (when `globalDefaults` is provided) or `Reset to defaults`.
  */
-export function ViewMenuItems<G extends string, S extends string, F extends string, L extends string = string>({ groups, group, onToggleGroup, onReorderGroup, sort, filters, active, count, onToggle, layout, onlyHere, showArchive, showEphemeral, globalDefaults, atDefault = true, onReset }: ViewMenuItemsProps<G, S, F, L>) {
+export function ViewMenuItems<G extends string, S extends string, F extends string, L extends string = string>({ groups, group, onToggleGroup, onReorderGroup, sort, filters, active, count, onToggle, hide, layout, onlyHere, globalDefaults, atDefault = true, onReset }: ViewMenuItemsProps<G, S, F, L>) {
 	const { checked: checkedGroups, unchecked: uncheckedGroups } = splitChecked(groups, group);
 	const groupValue = checkedGroups.length ? checkedGroups.map((o) => o.label).join(" › ") : "None";
 	const splitSort = sort ? splitChecked(sort.options, sort.by) : undefined;
 	const sortValue = splitSort ? (splitSort.checked.length ? splitSort.checked.map((o) => o.label).join(" › ") : "None") : "";
 	const shown = active.length ? active.map((f) => labelOf(filters, f)).join(", ") : "All";
+	const hiddenParts = hide
+		? [
+				...(hide.archive?.hidden ? ["Archive"] : []),
+				...(hide.ephemeral?.hidden ? ["Ephemeral"] : []),
+				...hide.activePatterns,
+			]
+		: [];
+	const hiddenValue = hiddenParts.length ? hiddenParts.join(", ") : "None";
 	const locked = Boolean(globalDefaults?.checked);
 	return (
 		<>
@@ -127,6 +156,14 @@ export function ViewMenuItems<G extends string, S extends string, F extends stri
 						<Counted filters={filters} active={active} count={count} onToggle={onToggle} />
 					</DropdownMenuSubContent>
 				</DropdownMenuSub>
+				{hide ? (
+					<DropdownMenuSub>
+						<Line data-view="hide" label="Hide" value={hiddenValue} disabled={locked} />
+						<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-68 max-w-(--available-width)">
+							<HideSubmenu hide={hide} />
+						</DropdownMenuSubContent>
+					</DropdownMenuSub>
+				) : null}
 				{layout ? (
 					<DropdownMenuSub>
 						<Line data-view="layout" label="Layout" value={labelOf(layout.options, layout.value)} disabled={locked} />
@@ -153,26 +190,6 @@ export function ViewMenuItems<G extends string, S extends string, F extends stri
 							</span>
 						) : null}
 						{onlyHere.label}
-					</DropdownMenuCheckboxItem>
-				) : null}
-				{showArchive ? (
-					<DropdownMenuCheckboxItem
-						closeOnClick={false}
-						checked={showArchive.checked}
-						onCheckedChange={(checked) => showArchive.onChange(Boolean(checked))}
-						data-view-toggle="show-archive"
-					>
-						Show Archive
-					</DropdownMenuCheckboxItem>
-				) : null}
-				{showEphemeral ? (
-					<DropdownMenuCheckboxItem
-						closeOnClick={false}
-						checked={showEphemeral.checked}
-						onCheckedChange={(checked) => showEphemeral.onChange(Boolean(checked))}
-						data-view-toggle="show-ephemeral"
-					>
-						Show Ephemeral
 					</DropdownMenuCheckboxItem>
 				) : null}
 			</DropdownMenuGroup>
@@ -485,5 +502,168 @@ function Counted<F extends string>({ filters, active, count, onToggle }: { filte
 				</DropdownMenuCheckboxItem>
 			))}
 		</DropdownMenuGroup>
+	);
+}
+
+/**
+ * Unified Hide submenu: built-in Archive / Ephemeral exclusion toggles plus an inline pattern input
+ * (`/regex/flags` or plain text) and saved custom rules with 1-click toggle and removal.
+ * Rendered only while open so pattern match counts cost nothing while closed.
+ */
+function HideSubmenu({ hide }: { hide: HideMenuProps }) {
+	const [draft, setDraft] = useState("");
+	const inputRef = useRef<HTMLInputElement>(null);
+	const trimmed = draft.trim();
+	const preview = trimmed ? hide.preview(trimmed) : undefined;
+	const rules = hide.rules();
+	const hasBuiltins = Boolean(hide.archive || hide.ephemeral);
+
+	const submit = () => {
+		if (!trimmed || (preview && !preview.ok)) return;
+		if (hide.onAddRule(trimmed)) {
+			setDraft("");
+			requestAnimationFrame(() => inputRef.current?.focus());
+		}
+	};
+
+	return (
+		<>
+			{hasBuiltins ? (
+				<DropdownMenuGroup>
+					{hide.archive ? (
+						<DropdownMenuCheckboxItem
+							closeOnClick={false}
+							checked={hide.archive.hidden}
+							onCheckedChange={(checked) => hide.archive!.onChange(Boolean(checked))}
+							data-view-toggle="hide-archive"
+						>
+							Archive
+							<span className="ml-auto text-muted-foreground tabular-nums">{hide.archive.count()}</span>
+						</DropdownMenuCheckboxItem>
+					) : null}
+					{hide.ephemeral ? (
+						<DropdownMenuCheckboxItem
+							closeOnClick={false}
+							checked={hide.ephemeral.hidden}
+							onCheckedChange={(checked) => hide.ephemeral!.onChange(Boolean(checked))}
+							data-view-toggle="hide-ephemeral"
+						>
+							Ephemeral
+							<span className="ml-auto text-muted-foreground tabular-nums">{hide.ephemeral.count()}</span>
+						</DropdownMenuCheckboxItem>
+					) : null}
+				</DropdownMenuGroup>
+			) : null}
+			{hasBuiltins ? <DropdownMenuSeparator /> : null}
+			{/* Inline pattern input: stops menu key/pointer handling so typing, space, and arrows edit text naturally. */}
+			<div
+				className="p-1"
+				data-hide-input=""
+				onPointerDown={(e) => e.stopPropagation()}
+				onClick={(e) => e.stopPropagation()}
+				onKeyDown={(e) => {
+					if (e.key === "Escape") {
+						if (draft) {
+							e.preventDefault();
+							e.stopPropagation();
+							setDraft("");
+						}
+						return;
+					}
+					e.stopPropagation();
+				}}
+			>
+				<InputGroup className="h-7">
+					<InputGroupInput
+						ref={inputRef}
+						value={draft}
+						onChange={(e) => setDraft(e.target.value)}
+						onKeyDown={(e) => {
+							if (e.key === "Enter") {
+								e.preventDefault();
+								e.stopPropagation();
+								submit();
+							}
+						}}
+						placeholder="/pattern/ or text…"
+						aria-label="Hide pattern"
+						spellCheck={false}
+						autoComplete="off"
+						className="h-7 font-mono text-xs"
+					/>
+					<InputGroupAddon align="inline-end">
+						<InputGroupButton
+							size="icon-xs"
+							variant={trimmed && preview?.ok ? "secondary" : "ghost"}
+							disabled={!trimmed || (preview !== undefined && !preview.ok)}
+							aria-label="Add hide pattern"
+							onClick={submit}
+						>
+							<PlusIcon className="size-3.5" />
+						</InputGroupButton>
+					</InputGroupAddon>
+				</InputGroup>
+				{preview ? (
+					preview.ok ? (
+						<div className="mt-1 flex items-center justify-between px-1 text-[11px] text-muted-foreground">
+							<span>{preview.count === 0 ? "No matches" : `Matches ${preview.count} ${preview.count === 1 ? "conversation" : "conversations"}`}</span>
+							<span className="font-mono" aria-hidden>↵</span>
+						</div>
+					) : (
+						<div role="alert" className="mt-1 truncate px-1 text-[11px] text-destructive" title={preview.error}>
+							{preview.error}
+						</div>
+					)
+				) : null}
+			</div>
+			{rules.length ? (
+				<>
+					<DropdownMenuSeparator />
+					<DropdownMenuGroup className="max-h-52 overflow-y-auto">
+						{rules.map((rule) => (
+							<div key={rule.pattern} className="flex items-center gap-0.5" data-hide-rule-row={rule.pattern}>
+								<DropdownMenuItem
+									role="menuitemcheckbox"
+									aria-checked={rule.enabled}
+									closeOnClick={false}
+									data-hide-rule={rule.pattern}
+									data-checked={rule.enabled ? "" : undefined}
+									className="min-w-0 flex-1 gap-2 px-2 py-1.5"
+									onClick={() => hide.onToggleRule(rule.pattern)}
+									onKeyDown={(e) => {
+										if (e.key === "Backspace" || e.key === "Delete") {
+											e.preventDefault();
+											e.stopPropagation();
+											hide.onRemoveRule(rule.pattern);
+										}
+									}}
+								>
+									<span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center">
+										{rule.enabled ? <CheckIcon className="size-3.5 text-foreground" /> : null}
+									</span>
+									<span className={cn("min-w-0 flex-1 truncate font-mono text-xs", !rule.enabled && "text-muted-foreground")}>
+										{rule.pattern}
+									</span>
+									<span className="shrink-0 text-xs text-muted-foreground tabular-nums">{rule.count}</span>
+								</DropdownMenuItem>
+								<button
+									type="button"
+									aria-label={`Remove ${rule.pattern}`}
+									data-hide-rule-remove={rule.pattern}
+									onPointerDown={(e) => e.stopPropagation()}
+									onClick={(e) => {
+										e.stopPropagation();
+										hide.onRemoveRule(rule.pattern);
+									}}
+									className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+								>
+									<XIcon className="size-3" />
+								</button>
+							</div>
+						))}
+					</DropdownMenuGroup>
+				</>
+			) : null}
+		</>
 	);
 }

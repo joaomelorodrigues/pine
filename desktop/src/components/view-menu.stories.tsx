@@ -3,6 +3,7 @@ import { useState } from "react";
 import { expect, fn, within } from "storybook/test";
 import { SidebarMenu, SidebarMenuItem, SidebarProvider } from "@/components/ui/sidebar";
 import { ViewMenu as Menu } from "./view-menu.tsx";
+import { parseHidePattern, type HideRule } from "../hide-rules.ts";
 
 // How the side bar's list is grouped and filtered, in its toolbar.
 const GROUPS = [
@@ -40,6 +41,8 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+const SAMPLE_SESSIONS = ["reel-pr-821", "reel-pr-825", "reel-pr-816", "cron-nightly", "collab-multi", "catalogues-ard"];
+
 function Held(args: Args) {
 	const [group, setGroup] = useState<string[]>([...args.group]);
 	const [active, setActive] = useState(args.active);
@@ -47,8 +50,9 @@ function Held(args: Args) {
 	const [up, setUp] = useState(false);
 	const [layout, setLayout] = useState("curved");
 	const [onlyHere, setOnlyHere] = useState<boolean | "mixed">(true);
-	const [showArchive, setShowArchive] = useState(true);
-	const [showEphemeral, setShowEphemeral] = useState(true);
+	const [hideArchive, setHideArchive] = useState(false);
+	const [hideEphemeral, setHideEphemeral] = useState(false);
+	const [hideRules, setHideRules] = useState<HideRule[]>([{ pattern: "/^reel-pr-[0-9]+/", enabled: false }]);
 	const toggleGroup = (g: string) => {
 		args.onToggleGroup(g);
 		setGroup((cur) => (cur.includes(g) ? cur.filter((x) => x !== g) : [...cur, g]));
@@ -60,6 +64,12 @@ function Held(args: Args) {
 	const toggleBy = (s: string) => {
 		setBy((cur) => (cur.includes(s) ? cur.filter((x) => x !== s) : [...cur, s]));
 	};
+	const previewPattern = (raw: string) => {
+		const parsed = parseHidePattern(raw);
+		if (!parsed.ok) return parsed;
+		return { ok: true as const, count: SAMPLE_SESSIONS.filter((s) => parsed.test(s)).length };
+	};
+	const hasActiveHideRules = hideRules.some((r) => r.enabled);
 	return (
 		<SidebarProvider className="min-h-0 w-64">
 			<SidebarMenu>
@@ -72,12 +82,34 @@ function Held(args: Args) {
 						sort={{ options: SORTS, by, up, onToggleBy: toggleBy, onReorderBy: (next) => setBy([...next]), onUp: setUp }}
 						active={active}
 						onToggle={(v) => (args.onToggle(v), setActive(active.includes(v) ? active.filter((x) => x !== v) : [...active, v]))}
+						hide={{
+							archive: { hidden: hideArchive, count: () => 2, onChange: setHideArchive },
+							ephemeral: { hidden: hideEphemeral, count: () => 5, onChange: setHideEphemeral },
+							activePatterns: hideRules.filter((r) => r.enabled).map((r) => r.pattern),
+							rules: () =>
+								hideRules.map((r) => {
+									const res = previewPattern(r.pattern);
+									return { pattern: r.pattern, enabled: r.enabled, count: res.ok ? res.count : 0 };
+								}),
+							onToggleRule: (pattern) => setHideRules((cur) => cur.map((r) => (r.pattern === pattern ? { ...r, enabled: !r.enabled } : r))),
+							onAddRule: (pattern) => {
+								const trimmed = pattern.trim();
+								const parsed = parseHidePattern(trimmed);
+								if (!parsed.ok) return false;
+								setHideRules((cur) =>
+									cur.some((r) => r.pattern === trimmed)
+										? cur.map((r) => (r.pattern === trimmed ? { ...r, enabled: true } : r))
+										: [{ pattern: trimmed, enabled: true }, ...cur],
+								);
+								return true;
+							},
+							onRemoveRule: (pattern) => setHideRules((cur) => cur.filter((r) => r.pattern !== pattern)),
+							preview: previewPattern,
+						}}
 						layout={{ options: LAYOUTS, value: layout, onChange: setLayout }}
 						onlyHere={{ label: "Only show in zones", checked: onlyHere, onChange: setOnlyHere }}
-						showArchive={{ checked: showArchive, onChange: setShowArchive }}
-						showEphemeral={{ checked: showEphemeral, onChange: setShowEphemeral }}
-						atDefault={group.length === 1 && group[0] === "agent" && by.length === 1 && by[0] === "last" && !up && active.length === 0 && layout === "curved" && onlyHere === true && showArchive && showEphemeral}
-						onReset={() => (args.onReset?.(), setGroup(["agent"]), setBy(["last"]), setUp(false), setActive([]), setLayout("curved"), setOnlyHere(true), setShowArchive(true), setShowEphemeral(true))}
+						atDefault={group.length === 1 && group[0] === "agent" && by.length === 1 && by[0] === "last" && !up && active.length === 0 && layout === "curved" && onlyHere === true && !hideArchive && !hideEphemeral && !hasActiveHideRules}
+						onReset={() => (args.onReset?.(), setGroup(["agent"]), setBy(["last"]), setUp(false), setActive([]), setLayout("curved"), setOnlyHere(true), setHideArchive(false), setHideEphemeral(false), setHideRules((cur) => cur.map((r) => ({ ...r, enabled: false }))))}
 					/>
 				</SidebarMenuItem>
 			</SidebarMenu>

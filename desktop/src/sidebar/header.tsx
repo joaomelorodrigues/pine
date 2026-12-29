@@ -217,6 +217,23 @@ function LensToolbar() {
 					active={view.filters}
 					count={counts}
 					onToggle={(f) => s.toggleLensFilter(f)}
+					hide={
+						lens === "all"
+							? {
+									archive: { hidden: !s.showArchive, count: () => s.archiveEntries().length, onChange: (hidden) => s.setShowArchive(!hidden) },
+									ephemeral: { hidden: !s.showEphemeral, count: () => s.ephemeralCount(), onChange: (hidden) => s.setShowEphemeral(!hidden) },
+									activePatterns: s.hideRules.filter((r) => r.enabled).map((r) => r.pattern),
+									rules: () => {
+										const countsByPattern = s.hideRuleCounts();
+										return s.hideRules.map((r) => ({ pattern: r.pattern, enabled: r.enabled, count: countsByPattern.get(r.pattern) ?? 0 }));
+									},
+									onToggleRule: (pattern) => s.toggleHideRule(pattern),
+									onAddRule: (pattern) => s.addHideRule(pattern),
+									onRemoveRule: (pattern) => s.removeHideRule(pattern),
+									preview: (raw) => s.previewHidePattern(raw),
+								}
+							: undefined
+					}
 					layout={lens === "all" ? { options: SIDEBAR_LAYOUTS, value: s.sidebarLayout, onChange: (next) => void s.setSidebarLayout(next) } : undefined}
 					onlyHere={
 						onlyInZones
@@ -227,8 +244,6 @@ function LensToolbar() {
 								}
 							: undefined
 					}
-					showArchive={lens === "all" ? { checked: s.showArchive, onChange: (next) => s.setShowArchive(next) } : undefined}
-					showEphemeral={lens === "all" ? { checked: s.showEphemeral, onChange: (next) => s.setShowEphemeral(next) } : undefined}
 					atDefault={atDefault}
 					onReset={() => s.resetView()}
 					disabled={empty && unfilteredEmpty && atDefault}

@@ -73,6 +73,7 @@ export function AllBody() {
 	const { empty } = s.lensEmpty();
 	const hiddenArchive = !s.folderFilter && !s.showArchive && s.archiveEntries().length > 0;
 	const hiddenEphemeral = empty && s.hasHiddenEphemeral();
+	const hiddenByRules = empty && s.hasHiddenByRules();
 	const nodes = empty ? [] : s.conversationTree();
 	const liveRooms = searching ? [] : s.liveRooms();
 	return (
@@ -90,6 +91,7 @@ export function AllBody() {
 								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
 								{hiddenArchive ? <Button variant="outline" size="sm" data-empty-action="show-archive" onClick={() => s.setShowArchive(true)}>Show Archive</Button> : null}
 								{hiddenEphemeral ? <Button variant="outline" size="sm" data-empty-action="show-ephemeral" onClick={() => s.setShowEphemeral(true)}>Show Ephemeral</Button> : null}
+								{hiddenByRules ? <Button variant="outline" size="sm" data-empty-action="show-hidden-rules" onClick={() => s.disableAllHideRules()}>Show hidden</Button> : null}
 							</>
 						) : filtered ? (
 							<>
@@ -97,6 +99,7 @@ export function AllBody() {
 								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
 								{hiddenArchive ? <Button variant="outline" size="sm" data-empty-action="show-archive" onClick={() => s.setShowArchive(true)}>Show Archive</Button> : null}
 								{hiddenEphemeral ? <Button variant="outline" size="sm" data-empty-action="show-ephemeral" onClick={() => s.setShowEphemeral(true)}>Show Ephemeral</Button> : null}
+								{hiddenByRules ? <Button variant="outline" size="sm" data-empty-action="show-hidden-rules" onClick={() => s.disableAllHideRules()}>Show hidden</Button> : null}
 							</>
 						) : (
 							<>
@@ -105,6 +108,7 @@ export function AllBody() {
 								{scoped && !sole ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
 								{hiddenArchive ? <Button variant="outline" size="sm" data-empty-action="show-archive" onClick={() => s.setShowArchive(true)}>Show Archive</Button> : null}
 								{hiddenEphemeral ? <Button variant="outline" size="sm" data-empty-action="show-ephemeral" onClick={() => s.setShowEphemeral(true)}>Show Ephemeral</Button> : null}
+								{hiddenByRules ? <Button variant="outline" size="sm" data-empty-action="show-hidden-rules" onClick={() => s.disableAllHideRules()}>Show hidden</Button> : null}
 							</>
 						)
 					}
@@ -919,7 +923,7 @@ function ConversationNodes({ nodes, depth, ctx = {}, inZone = false }: { nodes: 
 			if (!a) return null;
 			const children = childNodes(node, { ...ctx, agent: node.agent }) ?? (inZone ? <AgentEntryRows agent={node.agent} entries={node.entries} /> : undefined);
 			return (
-				<AgentSection key={node.key} sectionKey={inZone ? node.key : undefined} inZone={inZone} a={a} sessions={inZone || filtered || searching || !s.showEphemeral ? node.entries.map((e) => e.c.session) : undefined}>
+				<AgentSection key={node.key} sectionKey={inZone ? node.key : undefined} inZone={inZone} a={a} sessions={inZone || filtered || searching || !s.showEphemeral || s.hasActiveHideRules() ? node.entries.map((e) => e.c.session) : undefined}>
 					{children}
 				</AgentSection>
 			);
