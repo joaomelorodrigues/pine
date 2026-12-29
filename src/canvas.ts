@@ -383,7 +383,7 @@ export function blankCanvasHtml(title = "Playground"): string {
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
   .shell { display: flex; flex-direction: column; width: 100%; height: 100%; }
-  .bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--panel); min-width: 0; overflow: hidden; }
+  .bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--panel); min-width: 0; flex-shrink: 0; overflow: hidden; }
   .swatch { width: 16px; height: 16px; border-radius: 999px; border: 2px solid transparent; cursor: pointer; flex-shrink: 0; }
   .swatch.on { border-color: var(--text); }
   .btn { padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: var(--text); cursor: pointer; font: inherit; white-space: nowrap; flex-shrink: 0; line-height: 1.25; }
@@ -398,7 +398,7 @@ export function blankCanvasHtml(title = "Playground"): string {
 <body>
 <div class="shell">
   <div class="bar">
-    <div id="colors" style="display:flex;gap:6px;align-items:center;"></div>
+    <div id="colors" style="display:flex;gap:6px;align-items:center;flex-shrink:0;"></div>
     <button class="btn" id="undo">Undo</button>
     <button class="btn" id="clear">Clear</button>
     <span class="spacer"></span>
@@ -538,4 +538,162 @@ resize();
 </script>
 </body>
 </html>`;
+}
+
+const STARTER_TITLE_RE = /<title>[^<\n]*<\/title>/;
+const STARTER_PREFIX = '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8" />\n';
+
+// Exact template shipped in #841 (stretched strokes + canvas height: 100% squishing .bar).
+const LEGACY_STARTER_841 = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>__TITLE__</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --border: rgba(255,255,255,0.1);
+    --text: #eef1f6; --muted: #8b95a7; --accent: #3b82f6;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f8f9fb; --panel: #ffffff; --border: rgba(15,23,42,0.1); --text: #111827; --muted: #64748b; --accent: #2563eb; }
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .shell { display: flex; flex-direction: column; width: 100%; height: 100%; }
+  .bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--panel); min-width: 0; overflow: hidden; }
+  .swatch { width: 16px; height: 16px; border-radius: 999px; border: 2px solid transparent; cursor: pointer; flex-shrink: 0; }
+  .swatch.on { border-color: var(--text); }
+  .btn { padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: var(--text); cursor: pointer; font: inherit; white-space: nowrap; flex-shrink: 0; line-height: 1.25; }
+  .btn:hover { background: rgba(127,127,127,0.14); }
+  .spacer { flex: 1; min-width: 4px; }
+  .hint { color: var(--muted); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 560px) { .hint { display: none; } }
+  canvas { flex: 1; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="bar">
+    <div id="colors" style="display:flex;gap:6px;align-items:center;"></div>
+    <button class="btn" id="undo">Undo</button>
+    <button class="btn" id="clear">Clear</button>
+    <span class="spacer"></span>
+    <span class="hint" id="meta">Draw together or ask the agent to build anything here</span>
+    <button class="btn" id="ask">Send to agent</button>
+  </div>
+  <canvas id="board"></canvas>
+</div>
+<script>
+const PALETTE = ["#eef1f6", "#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#a855f7"];
+let color = PALETTE[1];
+const colorsEl = document.getElementById("colors");
+for (const c of PALETTE) {
+  const b = document.createElement("button");
+  b.className = "swatch" + (c === color ? " on" : "");
+  b.style.background = c;
+  b.onclick = () => {
+    color = c;
+    for (const el of colorsEl.children) el.classList.toggle("on", el === b);
+  };
+  colorsEl.appendChild(b);
+}
+const cv = document.getElementById("board");
+const ctx = cv.getContext("2d");
+let strokes = [];
+let draft = null;
+
+function resize() {
+  const r = cv.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = Math.max(1, Math.floor(r.width * dpr));
+  cv.height = Math.max(1, Math.floor(r.height * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  draw();
+}
+function draw() {
+  const r = cv.getBoundingClientRect();
+  ctx.clearRect(0, 0, r.width, r.height);
+  const all = draft ? [...strokes, draft] : strokes;
+  for (const s of all) {
+    if (!s || !Array.isArray(s.pts) || s.pts.length < 2) continue;
+    ctx.strokeStyle = s.color || "#3b82f6";
+    ctx.lineWidth = s.width || 2.5;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(s.pts[0][0] * r.width, s.pts[0][1] * r.height);
+    for (let i = 1; i < s.pts.length; i++) ctx.lineTo(s.pts[i][0] * r.width, s.pts[i][1] * r.height);
+    ctx.stroke();
+  }
+}
+function norm(e) {
+  const r = cv.getBoundingClientRect();
+  return [+(Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)))).toFixed(4), +(Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)))).toFixed(4)];
+}
+cv.onpointerdown = (e) => {
+  cv.setPointerCapture(e.pointerId);
+  draft = { color, width: 2.5, pts: [norm(e)] };
+  draw();
+};
+cv.onpointermove = (e) => {
+  if (!draft) return;
+  draft.pts.push(norm(e));
+  draw();
+};
+const finish = () => {
+  if (!draft) return;
+  const done = draft;
+  draft = null;
+  if (done.pts.length >= 2) {
+    strokes = [...strokes, done];
+    window.pine?.state.patch([{ op: "push", path: ["strokes"], value: done, max: 400 }]);
+  }
+  draw();
+};
+cv.onpointerup = finish;
+cv.onpointercancel = finish;
+
+document.getElementById("undo").onclick = () => {
+  if (!strokes.length) return;
+  const next = strokes.slice(0, -1);
+  strokes = next;
+  window.pine?.state.set("strokes", next);
+  draw();
+};
+document.getElementById("clear").onclick = () => {
+  strokes = [];
+  window.pine?.state.set("strokes", []);
+  draw();
+};
+document.getElementById("ask").onclick = () => {
+  window.pine?.send({ text: "Look at my sketch on the canvas", data: { strokeCount: strokes.length } });
+};
+
+window.pine?.state.watch((st) => {
+  strokes = Array.isArray(st?.strokes) ? st.strokes : [];
+  draw();
+});
+window.addEventListener("resize", resize);
+resize();
+</script>
+</body>
+</html>`;
+
+// Exact template shipped in #846 (missing flex-shrink: 0 on .bar and #colors).
+const LEGACY_STARTER_846 = blankCanvasHtml("__TITLE__")
+	.replace("min-width: 0; flex-shrink: 0; overflow: hidden;", "min-width: 0; overflow: hidden;")
+	.replace("display:flex;gap:6px;align-items:center;flex-shrink:0;", "display:flex;gap:6px;align-items:center;");
+
+/**
+ * If `html` matches an untouched earlier version of `blankCanvasHtml()`, return the
+ * current starter HTML for `title`; otherwise return `null` so edited canvases are untouched.
+ */
+export function upgradeStarterCanvasHtml(html: string, title = "Playground"): string | null {
+	if (!html.startsWith(STARTER_PREFIX) || html.length > 6500) return null;
+	const normalized = html.replace(STARTER_TITLE_RE, "<title>__TITLE__</title>");
+	if (normalized === LEGACY_STARTER_841 || normalized === LEGACY_STARTER_846) {
+		return blankCanvasHtml(title);
+	}
+	return null;
 }

@@ -30,6 +30,7 @@ import {
 	sanitizeStateObject,
 	slugifyCanvasId,
 	type SurfaceCursor,
+	upgradeStarterCanvasHtml,
 } from "./canvas.ts";
 import type { Bus, Kv } from "./store.ts";
 
@@ -132,12 +133,22 @@ export class CanvasStore {
 		if (!clean) return undefined;
 		const raw = this.kv.get<StoredCanvasDoc>(docKey(agent, session, clean));
 		if (!raw || typeof raw !== "object" || typeof raw.html !== "string") return undefined;
-		return {
+		const upgraded = raw.version === 1 ? upgradeStarterCanvasHtml(raw.html, raw.title) : null;
+		const html = upgraded ?? raw.html;
+		const versions = Array.isArray(raw.versions)
+			? upgraded
+				? raw.versions.map((v) => (v.version === 1 ? { ...v, html } : v))
+				: raw.versions
+			: [{ version: raw.version || 1, at: raw.updatedAt || this.now(), by: raw.updatedBy?.name || "agent", html }];
+		const doc: StoredCanvasDoc = {
 			...raw,
+			html,
 			state: raw.state && typeof raw.state === "object" && !Array.isArray(raw.state) ? raw.state : {},
 			errors: Array.isArray(raw.errors) ? raw.errors : [],
-			versions: Array.isArray(raw.versions) ? raw.versions : [{ version: raw.version || 1, at: raw.updatedAt || this.now(), by: raw.updatedBy?.name || "agent", html: raw.html }],
+			versions,
 		};
+		if (upgraded) this.writeDoc(agent, session, doc);
+		return doc;
 	}
 
 	private writeDoc(agent: string, session: string, doc: StoredCanvasDoc): void {
