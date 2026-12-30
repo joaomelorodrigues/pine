@@ -3,7 +3,7 @@
 // scannable session cards with rich previews and segmented completion bars. No React, no DOM.
 import type { DesignScope, DesignTouch } from "../../src/design.ts";
 import type { ToolEditDiff } from "../../src/memory-diff.ts";
-import { dedentDiffHunks } from "./lib/diff-lines.ts";
+import { dedentDiffHunks, parseDiffLines } from "./lib/diff-lines.ts";
 import type { BrowserState, ComputerState, Conversation, GoalInfo, SessionSurfaceFacts, SwarmInfo, Todo, TranscriptEntry } from "./api.ts";
 import type { Tab } from "./model.ts";
 import { baseName, oneLine, short, stripMarkdown } from "./text.ts";
@@ -138,14 +138,14 @@ export function formatElapsed(ms: number): string {
 
 /** Extracts up to `maxLines` clean `+` / `-` / context lines from a `ToolEditDiff`. */
 export function parseDiffPreview(diff: ToolEditDiff, file?: string, maxLines = 6): Extract<SessionPreview, { kind: "diff" }> {
-	const rawLines = dedentDiffHunks(diff.diff).split("\n");
+	const parsed = parseDiffLines(dedentDiffHunks(diff.diff), { focusChanges: true });
 	const lines: DiffPreviewLine[] = [];
-	for (const line of rawLines) {
-		if (!line || line.startsWith("@@") || line.startsWith("+++") || line.startsWith("---")) continue;
-		const op = line[0] === "+" ? "+" : line[0] === "-" ? "-" : " ";
-		const body = line[0] === "+" || line[0] === "-" || line[0] === " " ? line.slice(1) : line;
-		if (!body.trim() && lines.length === 0) continue;
-		lines.push({ op, text: body.slice(0, 72) });
+	for (const line of parsed) {
+		if (line.kind === "hunk" || line.kind === "file" || line.kind === "meta") continue;
+		const op = line.kind === "added" ? "+" : line.kind === "removed" ? "-" : " ";
+		if (!line.text.trim() && lines.length === 0) continue;
+		const text = line.clippedStart ? `…${line.text}` : line.text;
+		lines.push({ op, text: text.slice(0, 72) });
 		if (lines.length >= maxLines) break;
 	}
 	return {

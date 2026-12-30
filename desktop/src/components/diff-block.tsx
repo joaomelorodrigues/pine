@@ -1,8 +1,32 @@
 import { FileCodeIcon } from "lucide-react";
 import { memo, type ReactNode, useMemo } from "react";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockFooter, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block";
-import { parseDiffLines } from "@/lib/diff-lines";
+import { type DiffLine, parseDiffLines } from "@/lib/diff-lines";
 import { cn } from "@/lib/utils";
+
+function renderDiffLine(line: DiffLine): ReactNode {
+	if (!line.clippedStart && !line.spans) return line.text;
+	return (
+		<>
+			{line.clippedStart ? (
+				<span data-diff-ellipsis="" aria-hidden="true">
+					…
+				</span>
+			) : null}
+			{line.spans
+				? line.spans.map((span, j) =>
+						span.changed ? (
+							<span key={j} data-diff-change="">
+								{span.text}
+							</span>
+						) : (
+							span.text
+						),
+					)
+				: line.text}
+		</>
+	);
+}
 
 /**
  * A unified diff in pine's colors, shared by the Changes panel, chat markdown blocks, memory
@@ -40,7 +64,7 @@ export const DiffBlock = memo(function DiffBlock({
 	headerClassName?: string;
 	contentClassName?: string;
 } & Omit<React.ComponentProps<"div">, "title">) {
-	const lines = useMemo(() => parseDiffLines(text), [text]);
+	const lines = useMemo(() => parseDiffLines(text, { focusChanges: truncateLines }), [text, truncateLines]);
 	const headed = Boolean(title || actions || file || language);
 	return (
 		<CodeBlock
@@ -74,8 +98,8 @@ export const DiffBlock = memo(function DiffBlock({
 			<CodeBlockContent wrap={truncateLines ? false : wrap} className={cn("leading-normal", contentClassName)}>
 				{lines.map((line, i) => {
 					if (line.kind === "hunk") return <CodeBlockLine key={i} variant="highlighted">{line.text}</CodeBlockLine>;
-					if (line.kind === "added") return <CodeBlockLine key={i} variant="added">{line.text}</CodeBlockLine>;
-					if (line.kind === "removed") return <CodeBlockLine key={i} variant="removed">{line.text}</CodeBlockLine>;
+					if (line.kind === "added") return <CodeBlockLine key={i} variant="added">{renderDiffLine(line)}</CodeBlockLine>;
+					if (line.kind === "removed") return <CodeBlockLine key={i} variant="removed">{renderDiffLine(line)}</CodeBlockLine>;
 					if (line.kind === "file" || line.kind === "meta") return <CodeBlockLine key={i} data-diff-kind={line.kind}>{line.text}</CodeBlockLine>;
 					return <CodeBlockLine key={i}>{line.text}</CodeBlockLine>;
 				})}

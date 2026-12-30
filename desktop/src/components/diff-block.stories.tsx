@@ -46,6 +46,9 @@ export const WithFileTitle: Story = { args: { language: "diff", file: "src/util.
 
 const compactSample = dedentDiffHunks(
 	[
+		'-\t\t\tout.push({ agent: tab.agent, session: tab.session, who: item.t === "user" ? "you" : tab.agent });',
+		'+\t\t\tout.push({ agent: tab.agent, session: tab.session, who: item.t === "user" ? "owner" : tab.agent });',
+		"@@ ... @@",
 		'-export type Picker = { title: string; loading?: boolean; items: Array<{ value: string; label: string; about?: string; tone?: Tone; /** Not shown: more it is found by in the search (`narrow`). */ words?: string }>; current?: string; done: (value: string | undefined) => void; placeholder?: string; free?: boolean };',
 		'+export type Picker = { title: string; loading?: boolean; items: Array<{ value: string; label: string; about?: string; tone?: Tone; /** Model ref (`provider/model`) to render its brand icon in the row. */ model?: string; words?: string }>; current?: string; done: (value: string | undefined) => void; placeholder?: string; free?: boolean };',
 		"@@ ... @@",
