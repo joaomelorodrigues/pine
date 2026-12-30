@@ -19,6 +19,7 @@ export const DiffBlock = memo(function DiffBlock({
 	footer,
 	size = "default",
 	hideActions = false,
+	wrapContent,
 	truncateLines = false,
 	wrap,
 	className,
@@ -34,6 +35,7 @@ export const DiffBlock = memo(function DiffBlock({
 	footer?: ReactNode;
 	size?: "default" | "sm";
 	hideActions?: boolean;
+	wrapContent?: (content: ReactNode) => ReactNode;
 	truncateLines?: boolean;
 	wrap?: boolean;
 	className?: string;
@@ -42,6 +44,17 @@ export const DiffBlock = memo(function DiffBlock({
 } & Omit<React.ComponentProps<"div">, "title">) {
 	const lines = useMemo(() => parseDiffLines(text), [text]);
 	const headed = Boolean(title || actions || file || language);
+	const content = (
+		<CodeBlockContent wrap={truncateLines ? false : wrap} className={cn("leading-normal", contentClassName)}>
+			{lines.map((line, i) => {
+				if (line.kind === "hunk") return <CodeBlockLine key={i} variant="highlighted">{line.text}</CodeBlockLine>;
+				if (line.kind === "added") return <CodeBlockLine key={i} variant="added">{line.text}</CodeBlockLine>;
+				if (line.kind === "removed") return <CodeBlockLine key={i} variant="removed">{line.text}</CodeBlockLine>;
+				if (line.kind === "file" || line.kind === "meta") return <CodeBlockLine key={i} data-diff-kind={line.kind}>{line.text}</CodeBlockLine>;
+				return <CodeBlockLine key={i}>{line.text}</CodeBlockLine>;
+			})}
+		</CodeBlockContent>
+	);
 	return (
 		<CodeBlock
 			data-diff=""
@@ -71,15 +84,7 @@ export const DiffBlock = memo(function DiffBlock({
 					<CodeBlockCopyButton value={text} />
 				</CodeBlockActions>
 			) : null}
-			<CodeBlockContent wrap={truncateLines ? false : wrap} className={cn("leading-normal", contentClassName)}>
-				{lines.map((line, i) => {
-					if (line.kind === "hunk") return <CodeBlockLine key={i} variant="highlighted">{line.text}</CodeBlockLine>;
-					if (line.kind === "added") return <CodeBlockLine key={i} variant="added">{line.text}</CodeBlockLine>;
-					if (line.kind === "removed") return <CodeBlockLine key={i} variant="removed">{line.text}</CodeBlockLine>;
-					if (line.kind === "file" || line.kind === "meta") return <CodeBlockLine key={i} data-diff-kind={line.kind}>{line.text}</CodeBlockLine>;
-					return <CodeBlockLine key={i}>{line.text}</CodeBlockLine>;
-				})}
-			</CodeBlockContent>
+			{wrapContent ? wrapContent(content) : content}
 			{footer ? <CodeBlockFooter className={cn("flex-wrap justify-between border-t border-border/60", size === "sm" ? "py-1.5" : "pt-2.5")}>{footer}</CodeBlockFooter> : null}
 		</CodeBlock>
 	);

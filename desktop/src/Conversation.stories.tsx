@@ -226,6 +226,30 @@ const notes: Made[] = [
 ];
 export const Notes: Story = { args: { items: notes } };
 
+/** A memory update in the transcript: closed until the owner opens the diff. */
+const memory: Made[] = [
+	{ t: "user", text: "Remember that personal projects use pnpm.", at: now - 60_000 },
+	{
+		t: "memory",
+		task: 12,
+		agent: "main",
+		update: {
+			diff: "- Default package manager: npm\n+ Personal projects package manager: always pnpm\n+ Git: never run git push without explicit confirmation",
+			added: 2,
+			removed: 1,
+			before: "## Preferences\n- Default package manager: npm\n",
+			after: "## Preferences\n- Personal projects package manager: always pnpm\n- Git: never run git push without explicit confirmation\n",
+			snippetBefore: "- Default package manager: npm",
+			snippetAfter: "- Personal projects package manager: always pnpm\n- Git: never run git push without explicit confirmation",
+			anchorBefore: "## Preferences",
+			state: "applied",
+			at: now,
+		},
+	},
+	{ t: "answer", task: 12, agent: "main", text: "Noted in MEMORY.md.", live: false },
+];
+export const Memory: Story = { args: { items: memory, turns: [12] } };
+
 /** Compaction in a conversation: running, done (expandable inline summary), and nothing-to-shorten. */
 const compaction: Made[] = [
 	{ t: "user", text: "Can we make the compaction summary visible instead of a black box?", at: now - 300_000 },

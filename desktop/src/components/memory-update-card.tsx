@@ -1,14 +1,14 @@
-import { BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, ExternalLinkIcon, FileTextIcon, type LucideIcon, PencilIcon, RotateCcwIcon, SparklesIcon, Undo2Icon, UserIcon, WrenchIcon } from "lucide-react";
+import { BrainIcon, CheckIcon, ChevronRightIcon, ExternalLinkIcon, FileTextIcon, type LucideIcon, PencilIcon, RotateCcwIcon, SparklesIcon, Undo2Icon, UserIcon, WrenchIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { DiffBlock } from "@/components/diff-block";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CodeBlock, CodeBlockActions, CodeBlockFooter, CodeBlockHeader, CodeBlockTitle } from "@/components/ui/code-block";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import type { MemoryUpdate } from "../api.ts";
-
-const COLLAPSE_AFTER_LINES = 8;
 
 interface InstructionPresentation {
 	icon: LucideIcon;
@@ -33,6 +33,8 @@ export interface MemoryUpdateCardProps {
 	update: MemoryUpdate;
 	/** Start directly in inline edit mode (used by stories and tests). */
 	defaultEditing?: boolean;
+	/** Start with the diff open (used by stories). */
+	defaultOpen?: boolean;
 	onEdit: (nextText: string) => Promise<string | undefined>;
 	onRevert: () => Promise<string | undefined>;
 	onRestore: () => Promise<string | undefined>;
@@ -45,7 +47,7 @@ export interface MemoryUpdateCardProps {
  * files), reusing `DiffBlock` for the diff view, the same `CodeBlock` frame for inline editing,
  * and stock `Marker` (matching `UndoNote`) when undone.
  */
-export function MemoryUpdateCard({ update, defaultEditing = false, onEdit, onRevert, onRestore, onOpenFull }: MemoryUpdateCardProps) {
+export function MemoryUpdateCard({ update, defaultEditing = false, defaultOpen = false, onEdit, onRevert, onRestore, onOpenFull }: MemoryUpdateCardProps) {
 	const file = update.file ?? "MEMORY.md";
 	const scope = update.scope ?? "workspace";
 	const meta = instructionPresentation(file, scope);
@@ -53,7 +55,7 @@ export function MemoryUpdateCard({ update, defaultEditing = false, onEdit, onRev
 
 	const [editing, setEditing] = useState(defaultEditing);
 	const [draft, setDraft] = useState(update.snippetAfter);
-	const [expanded, setExpanded] = useState(false);
+	const [open, setOpen] = useState(defaultOpen);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 
@@ -188,103 +190,90 @@ export function MemoryUpdateCard({ update, defaultEditing = false, onEdit, onRev
 		);
 	}
 
-	const allLines = update.diff.split("\n");
-	const collapsible = allLines.length > COLLAPSE_AFTER_LINES;
-	const shownDiff = collapsible && !expanded ? allLines.slice(0, COLLAPSE_AFTER_LINES).join("\n") : update.diff;
-
-	const footer =
-		collapsible || error ? (
-			<>
-				{error ? (
-					<div className="flex flex-wrap items-center gap-2 text-xs text-destructive">
-						<span>{error}</span>
-						{onOpenFull ? (
-							<Button variant="ghost" size="xs" onClick={onOpenFull}>
-								<ExternalLinkIcon data-icon="inline-start" />
-								Full file
-							</Button>
-						) : null}
-					</div>
-				) : (
-					<span />
-				)}
-				{collapsible ? (
-					<Button variant="ghost" size="xs" className="ms-auto text-muted-foreground" onClick={() => setExpanded((v) => !v)}>
-						{expanded ? (
-							<>
-								<ChevronUpIcon data-icon="inline-start" />
-								Show less
-							</>
-						) : (
-							<>
-								<ChevronDownIcon data-icon="inline-start" />
-								Show all {allLines.length} lines
-							</>
-						)}
-					</Button>
-				) : null}
-			</>
-		) : undefined;
+	const footer = error ? (
+		<div className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+			<span>{error}</span>
+			{onOpenFull ? (
+				<Button variant="ghost" size="xs" onClick={onOpenFull}>
+					<ExternalLinkIcon data-icon="inline-start" />
+					Full file
+				</Button>
+			) : null}
+		</div>
+	) : undefined;
 
 	return (
-		<DiffBlock
-			data-item="memory"
-			data-file={file}
-			data-scope={scope}
-			data-state={update.state}
-			text={shownDiff}
-			wrap
-			headerClassName="flex-wrap gap-y-1.5"
-			title={
-				<>
-					<Icon className="size-3.5 shrink-0 text-primary" />
-					<span>{meta.updatedLabel}</span>
-					<span className="font-mono text-xs font-normal text-muted-foreground">{file}</span>
-					{scope === "shared" ? (
-						<Badge variant="secondary" className="font-normal">
-							All agents
-						</Badge>
-					) : null}
-					{update.state === "edited" ? (
-						<Badge variant="secondary" className="font-normal">
-							Edited
-						</Badge>
-					) : null}
-					<span className="inline-flex items-center gap-1 font-mono text-xs font-normal tabular-nums">
-						{update.added > 0 ? <span className="text-add">+{update.added}</span> : null}
-						{update.removed > 0 ? <span className="text-del">−{update.removed}</span> : null}
-					</span>
-				</>
-			}
-			actions={
-				<>
-					<Button
-						variant="outline"
-						size="xs"
-						disabled={busy}
-						data-action="memory-edit"
-						onClick={() => {
-							setError(undefined);
-							setDraft(update.snippetAfter);
-							setEditing(true);
-						}}
+		<Collapsible open={open} onOpenChange={setOpen} className="w-full">
+			<DiffBlock
+				data-item="memory"
+				data-file={file}
+				data-scope={scope}
+				data-state={update.state}
+				text={update.diff}
+				wrap
+				wrapContent={(content) => <CollapsibleContent>{content}</CollapsibleContent>}
+				headerClassName={cn("flex-wrap gap-y-1.5 px-1.5", !open && !error && "pb-1.5", open && "pt-2")}
+				title={
+					<CollapsibleTrigger
+						render={
+							<button
+								type="button"
+								data-action-row=""
+								data-action="memory-toggle"
+								className="flex min-h-7 min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left"
+							/>
+						}
 					>
-						<PencilIcon data-icon="inline-start" />
-						Edit
-					</Button>
-					<Button
-						variant="ghost"
-						size="xs"
-						disabled={busy}
-						data-action="memory-undo"
-						onClick={() => void run(onRevert)}
-					>
-						<Undo2Icon data-icon="inline-start" />
-						Undo
-					</Button>
-				</>
-			}
-			footer={footer}
-		/>
+						<ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
+						<Icon className="size-3.5 shrink-0 text-primary" />
+						<span>{meta.updatedLabel}</span>
+						<span className="font-mono text-xs font-normal text-muted-foreground">{file}</span>
+						{scope === "shared" ? (
+							<Badge variant="secondary" className="font-normal">
+								All agents
+							</Badge>
+						) : null}
+						{update.state === "edited" ? (
+							<Badge variant="secondary" className="font-normal">
+								Edited
+							</Badge>
+						) : null}
+						<span className="inline-flex items-center gap-1 font-mono text-xs font-normal tabular-nums">
+							{update.added > 0 ? <span className="text-add">+{update.added}</span> : null}
+							{update.removed > 0 ? <span className="text-del">−{update.removed}</span> : null}
+						</span>
+					</CollapsibleTrigger>
+				}
+				actions={
+					<>
+						<Button
+							variant="outline"
+							size="xs"
+							disabled={busy}
+							data-action="memory-edit"
+							onClick={() => {
+								setError(undefined);
+								setDraft(update.snippetAfter);
+								setEditing(true);
+							}}
+						>
+							<PencilIcon data-icon="inline-start" />
+							Edit
+						</Button>
+						<Button
+							variant="ghost"
+							size="xs"
+							disabled={busy}
+							data-action="memory-undo"
+							onClick={() => void run(onRevert)}
+						>
+							<Undo2Icon data-icon="inline-start" />
+							Undo
+						</Button>
+					</>
+				}
+				footer={footer}
+			/>
+		</Collapsible>
 	);
 }
