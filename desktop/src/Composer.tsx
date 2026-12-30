@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ArrowUpRightIcon, AtSignIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, ListEndIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ArrowUpRightIcon, AtSignIcon, CircleCheckIcon, CircleHelpIcon, CircleIcon, CircleXIcon, ClipboardListIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, ListEndIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, StickyNoteIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -45,6 +45,7 @@ import { heldDrag, isFolderDrag, takeDrag } from "./sidebar/drag.ts";
 import { enterInsertsNewline, errText, macKeys, shortcut, size, submitsOnEnter } from "./text.ts";
 import { isUntrustedSession } from "../../src/references.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, slashTokenAt, suggestSkills } from "../../src/skill-suggest.ts";
+import { type BoardMentionItem, boardMentionToken, boardMentionValue, formatBoardItemMentionAbout, formatBoardMentionAbout, matchBoardItemsForMention, matchBoardsForMention, parseBoardMentionQuery } from "../../src/board-mentions.ts";
 
 const PTT_HOLD_MS = 300;
 const QUEUE_HOLD_MS = 100;
@@ -329,16 +330,29 @@ interface Suggestion {
 	about?: string;
 	/** Namespace step ending in `:` (`/skill:`, `/skill:<pack>:`): inserts without a trailing space and opens the next level. */
 	submenu?: boolean;
-	/** `@` completion group: `"agent"`, `"design"`, `"conversation"`, or `"file"`. */
-	group?: "agent" | "design" | "conversation" | "file";
+	/** `@` completion group: `"agent"`, `"board"`, `"board-item"`, `"design"`, `"conversation"`, or `"file"`. */
+	group?: "agent" | "board" | "board-item" | "design" | "conversation" | "file";
 	/** Target participant agent when `group === "agent"`. */
 	agentItem?: { id: string; handle?: string; color?: string; initials?: string; main?: boolean; remote?: boolean; grantId?: string; hostName?: string; online?: boolean };
+	/** Inline `@board` / `@board:<name>` token when `group === "board"`. */
+	boardToken?: string;
+	/** Target board item when `group === "board-item"`. */
+	boardItem?: { id: number; boardName: string; kind: "task" | "note"; state?: "open" | "taken" | "done" | "failed" | "blocked"; token: string };
 	/** Target reference when `group === "conversation"`. */
 	ref?: SentReference;
 	/** Target Design frame when `group === "design"`. */
 	designRef?: SentDesignChip;
 	/** Disabled suggestion (e.g. incognito `~u` conversation). */
 	disabled?: boolean;
+}
+
+function BoardMentionItemIcon({ item }: { item: NonNullable<Suggestion["boardItem"]> }) {
+	if (item.kind === "note") return <StickyNoteIcon className="size-3.5 shrink-0 text-muted-foreground" />;
+	if (item.state === "taken") return <Pulse label="In progress" className="size-2 shrink-0 bg-primary" />;
+	if (item.state === "done") return <CircleCheckIcon className="size-3.5 shrink-0 text-primary" />;
+	if (item.state === "failed") return <CircleXIcon className="size-3.5 shrink-0 text-destructive" />;
+	if (item.state === "blocked") return <CircleHelpIcon className="size-3.5 shrink-0 text-warn" />;
+	return <CircleIcon className="size-3.5 shrink-0 text-muted-foreground" />;
 }
 
 /** A key event that went through Base UI: `preventBaseUIHandler` keeps the combobox's own handling out of it. */
@@ -855,8 +869,73 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		}
 		const mention = /(?:^|\s)@([^\s@]*)$/.exec(before);
 		if (mention) {
-			const query = mention[1].split("#")[0];
+			const rawAfterAt = mention[1];
+			const parsedBoard = parseBoardMentionQuery(rawAfterAt);
+			const query = rawAfterAt.split("#")[0];
 			const q = query.toLowerCase();
+			const loadBoardItems = async (boards: typeof tab.boards, limitBoards: number): Promise<BoardMentionItem[]> => {
+				const slice = boards.slice(0, limitBoards);
+				if (!slice.length) return [];
+				const views = await Promise.all(slice.map((b) => api.board(b.id).catch(() => undefined)));
+				const out: BoardMentionItem[] = [];
+				for (const v of views) {
+					if (!v) continue;
+					for (const t of v.tasks) {
+						out.push({ id: t.id, boardId: v.board.id, boardName: v.board.name, kind: "task", text: t.text, state: t.state || undefined, holder: t.holder });
+					}
+					for (const n of v.notes) {
+						out.push({ id: n.id, boardId: v.board.id, boardName: v.board.name, kind: "note", text: n.text });
+					}
+				}
+				return out;
+			};
+			const toBoardSuggestion = (b: (typeof tab.boards)[number]): Suggestion => ({
+				value: `board:${b.id}:${boardMentionValue(b.name)}`,
+				label: boardMentionValue(b.name),
+				about: formatBoardMentionAbout(b),
+				group: "board",
+				boardToken: boardMentionToken(b.name),
+			});
+			const toBoardItemSuggestion = (it: BoardMentionItem, includeBoard: boolean): Suggestion => ({
+				value: `board-item:${it.boardId ?? 0}:${it.id}`,
+				label: boardMentionValue(it.boardName, it.id),
+				about: formatBoardItemMentionAbout(it, { includeBoard }),
+				group: "board-item",
+				boardItem: {
+					id: it.id,
+					boardName: it.boardName,
+					kind: it.kind,
+					state: it.state,
+					token: boardMentionToken(it.boardName, it.id),
+				},
+			});
+
+			// Explicit `#` board-item drill-down (`@renders#`, `@board:renders#12`, `@board#`, `@#`).
+			if (!isPeer && tab.kind === "chat" && parsedBoard.mode === "items") {
+				const matchedBoardsNow = matchBoardsForMention(tab.boards, parsedBoard);
+				const shouldHandleItems = matchedBoardsNow.length > 0 || parsedBoard.boardQuery === "" || parsedBoard.explicitBoardPrefix;
+				if (shouldHandleItems) {
+					const id = findId.current;
+					findTimer.current = setTimeout(async () => {
+						const boards = tab.boards.length ? tab.boards : await api.boards(tab.agent, tab.session).catch(() => []);
+						if (!wanted(id)) return;
+						const matched = matchBoardsForMention(boards, parsedBoard);
+						const rawItems = await loadBoardItems(matched, 6);
+						if (!wanted(id)) return;
+						const matchedItems = matchBoardItemsForMention(rawItems, parsedBoard, 10);
+						const includeBoard = matched.length > 1;
+						const suggestions = matchedItems.map((it) => toBoardItemSuggestion(it, includeBoard));
+						if (suggestions.length) {
+							setKind("file");
+							setItems(suggestions);
+						} else {
+							close();
+						}
+					}, 60);
+					return;
+				}
+			}
+
 			const agentSuggestions: Suggestion[] = [];
 			if (!isPeer && tab.kind === "chat") {
 				for (const r of store.roomGuestAgents(tab.agent, tab.session)) {
@@ -895,6 +974,10 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					});
 				}
 			}
+			const boardSuggestions: Suggestion[] =
+				!isPeer && tab.kind === "chat"
+					? matchBoardsForMention(tab.boards, parsedBoard).slice(0, 5).map(toBoardSuggestion)
+					: [];
 			const convs: Suggestion[] = store.referenceCandidates(tab, query).slice(0, 8).map((c) => ({
 				value: `conv:${c.agent}:${c.session}`,
 				label: c.title,
@@ -914,14 +997,26 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			}
 			const topAgents = agentSuggestions.slice(0, 6);
 			setKind("file");
-			setItems([...topAgents, ...attached, ...convs].slice(0, 14));
+			setItems([...topAgents, ...boardSuggestions, ...attached, ...convs].slice(0, 14));
 			const id = findId.current;
 			findTimer.current = setTimeout(async () => {
-				const [found, wsRes] = await Promise.all([
+				const [found, wsRes, freshBoards] = await Promise.all([
 					api.find(tab.agent, tab.session, query, tab.viewFolder).catch(() => ({ files: [] as string[] })),
 					api.designWorkspaces(tab.agent, tab.session).catch(() => ({ workspaces: [] as DesignWorkspaceInfo[] })),
+					!isPeer && tab.kind === "chat" && !tab.boards.length
+						? api.boards(tab.agent, tab.session).catch(() => [])
+						: Promise.resolve(tab.boards),
 				]);
 				if (!wanted(id)) return;
+				const activeBoards = !isPeer && tab.kind === "chat" ? freshBoards : [];
+				const resolvedBoardSuggestions = matchBoardsForMention(activeBoards, parsedBoard).slice(0, 4).map(toBoardSuggestion);
+				let boardItemSuggestions: Suggestion[] = [];
+				if (activeBoards.length && q) {
+					const rawItems = await loadBoardItems(activeBoards, 4);
+					if (!wanted(id)) return;
+					const matchedItems = matchBoardItemsForMention(rawItems, parsedBoard, 4);
+					boardItemSuggestions = matchedItems.map((it) => toBoardItemSuggestion(it, activeBoards.length > 1));
+				}
 				for (const f of found.files) tab.files.add(f);
 				const files: Suggestion[] = found.files.filter((f) => !seen.has(f)).map((f) => ({ value: f, label: f, group: "file" }));
 				const designs: Suggestion[] = [];
@@ -950,15 +1045,19 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					if (designs.length >= 6) break;
 				}
 				const fileList = [...attached, ...files];
-				const keepAgents = Math.min(topAgents.length, 5);
-				const keepDesigns = Math.min(designs.length, 3);
-				const keepConvs = Math.min(convs.length, 4);
-				const takeFiles = Math.min(fileList.length, Math.max(0, 14 - keepAgents - keepDesigns - keepConvs));
+				const keepAgents = Math.min(topAgents.length, 4);
+				const keepBoards = Math.min(resolvedBoardSuggestions.length, 3);
+				const keepBoardItems = Math.min(boardItemSuggestions.length, 3);
+				const keepDesigns = Math.min(designs.length, 2);
+				const keepConvs = Math.min(convs.length, 3);
+				const takeFiles = Math.min(fileList.length, Math.max(0, 14 - keepAgents - keepBoards - keepBoardItems - keepDesigns - keepConvs));
 				const next = [
 					...topAgents.slice(0, keepAgents),
+					...resolvedBoardSuggestions.slice(0, keepBoards),
+					...boardItemSuggestions.slice(0, keepBoardItems),
 					...fileList.slice(0, takeFiles),
 					...designs.slice(0, keepDesigns),
-					...convs.slice(0, Math.max(0, 14 - keepAgents - takeFiles - keepDesigns)),
+					...convs.slice(0, Math.max(0, 14 - keepAgents - keepBoards - keepBoardItems - takeFiles - keepDesigns)),
 				];
 				if (next.length) {
 					setKind("file");
@@ -1018,6 +1117,24 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 				tab.replyTarget = undefined;
 				tab.touch();
 			}
+			set(whole);
+			close();
+			focusAt(el, whole, inserted.length);
+			return;
+		}
+		if (s.group === "board" && s.boardToken) {
+			const lead = before.replace(/(?:^|\s)@[^\s@]*$/, (m) => (/^\s/.test(m) ? m[0] : ""));
+			const inserted = `${lead}${s.boardToken} `;
+			const whole = inserted + after;
+			set(whole);
+			close();
+			focusAt(el, whole, inserted.length);
+			return;
+		}
+		if (s.group === "board-item" && s.boardItem) {
+			const lead = before.replace(/(?:^|\s)@[^\s@]*$/, (m) => (/^\s/.test(m) ? m[0] : ""));
+			const inserted = `${lead}${s.boardItem.token} `;
+			const whole = inserted + after;
 			set(whole);
 			close();
 			focusAt(el, whole, inserted.length);
@@ -1864,7 +1981,11 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 								{kind === "file" ? (
 									(() => {
 										const agentItems = items.filter((s) => s.group === "agent");
-										const fileItems = items.filter((s) => s.group !== "agent" && s.group !== "conversation" && s.group !== "design");
+										const boardItems = items.filter((s) => s.group === "board");
+										const boardEntryItems = items.filter((s) => s.group === "board-item");
+										const fileItems = items.filter(
+											(s) => s.group !== "agent" && s.group !== "board" && s.group !== "board-item" && s.group !== "conversation" && s.group !== "design",
+										);
 										const designItems = items.filter((s) => s.group === "design");
 										const convItems = items.filter((s) => s.group === "conversation");
 										let idx = 0;
@@ -1883,7 +2004,33 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 														))}
 													</ComboboxGroup>
 												) : null}
-												{agentItems.length && (fileItems.length || designItems.length || convItems.length) ? <ComboboxSeparator /> : null}
+												{agentItems.length && (boardItems.length || boardEntryItems.length || fileItems.length || designItems.length || convItems.length) ? <ComboboxSeparator /> : null}
+												{boardItems.length ? (
+													<ComboboxGroup data-group="boards">
+														<ComboboxLabel>Boards</ComboboxLabel>
+														{boardItems.map((s) => (
+															<ComboboxItem key={s.value} value={s} index={idx++} className="gap-2">
+																<ClipboardListIcon className="size-3.5 shrink-0 text-primary" />
+																<span data-part="label" className="shrink-0 whitespace-nowrap font-medium">@{s.label}</span>
+																{s.about ? <span className="min-w-0 flex-1 truncate text-muted-foreground">{s.about}</span> : null}
+															</ComboboxItem>
+														))}
+													</ComboboxGroup>
+												) : null}
+												{boardItems.length && (boardEntryItems.length || fileItems.length || designItems.length || convItems.length) ? <ComboboxSeparator /> : null}
+												{boardEntryItems.length ? (
+													<ComboboxGroup data-group="board-items">
+														<ComboboxLabel>Board items</ComboboxLabel>
+														{boardEntryItems.map((s) => (
+															<ComboboxItem key={s.value} value={s} index={idx++} className="gap-2">
+																{s.boardItem ? <BoardMentionItemIcon item={s.boardItem} /> : null}
+																<span data-part="label" className="shrink-0 whitespace-nowrap font-mono font-medium">@{s.label}</span>
+																{s.about ? <span className="min-w-0 flex-1 truncate text-muted-foreground">{s.about}</span> : null}
+															</ComboboxItem>
+														))}
+													</ComboboxGroup>
+												) : null}
+												{boardEntryItems.length && (fileItems.length || designItems.length || convItems.length) ? <ComboboxSeparator /> : null}
 												{fileItems.length ? (
 													<ComboboxGroup data-group="files">
 														<ComboboxLabel>Files</ComboboxLabel>

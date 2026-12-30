@@ -189,6 +189,8 @@ export interface A2ARoomExecutionContext {
 	roomContext?: string;
 	roomInstruction?: string;
 	images?: ImageRef[];
+	/** Daemon-only remote share id on the guest side when executing inside a locally-verified owner-peer room. */
+	remoteShareId?: string;
 }
 
 /** Return true when an A2A v1.0 AgentCard advertises unified shared-room chat over `a2a.send`. */
@@ -710,6 +712,7 @@ export class A2AWebRTCHost implements ShareA2AProvider {
 			trust: effectiveTrust,
 			kind: effectiveTrust === "owner" ? "delegate" : "event",
 			...(effectiveTrust === "owner" && opts.level ? { level: opts.level } : {}),
+			...(effectiveTrust === "owner" && opts.room?.remoteShareId ? { canvasTarget: { kind: "remote" as const, shareId: opts.room.remoteShareId } } : {}),
 			...(opts.room?.images?.length ? { contextImages: opts.room.images } : {}),
 			label: `a2a:${id}`,
 		});

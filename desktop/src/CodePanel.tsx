@@ -1047,10 +1047,12 @@ export function CodePanel({ tab }: { tab: Tab }) {
 	const [, redraw] = useState(0);
 	const isPeer = tab.kind === "peer-chat";
 	const isLiveShare = tab.kind === "live-share";
+	const liveShare = isLiveShare && tab.liveShareId ? store.remoteShareOf(tab.liveShareId) : undefined;
+	const canLiveShareBoard = Boolean(isLiveShare && liveShare?.ownerRoom && liveShare.role === "chat" && !liveShare.revoked);
 	const browserAudio = !isPeer && !isLiveShare ? store.browserAudioOf(tab.agent, tab.session) : undefined;
 	const rawView = store.codeView;
 	const view: CodeView = isLiveShare
-		? rawView === "canvas" || rawView === "design"
+		? rawView === "canvas" || rawView === "design" || (rawView === "board" && canLiveShareBoard)
 			? rawView
 			: "participants"
 		: isPeer && (rawView === "design" || rawView === "canvas" || rawView === "running" || rawView === "board")
@@ -1064,7 +1066,15 @@ export function CodePanel({ tab }: { tab: Tab }) {
 	const openFile = store.codeFile(tab.key);
 	const setFile = (file?: string) => (store.setCodeFile(tab.key, file), redraw((n) => n + 1));
 	// The tasks of its boards that are not settled yet: what the tab's number says.
+	const liveShareBoards = canLiveShareBoard && tab.liveShareId ? store.liveShareBoardsOf(tab.liveShareId) : [];
+	const liveUnsettled = liveShareBoards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
 	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
+	useEffect(() => {
+		if (!canLiveShareBoard || !tab.liveShareId || !liveShare?.online) return;
+		if (!store.hasLiveShareBoards(tab.liveShareId)) {
+			void store.refreshLiveShareBoards(tab.liveShareId);
+		}
+	}, [canLiveShareBoard, tab.liveShareId, liveShare?.online]);
 	const hasParticipants = hasParticipantsForTab(tab);
 	const participantsCount = participantsCountForTab(tab);
 	// In a window narrower than that there is no room beside the conversation: the panel is a stock sheet over it,
@@ -1102,6 +1112,12 @@ export function CodePanel({ tab }: { tab: Tab }) {
 									<TabsTrigger value="design" data-view="design">
 										Design
 									</TabsTrigger>
+									{canLiveShareBoard ? (
+										<TabsTrigger value="board" data-view="board" data-count={liveUnsettled || undefined}>
+											Board
+											{liveUnsettled ? <Badge variant="secondary">{liveUnsettled}</Badge> : null}
+										</TabsTrigger>
+									) : null}
 								</>
 							) : (
 								<>

@@ -274,6 +274,11 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 				return (pic, width) => thumbs.variant(pic, width);
 			})(),
 			redact: (text) => redactor.text(text),
+			boards,
+			boardAct: (itemId, action, text) => {
+				agents.boardAct(itemId, action, text);
+			},
+			boardRemove: (id) => agents.boardRemove(id).removed,
 			roomHostAgents: (agentId, session) => agents.roomHostAgents(agentId, session),
 			roomContext: (agentId, session) => agents.roomContextForGuest(agentId, session),
 			roomImageRefs: (agentId, session, o) => agents.recentRoomImageRefs(agentId, session, o),

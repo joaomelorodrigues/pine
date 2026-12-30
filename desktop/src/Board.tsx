@@ -21,6 +21,7 @@ import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress
 import { Pulse } from "@/components/pulse";
 import { Skeleton } from "@/components/ui/skeleton";
 import { type BoardOverallTask, boardOverallProgress, sortBoardTasks } from "../../src/boards.ts";
+import { boardMentionToken } from "../../src/board-mentions.ts";
 import { api, type BoardBrief, type BoardItem, type BoardProgress, type BoardView } from "./api.ts";
 import { store, type Tab, useModel } from "./model.ts";
 import { plural } from "./text.ts";
@@ -194,6 +195,7 @@ function TaskTitle({ task, shown, details }: { task: BoardItem; shown: boolean; 
 export interface BoardActions {
 	post(text: string): Promise<unknown> | void;
 	act(item: number, action: "reopen" | "answer" | "done" | "remove", text?: string): Promise<unknown> | void;
+	mention?: (token: string) => void;
 }
 
 /** What is on a board: its tasks, each with where it stands and what the owner can do with it, then the notes. */
@@ -243,6 +245,7 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 											</DropdownMenuTrigger>
 											<DropdownMenuContent align="end">
 												<DropdownMenuGroup>
+													{actions.mention ? <DropdownMenuItem onClick={() => actions.mention!(boardMentionToken(view.board.name, t.id))}>Mention in chat</DropdownMenuItem> : null}
 													{t.state === "taken" ? <DropdownMenuItem onClick={() => void actions.act(t.id, "reopen")}>Take it back</DropdownMenuItem> : null}
 													{t.state === "done" || t.state === "failed" || t.state === "blocked" ? <DropdownMenuItem onClick={() => void actions.act(t.id, "reopen")}>Reopen</DropdownMenuItem> : null}
 													{t.state !== "done" ? <DropdownMenuItem onClick={() => void actions.act(t.id, "done")}>Mark as done</DropdownMenuItem> : null}
@@ -308,16 +311,82 @@ function countsLine(b: BoardBrief): string {
 
 export function BoardTab({ tab }: { tab: Tab }) {
 	useModel(tab);
+	useModel(store);
+	const isLiveShare = tab.kind === "live-share";
+	const liveShareId = isLiveShare ? (tab.liveShareId ?? tab.session) : undefined;
+	const liveShare = liveShareId ? store.remoteShareOf(liveShareId) : undefined;
+	const boards = isLiveShare && liveShareId ? store.liveShareBoardsOf(liveShareId) : tab.boards;
+	const boardTick = isLiveShare && liveShareId ? store.liveShareBoardTickOf(liveShareId) : tab.boardTick;
 	const [picked, setPicked] = useState<number | undefined>(tab.boardPicked);
 	useEffect(() => setPicked(tab.boardPicked), [tab.key, tab.boardPicked]);
-	const board = tab.boards.find((b) => b.id === picked) ?? tab.boards[0];
-	const view = useLoad(async () => (board ? await api.board(board.id) : undefined), [tab.key, board?.id, tab.boardTick]);
+	useEffect(() => {
+		if (isLiveShare && liveShareId && liveShare?.ownerRoom && liveShare.online && !liveShare.revoked && !store.hasLiveShareBoards(liveShareId)) {
+			void store.refreshLiveShareBoards(liveShareId);
+		}
+	}, [isLiveShare, liveShareId, liveShare?.ownerRoom, liveShare?.online, liveShare?.revoked]);
+	const board = boards.find((b) => b.id === picked) ?? boards[0];
+	const view = useLoad(async (): Promise<BoardView | undefined> => {
+		if (!board) return undefined;
+		if (isLiveShare && liveShareId) {
+			const res = await api.remoteShareBoardRead(liveShareId, { board: board.name });
+			const rawItems = Array.isArray(res?.items) ? res.items : [];
+			const doneIds = new Set(rawItems.filter((i) => i.kind === "task" && i.state === "done").map((i) => i.id));
+			const toBoardItem = (it: (typeof rawItems)[number]): BoardItem => {
+				const after = Array.isArray(it.after) ? it.after : [];
+				const state = (it.state ?? "") as BoardItem["state"];
+				return {
+					id: it.id,
+					kind: it.kind,
+					text: it.text,
+					...(it.data ? { data: it.data } : {}),
+					state,
+					by: it.by,
+					...(it.holder ? { holder: it.holder } : {}),
+					...(it.run !== undefined ? { run: it.run } : {}),
+					sub: false,
+					...(it.result !== undefined ? { result: it.result } : {}),
+					...(it.progress ? { progress: it.progress } : {}),
+					after,
+					waits: state === "open" ? after.filter((dep) => !doneIds.has(dep)) : [],
+					...(it.about !== undefined ? { about: it.about } : {}),
+					outside: Boolean(it.tainted || it.trust === "untrusted"),
+					created: it.created ?? 0,
+					updated: it.updated ?? 0,
+				};
+			};
+			const mapped = rawItems.map(toBoardItem);
+			return {
+				board: {
+					id: res.boardId ?? board.id,
+					scope: "local",
+					agent: "",
+					session: "",
+					name: res.boardName ?? board.name,
+					counts: res.counts ?? board.counts,
+				},
+				tasks: mapped.filter((i) => i.kind === "task"),
+				notes: mapped.filter((i) => i.kind === "note"),
+			};
+		}
+		return await api.board(board.id);
+	}, [tab.key, isLiveShare, liveShareId, board?.id, board?.name, boardTick]);
 	const current = view.data?.board.id === board?.id ? view.data : undefined;
-	const done = () => store.refreshBoards(tab);
-	const actions: BoardActions = {
-		post: (text) => store.attempt(() => api.boardPost(board ? board.id : { agent: tab.agent, session: tab.session }, text)).then(done),
-		act: (item, action, text) => store.attempt(() => api.boardAct(item, action, text)).then(done),
-	};
+	const done = () => (isLiveShare && liveShareId ? store.refreshLiveShareBoards(liveShareId) : store.refreshBoards(tab));
+	const actions: BoardActions = isLiveShare && liveShareId
+		? {
+				post: (text) =>
+					store
+						.attempt(() => api.remoteShareBoardPost(liveShareId, { ...(board ? { board: board.name } : {}), kind: "task", text }))
+						.then(done),
+				act: (item, action, text) =>
+					store.attempt(() => api.remoteShareBoardAct(liveShareId, { id: item, action, ...(text !== undefined ? { text } : {}) })).then(done),
+				mention: (token) => window.dispatchEvent(new CustomEvent("pine:room-mention", { detail: { shareId: liveShareId, token } })),
+			}
+		: {
+				post: (text) => store.attempt(() => api.boardPost(board ? board.id : { agent: tab.agent, session: tab.session }, text)).then(done),
+				act: (item, action, text) => store.attempt(() => api.boardAct(item, action, text)).then(done),
+				mention: (token) => tab.insertMention(token),
+			};
 	const add = (
 		<div className="flex-none border-t border-line-soft p-2">
 			<Entry entry="add" label="Add a task" placeholder="Add a task for whoever takes it next" icon={PlusIcon} send={actions.post} />
@@ -340,13 +409,13 @@ export function BoardTab({ tab }: { tab: Tab }) {
 				{add}
 			</>
 		);
-	const items = tab.boards.map((b) => ({ value: String(b.id), label: boardLabel(b) }));
+	const items = boards.map((b) => ({ value: String(b.id), label: boardLabel(b) }));
 	return (
 		<>
 			<div className={SUB} data-slot="board-bar">
 				<div className="flex min-w-0 items-center gap-1.5">
 					<div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-						{tab.boards.length > 1 ? (
+						{boards.length > 1 ? (
 							<Select items={items} value={String(board.id)} onValueChange={(v) => setPicked(Number(v))}>
 								<SelectTrigger size="sm" aria-label="Which board" className="max-w-full min-w-0">
 									<SelectValue><span className="truncate">{boardLabel(board)}</span></SelectValue>
@@ -375,7 +444,11 @@ export function BoardTab({ tab }: { tab: Tab }) {
 						title={`Remove the board “${boardLabel(board)}”?`}
 						description="This also deletes the board's tasks, results and notes. A sub-agent still working on one of the tasks finishes without the board."
 						confirmLabel="Remove"
-						onConfirm={() => store.attempt(() => api.boardRemove(board.id)).then(done)}
+						onConfirm={() =>
+							store
+								.attempt(() => (isLiveShare && liveShareId ? api.remoteShareBoardRemove(liveShareId, { board: board.name }) : api.boardRemove(board.id)))
+								.then(done)
+						}
 					/>
 				</div>
 				{current ? <BoardProgressBar tasks={current.tasks} /> : null}

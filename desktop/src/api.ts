@@ -2093,6 +2093,64 @@ export const api = {
 	remoteShareCanvasSend: (shareId: string, body: { id: string; text?: string; data?: unknown; target?: string }) =>
 		post<{ ok: boolean; taskId: number; ts: number }>("/shares/remote/canvas/send", { shareId, ...body }),
 	remoteShareDesign: (id: string) => get<{ snapshot: SharedDesignSnapshot | null; cursors: SurfaceCursor[] }>(`/shares/remote/${e(id)}/design`),
+	remoteShareBoards: (id: string) =>
+		get<{
+			boards: Array<{
+				id: number;
+				name: string;
+				counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+			}>;
+		}>(`/shares/remote/${e(id)}/boards`),
+	remoteShareBoardRead: (id: string, opts?: { board?: string; id?: number }) => {
+		const params = new URLSearchParams();
+		if (opts?.board !== undefined) params.set("board", opts.board);
+		if (opts?.id !== undefined) params.set("id", String(opts.id));
+		const qs = params.toString();
+		return get<{
+			boardId?: number;
+			boardName?: string;
+			counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+			items: Array<{
+				id: number;
+				board: number;
+				kind: "task" | "note";
+				text: string;
+				data?: Record<string, unknown>;
+				state?: "open" | "taken" | "done" | "failed" | "blocked" | "";
+				by: string;
+				trust?: "owner" | "untrusted";
+				tainted?: string;
+				holder?: string;
+				run?: number;
+				result?: string;
+				after?: number[];
+				about?: number;
+				progress?: BoardProgress;
+				created?: number;
+				updated?: number;
+			}>;
+		}>(`/shares/remote/${e(id)}/boards/read${qs ? `?${qs}` : ""}`);
+	},
+	remoteShareBoardPost: (
+		shareId: string,
+		body: { board?: string; create?: boolean; kind?: "task" | "note"; text: string },
+	) =>
+		post<{
+			boardId: number;
+			boardName: string;
+			counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+		}>("/shares/remote/boards/post", { shareId, ...body }),
+	remoteShareBoardAct: (
+		shareId: string,
+		body: { id: number; action: "reopen" | "answer" | "done" | "remove"; text?: string },
+	) => post<{ ok: boolean }>("/shares/remote/boards/act", { shareId, ...body }),
+	remoteShareBoardRemove: (shareId: string, body: { board?: string; id?: number }) =>
+		post<{
+			removed: boolean;
+			boardId?: number;
+			boardName?: string;
+			counts?: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+		}>("/shares/remote/boards/remove", { shareId, ...body }),
 	remoteShareLeave: (id: string) => post<{ ok: boolean }>("/shares/remote/leave", { id }),
 	remoteShareProfile: (displayName: string) => post<{ displayName: string }>("/shares/remote/profile", { displayName }),
 	remoteShareA2ACards: (id: string, agent?: string) =>
@@ -2266,6 +2324,8 @@ export interface RemoteShareSummary {
 	lastSeenAt: number;
 	online: boolean;
 	revoked?: boolean;
+	/** True when this room is verified locally and on host as an owner-peer-only room. */
+	ownerRoom?: boolean;
 	snapshot?: GuestShareSnapshot;
 }
 

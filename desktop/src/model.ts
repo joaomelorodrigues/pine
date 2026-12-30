@@ -1234,6 +1234,10 @@ export class Store extends Model {
 	liveShareSnapshots = new Map<string, GuestShareSnapshot>();
 	/** Live shared Design snapshot per redeemed remote share id. */
 	liveShareDesigns = new Map<string, SharedDesignSnapshot | null>();
+	/** Live synchronized room boards per redeemed owner-peer remote share id. */
+	liveShareBoards = new Map<string, BoardBrief[]>();
+	/** Monotonic tick bumped whenever a remote share's room board changes (live push or refresh). */
+	liveShareBoardTick = new Map<string, number>();
 	/** Latest pushed Canvas event per room key (`"agent:session"` or `"live:<id>"`). */
 	canvasEvents = new Map<string, { seq: number; event: CanvasUpdateEvent }>();
 	/** Latest agent `canvas.run` RPC request per owner conversation key (`"agent:session"`). */
@@ -4147,9 +4151,21 @@ export class Store extends Model {
 			if (r.snapshot && !this.liveShareSnapshots.has(r.id)) {
 				this.liveShareSnapshots.set(r.id, r.snapshot);
 			}
+			if (r.ownerRoom && r.role === "chat" && !r.revoked && Array.isArray(r.snapshot?.boards) && !this.liveShareBoards.has(r.id)) {
+				this.seedLiveShareBoards(r.id, r.snapshot.boards);
+			}
 		}
 		for (const id of [...this.liveShareSnapshots.keys()]) {
 			if (!liveIds.has(id)) this.liveShareSnapshots.delete(id);
+		}
+		const ownerBoardIds = new Set(
+			nextRemote.filter((r) => r.ownerRoom && r.role === "chat" && !r.revoked).map((r) => r.id),
+		);
+		for (const id of [...this.liveShareBoards.keys()]) {
+			if (!ownerBoardIds.has(id)) {
+				this.liveShareBoards.delete(id);
+				this.liveShareBoardTick.set(id, (this.liveShareBoardTick.get(id) ?? 0) + 1);
+			}
 		}
 		if (typeof displayName === "string") this.guestDisplayName = displayName;
 	}
@@ -4221,6 +4237,70 @@ export class Store extends Model {
 
 	remoteShareOf(id: string): RemoteShareSummary | undefined {
 		return this.remoteShares.find((r) => r.id === id);
+	}
+
+	hasLiveShareBoards(id: string): boolean {
+		return this.liveShareBoards.has(id);
+	}
+
+	liveShareBoardsOf(id: string): BoardBrief[] {
+		return this.liveShareBoards.get(id) ?? [];
+	}
+
+	private seedLiveShareBoards(
+		id: string,
+		boards: NonNullable<GuestShareSnapshot["boards"]>,
+	): void {
+		this.liveShareBoards.set(
+			id,
+			boards.map((b) => ({
+				id: b.id,
+				scope: "local" as const,
+				agent: "",
+				session: "",
+				name: b.name,
+				counts: b.counts,
+			})),
+		);
+		this.liveShareBoardTick.set(id, (this.liveShareBoardTick.get(id) ?? 0) + 1);
+	}
+
+	liveShareBoardTickOf(id: string): number {
+		return this.liveShareBoardTick.get(id) ?? 0;
+	}
+
+	async refreshLiveShareBoards(id: string): Promise<void> {
+		const share = this.remoteShareOf(id);
+		if (!share || !share.ownerRoom || share.role !== "chat" || share.revoked) {
+			if (this.liveShareBoards.delete(id)) {
+				this.liveShareBoardTick.set(id, (this.liveShareBoardTick.get(id) ?? 0) + 1);
+				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+				if (open) open.touch();
+				this.touch();
+			}
+			return;
+		}
+		if (!share.online) return;
+		try {
+			const res = await api.remoteShareBoards(id);
+			const next: BoardBrief[] = Array.isArray(res?.boards)
+				? res.boards.map((b) => ({
+						id: b.id,
+						scope: "local" as const,
+						agent: "",
+						session: "",
+						name: b.name,
+						counts: b.counts,
+					}))
+				: [];
+			this.liveShareBoards.set(id, next);
+			this.liveShareBoardTick.set(id, (this.liveShareBoardTick.get(id) ?? 0) + 1);
+			const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+			if (open) open.touch();
+			this.touch();
+		} catch {
+			// Best-effort: transient disconnect or downgrade leaves existing state clean.
+		}
 	}
 
 	liveShareA2ATasksOf(id: string): A2ATask[] {
@@ -4557,6 +4637,9 @@ export class Store extends Model {
 			if (redeemed.snapshot) {
 				this.liveShareSnapshots.set(redeemed.id, redeemed.snapshot);
 				this.seedLiveSharePresence(redeemed.id, redeemed.snapshot);
+				if (redeemed.ownerRoom && redeemed.role === "chat" && Array.isArray(redeemed.snapshot.boards)) {
+					this.seedLiveShareBoards(redeemed.id, redeemed.snapshot.boards);
+				}
 			}
 			await this.refreshShares();
 			const existing = this.tabs.find((t) => t !== pendingTab && t.kind === "live-share" && t.liveShareId === redeemed.id);
@@ -4644,6 +4727,9 @@ export class Store extends Model {
 			if (updated.snapshot) {
 				this.liveShareSnapshots.set(id, updated.snapshot);
 				this.seedLiveSharePresence(id, updated.snapshot);
+				if (updated.ownerRoom && updated.role === "chat" && Array.isArray(updated.snapshot.boards)) {
+					this.seedLiveShareBoards(id, updated.snapshot.boards);
+				}
 			}
 			await this.refreshShares();
 		} catch (err) {
@@ -14490,13 +14576,33 @@ export class Store extends Model {
 				this.dirty.add(this);
 				return;
 			}
-			if (p.kind === "meta" && cur) {
-				const next = {
-					...cur,
-					...(typeof p.title === "string" && p.title ? { title: p.title } : {}),
-					...(Array.isArray(p.agents) ? { agents: p.agents as import("./api.ts").RoomAgentInfo[] } : {}),
-				};
-				this.liveShareSnapshots.set(id, next);
+			if (p.kind === "board" && p.board && typeof p.board === "object") {
+				const raw = p.board as { boards?: NonNullable<GuestShareSnapshot["boards"]> };
+				if (Array.isArray(raw.boards)) {
+					this.seedLiveShareBoards(id, raw.boards);
+					if (cur) this.liveShareSnapshots.set(id, { ...cur, boards: raw.boards });
+				} else {
+					this.liveShareBoardTick.set(id, (this.liveShareBoardTick.get(id) ?? 0) + 1);
+				}
+				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+				if (open) this.dirty.add(open);
+				this.dirty.add(this);
+				return;
+			}
+			if (p.kind === "meta") {
+				if (p.ownerRoom === false) {
+					this.liveShareBoards.delete(id);
+					this.liveShareBoardTick.set(id, (this.liveShareBoardTick.get(id) ?? 0) + 1);
+				}
+				if (cur) {
+					const next = {
+						...cur,
+						...(typeof p.title === "string" && p.title ? { title: p.title } : {}),
+						...(Array.isArray(p.agents) ? { agents: p.agents as import("./api.ts").RoomAgentInfo[] } : {}),
+						...(p.ownerRoom === false ? { boards: undefined } : {}),
+					};
+					this.liveShareSnapshots.set(id, next);
+				}
 				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
 				if (open) this.dirty.add(open);
 				this.dirty.add(this);

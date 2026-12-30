@@ -1,6 +1,6 @@
 // Live Guest Tab (`tab.kind === "live-share"`): renders a P2P-shared conversation hosted on
 // another Pine ("viewer" read-only or "chat" with unlocked guest composer and editable display name).
-import { ArrowUpIcon, CheckCheckIcon, CheckIcon, FilmIcon, ListChecksIcon, LogOutIcon, PencilIcon, PlusIcon, RadioIcon, RefreshCwIcon, ShieldCheckIcon, SparklesIcon, UsersIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, CheckCheckIcon, CheckIcon, CircleCheckIcon, CircleHelpIcon, CircleIcon, CircleXIcon, ClipboardListIcon, FilmIcon, ListChecksIcon, LogOutIcon, PencilIcon, PlusIcon, RadioIcon, RefreshCwIcon, ShieldCheckIcon, SparklesIcon, StickyNoteIcon, UsersIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { AgentAvatar } from "@/components/agent-avatar";
@@ -29,6 +29,7 @@ import { GUEST_MEDIA_ACCEPT, guestMediaKind, LinkedText, Markdown, MAX_GUEST_MED
 import { mediaKind, store, type Tab, useModel } from "./model.ts";
 import { oneLine, plural, submitsOnEnter, took } from "./text.ts";
 import { extractMentionedHandles, matchRoomAgent, parseAddressedMention, slugifyOwner } from "../../src/live-links.ts";
+import { type BoardMentionBoard, type BoardMentionItem, boardMentionToken, boardMentionValue, formatBoardItemMentionAbout, formatBoardMentionAbout, matchBoardItemsForMention, matchBoardsForMention, parseBoardMentionQuery } from "../../src/board-mentions.ts";
 
 const MAX_GUEST_ATTACHMENTS = 4;
 
@@ -180,6 +181,8 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	const [nameDraft, setNameDraft] = useState(s.guestDisplayName);
 	const [confirmLeave, setConfirmLeave] = useState(false);
 	const [a2aCards, setA2ACards] = useState<A2AAgentCard[]>([]);
+	const [remoteBoardItems, setRemoteBoardItems] = useState<Record<string, BoardMentionItem[]>>({});
+	const remoteBoardFetchKeyRef = useRef("");
 	const endRef = useRef<HTMLDivElement>(null);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
@@ -249,13 +252,15 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 		setNameDraft(s.guestDisplayName);
 	}, [s.guestDisplayName]);
 
-	// Allow CodePanel > Participants hovercards to insert @handle mentions into this composer.
+	// Allow CodePanel > Participants hovercards and CodePanel > Board to insert @handle / @board#id mentions into this composer.
 	useEffect(() => {
 		if (!share) return;
 		const onRoomMention = (event: Event) => {
-			const detail = (event as CustomEvent<{ shareId?: string; handle?: string }>).detail;
-			if (!detail || detail.shareId !== share.id || !detail.handle) return;
-			const prefix = `@${detail.handle} `;
+			const detail = (event as CustomEvent<{ shareId?: string; handle?: string; token?: string }>).detail;
+			if (!detail || detail.shareId !== share.id) return;
+			const rawToken = detail.token?.trim() || (detail.handle ? `@${detail.handle}` : "");
+			if (!rawToken) return;
+			const prefix = `${rawToken} `;
 			setDraft((prev) => (prev.startsWith(prefix) ? prev : prev.trim() ? `${prev.trimEnd()} ${prefix}` : prefix));
 			requestAnimationFrame(() => inputRef.current?.focus());
 		};
@@ -284,6 +289,28 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 			cancelled = true;
 		};
 	}, [share?.id, share?.online, share?.revoked]);
+
+	// Synchronized 0..N room boards for owner-peer shared rooms (`@board` / `@board:<name>#<id>` autocomplete), kept live via `share.board` pushes.
+	const ownerRoomBoardsAvailable = Boolean(share && share.online && !share.revoked && share.role === "chat" && share.ownerRoom);
+	const remoteBoardTick = share ? s.liveShareBoardTickOf(share.id) : 0;
+	const remoteBoards: BoardMentionBoard[] =
+		share && ownerRoomBoardsAvailable
+			? s.liveShareBoardsOf(share.id).map((b) => ({ id: b.id, name: b.name, scope: "local" as const, counts: b.counts }))
+			: [];
+	useEffect(() => {
+		if (!share || !ownerRoomBoardsAvailable) {
+			setRemoteBoardItems({});
+			remoteBoardFetchKeyRef.current = "";
+			return;
+		}
+		if (!store.hasLiveShareBoards(share.id)) {
+			void store.refreshLiveShareBoards(share.id);
+		}
+	}, [share?.id, ownerRoomBoardsAvailable]);
+	useEffect(() => {
+		setRemoteBoardItems({});
+		remoteBoardFetchKeyRef.current = "";
+	}, [share?.id, remoteBoardTick]);
 
 	const turns: GuestShareTurn[] = snapshot?.turns ?? [];
 	const turnCount = turns.length;
@@ -435,34 +462,132 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 
 	type MentionChoice =
 		| { kind: "room"; agent: RoomAgentInfo }
-		| { kind: "local"; id: string; handle: string; qualifiedHandle: string; color?: string; initials?: string; main?: boolean; alreadyInRoom: boolean };
+		| { kind: "local"; id: string; handle: string; qualifiedHandle: string; color?: string; initials?: string; main?: boolean; alreadyInRoom: boolean }
+		| { kind: "board"; board: BoardMentionBoard; label: string; token: string; about: string }
+		| { kind: "board-item"; item: BoardMentionItem; label: string; token: string; about: string };
 
 	const mentionMatch = canChat && mentionDismissed !== draft ? /(?:^|\s)@([^\s@]*)$/.exec(draft) : null;
-	const mentionQuery = mentionMatch ? mentionMatch[1].toLowerCase() : null;
-	const mentionChoices: MentionChoice[] = mentionQuery === null
+	const rawMentionAfterAt = mentionMatch ? mentionMatch[1] : null;
+	const parsedBoardMention = rawMentionAfterAt !== null ? parseBoardMentionQuery(rawMentionAfterAt) : null;
+	const mentionQuery = parsedBoardMention ? (parsedBoardMention.mode === "all" ? parsedBoardMention.query : parsedBoardMention.boardQuery) : null;
+
+	// Lazily load matching board items when the user opens `@` / `#` autocomplete in an owner-peer room.
+	useEffect(() => {
+		if (!share || !ownerRoomBoardsAvailable || !parsedBoardMention) return;
+		const wantItems = parsedBoardMention.mode === "items" || parsedBoardMention.query.length > 0;
+		if (!wantItems || !remoteBoards.length) return;
+		const matched = matchBoardsForMention(remoteBoards, parsedBoardMention).slice(0, 6);
+		const targetBoards = matched.length ? matched : parsedBoardMention.mode === "all" ? remoteBoards.slice(0, 4) : [];
+		if (!targetBoards.length) return;
+		const key = `${share.id}:${remoteBoardTick}:${targetBoards.map((b) => b.name).join(",")}`;
+		if (remoteBoardFetchKeyRef.current === key) return;
+		remoteBoardFetchKeyRef.current = key;
+		let cancelled = false;
+		void Promise.all(
+			targetBoards.map((b) =>
+				api
+					.remoteShareBoardRead(share.id, { board: b.name })
+					.then((res) => ({ board: b, res }))
+					.catch(() => undefined),
+			),
+		).then((reads) => {
+			if (cancelled) return;
+			setRemoteBoardItems((prev) => {
+				const next = { ...prev };
+				for (const entry of reads) {
+					if (!entry) continue;
+					const bName = entry.res.boardName ?? entry.board.name;
+					next[bName] = (entry.res.items ?? []).map((it) => ({
+						id: it.id,
+						boardId: entry.res.boardId ?? entry.board.id,
+						boardName: bName,
+						kind: it.kind,
+						text: it.text,
+						state: it.state || undefined,
+						holder: it.holder,
+					}));
+				}
+				return next;
+			});
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [share?.id, ownerRoomBoardsAvailable, rawMentionAfterAt, remoteBoardTick, remoteBoards.length]);
+
+	const matchedRemoteBoards =
+		ownerRoomBoardsAvailable && parsedBoardMention ? matchBoardsForMention(remoteBoards, parsedBoardMention) : [];
+	const candidateRemoteItems: BoardMentionItem[] = (() => {
+		if (!ownerRoomBoardsAvailable || !parsedBoardMention) return [];
+		const boardsToScan =
+			parsedBoardMention.mode === "items"
+				? matchedRemoteBoards
+				: parsedBoardMention.query.length > 0
+					? remoteBoards
+					: [];
+		const out: BoardMentionItem[] = [];
+		for (const b of boardsToScan) {
+			const list = remoteBoardItems[b.name];
+			if (list?.length) out.push(...list);
+		}
+		return out;
+	})();
+	const matchedRemoteItems =
+		ownerRoomBoardsAvailable && parsedBoardMention
+			? matchBoardItemsForMention(candidateRemoteItems, parsedBoardMention, parsedBoardMention.mode === "items" ? 10 : 4)
+			: [];
+
+	const mentionChoices: MentionChoice[] = parsedBoardMention === null
 		? []
-		: [
-				...externalRoomAgents
-					.filter(
-						(a) =>
-							!mentionQuery ||
-							a.handle.toLowerCase().includes(mentionQuery) ||
-							a.qualifiedHandle.toLowerCase().includes(mentionQuery) ||
-							a.ownerName.toLowerCase().includes(mentionQuery),
-					)
-					.map((agent) => ({ kind: "room" as const, agent })),
-				...localMentionOptions
-					.filter(
-						(a) =>
-							!mentionQuery ||
-							a.handle.toLowerCase().includes(mentionQuery) ||
-							a.qualifiedHandle.toLowerCase().includes(mentionQuery),
-					),
-			];
+		: parsedBoardMention.mode === "items"
+			? matchedRemoteItems.map((item) => ({
+					kind: "board-item" as const,
+					item,
+					label: boardMentionValue(item.boardName, item.id),
+					token: boardMentionToken(item.boardName, item.id),
+					about: formatBoardItemMentionAbout(item, { includeBoard: matchedRemoteBoards.length > 1 }),
+				}))
+			: [
+					...externalRoomAgents
+						.filter(
+							(a) =>
+								!mentionQuery ||
+								a.handle.toLowerCase().includes(mentionQuery) ||
+								a.qualifiedHandle.toLowerCase().includes(mentionQuery) ||
+								a.ownerName.toLowerCase().includes(mentionQuery),
+						)
+						.map((agent) => ({ kind: "room" as const, agent })),
+					...localMentionOptions
+						.filter(
+							(a) =>
+								!mentionQuery ||
+								a.handle.toLowerCase().includes(mentionQuery) ||
+								a.qualifiedHandle.toLowerCase().includes(mentionQuery),
+						),
+					...matchedRemoteBoards.slice(0, 6).map((board) => ({
+						kind: "board" as const,
+						board,
+						label: boardMentionValue(board.name),
+						token: boardMentionToken(board.name),
+						about: formatBoardMentionAbout(board, { remoteRoom: true }),
+					})),
+					...matchedRemoteItems.map((item) => ({
+						kind: "board-item" as const,
+						item,
+						label: boardMentionValue(item.boardName, item.id),
+						token: boardMentionToken(item.boardName, item.id),
+						about: formatBoardItemMentionAbout(item, { includeBoard: remoteBoards.length > 1 }),
+					})),
+				];
 
 	const chooseMention = (choice: MentionChoice) => {
-		const handle = choice.kind === "room" ? choice.agent.handle : choice.handle;
-		setDraft((cur) => cur.replace(/(?:^|\s)@[^\s@]*$/, (m) => `${/^\s/.test(m) ? m[0] : ""}@${handle} `));
+		const token =
+			choice.kind === "room"
+				? `@${choice.agent.handle}`
+				: choice.kind === "local"
+					? `@${choice.handle}`
+					: choice.token;
+		setDraft((cur) => cur.replace(/(?:^|\s)@[^\s@]*$/, (m) => `${/^\s/.test(m) ? m[0] : ""}${token} `));
 		setPickIdx(0);
 		setMentionDismissed(null);
 		inputRef.current?.focus();
@@ -1046,7 +1171,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 						{mentionChoices.length > 0 ? (
 							<div
 								role="listbox"
-								aria-label="Mention an agent"
+								aria-label="Mention an agent, board, or item"
 								className="absolute right-0 bottom-full left-0 z-20 mb-1.5 max-h-56 overflow-y-auto rounded-xl border border-border bg-popover p-1 text-xs shadow-md"
 							>
 								{mentionChoices.map((choice, i) => {
@@ -1069,6 +1194,55 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 												<span className="min-w-0 flex-1 truncate text-muted-foreground">
 													{a.ownerName}&apos;s agent · {a.online ? "in room · sandboxed" : "offline"}
 												</span>
+											</button>
+										);
+									}
+									if (choice.kind === "board") {
+										return (
+											<button
+												key={`board:${choice.board.id}:${choice.label}`}
+												type="button"
+												onMouseDown={(e) => (e.preventDefault(), chooseMention(choice))}
+												className={cn(
+													"flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors",
+													active ? "bg-muted text-foreground" : "text-foreground/90 hover:bg-muted/60",
+												)}
+											>
+												<ClipboardListIcon className="size-3.5 shrink-0 text-primary" />
+												<span className="shrink-0 whitespace-nowrap font-medium">@{choice.label}</span>
+												<span className="min-w-0 flex-1 truncate text-muted-foreground">{choice.about}</span>
+											</button>
+										);
+									}
+									if (choice.kind === "board-item") {
+										const it = choice.item;
+										const icon =
+											it.kind === "note" ? (
+												<StickyNoteIcon className="size-3.5 shrink-0 text-muted-foreground" />
+											) : it.state === "taken" ? (
+												<Pulse label="In progress" className="size-2 shrink-0 bg-primary" />
+											) : it.state === "done" ? (
+												<CircleCheckIcon className="size-3.5 shrink-0 text-primary" />
+											) : it.state === "failed" ? (
+												<CircleXIcon className="size-3.5 shrink-0 text-destructive" />
+											) : it.state === "blocked" ? (
+												<CircleHelpIcon className="size-3.5 shrink-0 text-warn" />
+											) : (
+												<CircleIcon className="size-3.5 shrink-0 text-muted-foreground" />
+											);
+										return (
+											<button
+												key={`board-item:${it.boardId ?? 0}:${it.id}`}
+												type="button"
+												onMouseDown={(e) => (e.preventDefault(), chooseMention(choice))}
+												className={cn(
+													"flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors",
+													active ? "bg-muted text-foreground" : "text-foreground/90 hover:bg-muted/60",
+												)}
+											>
+												{icon}
+												<span className="shrink-0 whitespace-nowrap font-mono font-medium">@{choice.label}</span>
+												<span className="min-w-0 flex-1 truncate text-muted-foreground">{choice.about}</span>
 											</button>
 										);
 									}

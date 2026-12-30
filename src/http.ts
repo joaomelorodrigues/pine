@@ -797,6 +797,42 @@ export class HttpServer {
 							throw err;
 						}
 					}
+					if (parts.length === 4 && parts[3] === "boards") {
+						res.setTimeout(0);
+						try {
+							return send(200, await this.remoteShares.boardList(parts[2]));
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
+					if (parts.length === 5 && parts[3] === "boards" && parts[4] === "read") {
+						res.setTimeout(0);
+						const boardParam = q.get("board");
+						const idParam = q.get("id");
+						const parsedId = idParam !== null && idParam.trim() !== "" ? Number(idParam) : undefined;
+						if (parsedId !== undefined && (!Number.isInteger(parsedId) || parsedId <= 0)) {
+							throw new HttpError(400, "id must be a positive integer");
+						}
+						try {
+							return send(
+								200,
+								await this.remoteShares.boardRead(parts[2], {
+									...(boardParam !== null ? { board: boardParam } : {}),
+									...(parsedId !== undefined ? { id: parsedId } : {}),
+								}),
+							);
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
 					if (parts.length === 5 && parts[3] === "a2a" && parts[4] === "card") {
 						res.setTimeout(0);
 						const agent = q.get("agent")?.trim() || undefined;
@@ -2550,6 +2586,80 @@ export class HttpServer {
 								target: typeof body.target === "string" ? body.target : undefined,
 							}),
 						);
+					}
+					if (url.pathname === "/shares/remote/boards/post") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.shareId !== "string" || typeof body.text !== "string" || !body.text.trim()) {
+							throw new HttpError(400, "shareId and text required");
+						}
+						const kind = body.kind === "note" ? "note" : "task";
+						res.setTimeout(0);
+						try {
+							return send(
+								200,
+								await this.remoteShares.boardPost(body.shareId, {
+									...(typeof body.board === "string" ? { board: body.board } : {}),
+									...(body.create === true ? { create: true } : {}),
+									kind,
+									text: body.text,
+								}),
+							);
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
+					if (url.pathname === "/shares/remote/boards/act") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						const itemId = Number(body.id);
+						const action = body.action === "reopen" || body.action === "answer" || body.action === "done" || body.action === "remove" ? body.action : undefined;
+						if (typeof body.shareId !== "string" || !Number.isInteger(itemId) || itemId <= 0 || !action) {
+							throw new HttpError(400, "shareId, numeric id, and valid action required");
+						}
+						res.setTimeout(0);
+						try {
+							return send(
+								200,
+								await this.remoteShares.boardAct(body.shareId, {
+									id: itemId,
+									action,
+									...(typeof body.text === "string" ? { text: body.text } : {}),
+								}),
+							);
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
+					if (url.pathname === "/shares/remote/boards/remove") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.shareId !== "string") throw new HttpError(400, "shareId required");
+						const itemId = body.id !== undefined ? Number(body.id) : undefined;
+						if (itemId !== undefined && (!Number.isInteger(itemId) || itemId <= 0)) {
+							throw new HttpError(400, "id must be a positive integer");
+						}
+						res.setTimeout(0);
+						try {
+							return send(
+								200,
+								await this.remoteShares.boardRemove(body.shareId, {
+									...(typeof body.board === "string" ? { board: body.board } : {}),
+									...(itemId !== undefined ? { id: itemId } : {}),
+								}),
+							);
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
 					}
 					if (parts[1] === "remote" && parts[2] && parts[3] === "a2a" && parts.length === 5) {
 						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");

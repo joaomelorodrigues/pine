@@ -187,6 +187,11 @@ export interface GuestShareSnapshot {
 	workingAgents?: ShareAgentWorkingState[];
 	canvas?: CanvasSessionState;
 	hasDesign?: boolean;
+	boards?: Array<{
+		id: number;
+		name: string;
+		counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+	}>;
 	cursors?: SurfaceCursor[];
 }
 
