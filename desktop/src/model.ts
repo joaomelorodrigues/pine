@@ -9552,6 +9552,7 @@ export class Store extends Model {
 		// waits below that work (`waits`) so pre-steer work lands above it.
 		const waits = t.status === "pending" || (steeredInto !== undefined && (!t.meta?.read || replayedRead) && tab.running.has(steeredInto)) ? { waits: t.id } : {};
 		if (t.meta?.compact) {
+			tab.suggestedReply = undefined;
 			const status = t.status === "done" ? "done" : t.status === "cancelled" ? "cancelled" : t.status === "failed" ? "failed" : "running";
 			const c = t.meta.compaction;
 			const parsed = !c && status === "done" ? parseCompactionTokens(t.result) : undefined;
@@ -9595,6 +9596,7 @@ export class Store extends Model {
 			return;
 		}
 		if (t.kind === "guest") {
+			tab.suggestedReply = undefined;
 			tab.add({
 				t: "guest",
 				task: t.id,
@@ -9607,6 +9609,7 @@ export class Store extends Model {
 			return;
 		}
 		if (t.kind === "room") {
+			tab.suggestedReply = undefined;
 			tab.add({ t: "user", text: t.prompt, roomOnly: true, ...(shareMediaItems.length ? { images: shareMediaItems } : {}), task: t.id, at: t.created });
 			return;
 		}
@@ -16290,6 +16293,7 @@ export class Store extends Model {
 					} else {
 						tab.add({ t: "compact", task: p.task, status, text, summary: c?.summary, tokensBefore, tokensAfter, hasSummary, error: typeof p.error === "string" ? p.error : undefined });
 					}
+					tab.suggestedReply = undefined;
 				} else if (p.status === "done") {
 					// Streaming normally showed the answer already; this covers a missed stream.
 					const touches = Array.isArray(p.designTouches) && p.designTouches.length
@@ -16333,10 +16337,10 @@ export class Store extends Model {
 								? [p.memoryUpdate as MemoryUpdate]
 								: tab.memoryUpdatesByTask.get(p.task)) ?? [];
 					if (settledUpdates.length) this.applyInstructionUpdates(tab, p.task, p.agent ?? tab.agent, settledUpdates, true);
-					if (!tab.busy) tab.suggestedReply = typeof p.suggestedReply === "string" && p.suggestedReply ? p.suggestedReply : undefined;
+					tab.suggestedReply = !tab.busy && !tab.isQueued && typeof p.suggestedReply === "string" && p.suggestedReply ? p.suggestedReply : undefined;
 				} else if (p.status === "cancelled") {
 					tab.designTouchesByTask.delete(p.task);
-					if (!tab.busy) tab.suggestedReply = undefined;
+					tab.suggestedReply = undefined;
 					tab.note("Stopped");
 					const settledUpdates =
 						(Array.isArray(p.instructionUpdates) && p.instructionUpdates.length
@@ -16347,7 +16351,7 @@ export class Store extends Model {
 					if (settledUpdates.length) this.applyInstructionUpdates(tab, p.task, p.agent ?? tab.agent, settledUpdates, true);
 				} else if (p.status === "failed") {
 					tab.designTouchesByTask.delete(p.task);
-					if (!tab.busy) tab.suggestedReply = undefined;
+					tab.suggestedReply = undefined;
 					if (p.willResume) tab.note("Interrupted by restart — continuing…", "muted");
 					else this.failed(tab, p.error);
 					const settledUpdates =
@@ -16360,7 +16364,7 @@ export class Store extends Model {
 				} else {
 					tab.designTouchesByTask.delete(p.task);
 					tab.memoryUpdatesByTask.delete(p.task);
-					if (!tab.busy) tab.suggestedReply = undefined;
+					tab.suggestedReply = undefined;
 					tab.note(`${p.status}${p.error && p.error !== p.status ? `: ${p.error}` : ""}`, "bad");
 				}
 				// A message steered into that work and not read is not waiting on that turn any more: its line goes,

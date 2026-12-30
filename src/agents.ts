@@ -108,7 +108,7 @@ import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat
 import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolveGitHubToken } from "./github.ts";
 import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllowed, redoMessage, restoreAttachments, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
 import { maybeSilent, silent } from "./silent.ts";
-import { buildRegenerateTitlePrompt, CHAT_TITLE_NOTE, chatTitleRefreshNote, createReplyStreamFilter, fallbackReplySuggestion, hasTitleSubstance, normalizeChatTitle, splitReplySuggestion, type StoredTitle, type TitleAction, titleCheck } from "./reply-suggest.ts";
+import { buildRegenerateTitlePrompt, CHAT_TITLE_NOTE, chatTitleRefreshNote, createReplyStreamFilter, fallbackReplySuggestion, hasTitleSubstance, normalizeChatTitle, normalizeReplySuggestion, splitReplySuggestion, type StoredTitle, type TitleAction, titleCheck } from "./reply-suggest.ts";
 import { attachedFiles } from "./attached.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun, stopText as acpStopText } from "./acp.ts";
 import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
@@ -8827,7 +8827,11 @@ export class AgentManager {
 				extractedTitle = undefined;
 			}
 			if (status === "done" && !compacted && this.cfg.defaults.replySuggestions && task.kind === "prompt" && live.trust === "owner" && !live.leaf && !live.ephemeral && !task.meta.unattended) {
-				const nextReply = (!silent(text) ? extractedSuggestion : undefined) ?? fallbackReplySuggestion({ asked: task.meta.asked });
+				const ownPrompt = stripPromptSuffixes(typeof task.meta.body === "string" && (!task.meta.quotes?.length || task.meta.body.trim()) ? task.meta.body : task.prompt);
+				const steeredPrompt = live.steering.findLast((x) => x.read && x.kind === "prompt")?.text;
+				const candidate = !silent(text) ? normalizeReplySuggestion(extractedSuggestion, ownPrompt) : undefined;
+				const filtered = steeredPrompt ? normalizeReplySuggestion(candidate, stripPromptSuffixes(steeredPrompt)) : candidate;
+				const nextReply = filtered ?? fallbackReplySuggestion({ asked: task.meta.asked });
 				if (nextReply) task.meta.suggestedReply = nextReply;
 			}
 			if (status === "done" && !compacted && !silent(text) && titleAction && this.cfg.defaults.chatTitles && !this.nameOf(agent.id, live.key)) {
