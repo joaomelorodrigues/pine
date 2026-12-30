@@ -90,7 +90,7 @@ export const COMMANDS: Command[] = [
 			const word = args.trim().toLowerCase();
 			if (!word) return store.command("code");
 			if (word === "off") return void (store.close("code"), store.touch());
-			if (!["agent", "changes", "base", "turn", "files", "running", "board", "terminal", "browser", "design", "canvas"].includes(word)) return store.flash("The panel shows: agent, files, changes, base, turn, running, board, terminal, browser, design, canvas.");
+			if (!["agent", "changes", "base", "turn", "files", "artifacts", "running", "board", "terminal", "browser", "design", "canvas"].includes(word)) return store.flash("The panel shows: agent, files, artifacts, changes, base, turn, running, board, terminal, browser, design, canvas.");
 			return store.command(`code-${word}`);
 		},
 	},

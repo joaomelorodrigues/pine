@@ -94,12 +94,27 @@ export interface AskedQuestion {
 
 export type CanvasTargetRef = { kind?: "local"; agent: string; session: string } | { kind: "remote"; shareId: string };
 
+export interface TaskArtifactMeta {
+	id: string;
+	name: string;
+	mediaType: string;
+	bytes: number;
+	sha256: string;
+	fromAgent?: string;
+	fromPeer?: string;
+	taskId?: string;
+	/** Host-only local path inside a receiving workspace inbox (NEVER sent to remote guests). */
+	localPath?: string;
+}
+
 export interface TaskMeta {
 	/**
 	 * For a task another agent handed on: the files its run gave back with give_files, as the copies
 	 * lie in the workspace of the agent that asked. Said with the answer, so that the asker finds them.
 	 */
 	handed?: string[];
+	/** Staged file artifacts published or delivered during this task turn. */
+	artifacts?: TaskArtifactMeta[];
 	quotes?: SentQuote[];
 	references?: SentReference[];
 	designChips?: SentDesignChip[];

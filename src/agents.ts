@@ -68,8 +68,14 @@ import { fetchToFile, hostMatches, httpTarget, isLoopbackHost, isMetadataHost, i
 import { isExplicitBrowserLocalRule, matchPermission, type PermissionRule, type PersistOffer, ruleMatches, samePermissionRule, suggestBashTarget } from "./permissions.ts";
 import { APP_LOOK, appInputTools, appTarget, computerSession } from "./computer.ts";
 import { browserInputTools } from "./browser-input.ts";
-import { plainFileTools, sandboxedFileTools, sandboxExec, sniffImage } from "./sandbox-fs.ts";
-import { type HandedFile, handedText, placeFiles } from "./handover.ts";
+import { plainFileTools, sandboxedFileTools, sandboxExec, sandboxStreamOut, sniffImage } from "./sandbox-fs.ts";
+import { ARTIFACT_HARD_BYTES, ARTIFACT_HARD_TOTAL, HAND_FILES, type HandedFile, handedText, placeFiles } from "./handover.ts";
+import {
+	type ArtifactStore,
+	type ConversationArtifactMeta,
+	requiresLargeArtifactApproval,
+	type StagedArtifactRecord,
+} from "./artifacts.ts";
 import type { IncomingDelegateCall, PeerManager } from "./peers.ts";
 import { extractShareMediaRefsFromText, type GuestSnapshot, MAX_HOT_ROOM_AGENTS, MAX_SHARE_MEDIA_BYTES, type ShareManager, sniffShareMedia } from "./shares.ts";
 import type { RemoteShareManager } from "./remote-shares.ts";
@@ -1088,6 +1094,8 @@ export interface Live {
 	 * opens a path an agent named with its own rights.
 	 */
 	readFile(given: string, max: number, signal?: AbortSignal): Promise<Buffer>;
+	/** Stream a readable file disk-to-disk through the session sandbox into a daemon-owned staging temp file. */
+	stageFileForTransfer?(given: string, destPath: string, maxBytes: number, signal?: AbortSignal): Promise<{ bytes: number; sha256: string; head: Buffer }>;
 	/** Bounded read (up to `max` bytes, returning `{ bytes, truncated }` instead of throwing on overflow) under the same sandbox/access rules as `readFile`. */
 	readFileSlice?(given: string, max: number, signal?: AbortSignal): Promise<{ bytes: Buffer; truncated: boolean } | undefined>;
 	/** The folder the owner opened for this conversation, if any: where its tools start, and readable and writable for it. */
@@ -1216,6 +1224,7 @@ export class AgentManager {
 	schedules?: Scheduler;
 	/** Set by the daemon once PeerManager exists. */
 	peers?: PeerManager;
+	artifacts?: ArtifactStore;
 	shares?: ShareManager;
 	remoteShares?: RemoteShareManager;
 	/** Active web client service origin for clickable conversation links (`pine.ts`). */
@@ -5858,6 +5867,7 @@ export class AgentManager {
 			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "title", "todos", "todos-at", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss", "ensure"])) removed = true;
 			this.canvas.dropConversation(agentId, key);
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
+			this.artifacts?.removeConversation(agentId, key);
 			this.shares?.removeSession(agentId, key);
 		}
 		// Revoke reference grants pointing to the removed conversation so a later session with the same key never inherits access.
@@ -9071,7 +9081,7 @@ export class AgentManager {
 		}
 		this.log.info(`task #${task.id} ${task.agent}/${task.session} ${status}${error ? `: ${error}` : ""}${stats ? ` (${stats.ms} ms, ${stats.turns} turns, ${stats.tools.length} tool calls, ${stats.input} tokens read${stats.cached ? ` + ${stats.cached} from cache` : ""}${speedText(speedOf(stats.timing)) ? `, ${speedText(speedOf(stats.timing))}` : ""})` : ""}`);
 		this.liveTurns.delete(task.id);
-		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}), ...(task.meta.designTouches?.length ? { designTouches: task.meta.designTouches } : {}), ...(task.meta.memoryUpdate ? { memoryUpdate: task.meta.memoryUpdate } : {}), ...(task.meta.instructionUpdates?.length ? { instructionUpdates: task.meta.instructionUpdates } : {}) }, { source, cause, hop: true });
+		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}), ...(task.meta.designTouches?.length ? { designTouches: task.meta.designTouches } : {}), ...(task.meta.memoryUpdate ? { memoryUpdate: task.meta.memoryUpdate } : {}), ...(task.meta.instructionUpdates?.length ? { instructionUpdates: task.meta.instructionUpdates } : {}), ...(task.meta.artifacts?.length ? { artifacts: task.meta.artifacts } : {}) }, { source, cause, hop: true });
 		if (task.depth > 0) this.recordLive(task, ev);
 		if (task.reply && status !== "cancelled" && !(status === "done" && silent(text))) {
 			const body = status === "done" ? text || "(no answer)" : `${task.agent} could not finish: ${error ?? status}`;
@@ -9931,6 +9941,105 @@ export class AgentManager {
 	}
 
 	/** Record a completed room-agent reply (sandboxed host reply or guest-brought remote agent reply) into `(agent, session)`. */
+	/** Stream readable files from an agent's session sandbox into temporary staging files (O(64 KiB) RAM). */
+	async stageLiveFilesForTransfer(
+		live: Live,
+		store: ArtifactStore,
+		files: string[],
+		signal?: AbortSignal,
+	): Promise<Array<{ tempPath: string; filename: string; bytes: number; sha256: string; head: Buffer }>> {
+		if (!files.length) throw new Error('"files" is empty: give the paths of the files, each one by itself (for example ["report.pdf", "pictures/roof.png"])');
+		if (files.length > HAND_FILES) throw new Error(`${files.length} files are too many for one call (at most ${HAND_FILES}). Pack them into one archive first, or hand them over in several calls`);
+		if (!live.stageFileForTransfer) throw new Error("streaming file transfer is not available in this session");
+		const staged: Array<{ tempPath: string; filename: string; bytes: number; sha256: string; head: Buffer }> = [];
+		let totalBytes = 0;
+		try {
+			for (const given of files) {
+				const tempPath = store.allocTempPath();
+				const streamed = await live.stageFileForTransfer(given, tempPath, ARTIFACT_HARD_BYTES, signal);
+				totalBytes += streamed.bytes;
+				if (totalBytes > ARTIFACT_HARD_TOTAL) {
+					try {
+						fs.unlinkSync(tempPath);
+					} catch {}
+					throw new Error(`total transfer exceeds maximum ${Math.round(ARTIFACT_HARD_TOTAL / (1024 * 1024 * 1024))} GiB limit`);
+				}
+				staged.push({
+					tempPath,
+					filename: path.basename(given) || "file",
+					bytes: streamed.bytes,
+					sha256: streamed.sha256,
+					head: streamed.head,
+				});
+			}
+			return staged;
+		} catch (err) {
+			for (const f of staged) {
+				try {
+					fs.unlinkSync(f.tempPath);
+				} catch {}
+			}
+			throw err;
+		}
+	}
+
+	/**
+	 * Publish files as immutable conversation artifacts in `this.artifacts` and record them on `task.meta.artifacts`.
+	 * Works for any conversation (solo owner chat, delegated threads, or shared rooms).
+	 */
+	async publishConversationArtifacts(
+		agent: AgentConfig,
+		live: Live,
+		task: Task,
+		files: string[],
+		opts: { targetAgent?: string; targetSession?: string; localPaths?: string[]; signal?: AbortSignal } = {},
+	): Promise<{ records: StagedArtifactRecord[]; metas: ConversationArtifactMeta[] }> {
+		if (!this.artifacts) throw new Error("conversation artifact store is not configured");
+		const targetAgent = opts.targetAgent ?? agent.id;
+		const targetSession = opts.targetSession ?? task.session;
+		const temps = await this.stageLiveFilesForTransfer(live, this.artifacts, files, opts.signal);
+		const check = requiresLargeArtifactApproval(temps.map((t) => ({ bytes: t.bytes })));
+		if (check.exceedsHardCap) {
+			for (const t of temps) {
+				try {
+					fs.unlinkSync(t.tempPath);
+				} catch {}
+			}
+			throw new Error(check.reason ?? "file transfer exceeds maximum size limit");
+		}
+		const records: StagedArtifactRecord[] = [];
+		const metas: ConversationArtifactMeta[] = [];
+		for (let i = 0; i < temps.length; i++) {
+			const t = temps[i];
+			const rec = this.artifacts.stageFromTempFile(t.tempPath, {
+				name: t.filename,
+				head: t.head,
+				bytes: t.bytes,
+				sha256: t.sha256,
+				scope: {
+					kind: "conversation",
+					agent: targetAgent,
+					session: targetSession,
+					turnTaskId: task.id,
+					fromAgent: agent.id,
+				},
+			});
+			records.push(rec);
+			metas.push({
+				id: rec.id,
+				name: rec.name,
+				mediaType: rec.mediaType,
+				bytes: rec.bytes,
+				sha256: rec.sha256,
+				fromAgent: agent.id,
+				...(opts.localPaths?.[i] ? { localPath: opts.localPaths[i] } : {}),
+			});
+		}
+		task.meta.artifacts = [...(task.meta.artifacts ?? []), ...metas];
+		this.tasks.update(task.id, { meta: task.meta });
+		return { records, metas };
+	}
+
 	postRoomAgentTurn(opts: {
 		agent: string;
 		session: string;
@@ -12323,6 +12432,25 @@ export class AgentManager {
 				throw new Error(`${given} cannot be read (${r.stderr.trim().split("\n")[0] || "the read failed"})`);
 			}
 			return r.stdout;
+		};
+		live.stageFileForTransfer = async (given, destPath, maxBytes, signal) => {
+			const why = checkPath(roots, "read", given, roots.cwd, live.variant());
+			if (why) throw new Error(why);
+			const target = tilde(given);
+			const file = path.isAbsolute(target) ? target : path.join(roots.cwd, target);
+			const r = await sandboxStreamOut(
+				{ cwd: roots.cwd, prefix: () => (jail ? jail() : []), env: () => shellEnv(agent, roots, {}, live.wide()) },
+				["/bin/cat", "--", file],
+				destPath,
+				{ maxBytes, signal },
+			);
+			if (r.exceeded) throw new Error(`${given} exceeds the ${Math.round(maxBytes / 1024 / 1024)} MiB transfer limit`);
+			if (r.code !== 0) {
+				if (/Is a directory/i.test(r.stderr)) throw new Error(`${given} is a folder. Name the files in it, each one by itself`);
+				if (/No such file/i.test(r.stderr)) throw new Error(`${given} does not exist. Give the path of a file that is there`);
+				throw new Error(`${given} cannot be read (${r.stderr.trim().split("\n")[0] || "the read failed"})`);
+			}
+			return { bytes: r.bytes, sha256: r.sha256, head: r.head };
 		};
 		live.readFileSlice = async (given, max, signal) => {
 			const why = checkPath(roots, "read", given, roots.cwd, live.variant());

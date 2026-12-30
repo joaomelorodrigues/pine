@@ -21,6 +21,18 @@ before(async () => {
 			if (req.url === "/echo") return void res.writeHead(201, { "content-type": "application/json" }).end(body);
 			if (req.url === "/media/tool/pic") return void res.writeHead(200, { "content-type": "image/png" }).end("PNG");
 			if (req.url === "/media/tool/page") return void res.writeHead(200, { "content-type": "text/html" }).end("<script></script>");
+			if (req.url === "/artifacts/art_png_12345?inline=1") {
+				return void res.writeHead(200, { "content-type": "image/png", "content-disposition": 'inline; filename="hero.png"' }).end("PNG");
+			}
+			if (req.url === "/artifacts/art_pdf_12345") {
+				return void res.writeHead(200, { "content-type": "application/pdf", "content-disposition": 'attachment; filename="report.pdf"' }).end("%PDF");
+			}
+			if (req.url === "/artifacts/art_html_12345") {
+				return void res.writeHead(200, { "content-type": "text/html", "content-disposition": 'attachment; filename="evil.html"' }).end("<script>");
+			}
+			if (req.url === "/artifacts/art_svg_12345?inline=1") {
+				return void res.writeHead(200, { "content-type": "image/svg+xml" }).end("<svg/>");
+			}
 			if (req.url === "/agents/main/image?path=clip.mp4&session=s1") {
 				const clip = Buffer.from("0123456789");
 				const range = req.headers.range;
@@ -213,4 +225,27 @@ test("downloadFromDaemon falls back to media/file endpoints on older daemons and
 	assert.equal(await text.response.text(), "hello legacy");
 
 	await assert.rejects(downloadFromDaemon(daemon, "/agents/legacy/view/download", { session: "s1", paths: ["a.txt", "b.txt"] }), /pine update/i);
+});
+
+test("mediaFromDaemon serves conversation artifact previews & safe attachments while blocking active MIME", async () => {
+	assert.ok(MEDIA.some((m) => m.test("/artifacts/art_png_12345")));
+	assert.ok(!MEDIA.some((m) => m.test("/artifacts/short")));
+	assert.ok(!MEDIA.some((m) => m.test("/artifacts/../../etc/passwd")));
+
+	const img = await mediaFromDaemon(daemon, "GET", "/artifacts/art_png_12345", "?inline=1");
+	assert.equal(img.status, 200);
+	assert.equal(img.headers.get("content-type"), "image/png");
+	assert.equal(img.headers.get("x-content-type-options"), "nosniff");
+	assert.equal(await img.text(), "PNG");
+
+	const pdf = await mediaFromDaemon(daemon, "GET", "/artifacts/art_pdf_12345", "");
+	assert.equal(pdf.status, 200);
+	assert.equal(pdf.headers.get("content-type"), "application/pdf");
+	assert.match(pdf.headers.get("content-disposition") ?? "", /^attachment;/);
+	assert.equal(pdf.headers.get("x-content-type-options"), "nosniff");
+	assert.equal(await pdf.text(), "%PDF");
+
+	// Active HTML/SVG MIME is rejected with 415 even on artifact routes.
+	assert.equal((await mediaFromDaemon(daemon, "GET", "/artifacts/art_html_12345", "")).status, 415);
+	assert.equal((await mediaFromDaemon(daemon, "GET", "/artifacts/art_svg_12345", "?inline=1")).status, 415);
 });

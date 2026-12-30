@@ -61,11 +61,16 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 const PEER_PREFIX = String.raw`(?:\/peers\/proxy\/[^/]+)?`;
 const AGENT_PATH = String.raw`${PEER_PREFIX}\/agents\/[^/]+`;
 
-/** What the page may show straight from the daemon: pictures, videos and sounds. Nothing else is served this way. */
+const ARTIFACT_MEDIA = [
+	new RegExp(`^${PEER_PREFIX}\\/artifacts\\/[A-Za-z0-9_-]{8,64}$`),
+];
+
+/** What the page may show straight from the daemon: pictures, videos and sounds (plus safe artifact downloads). Nothing else is served this way. */
 export const MEDIA = [
 	new RegExp(`^${PEER_PREFIX}\\/media\\/tool\\/[^/]+$`),
 	new RegExp(`^${PEER_PREFIX}\\/media\\/share\\/[A-Za-z0-9_-]{8,64}\\.[a-z0-9]{2,5}$`),
 	new RegExp(`^${PEER_PREFIX}\\/shares\\/remote\\/[^/]+\\/media$`),
+	...ARTIFACT_MEDIA,
 	new RegExp(`^${PEER_PREFIX}\\/tasks\\/\\d+\\/images\\/\\d+$`),
 	new RegExp(`^${AGENT_PATH}\\/image$`),
 	new RegExp(`^${AGENT_PATH}\\/browser\\/frame$`),
@@ -250,8 +255,17 @@ export async function mediaFromDaemon(
 		}
 		const type = res.headers.get("content-type") ?? "application/octet-stream";
 		const lower = type.trim().toLowerCase();
-		// Only what is drawn or played. A page of HTML or a script under this name would be content from outside.
-		if (!/^(image|video|audio)\//.test(lower) || lower.startsWith("image/svg")) {
+		const disposition = res.headers.get("content-disposition") ?? "";
+		const isArtifactRoute = ARTIFACT_MEDIA.some((m) => m.test(pathname));
+		const isSafeAttachment = isArtifactRoute && /^attachment\b/i.test(disposition.trim());
+		const isActiveMime = /^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|(?:text|application)\/(?:x-)?javascript|application\/ecmascript)\b/.test(lower);
+		// Only what is drawn or played inline, or a non-active attachment download on an artifact route.
+		if (isSafeAttachment) {
+			if (isActiveMime) {
+				void res.body?.cancel().catch(() => {});
+				return new Response("not shown", { status: 415 });
+			}
+		} else if (!/^(image|video|audio)\//.test(lower) || lower.startsWith("image/svg")) {
 			void res.body?.cancel().catch(() => {});
 			return new Response("not shown", { status: 415 });
 		}
@@ -261,6 +275,7 @@ export async function mediaFromDaemon(
 			"content-type": type,
 			"cache-control": "no-store",
 			"x-content-type-options": "nosniff",
+			...(isSafeAttachment ? { "content-disposition": disposition } : {}),
 		};
 		const acceptRanges = res.headers.get("accept-ranges");
 		if (acceptRanges) outHeaders["accept-ranges"] = acceptRanges;

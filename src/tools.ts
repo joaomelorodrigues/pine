@@ -1243,7 +1243,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			defineTool({
 				name: "give_files",
 				label: "Give files",
-				description: `Give files of yours to the agent whose task you are doing: pictures, documents, data, anything that agent asked for or needs with your answer. Use it whenever another agent's task wants a file from you, and whenever your answer would otherwise name a path: the other agent cannot open your files, and you cannot write into its folders, so a path is of no use to it. It gets copies in its own workspace and is told where they are when your answer arrives; your own files stay as they are. At most ${HAND_FILES} files in one call, each up to ${HAND_BYTES / 1024 / 1024} MB. Only while you work on a task that another agent handed to you with delegate or ask_conversation: files for your owner or another conversation of your own are not given this way (your owner and your own conversations read your workspace), and to send files along with a task you hand on, use "files" of delegate or ask_conversation.`,
+				description: `Deliver files of yours as conversation artifacts or to the agent whose task you are doing: videos, pictures, documents, archives, or data. In a delegated task from another agent (delegate or ask_conversation), the other agent gets copies in its own workspace and is told where they are when your answer arrives. In a direct conversation with your owner, the files are published as previewable/downloadable artifacts on this turn and in the conversation's Artifacts panel (useful for reels, PDFs, archives, or remote/mobile access). Your own files stay as they are. At most ${HAND_FILES} files in one call; to send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`,
 				parameters: Type.Object({ files: Type.Array(Type.String(), { description: "The files, as paths, each one by itself (not a folder)" }) }),
 				execute: async (_id, p, signal) => {
 					const r = run();
@@ -1256,11 +1256,22 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					}
 					const asker = r.task.kind === "delegate" || r.task.kind === "thread" ? (r.task.meta.chain ?? []).at(-1) : undefined;
 					const to = asker && asker !== agent.id ? cfg.agents[asker] : undefined;
-					if (!to) throw new Error(`there is nobody to give files to: this is not a task another agent handed to you. Your owner and your own conversations read the files in your workspace as they are; to send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`);
-					const given = await handFiles(to, p.files, signal);
-					r.task.meta.handed = [...(r.task.meta.handed ?? []), ...given.files];
-					manager.tasks.update(r.task.id, { meta: r.task.meta });
-					return ok(`Given to ${to.id}: ${given.files.length} file${given.files.length === 1 ? "" : "s"}, as copies in ${to.id}'s workspace (${given.files.map((f) => path.basename(f)).join(", ")}). ${to.id} is told where they are when your answer arrives: say in your answer what each file is, by its name.`);
+					if (to) {
+						const given = await handFiles(to, p.files, signal);
+						r.task.meta.handed = [...(r.task.meta.handed ?? []), ...given.files];
+						manager.tasks.update(r.task.id, { meta: r.task.meta });
+						if (manager.artifacts && live.stageFileForTransfer) {
+							try {
+								await manager.publishConversationArtifacts(agent, live, r.task, p.files, { localPaths: given.files, signal });
+							} catch {}
+						}
+						return ok(`Given to ${to.id}: ${given.files.length} file${given.files.length === 1 ? "" : "s"}, as copies in ${to.id}'s workspace (${given.files.map((f) => path.basename(f)).join(", ")}). ${to.id} is told where they are when your answer arrives: say in your answer what each file is, by its name.`);
+					}
+					if (r.task.meta.leaf || live.trust !== "owner" || !manager.artifacts) {
+						throw new Error(`there is nobody to give files to: this run cannot publish conversation artifacts. To send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`);
+					}
+					const { metas } = await manager.publishConversationArtifacts(agent, live, r.task, p.files, { signal });
+					return ok(`Published ${metas.length} file${metas.length === 1 ? "" : "s"} as conversation artifact${metas.length === 1 ? "" : "s"} (${metas.map((m) => m.name).join(", ")}). Your owner can preview and download them in this turn and in the Artifacts panel.`);
 				},
 			}),
 		);

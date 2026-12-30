@@ -18,6 +18,7 @@ import { Printed } from "@/components/printed";
 import { SideSheet } from "@/components/side-sheet";
 import { agentBasePath, api, type Change, type GitBrief, type GitPrBrief, media, mediaSrcSet } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
+import { ArtifactsPanel } from "./ArtifactsView.tsx";
 import { hasParticipantsForTab, participantsCountForTab, ParticipantsPanel } from "@/components/participants-panel";
 import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
@@ -1103,11 +1104,13 @@ export function CodePanel({ tab }: { tab: Tab }) {
 		? rawView === "canvas" || rawView === "design" || (rawView === "board" && canLiveShareBoard)
 			? rawView
 			: "participants"
-		: isPeer && (rawView === "design" || rawView === "canvas" || rawView === "running" || rawView === "board")
+		: isPeer && (rawView === "design" || rawView === "canvas" || rawView === "running" || rawView === "board" || rawView === "artifacts")
 			? "files"
 			: rawView;
 	const liveShareSnap = isLiveShare && tab.liveShareId ? store.liveShareSnapshotOf(tab.liveShareId) : undefined;
 	const canvasCount = isLiveShare ? (liveShareSnap?.canvas?.items.length ?? 0) : tab.canvas.items.length;
+	const artifacts = isLiveShare || isPeer ? [] : store.artifactsOf(tab);
+	const artifactsCount = artifacts.length;
 	const setView = (v: CodeView) => store.setCodeView(v);
 	const range = isLiveShare ? undefined : changesRange(view, tab);
 	const strip = useFileTabStrip(view, true);
@@ -1171,6 +1174,12 @@ export function CodePanel({ tab }: { tab: Tab }) {
 								<>
 									<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
 									<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
+									{!isPeer && (artifactsCount > 0 || view === "artifacts") ? (
+										<TabsTrigger value="artifacts" data-view="artifacts" data-count={artifactsCount || undefined}>
+											Artifacts
+											{artifactsCount ? <Badge variant="secondary">{artifactsCount}</Badge> : null}
+										</TabsTrigger>
+									) : null}
 									{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
 									{remoteHost ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
 									<div className="flex h-full items-center">
@@ -1260,6 +1269,8 @@ export function CodePanel({ tab }: { tab: Tab }) {
 				</>
 			) : view === "files" ? (
 				<Files key={treeKey(tab)} tab={tab} file={openFile} setFile={setFile} />
+			) : view === "artifacts" ? (
+				<ArtifactsPanel artifacts={artifacts} resolveUrl={(id, inline) => media.artifact(id, inline)} />
 			) : view === "board" ? (
 				<BoardTab tab={tab} />
 			) : view === "browser" ? (

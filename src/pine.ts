@@ -15,6 +15,7 @@ import { MediaThumbs } from "./media-thumbs.ts";
 import { settleModel } from "./owner.ts";
 import { PeerManager } from "./peers.ts";
 import { PushService } from "./push.ts";
+import { ArtifactStore } from "./artifacts.ts";
 import { RemoteShareManager } from "./remote-shares.ts";
 import { ShareManager } from "./shares.ts";
 import type { CompleteOptions } from "./router.ts";
@@ -41,6 +42,7 @@ export interface Pine {
 	sources: SourceHost;
 	schedules: Scheduler;
 	peers: PeerManager;
+	artifacts: ArtifactStore;
 	push: PushService;
 	access?: DaemonAccess;
 	shares: ShareManager;
@@ -185,7 +187,9 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const awake = new AwakeClock();
 	startup.defer(() => awake.stop());
 	const peers = new PeerManager({ cfg, bus, log: log.child("peers") });
+	const artifacts = new ArtifactStore({ dir: path.join(cfg.dataDir, "artifacts") });
 	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents"), awake });
+	agents.artifacts = artifacts;
 	const push = new PushService({ cfg, bus, approvals, agents, log: log.child("push") });
 	startup.defer(() => agents.stop());
 	startup.defer(() => peers.stop());
@@ -437,6 +441,8 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		if (prunedShares.expiredInvites || prunedShares.orphanGrants) {
 			log.info(`pruned ${prunedShares.expiredInvites} expired share link(s) and ${prunedShares.orphanGrants} orphaned share grant(s)`);
 		}
+		const prunedArtifacts = artifacts.prune({ maxAgeMs: cfg.cleanup.receivedDays * 86_400_000 });
+		if (prunedArtifacts) log.info(`pruned ${prunedArtifacts} expired conversation artifact(s)`);
 		const compacted = compact(db);
 		if (compacted) log.info("the database was compacted");
 		const said = [
@@ -473,7 +479,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		};
 		access = new DaemonAccess({ dataDir: cfg.dataDir, bus, push, log: log.child("access"), daemon: daemonLine });
 		agents.accessService = () => access!.service();
-		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, access, shares, remoteShares, log: log.child("http"), token, notices, tidy: runTidy });
+		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, artifacts, push, access, shares, remoteShares, log: log.child("http"), token, notices, tidy: runTidy });
 		await http.start();
 		const activePort = http.port || cfg.http.port;
 		peers.setControlTarget({ base: `http://${loopbackHost}:${activePort}`, token, home: cfg.home, version: pineVersion() });
@@ -498,7 +504,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const running = startup.move();
 	let stopped: Promise<void> | undefined;
 	return {
-		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, push, access, shares, remoteShares, notices, http, token, warnings, complete,
+		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, artifacts, push, access, shares, remoteShares, notices, http, token, warnings, complete,
 		stop: () => (stopped ??= running.disposeAsync()),
 	};
 }

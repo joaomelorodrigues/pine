@@ -29,6 +29,7 @@ import { Printed } from "@/components/printed";
 import { DiffBlock } from "@/components/diff-block";
 import { dedentDiffHunks } from "@/lib/diff-lines";
 import { safeLocalFilePath } from "./markdown-clean.ts";
+import { TurnArtifactsList } from "./ArtifactsView.tsx";
 import { approvalHeadline } from "./approval-view.ts";
 import { ComposerDock } from "./ComposerDock.tsx";
 import { ComposerDockShell } from "@/components/composer-dock-shell";
@@ -1594,6 +1595,13 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 						</div>
 					) : null}
 					{item.text ? <Markdown text={item.text} live={item.live} where={{ ...where, id: `${tab.id}:${item.id}`, arrived: item.arrived }} /> : null}
+					{item.artifacts?.length ? (
+						<TurnArtifactsList
+							artifacts={item.artifacts}
+							resolveUrl={(id, inline) => media.artifact(id, inline)}
+							onOpenPanel={() => store.openArtifacts()}
+						/>
+					) : null}
 				</>
 			);
 			return (

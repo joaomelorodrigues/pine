@@ -56,6 +56,7 @@ import type { DaemonAccess } from "./access/daemon.ts";
 import { parseAccessChange } from "./access/prefs.ts";
 import { resolveMeetService } from "./peer-pairing.ts";
 import { webrtcAvailable } from "./peer-transport.ts";
+import { ARTIFACT_ID_RE, artifactHttpHeaders, type ArtifactStore, type StagedArtifactRecord } from "./artifacts.ts";
 import type { ShareManager } from "./shares.ts";
 import type { RemoteShareManager } from "./remote-shares.ts";
 import { extractMentionedHandles, isShareRole, matchRoomAgent, parseAddressedMention, type PromptTarget } from "./live-links.ts";
@@ -156,6 +157,7 @@ export class HttpServer {
 	private sources?: SourceHost;
 	private schedules?: Scheduler;
 	private peers?: PeerManager;
+	private artifacts?: ArtifactStore;
 	private push?: PushService;
 	private access?: DaemonAccess;
 	private shares?: ShareManager;
@@ -165,12 +167,13 @@ export class HttpServer {
 	/** What the owner changes about pine's setup with their own hand (src/owner.ts). */
 	private owner: OwnerApi;
 
-	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; access?: DaemonAccess; shares?: ShareManager; remoteShares?: RemoteShareManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
+	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; artifacts?: ArtifactStore; push?: PushService; access?: DaemonAccess; shares?: ShareManager; remoteShares?: RemoteShareManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
 		this.notices = deps.notices;
 		this.thumbs = new MediaThumbs(deps.cfg.dataDir);
 		this.sources = deps.sources;
 		this.schedules = deps.schedules;
 		this.peers = deps.peers;
+		this.artifacts = deps.artifacts;
 		this.push = deps.push;
 		this.access = deps.access;
 		this.shares = deps.shares;
@@ -535,6 +538,16 @@ export class HttpServer {
 				}
 				if (parts[0] === "media" && parts[1] === "tool" && parts.length === 3) return sendPicture(this.manager.toolImage(parts[2]), q.get("w"));
 				if (parts[0] === "media" && parts[1] === "share" && parts.length === 3) return sendPicture(this.shares?.readShareMedia(parts[2]), q.get("w"));
+				if (parts[0] === "artifacts" && parts.length === 2) {
+					if (!this.artifacts) throw new HttpError(404, "artifacts unavailable");
+					const artifactId = parts[1];
+					if (!ARTIFACT_ID_RE.test(artifactId)) throw new HttpError(400, "invalid artifactId");
+					const rec = this.artifacts.get(artifactId);
+					if (!rec) throw new HttpError(404, "artifact not found");
+					this.artifacts.touch(rec.id);
+					res.setTimeout(0);
+					return await this.sendArtifactFile(req, res, rec, this.artifacts.blobPath(rec.id), q.get("inline") === "1");
+				}
 				if (parts[0] === "tasks" && parts[2] === "images" && parts.length === 4) return sendPicture(this.manager.taskImage(Number(parts[1]), Number(parts[3])), q.get("w"));
 				if (parts[0] === "agents" && parts.length >= 3) {
 					const agentId = parts[1];
@@ -547,6 +560,22 @@ export class HttpServer {
 					};
 					if (parts.length === 3) {
 						if (sub === "sources") return send(200, this.sources?.available(needAgent(), session) ?? []);
+						if (sub === "artifacts") {
+							const list = this.artifacts?.listConversation(needAgent(), session) ?? [];
+							return send(
+								200,
+								list.map((r) => ({
+									id: r.id,
+									name: r.name,
+									mediaType: r.mediaType,
+									bytes: r.bytes,
+									sha256: r.sha256,
+									createdAt: r.createdAt,
+									...(r.scope.kind === "conversation" && r.scope.fromAgent ? { fromAgent: r.scope.fromAgent } : {}),
+									...(r.scope.kind === "conversation" && r.scope.fromPeer ? { fromPeer: r.scope.fromPeer } : {}),
+								})),
+							);
+						}
 						if (sub === "sessions") return send(200, this.manager.conversations(needAgent(), { ephemeral: q.get("ephemeral") === "1", generatedTitles: true }));
 						if (sub === "open") return send(200, await this.manager.openConversation(needAgent(), session));
 						if (sub === "folder") {
@@ -3090,5 +3119,64 @@ export class HttpServer {
 			this.log.warn("event stream replay failed", errText(e));
 			res.destroy();
 		});
+	}
+
+	/** Stream a staged artifact with strict security headers and HTTP Range support for video/audio scrubbing. */
+	private async sendArtifactFile(
+		req: http.IncomingMessage,
+		res: http.ServerResponse,
+		rec: StagedArtifactRecord,
+		blobPath: string,
+		inline: boolean,
+	): Promise<void> {
+		let size: number;
+		try {
+			const st = fs.statSync(blobPath);
+			if (!st.isFile()) throw new HttpError(404, "artifact blob missing");
+			size = st.size;
+		} catch (err) {
+			if (err instanceof HttpError) throw err;
+			throw new HttpError(404, "artifact blob missing");
+		}
+		const baseHeaders: Record<string, string | number> = {
+			...artifactHttpHeaders(rec, inline),
+			"accept-ranges": "bytes",
+		};
+		const range = byteRange(typeof req.headers.range === "string" ? req.headers.range : undefined, size);
+		if (range === "unsatisfiable") {
+			res.writeHead(416, { ...baseHeaders, "content-range": `bytes */${size}` });
+			res.end();
+			return;
+		}
+		const start = range ? range.start : 0;
+		const end = range ? range.end : size > 0 ? size - 1 : 0;
+		const partial = Boolean(range);
+		const length = size === 0 ? 0 : end - start + 1;
+		res.writeHead(partial ? 206 : 200, {
+			...baseHeaders,
+			...(partial ? { "content-range": `bytes ${start}-${end}/${size}` } : {}),
+			"content-length": length,
+		});
+		if (length === 0) {
+			res.end();
+			return;
+		}
+		const gone = new AbortController();
+		const onClose = () => {
+			if (!res.writableEnded) gone.abort();
+		};
+		res.once("close", onClose);
+		try {
+			const stream = fs.createReadStream(blobPath, { start, end });
+			await pipeline(stream, res, { end: false, signal: gone.signal });
+			if (!res.destroyed) res.end();
+		} catch (err) {
+			if (!gone.signal.aborted && !res.destroyed) {
+				this.log.warn("artifact stream failed", errText(err));
+				res.destroy();
+			}
+		} finally {
+			res.off("close", onClose);
+		}
 	}
 }
