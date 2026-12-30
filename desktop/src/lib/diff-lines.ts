@@ -162,9 +162,19 @@ function diffLinePair(oldText: string, newText: string): PairDiff | undefined {
 	pushSpan(rawOld, suffixText, false);
 	pushSpan(rawNew, suffixText, false);
 
-	const maxNonWs = Math.max(nonWsLength(oldText), nonWsLength(newText));
+	const oldNonWs = nonWsLength(oldText);
+	const newNonWs = nonWsLength(newText);
+	const maxNonWs = Math.max(oldNonWs, newNonWs);
 	if (maxNonWs === 0) return undefined;
-	const similar = (equalNonWs >= 4 && equalNonWs / maxNonWs >= 0.35) || prefixNonWs >= 16;
+	const oldChangedNonWs = oldNonWs - equalNonWs;
+	const newChangedNonWs = newNonWs - equalNonWs;
+	// Require at least half the line to match so intraline highlights call out local edits rather
+	// than lighting up most of a rewritten or wrapped line. Keep a long-shared-prefix fallback only
+	// when both sides actually carry changed tokens (so a prefix-only wrapped line like `foo(` does
+	// not pair against the whole single-line call it was split from).
+	const similar =
+		(equalNonWs >= 4 && equalNonWs / maxNonWs >= 0.5) ||
+		(prefixNonWs >= 16 && oldChangedNonWs > 0 && newChangedNonWs > 0);
 	if (!similar) return undefined;
 
 	return {
@@ -244,6 +254,77 @@ function applyPair(removed: DiffLine, added: DiffLine, pair: PairDiff, focusChan
 	if (newSpans.some((sp) => sp.changed)) added.spans = newSpans;
 }
 
+const NON_WS_TOKEN_RE = /[\p{L}\p{N}_$]+|[^\s\p{L}\p{N}_$]/gu;
+
+function tokenizeNonWs(text: string): string[] {
+	return text.match(NON_WS_TOKEN_RE) ?? [];
+}
+
+/** Longest common subsequence measured in non-whitespace characters between two token lists. */
+function sharedNonWs(a: string[], b: string[]): number {
+	const m = a.length;
+	const n = b.length;
+	if (m === 0 || n === 0) return 0;
+	if (m * n > MAX_TOKEN_LCS_CELLS) {
+		const counts = new Map<string, number>();
+		for (const tok of a) counts.set(tok, (counts.get(tok) ?? 0) + 1);
+		let total = 0;
+		for (const tok of b) {
+			const c = counts.get(tok);
+			if (c) {
+				total += tok.length;
+				if (c === 1) counts.delete(tok);
+				else counts.set(tok, c - 1);
+			}
+		}
+		return total;
+	}
+	const stride = n + 1;
+	const dp = new Uint32Array((m + 1) * stride);
+	for (let i = m - 1; i >= 0; i--) {
+		for (let j = n - 1; j >= 0; j--) {
+			dp[i * stride + j] =
+				a[i] === b[j]
+					? dp[(i + 1) * stride + (j + 1)] + a[i].length
+					: Math.max(dp[(i + 1) * stride + j], dp[i * stride + (j + 1)]);
+		}
+	}
+	return dp[0];
+}
+
+/**
+ * True when a paired line's "changed" tokens actually live on unpaired lines of the opposite side
+ * (e.g. a single line wrapped onto multiple lines, or multiple lines joined into one), so marking
+ * those tokens as deleted/added intraline would mislead the reader.
+ */
+function movedToOtherLines(spans: DiffSpan[], otherLines: string[]): boolean {
+	if (otherLines.length === 0) return false;
+	const changedToks: string[] = [];
+	let changedNonWs = 0;
+	for (const span of spans) {
+		if (!span.changed) continue;
+		for (const tok of tokenizeNonWs(span.text)) {
+			changedToks.push(tok);
+			changedNonWs += tok.length;
+		}
+	}
+	if (changedNonWs < 4) return false;
+
+	let explained = 0;
+	for (const line of otherLines) {
+		const otherToks = tokenizeNonWs(line);
+		let otherNonWs = 0;
+		for (const tok of otherToks) otherNonWs += tok.length;
+		if (otherNonWs < 4) continue;
+		const overlap = sharedNonWs(changedToks, otherToks);
+		if (overlap >= 4 && overlap / otherNonWs >= 0.45) {
+			explained += overlap;
+			if (explained / changedNonWs >= 0.35) return true;
+		}
+	}
+	return false;
+}
+
 function annotateChangeBlock(lines: DiffLine[], remStart: number, remEnd: number, addStart: number, addEnd: number, focusChanges: boolean): void {
 	const rCount = remEnd - remStart;
 	const aCount = addEnd - addStart;
@@ -287,12 +368,19 @@ function annotateChangeBlock(lines: DiffLine[], remStart: number, remEnd: number
 		}
 	}
 
+	const matched: Array<{ i: number; j: number; pair: PairDiff }> = [];
+	const pairedRem = new Set<number>();
+	const pairedAdd = new Set<number>();
 	let i = 0;
 	let j = 0;
 	while (i < rCount && j < aCount) {
 		if (scores[i][j] > 0 && dp[i][j] === scores[i][j] + dp[i + 1][j + 1]) {
 			const pair = pairs[i][j];
-			if (pair) applyPair(lines[remStart + i], lines[addStart + j], pair, focusChanges);
+			if (pair) {
+				matched.push({ i, j, pair });
+				pairedRem.add(i);
+				pairedAdd.add(j);
+			}
 			i++;
 			j++;
 		} else if (dp[i + 1][j] >= dp[i][j + 1]) {
@@ -300,6 +388,20 @@ function annotateChangeBlock(lines: DiffLine[], remStart: number, remEnd: number
 		} else {
 			j++;
 		}
+	}
+
+	const unpairedRem: string[] = [];
+	for (let r = 0; r < rCount; r++) {
+		if (!pairedRem.has(r)) unpairedRem.push(lines[remStart + r].text);
+	}
+	const unpairedAdd: string[] = [];
+	for (let a = 0; a < aCount; a++) {
+		if (!pairedAdd.has(a)) unpairedAdd.push(lines[addStart + a].text);
+	}
+
+	for (const { i: r, j: a, pair } of matched) {
+		if (movedToOtherLines(pair.oldSpans, unpairedAdd) || movedToOtherLines(pair.newSpans, unpairedRem)) continue;
+		applyPair(lines[remStart + r], lines[addStart + a], pair, focusChanges);
 	}
 }
 

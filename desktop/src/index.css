@@ -839,6 +839,24 @@ html[data-translucent="true"] [data-slot="canvas"][data-fullscreen] {
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+/* Chromium suppresses glyphs past `text-overflow: ellipsis` but still paints the background boxes
+   of inline `[data-diff-change]` spans up to the clip edge, leaving stray colored stubs after `…`.
+   Fade overflowing truncated lines on the inline end instead, driven by the existing overflow-active
+   scroll timeline so lines that fit stay completely unmasked. */
+@supports (animation-timeline: scroll()) {
+	[data-slot="code-block"][data-diff][data-truncate] [data-slot="code-block-line-content"] {
+		text-overflow: clip;
+		animation: scroll-fade-active-x 1ms linear;
+		animation-timeline: scroll(self inline);
+		animation-range: 0% calc(100% + 100000px);
+		animation-fill-mode: both;
+		mask-image: linear-gradient(
+			to right,
+			#000 calc(100% - 1.5rem * var(--scroll-fade-active-x, 0)),
+			rgb(0 0 0 / calc(1 - var(--scroll-fade-active-x, 0))) 100%
+		);
+	}
+}
 [data-slot="code-block"][data-diff] [data-slot="code-block-line"] {
 	padding-inline-start: 1.75rem;
 }
