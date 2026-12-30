@@ -1652,7 +1652,10 @@ export class Store extends Model {
 
 	private attachDraftHook(tab: Tab): void {
 		tab.syncDraftState();
-		tab.onDraftChange = () => this.schedulePersistDrafts();
+		tab.onDraftChange = (_t, flipped) => {
+			this.schedulePersistDrafts();
+			if (flipped) this.touch();
+		};
 	}
 
 	private schedulePersistDrafts(): void {
@@ -7776,12 +7779,13 @@ export class Store extends Model {
 		return Boolean(kept && (kept.draft?.trim() || kept.attachments?.length || kept.quotes?.length || kept.references?.length || kept.designRefs?.length || kept.stashes?.length));
 	}
 
-	/** Throws away the unsent draft of `(agent, session)`, on the open tab and in the kept drafts. */
+	/** Permanently clears any unsent draft or stashed drafts for `(agent, session)` across open tabs and persisted storage. */
 	discardDraft(agent: string, session: string): void {
 		const key = `${agent}:${session}`;
-		this.envDrafts().delete(key);
+		let changed = this.envDrafts().delete(key);
 		for (const tab of this.tabs) {
-			if (tab.kind !== "chat" || tab.key !== key) continue;
+			if (tab.kind !== "chat" || tab.agent !== agent || tab.session !== session) continue;
+			if (!tab.hasDraft) continue;
 			for (const file of tab.attachments) if (file.preview) URL.revokeObjectURL(file.preview);
 			for (const stash of tab.stashes) for (const file of stash.attachments) if (file.preview) URL.revokeObjectURL(file.preview);
 			tab.draft = "";
@@ -7793,18 +7797,20 @@ export class Store extends Model {
 			tab.replying = undefined;
 			tab.syncDraftState();
 			tab.draftModel.touch();
+			changed = true;
 		}
+		if (!changed) return;
 		this.persistDraftsNow();
+		PREVIEWS.touch();
 		this.touch();
 	}
 
-	/** Unsent composer draft summary for `(agent, session)` (open tab or closed-tab kept draft), for hover previews. */
+	/** Unsent composer draft summary for `(agent, session)` (open tab or closed-tab persisted draft), for hover previews. */
 	previewDraft(agent: string, session: string): PreviewDraft | undefined {
 		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
 		const src = tab ? (tab.hasDraft ? tab : undefined) : this.envDrafts().get(`${agent}:${session}`);
-		if (!src) return undefined;
-		const text = (src.draft ?? "").trim() || src.stashes?.[0]?.draft?.trim() || "";
-		if (!text && !src.attachments?.length && !src.quotes?.length && !src.references?.length && !src.designRefs?.length && !src.stashes?.length) return undefined;
+		if (!src || !hasDraftContent(src)) return undefined;
+		const text = src.draft.trim() || src.stashes?.[0]?.draft?.trim() || "";
 		return {
 			text,
 			...(src.attachments?.length ? { attachments: src.attachments.length } : {}),
