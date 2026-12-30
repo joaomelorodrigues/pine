@@ -56,14 +56,29 @@ invited agent, revoke a guest, or stop sharing at any time from the header parti
 access to every agent in that room right away. Untrusted (`~u`), ephemeral, and direct peer
 conversations can't be shared.
 
-## Mentioning agents with `@`
+### Owner-peer shared rooms and reverse A2A
 
-Type `@` in any chat composer (or live guest room) to address a local agent or a guest-brought agent
-in the same room alongside files, designs, and conversations. Duplicate names qualify as
-`@<agent>:<owner>` (for example `@dev:paul` vs `@main:antoine`). Sending `@<agent> <message>` runs
-that agent and places its reply directly in the thread under its own avatar and badge. When the
-conversation's owning agent runs, it sees recent guest and room-agent turns since its last message,
-with external guest and remote-agent text marked as untrusted data.
+When every active `chat` grant in a shared room belongs to a locally paired peer (Ed25519-verified)
+with `trust: "owner"` and `approval: "auto"`, both daemons treat the room as an **owner-peer room**
+(`ownerRoom: true`). Wire-supplied trust flags are ignored; trust is derived strictly from local
+pairing state.
+
+| Concept / Rule | Behaviour |
+|---|---|
+| `ownerRoom` | `true` only when at least one `chat` grant is active and every active `chat` grant belongs to a paired `trust: "owner"`, `approval: "auto"` peer. Enables real owner tools on invited/brought agents and synchronized room boards ([boards.md](boards.md#distributed-room-boards)). |
+| `viewer` vs external `chat` | Read-only `viewer` grants do not downgrade an owner-peer room. As soon as any non-owner `chat` guest joins, `ownerRoom` flips to `false` immediately on the host, pushes `share.meta` (`{ ownerRoom: false }`) to connected peers, releases all remote board leases, blocks `share.board_*` RPCs, and downgrades subsequent turns to sandboxed `~u`. |
+| `a2a.send` (reverse A2A) | In an owner-peer room, `@mention`ing a guest-brought agent (from the host or chained from an agent reply, including autonomous owner turns such as `ask_conversation`, schedules, and routes) calls reverse `a2a.send` asynchronously (`returnImmediately: true`, `keepAliveOnChannelClose`) with `trust: "owner"` and real tools on the remote peer, within the 14-hop chain cap. Supports grant-scoped `contextId` session reuse and `referenceTaskIds` (never crossing grants). |
+| `share.meta` | Live push notification syncing the room roster (`agents`) and verified `ownerRoom` trust state across connected peers. |
+
+## Mentioning agents and boards with `@`
+
+Type `@` in any chat composer (or live guest room) to address a local agent, a guest-brought agent
+in the same room, or a board (`@board`, `@board:<name>`, `@board#<id>`, `@board:<name>#<id>`;
+[boards.md](boards.md#mentioning-boards)) alongside files, designs, and conversations. Duplicate
+agent names qualify as `@<agent>:<owner>` (for example `@dev:paul` vs `@main:antoine`). Sending
+`@<agent> <message>` runs that agent and places its reply directly in the thread under its own
+avatar and badge. When the conversation's owning agent runs, it sees recent guest and room-agent
+turns since its last message, with external guest and remote-agent text marked as untrusted data.
 
 ## Peer settings (`pine.json` & `data/peers/peers.json`)
 

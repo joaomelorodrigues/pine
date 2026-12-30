@@ -87,6 +87,8 @@ const SYNONYMS: string[][] = [
 	["worktree", "worktrees", "checkout", "isolated", "collide", "clash", "interfere", "overwrite", "simultaneously", "reenter", "re-enter", "worktreeinclude", "node_modules", "remove_worktree"],
 	// Boards: what somebody who has not heard the word calls agents that share tasks and findings.
 	["board", "blackboard", "kanban", "backlog", "coordinate", "coordination", "collaborate", "claim", "findings"],
+	// Distributed room board leases and remote claim cleanup.
+	["lease", "leases", "claim", "claims", "claimed", "holder", "reopen", "release", "disconnect"],
 	["swarm", "team", "crew", "fleet", "orchestrate", "orchestrator", "orchestration", "lead", "coordinator", "parallelize", "fan-out"],
 	["check", "verify", "verifier", "critic", "reviewer", "review", "validate", "judge", "audit"],
 	// A route's run: what people call reacting to an event with code of their own, no model in between.
@@ -109,6 +111,8 @@ const SYNONYMS: string[][] = [
 	["pair", "pairing", "paired", "qr", "qrcode", "barcode", "scan"],
 	// Pine-to-Pine peers: connecting two pines over WebRTC P2P, Bonjour LAN, or SSH.
 	["peer", "peers", "p2p", "webrtc", "bonjour", "mdns", "nearby", "invite", "join", "guest", "live-reference", "remote-agent", "federation", "machine", "machines"],
+	// Owner-peer shared rooms, trust downgrade, and reverse A2A chaining across paired machines.
+	["a2a", "ownerroom", "owner-peer", "liveshare", "live-share", "downgrade", "chaining", "chained", "reverse"],
 	// What an owner calls taking a paired device away: Forget on the phone, Remove in the Pine app.
 	["forget", "unpair", "unpaired", "unlink", "revoke", "revoked"],
 	// How a scanned link opens the mobile app: App Links on Android, the `pine:` scheme on iOS.
@@ -253,6 +257,8 @@ const PHRASES: Array<[RegExp, string]> = [
 	[/\bsaved\s+permissions?\b/gi, "permissions saved persist"],
 	[/\bcomputer[ -]+(?:use|tool)\b/gi, "computer mouse keyboard gestures"],
 	[/\b(?:move|moving) (?:the )?(?:mouse|pointer) without clicking\b/gi, "hover app_move without clicking"],
+	[/\bshared\s+rooms?\b/gi, "shared room liveshare ownerroom peer"],
+	[/\broom\s+boards?\b/gi, "distributed room board share.board_list"],
 ];
 
 const SYNONYM_MAP = new Map<string, Set<string>>();
