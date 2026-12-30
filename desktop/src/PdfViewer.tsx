@@ -5,7 +5,7 @@
 // (opaque-origin iframe via main-thread fake worker fallback), Android, and iOS.
 import { ChevronLeftIcon, ChevronRightIcon, FileIcon, LockIcon, MinusIcon, PlusIcon, RotateCwIcon } from "lucide-react";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
-import { type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type FormEvent, type KeyboardEvent, memo, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -81,11 +81,13 @@ export interface PdfViewerProps {
 	size: number;
 	/** File path / display name. */
 	name: string;
+	/** Stable version token (e.g. `mtime:size`) that changes only when this PDF changes on disk. */
+	version?: string;
 	/** Fallback actions (Download / Share) when the PDF is too large or cannot be shown. */
 	fallbackActions?: ReactNode;
 }
 
-function PdfPage({
+const PdfPage = memo(function PdfPage({
 	pdfjs,
 	doc,
 	pageNumber,
@@ -228,9 +230,9 @@ function PdfPage({
 			/>
 		</div>
 	);
-}
+});
 
-export function PdfViewer({ load, size, name, fallbackActions }: PdfViewerProps) {
+export function PdfViewer({ load, size, name, version, fallbackActions }: PdfViewerProps) {
 	const [bytes, setBytes] = useState<Uint8Array>();
 	const [loadError, setLoadError] = useState<string>();
 	const [pdfjs, setPdfjs] = useState<PdfModule>();
@@ -249,29 +251,33 @@ export function PdfViewer({ load, size, name, fallbackActions }: PdfViewerProps)
 	const [viewportWidth, setViewportWidth] = useState(0);
 	const pageEls = useRef(new Map<number, HTMLDivElement>());
 	const pageDims = useRef(new Map<number, PageDims>());
+	const activeTaskRef = useRef<ReturnType<PdfModule["getDocument"]> | undefined>(undefined);
 	const loadRef = useRef(load);
 	loadRef.current = load;
 
 	const tooLarge = size > MAX_PDF_BYTES;
 
-	// Fetch PDF bytes once per mount (FileView keys PdfViewer by file + tick).
+	// Destroy the active PDF loading task on unmount.
+	useEffect(
+		() => () => {
+			const prev = activeTaskRef.current;
+			activeTaskRef.current = undefined;
+			if (prev) void prev.destroy().catch(() => {});
+		},
+		[],
+	);
+
+	// Fetch PDF bytes on initial load and only when this file's `version` (mtime/size) actually changes.
+	// Reloads keep the rendered pages visible in place until the new document is ready (no skeleton flash).
 	useEffect(() => {
 		if (tooLarge) return;
 		let alive = true;
-		setBytes(undefined);
-		setLoadError(undefined);
-		setDoc(undefined);
-		setNumPages(0);
-		setPasswordState({ needed: false, wrong: false });
-		setPasswordDraft("");
-		setPasswordAttempt(undefined);
-		setPage(1);
-		setPageInput("1");
-		pageDims.current.clear();
-
 		void loadRef.current().then(
 			(data) => {
-				if (alive) setBytes(data);
+				if (alive) {
+					setLoadError(undefined);
+					setBytes(data);
+				}
 			},
 			(err) => {
 				if (alive) setLoadError(errText(err));
@@ -280,9 +286,9 @@ export function PdfViewer({ load, size, name, fallbackActions }: PdfViewerProps)
 		return () => {
 			alive = false;
 		};
-	}, [tooLarge, name]);
+	}, [tooLarge, name, version]);
 
-	// Open the PDF document in pdfjs-dist (re-runs on password submission).
+	// Open the PDF document in pdfjs-dist (re-runs when bytes or password change).
 	useEffect(() => {
 		if (!bytes) return;
 		let alive = true;
@@ -314,13 +320,23 @@ export function PdfViewer({ load, size, name, fallbackActions }: PdfViewerProps)
 				}
 				const vp = first.getViewport({ scale: 1 });
 				const firstDims = { width: vp.width, height: vp.height };
+				pageDims.current.clear();
 				pageDims.current.set(1, firstDims);
+				const prevTask = activeTaskRef.current;
+				activeTaskRef.current = loadingTask;
 				setDefaultDims(firstDims);
 				setNumPages(nextDoc.numPages);
+				setPage((cur) => {
+					const clamped = Math.max(1, Math.min(nextDoc.numPages, cur));
+					setPageInput(String(clamped));
+					return clamped;
+				});
 				setPasswordState({ needed: false, wrong: false });
 				setLoadError(undefined);
 				setDoc(nextDoc);
+				if (prevTask && prevTask !== loadingTask) void prevTask.destroy().catch(() => {});
 			} catch (err) {
+				if (loadingTask) void loadingTask.destroy().catch(() => {});
 				if (!alive) return;
 				const pw = isPasswordError(err);
 				if (pw) {
@@ -334,7 +350,9 @@ export function PdfViewer({ load, size, name, fallbackActions }: PdfViewerProps)
 
 		return () => {
 			alive = false;
-			if (loadingTask) void loadingTask.destroy().catch(() => {});
+			if (loadingTask && loadingTask !== activeTaskRef.current) {
+				void loadingTask.destroy().catch(() => {});
+			}
 		};
 	}, [bytes, passwordAttempt]);
 

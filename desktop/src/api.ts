@@ -1808,7 +1808,7 @@ export const api = {
 	diff: (agent: string, session: string, file: string, range?: "base", folder?: string) => get<{ diff: string; truncated: boolean }>(`${a(agent)}/view/diff${v(session, folder)}&path=${e(file)}${range ? `&range=${range}` : ""}`),
 	/** pine's home, read-only, for the file browser: a file that holds a secret is marked `secret` and comes without its text. */
 	homeTree: (dir: string) => get<{ entries: Array<{ name: string; dir: boolean; size: number; secret?: true }>; more: boolean }>(`/home/tree?path=${e(dir)}`),
-	homeFile: (file: string) => get<{ text?: string; size: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" }>(`/home/file?path=${e(file)}&max=2000000`),
+	homeFile: (file: string) => get<{ text?: string; size: number; mtime?: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" }>(`/home/file?path=${e(file)}&max=2000000`),
 	/** Raw bytes of a single file in pine's home (for inline previews like PDFs). */
 	homeFileBytes: async (file: string) => {
 		const res = await post<{ mime?: string; base64?: string }>("/home/download", { path: file });
@@ -1818,7 +1818,7 @@ export const api = {
 	/** Saves a file of pine's home that is the owner's to change by hand; pine refuses the others. */
 	homeWrite: (file: string, text: string) => post<{ size: number }>("/home/write", { path: file, text }),
 	tree: (agent: string, session: string, dir: string, folder?: string) => get<{ entries: Array<{ name: string; dir: boolean; size: number }>; more: boolean }>(`${a(agent)}/view/tree${v(session, folder)}&path=${e(dir)}`),
-	file: (agent: string, session: string, file: string, folder?: string) => get<{ text?: string; size: number; binary: boolean; truncated: boolean }>(`${a(agent)}/view/file${v(session, folder)}&path=${e(file)}&max=2000000`),
+	file: (agent: string, session: string, file: string, folder?: string) => get<{ text?: string; size: number; mtime?: number; binary: boolean; truncated: boolean }>(`${a(agent)}/view/file${v(session, folder)}&path=${e(file)}&max=2000000`),
 	/** Raw bytes of a single file in a conversation's folder (for inline previews like PDFs). */
 	fileBytes: async (agent: string, session: string, file: string, folder?: string) => {
 		const res = await post<{ mime?: string; base64?: string }>(`${a(agent)}/view/download`, { session, folder, paths: [file] });

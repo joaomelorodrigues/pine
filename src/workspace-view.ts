@@ -569,15 +569,16 @@ function readPrefix(file: string, max: number): { buf: Buffer; stat: fs.Stats } 
 	}
 }
 
-export function readText(root: string, rel: string, max = 256 * 1024): { text?: string; size: number; binary: boolean; truncated: boolean } | undefined {
+export function readText(root: string, rel: string, max = 256 * 1024): { text?: string; size: number; mtime: number; binary: boolean; truncated: boolean } | undefined {
 	const file = inside(root, rel);
 	if (!file) return undefined;
 	try {
 		const read = readPrefix(file, max);
 		if (!read) return undefined;
 		const { buf, stat } = read;
-		if (buf.subarray(0, 8192).includes(0)) return { size: stat.size, binary: true, truncated: false };
-		return { text: buf.toString("utf8"), size: stat.size, binary: false, truncated: stat.size > max };
+		const mtime = Math.trunc(stat.mtimeMs);
+		if (buf.subarray(0, 8192).includes(0)) return { size: stat.size, mtime, binary: true, truncated: false };
+		return { text: buf.toString("utf8"), size: stat.size, mtime, binary: false, truncated: stat.size > max };
 	} catch {
 		return undefined;
 	}
@@ -663,7 +664,7 @@ export function homeEdit(places: HomePlaces, rel: string): { folder: string; rel
  * A file of pine's home for its file browser: as `readText`, without the text of a file that holds a secret, and
  * with why the owner does not change it here where they do not (`locked`).
  */
-export function homeFile(places: HomePlaces, rel: string, max?: number): { text?: string; size: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" } | undefined {
+export function homeFile(places: HomePlaces, rel: string, max?: number): { text?: string; size: number; mtime?: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" } | undefined {
 	const read = readText(places.home, rel, max);
 	if (!read) return undefined;
 	const edit = homeEdit(places, rel);

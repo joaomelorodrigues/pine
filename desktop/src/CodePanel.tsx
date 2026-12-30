@@ -595,7 +595,7 @@ function Dir({ tab, dir, depth, tick, onLoad, rows }: { tab: Tab; dir: string; d
 export { isMarkdownFile };
 
 /** What a file's text comes with when it is read: how large it is, and why it is not shown or not changed where it is not. */
-export type FileRead = { text?: string; size: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" };
+export type FileRead = { text?: string; size: number; mtime?: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" };
 
 const PdfViewer = lazy(() => import("./PdfViewer.tsx"));
 
@@ -802,9 +802,10 @@ export function FileView({ source, at, file, close, markdownMode }: {
 			) : isPdf && disk.data ? (
 				<Suspense fallback={<LinesSkeleton rows={12} />}>
 					<PdfViewer
-						key={`${at}:${file}:${source.tick}:${store.diskTick}`}
+						key={`${at}:${file}`}
 						load={() => source.readBytes!(file)}
 						size={disk.data.size}
+						version={disk.data.mtime !== undefined ? `${disk.data.mtime}:${disk.data.size}` : String(disk.data.size)}
 						name={file}
 						fallbackActions={
 							canDownload || canShare ? (
