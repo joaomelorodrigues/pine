@@ -320,7 +320,7 @@ Owner conversations (not sub-agents or untrusted runs) can inspect, start, or me
 | `limits.goalJudgeTimeout` | `90s` — timeout for each judge call. |
 | `defaults.judge` | Judge model (`provider/id`); falls back to conversation model, then agent model. Set a separate model on 1-slot llama.cpp servers to avoid evicting the conversation. |
 
-**Stop conditions:** `MET` or `BLOCKED` stops the goal; a turn calling `question` stops as `blocked` without calling the judge; missing/unparseable verdict, owner message (including Telegram reply-expecting messages), round failure, cancel, daemon restart, or rename during judging pauses it; session reset or removal clears it. Mode and approvals still apply ([security.md](security.md)).
+**Stop conditions:** `MET` or `BLOCKED` stops the goal; a turn calling `question` stops as `blocked` without calling the judge; missing/unparseable verdict, owner message (including Telegram reply-expecting messages), round failure, manual cancel, or rename during judging pauses it; active goals resume automatically after a daemon restart (unless `plan` mode or a protected folder needing `bypass` reset); session reset or removal clears it. Mode and approvals still apply ([security.md](security.md)).
 
 **Side questions (`/btw <question>`):** Ask a quick question about the current conversation without steering the active turn, pausing a goal or swarm, queuing behind running work, calling tools, or writing to history. Reads a bounded snapshot of the conversation plus live status (active goal/swarm, in-flight tools, running sub-tasks, background programs, and step list) in a single toolless model call. Owner-only; API: `POST /agents/<id>/btw` ([api.md](api.md)).
 

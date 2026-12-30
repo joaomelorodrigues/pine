@@ -24,7 +24,7 @@ import {
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatLateScheduleNotification, formatQuestionNotification, lateSchedule } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, cleanFavorites, cleanSessionDetails, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
-import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
+import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, isRestartContinue, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { matchesAllWords, snippetAround } from "./search.ts";
 import { runnable } from "./runnable.ts";
 import { attachedFiles } from "../../src/attached.ts";
@@ -9502,7 +9502,15 @@ export class Store extends Model {
 		} else {
 			tab.suggestedReply = undefined;
 			if (t.status === "cancelled") tab.note("Stopped", "muted");
-			else if (t.status === "failed") this.failed(tab, t.error);
+			else if (t.status === "failed") {
+				if (t.meta?.interrupted?.resumed !== undefined) {
+					// Auto-continued right below as a "Continued after restart" note; avoid a redundant red failure line.
+				} else if (t.meta?.interrupted) {
+					tab.note(t.error ? t.error.replace(/^interrupted by a daemon restart/i, "Interrupted by restart") : "Interrupted by restart", "muted");
+				} else {
+					this.failed(tab, t.error);
+				}
+			}
 			for (const update of instructionUpdates) tab.add({ t: "memory", task: t.id, agent: t.agent, update });
 		}
 	}
@@ -9579,6 +9587,8 @@ export class Store extends Model {
 		} else if (isGoalRound(t.kind, t.meta?.label)) {
 			tab.note(`↻ ${t.meta.label}`, "muted", waits);
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
+		} else if (isRestartContinue(t.kind, t.meta?.label)) {
+			tab.note("↻ Continued after restart", "muted", waits);
 		} else if (t.kind === "notify") {
 			tab.add({ ...pineNote(t.meta?.label, t.meta?.body), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
@@ -15469,8 +15479,9 @@ export class Store extends Model {
 						for (const img of images) own.add({ t: "media", kind: "image", ...img });
 					} else if (p.kind === "notify") {
 						// A round of a goal was announced by the goal's own line; its text is the same every round.
-						if (!isGoalRound(p.kind, p.label)) own.add({ ...pineNote(p.label, p.body), at: Number(e.ts) || Date.now() });
-						for (const img of images) own.add({ t: "media", kind: "image", ...img });
+						if (isRestartContinue(p.kind, p.label)) own.note("↻ Continued after restart", "muted");
+						else if (!isGoalRound(p.kind, p.label)) own.add({ ...pineNote(p.label, p.body), at: Number(e.ts) || Date.now() });
+						if (!isRestartContinue(p.kind, p.label)) for (const img of images) own.add({ t: "media", kind: "image", ...img });
 					} else {
 						const ot = ownerText(p);
 						own.add({ t: "user", ...ot, ...(images.length ? { images } : {}), from: p.kind === "prompt" ? "elsewhere" : p.kind === "thread" ? threadFrom(p.from, p.agent) : p.kind });
@@ -16264,7 +16275,8 @@ export class Store extends Model {
 				} else if (p.status === "failed") {
 					tab.designTouchesByTask.delete(p.task);
 					if (!tab.busy) tab.suggestedReply = undefined;
-					this.failed(tab, p.error);
+					if (p.willResume) tab.note("Interrupted by restart — continuing…", "muted");
+					else this.failed(tab, p.error);
 					const settledUpdates =
 						(Array.isArray(p.instructionUpdates) && p.instructionUpdates.length
 							? (p.instructionUpdates as MemoryUpdate[])

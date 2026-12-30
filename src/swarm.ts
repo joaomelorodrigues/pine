@@ -108,7 +108,7 @@ export const checkPrompt = (item: BoardItem) => `${item.text}\n\n[pine: this is 
 /** What a UI calls the sub-agent that does it. */
 const CHECK_LABEL = "checks the answer against what you asked";
 
-type Manager = Pick<AgentManager, "cfg" | "kv" | "tasks" | "bus" | "boards" | "goals" | "submit" | "cancel" | "taintOf" | "startBoardTask" | "retrying" | "resolveModel" | "openQuestions" | "shutdownSignal">;
+type Manager = Pick<AgentManager, "cfg" | "kv" | "tasks" | "bus" | "boards" | "goals" | "submit" | "cancel" | "cannotAutoResume" | "taintOf" | "startBoardTask" | "retrying" | "resolveModel" | "openQuestions" | "shutdownSignal">;
 
 export class Swarms extends LoopStore<Swarm, Manager> {
 	protected readonly kind = "swarm" as const;
@@ -218,6 +218,57 @@ export class Swarms extends LoopStore<Swarm, Manager> {
 		return id !== undefined && ["pending", "running"].includes(this.m.tasks.get(id)?.status ?? "");
 	}
 
+	/** After a start of the daemon: auto-continue swarms that were active when pine stopped. */
+	restore(): void {
+		for (const [, swarm] of this.m.kv.entries<Swarm>(`${this.kind}:`)) {
+			if (!swarm || swarm.status !== "active" || !this.m.cfg.agents[swarm.agent]) continue;
+			const task = swarm.task !== undefined ? this.m.tasks.get(swarm.task) : undefined;
+			const blocked = this.m.cannotAutoResume(swarm.agent, swarm.session, task?.meta.interrupted?.mode);
+			if (blocked) {
+				this.halt(swarm, "paused", `paused: pine was restarted (${blocked}). /swarm resume goes on`);
+				continue;
+			}
+			// A lead round that had not started yet is still pending in the task store and will be enqueued by init().
+			if (task?.status === "pending") continue;
+			// An answer check was interrupted: restart the check on the open board task if it is still there.
+			if (swarm.checking !== undefined) {
+				const run = this.m.tasks.get(swarm.checking);
+				if (run?.status === "pending") continue;
+				const lead = run?.parent !== undefined ? this.m.tasks.get(run.parent) : undefined;
+				const item = run?.meta.boardTask !== undefined ? this.m.boards.item(run.meta.boardTask) : undefined;
+				if (lead?.status === "done" && item && item.state === "open") {
+					try {
+						const model = this.m.cfg.defaults.checker;
+						const nextRun = this.m.startBoardTask(lead, item, checkPrompt(item), CHECK_LABEL, model);
+						this.save({ ...swarm, task: undefined, checking: nextRun.id, checks: swarm.checks + 1, note: `resumed after restart: checking the answer${model ? `, on ${model}` : ""}` }, "checking");
+						continue;
+					} catch (e) {
+						this.halt(swarm, "paused", `paused: the check of the answer could not be restarted (${errText(e)}). /swarm resume goes on`);
+						continue;
+					}
+				}
+			}
+			const tasks = this.tasksOf(swarm);
+			const open = tasks.filter((t) => t.state === "open" || t.state === "taken");
+			const blockedTasks = tasks.filter((t) => t.state === "blocked");
+			const last = open.length || blockedTasks.length ? undefined : this.lastCheck(tasks);
+			if (last?.passed) {
+				this.save({ ...swarm, status: "done", task: undefined, checking: undefined, note: `done after ${plural(swarm.round)}: ${this.how(swarm, tasks)}, and the answer was checked` }, "done");
+				continue;
+			}
+			const round = Math.max(1, swarm.round);
+			const next = { ...swarm, status: "active" as const, round, checking: undefined };
+			const prompt = open.length || blockedTasks.length ? continuePrompts.unfinished(swarm.objective, open, blockedTasks) : last && swarm.checks < MAX_CHECKS ? continuePrompts.failed(swarm.objective, last.item.id) : continuePrompts.goOn(swarm.objective);
+			try {
+				const resumedTask = this.submitNext(next, prompt);
+				this.markResumed(task, resumedTask.id);
+				this.save({ ...next, task: resumedTask.id, note: `resumed after restart: round ${round} of ${swarm.until}` }, "resumed");
+			} catch (e) {
+				this.halt(swarm, "paused", `paused: could not resume after restart (${errText(e)}). /swarm resume tries again`);
+			}
+		}
+	}
+
 	/** A task ended: a turn of the lead of a swarm that is at work, or the check of its answer. The board says what comes next. Called by `AgentManager.finish`. */
 	ended(task: Task, stopping = false): void {
 		if (task.meta.trust !== "owner") return;
@@ -242,7 +293,8 @@ export class Swarms extends LoopStore<Swarm, Manager> {
 		if (swarm.task !== undefined && swarm.task !== task.id && this.live(swarm.task)) return;
 		// The answer is being checked, and a message of the owner's had a turn meanwhile: the check's end says what comes next.
 		if (this.live(swarm.checking)) return;
-		if (task.status === "cancelled" || (stopping && task.status === "failed")) return void this.halt(swarm, "paused", stopping ? "paused: pine was stopped while it was working. /swarm resume goes on" : "paused: you stopped the agent. /swarm resume goes on");
+		if (stopping && task.status === "failed") return;
+		if (task.status === "cancelled") return void this.halt(swarm, "paused", "paused: you stopped the agent. /swarm resume goes on");
 		if (task.status !== "done") return void this.halt(swarm, "paused", `paused: round ${swarm.round} failed (${String(task.error ?? task.status).slice(0, 200)}). /swarm resume tries again`);
 		try {
 			this.look(swarm, task);
@@ -302,7 +354,12 @@ export class Swarms extends LoopStore<Swarm, Manager> {
 	/** The check of the lead's answer ended: done when it passed, and the lead's to put right when it did not. */
 	private checked(swarm: Swarm, lead: Task, run: Task, stopping: boolean): void {
 		const uncounted = { ...swarm, checks: Math.max(0, swarm.checks - 1) };
-		if (run.status === "cancelled" || (stopping && run.status === "failed")) return void this.halt(uncounted, "paused", stopping ? "paused: pine was stopped while the answer was being checked. /swarm resume goes on" : "paused: the check of the answer was stopped. /swarm resume goes on");
+		if (stopping && run.status === "failed") {
+			// Pine stopped while the answer was being checked: keep the swarm active so restore() restarts the check.
+			this.m.kv.set(this.id(swarm.agent, swarm.session), uncounted);
+			return;
+		}
+		if (run.status === "cancelled") return void this.halt(uncounted, "paused", "paused: the check of the answer was stopped. /swarm resume goes on");
 		const item = this.m.boards.item(run.meta.boardTask!);
 		if (run.status !== "done" || !item) {
 			// The model server said "not now": the task is given out again after a pause (`boardsAfter`), and pine starts it again.

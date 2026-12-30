@@ -102,7 +102,7 @@ export function parseJudgement(text: string): { verdict: GoalVerdict; reason?: s
 	return undefined;
 }
 
-type LoopManager = Pick<AgentManager, "cfg" | "kv" | "tasks" | "bus" | "submit" | "cancel">;
+type LoopManager = Pick<AgentManager, "cfg" | "kv" | "tasks" | "bus" | "submit" | "cancel" | "cannotAutoResume">;
 
 /**
  * Shared KV persistence and owner-only conversation lifecycle for goal and swarm loops.
@@ -192,11 +192,12 @@ export abstract class LoopStore<T extends LoopItem, M extends LoopManager> {
 		this.m.kv.set(this.id(agent, to), { ...item, session: to });
 	}
 
-	/** After a start of the daemon: a loop that was active waits for the owner's word. */
-	restore(): void {
-		for (const [, item] of this.m.kv.entries<T>(`${this.kind}:`)) {
-			if (item?.status === "active") this.halt(item, "paused", `paused: pine was restarted. /${this.kind} resume goes on`);
-		}
+	/** After a start of the daemon: resume active loops, or pause them if mode/folder restrictions block auto-resume. */
+	abstract restore(): void;
+
+	protected markResumed(task: Task | undefined, nextId: number): void {
+		if (!task?.meta.interrupted?.resume) return;
+		this.m.tasks.update(task.id, { meta: { ...task.meta, interrupted: { ...task.meta.interrupted, resume: false, resumed: nextId } } });
 	}
 
 	protected end(agent: string, key: string): T | undefined {
@@ -347,9 +348,43 @@ export class Goals extends LoopStore<Goal, Manager> {
 		return false;
 	}
 
+	/** After a start of the daemon: auto-continue goals that were active when pine stopped. */
+	restore(): void {
+		for (const [, goal] of this.m.kv.entries<Goal>(`${this.kind}:`)) {
+			if (!goal || goal.status !== "active" || !this.m.cfg.agents[goal.agent]) continue;
+			const task = goal.task !== undefined ? this.m.tasks.get(goal.task) : undefined;
+			const blocked = this.m.cannotAutoResume(goal.agent, goal.session, task?.meta.interrupted?.mode);
+			if (blocked) {
+				this.halt(goal, "paused", `paused: pine was restarted (${blocked}). /goal resume goes on`);
+				continue;
+			}
+			// A round that had not started yet is still pending in the task store and will be enqueued by init().
+			if (task?.status === "pending") continue;
+			// A round finished right before shutdown and its judge call was interrupted: judge it now.
+			if (task?.status === "done") {
+				const asked = task.meta.asked?.length ? task.meta.asked : this.m.openQuestions(goal.agent, goal.session).flatMap((turn) => turn.asked);
+				if (asked.length) {
+					this.stop(goal, "blocked", `stopped after ${goal.round} round${goal.round === 1 ? "" : "s"}: ${goal.agent} asked you something. Answer it, then /goal resume`, asked.map((a) => a.question).join(" / ").slice(0, 400));
+				} else {
+					void this.judge(goal, task).catch((e) => this.log.warn(`goal of ${goal.agent}/${goal.session}: could not go on`, errText(e)));
+				}
+				continue;
+			}
+			const round = Math.max(1, goal.round);
+			try {
+				const next = this.next({ ...goal, round });
+				this.markResumed(task, next.id);
+				this.save({ ...goal, status: "active", round, task: next.id, reason: undefined, note: `resumed after restart: round ${round} of ${goal.until} starts` }, "resumed");
+			} catch (e) {
+				this.halt(goal, "paused", `paused: could not resume after restart (${errText(e)}). /goal resume tries again`);
+			}
+		}
+	}
+
 	/**
 	 * A task ended. If it was the round of an active goal, the judge is asked; when the owner
-	 * stopped it, or it failed, the goal waits. Called by `AgentManager.finish` for every task.
+	 * stopped it, or it failed, the goal waits. When pine itself is stopping, leave the goal
+	 * active so the next start continues it automatically. Called by `AgentManager.finish` for every task.
 	 */
 	ended(task: Task, stopping = false): void {
 		// Only the owner's own side of a conversation has a goal: no run started from outside, no
@@ -357,7 +392,8 @@ export class Goals extends LoopStore<Goal, Manager> {
 		if (task.parent !== undefined || task.meta.trust !== "owner" || task.session.endsWith("~u") || task.session.startsWith("_t")) return;
 		const goal = this.m.kv.get<Goal>(this.id(task.agent, task.session));
 		if (!goal || goal.status !== "active") return;
-		if (task.status === "cancelled" || (stopping && task.status === "failed")) return void this.halt(goal, "paused", stopping ? "paused: pine was stopped while it was working. /goal resume goes on" : "paused: you stopped the agent. /goal resume goes on");
+		if (stopping && task.status === "failed") return;
+		if (task.status === "cancelled") return void this.halt(goal, "paused", "paused: you stopped the agent. /goal resume goes on");
 		if (task.id !== goal.task) return;
 		if (task.status !== "done") return void this.halt(goal, "paused", `paused: round ${goal.round} failed (${String(task.error ?? task.status).slice(0, 200)}). /goal resume tries again`);
 		// The agent asked its owner with `question` (in this round, or an open question still unanswered):

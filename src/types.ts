@@ -1,4 +1,4 @@
-import type { Level } from "./config.ts";
+import type { Level, Mode } from "./config.ts";
 import type { CallTiming } from "./util.ts";
 import type { DesignTouch, SentDesignChip } from "./design.ts";
 import type { ChatParticipantMeta } from "./live-links.ts";
@@ -199,6 +199,10 @@ export interface TaskMeta {
 	requeued?: boolean;
 	/** The superseded steered task id that this requeued turn replaced. */
 	requeuedFrom?: number;
+	/** Set when a running task was cut off by a daemon stop/crash so startup can auto-continue it once. */
+	interrupted?: { resume?: boolean; inSession?: boolean; mode?: Mode; resumed?: number };
+	/** The interrupted task id that this restart-continuation turn replaced. */
+	resumedFrom?: number;
 	/** A scheduled task already retried once after OS sleep interrupted it before any tools ran. */
 	sleepRetried?: boolean;
 	/** The owner's answer to this one question (its id in `GET /questions`), which leaves the turn's other questions open. */

@@ -211,6 +211,7 @@ export const threadFrom = (from: { agent: string; session: string; label?: strin
 	return from.agent === targetAgent ? `from ${name}` : `from ${from.agent} (${name})`;
 };
 export const isGoalRound = (kind: unknown, label: unknown) => kind === "notify" && typeof label === "string" && (label.startsWith("goal: ") || label.startsWith("swarm: "));
+export const isRestartContinue = (kind: unknown, label: unknown) => kind === "notify" && label === "continued after restart";
 
 /** What an event that woke the agent reported, without the frame pine put around it for the model. */
 export const eventBody = (prompt: string) =>

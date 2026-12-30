@@ -1121,6 +1121,12 @@ export class TaskStore {
 		return this.db.prepare(sql).all().map((r) => this.fromRow(r));
 	}
 
+	/** Tasks interrupted by a daemon stop/crash waiting to auto-continue on startup. */
+	resumableInterrupted(): Task[] {
+		const sql = `SELECT * FROM tasks WHERE status = 'failed' AND instr(meta, '"interrupted":') > 0 AND instr(meta, '"resume":true') > 0 ORDER BY id`;
+		return this.db.prepare(sql).all().map((r) => this.fromRow(r));
+	}
+
 	byStatus(status: TaskStatus): Task[] {
 		return this.byStatusStmt.all(status).map((r) => this.fromRow(r));
 	}
