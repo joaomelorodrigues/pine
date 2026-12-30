@@ -22,7 +22,7 @@ import { hasParticipantsForTab, participantsCountForTab, ParticipantsPanel } fro
 import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
 import { Markdown, Video, type Where } from "./markdown.tsx";
-import { isMarkdownFile } from "./markdown-clean.ts";
+import { isMarkdownFile, parentDirOf } from "./markdown-clean.ts";
 import { BoardTab } from "./Board.tsx";
 import { CanvasPanel, LiveShareDesignPanel } from "./Canvas.tsx";
 import { bridge } from "./bridge.ts";
@@ -641,7 +641,7 @@ const conversationFiles = (tab: Tab): FileSource => {
 		read: (file) => api.file(tab.agent, session, file, folder),
 		write: (file, text) => api.writeFile(tab.agent, session, file, text, folder),
 		media: (file) => media.workspace(tab.agent, file, session, folder),
-		where: { agent: tab.agent, session, folder },
+		where: { agent: tab.agent, session, folder, localFiles: tab.kind === "chat" ? true : undefined },
 		root: tab.folder ?? tab.workspace,
 		local: store.local && !store.remote && tab.kind !== "peer-chat",
 		download: (file) => downloadFromView(`${agentBasePath(tab.agent)}/view/download`, { session, folder, paths: [file] }, file.slice(file.lastIndexOf("/") + 1)),
@@ -742,6 +742,11 @@ export function FileView({ source, at, file, close, markdownMode }: {
 	const ShareGlyph = shareIcon();
 	const currentText = dirty ? draft! : (base ?? text ?? "");
 	const previewMarkdown = Boolean(shown && markdownFile && mode === "preview");
+	const fileDir = parentDirOf(file);
+	const markdownWhere = useMemo<Where | undefined>(
+		() => (source.where ? { ...source.where, baseDir: fileDir } : undefined),
+		[source.where?.agent, source.where?.session, source.where?.folder, source.where?.localFiles, source.where?.home, source.where?.shareId, source.where?.guestShare, fileDir],
+	);
 	return (
 		<>
 			<div className={cn(SUB, "flex-wrap")} data-slot="file-view" data-path={file}>
@@ -783,7 +788,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 					<ScrollContent className="flex min-h-full flex-col">
 						<article data-slot="file-markdown" className="mx-auto w-full max-w-3xl px-5 py-4 text-read select-text [&_table]:wrap-break-word [&_table_:is(a,code)]:wrap-break-word">
-							<Markdown text={currentText} where={source.where} />
+							<Markdown text={currentText} where={markdownWhere} />
 						</article>
 					</ScrollContent>
 				</ScrollArea>

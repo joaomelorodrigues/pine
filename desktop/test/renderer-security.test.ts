@@ -12,7 +12,7 @@ import rehypeSanitize from "rehype-sanitize";
 import { DESIGN_CSP, pageCsp, pagePermits, VIEW_CSP } from "../electron/daemon.ts";
 import { cleanShareFileName, isShareUrl, MAX_SHARE_FILE_BYTES, MAX_SHARE_FILES, validateSharePayload } from "../electron/share.ts";
 import { MERMAID_SECURITY_CONFIG, prepareMermaidSource, sanitizeMermaidSvg } from "../src/lib/mermaid-safe.ts";
-import { CLEAN, safeLocalFilePath } from "../src/markdown-clean.ts";
+import { CLEAN, parentDirOf, resolveMarkdownMediaPath, safeLocalFilePath } from "../src/markdown-clean.ts";
 import { questionMediaKind, safeQuestionMediaPath } from "../src/questions.ts";
 import { viewStateOf } from "../src/view-state.ts";
 import { World } from "../src/view-world.ts";
@@ -340,9 +340,31 @@ test("safeLocalFilePath allows workspace-relative file links and rejects URLs, t
 	const hrefs = (out.children ?? []).map((n) => n.properties?.href);
 	assert.deepEqual(hrefs, [undefined, undefined, "exports/left.3mf"]);
 
+	// Relative paths inside a previewed Markdown file resolve against its parent directory while still blocking root escape.
+	assert.equal(parentDirOf("classes/01-was-ist-gnosis.md"), "classes");
+	assert.equal(parentDirOf("a/b/c.md"), "a/b");
+	assert.equal(parentDirOf("README.md"), undefined);
+
+	assert.equal(safeLocalFilePath("01-was-ist-gnosis.md", "classes"), "classes/01-was-ist-gnosis.md");
+	assert.equal(safeLocalFilePath("./images/01.jpg", "classes"), "classes/images/01.jpg");
+	assert.equal(safeLocalFilePath("../AGENTS.md", "classes"), "AGENTS.md");
+	assert.equal(safeLocalFilePath("../shared/doc.md", "a/b"), "a/shared/doc.md");
+	assert.equal(safeLocalFilePath("../../etc/passwd", "classes"), undefined);
+	assert.equal(safeLocalFilePath("sub/%2e%2e/secret.txt", "classes"), undefined);
+	assert.equal(safeLocalFilePath("/etc/passwd", "classes"), undefined);
+	assert.equal(safeLocalFilePath("a.md", "../outside"), undefined);
+
+	assert.equal(resolveMarkdownMediaPath("images/01-whiteboard.jpg", "classes"), "classes/images/01-whiteboard.jpg");
+	assert.equal(resolveMarkdownMediaPath("./images/01.jpg", "classes"), "classes/images/01.jpg");
+	assert.equal(resolveMarkdownMediaPath("../shared/pic.png", "classes"), "shared/pic.png");
+	assert.equal(resolveMarkdownMediaPath("../../outside.png", "classes"), undefined);
+	assert.equal(resolveMarkdownMediaPath("/Users/dev/pic.png", "classes"), "/Users/dev/pic.png");
+	assert.equal(resolveMarkdownMediaPath("~/pic.png", "classes"), "~/pic.png");
+	assert.equal(resolveMarkdownMediaPath("images/01.jpg"), "images/01.jpg");
+
 	// Markdown gates local file links strictly to owner chats (never guest/shared views or OS openPath).
 	const mdSrc = fs.readFileSync(path.join(root, "src/markdown.tsx"), "utf8");
-	assert.match(mdSrc, /where\?\.localFiles && where\.agent && where\.session && !where\.shareId && !where\.guestShare \? safeLocalFilePath\(url\)/);
+	assert.match(mdSrc, /where\?\.localFiles && where\.agent && where\.session && !where\.shareId && !where\.guestShare \? safeLocalFilePath\(url, where\.baseDir\)/);
 	assert.match(mdSrc, /store\.openCodeFile\(where\.agent, where\.session, file\)/);
 	assert.doesNotMatch(mdSrc, /openPath/);
 
