@@ -388,4 +388,131 @@ describe("A2A v1.0 over WebRTC PeerChannel end-to-end", () => {
 			fs.rmSync(guestDir, { recursive: true, force: true });
 		}
 	});
+
+	it("collaborates end-to-end across two paired Pine daemons in a shared room via async reverse A2A with real owner tools", async () => {
+		let mmRenderFile = "";
+		let mbp2StateFile = "";
+		const mbp2 = await harness({
+			mockOptions: {
+				pick: ({ user }: { user: string }) => {
+					if (user.includes("RENDER_DONE_PR_818")) {
+						return [
+							{ tools: [{ name: "write", args: { path: mbp2StateFile, content: "PR-818-PUBLISHED" } }] },
+							{ text: "PR #818 consolidated in gallery Gist." },
+						];
+					}
+					if (user.includes("DISPATCH_PR_818")) {
+						return [{ text: "@pine-social:mm please render PR #818" }];
+					}
+					return undefined;
+				},
+			},
+			agents: {
+				"pine-social": {
+					persona: "# Pine Social (mbp2)\n\nCoordinator.\n",
+					agent: { mode: "auto", a2a: { enabled: true, capabilities: ["coordinator", "gpu-metal"] } },
+				},
+			},
+		});
+		const mm = await harness({
+			mockOptions: {
+				pick: ({ user }: { user: string }) => {
+					if (user.includes("please render PR #818")) {
+						return [
+							{ delayMs: 80, tools: [{ name: "write", args: { path: mmRenderFile, content: "RENDERED-ON-MM-M2" } }] },
+							{ text: "@pine-social RENDER_DONE_PR_818 https://pub.r2.dev/pr-818.mp4" },
+						];
+					}
+					if (user.includes("MM_JOIN_ROOM")) {
+						return [{ text: "mm worker online" }];
+					}
+					return undefined;
+				},
+			},
+			agents: {
+				"pine-social": {
+					persona: "# Pine Social (mm)\n\nRender worker.\n",
+					agent: { mode: "auto", a2a: { enabled: true, capabilities: ["blender", "gpu-metal"] } },
+				},
+			},
+		});
+
+		// Pair mbp2 <-> mm mutually with Ed25519 `trust: "owner"`, `approval: "auto"`.
+		const peerInv = mbp2.pine.peers.createInvite({ name: "mm", trust: "owner", approval: "auto", agents: ["*"] });
+		await mm.pine.peers.joinInvite({
+			link: peerInv.link,
+			name: "mbp2",
+			trust: "owner",
+			approval: "auto",
+			agents: ["*"],
+			dialOverride: async () => {
+				const [c, s] = duplexPair();
+				void mbp2.pine.peers.acceptStream(s, { sshOwner: false }).catch(() => {});
+				return c;
+			},
+		});
+
+		// Wire mm's RemoteShareManager directly to mbp2's ShareManager over authenticated duplex pairs.
+		mm.pine.remoteShares.setDialer(async () => {
+			const [c, s] = duplexPair();
+			void (async () => {
+				const auth = await authenticateChannel(s, mbp2.pine.peers.identity, (ri) => mbp2.pine.shares.prepareGuestAuth(ri));
+				const grant = mbp2.pine.shares.commitGuestAuth(auth.meta);
+				mbp2.pine.shares.attachGuestChannel(grant, s, auth.reader);
+			})().catch(() => {
+				if (!s.destroyed) s.destroy();
+			});
+			return c;
+		});
+
+		// Create the shared queue room on mbp2, join from mm, and bring `pine-social@mm` into the room.
+		mbp2.pine.agents.ensureConversation("pine-social", "pr-reels-queue");
+		const shareInv = mbp2.pine.shares.createInvite("pine-social", "pr-reels-queue", {
+			service: "https://pine.example",
+			peerId: mbp2.pine.peers.identity.peerId,
+			role: "chat",
+		});
+		const joined = await mm.pine.remoteShares.redeem(shareInv.link, { displayName: "mm" });
+		await mm.pine.remoteShares.runLocalAgent(joined.id, "pine-social", "MM_JOIN_ROOM");
+
+		assert.equal(mbp2.pine.shares.isOwnerPeerRoom("pine-social", "pr-reels-queue"), true);
+		assert.equal(mm.pine.remoteShares.isOwnerPeerHost(joined.id, "pine-social"), true);
+
+		mmRenderFile = path.join(mm.workspace("pine-social"), "rendered-pr-818.txt");
+		mbp2StateFile = path.join(mbp2.workspace("pine-social"), "state-updated-818.txt");
+
+		// Simulate an autonomous Phase-A dispatch posted into `pr-reels-queue` on mbp2 (`kind: "thread"`, `trust: "owner"`).
+		const dispatchTask = mbp2.pine.agents.submit({
+			agent: "pine-social",
+			session: "pr-reels-queue",
+			kind: "thread",
+			trust: "owner",
+			prompt: "DISPATCH_PR_818",
+			shown: "Dispatch PR #818",
+		});
+		const dispatchRes = await mbp2.pine.agents.wait(dispatchTask.id);
+		assert.equal(dispatchRes.status, "done");
+
+		// Wait for the async reverse A2A render on mm AND the chained owner-trusted consolidation reply back on mbp2.
+		const deadline = Date.now() + 10_000;
+		const hasConsolidatedReply = () =>
+			mbp2.pine.tasks
+				.list({ agent: "pine-social", session: "pr-reels-queue" })
+				.some((t) => t.result?.includes("PR #818 consolidated in gallery Gist."));
+		while ((!fs.existsSync(mmRenderFile) || !fs.existsSync(mbp2StateFile) || !hasConsolidatedReply()) && Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 50));
+		}
+
+		assert.equal(fs.existsSync(mmRenderFile), true, "mm worker must execute real write tool via owner-peer async A2A");
+		assert.equal(fs.readFileSync(mmRenderFile, "utf8"), "RENDERED-ON-MM-M2");
+		assert.equal(fs.existsSync(mbp2StateFile), true, "mbp2 coordinator must wake with owner trust when mm replies");
+		assert.equal(fs.readFileSync(mbp2StateFile, "utf8"), "PR-818-PUBLISHED");
+
+		const roomTurns = mbp2.pine.tasks.list({ agent: "pine-social", session: "pr-reels-queue" });
+		const mmReply = roomTurns.find((t) => t.meta?.responder?.kind === "remote-agent" && t.result?.includes("pub.r2.dev/pr-818.mp4"));
+		assert.ok(mmReply, "mm's async A2A render result must be posted to the shared room");
+		assert.equal(mmReply.meta?.responder?.sandboxed, false, "owner-peer remote turn must not be flagged sandboxed");
+		const mbp2FollowUp = roomTurns.find((t) => t.result?.includes("PR #818 consolidated in gallery Gist."));
+		assert.ok(mbp2FollowUp, "mbp2's consolidated reply must be posted to the shared room");
+	});
 });

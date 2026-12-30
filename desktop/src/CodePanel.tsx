@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Toggle } from "@/components/ui/toggle";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
@@ -23,11 +23,12 @@ import { SHEET_CLOSE, SideSheet } from "@/components/side-sheet";
 import { agentBasePath, api, type Change, type GitBrief, type GitPrBrief, media, mediaSrcSet } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
 import { Pinned } from "./Pinned.tsx";
+import { ArtifactsPanel } from "./ArtifactsView.tsx";
 import { hasParticipantsForTab, participantsCountForTab, ParticipantsPanel } from "@/components/participants-panel";
 import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
 import { Markdown, Video, type Where } from "./markdown.tsx";
-import { isMarkdownFile } from "./markdown-clean.ts";
+import { isMarkdownFile, parentDirOf } from "./markdown-clean.ts";
 import { BoardTab } from "./Board.tsx";
 import { CanvasPanel, LiveShareDesignPanel } from "./Canvas.tsx";
 import { bridge } from "./bridge.ts";
@@ -907,7 +908,9 @@ function Dir({ tab, dir, depth, tick, onLoad, rows }: { tab: Tab; dir: string; d
 export { isMarkdownFile };
 
 /** What a file's text comes with when it is read: how large it is, and why it is not shown or not changed where it is not. */
-export type FileRead = { text?: string; size: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" };
+export type FileRead = { text?: string; size: number; mtime?: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" };
+
+const PdfViewer = lazy(() => import("./PdfViewer.tsx"));
 
 /**
  * Where the file of a file view lies, and how it is read and saved: a conversation's folder (the side panel), or
@@ -917,6 +920,8 @@ export interface FileSource {
 	/** What the file's unsaved text is kept under, with the files of the same place. */
 	edits: Map<string, { draft?: string; base?: string }>;
 	read(file: string): Promise<FileRead>;
+	/** Raw bytes of a single file, for inline previews that need the full file (such as PDFs). */
+	readBytes?(file: string): Promise<Uint8Array>;
 	write(file: string, text: string): Promise<unknown>;
 	/** The address a picture, a video or a sound of that place is shown from. */
 	media(file: string): string;
@@ -958,9 +963,10 @@ const conversationFiles = (tab: Tab, git?: { root: string; top?: string; files: 
 	return {
 		edits: treeOf(tab).edits,
 		read: (file) => api.file(tab.agent, session, file, folder),
+		readBytes: (file) => api.fileBytes(tab.agent, session, file, folder),
 		write: (file, text) => api.writeFile(tab.agent, session, file, text, folder),
 		media: (file) => media.workspace(tab.agent, file, session, folder),
-		where: { agent: tab.agent, session, folder },
+		where: { agent: tab.agent, session, folder, localFiles: tab.kind === "chat" ? true : undefined },
 		root: tab.folder ?? tab.workspace,
 		local: store.local && !store.remote && tab.kind !== "peer-chat",
 		download: (file) => downloadFromView(`${agentBasePath(tab.agent)}/view/download`, { session, folder, paths: [file] }, file.slice(file.lastIndexOf("/") + 1)),
@@ -1007,6 +1013,16 @@ export function FileView({ source, at, file, close, markdownMode }: {
 	const [mode, setMode] = markdownMode ?? localMode;
 	// By its name a picture, a video or a sound, unless it turned out to be text, missing, or to hold a secret.
 	const kind = disk.error || (disk.data && (disk.data.secret || !disk.data.binary)) ? undefined : mediaKind(file);
+	// PDFs can be either binary or ASCII-only in their first 8 KB (uncompressed streams), so match both.
+	const isPdf = Boolean(
+		!kind &&
+		!disk.error &&
+		disk.data &&
+		!disk.data.secret &&
+		source.readBytes &&
+		/\.pdf$/i.test(file) &&
+		(disk.data.binary || disk.data.text?.slice(0, 1024).includes("%PDF-")),
+	);
 	const text = disk.data?.text;
 	const locked = disk.data?.locked;
 	const dirty = draft !== undefined && draft !== base;
@@ -1015,7 +1031,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 	useEffect(() => {
 		if (told.current !== dirty) source.onDirty?.(file, (told.current = dirty));
 	});
-	const shown = !kind && !disk.error && disk.data && !disk.data.binary && !disk.data.secret;
+	const shown = !kind && !isPdf && !disk.error && disk.data && !disk.data.binary && !disk.data.secret;
 	useEffect(() => () => {
 		const current = edits.get(file);
 		if (current?.draft === undefined || current.draft === current.base) edits.delete(file);
@@ -1074,7 +1090,11 @@ export function FileView({ source, at, file, close, markdownMode }: {
 	const previewMarkdown = pretty && fixed;
 	// Each way of drawing a file has its own height, and so its own place to come back to.
 	const scrollKey = `file:${at}:${file}${markdownFile && !pretty ? ":source" : ""}`;
-	const { where } = source;
+	const fileDir = parentDirOf(file);
+	const markdownWhere = useMemo<Where | undefined>(
+		() => (source.where ? { ...source.where, baseDir: fileDir } : undefined),
+		[source.where?.agent, source.where?.session, source.where?.folder, source.where?.localFiles, source.where?.home, source.where?.shareId, source.where?.guestShare, fileDir],
+	);
 	return (
 		<>
 			<div className={cn(SUB, "flex-wrap")} data-slot="file-view" data-path={file}>
@@ -1085,7 +1105,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 				</div>
 				{disk.data?.truncated ? <Badge variant="secondary">too large to edit</Badge> : null}
 				{locked && shown ? <HoverTooltip><TooltipTrigger render={<Badge variant="secondary" data-locked={locked} />}>read-only</TooltipTrigger><TooltipContent>{LOCKED[locked]}</TooltipContent></HoverTooltip> : null}
-				{kind && disk.data ? <Badge variant="secondary">{size(disk.data.size)}</Badge> : null}
+				{(kind || isPdf) && disk.data ? <Badge variant="secondary">{size(disk.data.size)}</Badge> : null}
 				{(shown && (markdownFile || !locked)) || canReveal || canDownload || canShare ? (
 					<div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
 						{shown && markdownFile ? (
@@ -1109,11 +1129,39 @@ export function FileView({ source, at, file, close, markdownMode }: {
 			{/* The editor scrolls itself (CodeMirror draws only the lines in view): around it nothing scrolls. */}
 			{kind && source.fill ? (
 				<MediaFile kind={kind} src={source.media(file)} name={file} fill />
+			) : isPdf && disk.data ? (
+				<Suspense fallback={<LinesSkeleton rows={12} />}>
+					<PdfViewer
+						key={`${at}:${file}`}
+						load={() => source.readBytes!(file)}
+						size={disk.data.size}
+						version={disk.data.mtime !== undefined ? `${disk.data.mtime}:${disk.data.size}` : String(disk.data.size)}
+						name={file}
+						fallbackActions={
+							canDownload || canShare ? (
+								<>
+									{canDownload ? (
+										<Button variant="outline" size="sm" data-action="download-binary" disabled={downloading} onClick={() => void doDownload()}>
+											<DownloadIcon data-icon="inline-start" />
+											Download
+										</Button>
+									) : null}
+									{canShare ? (
+										<Button ref={binaryShareBtnRef} variant="outline" size="sm" data-action="share-binary" disabled={sharing} onClick={() => void doShare(anchorOf(binaryShareBtnRef.current))}>
+											<ShareGlyph data-icon="inline-start" />
+											Share
+										</Button>
+									) : null}
+								</>
+							) : undefined
+						}
+					/>
+				</Suspense>
 			) : previewMarkdown ? (
 				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 					<ScrollContent className="flex min-h-full flex-col">
 						<article data-slot="file-markdown" className="mx-auto w-full max-w-3xl px-5 py-4 text-read select-text [&_table]:wrap-break-word [&_table_:is(a,code)]:wrap-break-word">
-							<Markdown text={currentText} where={source.where} />
+							<Markdown text={currentText} where={markdownWhere} />
 						</article>
 					</ScrollContent>
 				</ScrollArea>
@@ -1123,7 +1171,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 						key={pretty ? "pretty" : "source"}
 						file={file}
 						text={currentText}
-						pretty={pretty ? { block: (text) => <Markdown text={text} where={where} />, open: (url, outside) => (!where || outside ? void bridge.open(url) : store.openLink(where.agent, where.session, url)) } : undefined}
+						pretty={pretty ? { block: (text) => <Markdown text={text} where={markdownWhere} />, open: (url, outside) => (!markdownWhere || outside ? void bridge.open(url) : store.openLink(markdownWhere.agent, markdownWhere.session, url)) } : undefined}
 						marks={marks.data}
 						readOnly={fixed}
 						scrollTop={store.scrollOf(scrollKey)}
@@ -1477,7 +1525,7 @@ const RANGE_LABELS: Record<ChangesRange, string> = { base: "Since base", changes
 
 /** What of the panel a conversation has: another machine's agent has no canvas, commands or boards here. */
 const viewOf = (tab: Tab): CodeView =>
-	(tab.kind === "peer-chat" && ["design", "canvas", "running", "board", "pinned"].includes(store.codeView)) || (store.codeView === "agent" && store.agentOnItsPage(tab)) ? "files" : store.codeView;
+	(tab.kind === "peer-chat" && ["design", "canvas", "running", "board", "pinned", "artifacts"].includes(store.codeView)) || (store.codeView === "agent" && store.agentOnItsPage(tab)) ? "files" : store.codeView;
 
 /**
  * The panel's tabs, in its own bar or, with `bar`, as the tabs of the group it is alone in (App's GroupBar).
@@ -1493,14 +1541,24 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 	useModel(store);
 	const isPeer = tab.kind === "peer-chat";
 	const isLiveShare = tab.kind === "live-share";
-	const view = isLiveShare ? (store.codeView === "canvas" || store.codeView === "design" ? store.codeView : "participants") : viewOf(tab);
+	const liveShare = isLiveShare && tab.liveShareId ? store.remoteShareOf(tab.liveShareId) : undefined;
+	const canLiveShareBoard = Boolean(isLiveShare && liveShare?.ownerRoom && liveShare.role === "chat" && !liveShare.revoked);
+	const rawView = store.codeView;
+	const view = isLiveShare
+		? rawView === "canvas" || rawView === "design" || rawView === "artifacts" || (rawView === "board" && canLiveShareBoard)
+			? rawView
+			: "participants"
+		: viewOf(tab);
 	const strip = useFileTabStrip(view, true);
 	const remoteHost = store.remote ?? (isPeer ? tab.peerName : undefined);
 	const changed = changedCount(tab);
 	const pins = store.pinsOf(tab.agent).length;
 	const liveShareSnap = isLiveShare && tab.liveShareId ? store.liveShareSnapshotOf(tab.liveShareId) : undefined;
 	const canvasCount = isLiveShare ? (liveShareSnap?.canvas?.items.length ?? 0) : tab.canvas.items.length;
+	const artifactsCount = isPeer ? 0 : store.artifactsOf(tab).length;
 	const participantsCount = participantsCountForTab(tab);
+	const liveShareBoards = canLiveShareBoard && tab.liveShareId ? store.liveShareBoardsOf(tab.liveShareId) : [];
+	const liveUnsettled = liveShareBoards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
 	// The tasks of its boards that are not settled yet: what the tab's number says.
 	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
 	return (
@@ -1516,11 +1574,23 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 							Participants
 							{participantsCount ? <Badge variant="secondary">{participantsCount}</Badge> : null}
 						</TabsTrigger>
+						{artifactsCount > 0 || view === "artifacts" ? (
+							<TabsTrigger value="artifacts" data-view="artifacts" data-count={artifactsCount || undefined}>
+								Artifacts
+								{artifactsCount ? <Badge variant="secondary">{artifactsCount}</Badge> : null}
+							</TabsTrigger>
+						) : null}
 						<TabsTrigger value="canvas" data-view="canvas" data-count={canvasCount || undefined}>
 							Canvas
 							{canvasCount ? <Badge variant="secondary">{canvasCount}</Badge> : null}
 						</TabsTrigger>
 						<TabsTrigger value="design" data-view="design">Design</TabsTrigger>
+						{canLiveShareBoard ? (
+							<TabsTrigger value="board" data-view="board" data-count={liveUnsettled || undefined}>
+								Board
+								{liveUnsettled ? <Badge variant="secondary">{liveUnsettled}</Badge> : null}
+							</TabsTrigger>
+						) : null}
 					</>
 				) : (
 				<>
@@ -1529,6 +1599,12 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 					{changed ? <Badge variant="secondary">{changed}</Badge> : null}
 				</TabsTrigger>
 				<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
+				{!isPeer && (artifactsCount > 0 || view === "artifacts") ? (
+					<TabsTrigger value="artifacts" data-view="artifacts" data-count={artifactsCount || undefined}>
+						Artifacts
+						{artifactsCount ? <Badge variant="secondary">{artifactsCount}</Badge> : null}
+					</TabsTrigger>
+				) : null}
 				{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
 				{remoteHost ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
 				<TabsTrigger value="browser" data-view="browser">Browser</TabsTrigger>
@@ -1583,14 +1659,35 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 	const [, redraw] = useState(0);
 	const isPeer = tab.kind === "peer-chat";
 	const isLiveShare = tab.kind === "live-share";
+	const liveShare = isLiveShare && tab.liveShareId ? store.remoteShareOf(tab.liveShareId) : undefined;
+	const canLiveShareBoard = Boolean(isLiveShare && liveShare?.ownerRoom && liveShare.role === "chat" && !liveShare.revoked);
 	const browserAudio = !isPeer && !isLiveShare ? store.browserAudioOf(tab.agent, tab.session) : undefined;
-	const view = isLiveShare ? (store.codeView === "canvas" || store.codeView === "design" ? store.codeView : "participants") : viewOf(tab);
+	const rawView = store.codeView;
+	const view: CodeView = isLiveShare
+		? rawView === "canvas" || rawView === "design" || rawView === "artifacts" || (rawView === "board" && canLiveShareBoard)
+			? rawView
+			: "participants"
+		: viewOf(tab);
 	const liveShareSnap = isLiveShare && tab.liveShareId ? store.liveShareSnapshotOf(tab.liveShareId) : undefined;
 	const canvasCount = isLiveShare ? (liveShareSnap?.canvas?.items.length ?? 0) : tab.canvas.items.length;
+	const artifacts = isPeer ? [] : store.artifactsOf(tab);
+	const artifactsCount = artifacts.length;
 	const setView = (v: CodeView) => store.setCodeView(v);
 	const range = isLiveShare ? undefined : changesRange(view, tab);
 	const openFile = store.codeFile(tab.key);
 	const setFile = (file?: string) => (store.setCodeFile(tab.key, file), redraw((n) => n + 1));
+	// The tasks of its boards that are not settled yet: what the tab's number says.
+	const liveShareBoards = canLiveShareBoard && tab.liveShareId ? store.liveShareBoardsOf(tab.liveShareId) : [];
+	const liveUnsettled = liveShareBoards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
+	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
+	useEffect(() => {
+		if (!canLiveShareBoard || !tab.liveShareId || !liveShare?.online) return;
+		if (!store.hasLiveShareBoards(tab.liveShareId)) {
+			void store.refreshLiveShareBoards(tab.liveShareId);
+		}
+	}, [canLiveShareBoard, tab.liveShareId, liveShare?.online]);
+	const hasParticipants = hasParticipantsForTab(tab);
+	const participantsCount = participantsCountForTab(tab);
 	// In a window narrower than that there is no room beside the conversation: the panel is a stock sheet over it,
 	// from the right, and putting it away is closing the panel. The owner's choice (open or not) is the same either way.
 	const sheet = !useMediaQuery(ROOM);
@@ -1635,6 +1732,13 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 				<Changes tab={tab} range={range} setRange={setView} openFile={(f) => (setFile(f), setView("files"))} />
 			) : view === "files" ? (
 				<Files key={treeKey(tab)} tab={tab} file={openFile} setFile={setFile} />
+			) : view === "artifacts" ? (
+				<ArtifactsPanel
+					artifacts={artifacts}
+					resolveUrl={(id, inline) =>
+						isLiveShare && tab.liveShareId ? media.remoteShareArtifact(tab.liveShareId, id, inline) : media.artifact(id, inline)
+					}
+				/>
 			) : view === "board" ? (
 				<BoardTab tab={tab} />
 			) : view === "browser" ? (

@@ -17,6 +17,7 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Sidebar as SidebarRoot, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider } from "@/components/ui/sidebar";
 import { Pulse } from "@/components/pulse";
+import { ModelIcon } from "@/components/model-icon";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
@@ -25,7 +26,7 @@ import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "cn";
 import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, type AgentExportInventory, type AgentExportOptions, api, type BundleProvenance, type CatalogSyncStatus, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type P2PCatalogEntry, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
+import { type AcpAvailable, type AcpProgram, type AgentDetail, type AgentExportInventory, type AgentExportOptions, api, type BundleProvenance, type CatalogSyncStatus, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type P2PCatalogEntry, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
 import { bridge, type PushStatus, type VoiceModelInfo, type VoiceModelsState, type WakeWordPhrase, type WakeWordState, type WindowMaterial } from "./bridge.ts";
 import { MAX_OPACITY, materialsFor, MIN_OPACITY } from "../electron/window-appearance.ts";
 import { useInterval } from "usehooks-ts";
@@ -266,7 +267,7 @@ const FORM_GRID = "grid grid-cols-1 @lg/settings:grid-cols-2";
  * list opens below it. Either way the list is as wide as its longest option, and one that does not fit wraps.
  * With a `placeholder`, an empty value is nothing chosen yet.
  */
-function Choose<T extends string>({ id, label, items, value, onChange, row, placeholder, disabled, required }: { id: string; label?: string; items: Array<{ value: T; label: string }>; value: T | ""; onChange: (value: T) => void; row?: boolean; placeholder?: string; disabled?: boolean; required?: boolean }) {
+function Choose<T extends string>({ id, label, items, value, onChange, row, placeholder, disabled, required }: { id: string; label?: string; items: Array<{ value: T; label: string; icon?: ReactNode }>; value: T | ""; onChange: (value: T) => void; row?: boolean; placeholder?: string; disabled?: boolean; required?: boolean }) {
 	// Only what the list offers is handed on: the select itself may say "nothing".
 	const pick = (v: string | null) => {
 		const next = (v ?? "") as T;
@@ -276,13 +277,22 @@ function Choose<T extends string>({ id, label, items, value, onChange, row, plac
 		<Select items={items as Array<{ value: string; label: string }>} value={(placeholder !== undefined && !value ? null : value) as string | null} onValueChange={pick}>
 			<SelectTrigger id={id} aria-label={label} size={row ? "sm" : "default"} className={row ? PICKER : "w-full"} disabled={disabled} aria-required={required || undefined}>
 				<SelectValue className="min-w-0" placeholder={placeholder}>
-					{(v) => <span className="truncate">{items.find((o) => o.value === v)?.label ?? placeholder}</span>}
+					{(v) => {
+						const hit = items.find((o) => o.value === v);
+						return (
+							<span className="inline-flex min-w-0 items-center gap-1.5">
+								{hit?.icon}
+								<span className="truncate">{hit?.label ?? placeholder}</span>
+							</span>
+						);
+					}}
 				</SelectValue>
 			</SelectTrigger>
 			<SelectContent className={LIST} {...(row ? { alignItemWithTrigger: false, align: "end" as const } : {})}>
 				<SelectGroup>
 					{items.map((o) => (
 						<SelectItem key={o.value} value={o.value} data-value={o.value}>
+							{o.icon ? <span className="mt-[3px] inline-flex shrink-0 self-start">{o.icon}</span> : null}
 							<Wrapped>{o.label}</Wrapped>
 						</SelectItem>
 					))}
@@ -294,9 +304,9 @@ function Choose<T extends string>({ id, label, items, value, onChange, row, plac
 
 /** The models a form offers: the default first (named where it is known), then each; one the thing is set to that is no longer offered stays in the list. */
 const modelChoices = (models: string[] | undefined, fallback?: string, current?: string) => [
-	{ value: "", label: fallback ? `The default (${fallback})` : "The default model" },
-	...(current && !(models ?? []).includes(current) ? [{ value: current, label: `${current} (unavailable)` }] : []),
-	...(models ?? []).map((m) => ({ value: m, label: m })),
+	{ value: "", label: fallback ? `The default (${fallback})` : "The default model", icon: fallback ? <ModelIcon model={fallback} className="size-3.5" /> : undefined },
+	...(current && !(models ?? []).includes(current) ? [{ value: current, label: `${current} (unavailable)`, icon: <ModelIcon model={current} className="size-3.5 opacity-60" /> }] : []),
+	...(models ?? []).map((m) => ({ value: m, label: m, icon: <ModelIcon model={m} className="size-3.5" /> })),
 ];
 
 // ---- general ----------------------------------------------------------------------------------------
@@ -413,8 +423,8 @@ function SettingRow({ s, models, reload, hint }: { s: Setting; models?: string[]
 			k === "model"
 				? [
 						{ value: "", label: unset ? s.now.replace(/^not set \((.+)\)$/, "$1") : "pine's default" },
-						...(!unset && !models!.includes(s.now) ? [{ value: s.now, label: `${s.now} (unavailable)` }] : []),
-						...models!.map((m) => ({ value: m, label: m })),
+						...(!unset && !models!.includes(s.now) ? [{ value: s.now, label: `${s.now} (unavailable)`, icon: <ModelIcon model={s.now} className="size-3.5 opacity-60" /> }] : []),
+						...models!.map((m) => ({ value: m, label: m, icon: <ModelIcon model={m} className="size-3.5" /> })),
 					]
 				: [...(k.one.includes(s.now) ? [] : [{ value: "", label: s.now }]), ...k.one.map((v) => ({ value: v, label: s.labels?.[v] ?? (s.key === "ui.toolCalls" ? v.charAt(0).toUpperCase() + v.slice(1) : v) }))];
 		const value = k === "model" ? (unset ? "" : s.now) : k.one.includes(s.now) ? s.now : "";
@@ -2834,9 +2844,12 @@ function ProviderRow({ p, reload }: { p: Provider; reload: () => void }) {
 	return (
 		<div role="listitem" data-provider={p.id} data-hidden={p.hidden ? "true" : undefined} className="flex min-h-13 items-center gap-3 py-2.5 @lg/models:py-1.5">
 			<div className={MODEL_DETAILS}>
-				<div className="flex min-w-0 flex-wrap items-center gap-1.5">
-					<span className="font-medium wrap-anywhere">{name}</span>
-					{p.hidden ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><EyeOffIcon className="size-3.5 shrink-0" />Hidden</span> : null}
+				<div className="flex min-w-0 items-center gap-2">
+					<ModelIcon provider={p.id} className="size-4 shrink-0" />
+					<div className="flex min-w-0 flex-wrap items-center gap-1.5">
+						<span className="font-medium wrap-anywhere">{name}</span>
+						{p.hidden ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><EyeOffIcon className="size-3.5 shrink-0" />Hidden</span> : null}
+					</div>
 				</div>
 				<span className="text-[13px] text-muted-foreground tabular-nums">{p.signedIn ? plural(p.models, "model") : method}</span>
 				{p.signedIn ? <span className="flex items-center gap-1.5 text-[13px] text-add"><CheckIcon className="size-3.5 shrink-0" />Signed in</span> : null}
@@ -3074,6 +3087,7 @@ function ModelServerCard({ server: x, inUse, fallback, hidden, reload }: { serve
 				<CollapsibleTrigger data-action="toggle-server" data-action-row="" className={cn(MODEL_DETAILS, "group rounded-md py-1 text-left @lg/models:py-2")}>
 					<span className="flex min-w-0 items-start gap-2.5">
 						<ChevronRightIcon className="size-3.5 shrink-0 translate-y-0.75 text-muted-foreground group-data-panel-open:rotate-90" />
+						<ModelIcon provider={x.name} local className="size-4 shrink-0 translate-y-0.5" />
 						<span className="flex min-w-0 flex-wrap items-center gap-1.5">
 							<span className="font-medium wrap-anywhere">{x.name}</span>
 							{hidden ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><EyeOffIcon className="size-3.5 shrink-0" />Hidden</span> : null}
@@ -3121,6 +3135,7 @@ function ModelServerCard({ server: x, inUse, fallback, hidden, reload }: { serve
 										className="pr-0 pl-6"
 										contentClassName="basis-full @lg/models:basis-0"
 										title={<>
+												<ModelIcon model={ref} className="size-4 shrink-0" />
 												<span className="font-mono wrap-anywhere">{m.id}</span>
 												{ref === fallback ? <Badge variant="secondary">default</Badge> : null}
 											</>}
@@ -3275,7 +3290,10 @@ function Models() {
 						<Section title="Default model" flush>
 							<div data-setting="fallback-model" className="flex min-h-15.5 items-center justify-between gap-3 px-3.5 py-2.5">
 								<div className="flex min-w-0 flex-col gap-0.5">
-									<code className="wrap-anywhere">{fallback.data}</code>
+									<span className="flex min-w-0 items-center gap-2">
+										<ModelIcon model={fallback.data} className="size-4 shrink-0" />
+										<code className="wrap-anywhere">{fallback.data}</code>
+									</span>
 									<span className="text-[13px] text-muted-foreground">Agents can override this model.</span>
 								</div>
 								<Button variant="outline" size="sm" data-action="change" onClick={() => void store.chooseDefaultModel().then(reload)}>Change…</Button>
@@ -3302,19 +3320,31 @@ function wherePineRuns(s: { remote?: string; local: boolean; platform: string })
 	return s.remote ? `on ${s.remote}, where pine runs` : s.local ? `on this ${computerWord(s.platform)}` : "on the computer pine runs on";
 }
 
-/** A program that is installed: its models, whether it runs, who uses it; asked again, or removed when nothing uses it. */
+/** A program that is installed: its models, whether it is signed in and running, who uses it; asked again, signed in again, or removed when nothing uses it. */
 function AcpProgramRow({ p, acp }: { p: AcpProgram; acp: AcpPrograms }) {
+	const [removing, setRemoving] = useState(false);
 	const answer = acp.answers.get(p.id);
 	const busy = acp.busy?.id === p.id ? acp.busy.step : undefined;
 	const inUse = p.users.length > 0;
+	const signIn = answer?.signIn ?? p.signIn;
+	const signedIn = !signIn;
 	return (
 		<SettingsItem
 			variant="default"
 			data-acp={p.id}
 			data-state={p.running ? "running" : "stopped"}
+			data-signed-in={signedIn ? "true" : "false"}
 			title={<>
+					<ModelIcon provider={p.id} className="size-4 shrink-0" />
 					{p.name}
 					{p.version ? <Badge variant="secondary">{p.version}</Badge> : null}
+					{busy === "refresh" && !signedIn ? (
+						<Badge variant="secondary"><Spinner data-icon="inline-start" />Checking</Badge>
+					) : signedIn ? (
+						<Badge>signed in</Badge>
+					) : (
+						<Badge variant="outline">not signed in</Badge>
+					)}
 					{p.running ? <Badge>running</Badge> : null}
 				</>}
 			description={[
@@ -3323,14 +3353,28 @@ function AcpProgramRow({ p, acp }: { p: AcpProgram; acp: AcpPrograms }) {
 				...(inUse ? [`Used by ${p.users.join(", ")}. Switch those agents to another model first if you want to remove this.`] : []),
 			]}
 			actions={<>
-				<Button variant="outline" size="sm" data-action="sign-in" disabled={Boolean(acp.busy || acp.signing)} onClick={() => void acp.signIn(p.id)}>Sign in</Button>
-				<Button variant="outline" size="sm" data-action="ask-again" disabled={Boolean(acp.busy)} onClick={() => void acp.refresh(p.id)}>
-					{busy === "refresh" ? <><Spinner data-icon="inline-start" />Asking</> : "Ask for models again"}
-				</Button>
-				<ConfirmButton
-					label={busy === "remove" ? <><Spinner data-icon="inline-start" />Removing</> : "Remove"}
-					action="remove"
-					disabled={inUse || Boolean(acp.busy)}
+				{signedIn ? (
+					<Button variant="outline" size="sm" data-action="ask-again" disabled={Boolean(acp.busy)} onClick={() => void acp.refresh(p.id)}>
+						{busy === "refresh" ? <><Spinner data-icon="inline-start" />Asking</> : "Ask for models again"}
+					</Button>
+				) : (
+					<Button variant="outline" size="sm" data-action="sign-in" disabled={Boolean(acp.busy || acp.signing)} onClick={() => void acp.signIn(p.id)}>Sign in</Button>
+				)}
+				<ModelMenu name={p.name}>{(afterClose) => <>
+					{signedIn ? (
+						<DropdownMenuItem data-action="sign-in" disabled={Boolean(acp.busy || acp.signing)} onClick={() => afterClose(() => void acp.signIn(p.id))}>Sign in again</DropdownMenuItem>
+					) : (
+						<DropdownMenuItem data-action="ask-again" disabled={Boolean(acp.busy)} onClick={() => void acp.refresh(p.id)}>
+							{busy === "refresh" ? "Asking…" : "Ask for models again"}
+						</DropdownMenuItem>
+					)}
+					<DropdownMenuItem variant="destructive" data-action="remove" disabled={inUse || Boolean(acp.busy)} onClick={() => afterClose(() => setRemoving(true))}>
+						{busy === "remove" ? "Removing…" : "Remove"}
+					</DropdownMenuItem>
+				</>}</ModelMenu>
+				<ConfirmDialog
+					open={removing}
+					onOpenChange={setRemoving}
 					title={`Remove ${p.name}?`}
 					description="This removes the program and signs you out of it inside Pine. You can always install it again later."
 					confirmLabel="Remove"
@@ -3338,22 +3382,18 @@ function AcpProgramRow({ p, acp }: { p: AcpProgram; acp: AcpPrograms }) {
 				/>
 			</>}
 		>
-			{answer ? <AcpAnswerNote answer={answer} acp={acp} id={p.id} /> : null}
+			{signIn ? <AcpAnswerNote name={p.name} signIn={signIn} /> : null}
 		</SettingsItem>
 	);
 }
 
-/** What a program said when it was installed or asked again that the owner has to act on: that it needs a sign-in. */
-function AcpAnswerNote({ answer, acp, id }: { answer: AcpAnswer; acp: AcpPrograms; id: string }) {
-	if (!answer.signIn) return null;
+/** What a program said when it needed a sign-in (persisted from the last check, or from installing or asking just now). */
+function AcpAnswerNote({ name, signIn }: { name: string; signIn: string }) {
 	return (
 		<Alert data-acp-answer="sign-in">
 			<InfoIcon />
-			<AlertTitle>{answer.name} needs a sign-in</AlertTitle>
-			<AlertDescription className="flex flex-col items-start gap-2">
-				<span className="wrap-anywhere">It said: {answer.signIn}</span>
-				<Button size="sm" disabled={Boolean(acp.signing)} onClick={() => void acp.signIn(id)}>Sign in</Button>
-			</AlertDescription>
+			<AlertTitle>{name} needs a sign-in</AlertTitle>
+			<AlertDescription className="wrap-anywhere">It said: {signIn}</AlertDescription>
 		</Alert>
 	);
 }

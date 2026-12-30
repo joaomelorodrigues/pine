@@ -6,15 +6,19 @@ import { ModelEffortPicker, type ModelEffortPickerProps } from "./model-effort-p
 const MODELS = [
 	"anthropic/claude-opus-4-6",
 	"anthropic/claude-sonnet-4-6",
-	"acp-antigravity-acp/default",
+	"acp-antigravity-acp/gemini-4-neon",
 	"openai-codex/gpt-5.4",
 	"openai-codex/gpt-5.4-mini",
+	"openrouter/deepseek/deepseek-r1",
+	"ollama/llama-3.3-70b",
+	"pinecone/default",
 ];
 
 const ALL_MODELS = [
 	...MODELS,
 	"openrouter/anthropic/claude-3.5-sonnet",
 	"openrouter/google/gemini-2.5-pro",
+	"openrouter/qwen/qwen3-coder-480b",
 	"openai/gpt-5",
 ];
 
@@ -57,8 +61,8 @@ const meta = {
 	parameters: { layout: "centered" },
 	args: {
 		agent: "dev",
-		model: "acp-antigravity-acp/default",
-		defaultModel: "acp-antigravity-acp/default",
+		model: "acp-antigravity-acp/gemini-4-neon",
+		defaultModel: "acp-antigravity-acp/gemini-4-neon",
 		thinking: "medium",
 		defaultThinking: "medium",
 		models: MODELS,

@@ -197,7 +197,10 @@ for you across connected machines.
   **Branch from here** (or into a worktree), and **Copy**. `↳ … ↗` opens sub-agent/delegated work.
 - **Tool calls and progress updates**: In `standard` and `extended` modes (`ui.toolCalls`), short
   progress updates written mid-turn stay visible between independently collapsible groups of tool
-  calls. Set `ui.toolCalls` to `compact` to fold the whole turn into one summary line.
+  calls. `edit` and `write` rows display `+N −M` line counts. While a turn runs, the latest edits
+  temporarily expand a compact 5-line diff preview directly under their row, then fold away with
+  the rest of the work when the turn ends (click any edit row to expand its colored diff again).
+  Set `ui.toolCalls` to `compact` to fold the whole turn into one summary line.
 - **Inline compaction summaries**: Compaction boundaries show live progress while shortening, then
   collapse to **Conversation summarised** with before/after token counts; click to load and render
   the Markdown summary inline.
@@ -210,11 +213,13 @@ for you across connected machines.
   the list. Picking one writes its kind, name and agent: `@schedule:morning@books` is the schedule `morning` of the
   agent `books`, and without an agent it is for all agents. The main agent's chat lists those of every agent, any
   other chat its own agent's and those for all agents. A mention changes nothing by itself.
-- **Inline memory updates**: Whenever an agent updates its `MEMORY.md` during an owner turn, an
-  inline diff card appears below the turn in the conversation (outside folded work). Use **Edit**
-  to modify the updated snippet inline (`⌘↩`/`Ctrl+↩` to save, `Esc` to cancel, or **Full file** to
-  open `MEMORY.md` in the Agent panel), or **Undo** to revert the change (switching to a compact
-  marker with **Restore**). Memory update cards are owner-only and never shared with guests or peers.
+- **Inline instruction-file updates**: When an agent updates a workspace instruction file
+  (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) during an owner turn, or when `main` updates a
+  shared home file (`AGENTS.md`, `TOOLS.md`, `USER.md`), an inline diff card appears below the turn
+  outside folded work. Click **Edit** to adjust the snippet inline (`⌘↩`/`Ctrl+↩` to save, `Esc` to
+  cancel, or **Full file** to open that tab in the Agent panel or Settings), or **Undo** to revert
+  it into a compact marker with **Restore**. These cards are owner-only and never shared with
+  guests or peers.
 - **Conversation references & deep links**: Attach up to 10 other conversations as chips above the
   composer via sidebar right-click (**Copy Reference**, **Reference Here**, or multi-select
   **Reference N Here**), dragging a sidebar conversation or open chat tab onto the composer,
@@ -224,8 +229,7 @@ for you across connected machines.
   server) that opens directly in Pine Desktop (`pine://conversation/...`), paired Web browsers,
   Android (App Links), or iOS while showing a neutral private notice to non-owners — ideal for
   linking one or more sessions from a PR or issue. Hover a chip for a last-message preview; click
-  the chip to open it, or use its `@` action button in the composer to insert its `@` mention into
-  the prompt. Only the reference is sent (not the transcript), granting scoped read-only
+  to open it. Only the reference is sent (not the transcript), granting scoped read-only
   `read_conversation` access from the referencing conversation; `~u` (incognito) threads cannot be
   referenced.
 
@@ -244,7 +248,7 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 | **Dictate** (`⌃R` / `/voice [lang]`) | Local on-device speech-to-text into the composer: tap `Mic` to toggle, or press and hold (> 300 ms) for push-to-talk (`never auto-sent`; releasing leaves text in the draft; `↩` or typing stops, and so does sending or stashing the message; `esc` discards), with live level meter and `Undo`/`Redo`. Starting dictation silences active Read Aloud playback without turning continuous mode off. Uses this computer's microphone even on remote pines. |
 | **Wake word** | Opt-in on-device keyword spotter (**Settings > General > Wake word**, also offered once above the composer after using dictation, macOS and Linux) backed by `sherpa-onnx` phoneme Zipformer KWS (~31 MB archive downloaded on demand, ~5 MB extracted on disk, SHA-256-verified, Apache-2.0, 100% offline). Listens while a Pine window is visible, pauses automatically during dictation, Read Aloud, or system sleep/lock, and opens dictation in the active chat on `"Hey Pine"` (default) or `"Pine"` (`never auto-sent`). |
 | **Read aloud** | **Read answers aloud** in the chat menu (the composer has a button only while it is on) (exclusive to one conversation per device across tabs and windows) to stream replies sentence-by-sentence via local OS TTS (`say` on macOS, `System.Speech` on Windows, `spd-say`/`espeak-ng`/`espeak` on Linux) or an optional on-device neural voice pack (**Supertonic 2** / **Supertonic 3**, downloaded on demand in **Settings > General > Speech voice**, SHA-256-verified, capped at 300 MB in app-private storage, 100% offline with automatic fallback to OS TTS), plus remote messages with a speaker prefix, `Question` cards, and a short alert on blocking approvals (tool calls and thinking are skipped). The active conversation's tab shows live audio bars while speaking or a speaker icon while armed; other tabs and sibling desktop windows replace the composer toggle with a compact jump button naming that agent (click to jump back; hover to **Switch here**, **Open**, or **Stop**). Click **Read aloud** on any message bubble for one-shot playback. |
-| **Send** / **Stop** / **Queued** | `↩` sends (steers active run with **send now**, **edit**, **cancel** before read); `⌥↩` queues for after current run (holding `⌥` while busy shifts Send to `--warn` with a queue popover); `⌘↩` (`Ctrl+Enter` on Windows/Linux, `⇧⌘↩` on touch) or `/btw <question>` sends an ephemeral side question; `⇧↩` newline; `↑`/`↓` input history; `esc` or Stop cancels active work; `/` commands; `@` files and conversations. When waiting for a free agent/model slot, a live queued indicator shows position in line and busy slots (on tab, sidebar, and composer) and can be cancelled or withdrawn immediately. |
+| **Send** / **Stop** / **Queued** | `↩` sends (steers active run with **send now**, **edit**, **cancel** before read); `⌥↩` queues for after current run (holding `⌥` while busy shifts Send to `--warn` with a queue popover); `⌘↩` (`Ctrl+Enter` on Windows/Linux, `⇧⌘↩` on touch) or `/btw <question>` sends an ephemeral side question; `⇧↩` newline; `↑`/`↓` input history; `esc` or Stop cancels active work; `/` commands; `@` files, conversations, agents, automations, and boards (`@board`, `@board:<name>`, `@board:<name>#<id>`). When waiting for a free agent/model slot, a live queued indicator shows position in line and busy slots (on tab, sidebar, and composer) and can be cancelled or withdrawn immediately. |
 
 ### Question cards and approvals
 
@@ -341,7 +345,7 @@ order:
 | `Canvas` | Live interactive HTML playground shared with agents and room guests (`/canvas`; [canvas.md](canvas.md)). |
 | `Agent` | (Only for another machine's agent.) Editable purpose, model, reasoning, mode; delegates, skills, MCP servers, sources, schedules, routes, inline instruction editors (`MEMORY.md` read-only), and **Manage** links to Settings. |
 | `Running` | Conditional (shown while background commands run or `/code running`): port links, tail output, Stop. |
-| `Board` | Conditional (shown when a board exists or `/code board`): tasks by state, inline answers for blocked tasks, Take back / Reopen / Done / Remove, notes, add task, Clear ([boards.md](boards.md)). |
+| `Board` | Conditional (shown when a board exists, in owner-peer shared rooms, or `/code board`): tasks by state, inline answers for blocked tasks, Take back / Reopen / Done / Remove, **Mention in chat** (`@board` / `@board:<name>#<id>`), notes, add task, Clear ([boards.md](boards.md)). |
 
 ### File actions, editor, and remote downloads
 

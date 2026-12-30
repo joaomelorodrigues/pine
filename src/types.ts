@@ -4,9 +4,9 @@ import type { DesignTouch, SentDesignChip } from "./design.ts";
 import type { ChatParticipantMeta } from "./live-links.ts";
 import type { SentQuote } from "./quotes.ts";
 import type { SentReference } from "./references.ts";
-import type { MemoryUpdate } from "./memory-diff.ts";
+import type { InstructionScope, MemoryUpdate, ToolEditDiff } from "./memory-diff.ts";
 
-export type { MemoryUpdate };
+export type { InstructionScope, MemoryUpdate, ToolEditDiff };
 /** Where a handler's answer should go: an event on `topic` whose payload is `payload` plus `text`. */
 export interface ReplyTarget {
 	topic: string;
@@ -94,18 +94,35 @@ export interface AskedQuestion {
 
 export type CanvasTargetRef = { kind?: "local"; agent: string; session: string } | { kind: "remote"; shareId: string };
 
+export interface TaskArtifactMeta {
+	id: string;
+	name: string;
+	mediaType: string;
+	bytes: number;
+	sha256: string;
+	fromAgent?: string;
+	fromPeer?: string;
+	taskId?: string;
+	/** Host-only local path inside a receiving workspace inbox (NEVER sent to remote guests). */
+	localPath?: string;
+}
+
 export interface TaskMeta {
 	/**
 	 * For a task another agent handed on: the files its run gave back with give_files, as the copies
 	 * lie in the workspace of the agent that asked. Said with the answer, so that the asker finds them.
 	 */
 	handed?: string[];
+	/** Staged file artifacts published or delivered during this task turn. */
+	artifacts?: TaskArtifactMeta[];
 	quotes?: SentQuote[];
 	references?: SentReference[];
 	designChips?: SentDesignChip[];
 	designTouches?: DesignTouch[];
-	/** Persistent diff of `MEMORY.md` modified during this owner turn (never forwarded to guests/peers). */
+	/** Persistent diff of `MEMORY.md` modified during this owner turn (never forwarded to guests/peers; legacy single-file mirror). */
 	memoryUpdate?: MemoryUpdate;
+	/** Persistent diffs of all agent instruction `.md` files modified during this owner turn (never forwarded to guests/peers). */
+	instructionUpdates?: MemoryUpdate[];
 	/** Shared-room conversation whose Canvas this delegated room-agent turn operates on. */
 	canvasTarget?: CanvasTargetRef;
 	/**
@@ -137,6 +154,8 @@ export interface TaskMeta {
 	peerFrom?: string;
 	/** With `peerFrom`: the owner wrote it themselves in a direct chat on that peer, so it answers what is open here as a message of theirs does. */
 	peerDirect?: true;
+	/** Active WebRTC A2A v1.0 task context for `give_files` artifact emission. */
+	a2aContext?: { taskId: string; grantId: string; filesAllowed: boolean };
 	/** Isolated guest-agent turn started over a `Share agent` live reference (`~u`, zero tools, strict privacy wall). */
 	guestShare?: true;
 	/** Sender attribution for a guest room turn (`kind: "guest"` or `kind: "room"`). */
@@ -288,6 +307,8 @@ export interface TranscriptEntry {
 	ok?: boolean;
 	/** Pictures the tool returned, by the id the control API serves them under (GET /media/tool/<id>). */
 	images?: string[];
+	/** Compact diff summary derived from `edit` / `write` tool call arguments. */
+	diff?: ToolEditDiff;
 	ms?: number;
 	result?: string;
 }

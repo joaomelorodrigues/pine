@@ -50,3 +50,32 @@ export const Edited: Story = {
 export const Reverted: Story = {
 	args: { update: { ...sample, state: "reverted" } },
 };
+
+export const InstructionsFile: Story = {
+	args: {
+		update: {
+			...sample,
+			file: "AGENTS.md",
+			scope: "workspace",
+			diff: [
+				"- Always ask before running migrations locally.",
+				"+ Run local migrations automatically in dev worktrees; ask only for production.",
+			].join("\n"),
+			added: 1,
+			removed: 1,
+		},
+	},
+};
+
+export const SharedUserProfile: Story = {
+	args: {
+		update: {
+			...sample,
+			file: "USER.md",
+			scope: "shared",
+			diff: "+ **Timezone:** Europe/Berlin",
+			added: 1,
+			removed: 0,
+		},
+	},
+};

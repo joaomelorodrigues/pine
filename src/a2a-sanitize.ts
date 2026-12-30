@@ -4,6 +4,23 @@
 /** Pine A2A v1.0 extension URI advertising that an agent explicitly opted in to `a2a.bundle` cloning. */
 export const PINE_A2A_EXPORTABLE_EXTENSION_URI = "https://pmndre.dev/pine/a2a/exportable-bundle/v1" as const;
 
+/** Scoped Pine A2A v1.0 artifact URI scheme resolved only over authenticated PeerChannel `a2a.artifact_read`. */
+export const PINE_A2A_ARTIFACT_SCHEME = "pine-a2a://artifact/" as const;
+
+const A2A_ARTIFACT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+
+/**
+ * Parse a Pine A2A artifact URI (`pine-a2a://artifact/<id>`).
+ * Returns the validated artifact id, or undefined for any other scheme or malformed id.
+ */
+export function parseA2AArtifactUrl(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed.startsWith(PINE_A2A_ARTIFACT_SCHEME)) return undefined;
+	const id = trimmed.slice(PINE_A2A_ARTIFACT_SCHEME.length);
+	return A2A_ARTIFACT_ID_RE.test(id) ? id : undefined;
+}
+
 /**
  * Validate a URL coming from an untrusted remote A2A Artifact or AgentCard.
  * Returns a normalized URL string ONLY for `https:` or `http:` (never `javascript:`, `data:`, `vbscript:`, `file:`, or protocol-relative `//`).

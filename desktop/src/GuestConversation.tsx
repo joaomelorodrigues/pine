@@ -7,7 +7,6 @@ import {
 	BrainIcon,
 	CheckCheckIcon,
 	CheckIcon,
-	CpuIcon,
 	FilmIcon,
 	FolderIcon,
 	GitBranchIcon,
@@ -27,6 +26,7 @@ import {
 } from "lucide-react";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentAvatar } from "@/components/agent-avatar";
+import { ModelIcon } from "@/components/model-icon";
 import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport } from "@/components/chat-scroll";
 import { EventRow } from "@/components/event-row";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -691,7 +691,7 @@ function GuestDisabledComposer({ snapshot }: { snapshot: GuestShareSnapshot }) {
 							className="min-w-0 shrink text-muted-foreground disabled:opacity-65 @max-xs/footer:size-6 @max-xs/footer:px-0!"
 							aria-label={`Model: ${snapshot.model}`}
 						>
-							<CpuIcon data-icon="inline-start" />
+							<ModelIcon model={snapshot.model} data-icon="inline-start" />
 							<span className="min-w-0 truncate @max-xs/footer:hidden">{modelLabel}</span>
 						</Button>
 					) : null}
@@ -1191,7 +1191,7 @@ function GuestComposer({
 							className="min-w-0 shrink text-muted-foreground disabled:opacity-65 @max-xs/footer:size-6 @max-xs/footer:px-0!"
 							aria-label={`Model: ${snapshot.model}`}
 						>
-							<CpuIcon data-icon="inline-start" />
+							<ModelIcon model={snapshot.model} data-icon="inline-start" />
 							<span className="min-w-0 truncate @max-xs/footer:hidden">{modelLabel}</span>
 						</Button>
 					) : null}

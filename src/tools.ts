@@ -1244,7 +1244,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			defineTool({
 				name: "give_files",
 				label: "Give files",
-				description: `Give files of yours to the agent whose task you are doing: pictures, documents, data, anything that agent asked for or needs with your answer. Use it whenever another agent's task wants a file from you, and whenever your answer would otherwise name a path: the other agent cannot open your files, and you cannot write into its folders, so a path is of no use to it. It gets copies in its own workspace and is told where they are when your answer arrives; your own files stay as they are. At most ${HAND_FILES} files in one call, each up to ${HAND_BYTES / 1024 / 1024} MB. Only while you work on a task that another agent handed to you with delegate or ask_conversation: files for your owner or another conversation of your own are not given this way (your owner and your own conversations read your workspace), and to send files along with a task you hand on, use "files" of delegate or ask_conversation.`,
+				description: `Deliver files of yours as conversation artifacts, to a shared room / A2A task, or to the agent whose task you are doing: videos, pictures, documents, archives, or data. In a shared room or A2A task, remote participants can preview/download them and owner-peer agents receive copies in inbox/ (up to 256 MiB/file automatically and up to 2 GiB with owner approval). In a delegated task from another local agent (delegate or ask_conversation), the other agent gets copies in its own workspace and is told where they are when your answer arrives. In a direct conversation with your owner, the files are published as previewable/downloadable artifacts on this turn and in the conversation's Artifacts panel. Your own files stay as they are. At most ${HAND_FILES} files in one call; to send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`,
 				parameters: Type.Object({ files: Type.Array(Type.String(), { description: "The files, as paths, each one by itself (not a folder)" }) }),
 				execute: async (_id, p, signal) => {
 					const r = run();
@@ -1255,13 +1255,37 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						manager.collectPeerFiles(r.task.id, files);
 						return ok(`Given to peer ${peer.name}: ${files.length} file${files.length === 1 ? "" : "s"} (${files.map((f) => path.basename(f.from)).join(", ")}). They will be sent back with your answer.`);
 					}
+					if (r.task.meta.a2aContext) {
+						const staged = await manager.giveFilesToA2ATask(agent, live, r.task, p.files, signal);
+						return ok(
+							`Attached ${staged.length} file artifact${staged.length === 1 ? "" : "s"} to the A2A task (${staged.map((f) => `${f.name}, ${(f.bytes / (1024 * 1024)).toFixed(f.bytes >= 1024 * 1024 ? 1 : 2)} MiB`).join("; ")}). Mention each file by name in your answer.`,
+						);
+					}
+					const sharedRoom = manager.sharedRoomForTask(agent.id, r.task);
+					if (sharedRoom) {
+						const metas = await manager.giveFilesToSharedRoom(agent, live, r.task, sharedRoom, p.files, signal);
+						return ok(
+							`Shared ${metas.length} file${metas.length === 1 ? "" : "s"} in this room (${metas.map((f) => `${f.name}, ${(f.bytes / (1024 * 1024)).toFixed(f.bytes >= 1024 * 1024 ? 1 : 2)} MiB`).join("; ")}). Participants can preview/download them and owner-peer agents receive copies in inbox/. Mention each file by name in your answer.`,
+						);
+					}
 					const asker = r.task.kind === "delegate" || r.task.kind === "thread" ? (r.task.meta.chain ?? []).at(-1) : undefined;
 					const to = asker && asker !== agent.id ? cfg.agents[asker] : undefined;
-					if (!to) throw new Error(`there is nobody to give files to: this is not a task another agent handed to you. Your owner and your own conversations read the files in your workspace as they are; to send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`);
-					const given = await handFiles(to, p.files, signal);
-					r.task.meta.handed = [...(r.task.meta.handed ?? []), ...given.files];
-					manager.tasks.update(r.task.id, { meta: r.task.meta });
-					return ok(`Given to ${to.id}: ${given.files.length} file${given.files.length === 1 ? "" : "s"}, as copies in ${to.id}'s workspace (${given.files.map((f) => path.basename(f)).join(", ")}). ${to.id} is told where they are when your answer arrives: say in your answer what each file is, by its name.`);
+					if (to) {
+						const given = await handFiles(to, p.files, signal);
+						r.task.meta.handed = [...(r.task.meta.handed ?? []), ...given.files];
+						manager.tasks.update(r.task.id, { meta: r.task.meta });
+						if (manager.artifacts && live.stageFileForTransfer) {
+							try {
+								await manager.publishConversationArtifacts(agent, live, r.task, p.files, { localPaths: given.files, signal });
+							} catch {}
+						}
+						return ok(`Given to ${to.id}: ${given.files.length} file${given.files.length === 1 ? "" : "s"}, as copies in ${to.id}'s workspace (${given.files.map((f) => path.basename(f)).join(", ")}). ${to.id} is told where they are when your answer arrives: say in your answer what each file is, by its name.`);
+					}
+					if (r.task.meta.leaf || live.trust !== "owner" || !manager.artifacts) {
+						throw new Error(`there is nobody to give files to: this run cannot publish conversation artifacts. To send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`);
+					}
+					const { metas } = await manager.publishConversationArtifacts(agent, live, r.task, p.files, { signal });
+					return ok(`Published ${metas.length} file${metas.length === 1 ? "" : "s"} as conversation artifact${metas.length === 1 ? "" : "s"} (${metas.map((m) => m.name).join(", ")}). Your owner can preview and download them in this turn and in the Artifacts panel.`);
 				},
 			}),
 		);
@@ -4611,6 +4635,51 @@ ${found.description}`,
 			if (!item || !board || !boards.may(board, who)) throw new Error(`there is no #${id} on a board of yours. board_read shows what there is.`);
 			return { item, board };
 		};
+		/** When this owner-trusted run executes inside a locally-verified owner-peer shared room, local board calls route transparently to the host's SQLite room boards. */
+		const activeRemoteRoomShareId = (): string | undefined => {
+			if (live.trust !== "owner" || profile.leaf) return undefined;
+			const session = live.perm.startsWith(`${agent.id}:`) ? live.perm.slice(agent.id.length + 1) : live.key;
+			return manager.remoteBoardShareOf(agent.id, session, live.current?.task);
+		};
+		const remoteBoardLabel = (sid: string, name?: string) => manager.remoteShares?.roomBoardLabel(sid, name) ?? (name ? `room board "${name}"` : "the shared room board");
+		const shownRemote = (label: string, items: BoardItem[]) => {
+			const outside = items.find((x) => x.tainted || x.trust === "untrusted");
+			if (outside) live.taint(`a post on ${label} (${outside.tainted ?? "written by a run that an event from outside started"})`);
+		};
+		const remoteStateOf = (t: BoardItem, byId: Map<number, BoardItem>) => {
+			const waits = t.state === "open" ? t.after.filter((id) => byId.get(id)?.state !== "done") : [];
+			const base = t.state === "taken" ? `taken by ${t.holder ?? "a run"}` : waits.length ? `open, waits for ${waits.map((w) => `#${w}`).join(", ")}` : t.state;
+			return t.progress ? `${base} · ${formatProgress(t.progress)}` : base;
+		};
+		const remoteTaskLine = (t: BoardItem, byId: Map<number, BoardItem>, n = 200) =>
+			`#${t.id} [${remoteStateOf(t, byId)}] ${flat(t.text, n)}${t.result ? `\n    ${t.state === "blocked" ? "waits for an answer to" : t.state === "failed" ? "failed" : "result"}: ${flat(t.result, n)}` : ""}`;
+		const formatRemoteBoard = (label: string, items: BoardItem[], counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number }) => {
+			shownRemote(label, items);
+			const byId = new Map(items.map((x) => [x.id, x]));
+			const tasks = items.filter((x) => x.kind === "task");
+			const notes = items.filter((x) => x.kind === "note");
+			const keep = 30;
+			return [
+				`${label[0].toUpperCase()}${label.slice(1)}: ${tasks.length ? `${counts.open} open, ${counts.taken} taken, ${counts.done} done, ${counts.failed} failed, ${counts.blocked} blocked` : "no tasks"}; ${notes.length} note${notes.length === 1 ? "" : "s"}.`,
+				...(tasks.length ? ["Tasks:", ...tasks.slice(-80).map((t) => remoteTaskLine(t, byId))] : []),
+				...(notes.length ? [`Notes${notes.length > keep ? ` (the last ${keep} of ${notes.length})` : ""}:`, ...notes.slice(-keep).map((x) => noteLine(x))] : []),
+			].join("\n");
+		};
+		const formatRemoteItem = (label: string, item: BoardItem, about: BoardItem[]) => {
+			shownRemote(label, [item, ...about]);
+			const byId = new Map([[item.id, item]]);
+			const head =
+				item.kind === "task"
+					? `Task #${item.id} on ${label}, posted by ${item.by}: ${remoteStateOf(item, byId)}`
+					: `Note #${item.id} on ${label}, by ${item.by}${item.about ? `, about task #${item.about}` : ""}`;
+			return [
+				head,
+				item.text,
+				...(item.data ? [`Fields: ${JSON.stringify(item.data)}`] : []),
+				...(item.result ? [`${item.state === "blocked" ? "It waits for an answer to" : item.state === "failed" ? "Why it failed" : "Result"}:\n${item.result}`] : []),
+				...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : []),
+			].join("\n");
+		};
 		tools.push(
 			defineTool({
 				name: "boards",
@@ -4618,16 +4687,22 @@ ${found.description}`,
 				description: "List the boards you can use: the board of this conversation, which your sub-agents share, and boards with a name, with whom each is for and how many tasks are open, taken and done. A board holds tasks, each taken by one at a time, and notes for whoever works on the same job.",
 				parameters: Type.Object({}),
 				execute: async () => {
+					const lines: string[] = [];
+					const remoteSid = activeRemoteRoomShareId();
+					if (remoteSid) {
+						const { boards: remoteBoards } = await manager.remoteShares!.boardList(remoteSid, { agentId: agent.id });
+						for (const rb of remoteBoards) {
+							const c = rb.counts;
+							lines.push(`- ${rb.name || "(room board)"}: ${remoteBoardLabel(remoteSid, rb.name)}. ${c.open} open, ${c.taken} taken, ${c.done} done, ${c.failed} failed, ${c.blocked} blocked; ${c.notes} note${c.notes === 1 ? "" : "s"}`);
+						}
+					}
 					const all = boards.visible(who);
-					if (!all.length) return ok("There is no board yet. board_post makes the board of this conversation with the first note or task you post.");
-					return ok(
-						all
-							.map((b) => {
-								const c = boards.counts(b.id);
-								return `- ${b.name || "(no name)"}: ${boardLabel(b)}. ${c.open} open, ${c.taken} taken, ${c.done} done, ${c.failed} failed, ${c.blocked} blocked; ${c.notes} note${c.notes === 1 ? "" : "s"}`;
-							})
-							.join("\n"),
-					);
+					for (const b of all) {
+						const c = boards.counts(b.id);
+						lines.push(`- ${b.name || "(no name)"}: ${boardLabel(b)}. ${c.open} open, ${c.taken} taken, ${c.done} done, ${c.failed} failed, ${c.blocked} blocked; ${c.notes} note${c.notes === 1 ? "" : "s"}`);
+					}
+					if (!lines.length) return ok("There is no board yet. board_post makes the board of this conversation with the first note or task you post.");
+					return ok(lines.join("\n"));
 				},
 			}),
 			defineTool({
@@ -4639,14 +4714,38 @@ ${found.description}`,
 					id: Type.Optional(Type.Number({ description: "The number of one task or note, to read it in full" })),
 				}),
 				execute: async (_id, p) => {
+					const wanted = p.board === undefined || p.board === null || String(p.board).trim() === "" ? "" : boardName(p.board);
+					const remoteSid = activeRemoteRoomShareId();
 					if (p.id !== undefined) {
+						if (remoteSid) {
+							try {
+								const remote = await manager.remoteShares!.boardRead(remoteSid, {
+									agentId: agent.id,
+									...(wanted ? { board: wanted } : {}),
+									id: Number(p.id),
+								});
+								if (remote.item) return ok(formatRemoteItem(remoteBoardLabel(remoteSid, remote.boardName), remote.item, remote.about ?? []));
+							} catch (err) {
+								const local = boards.item(Number(p.id));
+								const localBoard = local ? boards.get(local.board) : undefined;
+								if (!local || !localBoard || !boards.may(localBoard, who)) throw err;
+							}
+						}
 						const { item, board } = itemOf(p.id);
 						const about = item.kind === "task" ? boards.items(board.id, { about: item.id }) : [];
 						shown(board, [item, ...about]);
 						const head = item.kind === "task" ? `Task #${item.id} on ${boardLabel(board)}, posted by ${item.by}: ${stateOf(item)}` : `Note #${item.id} on ${boardLabel(board)}, by ${item.by}${item.about ? `, about task #${item.about}` : ""}`;
 						return ok([head, item.text, ...(item.data ? [`Fields: ${JSON.stringify(item.data)}`] : []), ...(item.result ? [`${item.state === "blocked" ? "It waits for an answer to" : item.state === "failed" ? "Why it failed" : "Result"}:\n${item.result}`] : []), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : [])].join("\n"));
 					}
-					const board = boards.resolve(who, p.board === undefined || String(p.board).trim() === "" ? "" : boardName(p.board));
+					if (remoteSid) {
+						const remote = await manager.remoteShares!.boardRead(remoteSid, { agentId: agent.id, board: wanted });
+						if (remote.boardId !== undefined) {
+							if (!remote.items.length) return ok(`The ${remoteBoardLabel(remoteSid, remote.boardName)} is empty: nothing was posted yet.`);
+							return ok(formatRemoteBoard(remoteBoardLabel(remoteSid, remote.boardName), remote.items, remote.counts));
+						}
+						if (!wanted) return ok("The shared room board is empty: nothing was posted yet.");
+					}
+					const board = boards.resolve(who, wanted);
 					if (!board) return ok(p.board ? `There is no board "${p.board}" that you can use. The boards list says which there are. ${notThere()}` : "The board of this conversation is empty: nothing was posted yet.");
 					return ok(boardText(board));
 				},
@@ -4668,6 +4767,31 @@ ${found.description}`,
 					const wanted = p.board === undefined || String(p.board).trim() === "" ? "" : boardName(p.board);
 					const asked = p.scope === undefined || String(p.scope).trim() === "" ? undefined : scopeOfBoard(p.scope);
 					if (asked && asked !== "local" && !wanted) throw new Error(`a board for ${asked === "global" ? "all agents" : "all your conversations"} needs a name: give "board" too`);
+					const remoteSid = !asked || asked === "local" ? activeRemoteRoomShareId() : undefined;
+					if (remoteSid) {
+						let useRemote = !wanted || asked === "local";
+						if (!useRemote && wanted) {
+							const { boards: remoteBoards } = await manager.remoteShares!.boardList(remoteSid, { agentId: agent.id });
+							useRemote = remoteBoards.some((b) => b.name === wanted);
+						}
+						if (useRemote) {
+							const kind: "task" | "note" = p.type;
+							const { item, boardName: postedBoard, created } = await manager.remoteShares!.boardPost(remoteSid, {
+								agentId: agent.id,
+								board: wanted,
+								create: asked === "local",
+								kind,
+								text: String(p.text ?? ""),
+								after: p.after,
+								about: p.on,
+								tainted: live.tainted,
+							});
+							const label = remoteBoardLabel(remoteSid, postedBoard);
+							const madeRemote = created && postedBoard ? " The board is new and shared across this room." : "";
+							const said = kind === "task" ? `Posted task #${item.id} on ${label}${item.after.length ? `; it can be taken when ${item.after.map((a) => `#${a}`).join(", ")} ${item.after.length === 1 ? "is" : "are"} done` : ""}.` : `Posted note #${item.id} on ${label}.`;
+							return ok(`${said}${madeRemote}`);
+						}
+					}
 					const place = (scope: BoardScope): [BoardScope, string, string, string] => (scope === "local" ? ["local", who.conversation.agent, who.conversation.session, wanted] : [scope, agent.id, "", wanted]);
 					// With "scope" the board of exactly that place is meant, not a nearer one of the same name.
 					let board = asked && wanted ? boards.find(...place(asked)) : boards.resolve(who, wanted);
@@ -4704,6 +4828,35 @@ ${found.description}`,
 				}),
 				execute: async (_id, p) => {
 					const r = run();
+					const wanted = p.board === undefined || p.board === null || String(p.board).trim() === "" ? "" : boardName(p.board);
+					const remoteSid = activeRemoteRoomShareId();
+					if (remoteSid) {
+						try {
+							const res = await manager.remoteShares!.boardClaim(remoteSid, {
+								agentId: agent.id,
+								runKey: String(r.task.id),
+								...(wanted ? { board: wanted } : {}),
+								id: p.id === undefined ? undefined : Number(p.id),
+							});
+							if (res.item) {
+								const label = remoteBoardLabel(remoteSid, res.boardName);
+								const about = res.about ?? [];
+								shownRemote(label, [res.item, ...about]);
+								return ok([`You have task #${res.item.id} of ${label}, posted by ${res.item.by}:`, res.item.text, ...(res.item.data ? [`Fields: ${JSON.stringify(res.item.data)}`] : []), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : []), `When it is done, call board_done with id ${res.item.id} and the result.`].join("\n"));
+							}
+							if (!res.boardMissing || !wanted || !boards.resolve(who, wanted)) {
+								return ok(`Nothing taken: ${res.reason ?? "no task available"}.`);
+							}
+						} catch (err) {
+							if (p.id !== undefined) {
+								const local = boards.item(Number(p.id));
+								const localBoard = local ? boards.get(local.board) : undefined;
+								if (!local || !localBoard || !boards.may(localBoard, who)) throw err;
+							} else {
+								throw err;
+							}
+						}
+					}
 					const board = p.id !== undefined ? itemOf(p.id).board : boardOf(p.board);
 					const got = boards.claim(board, { id: p.id === undefined ? undefined : Number(p.id), holder: agent.id, run: r.task.id, cause: causeOf() });
 					if (typeof got === "string") return ok(`Nothing taken: ${got}.${news(board)}`);
@@ -4726,6 +4879,19 @@ ${found.description}`,
 				}),
 				execute: async (_id, p) => {
 					const r = run();
+					const remoteSid = activeRemoteRoomShareId();
+					const localHeld = boards.item(Number(p.id))?.run === r.task.id;
+					if (remoteSid && !localHeld) {
+						const progress = normalizeProgress({ current: p.current, total: p.total, unit: p.unit, label: p.label, etaSec: p.etaSec });
+						const { item } = await manager.remoteShares!.boardProgress(remoteSid, {
+							agentId: agent.id,
+							runKey: String(r.task.id),
+							id: Number(p.id),
+							progress,
+							tainted: live.tainted,
+						});
+						return ok(`Updated progress on task #${item.id}: ${formatProgress(item.progress!)}.`);
+					}
 					const { item, board } = itemOf(p.id);
 					const progress = normalizeProgress({ current: p.current, total: p.total, unit: p.unit, label: p.label, etaSec: p.etaSec });
 					const updated = boards.setProgress(item.id, progress, { run: r.task.id, tainted: live.tainted, untrusted: live.trust === "untrusted", cause: causeOf() });
@@ -4743,8 +4909,33 @@ ${found.description}`,
 				}),
 				execute: async (_id, p) => {
 					const r = run();
-					const { item, board } = itemOf(p.id);
 					const outcome = p.outcome ?? "done";
+					const remoteSid = activeRemoteRoomShareId();
+					const localHeld = boards.item(Number(p.id))?.run === r.task.id;
+					if (remoteSid && !localHeld) {
+						if (outcome === "open") {
+							const { item } = await manager.remoteShares!.boardDone(remoteSid, {
+								agentId: agent.id,
+								runKey: String(r.task.id),
+								id: Number(p.id),
+								outcome: "open",
+								tainted: live.tainted,
+							});
+							return ok(`Task #${item.id} is open again for somebody else.`);
+						}
+						const text = String(p.result ?? "").trim();
+						if (!text) throw new Error(outcome === "blocked" ? 'give the question in "result"' : outcome === "failed" ? 'say in "result" why it failed' : 'give the result in "result"');
+						const { item } = await manager.remoteShares!.boardDone(remoteSid, {
+							agentId: agent.id,
+							runKey: String(r.task.id),
+							id: Number(p.id),
+							outcome,
+							result: text,
+							tainted: live.tainted,
+						});
+						return ok(`Task #${item.id} is ${outcome}${outcome === "blocked" ? ": it waits for an answer, and is given out again when one comes. Stop working on it now" : ""}.`);
+					}
+					const { item, board } = itemOf(p.id);
 					if (outcome === "open") {
 						boards.reopen(item.id, { run: r.task.id, cause: causeOf() });
 						return ok(`Task #${item.id} is open again for somebody else.${news(board)}`);
@@ -4774,6 +4965,27 @@ ${found.description}`,
 					run();
 					// The one that was asked is whoever gave out the work, never another of its sub-agents.
 					if (profile.leaf) throw new Error(NOT_A_SUBAGENTS);
+					const remoteSid = activeRemoteRoomShareId();
+					if (remoteSid) {
+						try {
+							const res = await manager.remoteShares!.boardAnswer(remoteSid, {
+								agentId: agent.id,
+								id: Number(p.id),
+								text: String(p.text ?? ""),
+								all: p.all === true,
+								tainted: live.tainted,
+							});
+							const also = [
+								res.alsoOpened.length ? `${res.alsoOpened.length === 1 ? `Task #${res.alsoOpened[0]}, which asked too, is` : `Tasks ${res.alsoOpened.map((id) => `#${id}`).join(", ")}, which asked too, are`} open again with the same answer.` : "",
+								res.notedTasks.length ? `The ${res.notedTasks.length === 1 ? "1 other task that is" : `${res.notedTasks.length} other tasks that are`} not finished ${res.notedTasks.length === 1 ? "is" : "are"} shown it as well.` : "",
+							].filter(Boolean);
+							return ok(`Answered. Task #${res.item.id} is open again, and whoever takes it is shown the question and your answer.${also.length ? ` ${also.join(" ")}` : ""}`);
+						} catch (err) {
+							const local = boards.item(Number(p.id));
+							const localBoard = local ? boards.get(local.board) : undefined;
+							if (!local || !localBoard || !boards.may(localBoard, who) || local.state !== "blocked") throw err;
+						}
+					}
 					const { item, board } = itemOf(p.id);
 					if (item.kind !== "task") throw new Error(`#${item.id} is a note, not a task`);
 					if (item.state !== "blocked") throw new Error(`task #${item.id} is ${item.state}, it waits for no answer. board_read shows which tasks are blocked.`);
@@ -4814,6 +5026,36 @@ ${found.description}`,
 				}),
 				execute: async (_id, p, signal) => {
 					run();
+					const remoteSid = activeRemoteRoomShareId();
+					if (remoteSid) {
+						const wanted = p.board === undefined || p.board === null || String(p.board).trim() === "" ? "" : boardName(p.board);
+						if (p.id !== undefined) {
+							try {
+								const res = await manager.remoteShares!.boardRemove(remoteSid, {
+									agentId: agent.id,
+									...(wanted ? { board: wanted } : {}),
+									id: Number(p.id),
+								});
+								if (res.removed && res.item) {
+									const label = remoteBoardLabel(remoteSid, res.boardName);
+									return ok(`${res.item.kind === "task" ? "Task" : "Note"} #${res.item.id} is removed from ${label}${res.item.kind === "task" ? ", with the notes about it" : ""}.`);
+								}
+							} catch (err) {
+								const local = boards.item(Number(p.id));
+								const localBoard = local ? boards.get(local.board) : undefined;
+								if (!local || !localBoard || !boards.may(localBoard, who)) throw err;
+							}
+						} else {
+							const res = await manager.remoteShares!.boardRemove(remoteSid, { agentId: agent.id, board: wanted });
+							if (res.removed) {
+								const label = remoteBoardLabel(remoteSid, res.boardName);
+								const c = res.counts ?? { open: 0, taken: 0, done: 0, failed: 0, blocked: 0, notes: 0 };
+								const n = c.open + c.taken + c.done + c.failed + c.blocked;
+								return ok(`Removed ${label} (${n} task${n === 1 ? "" : "s"}, ${c.notes} note${c.notes === 1 ? "" : "s"}).`);
+							}
+							if (!wanted) throw new Error("this shared room has no default board: there is nothing to remove.");
+						}
+					}
 					const target =
 						p.id !== undefined
 							? itemOf(p.id)

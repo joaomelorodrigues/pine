@@ -21,6 +21,27 @@ before(async () => {
 			if (req.url === "/echo") return void res.writeHead(201, { "content-type": "application/json" }).end(body);
 			if (req.url === "/media/tool/pic") return void res.writeHead(200, { "content-type": "image/png" }).end("PNG");
 			if (req.url === "/media/tool/page") return void res.writeHead(200, { "content-type": "text/html" }).end("<script></script>");
+			if (req.url === "/artifacts/art_png_12345?inline=1") {
+				return void res.writeHead(200, { "content-type": "image/png", "content-disposition": 'inline; filename="hero.png"' }).end("PNG");
+			}
+			if (req.url === "/artifacts/art_pdf_12345") {
+				return void res.writeHead(200, { "content-type": "application/pdf", "content-disposition": 'attachment; filename="report.pdf"' }).end("%PDF");
+			}
+			if (req.url === "/artifacts/art_html_12345") {
+				return void res.writeHead(200, { "content-type": "text/html", "content-disposition": 'attachment; filename="evil.html"' }).end("<script>");
+			}
+			if (req.url === "/artifacts/art_svg_12345?inline=1") {
+				return void res.writeHead(200, { "content-type": "image/svg+xml" }).end("<svg/>");
+			}
+			if (req.url === "/shares/remote/sh1/artifacts/art_bin_12345") {
+				return void res.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": 'attachment; filename="bundle.gz"' }).end("GZ");
+			}
+			if (req.url === "/shares/remote/sh1/artifacts/art_png_12345?inline=1") {
+				return void res.writeHead(200, { "content-type": "image/png", "content-disposition": 'inline; filename="hero.png"' }).end("PNG");
+			}
+			if (req.url === "/peers/mbp2/artifacts/art_peer_12345") {
+				return void res.writeHead(200, { "content-type": "application/gzip", "content-disposition": 'attachment; filename="reel.gz"' }).end("GZP");
+			}
 			if (req.url === "/agents/main/image?path=clip.mp4&session=s1") {
 				const clip = Buffer.from("0123456789");
 				const range = req.headers.range;
@@ -213,4 +234,46 @@ test("downloadFromDaemon falls back to media/file endpoints on older daemons and
 	assert.equal(await text.response.text(), "hello legacy");
 
 	await assert.rejects(downloadFromDaemon(daemon, "/agents/legacy/view/download", { session: "s1", paths: ["a.txt", "b.txt"] }), /pine update/i);
+});
+
+test("mediaFromDaemon serves conversation artifact previews & safe attachments while blocking active MIME", async () => {
+	assert.ok(MEDIA.some((m) => m.test("/artifacts/art_png_12345")));
+	assert.ok(!MEDIA.some((m) => m.test("/artifacts/short")));
+	assert.ok(!MEDIA.some((m) => m.test("/artifacts/../../etc/passwd")));
+
+	const img = await mediaFromDaemon(daemon, "GET", "/artifacts/art_png_12345", "?inline=1");
+	assert.equal(img.status, 200);
+	assert.equal(img.headers.get("content-type"), "image/png");
+	assert.equal(img.headers.get("x-content-type-options"), "nosniff");
+	assert.equal(await img.text(), "PNG");
+
+	const pdf = await mediaFromDaemon(daemon, "GET", "/artifacts/art_pdf_12345", "");
+	assert.equal(pdf.status, 200);
+	assert.equal(pdf.headers.get("content-type"), "application/pdf");
+	assert.match(pdf.headers.get("content-disposition") ?? "", /^attachment;/);
+	assert.equal(pdf.headers.get("x-content-type-options"), "nosniff");
+	assert.equal(await pdf.text(), "%PDF");
+
+	// Active HTML/SVG MIME is rejected with 415 even on artifact routes.
+	assert.equal((await mediaFromDaemon(daemon, "GET", "/artifacts/art_html_12345", "")).status, 415);
+	assert.equal((await mediaFromDaemon(daemon, "GET", "/artifacts/art_svg_12345", "?inline=1")).status, 415);
+
+	// Remote shared-room artifact route follows the same safe preview & attachment rules.
+	assert.ok(MEDIA.some((m) => m.test("/shares/remote/sh1/artifacts/art_bin_12345")));
+	const remotePng = await mediaFromDaemon(daemon, "GET", "/shares/remote/sh1/artifacts/art_png_12345", "?inline=1");
+	assert.equal(remotePng.status, 200);
+	assert.equal(remotePng.headers.get("content-type"), "image/png");
+	const remoteBin = await mediaFromDaemon(daemon, "GET", "/shares/remote/sh1/artifacts/art_bin_12345", "");
+	assert.equal(remoteBin.status, 200);
+	assert.match(remoteBin.headers.get("content-disposition") ?? "", /^attachment;/);
+	assert.equal(remoteBin.headers.get("x-content-type-options"), "nosniff");
+	assert.equal(await remoteBin.text(), "GZ");
+
+	// Peer A2A artifact route follows the same safe attachment rules.
+	assert.ok(MEDIA.some((m) => m.test("/peers/mbp2/artifacts/art_peer_12345")));
+	const peerBin = await mediaFromDaemon(daemon, "GET", "/peers/mbp2/artifacts/art_peer_12345", "");
+	assert.equal(peerBin.status, 200);
+	assert.match(peerBin.headers.get("content-disposition") ?? "", /^attachment;/);
+	assert.equal(peerBin.headers.get("x-content-type-options"), "nosniff");
+	assert.equal(await peerBin.text(), "GZP");
 });

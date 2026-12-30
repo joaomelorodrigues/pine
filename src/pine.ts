@@ -15,6 +15,7 @@ import { MediaThumbs } from "./media-thumbs.ts";
 import { settleModel } from "./owner.ts";
 import { PeerManager } from "./peers.ts";
 import { PushService } from "./push.ts";
+import { ArtifactStore } from "./artifacts.ts";
 import { RemoteShareManager } from "./remote-shares.ts";
 import { ShareManager } from "./shares.ts";
 import type { CompleteOptions } from "./router.ts";
@@ -42,6 +43,7 @@ export interface Pine {
 	sources: SourceHost;
 	schedules: Scheduler;
 	peers: PeerManager;
+	artifacts: ArtifactStore;
 	push: PushService;
 	access?: DaemonAccess;
 	shares: ShareManager;
@@ -185,8 +187,10 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const approvals = new Approvals(bus, log.child("approvals"), cfg.security.approvalTimeoutMs);
 	const awake = new AwakeClock();
 	startup.defer(() => awake.stop());
-	const peers = new PeerManager({ cfg, bus, log: log.child("peers") });
+	const artifacts = new ArtifactStore({ dir: path.join(cfg.dataDir, "artifacts") });
+	const peers = new PeerManager({ cfg, bus, log: log.child("peers"), artifacts });
 	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents"), awake });
+	agents.artifacts = artifacts;
 	const push = new PushService({ cfg, bus, approvals, agents, log: log.child("push") });
 	startup.defer(() => agents.stop());
 	startup.defer(() => peers.stop());
@@ -235,12 +239,15 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		peerId: peers.identity.peerId,
 		redact: (text) => redactor.text(text),
 		log: log.child("a2a"),
+		artifacts,
 	});
+	agents.a2aHost = a2aHost;
 	startup.defer(() => a2aHost.stop());
 	const shares = new ShareManager({
 		dataDir: cfg.dataDir,
 		bus,
 		log: log.child("shares"),
+		artifacts,
 		provider: {
 			hasAgent: (agentId) => Boolean(cfg.agents[agentId]),
 			agentMeta: (agentId) => {
@@ -281,6 +288,11 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 				return (pic, width) => thumbs.variant(pic, width);
 			})(),
 			redact: (text) => redactor.text(text),
+			boards,
+			boardAct: (itemId, action, text) => {
+				agents.boardAct(itemId, action, text);
+			},
+			boardRemove: (id) => agents.boardRemove(id).removed,
 			roomHostAgents: (agentId, session) => agents.roomHostAgents(agentId, session),
 			roomContext: (agentId, session) => agents.roomContextForGuest(agentId, session),
 			roomImageRefs: (agentId, session, o) => agents.recentRoomImageRefs(agentId, session, o),
@@ -349,6 +361,22 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			canvasListCursors: (agentId, session) => agents.canvas.listCursors(agentId, session),
 			designSnapshot: (agentId, session) => agents.sharedDesignSnapshot(agentId, session),
 			a2a: a2aHost,
+			peerTrust: (peerId, agentId) => peers.ownerPeerTrust(peerId, agentId),
+			approveLargeArtifact: (o) =>
+				agents.approveLargeArtifactTransfer({
+					direction: "receive",
+					peerName: `${o.remoteAgent}@${o.peerName}`,
+					agentId: o.agent,
+					session: o.session,
+					files: o.files.map((f) => ({ filename: f.name, bytes: f.bytes })),
+					totalBytes: o.totalBytes,
+					reason: "large incoming room file transfer",
+					signal: o.signal,
+				}),
+			sessionLevel: (agentId, session) => {
+				const a = cfg.agents[agentId];
+				return a ? agents.sessionLevel(a, session) : undefined;
+			},
 		},
 	});
 	startup.defer(() => shares.stop());
@@ -388,6 +416,10 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 				}),
 			runLocalAgentInRoom: (o) => agents.runLocalAgentInRoom(o),
 			onLeft: (shareId) => void agents.cleanupRemoteShareSessions(shareId),
+			a2a: a2aHost,
+			peerTrust: (peerId, agentId) => peers.ownerPeerTrust(peerId, agentId),
+			approveLargeArtifact: (o) => agents.approveLargeArtifactTransfer(o),
+			materializeArtifactsForAgent: (o) => agents.materializeArtifactsForAgent(o),
 		},
 	});
 	startup.defer(() => remoteShares.stop());
@@ -432,6 +464,9 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		if (prunedShares.expiredInvites || prunedShares.orphanGrants) {
 			log.info(`pruned ${prunedShares.expiredInvites} expired share link(s) and ${prunedShares.orphanGrants} orphaned share grant(s)`);
 		}
+		const artifactWindow = Math.max(1, cfg.cleanup.receivedDays) * 86_400_000;
+		const prunedArtifacts = artifacts.prune({ maxAgeMs: artifactWindow }) + remoteShares.artifacts.prune({ maxAgeMs: artifactWindow });
+		if (prunedArtifacts) log.info(`pruned ${prunedArtifacts} expired conversation/room artifact(s)`);
 		const compacted = compact(db);
 		if (compacted) log.info("the database was compacted");
 		const said = [
@@ -468,7 +503,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		};
 		access = new DaemonAccess({ dataDir: cfg.dataDir, bus, push, log: log.child("access"), daemon: daemonLine });
 		agents.accessService = () => access!.service();
-		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, access, shares, remoteShares, log: log.child("http"), token, notices, vault, tidy: runTidy });
+		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, artifacts, push, access, shares, remoteShares, log: log.child("http"), token, notices, vault, tidy: runTidy });
 		await http.start();
 		const activePort = http.port || cfg.http.port;
 		peers.setControlTarget({ base: `http://${loopbackHost}:${activePort}`, token, home: cfg.home, version: pineVersion() });
@@ -493,7 +528,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const running = startup.move();
 	let stopped: Promise<void> | undefined;
 	return {
-		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, push, access, shares, remoteShares, notices, http, token, warnings, complete,
+		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, artifacts, push, access, shares, remoteShares, notices, http, token, warnings, complete,
 		stop: () => (stopped ??= running.disposeAsync()),
 	};
 }

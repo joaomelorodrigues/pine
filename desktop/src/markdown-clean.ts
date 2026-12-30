@@ -36,14 +36,23 @@ export const isMarkdownFile = (file: string): boolean => /\.(?:md|markdown|mdx)$
 const URI_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
 
+/** POSIX parent directory of a workspace-relative file path (`"a/b/c.md"` → `"a/b"`, `"README.md"` → `undefined`). */
+export function parentDirOf(file: string): string | undefined {
+	const cleaned = file.replace(/^\/+|\/+$/g, "");
+	const slash = cleaned.lastIndexOf("/");
+	return slash > 0 ? cleaned.slice(0, slash) : undefined;
+}
+
 /**
  * Validates and normalizes a workspace-relative local file link from Markdown.
+ * When `baseDir` is given (previewing a Markdown file inside a subfolder), relative paths and
+ * in-root `..` segments resolve against `baseDir` while still refusing any traversal above root.
  * Returns a clean POSIX-style relative path (without leading `./` or `#fragment`),
  * or `undefined` for URLs, URI schemes (`http:`, `file:`, `javascript:`, `data:`, `mailto:`,
- * Windows drives), absolute paths, backslashes, `..` traversal, query strings, control chars,
- * or synthetic share media paths.
+ * Windows drives), absolute paths, backslashes, escaping `..` traversal, query strings, control
+ * chars, or synthetic share media paths.
  */
-export function safeLocalFilePath(raw: string): string | undefined {
+export function safeLocalFilePath(raw: string, baseDir?: string): string | undefined {
 	if (!raw || raw.length > 1000) return undefined;
 	const trimmed = raw.trim();
 	if (!trimmed || trimmed.startsWith("#") || CONTROL_CHARS.test(trimmed)) return undefined;
@@ -60,11 +69,54 @@ export function safeLocalFilePath(raw: string): string | undefined {
 	if (decoded.startsWith("/") || decoded.endsWith("/") || decoded.includes("//") || decoded.includes("\\") || decoded.includes("?")) return undefined;
 	if (URI_SCHEME.test(decoded) || decoded === "~" || decoded.startsWith("~/")) return undefined;
 	const parts: string[] = [];
-	for (const seg of decoded.split("/")) {
+	if (baseDir) {
+		for (const seg of baseDir.split("/")) {
+			if (!seg || seg === ".") continue;
+			if (seg === "..") return undefined;
+			parts.push(seg);
+		}
+	}
+	const rawSegs = beforeHash.split("/");
+	const decodedSegs = decoded.split("/");
+	for (let i = 0; i < decodedSegs.length; i++) {
+		const seg = decodedSegs[i];
 		if (!seg || seg === ".") continue;
-		if (seg === "..") return undefined;
+		if (seg === "..") {
+			// Without baseDir (chat links), never allow `..`; with baseDir (file previews), only literal `..` may climb within root.
+			if (!baseDir || rawSegs[i] !== ".." || !parts.length) return undefined;
+			parts.pop();
+			continue;
+		}
 		parts.push(seg);
 	}
 	if (!parts.length || parts[0] === "__pine_share__") return undefined;
 	return parts.join("/");
+}
+
+/**
+ * Resolves a decoded local media path in Markdown relative to `baseDir` (the directory of a
+ * previewed Markdown file). Absolute and `~/` paths are returned unchanged for the daemon's own
+ * access checks; relative paths resolve against `baseDir` and return `undefined` if `..` escapes
+ * above the workspace root.
+ */
+export function resolveMarkdownMediaPath(file: string, baseDir?: string): string | undefined {
+	if (!file || CONTROL_CHARS.test(file)) return undefined;
+	if (!baseDir) return file;
+	if (file.startsWith("/") || file === "~" || file.startsWith("~/") || file.startsWith("\\") || URI_SCHEME.test(file)) return file;
+	const parts: string[] = [];
+	for (const seg of baseDir.split("/")) {
+		if (!seg || seg === ".") continue;
+		if (seg === "..") return undefined;
+		parts.push(seg);
+	}
+	for (const seg of file.split("/")) {
+		if (!seg || seg === ".") continue;
+		if (seg === "..") {
+			if (!parts.length) return undefined;
+			parts.pop();
+			continue;
+		}
+		parts.push(seg);
+	}
+	return parts.length ? parts.join("/") : undefined;
 }

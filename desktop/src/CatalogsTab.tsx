@@ -42,6 +42,7 @@ import {
 	type CatalogInstallResult,
 	type CatalogPluginEntry,
 	type CatalogView,
+	media,
 	type P2PCatalogEntry,
 	type P2PCatalogSnapshot,
 	type P2PCloneResult,
@@ -222,11 +223,7 @@ export function SharedAgentsSection({ onAsk, onClone, initialP2P }: SharedAgents
 									variant="default"
 									media={
 										<ParticipantHovercard profile={profile} side="right">
-											<button
-												type="button"
-												className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
-												aria-label={`Inspect ${entry.agentId}`}
-											>
+											<span className="inline-flex rounded-full">
 												<ParticipantAvatar
 													avatar={{ id: entry.agentId }}
 													name={entry.agentId}
@@ -234,18 +231,13 @@ export function SharedAgentsSection({ onAsk, onClone, initialP2P }: SharedAgents
 													online={entry.online}
 													showStatus
 												/>
-											</button>
+											</span>
 										</ParticipantHovercard>
 									}
 									title={
 										<>
 											<ParticipantHovercard profile={profile} side="right">
-												<button
-													type="button"
-													className="font-mono text-left hover:underline focus-visible:underline focus-visible:outline-none"
-												>
-													{entry.agentId}
-												</button>
+												<span className="font-mono text-left hover:underline">{entry.agentId}</span>
 											</ParticipantHovercard>
 											<Badge variant="outline" className="text-[11px] font-normal">
 												{entry.sourceKind === "peer" ? entry.sourceName : `Room · ${entry.sourceName}`}
@@ -371,7 +363,16 @@ export function P2PInvokePage({ entry, onBack }: { entry: P2PCatalogEntry; onBac
 				<Section title="Replies">
 					<div className="flex flex-col gap-2.5">
 						{tasks.map((task) => (
-							<A2ATaskCardView key={task.id} task={task} agentName={entry.agentId} />
+							<A2ATaskCardView
+								key={task.id}
+								task={task}
+								agentName={entry.agentId}
+								resolveArtifactUrl={(id, inline) =>
+									entry.sourceKind === "share"
+										? media.remoteShareArtifact(entry.sourceId, id, inline)
+										: media.peerArtifact(entry.sourceId, id, inline)
+								}
+							/>
 						))}
 					</div>
 				</Section>

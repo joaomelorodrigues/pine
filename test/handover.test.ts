@@ -139,12 +139,15 @@ test("files between agents: give_files is for a task another agent handed on, in
 	const offered = (req: any) => h.toolsOffered(req) as string[];
 	const filesOf = (req: any) => Boolean((req.body.tools ?? []).find((t: any) => (t.function?.name ?? t.name) === "delegate")?.function?.parameters?.properties?.files);
 
-	// In its own conversation an agent has nobody to give files to, and is told what to do instead.
+	// In its own owner conversation, give_files publishes the file as a conversation artifact (not into another agent's inbox).
 	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("give_files", { files: ["note.txt"] })] }]), ...owner });
-	assert.match(h.toolResults().at(-1)!, /there is nobody to give files to: this is not a task another agent handed to you\..*use "files" of delegate/);
+	assert.match(h.toolResults().at(-1)!, /^Published 1 file as conversation artifact \(note\.txt\)/);
 	const mine = h.mock.state.requests.at(-1);
 	assert.ok(offered(mine).includes("give_files") && filesOf(mine));
 	assert.deepEqual(inbox("books"), []);
+	const published = h.pine.artifacts.listConversation("main", "main");
+	assert.equal(published.length, 1);
+	assert.equal(published[0].name, "note.txt");
 
 	// A sub-agent is a copy of its conversation, not the one the task was handed to: it gives no files.
 	h.mock.state.scripts.sub = [{ tools: [call("give_files", { files: ["note.txt"] })] }, { text: "done" }];

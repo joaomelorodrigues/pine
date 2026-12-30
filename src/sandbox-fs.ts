@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fsSync from "node:fs";
 import * as fsp from "node:fs/promises";
 import path from "node:path";
 import { createEditToolDefinition, createReadToolDefinition, createWriteToolDefinition, defineTool } from "@earendil-works/pi-coding-agent";
@@ -281,6 +283,197 @@ export function sandboxExec(fs: SandboxFs, argv: string[], opts: { stdin?: strin
 		});
 		child.stdin.on("error", () => {});
 		child.stdin.end(opts.stdin ?? "");
+	});
+}
+
+/**
+ * Stream a command's stdout inside the agent's sandbox directly to `destPath` on disk (O(64 KiB) RAM),
+ * computing SHA-256 and sniffing the first 64 bytes on the fly. Enforces `maxBytes` hard cap.
+ */
+export function sandboxStreamOut(
+	sfs: SandboxFs,
+	argv: string[],
+	destPath: string,
+	opts: { maxBytes: number; signal?: AbortSignal; timeoutMs?: number },
+): Promise<{ code: number; bytes: number; sha256: string; head: Buffer; stderr: string; exceeded: boolean }> {
+	return new Promise((resolve, reject) => {
+		if (opts.signal?.aborted) {
+			return resolve({ code: 1, bytes: 0, sha256: "", head: Buffer.alloc(0), stderr: "aborted", exceeded: false });
+		}
+		const jail = sfs.prefix();
+		const argv0 = [...jail, bin(path.basename(argv[0])), ...argv.slice(1)];
+		const out = fsSync.createWriteStream(destPath, { mode: 0o600, flags: "wx" });
+		const child = spawn(argv0[0], argv0.slice(1), { cwd: sfs.cwd, env: sfs.env(), stdio: ["ignore", "pipe", "pipe"] });
+		const hash = crypto.createHash("sha256");
+		const headChunks: Buffer[] = [];
+		let headLen = 0;
+		let bytes = 0;
+		let exceeded = false;
+		let stderr = "";
+		let settled = false;
+		let childDone = false;
+		let childCode = 1;
+		let streamDone = false;
+		let writeErr: Error | undefined;
+
+		const cleanup = () => {
+			clearTimeout(timer);
+			opts.signal?.removeEventListener("abort", stop);
+		};
+		const unlinkQuiet = () => {
+			try {
+				fsSync.unlinkSync(destPath);
+			} catch {}
+		};
+		const maybeFinish = () => {
+			if (settled || !childDone || !streamDone) return;
+			settled = true;
+			cleanup();
+			if (writeErr) {
+				unlinkQuiet();
+				reject(writeErr);
+				return;
+			}
+			if (exceeded || childCode !== 0 || opts.signal?.aborted) {
+				unlinkQuiet();
+			}
+			resolve({
+				code: childCode,
+				bytes,
+				sha256: hash.digest("hex"),
+				head: Buffer.concat(headChunks).subarray(0, 64),
+				stderr,
+				exceeded,
+			});
+		};
+		const stop = () => {
+			try {
+				child.kill("SIGKILL");
+			} catch {}
+			out.destroy();
+		};
+		const timer = setTimeout(stop, opts.timeoutMs ?? 5 * 60_000);
+		opts.signal?.addEventListener("abort", stop, { once: true });
+
+		out.on("error", (err) => {
+			writeErr = err;
+			try {
+				child.kill("SIGKILL");
+			} catch {}
+			streamDone = true;
+			maybeFinish();
+		});
+		out.on("close", () => {
+			streamDone = true;
+			maybeFinish();
+		});
+
+		child.stdout.on("data", (d: Buffer) => {
+			if (exceeded || writeErr) return;
+			if (bytes + d.length > opts.maxBytes) {
+				exceeded = true;
+				try {
+					child.kill("SIGKILL");
+				} catch {}
+				out.destroy();
+				return;
+			}
+			bytes += d.length;
+			hash.update(d);
+			if (headLen < 64) {
+				const slice = d.subarray(0, 64 - headLen);
+				headChunks.push(slice);
+				headLen += slice.length;
+			}
+			if (!out.write(d)) {
+				child.stdout.pause();
+				out.once("drain", () => {
+					if (!exceeded && !writeErr) child.stdout.resume();
+				});
+			}
+		});
+		child.stdout.on("end", () => {
+			if (!exceeded && !writeErr) out.end();
+		});
+		child.stderr.setEncoding("utf8").on("data", (s: string) => {
+			if (stderr.length < 4000) stderr += s.slice(0, 4000 - stderr.length);
+		});
+		child.on("error", (err) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			out.destroy();
+			unlinkQuiet();
+			reject(err);
+		});
+		child.once("close", (code) => {
+			childDone = true;
+			childCode = code ?? 1;
+			if (exceeded || writeErr) out.destroy();
+			else if (!out.writableEnded) out.end();
+			maybeFinish();
+		});
+	});
+}
+
+/**
+ * Stream a file on disk into a sandboxed command's stdin (O(64 KiB) RAM) so large artifacts can be
+ * placed inside a receiver's restricted sandbox without buffering the entire file in memory.
+ */
+export function sandboxStreamIn(
+	sfs: SandboxFs,
+	argv: string[],
+	srcPath: string,
+	opts: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<{ code: number; stderr: string }> {
+	return new Promise((resolve, reject) => {
+		if (opts.signal?.aborted) return resolve({ code: 1, stderr: "aborted" });
+		const jail = sfs.prefix();
+		const argv0 = [...jail, bin(path.basename(argv[0])), ...argv.slice(1)];
+		const child = spawn(argv0[0], argv0.slice(1), { cwd: sfs.cwd, env: sfs.env(), stdio: ["pipe", "ignore", "pipe"] });
+		const src = fsSync.createReadStream(srcPath);
+		let stderr = "";
+		let settled = false;
+		const stop = () => {
+			src.destroy();
+			try {
+				child.kill("SIGKILL");
+			} catch {}
+		};
+		const timer = setTimeout(stop, opts.timeoutMs ?? 5 * 60_000);
+		opts.signal?.addEventListener("abort", stop, { once: true });
+		const cleanup = () => {
+			clearTimeout(timer);
+			opts.signal?.removeEventListener("abort", stop);
+		};
+		child.stderr.setEncoding("utf8").on("data", (s: string) => {
+			if (stderr.length < 4000) stderr += s.slice(0, 4000 - stderr.length);
+		});
+		child.stdin.on("error", () => {});
+		src.on("error", (err) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			try {
+				child.kill("SIGKILL");
+			} catch {}
+			reject(err);
+		});
+		child.on("error", (err) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			src.destroy();
+			reject(err);
+		});
+		child.once("close", (code) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			src.destroy();
+			resolve({ code: code ?? 1, stderr });
+		});
+		src.pipe(child.stdin);
 	});
 }
 

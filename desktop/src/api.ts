@@ -12,7 +12,7 @@ import type { PinnedMessage } from "../../src/pins.ts";
 import type { Reaction } from "../../src/reactions.ts";
 import type { CanvasDoc, CanvasHtmlEdit, CanvasSessionState, CanvasStateOp, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
-import type { MemoryUpdate } from "../../src/memory-diff.ts";
+import { type InstructionScope, instructionUpdateKey, type MemoryUpdate, normalizeInstructionUpdates, type ToolEditDiff } from "../../src/memory-diff.ts";
 import type {
 	ReleaseTimeline,
 	TimelineAge,
@@ -23,8 +23,11 @@ import type {
 	TimelineSeries,
 } from "../../src/releases.ts";
 
+export { instructionUpdateKey, normalizeInstructionUpdates };
 export type {
+	InstructionScope,
 	MemoryUpdate,
+	ToolEditDiff,
 	ReleaseTimeline,
 	TimelineAge,
 	TimelineMilestone,
@@ -209,6 +212,18 @@ export interface CompactionMeta {
 	tokensAfter?: number;
 }
 
+export interface ConversationArtifactMeta {
+	id: string;
+	name: string;
+	mediaType: string;
+	bytes: number;
+	sha256: string;
+	fromAgent?: string;
+	fromPeer?: string;
+	taskId?: string;
+	localPath?: string;
+}
+
 export interface Task {
 	id: number;
 	agent: string;
@@ -224,7 +239,7 @@ export interface Task {
 	parent?: number;
 	depth: number;
 	reply?: unknown;
-	meta: { images?: unknown[]; shareMedia?: string[]; toolImages?: string[]; label?: string; noticeMeta?: string[]; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; tainted?: string; answers?: number; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; memoryUpdate?: MemoryUpdate; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
+	meta: { images?: unknown[]; shareMedia?: string[]; toolImages?: string[]; artifacts?: ConversationArtifactMeta[]; label?: string; noticeMeta?: string[]; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; tainted?: string; answers?: number; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; memoryUpdate?: MemoryUpdate; instructionUpdates?: MemoryUpdate[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
 }
 
 export interface TranscriptEntry {
@@ -234,6 +249,7 @@ export interface TranscriptEntry {
 	subject?: string;
 	ok?: boolean;
 	images?: string[];
+	diff?: ToolEditDiff;
 	ms?: number;
 	result?: string;
 }
@@ -1827,11 +1843,23 @@ export const api = {
 	diff: (agent: string, session: string, file: string, range?: "base", folder?: string) => get<{ diff: string; truncated: boolean }>(`${a(agent)}/view/diff${v(session, folder)}&path=${e(file)}${range ? `&range=${range}` : ""}`),
 	/** pine's home, read-only, for the file browser: a file that holds a secret is marked `secret` and comes without its text. */
 	homeTree: (dir: string) => get<{ entries: Array<{ name: string; dir: boolean; size: number; secret?: true }>; more: boolean }>(`/home/tree?path=${e(dir)}`),
-	homeFile: (file: string) => get<{ text?: string; size: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" }>(`/home/file?path=${e(file)}&max=2000000`),
+	homeFile: (file: string) => get<{ text?: string; size: number; mtime?: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" }>(`/home/file?path=${e(file)}&max=2000000`),
+	/** Raw bytes of a single file in pine's home (for inline previews like PDFs). */
+	homeFileBytes: async (file: string) => {
+		const res = await post<{ mime?: string; base64?: string }>("/home/download", { path: file });
+		if (typeof res?.base64 !== "string") throw new Error("Could not read file bytes.");
+		return bytesOf(res.base64);
+	},
 	/** Saves a file of pine's home that is the owner's to change by hand; pine refuses the others. */
 	homeWrite: (file: string, text: string) => post<{ size: number }>("/home/write", { path: file, text }),
 	tree: (agent: string, session: string, dir: string, folder?: string) => get<{ entries: Array<{ name: string; dir: boolean; size: number }>; more: boolean }>(`${a(agent)}/view/tree${v(session, folder)}&path=${e(dir)}`),
-	file: (agent: string, session: string, file: string, folder?: string) => get<{ text?: string; size: number; binary: boolean; truncated: boolean }>(`${a(agent)}/view/file${v(session, folder)}&path=${e(file)}&max=2000000`),
+	file: (agent: string, session: string, file: string, folder?: string) => get<{ text?: string; size: number; mtime?: number; binary: boolean; truncated: boolean }>(`${a(agent)}/view/file${v(session, folder)}&path=${e(file)}&max=2000000`),
+	/** Raw bytes of a single file in a conversation's folder (for inline previews like PDFs). */
+	fileBytes: async (agent: string, session: string, file: string, folder?: string) => {
+		const res = await post<{ mime?: string; base64?: string }>(`${a(agent)}/view/download`, { session, folder, paths: [file] });
+		if (typeof res?.base64 !== "string") throw new Error("Could not read file bytes.");
+		return bytesOf(res.base64);
+	},
 	writeFile: (agent: string, session: string, file: string, text: string, folder?: string) => post<{ size: number }>(`${a(agent)}/view/write`, { session, folder, path: file, text }),
 	find: (agent: string, session: string, q: string, folder?: string) => get<{ files: string[] }>(`${a(agent)}/view/find${v(session, folder)}&q=${e(q)}`),
 	/** Files whose text holds `q`, ignoring case, each with its first line that does. */
@@ -1986,8 +2014,14 @@ export const api = {
 	exportAgent: (agent: string, body: AgentExportOptions & { outDir: string }) =>
 		post<{ agentId: string; outDir: string; skills: string[]; mcpServers: string[]; automations: AgentImportAutomations; requiredEnv: string[] }>(`${a(agent)}/export`, { format: "dir", ...body }),
 	updateAgent: (agent: string, change: Record<string, unknown>) => post<{ lines: string[]; warnings: string[] }>(`${a(agent)}/update`, change),
-	updateMemory: (agent: string, task: number, action: "edit" | "revert" | "restore", text?: string) =>
-		post<{ memoryUpdate: MemoryUpdate }>(`${a(agent)}/memory/update`, text !== undefined ? { task, action, text } : { task, action }),
+	updateMemory: (agent: string, task: number, action: "edit" | "revert" | "restore", text?: string, file?: string, scope?: InstructionScope) =>
+		post<{ memoryUpdate: MemoryUpdate; instructionUpdates?: MemoryUpdate[] }>(`${a(agent)}/memory/update`, {
+			task,
+			action,
+			...(text !== undefined ? { text } : {}),
+			...(file ? { file } : {}),
+			...(scope ? { scope } : {}),
+		}),
 	setSubscriptionsPaused: (agent: string, paused: boolean) => post<{ subscriptions: number; schedules?: number; subscriptionsPaused: boolean }>(`${a(agent)}/subscriptions`, { paused }),
 	// Another id for an agent: its own address, with the agent's name once more ("rename" is a conversation's).
 	renameAgent: (agent: string, to: string) => post<{ id: string; routes: string[]; addresses: string[]; problem?: string }>(`${a(agent)}/id`, { agent, to }),
@@ -2118,6 +2152,64 @@ export const api = {
 	remoteShareCanvasSend: (shareId: string, body: { id: string; text?: string; data?: unknown; target?: string }) =>
 		post<{ ok: boolean; taskId: number; ts: number }>("/shares/remote/canvas/send", { shareId, ...body }),
 	remoteShareDesign: (id: string) => get<{ snapshot: SharedDesignSnapshot | null; cursors: SurfaceCursor[] }>(`/shares/remote/${e(id)}/design`),
+	remoteShareBoards: (id: string) =>
+		get<{
+			boards: Array<{
+				id: number;
+				name: string;
+				counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+			}>;
+		}>(`/shares/remote/${e(id)}/boards`),
+	remoteShareBoardRead: (id: string, opts?: { board?: string; id?: number }) => {
+		const params = new URLSearchParams();
+		if (opts?.board !== undefined) params.set("board", opts.board);
+		if (opts?.id !== undefined) params.set("id", String(opts.id));
+		const qs = params.toString();
+		return get<{
+			boardId?: number;
+			boardName?: string;
+			counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+			items: Array<{
+				id: number;
+				board: number;
+				kind: "task" | "note";
+				text: string;
+				data?: Record<string, unknown>;
+				state?: "open" | "taken" | "done" | "failed" | "blocked" | "";
+				by: string;
+				trust?: "owner" | "untrusted";
+				tainted?: string;
+				holder?: string;
+				run?: number;
+				result?: string;
+				after?: number[];
+				about?: number;
+				progress?: BoardProgress;
+				created?: number;
+				updated?: number;
+			}>;
+		}>(`/shares/remote/${e(id)}/boards/read${qs ? `?${qs}` : ""}`);
+	},
+	remoteShareBoardPost: (
+		shareId: string,
+		body: { board?: string; create?: boolean; kind?: "task" | "note"; text: string },
+	) =>
+		post<{
+			boardId: number;
+			boardName: string;
+			counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+		}>("/shares/remote/boards/post", { shareId, ...body }),
+	remoteShareBoardAct: (
+		shareId: string,
+		body: { id: number; action: "reopen" | "answer" | "done" | "remove"; text?: string },
+	) => post<{ ok: boolean }>("/shares/remote/boards/act", { shareId, ...body }),
+	remoteShareBoardRemove: (shareId: string, body: { board?: string; id?: number }) =>
+		post<{
+			removed: boolean;
+			boardId?: number;
+			boardName?: string;
+			counts?: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+		}>("/shares/remote/boards/remove", { shareId, ...body }),
 	remoteShareLeave: (id: string) => post<{ ok: boolean }>("/shares/remote/leave", { id }),
 	remoteShareProfile: (displayName: string) => post<{ displayName: string }>("/shares/remote/profile", { displayName }),
 	remoteShareA2ACards: (id: string, agent?: string) =>
@@ -2319,6 +2411,8 @@ export interface RemoteShareSummary {
 	lastSeenAt: number;
 	online: boolean;
 	revoked?: boolean;
+	/** True when this room is verified locally and on host as an owner-peer-only room. */
+	ownerRoom?: boolean;
 	snapshot?: GuestShareSnapshot;
 }
 
@@ -2399,6 +2493,14 @@ export const media = {
 		`${MEDIA_BASE}${a(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}${v ? `&v=${v}` : ""}`,
 	/** An allowlisted image fetched over P2P from a remote live share. */
 	remoteShare: (id: string, ref: string) => `${MEDIA_BASE}/shares/remote/${e(id)}/media?ref=${e(ref)}`,
+	/** A staged conversation file artifact (`GET /artifacts/:id`). */
+	artifact: (id: string, inline = false) => `${MEDIA_BASE}/artifacts/${e(id)}${inline ? "?inline=1" : ""}`,
+	/** A room file artifact pulled over P2P from a remote live share (`GET /shares/remote/:id/artifacts/:artifactId`). */
+	remoteShareArtifact: (shareId: string, artifactId: string, inline = false) =>
+		`${MEDIA_BASE}/shares/remote/${e(shareId)}/artifacts/${e(artifactId)}${inline ? "?inline=1" : ""}`,
+	/** An A2A file artifact pulled over P2P from a paired peer (`GET /peers/:name/artifacts/:artifactId`). */
+	peerArtifact: (peerName: string, artifactId: string, inline = false) =>
+		`${MEDIA_BASE}/peers/${e(peerName)}/artifacts/${e(artifactId)}${inline ? "?inline=1" : ""}`,
 };
 
 export { MEDIA_THUMB_WIDTHS, type MediaThumbWidth };

@@ -106,6 +106,7 @@ export function transcriptItems(
 						ms: entry.ms,
 						...(result ? { output: result } : {}),
 						...(entry.images?.length ? { images: entry.images } : {}),
+						...(entry.diff ? { diff: entry.diff } : {}),
 						depth: 0,
 					});
 				} else if (entry.kind === "text" && entry.text?.trim()) {

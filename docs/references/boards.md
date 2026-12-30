@@ -48,6 +48,33 @@ A `taken` task can carry optional in-place numeric progress: `{ current, total?,
   - **Structured stdout/stderr line**: `PINE_PROGRESS {"current":42,"total":100,"unit":"frames","label":"Rendering","etaSec":18}` (or `PINE_PROGRESS clear`).
 - **Surfaces**: Desktop Board tab, Overview view (numeric-only in views, full detail in the side panel), TUI `/board`, and Mobile Live Activities / Live Updates (iOS receives only phase `"board"` + integer `step`/`total`, never free text).
 
+## Distributed room boards
+
+An owner-peer-only shared `chat` room (`ownerRoom: true`; [peers.md](peers.md#owner-peer-shared-rooms-and-reverse-a2a)) synchronizes `0..N` `scope: "local"` boards hosted in the room owner's SQLite database: the unnamed default room board (`@board`) plus any named room boards (`@board:<name>`). Host `agent`, `global`, and other-session boards stay strictly isolated from the room.
+
+- **Transparent `pine_board` routing**: Non-leaf `trust: "owner"` turns running on a paired guest peer inside the room call the standard `pine_board` actions (`boards`, `board_read`, `board_post`, `board_claim`, `board_progress`, `board_done`, `board_answer`, `board_remove`) as usual. Pine routes local room board calls over WebRTC `PeerChannel` to the host following `local` (room `0..N`) -> `agent` -> `global` precedence. Pass `scope: "local"` to `board_post` to create a new named board in the room; cross-board `after`/`on` references are rejected.
+- **Automatic lease release**: Remote claims (`taken`) are bound to the caller's `runKey` and release automatically when the remote run finishes (`share.board_release`), after a 5-minute disconnect grace period, or immediately on grant revocation, room stop, or room downgrade (`ownerRoom: false` when an external `chat` guest joins).
+- **Rate limit & redaction**: `share.board_*` calls are capped at 120 calls/min per grant and redacted on the host before crossing P2P.
+
+| RPC / Event | Behaviour |
+|---|---|
+| `share.board_list` | Lists the `0..N` local boards owned by the shared room with item counts. |
+| `share.board_read` | Reads a room board (by optional `board` name) or a single item by `id` (with notes `about` it). |
+| `share.board_mutate` | Host-authoritative writes and leases (`op`: `post`, `claim`, `progress`, `done`, `answer`, `act`, `remove`). Creating a new named room board requires `create: true`. |
+| `share.board_release` | Releases all room-board claims held by a remote `runKey` when its run ends. |
+| `share.board` | Live push event notifying connected owner peers when a room board changes, keeping the CodePanel **Board** tab and composer autocomplete in sync. |
+
+## Mentioning boards
+
+Type `@` in any local composer or connected owner-peer shared room composer to reference a board or specific item inline (and click **Mention in chat** on any task in the Board tab to insert its token). Typing `#` drills into items (`@board#`, `@renders#`, `@board:renders#12`, `@#`) without interfering with `@file#L10` line anchors.
+
+| Mention token | Target |
+|---|---|
+| `@board` | The conversation's (or shared room's) unnamed default board. |
+| `@board:<name>` | Named board `<name>` (local room board, `agent`, or `global`). |
+| `@board#<id>` | Item `#<id>` on the unnamed default board. |
+| `@board:<name>#<id>` | Item `#<id>` on named board `<name>`. |
+
 ## Sub-agent pools
 
 `subagent` runs up to `subagents.maxParallel` sub-agents concurrently (default `limits.maxSubagents`: `4`). A call runs as a **pool** on a board when `profile.board` is enabled and any of these hold: `pool: true`, `tasks.length > maxParallel`, active swarm, or any of `note`, `check`, `verify`, `stages`, or `ids` is passed ([agents.md](agents.md)). `wait: false` is disallowed in pools.
@@ -141,5 +168,10 @@ Authenticated with the owner token ([api.md](api.md)); posts are recorded with `
 | `POST /boards/<id>/post` | `{ text, kind?, after?, on? }` | Posts a task or note on board `<id>`. |
 | `POST /boards/items/<n>` | `{ action, text?, progress? }` | `action`: `reopen`, `answer` (`text`), `done` (`text`), `remove` (cancels any pool sub-agent on it), or `progress` (`progress` object or top-level `current`/`total`/`unit`/`label`/`etaSec`, `null` to clear). |
 | `POST /boards/<id>/remove` | — | Removes board `<id>` and cancels active pool sub-agents. |
+| `GET /shares/remote/<id>/boards` | — | Lists the `0..N` local boards of a connected owner-peer shared room (refused unless `ownerRoom: true`). |
+| `GET /shares/remote/<id>/boards/read` | `?board=&id=` | Reads a room board or single item from a connected owner-peer shared room. |
+| `POST /shares/remote/boards/post` | `{ shareId, board?, create?, kind?, text }` | Posts a task or note on a connected owner-peer room board (`create: true` for a new named board). |
+| `POST /shares/remote/boards/act` | `{ shareId, id, action, text? }` | Runs `reopen`, `answer`, `done`, or `remove` on a remote room board item. |
+| `POST /shares/remote/boards/remove` | `{ shareId, board?, id? }` | Removes a remote room board or one item. |
 | `GET /agents/<id>/swarm` | `?session=` | Returns current swarm state for the conversation. |
 | `POST /agents/<id>/swarm` | `{ session?, objective }` or `{ session?, action }` | Starts a swarm (`objective`) or runs `action`: `pause`, `resume`, or `clear`. |

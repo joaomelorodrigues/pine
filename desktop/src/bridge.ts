@@ -1,4 +1,5 @@
 // What the page has of the world outside itself: the bridge the preload script exposes.
+import type { ConversationArtifactMeta } from "./api.ts";
 import type { ChatParticipantMeta, RoomAgentInfo, ShareAgentWorkingState, SharePresenceEvent, ShareRole, ShareSeenState } from "../../src/live-links.ts";
 import type { CanvasDoc, CanvasSessionState, CanvasStateOp, CanvasUpdateEvent, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import type { Bridge } from "../electron/preload.ts";
@@ -122,6 +123,7 @@ export interface GuestShareTurn {
 	entries: GuestShareEntry[];
 	answer?: string;
 	answerImages?: string[];
+	artifacts?: ConversationArtifactMeta[];
 	error?: string;
 	participant?: ChatParticipantMeta;
 	responder?: ChatParticipantMeta;
@@ -158,6 +160,7 @@ export interface GuestShareStreamEvent {
 	result?: string;
 	images?: string[];
 	answerImages?: string[];
+	artifacts?: ConversationArtifactMeta[];
 	error?: string;
 	participant?: ChatParticipantMeta;
 	responder?: ChatParticipantMeta;
@@ -183,6 +186,11 @@ export interface GuestShareSnapshot {
 	workingAgents?: ShareAgentWorkingState[];
 	canvas?: CanvasSessionState;
 	hasDesign?: boolean;
+	boards?: Array<{
+		id: number;
+		name: string;
+		counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+	}>;
 	cursors?: SurfaceCursor[];
 }
 

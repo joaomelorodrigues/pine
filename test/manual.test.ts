@@ -101,6 +101,12 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["mute disable agent notifications", /^(configuration|setup|desktop|tui)($|#)/],
 		["pair another pine p2p invite link", /^peers($|#)/],
 		["delegate remote agent ssh bonjour peer", /^peers($|#)/],
+		["owner peer shared room trust downgrade viewer chat", /^peers#owner-peer-shared-rooms-and-reverse-a2a/],
+		["reverse a2a mention chaining paired machines", /^peers#owner-peer-shared-rooms-and-reverse-a2a/],
+		["distributed room board shared room transparent routing", /^boards#distributed-room-boards/],
+		["remote board lease release disconnect grace", /^boards#distributed-room-boards/],
+		["share.board_mutate", /^boards#distributed-room-boards\/share-board-mutate$/],
+		["mention board item composer @board", /^boards#mentioning-boards/],
 	];
 	const missed = landmarks.filter(([q, want]) => !top(q).some((id) => want.test(id))).map(([q]) => `${q} → ${top(q).join(", ")}`);
 	assert.deepEqual(missed, []);

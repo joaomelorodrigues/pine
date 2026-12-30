@@ -95,5 +95,6 @@ export default defineConfig({
 	// The views' module (src/view-kit.ts) too: the frame gives it to the view it runs.
 	server: { fs: { allow: [import.meta.dirname, path.resolve(import.meta.dirname, "../src/tui/levels.ts"), path.resolve(import.meta.dirname, "../src/view-kit.ts"), path.resolve(import.meta.dirname, "../src/design.ts"), path.resolve(import.meta.dirname, "../src/canvas.ts"), path.resolve(import.meta.dirname, "../src/quotes.ts"), path.resolve(import.meta.dirname, "../src/skill-suggest.ts"), path.resolve(import.meta.dirname, "../src/notifications.ts"), path.resolve(import.meta.dirname, "../src/a2a-sanitize.ts"), path.resolve(import.meta.dirname, "../src/live-links.ts")] } },
 	// PINE_DESKTOP_DEBUG=1: a build that can be read, for an error that only says where it is in the bundle.
+	worker: { format: "es" },
 	build: { outDir: "dist", emptyOutDir: true, target: "chrome140", chunkSizeWarningLimit: 4000, minify: !process.env.PINE_DESKTOP_DEBUG, cssMinify: process.env.PINE_DESKTOP_DEBUG ? false : "esbuild" },
 });

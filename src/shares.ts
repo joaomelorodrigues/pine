@@ -14,16 +14,39 @@ import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import {
+	DEFAULT_A2A_ARTIFACT_GUEST_READ_RATE,
+	DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE,
+	extractA2AFileParts,
+	pullArtifactFromChannel,
+	readArtifactChunk,
+} from "./a2a-artifacts.ts";
+import {
+	ArtifactStore,
+	type ConversationArtifactMeta,
+	publicArtifactMeta,
+	requiresLargeArtifactApproval,
+	sanitizeArtifactMetaList,
+} from "./artifacts.ts";
+import {
 	type A2AAgentCard,
+	type A2ACardResponse,
+	type A2ASendResponse,
 	type A2ATask,
+	type A2ATaskArtifactUpdateEvent,
+	type A2ATaskStatusUpdateEvent,
+	cardSupportsRoomChat,
 	DEFAULT_A2A_BUNDLE_RATE,
 	DEFAULT_A2A_SEND_RATE,
 	extractA2ATaskText,
+	isTerminalA2AState,
 	MAX_A2A_PAYLOAD_BYTES,
 	parseA2ARoomChatMetadata,
 	parseA2ASendParams,
+	PINE_A2A_ROOM_CHAT_EXTENSION_URI,
 	type ShareA2AProvider,
 } from "./a2a-webrtc.ts";
+import { type Board, type BoardItem, boardName, type Boards, type Counts, normalizeProgress } from "./boards.ts";
+import type { Level } from "./config.ts";
 import {
 	buildRoomAgents,
 	type ChatParticipantMeta,
@@ -321,6 +344,8 @@ export interface GuestTurn {
 	answer?: string;
 	/** Scoped tool-image refs ("tool:<id>") produced by an invited local agent for this turn. */
 	answerImages?: string[];
+	/** P2P/room file artifacts attached to this turn (public metadata only; no host localPath). */
+	artifacts?: ConversationArtifactMeta[];
 	error?: string;
 	participant?: ChatParticipantMeta;
 	responder?: ChatParticipantMeta;
@@ -358,6 +383,7 @@ export interface GuestStreamEvent {
 	result?: string;
 	images?: string[];
 	answerImages?: string[];
+	artifacts?: ConversationArtifactMeta[];
 	error?: string;
 	participant?: ChatParticipantMeta;
 	responder?: ChatParticipantMeta;
@@ -374,6 +400,7 @@ export interface GuestShareInfo {
 	agent: ShareAgentMeta;
 	session: string;
 	agents?: RoomAgentInfo[];
+	ownerRoom?: boolean;
 }
 
 export interface GuestSnapshot {
@@ -394,6 +421,8 @@ export interface GuestSnapshot {
 	workingAgents?: ShareAgentWorkingState[];
 	canvas?: CanvasSessionState;
 	hasDesign?: boolean;
+	/** Host's local room boards (populated only for verified owner-peer `"chat"` grants). */
+	boards?: RoomBoardBrief[];
 	cursors?: SurfaceCursor[];
 }
 
@@ -467,6 +496,7 @@ export interface ShareDataProvider {
 		responder: ChatParticipantMeta;
 		trust?: "owner" | "untrusted";
 		toolImages?: string[];
+		artifacts?: ConversationArtifactMeta[];
 	}): { taskId: number; ts: number };
 	/** Called when a new live share invite link is created so the host thread records a share notice (never receives raw secret). */
 	onInviteCreated?(invite: ShareInviteRecord, info?: { firstChat: boolean }): void;
@@ -509,6 +539,99 @@ export interface ShareDataProvider {
 	designSnapshot?(agent: string, session: string): SharedDesignSnapshot | undefined;
 	/** Optional opt-in A2A v1.0 over WebRTC PeerChannel handler (zero open ports). */
 	a2a?: ShareA2AProvider;
+	/** Verify whether an Ed25519 `peerId` belongs to a locally paired `trust: "owner"`, `approval: "auto"` peer. */
+	peerTrust?(peerId: string, agentId?: string): { owner: boolean; peerName?: string; files?: boolean };
+	/** Prompt host owner before pulling a large (> 256 MiB/file or > 512 MiB/batch) artifact batch from an owner peer. */
+	approveLargeArtifact?(opts: {
+		agent: string;
+		session: string;
+		peerName: string;
+		remoteAgent: string;
+		files: Array<{ name: string; bytes: number }>;
+		totalBytes: number;
+		signal?: AbortSignal;
+	}): Promise<boolean>;
+	/** Effective mode ceiling for an owner-trusted room conversation. */
+	sessionLevel?(agent: string, session: string): Level | undefined;
+	/** Host's authoritative SQLite Boards store for owner-peer distributed room boards (`share.board_*`). */
+	boards?: Boards;
+	/** Optional host-side board action hook (also cancels any host sub-agent working on the item). */
+	boardAct?(itemId: number, action: "reopen" | "answer" | "done" | "remove", text?: string): void;
+	/** Optional host-side board removal hook (also cancels any host sub-agents working on the board). */
+	boardRemove?(boardId: number): boolean;
+}
+
+export const DEFAULT_ROOM_BOARD_RATE = 120;
+export const REMOTE_BOARD_LEASE_GRACE_MS = 5 * 60_000;
+const ROOM_BOARD_RUN_KEY_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+
+export interface RoomBoardBrief {
+	id: number;
+	/** "" for the room's default unnamed conversation board, or a named local board in the room. */
+	name: string;
+	counts: Counts;
+}
+
+export interface RoomBoardListResponse {
+	boards: RoomBoardBrief[];
+}
+
+export interface RoomBoardReadResponse {
+	boardId?: number;
+	boardName?: string;
+	counts: Counts;
+	items: BoardItem[];
+	item?: BoardItem;
+	about?: BoardItem[];
+}
+
+export interface RoomBoardPostResponse {
+	item: BoardItem;
+	boardName: string;
+	created?: boolean;
+}
+
+export interface RoomBoardClaimResponse {
+	item?: BoardItem;
+	boardName?: string;
+	boardMissing?: boolean;
+	reason?: string;
+	about?: BoardItem[];
+}
+
+export interface RoomBoardItemResponse {
+	item: BoardItem;
+}
+
+export interface RoomBoardAnswerResponse {
+	item: BoardItem;
+	alsoOpened: number[];
+	notedTasks: number[];
+}
+
+export interface RoomBoardRemoveResponse {
+	removed: boolean;
+	boardId?: number;
+	boardName?: string;
+	item?: BoardItem;
+	counts?: Counts;
+}
+
+export interface RoomBoardUpdateEvent {
+	what: "posted" | "taken" | "released" | "settled" | "removed" | "progress";
+	boardId: number;
+	boardName: string;
+	itemId?: number;
+	boards: RoomBoardBrief[];
+}
+
+function sanitizeRoomBoardItem(item: BoardItem, redact?: (text: string) => string): BoardItem {
+	if (!redact) return item;
+	return {
+		...item,
+		text: redact(item.text),
+		...(item.result !== undefined ? { result: redact(item.result) } : {}),
+	};
 }
 
 const SAFE_LIVE_KINDS = new Set<GuestStreamEvent["kind"]>([
@@ -673,6 +796,7 @@ export function sanitizeGuestLiveEvent(
 			: undefined;
 	const rawPrompt = kind === "notice" ? undefined : typeof p.body === "string" && p.body.length > 0 ? p.body : typeof p.prompt === "string" ? p.prompt : undefined;
 	const rawToolResult = typeof p.result === "string" ? p.result : typeof p.preview === "string" ? p.preview : undefined;
+	const rawArtifacts = kind === "done" && Array.isArray(p.artifacts) ? sanitizeArtifactMetaList(p.artifacts) : undefined;
 	const out: GuestStreamEvent = {
 		...(typeof ev.seq === "number" ? { seq: ev.seq } : {}),
 		ts: ev.ts,
@@ -688,6 +812,7 @@ export function sanitizeGuestLiveEvent(
 		...(rawToolResult !== undefined ? { result: redact ? redact(rawToolResult) : rawToolResult } : {}),
 		...(images?.length ? { images } : {}),
 		...(answerImages?.length ? { answerImages } : {}),
+		...(rawArtifacts?.length ? { artifacts: rawArtifacts.map(publicArtifactMeta) } : {}),
 		...(typeof p.error === "string" ? { error: redact ? redact(p.error) : p.error } : {}),
 		...(p.participant && typeof p.participant === "object" ? { participant: p.participant as ChatParticipantMeta } : {}),
 		...(responder ? { responder } : {}),
@@ -823,6 +948,10 @@ export function projectGuestTranscript(opts: {
 		}
 		const error = typeof task.error === "string" && task.error.length > 0 ? (redact ? redact(task.error) : task.error) : undefined;
 
+		const publicArtifacts = Array.isArray(task.meta?.artifacts) && task.meta.artifacts.length
+			? sanitizeArtifactMetaList(task.meta.artifacts).map(publicArtifactMeta)
+			: undefined;
+
 		turns.push({
 			taskId: task.id,
 			...(task.kind !== "prompt" ? { kind: task.kind } : {}),
@@ -833,6 +962,7 @@ export function projectGuestTranscript(opts: {
 			entries,
 			...(answer ? { answer } : {}),
 			...(answerImages.length ? { answerImages } : {}),
+			...(publicArtifacts?.length ? { artifacts: publicArtifacts } : {}),
 			...(error ? { error } : {}),
 			...(task.meta?.participant ? { participant: task.meta.participant } : {}),
 			...(responder ? { responder } : {}),
@@ -1009,6 +1139,7 @@ export function applyGuestStreamEvent(snapshot: GuestSnapshot, ev: GuestStreamEv
 			turn.status = "done";
 			if (ev.text !== undefined) turn.answer = ev.text;
 			if (ev.answerImages?.length) turn.answerImages = [...ev.answerImages];
+			if (ev.artifacts?.length) turn.artifacts = ev.artifacts.map((a) => ({ ...a }));
 			if (ev.responder && !turn.responder) turn.responder = ev.responder;
 			running = turns.some((t) => (t.status === "running" || t.status === "pending") && !t.silentStart);
 			break;
@@ -1048,7 +1179,17 @@ interface ActiveGuestConnection {
 	unsubBus?: () => void;
 }
 
+interface PendingGuestA2ATask {
+	grantId: string;
+	taskId: string;
+	task: A2ATask;
+	resolve: (task: A2ATask) => void;
+	reject: (err: Error) => void;
+	settled: boolean;
+}
+
 export class ShareManager {
+	readonly artifacts: ArtifactStore;
 	private dir: string;
 	private mediaDir: string;
 	private file: string;
@@ -1065,16 +1206,39 @@ export class ShareManager {
 	private typingByRoom = new Map<string, Map<string, ShareTypingState>>();
 	private seenByRoom = new Map<string, Map<string, ShareSeenState>>();
 	private workingByRoom = new Map<string, Map<string, ShareAgentWorkingState>>();
+	private guestA2ACards = new Map<string, { cards: A2AAgentCard[]; unsupported?: boolean; refreshedAt: number }>();
+	private pendingGuestA2ATasks = new Map<string, PendingGuestA2ATask>();
+	private nextRemoteBoardRunId = -1;
+	private remoteBoardRuns = new Map<string, number>();
+	private remoteBoardRunMeta = new Map<number, { grantId: string; agent: string; session: string; runKey: string }>();
+	private remoteBoardDisconnectTimers = new Map<string, () => void>();
+	private scheduleGrace: (fn: () => void, ms: number) => () => void;
 	private rateLimiter: RateLimiter;
 
-	constructor(opts: { dataDir: string; bus?: Bus; log?: Logger; now?: () => number; provider?: ShareDataProvider }) {
+	constructor(opts: {
+		dataDir: string;
+		artifacts?: ArtifactStore;
+		bus?: Bus;
+		log?: Logger;
+		now?: () => number;
+		provider?: ShareDataProvider;
+		scheduleGrace?: (fn: () => void, ms: number) => () => void;
+	}) {
 		this.dir = path.join(opts.dataDir, "shares");
 		this.mediaDir = path.join(opts.dataDir, "media", "share");
 		this.file = path.join(this.dir, "shares.json");
+		this.artifacts = opts.artifacts ?? new ArtifactStore({ dir: path.join(this.dir, "artifacts"), now: opts.now });
 		this.bus = opts.bus;
 		this.log = opts.log;
 		this.now = opts.now ?? (() => Date.now());
 		this.provider = opts.provider;
+		this.scheduleGrace =
+			opts.scheduleGrace ??
+			((fn, ms) => {
+				const timer = setTimeout(fn, ms);
+				timer.unref();
+				return () => clearTimeout(timer);
+			});
 		this.rateLimiter = new RateLimiter(this.now);
 		this.load();
 	}
@@ -1360,6 +1524,47 @@ export class ShareManager {
 		}
 	}
 
+	private listRoomBoardBriefs(agent: string, session: string): RoomBoardBrief[] {
+		const boards = this.provider?.boards;
+		if (!boards) return [];
+		return boards
+			.list()
+			.filter((b) => b.scope === "local" && b.agent === agent && b.session === session)
+			.sort((a, b) => (a.name === "" ? -1 : b.name === "" ? 1 : a.name.localeCompare(b.name)))
+			.map((b) => ({ id: b.id, name: b.name, counts: boards.counts(b.id) }));
+	}
+
+	/** Notify connected owner-peer grants in `(agent, session)` that a local room board changed. */
+	notifyBoardChanged(
+		agent: string,
+		session: string,
+		ev: { what: RoomBoardUpdateEvent["what"]; boardId: number; boardName: string; itemId?: number },
+	): void {
+		if (!this.provider?.boards || !this.isOwnerPeerRoom(agent, session)) return;
+		const targets: PeerChannel[] = [];
+		for (const g of this.grants.values()) {
+			if (g.agent !== agent || g.session !== session || g.role !== "chat" || !this.isOwnerPeerGrant(g.id)) continue;
+			const set = this.liveByGrant.get(g.id);
+			if (!set) continue;
+			for (const conn of set) {
+				if (!conn.channel.isClosed) targets.push(conn.channel);
+			}
+		}
+		if (!targets.length) return;
+		const payload: RoomBoardUpdateEvent = {
+			what: ev.what,
+			boardId: ev.boardId,
+			boardName: ev.boardName,
+			...(ev.itemId !== undefined ? { itemId: ev.itemId } : {}),
+			boards: this.listRoomBoardBriefs(agent, session),
+		};
+		for (const ch of targets) {
+			try {
+				ch.notify("share.board", payload);
+			} catch {}
+		}
+	}
+
 	/** Broadcast an ephemeral live cursor / presence entry to connected guests in `(agent, session)`. */
 	broadcastCursor(agent: string, session: string, cursor: SurfaceCursor, excludeGrantId?: string): void {
 		const ev: SharePresenceEvent = { kind: "cursor", ...cursor };
@@ -1524,23 +1729,317 @@ export class ShareManager {
 		return this.roomAgents(agent, session).filter((a) => a.owner === "guest");
 	}
 
-	/** Notify all live guests in `(agent, session)` and the host UI that the room's agent roster changed. */
+	/** Whether a chat grant belongs to a locally paired `trust: "owner"`, `approval: "auto"` peer (Ed25519 verified). */
+	isOwnerPeerGrant(grantId: string, agentId?: string): boolean {
+		const g = this.grants.get(grantId);
+		if (!g || g.role !== "chat") return false;
+		return Boolean(this.provider?.peerTrust?.(g.guestId, agentId)?.owner);
+	}
+
+	/** Whether a chat grant belongs to an owner-trusted peer with `peer.files === true`. */
+	isOwnerPeerFilesAllowed(grantId: string, agentId?: string): boolean {
+		const g = this.grants.get(grantId);
+		if (!g || g.role !== "chat") return false;
+		const t = this.provider?.peerTrust?.(g.guestId, agentId);
+		return Boolean(t?.owner && t?.files);
+	}
+
+	/**
+	 * Whether every active `"chat"` grant in `(agent, session)` belongs to a locally paired
+	 * `trust: "owner"`, `approval: "auto"` peer (zero untrusted guests in the room).
+	 */
+	isOwnerPeerRoom(agent: string, session: string): boolean {
+		let chatGrants = 0;
+		for (const g of this.grants.values()) {
+			if (g.agent !== agent || g.session !== session || g.role !== "chat") continue;
+			chatGrants++;
+			if (!this.isOwnerPeerGrant(g.id)) return false;
+		}
+		return chatGrants > 0;
+	}
+
+	/** Stage temp files produced by a host agent inside a shared room so participants can read/pull them. */
+	stageRoomArtifacts(
+		agent: string,
+		session: string,
+		files: Array<{ tmpPath: string; name: string; bytes: number; sha256: string; head?: Buffer; mediaType?: string }>,
+		meta: { fromAgent?: string; fromPeer?: string } = {},
+	): ConversationArtifactMeta[] {
+		const out: ConversationArtifactMeta[] = [];
+		for (const f of files) {
+			const rec = this.artifacts.stageFromTempFile(f.tmpPath, {
+				name: f.name,
+				bytes: f.bytes,
+				sha256: f.sha256,
+				head: f.head,
+				mediaType: f.mediaType,
+				scope: { kind: "conversation", agent, session, fromAgent: meta.fromAgent, fromPeer: meta.fromPeer },
+			});
+			out.push({
+				id: rec.id,
+				name: rec.name,
+				mediaType: rec.mediaType,
+				bytes: rec.bytes,
+				sha256: rec.sha256,
+				...(meta.fromAgent ? { fromAgent: meta.fromAgent } : {}),
+				...(meta.fromPeer ? { fromPeer: meta.fromPeer } : {}),
+			});
+		}
+		return out;
+	}
+
+	/** Promote file artifacts produced by a host-side A2A task into `(agent, session)` so room participants can download them. */
+	promoteA2ATaskArtifactsToRoom(
+		agent: string,
+		session: string,
+		task: A2ATask,
+		meta: { fromAgent?: string; fromPeer?: string } = {},
+	): ConversationArtifactMeta[] {
+		const extracted = extractA2AFileParts(task);
+		const out: ConversationArtifactMeta[] = [];
+		for (const part of extracted) {
+			const rec = this.artifacts.get(part.artifactId);
+			if (!rec) continue;
+			this.artifacts.attachToConversation(rec.id, agent, session);
+			out.push({
+				id: rec.id,
+				name: rec.name,
+				mediaType: rec.mediaType,
+				bytes: rec.bytes,
+				sha256: rec.sha256,
+				taskId: task.id,
+				...(meta.fromAgent ? { fromAgent: meta.fromAgent } : {}),
+				...(meta.fromPeer ? { fromPeer: meta.fromPeer } : {}),
+			});
+		}
+		return out;
+	}
+
+	/** Return up to `limit` most recent public artifact descriptors posted in `(agent, session)`. */
+	recentRoomArtifacts(agent: string, session: string, limit = 10): ConversationArtifactMeta[] {
+		if (!this.provider) return [];
+		const tasks = this.provider.listTasks(agent, session, 40);
+		const out: ConversationArtifactMeta[] = [];
+		const seen = new Set<string>();
+		for (const t of tasks) {
+			if (!Array.isArray(t.meta?.artifacts)) continue;
+			for (const art of [...t.meta.artifacts].reverse()) {
+				if (out.length >= limit) return out.reverse();
+				if (!art?.id || seen.has(art.id) || !this.artifacts.get(art.id)) continue;
+				seen.add(art.id);
+				out.push(publicArtifactMeta(art));
+			}
+		}
+		return out.reverse();
+	}
+
+	/** Whether `(agent, session)` has any active viewer or chat grants (used to allow host `give_files` in shared rooms). */
+	hasActiveGrants(agent: string, session: string): boolean {
+		for (const g of this.grants.values()) {
+			if (g.agent === agent && g.session === session) return true;
+		}
+		return false;
+	}
+
+	private rejectPendingGuestA2ATasks(grantId: string, err: PeerError): void {
+		for (const [key, pending] of [...this.pendingGuestA2ATasks]) {
+			if (pending.grantId !== grantId) continue;
+			this.pendingGuestA2ATasks.delete(key);
+			if (!pending.settled) {
+				pending.settled = true;
+				pending.reject(err);
+			}
+		}
+	}
+
+	private handleGuestA2ANotification(grantId: string, method: string, params: unknown): void {
+		const p = params && typeof params === "object" ? (params as Record<string, unknown>) : undefined;
+		if (!p) return;
+		const taskId = typeof p.taskId === "string" ? p.taskId : "";
+		if (!taskId) return;
+		const key = `${grantId}:${taskId}`;
+		const pending = this.pendingGuestA2ATasks.get(key);
+		if (!pending || pending.settled) return;
+
+		if (method === "a2a.artifact") {
+			const ev = p as unknown as A2ATaskArtifactUpdateEvent;
+			if (ev.artifact && Array.isArray(ev.artifact.parts)) {
+				if (ev.lastChunk === true || !ev.append) {
+					const others = (pending.task.artifacts ?? []).filter((a) => a.artifactId !== ev.artifact.artifactId);
+					pending.task.artifacts = [...others, ev.artifact];
+				}
+			}
+			return;
+		}
+		if (method === "a2a.status") {
+			const ev = p as unknown as A2ATaskStatusUpdateEvent;
+			if (ev.status && typeof ev.status.state === "string") {
+				pending.task.status = ev.status;
+				if (ev.final === true || isTerminalA2AState(ev.status.state)) {
+					pending.settled = true;
+					this.pendingGuestA2ATasks.delete(key);
+					pending.resolve(pending.task);
+				}
+			}
+		}
+	}
+
+	private recoverPendingGuestA2ATasks(grantId: string, channel: PeerChannel): void {
+		for (const [key, pending] of [...this.pendingGuestA2ATasks]) {
+			if (pending.grantId !== grantId || pending.settled) continue;
+			void channel.call<A2ATask>("a2a.get", { id: pending.taskId }).then(
+				(task) => {
+					if (pending.settled || !task?.status?.state) return;
+					pending.task = task;
+					if (isTerminalA2AState(task.status.state)) {
+						pending.settled = true;
+						this.pendingGuestA2ATasks.delete(key);
+						pending.resolve(task);
+					}
+				},
+				() => {},
+			);
+		}
+	}
+
+	private async fetchGuestA2ACard(
+		grantId: string,
+		agentId: string,
+		channel: PeerChannel,
+		signal?: AbortSignal,
+	): Promise<A2AAgentCard | undefined> {
+		const cached = this.guestA2ACards.get(grantId);
+		if (cached && this.now() - cached.refreshedAt < 30_000) {
+			return cached.unsupported ? undefined : cached.cards.find((c) => c.name === agentId);
+		}
+		try {
+			const res = await channel.call<A2ACardResponse>("a2a.card", {}, signal);
+			const cards = Array.isArray(res?.cards) ? res.cards : [];
+			this.guestA2ACards.set(grantId, { cards, refreshedAt: this.now() });
+			return cards.find((c) => c.name === agentId);
+		} catch (err) {
+			if (err instanceof PeerError && (err.code === "forbidden" || err.code === "bad_request")) {
+				this.guestA2ACards.set(grantId, { cards: [], unsupported: true, refreshedAt: this.now() });
+			}
+			return undefined;
+		}
+	}
+
+	private remoteBoardRunOf(grant: ShareGrantRecord, rawRunKey: unknown): number {
+		const runKey = typeof rawRunKey === "string" ? rawRunKey.trim() : "";
+		if (!runKey || !ROOM_BOARD_RUN_KEY_RE.test(runKey)) {
+			throw new PeerError("bad_request", "invalid room board runKey");
+		}
+		const mapKey = `${grant.id}:${runKey}`;
+		const existing = this.remoteBoardRuns.get(mapKey);
+		if (existing !== undefined) return existing;
+		const runNum = this.nextRemoteBoardRunId--;
+		this.remoteBoardRuns.set(mapKey, runNum);
+		this.remoteBoardRunMeta.set(runNum, { grantId: grant.id, agent: grant.agent, session: grant.session, runKey });
+		return runNum;
+	}
+
+	private clearRemoteBoardDisconnectTimer(grantId: string): void {
+		const cancel = this.remoteBoardDisconnectTimers.get(grantId);
+		if (cancel) {
+			cancel();
+			this.remoteBoardDisconnectTimers.delete(grantId);
+		}
+	}
+
+	private releaseRemoteBoardRun(grantId: string, rawRunKey: unknown): number {
+		const runKey = typeof rawRunKey === "string" ? rawRunKey.trim() : "";
+		if (!runKey || !ROOM_BOARD_RUN_KEY_RE.test(runKey)) return 0;
+		const mapKey = `${grantId}:${runKey}`;
+		const runNum = this.remoteBoardRuns.get(mapKey);
+		if (runNum === undefined) return 0;
+		this.remoteBoardRuns.delete(mapKey);
+		this.remoteBoardRunMeta.delete(runNum);
+		const boards = this.provider?.boards;
+		if (!boards) return 0;
+		let released = 0;
+		for (const item of boards.heldBy(runNum)) {
+			try {
+				boards.reopen(item.id);
+				released++;
+			} catch {}
+		}
+		return released;
+	}
+
+	private releaseRemoteBoardGrant(grantId: string): number {
+		this.clearRemoteBoardDisconnectTimer(grantId);
+		const boards = this.provider?.boards;
+		let released = 0;
+		for (const [runNum, meta] of [...this.remoteBoardRunMeta]) {
+			if (meta.grantId !== grantId) continue;
+			this.remoteBoardRunMeta.delete(runNum);
+			this.remoteBoardRuns.delete(`${grantId}:${meta.runKey}`);
+			if (!boards) continue;
+			for (const item of boards.heldBy(runNum)) {
+				try {
+					boards.reopen(item.id);
+					released++;
+				} catch {}
+			}
+		}
+		return released;
+	}
+
+	private releaseRemoteBoardRoom(agent: string, session: string): number {
+		const boards = this.provider?.boards;
+		let released = 0;
+		for (const [runNum, meta] of [...this.remoteBoardRunMeta]) {
+			if (meta.agent !== agent || meta.session !== session) continue;
+			this.clearRemoteBoardDisconnectTimer(meta.grantId);
+			this.remoteBoardRunMeta.delete(runNum);
+			this.remoteBoardRuns.delete(`${meta.grantId}:${meta.runKey}`);
+			if (!boards) continue;
+			for (const item of boards.heldBy(runNum)) {
+				try {
+					boards.reopen(item.id);
+					released++;
+				} catch {}
+			}
+		}
+		return released;
+	}
+
+	private hasRemoteBoardLeasesForGrant(grantId: string): boolean {
+		const boards = this.provider?.boards;
+		if (!boards) return false;
+		for (const [runNum, meta] of this.remoteBoardRunMeta) {
+			if (meta.grantId !== grantId) continue;
+			if (boards.heldBy(runNum).length > 0) return true;
+		}
+		return false;
+	}
+
+	/** Notify all live guests in `(agent, session)` and the host UI that the room's agent roster or trust changed. */
 	notifyAgentsChanged(agent: string, session: string): void {
 		const agents = this.roomAgents(agent, session);
+		const ownerRoom = this.isOwnerPeerRoom(agent, session);
+		if (!ownerRoom) {
+			// Immediately release any remote board claims if an untrusted guest joined the room.
+			this.releaseRemoteBoardRoom(agent, session);
+		}
 		for (const g of this.grants.values()) {
 			if (g.agent !== agent || g.session !== session) continue;
 			const set = this.liveByGrant.get(g.id);
 			if (!set) continue;
 			for (const conn of set) {
 				if (!conn.channel.isClosed) {
-					conn.channel.notify("share.meta", { agents });
+					conn.channel.notify("share.meta", { agents, ownerRoom });
 				}
 			}
 		}
 		this.emitChanged(agent, session);
 	}
 
-	/** Reverse RPC (`guest.ask`): ask a guest-brought agent over its owner's live PeerChannel (sandboxed on the guest's Pine). */
+	/**
+	 * Reverse RPC (`a2a.send` with `room-chat/v1` when supported, falling back to legacy `guest.ask`):
+	 * ask a guest-brought agent over its owner's live PeerChannel.
+	 */
 	async askGuestBroughtAgent(opts: {
 		agent: string;
 		session: string;
@@ -1552,8 +2051,9 @@ export class ShareManager {
 		roomInstruction?: string;
 		mediaRefs?: string[];
 		ambient?: boolean;
+		async?: boolean;
 		signal?: AbortSignal;
-	}): Promise<{ answer: string; silent?: boolean; agent: string; hostName: string; agentMeta?: ShareAgentMeta }> {
+	}): Promise<{ answer: string; silent?: boolean; agent: string; hostName: string; agentMeta?: ShareAgentMeta; a2aTask?: A2ATask; artifacts?: ConversationArtifactMeta[] }> {
 		const grant = this.grants.get(opts.grantId);
 		if (!grant || grant.agent !== opts.agent || grant.session !== opts.session || grant.role !== "chat") {
 			throw new PeerError("forbidden", "guest agent is no longer in this shared chat");
@@ -1562,8 +2062,11 @@ export class ShareManager {
 		if (!brought) {
 			throw new PeerError("forbidden", `agent "${opts.remoteAgent}" has not joined this shared chat`);
 		}
-		const set = this.liveByGrant.get(grant.id);
-		const liveConn = set ? [...set].find((c) => !c.channel.isClosed) : undefined;
+		const liveChannelOf = () => {
+			const set = this.liveByGrant.get(grant.id);
+			return set ? [...set].find((c) => !c.channel.isClosed) : undefined;
+		};
+		const liveConn = liveChannelOf();
 		if (!liveConn) {
 			throw new PeerError("offline", `${opts.remoteAgent} (${grant.device}) is offline right now`);
 		}
@@ -1575,6 +2078,8 @@ export class ShareManager {
 			liveConn.allowedMedia.add(ref);
 			cleanMediaRefs.push(ref);
 		}
+		const ownerPeerFiles = this.isOwnerPeerRoom(opts.agent, opts.session) && this.isOwnerPeerFilesAllowed(grant.id);
+		const artifactRefs = ownerPeerFiles ? this.recentRoomArtifacts(opts.agent, opts.session, 10) : [];
 		if (!opts.ambient) {
 			this.setRoomAgentWorking(opts.agent, opts.session, {
 				agentId: opts.remoteAgent,
@@ -1583,7 +2088,163 @@ export class ShareManager {
 				active: true,
 			});
 		}
+		const defaultMeta: ShareAgentMeta = {
+			id: brought.id,
+			...(brought.color ? { color: brought.color } : {}),
+			...(brought.initials ? { initials: brought.initials } : {}),
+			...(brought.description ? { description: brought.description } : {}),
+		};
 		try {
+			const card = await this.fetchGuestA2ACard(grant.id, opts.remoteAgent, liveConn.channel, opts.signal);
+			if (card && cardSupportsRoomChat(card)) {
+				const useAsync = Boolean(opts.async && !opts.ambient);
+				try {
+					const sendRes = await liveConn.channel.call<A2ASendResponse>(
+						"a2a.send",
+						{
+							agent: opts.remoteAgent,
+							message: {
+								messageId: crypto.randomUUID(),
+								role: "ROLE_USER",
+								contextId: `room:${opts.agent}:${opts.session}`,
+								parts: [{ text: opts.text }],
+							},
+							...(useAsync ? { configuration: { returnImmediately: true } } : {}),
+							metadata: {
+								[PINE_A2A_ROOM_CHAT_EXTENSION_URI]: {
+									guestName: opts.from,
+									...(opts.roomContext ? { roomContext: opts.roomContext } : {}),
+									...(opts.roomInstruction ? { roomInstruction: opts.roomInstruction } : {}),
+									...(cleanMediaRefs.length ? { mediaRefs: cleanMediaRefs } : {}),
+									...(artifactRefs.length ? { artifactRefs } : {}),
+									...(opts.ambient ? { ambient: true } : {}),
+								},
+							},
+						},
+						opts.signal,
+					);
+					let finalTask = sendRes.task;
+					if (useAsync && finalTask && !isTerminalA2AState(finalTask.status.state)) {
+						const key = `${grant.id}:${finalTask.id}`;
+						finalTask = await new Promise<A2ATask>((resolve, reject) => {
+							const pending: PendingGuestA2ATask = {
+								grantId: grant.id,
+								taskId: finalTask.id,
+								task: finalTask,
+								resolve,
+								reject,
+								settled: false,
+							};
+							this.pendingGuestA2ATasks.set(key, pending);
+							const onAbort = () => {
+								if (pending.settled) return;
+								pending.settled = true;
+								this.pendingGuestA2ATasks.delete(key);
+								const ch = liveChannelOf()?.channel;
+								if (ch && !ch.isClosed) {
+									void ch.call("a2a.cancel", { id: pending.taskId }).catch(() => {});
+								}
+								reject(new PeerError("denied", "request aborted"));
+							};
+							if (opts.signal) {
+								if (opts.signal.aborted) onAbort();
+								else opts.signal.addEventListener("abort", onAbort, { once: true });
+							}
+							const cleanup = () => {
+								opts.signal?.removeEventListener("abort", onAbort);
+							};
+							const origResolve = pending.resolve;
+							const origReject = pending.reject;
+							pending.resolve = (t) => {
+								cleanup();
+								origResolve(t);
+							};
+							pending.reject = (e) => {
+								cleanup();
+								origReject(e);
+							};
+						});
+					}
+					if (finalTask.status.state !== "TASK_STATE_COMPLETED") {
+						const detail = extractA2ATaskText(finalTask) || `a2a task ended with status ${finalTask.status.state}`;
+						throw new PeerError(finalTask.status.state === "TASK_STATE_CANCELED" ? "denied" : "internal", detail);
+					}
+					const extracted = extractA2ATaskText(finalTask);
+					const isSilent = silent(extracted) || (Boolean(opts.ambient) && !extracted.trim());
+					const rawAnswer = isSilent ? "" : extracted || "(empty answer)";
+					const answer = rawAnswer && this.provider?.redact ? this.provider.redact(rawAnswer) : rawAnswer;
+					let pulledArtifacts: ConversationArtifactMeta[] | undefined;
+					// Only pull file artifacts from verified owner-peer grants with `peer.files === true` in an owner-peer room.
+					const canPullFiles = this.isOwnerPeerRoom(opts.agent, opts.session) && this.isOwnerPeerFilesAllowed(grant.id);
+					if (canPullFiles) {
+						const fileParts = extractA2AFileParts(finalTask);
+						if (fileParts.length > 0) {
+							const check = requiresLargeArtifactApproval(fileParts);
+							if (check.exceedsHardCap) {
+								throw new PeerError("bad_request", "remote agent artifacts exceed maximum transfer limit");
+							}
+							let allowPull = true;
+							if (check.needsApproval) {
+								allowPull = this.provider?.approveLargeArtifact
+									? await this.provider.approveLargeArtifact({
+											agent: opts.agent,
+											session: opts.session,
+											peerName: grant.device,
+											remoteAgent: opts.remoteAgent,
+											files: fileParts.map((f) => ({ name: f.name, bytes: f.bytes })),
+											totalBytes: check.totalBytes,
+											signal: opts.signal,
+										})
+									: false;
+							}
+							if (allowPull) {
+								const pullChannel = liveChannelOf()?.channel ?? liveConn.channel;
+								const pulled: ConversationArtifactMeta[] = [];
+								for (const fp of fileParts) {
+									const staged = await pullArtifactFromChannel(this.artifacts, pullChannel, fp, {
+										scope: {
+											kind: "conversation",
+											agent: opts.agent,
+											session: opts.session,
+											fromAgent: opts.remoteAgent,
+											fromPeer: grant.device,
+										},
+										signal: opts.signal,
+									});
+									pulled.push({
+										id: staged.id,
+										name: staged.name,
+										mediaType: staged.mediaType,
+										bytes: staged.bytes,
+										sha256: staged.sha256,
+										fromAgent: opts.remoteAgent,
+										fromPeer: grant.device,
+										taskId: finalTask.id,
+									});
+								}
+								if (pulled.length > 0) pulledArtifacts = pulled;
+							}
+						}
+					}
+					return {
+						answer,
+						...(isSilent ? { silent: true } : {}),
+						agent: opts.remoteAgent,
+						hostName: grant.device,
+						agentMeta: defaultMeta,
+						a2aTask: finalTask,
+						...(pulledArtifacts?.length ? { artifacts: pulledArtifacts } : {}),
+					};
+				} catch (err) {
+					const canFallback =
+						err instanceof PeerError &&
+						(err.code === "forbidden" || err.code === "bad_request") &&
+						/not allowed on a guest room channel|does not expose A2A/i.test(err.message);
+					if (!canFallback) throw err;
+					this.guestA2ACards.delete(grant.id);
+				}
+			}
+
 			const res = await liveConn.channel.call<{ answer: string; silent?: boolean; agent?: string; agentMeta?: ShareAgentMeta }>(
 				"guest.ask",
 				{
@@ -1605,12 +2266,7 @@ export class ShareManager {
 				...(isSilent ? { silent: true } : {}),
 				agent: opts.remoteAgent,
 				hostName: grant.device,
-				agentMeta: res?.agentMeta ?? {
-					id: brought.id,
-					...(brought.color ? { color: brought.color } : {}),
-					...(brought.initials ? { initials: brought.initials } : {}),
-					...(brought.description ? { description: brought.description } : {}),
-				},
+				agentMeta: res?.agentMeta ?? defaultMeta,
 			};
 		} finally {
 			this.setRoomAgentWorking(opts.agent, opts.session, {
@@ -1760,7 +2416,6 @@ export class ShareManager {
 	revokeGrant(id: string): boolean {
 		const g = this.grants.get(id);
 		if (!g) return false;
-		const hadAgents = Boolean(g.broughtAgents?.length);
 		if (g.inviteSecretHash) {
 			for (const inv of this.invites.values()) {
 				if (timingSafeTextEqual(inv.secretHash, g.inviteSecretHash)) {
@@ -1774,7 +2429,11 @@ export class ShareManager {
 			}
 		}
 		this.grants.delete(id);
+		this.guestA2ACards.delete(id);
 		this.save();
+		this.rejectPendingGuestA2ATasks(id, new PeerError("forbidden", "share grant revoked"));
+		this.releaseRemoteBoardGrant(id);
+		this.artifacts.revokeGrant(id);
 		try {
 			this.provider?.a2a?.cancelGrant(id);
 		} catch {}
@@ -1782,8 +2441,7 @@ export class ShareManager {
 		try {
 			this.provider?.onGrantRevoked?.(id);
 		} catch {}
-		if (hadAgents) this.notifyAgentsChanged(g.agent, g.session);
-		else this.emitChanged(g.agent, g.session);
+		this.notifyAgentsChanged(g.agent, g.session);
 		return true;
 	}
 
@@ -1801,6 +2459,7 @@ export class ShareManager {
 		for (const [id, g] of [...this.grants]) {
 			if (g.agent === agent && g.session === session) {
 				this.grants.delete(id);
+				this.guestA2ACards.delete(id);
 				grantIds.push(id);
 				revokedGrants++;
 			}
@@ -1808,6 +2467,9 @@ export class ShareManager {
 		if (revokedInvites || revokedGrants) {
 			this.save();
 			for (const gid of grantIds) {
+				this.rejectPendingGuestA2ATasks(gid, new PeerError("forbidden", "shared conversation stopped"));
+				this.releaseRemoteBoardGrant(gid);
+				this.artifacts.revokeGrant(gid);
 				try {
 					this.provider?.a2a?.cancelGrant(gid);
 				} catch {}
@@ -2091,7 +2753,7 @@ export class ShareManager {
 			try {
 				this.provider?.onGuestJoined?.(grant);
 			} catch {}
-			this.emitChanged(grant.agent, grant.session);
+			this.notifyAgentsChanged(grant.agent, grant.session);
 			return grant;
 		}
 
@@ -2239,6 +2901,7 @@ export class ShareManager {
 					agent: agentMeta,
 					session: current.session,
 					agents: this.roomAgents(current.agent, current.session),
+					ownerRoom: this.isOwnerPeerRoom(current.agent, current.session),
 				};
 				return out;
 			}
@@ -2260,6 +2923,9 @@ export class ShareManager {
 				const cursors = this.provider.canvasListCursors?.(current.agent, current.session);
 				if (cursors?.length) snapshot.cursors = cursors;
 				snapshot.hasDesign = Boolean(this.provider.designSnapshot?.(current.agent, current.session));
+				if (current.role === "chat" && this.isOwnerPeerRoom(current.agent, current.session) && this.isOwnerPeerGrant(current.id)) {
+					snapshot.boards = this.listRoomBoardBriefs(current.agent, current.session);
+				}
 				conn.allowedMedia = allowedMedia;
 				conn.wsMedia = wsMedia;
 				return snapshot;
@@ -2552,6 +3218,8 @@ export class ShareManager {
 					let a2aTask: A2ATask | undefined;
 
 					// Unified A2A v1.0 execution path for opt-in A2A agents; non-A2A room agents keep legacy askGuestAgent.
+					const ownerTrusted = this.isOwnerPeerRoom(current.agent, current.session) && this.isOwnerPeerGrant(current.id, entry.id);
+					const ownerFiles = ownerTrusted && this.isOwnerPeerFilesAllowed(current.id, entry.id);
 					const useA2A = Boolean(this.provider?.a2a?.agentCard(entry.id));
 					if (useA2A && this.provider?.a2a) {
 						const effectiveParams: Record<string, unknown> = ask.a2aParams ?? {
@@ -2559,6 +3227,7 @@ export class ShareManager {
 							message: {
 								messageId: crypto.randomUUID(),
 								role: "ROLE_USER",
+								contextId: `room:${current.agent}:${current.session}`,
 								parts: [{ text: rawText }],
 							},
 						};
@@ -2567,6 +3236,9 @@ export class ShareManager {
 							channelId: conn.channelId,
 							agentId: entry.id,
 							params: effectiveParams,
+							trust: ownerTrusted ? "owner" : "untrusted",
+							filesAllowed: ownerFiles,
+							...(ownerTrusted ? { level: this.provider?.sessionLevel?.(current.agent, current.session) } : {}),
 							room: {
 								guestName: current.device,
 								...(roomContext ? { roomContext } : {}),
@@ -2606,6 +3278,12 @@ export class ShareManager {
 
 					const answer = this.provider?.redact ? this.provider.redact(rawAnswer) : rawAnswer;
 					const agentMeta = this.provider?.agentMeta?.(entry.id) ?? { id: entry.id };
+					const turnArtifacts = a2aTask
+						? this.promoteA2ATaskArtifactsToRoom(current.agent, current.session, a2aTask, {
+								fromAgent: entry.id,
+								fromPeer: hostNameOf(),
+							})
+						: [];
 					const posted = this.provider?.postRoomAgentTurn?.({
 						agent: current.agent,
 						session: current.session,
@@ -2617,9 +3295,10 @@ export class ShareManager {
 							hostName: hostNameOf(),
 							...(agentMeta.color ? { color: agentMeta.color } : {}),
 							...(agentMeta.initials ? { initials: agentMeta.initials } : {}),
-							sandboxed: true,
+							sandboxed: !ownerTrusted,
 						},
-						trust: "untrusted",
+						trust: ownerTrusted ? "owner" : "untrusted",
+						...(turnArtifacts.length ? { artifacts: turnArtifacts } : {}),
 					});
 					const speakerKey = `host::${entry.id}`;
 					const chained = this.provider?.onRoomAgentReplied?.({
@@ -2628,7 +3307,7 @@ export class ShareManager {
 						text: answer,
 						speakerKey,
 						speakerName: `${entry.id} (${hostNameOf()}'s agent)`,
-						sourceTrust: "untrusted",
+						sourceTrust: ownerTrusted ? "owner" : "untrusted",
 						grantId: current.id,
 						...(gen !== undefined ? { generation: gen } : {}),
 					}) ?? new Set<string>();
@@ -2840,6 +3519,7 @@ export class ShareManager {
 						remoteAgent: rec,
 					});
 				}
+				this.guestA2ACards.delete(current.id);
 				this.notifyAgentsChanged(current.agent, current.session);
 				return { ok: true, agents: this.roomAgents(current.agent, current.session) };
 			}
@@ -2955,9 +3635,6 @@ export class ShareManager {
 					if ("error" in parsed) {
 						throw new PeerError("bad_request", parsed.error);
 					}
-					if (parsed.returnImmediately) {
-						throw new PeerError("bad_request", "room-chat a2a.send does not support returnImmediately");
-					}
 					if (Buffer.byteLength(parsed.prompt, "utf8") > MAX_SHARE_MESSAGE_BYTES) {
 						throw new PeerError("bad_request", `message exceeds ${MAX_SHARE_MESSAGE_BYTES} byte limit`);
 					}
@@ -2967,6 +3644,108 @@ export class ShareManager {
 						this.save();
 						if (current.broughtAgents?.length) this.notifyAgentsChanged(current.agent, current.session);
 						else this.emitChanged(current.agent, current.session);
+					}
+					if (parsed.returnImmediately) {
+						const ownerTrusted = this.isOwnerPeerRoom(current.agent, current.session) && this.isOwnerPeerGrant(current.id, hostEntry.id);
+						const ownerFiles = ownerTrusted && this.isOwnerPeerFilesAllowed(current.id, hostEntry.id);
+						const roomContext = this.provider?.roomContext?.(current.agent, current.session);
+						const rawLower = parsed.prompt.trimStart().toLowerCase();
+						const fullPromptText =
+							rawLower.startsWith(`@${hostEntry.handle.toLowerCase()}`) || rawLower.startsWith(`@${hostEntry.qualifiedHandle.toLowerCase()}`)
+								? parsed.prompt
+								: `@${hostEntry.handle} ${parsed.prompt}`;
+						this.provider?.postGuestMessage?.({
+							agent: current.agent,
+							session: current.session,
+							grantId: current.id,
+							guestName: current.device,
+							text: fullPromptText,
+						});
+						const gen = this.provider?.resetRoomChain?.(current.agent, current.session);
+						const roomTitle = this.provider?.conversationInfo(current.agent, current.session)?.name ?? current.session;
+						const roomInstruction = formatHotRoomInstruction({
+							myName: hostEntry.id,
+							myOwner: hostEntry.ownerName,
+							roomTitle,
+							hostName: hostNameOf(),
+							guests: this.guestNames(current.agent, current.session),
+							roomAgents: roster,
+							ambient: false,
+							directMention: true,
+							speakerName: current.device,
+						});
+						this.setRoomAgentWorking(current.agent, current.session, {
+							agentId: hostEntry.id,
+							ownerName: hostNameOf(),
+							active: true,
+						});
+						const notifyLive = (methodName: string, payload: unknown) => {
+							const set = this.liveByGrant.get(current.id);
+							if (!set) return;
+							for (const c of set) {
+								if (!c.channel.isClosed) c.channel.notify(methodName, payload);
+							}
+						};
+						return await this.provider.a2a.send({
+							grantId: current.id,
+							channelId: conn.channelId,
+							agentId: hostEntry.id,
+							params: p,
+							trust: ownerTrusted ? "owner" : "untrusted",
+							filesAllowed: ownerFiles,
+							...(ownerTrusted ? { level: this.provider?.sessionLevel?.(current.agent, current.session) } : {}),
+							keepAliveOnChannelClose: ownerTrusted,
+							room: {
+								guestName: current.device,
+								...(roomContext ? { roomContext } : {}),
+								roomInstruction,
+							},
+							onStatus: (ev) => notifyLive("a2a.status", ev),
+							onArtifact: (ev) => notifyLive("a2a.artifact", ev),
+							onSettled: (settledTask) => {
+								this.setRoomAgentWorking(current.agent, current.session, {
+									agentId: hostEntry.id,
+									ownerName: hostNameOf(),
+									active: false,
+								});
+								if (settledTask.status.state !== "TASK_STATE_COMPLETED") return;
+								const rawAnswer = extractA2ATaskText(settledTask);
+								const turnArtifacts = this.promoteA2ATaskArtifactsToRoom(current.agent, current.session, settledTask, {
+									fromAgent: hostEntry.id,
+									fromPeer: hostNameOf(),
+								});
+								if ((!rawAnswer || silent(rawAnswer)) && turnArtifacts.length === 0) return;
+								const answer = rawAnswer && !silent(rawAnswer) ? (this.provider?.redact ? this.provider.redact(rawAnswer) : rawAnswer) : "";
+								const agentMeta = this.provider?.agentMeta?.(hostEntry.id) ?? { id: hostEntry.id };
+								this.provider?.postRoomAgentTurn?.({
+									agent: current.agent,
+									session: current.session,
+									answer,
+									responder: {
+										kind: "local-agent",
+										name: hostEntry.id,
+										agentId: hostEntry.id,
+										hostName: hostNameOf(),
+										...(agentMeta.color ? { color: agentMeta.color } : {}),
+										...(agentMeta.initials ? { initials: agentMeta.initials } : {}),
+										sandboxed: !ownerTrusted,
+									},
+									trust: ownerTrusted ? "owner" : "untrusted",
+									...(turnArtifacts.length ? { artifacts: turnArtifacts } : {}),
+								});
+								this.provider?.onRoomAgentReplied?.({
+									agent: current.agent,
+									session: current.session,
+									text: answer,
+									speakerKey: `host::${hostEntry.id}`,
+									speakerName: `${hostEntry.id} (${hostNameOf()}'s agent)`,
+									sourceTrust: ownerTrusted ? "owner" : "untrusted",
+									grantId: current.id,
+									...(gen !== undefined ? { generation: gen } : {}),
+								});
+							},
+							signal,
+						});
 					}
 					const hostRes = await runHostRoomAsk({
 						entry: hostEntry,
@@ -2987,11 +3766,15 @@ export class ShareManager {
 						},
 					};
 				}
+				const ownerTrusted = this.isOwnerPeerRoom(current.agent, current.session) && this.isOwnerPeerGrant(current.id);
+				const ownerFiles = ownerTrusted && this.isOwnerPeerFilesAllowed(current.id, targetAgent);
 				return await this.provider.a2a.send({
 					grantId: current.id,
 					channelId: conn.channelId,
 					agentId: targetAgent,
 					params: p,
+					trust: ownerTrusted ? "owner" : "untrusted",
+					filesAllowed: ownerFiles,
 					onStatus: (ev) => {
 						if (!channel.isClosed) channel.notify("a2a.status", ev);
 					},
@@ -3021,6 +3804,24 @@ export class ShareManager {
 				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
 				return this.provider.a2a.cancel(current.id, p);
 			}
+			if (method === "a2a.artifact_read") {
+				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+				const ownerTrusted = this.isOwnerPeerRoom(current.agent, current.session) && this.isOwnerPeerGrant(current.id);
+				const limit = ownerTrusted ? DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE : DEFAULT_A2A_ARTIFACT_GUEST_READ_RATE;
+				const rate = this.rateLimiter.consume(`a2a-art:${current.id}`, limit);
+				if (!rate.ok) {
+					throw new PeerError("rate_limited", "artifact download rate limit exceeded; try again later");
+				}
+				const roomAccess = { conversation: { agent: current.agent, session: current.session } };
+				if (this.provider?.a2a?.readArtifactChunk) {
+					try {
+						return this.provider.a2a.readArtifactChunk(current.id, p);
+					} catch (err) {
+						if (!(err instanceof PeerError) || err.code !== "forbidden") throw err;
+					}
+				}
+				return readArtifactChunk(this.artifacts, p, roomAccess);
+			}
 			if (method === "a2a.bundle") {
 				if (!this.provider?.a2a) {
 					throw new PeerError("internal", "a2a is not configured");
@@ -3039,10 +3840,260 @@ export class ShareManager {
 				}
 				return await this.provider.a2a.exportBundle(targetAgent);
 			}
+			if (method === "share.board_list" || method === "share.board_read" || method === "share.board_mutate" || method === "share.board_release") {
+				const boards = this.provider?.boards;
+				if (!boards) {
+					throw new PeerError("internal", "room board is unavailable on host");
+				}
+				if (current.role !== "chat" || !this.isOwnerPeerRoom(current.agent, current.session) || !this.isOwnerPeerGrant(current.id)) {
+					throw new PeerError("forbidden", "distributed room boards require an owner-peer-only shared room");
+				}
+				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+				let payloadBytes = 0;
+				try {
+					payloadBytes = Buffer.byteLength(JSON.stringify(p), "utf8");
+				} catch {
+					throw new PeerError("bad_request", "invalid room board payload");
+				}
+				if (payloadBytes > MAX_A2A_PAYLOAD_BYTES) {
+					throw new PeerError("bad_request", `room board payload exceeds ${MAX_A2A_PAYLOAD_BYTES} byte limit`);
+				}
+				const rate = this.rateLimiter.consume(`room-board:${current.id}`, DEFAULT_ROOM_BOARD_RATE);
+				if (!rate.ok) {
+					throw new PeerError("rate_limited", "room board rate limit exceeded; try again later");
+				}
+				const redact = this.provider?.redact;
+				const scrub = (s: string) => (redact ? redact(s) : s);
+				const cleanItem = (it: BoardItem) => sanitizeRoomBoardItem(it, scrub);
+				const resolveActor = (requireBrought: boolean): { agentId: string; actor: string } => {
+					const aid = typeof p.agentId === "string" ? p.agentId.trim() : "";
+					if (!aid) throw new PeerError("bad_request", "agentId required");
+					if (requireBrought && !current.broughtAgents?.some((a) => a.id === aid)) {
+						throw new PeerError("forbidden", `agent "${aid}" has not joined this shared room`);
+					}
+					if (!this.isOwnerPeerGrant(current.id, aid)) {
+						throw new PeerError("forbidden", `peer is not allowed to act as "${aid}" on this room board`);
+					}
+					return { agentId: aid, actor: `${aid}:${current.device}` };
+				};
+				const cleanTainted = typeof p.tainted === "string" && p.tainted.trim() ? p.tainted.trim().slice(0, 120) : undefined;
+				const hasBoardParam = p.board !== undefined && p.board !== null && String(p.board).trim() !== "";
+				const parseRoomBoardName = (raw: unknown): string => {
+					if (raw === undefined || raw === null || String(raw).trim() === "") return "";
+					try {
+						return boardName(raw);
+					} catch (e) {
+						throw new PeerError("bad_request", e instanceof Error ? e.message : "invalid board name");
+					}
+				};
+				const isRoomBoard = (b: Board | undefined): b is Board =>
+					Boolean(b && b.scope === "local" && b.agent === current.agent && b.session === current.session);
+				const requireRoomBoardItem = (rawId: unknown, expectedBoardId?: number, expectedBoardName?: string) => {
+					const id = Number(rawId);
+					if (!Number.isInteger(id) || id <= 0) throw new PeerError("bad_request", "valid item id required");
+					const item = boards.item(id);
+					const roomBoard = item ? boards.get(item.board) : undefined;
+					if (!item || !isRoomBoard(roomBoard)) {
+						throw new PeerError("forbidden", `item #${id} is not on this room's boards`);
+					}
+					if (expectedBoardId !== undefined && item.board !== expectedBoardId) {
+						throw new PeerError("bad_request", `item #${id} belongs to another board in this room`);
+					}
+					if (expectedBoardName !== undefined && roomBoard.name !== expectedBoardName) {
+						throw new PeerError("forbidden", `item #${id} is not on board "${expectedBoardName}"`);
+					}
+					return { roomBoard, item };
+				};
+
+				if (method === "share.board_list") {
+					if (typeof p.agentId === "string" && p.agentId.trim()) resolveActor(false);
+					return { boards: this.listRoomBoardBriefs(current.agent, current.session) } satisfies RoomBoardListResponse;
+				}
+
+				if (method === "share.board_read") {
+					if (typeof p.agentId === "string" && p.agentId.trim()) resolveActor(false);
+					const wantedName = parseRoomBoardName(p.board);
+					if (p.id !== undefined) {
+						const { roomBoard, item } = requireRoomBoardItem(p.id, undefined, hasBoardParam ? wantedName : undefined);
+						const about = item.kind === "task" ? boards.items(roomBoard.id, { about: item.id }).map(cleanItem) : [];
+						return { boardId: roomBoard.id, boardName: roomBoard.name, counts: boards.counts(roomBoard.id), items: [], item: cleanItem(item), about } satisfies RoomBoardReadResponse;
+					}
+					const roomBoard = boards.find("local", current.agent, current.session, wantedName);
+					if (!roomBoard) {
+						return { counts: { open: 0, taken: 0, done: 0, failed: 0, blocked: 0, notes: 0 }, items: [] } satisfies RoomBoardReadResponse;
+					}
+					return { boardId: roomBoard.id, boardName: roomBoard.name, counts: boards.counts(roomBoard.id), items: boards.items(roomBoard.id).map(cleanItem) } satisfies RoomBoardReadResponse;
+				}
+
+				if (method === "share.board_release") {
+					return { released: this.releaseRemoteBoardRun(current.id, p.runKey) };
+				}
+
+				// share.board_mutate: single dispatcher for all board writes & leases
+				const op = typeof p.op === "string" ? p.op : "";
+				if (op === "post") {
+					const actor = typeof p.agentId === "string" && p.agentId.trim() ? resolveActor(true).actor : "owner";
+					const kind = p.kind === "task" || p.kind === "note" ? p.kind : undefined;
+					if (!kind) throw new PeerError("bad_request", 'kind must be "task" or "note"');
+					const text = typeof p.text === "string" ? p.text : "";
+					if (!text.trim()) throw new PeerError("bad_request", "text required");
+					const wantedName = parseRoomBoardName(p.board);
+					const existing = boards.find("local", current.agent, current.session, wantedName);
+					if (wantedName && !existing && p.create !== true) {
+						throw new PeerError("bad_request", `board "${wantedName}" does not exist in this room yet`);
+					}
+					let roomBoard: Board;
+					try {
+						roomBoard = existing ?? boards.ensure("local", current.agent, current.session, wantedName);
+					} catch (e) {
+						throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));
+					}
+					const after = Array.isArray(p.after) ? p.after.map(Number).filter((n) => Number.isInteger(n) && n > 0) : undefined;
+					if (after?.length) for (const dep of after) requireRoomBoardItem(dep, roomBoard.id);
+					const about = p.about !== undefined ? requireRoomBoardItem(p.about, roomBoard.id).item.id : undefined;
+					try {
+						const item = boards.post(roomBoard, { kind, text: scrub(text), after, about, by: actor, trust: "owner", tainted: cleanTainted });
+						return { item: cleanItem(item), boardName: roomBoard.name, ...(!existing ? { created: true } : {}) } satisfies RoomBoardPostResponse;
+					} catch (e) {
+						throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));
+					}
+				}
+				if (op === "claim") {
+					const { actor } = resolveActor(true);
+					const runNum = this.remoteBoardRunOf(current, p.runKey);
+					const wantedName = parseRoomBoardName(p.board);
+					let roomBoard: Board | undefined;
+					let taskId: number | undefined;
+					if (p.id !== undefined) {
+						const resolved = requireRoomBoardItem(p.id, undefined, hasBoardParam ? wantedName : undefined);
+						roomBoard = resolved.roomBoard;
+						taskId = resolved.item.id;
+					} else {
+						roomBoard = boards.find("local", current.agent, current.session, wantedName);
+						if (!roomBoard) {
+							return { boardMissing: true, reason: wantedName ? `there is no board "${wantedName}" in this room` : "no task on this board is ready to be taken" } satisfies RoomBoardClaimResponse;
+						}
+					}
+					const got = boards.claim(roomBoard, { id: taskId, holder: actor, run: runNum });
+					if (typeof got === "string") return { boardName: roomBoard.name, reason: got } satisfies RoomBoardClaimResponse;
+					return { item: cleanItem(got), boardName: roomBoard.name, about: boards.items(roomBoard.id, { about: got.id }).map(cleanItem) } satisfies RoomBoardClaimResponse;
+				}
+				if (op === "progress") {
+					resolveActor(true);
+					const runNum = this.remoteBoardRunOf(current, p.runKey);
+					const { item } = requireRoomBoardItem(p.id);
+					try {
+						const updated = boards.setProgress(item.id, normalizeProgress(p.progress), { run: runNum, tainted: cleanTainted, untrusted: false });
+						return { item: cleanItem(updated) } satisfies RoomBoardItemResponse;
+					} catch (e) {
+						throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));
+					}
+				}
+				if (op === "done") {
+					resolveActor(true);
+					const runNum = this.remoteBoardRunOf(current, p.runKey);
+					const { item } = requireRoomBoardItem(p.id);
+					const outcome = p.outcome === "done" || p.outcome === "failed" || p.outcome === "blocked" || p.outcome === "open" ? p.outcome : "done";
+					try {
+						if (outcome === "open") return { item: cleanItem(boards.reopen(item.id, { run: runNum })) } satisfies RoomBoardItemResponse;
+						const resultText = typeof p.result === "string" ? p.result.trim() : "";
+						if (!resultText) throw new PeerError("bad_request", "result required");
+						const settled = boards.settle(item.id, outcome, scrub(resultText), { run: runNum, tainted: cleanTainted, untrusted: false });
+						return { item: cleanItem(settled) } satisfies RoomBoardItemResponse;
+					} catch (e) {
+						if (e instanceof PeerError) throw e;
+						throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));
+					}
+				}
+				if (op === "answer") {
+					const { actor } = resolveActor(true);
+					const { roomBoard, item } = requireRoomBoardItem(p.id);
+					if (item.kind !== "task") throw new PeerError("bad_request", `#${item.id} is a note, not a task`);
+					if (item.state !== "blocked") throw new PeerError("bad_request", `task #${item.id} is ${item.state}, it waits for no answer`);
+					const text = typeof p.text === "string" ? p.text.trim() : "";
+					if (!text) throw new PeerError("bad_request", "answer text required");
+					const safeText = scrub(text);
+					const answered = boards.answer(item.id, safeText, { by: actor, trust: "owner", tainted: cleanTainted });
+					const alsoOpened: number[] = [];
+					const notedTasks: number[] = [];
+					if (p.all === true) {
+						for (const t of boards.items(roomBoard.id, { kind: "task" })) {
+							if (t.id === item.id) continue;
+							if (t.state === "blocked") {
+								boards.answer(t.id, safeText, { by: actor, trust: "owner", tainted: cleanTainted });
+								alsoOpened.push(t.id);
+							} else if (t.state === "open" || t.state === "taken") {
+								notedTasks.push(t.id);
+							}
+						}
+						if (notedTasks.length) {
+							boards.post(roomBoard, {
+								kind: "note",
+								text: safeText,
+								data: { tasks: notedTasks, ...(item.result ? { question: item.result.slice(0, 600), of: item.id } : {}) },
+								by: actor,
+								trust: "owner",
+								tainted: cleanTainted,
+							});
+						}
+					}
+					return { item: cleanItem(answered), alsoOpened, notedTasks } satisfies RoomBoardAnswerResponse;
+				}
+				if (op === "remove") {
+					if (typeof p.agentId === "string" && p.agentId.trim()) resolveActor(true);
+					const wantedName = parseRoomBoardName(p.board);
+					if (p.id !== undefined) {
+						const { roomBoard, item } = requireRoomBoardItem(p.id, undefined, hasBoardParam ? wantedName : undefined);
+						const removed = this.provider?.boardAct ? (this.provider.boardAct(item.id, "remove"), true) : boards.removeItem(item.id);
+						return { removed, boardId: roomBoard.id, boardName: roomBoard.name, item: cleanItem(item) } satisfies RoomBoardRemoveResponse;
+					}
+					const roomBoard = boards.find("local", current.agent, current.session, wantedName);
+					if (!roomBoard) return { removed: false } satisfies RoomBoardRemoveResponse;
+					const counts = boards.counts(roomBoard.id);
+					const removed = this.provider?.boardRemove ? this.provider.boardRemove(roomBoard.id) : boards.remove(roomBoard.id);
+					return { removed, boardId: roomBoard.id, boardName: roomBoard.name, counts } satisfies RoomBoardRemoveResponse;
+				}
+				if (op === "act") {
+					if (typeof p.agentId === "string" && p.agentId.trim()) resolveActor(true);
+					const { item } = requireRoomBoardItem(p.id);
+					const action = p.action === "reopen" || p.action === "answer" || p.action === "done" || p.action === "remove" ? p.action : undefined;
+					if (!action) throw new PeerError("bad_request", 'action must be "reopen", "answer", "done", or "remove"');
+					const rawText = typeof p.text === "string" ? scrub(p.text) : undefined;
+					try {
+						if (this.provider?.boardAct) {
+							this.provider.boardAct(item.id, action, rawText);
+						} else if (action === "remove") {
+							boards.removeItem(item.id);
+						} else if (item.kind !== "task") {
+							throw new Error("that is a note: it can only be removed");
+						} else if (action === "reopen") {
+							boards.reopen(item.id);
+						} else if (action === "answer") {
+							if (!rawText?.trim()) throw new Error("give the answer");
+							boards.answer(item.id, rawText, { by: "owner", trust: "owner" });
+						} else if (action === "done") {
+							boards.settle(item.id, "done", rawText?.trim() || "settled by the owner");
+						}
+						return { ok: true };
+					} catch (e) {
+						throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));
+					}
+				}
+				throw new PeerError("bad_request", `unknown room board op "${op}"`);
+			}
 			throw new PeerError("forbidden", `method "${method}" is not allowed on a shared conversation channel`);
 		}, (method, params) => {
 			const current = this.grants.get(grant.id);
 			if (!current) return;
+			if (method === "a2a.status" || method === "a2a.artifact") {
+				this.handleGuestA2ANotification(current.id, method, params);
+				return;
+			}
+			if (method === "share.board_release") {
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : undefined;
+				this.releaseRemoteBoardRun(current.id, p?.runKey);
+				return;
+			}
 			handlePresence(current, method, params);
 		});
 
@@ -3054,6 +4105,8 @@ export class ShareManager {
 			this.liveByGrant.set(grant.id, set);
 		}
 		set.add(conn);
+		this.clearRemoteBoardDisconnectTimer(grant.id);
+		this.recoverPendingGuestA2ATasks(grant.id, channel);
 
 		// Stream live events strictly filtered to `(conn.agent, conn.session)`.
 		if (this.bus) {
@@ -3103,6 +4156,19 @@ export class ShareManager {
 				if (cur.size === 0) this.liveByGrant.delete(grant.id);
 			}
 			const g = this.grants.get(grant.id);
+			if (!this.liveByGrant.has(grant.id) && this.hasRemoteBoardLeasesForGrant(grant.id)) {
+				if (!g || !this.isOwnerPeerRoom(g.agent, g.session)) {
+					this.releaseRemoteBoardGrant(grant.id);
+				} else if (!this.remoteBoardDisconnectTimers.has(grant.id)) {
+					const cancel = this.scheduleGrace(() => {
+						this.remoteBoardDisconnectTimers.delete(grant.id);
+						if (!this.liveByGrant.has(grant.id)) {
+							this.releaseRemoteBoardGrant(grant.id);
+						}
+					}, REMOTE_BOARD_LEASE_GRACE_MS);
+					this.remoteBoardDisconnectTimers.set(grant.id, cancel);
+				}
+			}
 			if (g) {
 				g.lastSeenAt = this.now();
 				this.save();
@@ -3165,6 +4231,14 @@ export class ShareManager {
 	}
 
 	stop(): void {
+		for (const grantId of new Set([...this.pendingGuestA2ATasks.values()].map((p) => p.grantId))) {
+			this.rejectPendingGuestA2ATasks(grantId, new PeerError("offline", "share manager stopped"));
+		}
+		for (const grantId of new Set([...this.remoteBoardRunMeta.values()].map((m) => m.grantId))) {
+			this.releaseRemoteBoardGrant(grantId);
+		}
+		for (const cancel of this.remoteBoardDisconnectTimers.values()) cancel();
+		this.remoteBoardDisconnectTimers.clear();
 		for (const [grantId, set] of [...this.liveByGrant]) {
 			try {
 				this.provider?.a2a?.cancelGrant(grantId);
