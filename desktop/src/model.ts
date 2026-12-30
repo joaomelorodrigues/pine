@@ -13796,8 +13796,11 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Pins a new quick ask, agent, folder, or saved view shortcut to the favorites rail (deduplicating single-target shortcuts). */
-	pinFavorite(input: SidebarFavorite extends infer F ? (F extends SidebarFavorite ? Omit<F, "id"> : never) : never): SidebarFavorite {
+	/** Pins a new quick ask, agent, folder, saved view, page tab, or divider to the favorites rail (deduplicating single-target shortcuts). */
+	pinFavorite(
+		input: SidebarFavorite extends infer F ? (F extends SidebarFavorite ? Omit<F, "id"> : never) : never,
+		afterId?: string,
+	): SidebarFavorite {
 		const list = this.ensureCustomFavorites();
 		if (input.kind === "ask") {
 			const existing = list.find((f) => f.kind === "ask");
@@ -13808,10 +13811,17 @@ export class Store extends Model {
 		} else if (input.kind === "folder") {
 			const existing = list.find((f) => f.kind === "folder" && f.folder === input.folder);
 			if (existing) return existing;
+		} else if (input.kind === "tab") {
+			const existing = list.find((f) => f.kind === "tab" && f.tab === input.tab);
+			if (existing) return existing;
 		}
 		const id = `${input.kind}:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 		const item = { ...input, id } as SidebarFavorite;
-		this.favorites = [...list, item].slice(0, 40);
+		const next = [...list];
+		const afterIdx = afterId ? next.findIndex((f) => f.id === afterId) : -1;
+		if (afterIdx >= 0) next.splice(afterIdx + 1, 0, item);
+		else next.push(item);
+		this.favorites = next.slice(0, 60);
 		this.saveFavorites();
 		return item;
 	}
@@ -13973,11 +13983,35 @@ export class Store extends Model {
 		void this.openFromSidebar(best.agent, best.c.session, true);
 	}
 
-	/** Activates a favorites rail tile (opens Quick Ask directly; opens the sidebar if clicked from rail-only mode; toggles back to All when already active with sidebar open). */
+	/** Activates a favorites rail tile (opens Quick Ask or page tabs directly; opens the sidebar for filter tiles if clicked from rail-only mode; toggles back to All when already active with sidebar open). */
 	activateFavorite(fav: SidebarFavorite, opts?: { closed?: boolean }): void {
+		if (fav.kind === "divider") return;
 		if (fav.kind === "ask") {
 			this.openQuickAsk(true);
 			return;
+		}
+		if (fav.kind === "tab") {
+			switch (fav.tab) {
+				case "view":
+					if (!this.hasView) {
+						this.flash(this.viewsHere ? "No view is set. Put one into the views folder in pine's home, or choose one in Settings." : "Views are only available in the Pine app on your computer.", "muted", 6000);
+						return;
+					}
+					this.openView();
+					return;
+				case "events":
+					void this.openEvents();
+					return;
+				case "files":
+					this.openFiles();
+					return;
+				case "settings":
+					this.openSettings();
+					return;
+				case "manual":
+					this.openManual();
+					return;
+			}
 		}
 		const wasClosed = opts?.closed ?? !this.sidebar;
 		if (wasClosed && !this.sidebar) {
@@ -14041,7 +14075,7 @@ export class Store extends Model {
 
 	/** Full per-state status counts (`waits`, `failed`, `unread`, `working`, `queued`) for a favorites rail tile. */
 	favoriteBadge(fav: SidebarFavorite): TileStatus {
-		if (fav.kind === "ask") return { ...EMPTY_TILE_STATUS };
+		if (fav.kind === "ask" || fav.kind === "tab" || fav.kind === "divider") return { ...EMPTY_TILE_STATUS };
 		const m = this.sideState();
 		if (fav.kind === "agent") return this.agentTileStatus(fav.agent, undefined, m);
 		const { bySession, draftSessions } = this.standingMaps(m);

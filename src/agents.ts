@@ -363,12 +363,14 @@ export interface UiZoneView {
 	layout?: "flush" | "tree" | "curved";
 }
 
-/** One pinned shortcut on the sidebar's favorites icon rail (quick ask, agent, folder, or saved sidebar view). */
+/** One pinned shortcut (or visual divider) on the sidebar's favorites icon rail. */
 export type UiSidebarFavorite =
 	| { id: string; kind: "ask"; label?: string; icon?: string; initials?: string; color?: string }
 	| { id: string; kind: "agent"; agent: string; label?: string }
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
-	| { id: string; kind: "view"; label: string; icon?: string; initials?: string; color?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
+	| { id: string; kind: "view"; label: string; icon?: string; initials?: string; color?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; filters?: string[] }
+	| { id: string; kind: "tab"; tab: "settings" | "files" | "events" | "manual" | "view"; label?: string; icon?: string; initials?: string; color?: string }
+	| { id: string; kind: "divider" };
 
 /** User-defined sidebar exclusion rule (plain substring or `/regex/flags`). */
 export interface UiHideRule {
@@ -394,7 +396,8 @@ export interface UiSidebar {
 	favorites?: UiSidebarFavorite[];
 }
 
-const UI_FAV_ICONS = new Set(["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"]);
+const UI_FAV_ICONS = new Set(["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark", "grid", "events", "files", "settings", "book"]);
+const UI_FAV_TABS = new Set<"settings" | "files" | "events" | "manual" | "view">(["settings", "files", "events", "manual", "view"]);
 const UI_FAV_GROUPS = new Set(["agent", "folder", "time", "none", "kind"]);
 const UI_FAV_FILTERS = new Set(["unread", "working", "drafts", "pinned", "active", "needs", "errors"]);
 const UI_SESSION_DETAILS = new Set(["git", "model", "folder", "mode", "reasoning"]);
@@ -472,8 +475,26 @@ function cleanUiFavorites(raw: unknown): UiSidebarFavorite[] | undefined {
 				...(group?.length ? { group } : {}),
 				...(filters?.length ? { filters } : {}),
 			});
+		} else if (r.kind === "tab") {
+			if (typeof r.tab !== "string" || !UI_FAV_TABS.has(r.tab as "settings" | "files" | "events" | "manual" | "view")) continue;
+			const icon = typeof r.icon === "string" && UI_FAV_ICONS.has(r.icon) ? r.icon : undefined;
+			const initials = typeof r.initials === "string" && isInitials(r.initials.trim()) ? r.initials.trim() : undefined;
+			const color = typeof r.color === "string" && UI_HEX_COLOR.test(r.color) ? r.color.toLowerCase() : undefined;
+			seen.add(id);
+			out.push({
+				id,
+				kind: "tab",
+				tab: r.tab as "settings" | "files" | "events" | "manual" | "view",
+				...(label ? { label } : {}),
+				...(icon ? { icon } : {}),
+				...(initials ? { initials } : {}),
+				...(color ? { color } : {}),
+			});
+		} else if (r.kind === "divider") {
+			seen.add(id);
+			out.push({ id, kind: "divider" });
 		}
-		if (out.length >= 40) break;
+		if (out.length >= 60) break;
 	}
 	return out;
 }

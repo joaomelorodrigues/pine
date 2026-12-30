@@ -1,17 +1,23 @@
 import {
+	AudioLinesIcon,
 	BookmarkIcon,
+	BookOpenIcon,
 	BotIcon,
 	CheckIcon,
 	ClockIcon,
 	FilterIcon,
 	FolderGit2Icon,
 	FolderIcon,
+	FolderTreeIcon,
 	InboxIcon,
 	LayersIcon,
+	LayoutGridIcon,
 	type LucideIcon,
 	MessageCircleIcon,
+	MinusIcon,
 	PinIcon,
 	PlusIcon,
+	SettingsIcon,
 	SparklesIcon,
 	StarIcon,
 	ZapIcon,
@@ -34,7 +40,7 @@ import { TileBadges } from "@/components/activity-row";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
-import { isFavoriteInitials, SIDEBAR_FAVORITE_ICONS, type SidebarFavorite, type SidebarFavoriteIcon } from "../../electron/window-layout.ts";
+import { isFavoriteInitials, SIDEBAR_FAVORITE_ICONS, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon } from "../../electron/window-layout.ts";
 import { LENS_LABEL, projectKey } from "../lenses.ts";
 import { store, useModel } from "../model.ts";
 import { SECTION_COLORS } from "../section-colors.ts";
@@ -59,6 +65,11 @@ const VIEW_ICONS: Record<SidebarFavoriteIcon, LucideIcon> = {
 	filter: FilterIcon,
 	bot: BotIcon,
 	bookmark: BookmarkIcon,
+	grid: LayoutGridIcon,
+	events: AudioLinesIcon,
+	files: FolderTreeIcon,
+	settings: SettingsIcon,
+	book: BookOpenIcon,
 };
 
 const QUICK_ASK_PRESET: Omit<Extract<SidebarFavorite, { kind: "ask" }>, "id"> = {
@@ -66,6 +77,24 @@ const QUICK_ASK_PRESET: Omit<Extract<SidebarFavorite, { kind: "ask" }>, "id"> = 
 	label: "Quick ask",
 	icon: "message",
 };
+
+interface PagePreset {
+	tab: NonChatTab;
+	label: string;
+	icon: SidebarFavoriteIcon;
+	detail: string;
+	keys?: string;
+}
+
+const PAGE_PRESETS: readonly PagePreset[] = [
+	{ tab: "view", label: "Views", icon: "grid", detail: "Live views and overviews", keys: "⇧⌘O" },
+	{ tab: "events", label: "Events", icon: "events", detail: "Live event log", keys: "⇧⌘L" },
+	{ tab: "files", label: "Files", icon: "files", detail: "Browse pine's home" },
+	{ tab: "settings", label: "Settings", icon: "settings", detail: "App and daemon settings", keys: "⌘," },
+	{ tab: "manual", label: "Manual", icon: "book", detail: "Pine manual and reference" },
+];
+
+const PAGE_PRESET_BY_TAB: Record<NonChatTab, PagePreset> = Object.fromEntries(PAGE_PRESETS.map((p) => [p.tab, p])) as Record<NonChatTab, PagePreset>;
 
 const QUICK_VIEWS: Array<Omit<Extract<SidebarFavorite, { kind: "view" }>, "id">> = [
 	{ kind: "view", label: "Unread", icon: "inbox", lens: "all", filters: ["unread"] },
@@ -222,24 +251,32 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 	const onTileContextMenu = async (e: React.MouseEvent, fav: SidebarFavorite, index: number) => {
 		e.preventDefault();
 		const menu: MenuEntry[] = [];
-		if (fav.kind === "ask") {
-			menu.push({ id: "edit", label: "Edit label, icon & color…" });
-			menu.push({ id: "sep-q", label: "", separator: true });
-		} else if (fav.kind === "agent") {
-			menu.push({ id: "new", label: `New conversation with ${fav.agent}` });
-			menu.push({ id: "sep-a", label: "", separator: true });
-		} else if (fav.kind === "view") {
-			menu.push({ id: "edit", label: "Edit label, icon & color…" });
-			menu.push({ id: "update-view", label: "Update to current sidebar view" });
-			menu.push({ id: "sep-v", label: "", separator: true });
+		if (fav.kind === "divider") {
+			if (index > 0) menu.push({ id: "up", label: "Move up" });
+			if (index < items.length - 1) menu.push({ id: "down", label: "Move down" });
+			if (menu.length) menu.push({ id: "sep-r", label: "", separator: true });
+			menu.push({ id: "remove", label: "Remove divider", danger: true });
 		} else {
-			menu.push({ id: "edit", label: "Edit label & color…" });
-			menu.push({ id: "sep-f", label: "", separator: true });
+			if (fav.kind === "ask" || fav.kind === "tab") {
+				menu.push({ id: "edit", label: "Edit label, icon & color…" });
+				menu.push({ id: "sep-q", label: "", separator: true });
+			} else if (fav.kind === "agent") {
+				menu.push({ id: "new", label: `New conversation with ${fav.agent}` });
+				menu.push({ id: "sep-a", label: "", separator: true });
+			} else if (fav.kind === "view") {
+				menu.push({ id: "edit", label: "Edit label, icon & color…" });
+				menu.push({ id: "update-view", label: "Update to current sidebar view" });
+				menu.push({ id: "sep-v", label: "", separator: true });
+			} else {
+				menu.push({ id: "edit", label: "Edit label & color…" });
+				menu.push({ id: "sep-f", label: "", separator: true });
+			}
+			if (index > 0) menu.push({ id: "up", label: "Move up" });
+			if (index < items.length - 1) menu.push({ id: "down", label: "Move down" });
+			if (items[index + 1]?.kind !== "divider") menu.push({ id: "divider-below", label: "Add divider below" });
+			menu.push({ id: "sep-r", label: "", separator: true });
+			menu.push({ id: "remove", label: "Unpin from favorites", danger: true });
 		}
-		if (index > 0) menu.push({ id: "up", label: "Move up" });
-		if (index < items.length - 1) menu.push({ id: "down", label: "Move down" });
-		menu.push({ id: "sep-r", label: "", separator: true });
-		menu.push({ id: "remove", label: "Unpin from favorites", danger: true });
 
 		const picked = await contextMenu(menu, { x: e.clientX, y: e.clientY });
 		if (!picked) return;
@@ -256,6 +293,8 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 				group: snap.group,
 				filters: snap.filters.length ? snap.filters : undefined,
 			});
+		} else if (picked === "divider-below") {
+			s.pinFavorite({ kind: "divider" }, fav.id);
 		} else if (picked === "up") {
 			s.moveFavorite(fav.id, -1);
 		} else if (picked === "down") {
@@ -266,12 +305,23 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 	};
 
 	const tooltipOf = (fav: SidebarFavorite): { title: string; detail?: string; keys?: string } => {
+		if (fav.kind === "divider") {
+			return { title: "Divider", detail: "Drag to reorder · Right-click to remove" };
+		}
 		if (fav.kind === "ask") {
 			const main = s.mainAgent();
 			return {
 				title: fav.label || "Quick ask",
 				detail: main ? `Ask ${main.id} in a new conversation` : "Ask a question in a new conversation",
 				keys: "⌘J",
+			};
+		}
+		if (fav.kind === "tab") {
+			const preset = PAGE_PRESET_BY_TAB[fav.tab];
+			return {
+				title: fav.label || preset.label,
+				detail: fav.tab === "view" && s.view ? `Views · ${s.view}` : preset.detail,
+				keys: preset.keys,
 			};
 		}
 		if (fav.kind === "agent") {
@@ -300,20 +350,70 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 			<ScrollArea className="-mt-2 min-h-0 w-full flex-1 *:data-[slot=scroll-area-scrollbar]:hidden">
 				<div className="flex w-full flex-col items-center gap-3.5 pt-2 pb-1">
 					{items.map((fav, index) => {
-						const active = fav.kind === "ask" ? s.quickAsk : activeId === fav.id;
+						const reorder = reorderItem(fav.id);
+						const tip = tooltipOf(fav);
+
+						if (fav.kind === "divider") {
+							return (
+								<div
+									key={fav.id}
+									ref={reorder.ref}
+									data-slot="favorite-divider"
+									data-favorite-id={fav.id}
+									data-favorite-kind="divider"
+									data-dragging={reorder.isDragging || undefined}
+									style={reorder.wellStyle}
+									className={cn(
+										"relative flex h-1 w-full items-center justify-center",
+										reorder.stackDragging && !reorder.isDragging && "transition-transform duration-150 ease-out",
+										reorder.isDragging && "z-20",
+									)}
+								>
+									<HoverTooltip disabled={reorder.stackDragging}>
+										<TooltipTrigger
+											render={
+												<button
+													type="button"
+													aria-label="Divider"
+													{...reorder.headerProps}
+													className={cn(
+														"group/divider flex h-4 w-8 items-center justify-center rounded-sm transition-[background-color,box-shadow] outline-none focus-visible:ring-1 focus-visible:ring-ring",
+														reorder.isDragging
+															? "cursor-grabbing bg-accent/80 shadow-sm ring-1 ring-ring/40"
+															: "cursor-grab hover:bg-accent/50",
+													)}
+													onContextMenu={(e) => void onTileContextMenu(e, fav, index)}
+												/>
+											}
+										>
+											<Separator className="w-5! transition-colors group-hover/divider:bg-foreground/40" />
+										</TooltipTrigger>
+										<TooltipContent side="right">
+											<div className="flex flex-col gap-0.5">
+												<div className="font-medium">{tip.title}</div>
+												{tip.detail ? <div className="text-background/75">{tip.detail}</div> : null}
+											</div>
+										</TooltipContent>
+									</HoverTooltip>
+								</div>
+							);
+						}
+
+						const active = fav.kind === "ask" ? s.quickAsk : fav.kind === "tab" ? s.active?.kind === fav.tab : activeId === fav.id;
 						const status = s.favoriteBadge(fav);
 						const statusText = tileStatusSummary(status);
-						const tip = tooltipOf(fav);
 						const agentInfo = fav.kind === "agent" ? (s.sidebarAgent(fav.agent) ?? { id: fav.agent }) : undefined;
-						const isFolderTile = fav.kind === "folder" || (fav.kind === "view" && (Boolean(fav.folder) || fav.icon === "folder"));
+						const isFolderTile =
+							fav.kind === "folder" ||
+							(fav.kind === "view" && (Boolean(fav.folder) || fav.icon === "folder")) ||
+							((fav.kind === "ask" || fav.kind === "tab") && fav.icon === "folder");
 						const folderColor =
 							fav.kind === "folder"
 								? (isHex(fav.color) ? fav.color : s.sectionColor(projectKey(fav.folder)) ?? fallbackFolderColor(fav.folder))
 								: fav.kind === "view" && fav.folder
 									? (isHex(fav.color) ? fav.color : s.sectionColor(projectKey(fav.folder)) ?? fallbackFolderColor(fav.folder))
 									: undefined;
-
-						const reorder = reorderItem(fav.id);
+						const dimmed = fav.kind === "tab" && s.waitingForDaemon && fav.tab !== "settings";
 
 						return (
 							<div
@@ -322,6 +422,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 								data-slot="favorite-tile"
 								data-favorite-id={fav.id}
 								data-favorite-kind={fav.kind}
+								data-favorite-tab={fav.kind === "tab" ? fav.tab : undefined}
 								data-active={active || undefined}
 								data-dragging={reorder.isDragging || undefined}
 								style={reorder.wellStyle}
@@ -340,19 +441,21 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 												type="button"
 												aria-label={statusText ? `${tip.title} · ${statusText}` : tip.title}
 												aria-pressed={active}
+												aria-disabled={dimmed || undefined}
 												{...reorder.headerProps}
 												className={cn(
-													"group/tile relative flex size-8 items-center justify-center rounded-lg transition-[background-color,color,transform,box-shadow] outline-none focus-visible:ring-1 focus-visible:ring-ring",
+													"group/tile relative flex size-8 items-center justify-center rounded-lg transition-[background-color,color,transform,box-shadow,opacity] outline-none focus-visible:ring-1 focus-visible:ring-ring",
 													isFolderTile
 														? "bg-transparent"
 														: active
 															? "bg-active-fill text-foreground"
 															: "text-muted-foreground hover:bg-accent hover:text-foreground",
+													dimmed && "opacity-50",
 													reorder.isDragging && "scale-105 cursor-grabbing shadow-md ring-1 ring-ring/40",
 												)}
 												onClick={() => {
 													s.activateFavorite(fav, { closed: standalone });
-													onActivate?.();
+													if (fav.kind !== "ask" && fav.kind !== "tab") onActivate?.();
 												}}
 												onContextMenu={(e) => void onTileContextMenu(e, fav, index)}
 											/>
@@ -361,6 +464,13 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 										{fav.kind === "ask" ? (
 											<ViewTile
 												icon={fav.icon ?? "message"}
+												initials={fav.initials}
+												color={fav.color}
+												active={active}
+											/>
+										) : fav.kind === "tab" ? (
+											<ViewTile
+												icon={fav.icon ?? PAGE_PRESET_BY_TAB[fav.tab].icon}
 												initials={fav.initials}
 												color={fav.color}
 												active={active}
@@ -396,7 +506,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 						);
 					})}
 
-					{items.length > 0 ? <Separator className="w-5!" /> : null}
+					{items.length > 0 && items[items.length - 1]?.kind !== "divider" ? <Separator className="w-5!" /> : null}
 					<AddFavoritePopover pinned={items} />
 				</div>
 			</ScrollArea>
@@ -419,8 +529,10 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 	const snap = s.currentViewSnapshot();
 	const pinnedAgents = new Set(pinned.filter((f): f is Extract<SidebarFavorite, { kind: "agent" }> => f.kind === "agent").map((f) => f.agent));
 	const pinnedFolders = new Set(pinned.filter((f): f is Extract<SidebarFavorite, { kind: "folder" }> => f.kind === "folder").map((f) => f.folder));
+	const pinnedTabs = new Set(pinned.filter((f): f is Extract<SidebarFavorite, { kind: "tab" }> => f.kind === "tab").map((f) => f.tab));
 	const unpinnedAgents = s.agents.filter((a) => !pinnedAgents.has(a.id));
 	const unpinnedFolders = s.knownFolders().filter((dir) => !pinnedFolders.has(dir));
+	const unpinnedPages = PAGE_PRESETS.filter((p) => !pinnedTabs.has(p.tab));
 	const hasQuickAsk = pinned.some((f) => f.kind === "ask");
 	const unpinnedPresets = QUICK_VIEWS.filter(
 		(q) =>
@@ -481,7 +593,7 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 								<button
 									type="button"
 									data-slot="favorites-add"
-									aria-label="Pin agent, folder, or view"
+									aria-label="Pin to favorites rail"
 									className={cn(
 										"flex size-7.5 items-center justify-center rounded-full border border-dashed border-border transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
 										open ? "bg-active-fill text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -493,7 +605,7 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 				>
 					<PlusIcon className="size-3.5" />
 				</TooltipTrigger>
-				<TooltipContent side="right">Pin agent, folder, or view</TooltipContent>
+				<TooltipContent side="right">Pin to favorites rail</TooltipContent>
 			</HoverTooltip>
 
 			<PopoverContent
@@ -545,7 +657,7 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 					<div className="flex flex-col">
 						<div className="px-2 py-1.5">
 							<div className="text-xs font-medium text-foreground">Pin to favorites rail</div>
-							<div className="text-[11px] text-muted-foreground">One-click shortcuts for the sidebar</div>
+							<div className="text-[11px] text-muted-foreground">One-click shortcuts and dividers</div>
 						</div>
 						<Separator className="my-1" />
 						<button
@@ -646,8 +758,49 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 										})}
 									</div>
 								) : null}
+
+								{unpinnedPages.length > 0 ? (
+									<div>
+										<div className="px-2 pt-1 pb-0.5 text-[10px] font-medium tracking-wide text-faint uppercase">Pages</div>
+										{unpinnedPages.map((page) => {
+											const Icon = VIEW_ICONS[page.icon];
+											return (
+												<button
+													key={page.tab}
+													type="button"
+													data-action={`pin-tab-${page.tab}`}
+													className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+													onClick={() => {
+														s.pinFavorite({ kind: "tab", tab: page.tab });
+														setOpen(false);
+													}}
+												>
+													<Icon className="size-3.5 shrink-0 text-muted-foreground" />
+													<span className="min-w-0 flex-1 truncate">{page.label}</span>
+													{page.keys ? <Kbd className="shrink-0">{shortcut(page.keys)}</Kbd> : null}
+													<PinIcon className="size-3 shrink-0 text-muted-foreground" />
+												</button>
+											);
+										})}
+									</div>
+								) : null}
 							</div>
 						</ScrollArea>
+
+						<Separator className="my-1" />
+						<button
+							type="button"
+							data-action="pin-divider"
+							className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+							onClick={() => {
+								s.pinFavorite({ kind: "divider" });
+								setOpen(false);
+							}}
+						>
+							<MinusIcon className="size-3.5 shrink-0 text-muted-foreground" />
+							<span className="min-w-0 flex-1 truncate">Add divider</span>
+							<PlusIcon className="size-3 shrink-0 text-muted-foreground" />
+						</button>
 					</div>
 				)}
 			</PopoverContent>
@@ -776,20 +929,37 @@ function EditFavoriteDialog({ favorite, onClose }: { favorite: SidebarFavorite; 
 				? favorite.label
 				: favorite.kind === "ask"
 					? (favorite.label ?? "Quick ask")
-					: (favorite.label ?? favorite.agent),
+					: favorite.kind === "tab"
+						? (favorite.label ?? PAGE_PRESET_BY_TAB[favorite.tab].label)
+						: favorite.kind === "agent"
+							? (favorite.label ?? favorite.agent)
+							: "",
 	);
 	const [code, setCode] = useState(favorite.kind === "folder" ? (favorite.code ?? s.defaultFolderCode(favorite.folder)) : "");
-	const [color, setColor] = useState(favorite.kind === "folder" || favorite.kind === "view" || favorite.kind === "ask" ? (favorite.color ?? "") : "");
-	const [icon, setIcon] = useState<SidebarFavoriteIcon>(
-		favorite.kind === "view" ? (favorite.icon ?? "bookmark") : favorite.kind === "ask" ? (favorite.icon ?? "message") : "bookmark",
+	const [color, setColor] = useState(
+		favorite.kind === "folder" || favorite.kind === "view" || favorite.kind === "ask" || favorite.kind === "tab"
+			? (favorite.color ?? "")
+			: "",
 	);
-	const [initials, setInitials] = useState(favorite.kind === "view" || favorite.kind === "ask" ? (favorite.initials ?? "") : "");
+	const [icon, setIcon] = useState<SidebarFavoriteIcon>(
+		favorite.kind === "view"
+			? (favorite.icon ?? "bookmark")
+			: favorite.kind === "ask"
+				? (favorite.icon ?? "message")
+				: favorite.kind === "tab"
+					? (favorite.icon ?? PAGE_PRESET_BY_TAB[favorite.tab].icon)
+					: "bookmark",
+	);
+	const [initials, setInitials] = useState(
+		favorite.kind === "view" || favorite.kind === "ask" || favorite.kind === "tab" ? (favorite.initials ?? "") : "",
+	);
 
 	const trimmedInitials = initials.trim();
 	const trimmedCode = code.trim();
 	const codeParts = trimmedCode ? [...tileGraphemes.segment(trimmedCode)].map((g) => g.segment) : [];
 	const codeValid = !trimmedCode || (trimmedCode.length <= 32 && !/[\p{White_Space}\p{Cc}]/u.test(trimmedCode) && codeParts.length <= 3);
-	const valid = favorite.kind === "view" || favorite.kind === "ask" ? (!initials || isFavoriteInitials(trimmedInitials)) : favorite.kind === "folder" ? codeValid : true;
+	const isStyledShortcut = favorite.kind === "view" || favorite.kind === "ask" || favorite.kind === "tab";
+	const valid = isStyledShortcut ? (!initials || isFavoriteInitials(trimmedInitials)) : favorite.kind === "folder" ? codeValid : true;
 	const safeColor = isHex(color) ? color.toLowerCase() : undefined;
 	const folderColorChoice = !safeColor ? "auto" : SECTION_COLORS.some((c) => c.hex === safeColor) ? safeColor : "other";
 
@@ -809,7 +979,7 @@ function EditFavoriteDialog({ favorite, onClose }: { favorite: SidebarFavorite; 
 				initials: trimmedInitials || undefined,
 				color: safeColor,
 			});
-		} else if (favorite.kind === "ask") {
+		} else if (favorite.kind === "ask" || favorite.kind === "tab") {
 			s.updateFavorite(favorite.id, {
 				label: label.trim() || undefined,
 				icon,
@@ -822,17 +992,25 @@ function EditFavoriteDialog({ favorite, onClose }: { favorite: SidebarFavorite; 
 
 	return (
 		<Dialog open onOpenChange={(open) => open || onClose()}>
-			<DialogContent className={cn("flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden", favorite.kind === "view" || favorite.kind === "ask" ? "sm:max-w-lg" : "sm:max-w-sm")}>
+			<DialogContent className={cn("flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden", isStyledShortcut ? "sm:max-w-lg" : "sm:max-w-sm")}>
 				<DialogHeader className="shrink-0">
 					<DialogTitle>
-						{favorite.kind === "folder" ? "Edit folder shortcut" : favorite.kind === "ask" ? "Edit quick ask shortcut" : "Edit view shortcut"}
+						{favorite.kind === "folder"
+							? "Edit folder shortcut"
+							: favorite.kind === "ask"
+								? "Edit quick ask shortcut"
+								: favorite.kind === "tab"
+									? `Edit ${PAGE_PRESET_BY_TAB[favorite.tab].label.toLowerCase()} shortcut`
+									: "Edit view shortcut"}
 					</DialogTitle>
 					<DialogDescription>
 						{favorite.kind === "folder"
 							? tilde(favorite.folder)
 							: favorite.kind === "ask"
 								? "Customize how Quick ask appears in the favorites rail."
-								: "Customize how this view appears in the favorites rail."}
+								: favorite.kind === "tab"
+									? `Customize how ${PAGE_PRESET_BY_TAB[favorite.tab].label} appears in the favorites rail.`
+									: "Customize how this view appears in the favorites rail."}
 					</DialogDescription>
 				</DialogHeader>
 				<ScrollArea className="-mx-4 flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
