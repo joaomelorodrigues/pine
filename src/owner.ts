@@ -367,7 +367,7 @@ export class OwnerApi {
 		// its types taken away. The daemon runs none of it: the app runs it in a sandboxed frame.
 		if (at === "views") {
 			const entries = listViews(cfg.home);
-			const views = entries.map((v) => ("problem" in v ? { id: v.id, problem: v.problem } : { id: v.id }));
+			const views = entries.map((v) => ("native" in v ? { id: v.id, native: true } : "problem" in v ? { id: v.id, problem: v.problem } : { id: v.id }));
 			return { view: viewInForce(cfg.ui.view, entries) ?? null, chosen: cfg.ui.view ?? null, views };
 		}
 		if (parts[0] === "views" && parts.length === 2) return viewCode(cfg.home, parts[1]);

@@ -1658,7 +1658,7 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
 	// The tab list's button and the new conversation's go together, side by side without the bar's gap, on a row that
 	// holds a conversation: a row of the panes alone (two tabs at most) has neither, an empty row only the new conversation's.
-	const talks = items.some((i) => !paneOf(i));
+	const talks = items.some((i) => paneOf(i) !== "code");
 	// The bar has no padding: the last control ends on the edge of the pane's frame below, and the first tab starts the
 	// tab list's own 3px inside the other, room for its focus ring. In wide mode the sidebar toggle and history arrows stay
 	// pinned at top-left while `marginLeft` and the lead activity cluster animate in lockstep with the sidebar shell, keeping

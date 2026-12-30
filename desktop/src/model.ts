@@ -418,7 +418,6 @@ function nonChatTabsIn(kept: unknown, activeItem?: ActiveTabRef): NonChatTab[] {
 }
 /** The share of the window a pane takes when it opens at the right. */
 const CODE_SHARE = 0.36;
-const VIEW_SHARE = 0.3;
 /** Where a page without the desktop app's main process keeps its arrangement. */
 const DOCK_KEY = "pine.dock";
 const localDock = (): unknown => {
@@ -1444,7 +1443,7 @@ export class Store extends Model {
 	shareSupport?: ShareSupport;
 	/** The view pine has in force (`ui.view`), the ones in its folder, and the one pine.json names; no view in force: no panel, no button. */
 	view: string | null = null;
-	views: Array<{ id: string; problem?: string }> = [];
+	views: Array<{ id: string; native?: boolean; problem?: string }> = [];
 	viewChosen: string | null = null;
 	/** Who else reads the daemon's live events, batch by batch (the view's world). */
 	readonly taps = new Set<(batch: PineEvent[]) => void>();
@@ -3780,19 +3779,25 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Whether there is a view to show here: the page can run one, and pine has one in force. */
+	/** Whether there is a view to show here: built-in internal views run everywhere; custom script frames run only where `viewsHere` is true. */
 	get hasView(): boolean {
-		return this.viewsHere && Boolean(this.view);
+		return Boolean(this.view) && (this.viewsHere || this.view === "overview" || this.view === "agents");
 	}
 
 	/** Asks pine which views there are and which one is in force. */
 	async refreshViews(): Promise<void> {
-		if (!this.viewsHere) return;
 		const current = this.beginRefresh("views");
 		const got = await api.views().catch(() => undefined);
 		if (!got || !current()) return;
-		this.views = got.views;
-		this.view = got.view;
+		if (this.viewsHere) {
+			this.views = got.views;
+			this.view = got.view;
+		} else {
+			// Outside the desktop app, only built-in internal views run (never sandboxed script iframes).
+			const native = got.views.filter((v) => v.native || v.id === "overview" || v.id === "agents");
+			this.views = native;
+			this.view = got.chosen === "off" ? null : (native.find((v) => v.id === got.view)?.id ?? native[0]?.id ?? null);
+		}
 		this.viewChosen = got.chosen;
 		this.touch();
 	}
@@ -8577,8 +8582,11 @@ export class Store extends Model {
 		const restored = kept === undefined ? undefined : dock.restore(kept, (x) => this.readItem(x));
 		let tree: dock.Node = restored && dock.itemsOf(restored).length ? restored : dock.group(this.tabs.map((t) => t.item));
 		if (tree !== restored) {
+			if (panes.view) {
+				const first = dock.groupsOf(tree)[0];
+				tree = first ? dock.insert(tree, first.id, PANE.view) : dock.group([PANE.view], PANE.view);
+			}
 			if (panes.code) tree = dock.splitWindow(tree, "right", PANE.code, CODE_SHARE);
-			if (panes.view) tree = dock.splitWindow(tree, "right", PANE.view, VIEW_SHARE);
 		}
 		this.dock = tree;
 		this.syncDock();
@@ -8597,7 +8605,7 @@ export class Store extends Model {
 	/** The group where a newly opened tab belongs: focused tab-holding group, active tab's group, or first tab-holding group. */
 	private targetGroup(exclude?: Tab): dock.Group | undefined {
 		const groups = dock.groupsOf(this.dock);
-		const holdsTab = (g: dock.Group) => !g.items.length || g.items.some((i) => !paneOf(i));
+		const holdsTab = (g: dock.Group) => !g.items.length || g.items.some((i) => paneOf(i) !== "code");
 		const ofActive = this.active && this.active !== exclude ? dock.groupHolding(this.dock, this.active.item) : undefined;
 		const focused = this.focus ? dock.findGroup(this.dock, this.focus) : undefined;
 		return (focused && holdsTab(focused) ? focused : undefined) ?? ofActive ?? groups.find(holdsTab);
@@ -13937,7 +13945,7 @@ export class Store extends Model {
 		return this.isOpen(which) && !this.shown(which);
 	}
 
-	/** Opens a pane, in front of its group; one that was not open gets a group of its own at the right of the window. */
+	/** Opens a pane: `view` opens as a full tab in the active tab group (like Settings/Manual); `code` splits at the right. */
 	open(which: Beside): void {
 		const wasShown = this.shown(which);
 		if (this.sheets) {
@@ -13949,7 +13957,18 @@ export class Store extends Model {
 			return this.touch();
 		}
 		const item = PANE[which];
-		this.dock = this.hasPane(which) ? dock.setFront(this.dock, item) : dock.splitWindow(this.dock, "right", item, which === "code" ? CODE_SHARE : VIEW_SHARE);
+		if (which === "view") {
+			if (this.hasPane("view")) {
+				this.dock = dock.setFront(this.dock, item);
+			} else {
+				const target = this.targetGroup() ?? dock.groupsOf(this.dock)[0];
+				this.dock = target ? dock.insert(this.dock, target.id, item) : dock.group([item], item);
+				this.dock = dock.setFront(this.dock, item);
+			}
+			this.focus = dock.groupHolding(this.dock, item)?.id ?? this.focus;
+		} else {
+			this.dock = this.hasPane(which) ? dock.setFront(this.dock, item) : dock.splitWindow(this.dock, "right", item, CODE_SHARE);
+		}
 		if (which === "code" && !wasShown) {
 			if (this.codeView === "running") void this.pollPrograms();
 			if (this.codeView === "design" && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });

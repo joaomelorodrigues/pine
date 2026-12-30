@@ -1941,7 +1941,7 @@ export const api = {
 	// The themes of pine's home, as colors (theme.ts), and the one in force. A pine older than themes has none: an empty list.
 	themes: () => get<{ theme: string; chosen: string | null; themes: ThemeEntry[] }>("/themes"),
 	/** The views of the panel (src/views.ts): the one in force, none when there is none or `ui.view` is off. */
-	views: () => get<{ view: string | null; chosen: string | null; views: Array<{ id: string; problem?: string }> }>("/views"),
+	views: () => get<{ view: string | null; chosen: string | null; views: Array<{ id: string; native?: boolean; problem?: string }> }>("/views"),
 	/** A view's code, its types taken away: run only in the view frame (View.tsx). */
 	viewCode: (id: string) => get<{ id: string; code: string } | { id: string; problem: string }>(`/views/${encodeURIComponent(id)}`),
 	agentDetail: (agent: string, brief = false) => get<AgentDetail>(`${a(agent)}/detail${brief ? "?brief=1" : ""}`),

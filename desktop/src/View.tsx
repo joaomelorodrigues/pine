@@ -5,7 +5,7 @@
 // the view tells the panel what to show or open. Around it the panel keeps what is the owner's to see
 // in full: what asks them, on top, and below the view what happened and what is chosen, in words.
 // Without a view (none in the folder, or `ui.view` "off") the app shows no button for the panel.
-import { ChevronRightIcon, CircleCheckIcon, CircleXIcon, ClipboardListIcon, ClockIcon, CopyIcon, ExternalLinkIcon, HourglassIcon, PenLineIcon, RadarIcon, RadioIcon, ShieldIcon, ShieldOffIcon, SparklesIcon, TriangleAlertIcon, UserIcon, WebhookIcon, WrenchIcon, XIcon } from "lucide-react";
+import { BotIcon, ChevronRightIcon, CircleCheckIcon, CircleXIcon, ClipboardListIcon, ClockIcon, CopyIcon, ExternalLinkIcon, HourglassIcon, LayoutGridIcon, PenLineIcon, RadarIcon, RadioIcon, ShieldIcon, ShieldOffIcon, SparklesIcon, TriangleAlertIcon, UserIcon, WebhookIcon, WrenchIcon, XIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { Badge } from "@/components/ui/badge";
@@ -17,7 +17,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { type Layout, usePanelRef } from "react-resizable-panels";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
@@ -27,9 +27,11 @@ import { SideSheet } from "@/components/side-sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import type { ViewHappening, ViewTarget } from "../../src/view-kit.ts";
+import { AgentsView } from "./AgentsView.tsx";
 import { api } from "./api.ts";
 import { boardLabel, taskLine, TaskProgress } from "./Board.tsx";
 import { TranscriptEntries } from "./Conversation.tsx";
+import { SessionsView } from "./SessionsView.tsx";
 import { useLoad } from "./use-load.ts";
 import { ROOM, store, useModel } from "./model.ts";
 import { AGENT_COLORS } from "./theme.ts";
@@ -363,8 +365,8 @@ export function ViewAside() {
 			onClose={() => store.close("view")}
 			bar={
 				<>
-					<RadarIcon className="size-3.5 shrink-0 text-muted-foreground" />
-					<ViewSelect id={id} />
+					{id === "overview" ? <LayoutGridIcon className="size-3.5 shrink-0 text-muted-foreground" /> : id === "agents" ? <BotIcon className="size-3.5 shrink-0 text-muted-foreground" /> : <RadarIcon className="size-3.5 shrink-0 text-muted-foreground" />}
+					{s.views.length > 1 ? <ViewSelect id={id} /> : <span className="truncate font-medium">{id}</span>}
 					<span className="min-w-0 flex-1" />
 					{sheet ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => store.close("view")} aria-label="Close the view"><XIcon /></Button>} /><TooltipContent>Close the view<Kbd>{shortcut("⇧⌘O")}</Kbd></TooltipContent></HoverTooltip> : null}
 				</>
@@ -384,22 +386,46 @@ export function ViewAside() {
 function ViewSelect({ id }: { id: string }) {
 	const s = useModel(store);
 	const items = s.views.map((v) => ({ value: v.id, label: v.id }));
+	const builtIn = s.views.filter((v) => v.native || v.id === "overview" || v.id === "agents");
+	const custom = s.views.filter((v) => !v.native && v.id !== "overview" && v.id !== "agents");
+	const renderItem = (v: (typeof s.views)[number], isBuiltIn: boolean) => (
+		<SelectItem key={v.id} value={v.id} disabled={Boolean(v.problem)} title={v.problem}>
+			<span className="flex min-w-0 items-start gap-2 wrap-anywhere whitespace-normal">
+				{isBuiltIn ? (
+					v.id === "overview" ? (
+						<LayoutGridIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+					) : (
+						<BotIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+					)
+				) : (
+					<RadarIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+				)}
+				<span className="flex min-w-0 flex-col gap-0.5">
+					<span>{v.id}</span>
+					{v.problem ? <span className="text-xs">{v.problem}</span> : null}
+				</span>
+			</span>
+		</SelectItem>
+	);
 	return (
 		<Select items={items} value={id} onValueChange={(v) => v && v !== id && void s.setView(String(v))} onOpenChange={(open) => open && void s.refreshViews()}>
 			<SelectTrigger size="sm" aria-label="Which view" data-slot="view-select" className="min-w-0">
 				<SelectValue><span className="truncate">{id}</span></SelectValue>
 			</SelectTrigger>
 			<SelectContent alignItemWithTrigger={false} align="start" className="w-max max-w-[min(24rem,var(--available-width))] min-w-56">
-				<SelectGroup>
-					{s.views.map((v) => (
-						<SelectItem key={v.id} value={v.id} disabled={Boolean(v.problem)} title={v.problem}>
-							<span className="flex min-w-0 flex-col gap-0.5 wrap-anywhere whitespace-normal">
-								{v.id}
-								{v.problem ? <span className="text-xs">{v.problem}</span> : null}
-							</span>
-						</SelectItem>
-					))}
-				</SelectGroup>
+				{builtIn.length ? (
+					<SelectGroup>
+						<SelectLabel>Pine</SelectLabel>
+						{builtIn.map((v) => renderItem(v, true))}
+					</SelectGroup>
+				) : null}
+				{builtIn.length && custom.length ? <SelectSeparator /> : null}
+				{custom.length ? (
+					<SelectGroup>
+						<SelectLabel>Custom</SelectLabel>
+						{custom.map((v) => renderItem(v, false))}
+					</SelectGroup>
+				) : null}
 			</SelectContent>
 		</Select>
 	);
@@ -434,6 +460,7 @@ const keepHeight = (layout: Layout) => {
 
 export function ViewPanel({ id }: { id: string }) {
 	useSeed();
+	const s = useModel(store);
 	const w = useWorld();
 	const [sel, setSel] = useState<Sel>();
 	// What was chosen and is gone (an agent removed, work forgotten) is no longer chosen.
@@ -447,7 +474,33 @@ export function ViewPanel({ id }: { id: string }) {
 			{/* While the line is dragged, the view's frame lets the pointer through: a frame keeps every move over it to itself, and the drag would stop at its edge. */}
 			<ResizablePanelGroup orientation="vertical" className="min-h-0 flex-1 [&:has([data-separator=active])_iframe]:pointer-events-none" onLayoutChanged={(layout, meta) => meta.isUserInteraction && keepHeight(layout)}>
 				<ResizablePanel id="view-stage" className="relative" minSize={120}>
-					<ViewFrame key={id} id={id} sel={chosen} pick={(t) => setSel(t)} />
+					{id === "overview" ? (
+						<SessionsView
+							world={w}
+							worldVersion={w.v}
+							seeded={isSeeded()}
+							colorOf={colorOf}
+							selectedJobId={chosen?.k === "job" ? chosen.id : undefined}
+							onSelectJob={(jobId) => setSel({ k: "job", id: jobId })}
+							onSelectAgent={(agent) => setSel({ k: "agent", id: agent })}
+						/>
+					) : id === "agents" ? (
+						<AgentsView
+							world={w}
+							worldVersion={w.v}
+							seeded={isSeeded()}
+							colorOf={colorOf}
+							holdings={holdings}
+							selectedAgentId={chosen?.k === "agent" ? chosen.id : undefined}
+							selectedJobId={chosen?.k === "job" ? chosen.id : undefined}
+							selectedBoard={chosen?.k === "board" ? { id: chosen.id, task: chosen.task } : undefined}
+							onSelectAgent={(agent) => setSel({ k: "agent", id: agent })}
+							onSelectJob={(jobId) => setSel({ k: "job", id: jobId })}
+							onSelectBoard={(boardId, task) => setSel({ k: "board", id: boardId, task })}
+						/>
+					) : s.viewsHere ? (
+						<ViewFrame key={id} id={id} sel={chosen} pick={(t) => setSel(t)} />
+					) : null}
 				</ResizablePanel>
 				<ResizableHandle disableDoubleClick onDoubleClick={() => (inspector.current?.resize(INSPECTOR_HEIGHT), keep(INSPECTOR_HEIGHT))} title="Drag to resize the view and the activity list" />
 				<ResizablePanel id="view-inspector-panel" panelRef={inspector} defaultSize={kept() ?? INSPECTOR_HEIGHT} minSize={96} groupResizeBehavior="preserve-pixel-size">
