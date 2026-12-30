@@ -14,8 +14,8 @@ All film mechanics (`brief.json`, look resolution, lighting rigs, camera optics,
 
 | Layer | Owner | Owns |
 | --- | --- | --- |
-| Brand | [`pmndre/brand`](https://github.com/pmndre/brand) (`@pmndre/brand`) | Logos, fonts, CSS tokens, SFX kit, N:M `directions/` & shared `looks/` (`lighting.allowedProfiles`, default `wallpaper.source`) |
-| Film engine | `.agents/skills/device-reel/` | Brief checks, Blender rendering, studio lighting rigs (`lighting.json`), camera optics (`cameras.json`), assembly |
+| Brand | [`pmndre/brand`](https://github.com/pmndre/brand) (`@pmndre/brand`) | Logos, fonts, CSS tokens, SFX kit, N:M `directions/` & shared `looks/` (`lighting.allowedProfiles`, default `wallpaper.source`), Swiss-flat `storyboard/storyboard.css` skin |
+| Film engine | `.agents/skills/device-reel/` | Brief checks, drawn pre-capture shooting boards (`reel-storyboard`), Blender rendering, studio lighting rigs (`lighting.json`), camera optics (`cameras.json`), assembly |
 | Pine adapter | `.agents/skills/pr-reel/` | Pine capture harnesses, 3D model catalog, `check-variety.mjs`, `resolve-da.mjs`, Pine card templates, `compile-release.mjs`, `preview-next-compilation.mjs`, PR/gallery conventions |
 
 Never hardcode upstream brand/film catalogs here — query `resolve-da.mjs --list/--list-looks`, `check-variety.mjs --show`, and `ensure-model.mjs --list`. `scripts/brand.mjs` resolves `@pmndre/brand` with zero snapshots (`--brand-dir` -> `PINE_BRAND_DIR` -> `../brand` -> `~/.cache/pmndre-brand`).
@@ -64,19 +64,31 @@ node .agents/skills/pr-reel/scripts/check-variety.mjs \
    ```
    Wallpaper & compilation options: [references/compilation.md](references/compilation.md).
 
-2. **Capture Pine & fetch 3D model:**
+2. **Pre-capture drawn storyboard (`reel-storyboard` — non-blocking working document):**
+   Right after locking `brief.json` and resolving DA/look (before capture & Blender), author `reel/<slug>/storyboard.json` (or bootstrap via `reel-storyboard reel/<slug>/storyboard.json --init-from reel/<slug>/brief.json`) with numbered panels (`P01`, `P02`...), shot sizes, schematic UI elements, Mark Simon UI/camera arrows, Katz overhead blocking (3D), timing, and SFX cues. Render the branded shooting board:
+   ```bash
+   reel-storyboard reel/<slug>/storyboard.json \
+     --theme-css "$PINE_DA_STORYBOARD_CSS" \
+     --brand-mark "$PINE_DA_STORYBOARD_MARK" \
+     --polarity "$PINE_DA_POLARITY" \
+     --out reel/<slug>/storyboard.html \
+     --png reel/<slug>/storyboard.png
+   ```
+   Surface `storyboard.html` / `storyboard.png` non-blockingly so a present owner can use it as a working document (`"sur P02, cadre plus serré..."`) before or during render, and proceed immediately to capture without stalling autonomous runs. If the owner requests panel adjustments, update `storyboard.json`, regenerate the board, and re-run only impacted steps.
+
+3. **Capture Pine & fetch 3D model:**
    Use throwaway state (Desktop `pine-driver`, headless iOS/iPadOS Simulator, headless Android Emulator, Web/TUI) and `scripts/ensure-model.mjs`. Recipes & audio: [references/capture.md](references/capture.md).
 
-3. **Render & assemble (`device-reel` — two-tier autonomous `preview` -> `max`):**
+4. **Render & assemble (`device-reel` — two-tier autonomous `preview` -> `max`):**
    Follow `device-reel/SKILL.md` (`reel-brief-check`, `reel-render-shot`, `reel-contact-sheet`, `reel-assemble --camera <slug>`), wiring locked `lighting` + `configure_screen_material` and `camera` (`apply_camera_profile`). Keep PR reels **title-free** (UI from frame 0).
    - **P1 — Fast preview (`quality: "preview"`):** after Stage A stills pass, render a crisp `1080p30` draft from the `1080p60` `shot.blend` (`reel-render-shot --percent 100 --samples 16 --step 2` + `reel-assemble --step 2` -> `1920x1080 @ 30 fps`, 10-bit HEVC `crf 8`), verify motion/audio QA, upload immediately to Cloudflare R2 (`scripts/upload-r2.mjs`) + PR `<!-- pr-reel -->` + `01-next.md`, and remove the draft `shots/<name>/graded/` PNGs (preserving `edit/`, `shot.blend`, `cuts.json`, `brief.json`, and `audio/`). Never pause for human approval.
    - **P2 — Idle max upgrade (`quality: "max"`, drain-first & preemptible):** once no untriaged/unrendered P1 PRs remain on `origin/next`, render full `1080p60` (`reel-render-shot --percent 100 --samples 32` — `24-32` samples with GPU OIDN enabled automatically — + `reel-assemble`, resumable frame-by-frame if preempted by a new P1 PR), verify full `1080p60` QA, upload updated media to Cloudflare R2 (`scripts/upload-r2.mjs`), refresh PR + `01-next.md`, and mark `quality: "max"`. **Keep `shots/<name>/graded/*.png`, `shot.blend`, `edit/`, `cuts.json`, `audio/`, and `assets/` on disk** after P2 (delete only throwaway `test-stills/` / `sequence/`) so any encoding, audio, or card tweak re-encodes in seconds instead of re-rendering Blender.
    - **Deferred frame pruning (`scripts/prune-reel-frames.mjs`):** never prune raw frames of unreleased reels. Once a release's social posts are published (`release-social-state.json`), keep raw frames for **2 days** when free disk space is sufficient (`>= 50 GiB`), and prune published releases immediately under disk pressure (`< 50 GiB`, oldest published first).
 
-4. **Post-render QA gate:**
+5. **Post-render QA gate:**
    Inspect `sheet.jpg` + **>= 2 full-res `1920x1080` frames** from `<slug>.mp4` (30 fps for P1 preview, 60 fps for P2 max), and verify `ffprobe` (`hevc`, `yuv420p10le`, `bt709`) / `preview.gif < 5 MB`. Checklist: [references/qa-and-gallery.md](references/qa-and-gallery.md).
 
-5. **Attach, log & reconcile:**
+6. **Attach, log & reconcile:**
    Host media (`<slug>.mp4`, `preview.gif`, `poster.png`, `sheet.jpg`) on Cloudflare R2 via `scripts/upload-r2.mjs`, wrap in `<!-- pr-reel --> ... <!-- /pr-reel -->` under `## Evidence`, record a concise `cardTitle` (2–5 words, `<= 32` chars) + optional `cardSubtitle` (`<= 55` chars) in `pr-reels-state.json` for release intertitles, update the gallery Gist (`01-next.md`), group stacked PR chains (`scripts/group-stacked-prs.mjs`, 1 reel on the top PR unless `<!-- pr-reel-standalone -->`), and retire/refilm superseded unreleased reels before tagging. Spec: [references/qa-and-gallery.md](references/qa-and-gallery.md).
 
 ## 4. Release compilation
