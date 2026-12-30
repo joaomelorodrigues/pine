@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS boards (
 CREATE TABLE IF NOT EXISTS board_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT, board INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, data TEXT,
   state TEXT NOT NULL DEFAULT '', by TEXT NOT NULL, trust TEXT NOT NULL DEFAULT 'owner', tainted TEXT,
-  holder TEXT, run INTEGER, result TEXT, after TEXT, about INTEGER, progress TEXT, created INTEGER NOT NULL, updated INTEGER NOT NULL
+  holder TEXT, run INTEGER, result TEXT, after TEXT, about INTEGER, progress TEXT, artifacts TEXT, created INTEGER NOT NULL, updated INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS board_items_board ON board_items(board, id);
 CREATE INDEX IF NOT EXISTS board_items_run ON board_items(run);
@@ -59,6 +59,19 @@ export interface BoardProgress {
 	updatedAt: number;
 }
 
+/** Immutable reference to a staged file artifact attached to a local/room board item (no bytes or host paths). */
+export interface BoardArtifactRef {
+	id: string;
+	name: string;
+	mediaType: string;
+	bytes: number;
+	sha256: string;
+	fromAgent?: string;
+	fromPeer?: string;
+	/** Read-time flag set when the backing blob was evicted from ArtifactStore (TTL/LRU). Never persisted. */
+	expired?: boolean;
+}
+
 export interface BoardItem {
 	id: number;
 	board: number;
@@ -85,6 +98,8 @@ export interface BoardItem {
 	about?: number;
 	/** Live in-place numeric progress for this task. */
 	progress?: BoardProgress;
+	/** File artifacts attached to this task or note (local/room boards only; refs into ArtifactStore). */
+	artifacts?: BoardArtifactRef[];
 	created: number;
 	updated: number;
 }
@@ -117,6 +132,72 @@ export const PROGRESS_UNIT_CHARS = 24;
 export const PROGRESS_LABEL_CHARS = 120;
 export const MAX_ITEMS = 500;
 export const MAX_BOARDS = 200;
+export const MAX_BOARD_ITEM_ARTIFACTS = 20;
+
+const BOARD_ARTIFACT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const BOARD_SHA256_RE = /^[0-9a-f]{64}$/;
+const BOARD_ARTIFACT_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+
+function cleanBoardArtifactName(raw: unknown): string {
+	if (typeof raw !== "string") return "artifact";
+	const base = raw.trim().replaceAll("\\", "/").split("/").filter(Boolean).pop() ?? "";
+	const cleaned = base
+		.replace(/[\u0000-\u001f\u007f]/g, "")
+		.replace(/[<>:"/\\|?*]/g, "_")
+		.replace(/^\.+/, "")
+		.trim()
+		.slice(0, 120);
+	return cleaned || "artifact";
+}
+
+/** Validate and sanitize board item artifact references (strips host paths and active MIME types). */
+export function normalizeBoardArtifacts(input: unknown): BoardArtifactRef[] {
+	if (!Array.isArray(input)) return [];
+	const out: BoardArtifactRef[] = [];
+	const seen = new Set<string>();
+	for (const entry of input) {
+		if (!entry || typeof entry !== "object") continue;
+		const e = entry as Record<string, unknown>;
+		if (typeof e.id !== "string" || !BOARD_ARTIFACT_ID_RE.test(e.id) || seen.has(e.id)) continue;
+		if (typeof e.bytes !== "number" || !Number.isFinite(e.bytes) || e.bytes < 0 || e.bytes > BOARD_ARTIFACT_MAX_BYTES) continue;
+		if (typeof e.sha256 !== "string" || !BOARD_SHA256_RE.test(e.sha256.toLowerCase())) continue;
+		const name = cleanBoardArtifactName(e.name);
+		const mediaType =
+			typeof e.mediaType === "string" && e.mediaType.trim() && !/html|svg|javascript|ecmascript/i.test(e.mediaType)
+				? e.mediaType.trim().slice(0, 128)
+				: "application/octet-stream";
+		seen.add(e.id);
+		out.push({
+			id: e.id,
+			name,
+			mediaType,
+			bytes: Math.floor(e.bytes),
+			sha256: e.sha256.toLowerCase(),
+			...(typeof e.fromAgent === "string" && e.fromAgent.trim() ? { fromAgent: e.fromAgent.trim().slice(0, 64) } : {}),
+			...(typeof e.fromPeer === "string" && e.fromPeer.trim() ? { fromPeer: e.fromPeer.trim().slice(0, 64) } : {}),
+		});
+		if (out.length >= MAX_BOARD_ITEM_ARTIFACTS) break;
+	}
+	return out;
+}
+
+/** Merge newly attached artifact references onto existing ones, preserving order and cap without duplicates. */
+export function mergeBoardArtifacts(
+	existing: readonly BoardArtifactRef[] | undefined,
+	added: readonly BoardArtifactRef[] | undefined,
+): BoardArtifactRef[] {
+	return normalizeBoardArtifacts([...(existing ?? []), ...(added ?? [])]);
+}
+
+/** Project stored artifact references for UI/API consumers, flagging evicted blobs as `expired`. */
+export function projectBoardArtifacts(
+	refs: readonly BoardArtifactRef[] | undefined,
+	isAvailable: (id: string) => boolean,
+): BoardArtifactRef[] | undefined {
+	const clean = normalizeBoardArtifacts(refs);
+	if (!clean.length) return undefined;
+	return clean.map((ref) => (isAvailable(ref.id) ? ref : { ...ref, expired: true }));
+}
 
 const cleanProgressText = (v: unknown, max: number): string | undefined => {
 	if (typeof v !== "string") return undefined;
@@ -389,9 +470,10 @@ export class Boards {
 	constructor(db: DatabaseSync) {
 		this.db = db;
 		db.exec(BOARD_SCHEMA);
-		// Migrate existing databases that predate the live progress column.
+		// Migrate existing databases that predate the live progress or artifacts columns.
 		const cols = this.db.prepare("PRAGMA table_info(board_items)").all() as Array<{ name: string }>;
 		if (!cols.some((c) => c.name === "progress")) this.db.exec("ALTER TABLE board_items ADD COLUMN progress TEXT");
+		if (!cols.some((c) => c.name === "artifacts")) this.db.exec("ALTER TABLE board_items ADD COLUMN artifacts TEXT");
 	}
 
 	// ---- boards -------------------------------------------------------------------------------------
@@ -480,7 +562,7 @@ export class Boards {
 		return Number((this.db.prepare("SELECT MAX(id) AS n FROM board_items WHERE board = ?").get(board) as any)?.n ?? 0);
 	}
 
-	post(board: Board, o: { kind: "task" | "note"; text: string; data?: unknown; by: string; trust: "owner" | "untrusted"; tainted?: string; after?: number[]; about?: number; cause?: unknown; long?: boolean }): BoardItem {
+	post(board: Board, o: { kind: "task" | "note"; text: string; data?: unknown; by: string; trust: "owner" | "untrusted"; tainted?: string; after?: number[]; about?: number; artifacts?: readonly BoardArtifactRef[]; cause?: unknown; long?: boolean }): BoardItem {
 		const text = String(o.text ?? "").trim();
 		if (!text) throw new Error(o.kind === "task" ? "a task needs a text: what is to be done, self-contained" : "a note needs a text");
 		if ((this.db.prepare("SELECT COUNT(*) AS n FROM board_items WHERE board = ?").get(board.id) as any).n >= MAX_ITEMS) throw new Error(`this board holds ${MAX_ITEMS} posts, which is all it takes. Remove what is finished (board_remove with an id, or the whole board), or use a new board`);
@@ -489,6 +571,10 @@ export class Boards {
 			if (typeof o.data !== "object" || Array.isArray(o.data)) throw new Error('"data" is a JSON object of fields, for example {"file": "src/a.css", "line": 12}');
 			data = JSON.stringify(o.data);
 			if (data.length > DATA_CHARS) throw new Error(`"data" is too long (${data.length} characters, at most ${DATA_CHARS}). Put long text into a file and name the file`);
+		}
+		const artifacts = normalizeBoardArtifacts(o.artifacts);
+		if (artifacts.length && board.scope !== "local") {
+			throw new Error('artifacts can only be attached on a conversation or shared room board (scope: "local")');
 		}
 		const after = [...new Set((o.after ?? []).map(Number))];
 		for (const id of after) {
@@ -502,8 +588,8 @@ export class Boards {
 		}
 		const now = Date.now();
 		const r = this.db
-			.prepare("INSERT INTO board_items (board, kind, text, data, state, by, trust, tainted, after, about, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-			.run(board.id, o.kind, cut(text, o.kind === "task" ? (o.long ? LONG_TASK_CHARS : TASK_CHARS) : o.long ? JOB_NOTE_CHARS : NOTE_CHARS), data, o.kind === "task" ? "open" : "", o.by, o.trust, o.tainted ?? null, after.length ? JSON.stringify(after) : null, o.about ?? null, now, now);
+			.prepare("INSERT INTO board_items (board, kind, text, data, state, by, trust, tainted, after, about, artifacts, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+			.run(board.id, o.kind, cut(text, o.kind === "task" ? (o.long ? LONG_TASK_CHARS : TASK_CHARS) : o.long ? JOB_NOTE_CHARS : NOTE_CHARS), data, o.kind === "task" ? "open" : "", o.by, o.trust, o.tainted ?? null, after.length ? JSON.stringify(after) : null, o.about ?? null, artifacts.length ? JSON.stringify(artifacts) : null, now, now);
 		const item = this.item(Number(r.lastInsertRowid))!;
 		this.onChange?.(board, "posted", item, o.cause);
 		return item;
@@ -569,16 +655,21 @@ export class Boards {
 	 * Say what became of a task. `run` is the run that says so: only the run that holds a task settles
 	 * it, and the owner (no run) settles any. A blocked task waits for an answer; `reopen` puts it back.
 	 */
-	settle(id: number, outcome: "done" | "failed" | "blocked", result: string, o: { run?: number; tainted?: string; untrusted?: boolean; cause?: unknown } = {}): BoardItem {
+	settle(id: number, outcome: "done" | "failed" | "blocked", result: string, o: { run?: number; tainted?: string; untrusted?: boolean; artifacts?: readonly BoardArtifactRef[]; cause?: unknown } = {}): BoardItem {
 		const item = this.item(id);
 		if (!item || item.kind !== "task") throw new Error(`there is no task #${id}`);
 		if (o.run !== undefined && !(item.state === "taken" && item.run === o.run)) throw new Error(item.state === "taken" ? `task #${id} is taken by ${item.holder ?? "another run"}, not by you` : `task #${id} is ${item.state}: take it first (board_claim) and then say what became of it`);
+		const board = this.get(item.board);
+		const added = normalizeBoardArtifacts(o.artifacts);
+		if (added.length && board?.scope !== "local") {
+			throw new Error('artifacts can only be attached on a conversation or shared room board (scope: "local")');
+		}
+		const merged = added.length ? mergeBoardArtifacts(item.artifacts, added) : item.artifacts;
 		// What a run that read outside content wrote as the result is marked like a post of its own.
 		this.db
-			.prepare("UPDATE board_items SET state = ?, result = ?, run = NULL, progress = CASE WHEN ? = 'done' THEN NULL ELSE progress END, tainted = COALESCE(tainted, ?), trust = CASE WHEN ? THEN 'untrusted' ELSE trust END, updated = ? WHERE id = ?")
-			.run(outcome, cutResult(String(result ?? "").trim()) || null, outcome, o.tainted ?? null, o.untrusted ? 1 : 0, Date.now(), id);
+			.prepare("UPDATE board_items SET state = ?, result = ?, run = NULL, progress = CASE WHEN ? = 'done' THEN NULL ELSE progress END, artifacts = ?, tainted = COALESCE(tainted, ?), trust = CASE WHEN ? THEN 'untrusted' ELSE trust END, updated = ? WHERE id = ?")
+			.run(outcome, cutResult(String(result ?? "").trim()) || null, outcome, merged?.length ? JSON.stringify(merged) : null, o.tainted ?? null, o.untrusted ? 1 : 0, Date.now(), id);
 		const settled = this.item(id)!;
-		const board = this.get(item.board);
 		if (board) this.onChange?.(board, "settled", settled, o.cause);
 		return settled;
 	}
@@ -733,10 +824,11 @@ export class Boards {
 	private itemOf(r: any): BoardItem {
 		const after = parse(r.after);
 		const progress = parseProgress(r.progress);
+		const artifacts = normalizeBoardArtifacts(parse(r.artifacts));
 		return {
 			id: r.id, board: r.board, kind: r.kind, text: r.text, data: parse(r.data), state: r.state, by: r.by, trust: r.trust === "untrusted" ? "untrusted" : "owner",
 			tainted: r.tainted ?? undefined, holder: r.holder ?? undefined, run: r.run ?? undefined, result: r.result ?? undefined,
-			after: Array.isArray(after) ? after.map(Number) : [], about: r.about ?? undefined, ...(progress ? { progress } : {}), created: r.created, updated: r.updated,
+			after: Array.isArray(after) ? after.map(Number) : [], about: r.about ?? undefined, ...(progress ? { progress } : {}), ...(artifacts.length ? { artifacts } : {}), created: r.created, updated: r.updated,
 		};
 	}
 }

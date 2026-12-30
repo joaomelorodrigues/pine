@@ -39,7 +39,7 @@ import {
 	PINE_A2A_ROOM_CHAT_EXTENSION_URI,
 	type ShareA2AProvider,
 } from "./a2a-webrtc.ts";
-import type { BoardProgress } from "./boards.ts";
+import { type BoardItem, type BoardProgress, normalizeBoardArtifacts } from "./boards.ts";
 import {
 	extractMentionedHandles,
 	formatHotRoomInstruction,
@@ -1990,22 +1990,52 @@ export class RemoteShareManager {
 		return res;
 	}
 
+	private rememberBoardItemArtifacts(shareId: string, items: ReadonlyArray<BoardItem | undefined>): void {
+		let map: Map<string, ConversationArtifactMeta> | undefined;
+		for (const item of items) {
+			if (!item?.artifacts?.length) continue;
+			const safe = normalizeBoardArtifacts(item.artifacts);
+			if (!safe?.length) continue;
+			for (const art of safe) {
+				if (art.expired || !ARTIFACT_ID_RE.test(art.id)) continue;
+				if (!map) {
+					map = this.a2aArtifactRefs.get(shareId);
+					if (!map) {
+						map = new Map();
+						this.a2aArtifactRefs.set(shareId, map);
+					}
+				}
+				map.set(art.id, {
+					id: art.id,
+					name: art.name,
+					mediaType: art.mediaType,
+					bytes: art.bytes,
+					sha256: art.sha256,
+					...(art.fromAgent ? { fromAgent: art.fromAgent } : {}),
+					...(art.fromPeer ? { fromPeer: art.fromPeer } : {}),
+				});
+			}
+		}
+	}
+
 	/** Read one of the host's synchronized room boards (`share.board_read`). */
 	async boardRead(shareId: string, opts?: { agentId?: string; board?: string; id?: number }): Promise<RoomBoardReadResponse> {
 		const { channel } = await this.requireOwnerBoardChannel(shareId, opts?.agentId);
-		return await channel.call<RoomBoardReadResponse>("share.board_read", {
+		const res = await channel.call<RoomBoardReadResponse>("share.board_read", {
 			...(opts?.agentId ? { agentId: opts.agentId } : {}),
 			...(opts?.board !== undefined ? { board: opts.board } : {}),
 			...(opts?.id !== undefined ? { id: opts.id } : {}),
 		});
+		this.rememberBoardItemArtifacts(shareId, [...(res.items ?? []), res.item, ...(res.about ?? [])]);
+		return res;
 	}
 
 	/** Post a task or note to one of the host's synchronized room boards (`share.board_mutate` op `"post"`). */
 	async boardPost(
 		shareId: string,
-		opts: { agentId?: string; board?: string; create?: boolean; kind: "task" | "note"; text: string; after?: number[]; about?: number; tainted?: string },
+		opts: { agentId?: string; board?: string; create?: boolean; kind: "task" | "note"; text: string; after?: number[]; about?: number; artifactIds?: string[]; tainted?: string },
 	): Promise<RoomBoardPostResponse> {
-		return await this.boardMutate<RoomBoardPostResponse>(
+		const res = await this.boardMutate<RoomBoardPostResponse>(
 			shareId,
 			"post",
 			{
@@ -2015,10 +2045,13 @@ export class RemoteShareManager {
 				text: opts.text,
 				...(opts.after?.length ? { after: opts.after } : {}),
 				...(opts.about !== undefined ? { about: opts.about } : {}),
+				...(opts.artifactIds?.length ? { artifactIds: opts.artifactIds } : {}),
 				...(opts.tainted ? { tainted: opts.tainted } : {}),
 			},
 			opts.agentId,
 		);
+		this.rememberBoardItemArtifacts(shareId, [res.item]);
+		return res;
 	}
 
 	/** Atomically claim a ready task on one of the host's synchronized room boards (`share.board_mutate` op `"claim"`). */
@@ -2029,6 +2062,7 @@ export class RemoteShareManager {
 			{ runKey: opts.runKey, ...(opts.board !== undefined ? { board: opts.board } : {}), ...(opts.id !== undefined ? { id: opts.id } : {}) },
 			opts.agentId,
 		);
+		this.rememberBoardItemArtifacts(shareId, [res.item, ...(res.about ?? [])]);
 		if (res.item) {
 			let set = this.activeBoardRuns.get(shareId);
 			if (!set) {
@@ -2053,14 +2087,23 @@ export class RemoteShareManager {
 	/** Settle or reopen a claimed task on the host's room board (`share.board_mutate` op `"done"`). */
 	async boardDone(
 		shareId: string,
-		opts: { agentId: string; runKey: string; id: number; outcome: "done" | "failed" | "blocked" | "open"; result?: string; tainted?: string },
+		opts: { agentId: string; runKey: string; id: number; outcome: "done" | "failed" | "blocked" | "open"; result?: string; artifactIds?: string[]; tainted?: string },
 	): Promise<RoomBoardItemResponse> {
-		return await this.boardMutate<RoomBoardItemResponse>(
+		const res = await this.boardMutate<RoomBoardItemResponse>(
 			shareId,
 			"done",
-			{ runKey: opts.runKey, id: opts.id, outcome: opts.outcome, ...(opts.result !== undefined ? { result: opts.result } : {}), ...(opts.tainted ? { tainted: opts.tainted } : {}) },
+			{
+				runKey: opts.runKey,
+				id: opts.id,
+				outcome: opts.outcome,
+				...(opts.result !== undefined ? { result: opts.result } : {}),
+				...(opts.artifactIds?.length ? { artifactIds: opts.artifactIds } : {}),
+				...(opts.tainted ? { tainted: opts.tainted } : {}),
+			},
 			opts.agentId,
 		);
+		this.rememberBoardItemArtifacts(shareId, [res.item]);
+		return res;
 	}
 
 	/** Answer a blocked task on the host's room board (`share.board_mutate` op `"answer"`). */

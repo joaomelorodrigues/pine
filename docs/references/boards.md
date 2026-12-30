@@ -21,10 +21,10 @@ Board actions live in the `pine_board` tool family (`boards` is in `pine_list`; 
 |---|---|---|
 | `boards` | — | Lists visible boards with scope and `open`/`taken`/`done`/`failed`/`blocked`/`notes` counts. Marks nobody as tainted. |
 | `board_read` | `board?`, `id?` | Reads the last 80 tasks and last 30 notes on a board. With `id`, reads one task or note in full with `data` fields, result/failure/question, and all notes about it. |
-| `board_post` | `text`, `type`, `board?`, `on?`, `after?`, `scope?` | Posts a `"task"` or `"note"` (`on`: task ID a note belongs to; `after`: task IDs that must finish before a task is ready). |
-| `board_claim` | `id?`, `board?` | Claims one task atomically (by `id`, or oldest ready task) until `board_done` or turn end (stays held while the conversation has active `background: true` commands running). |
+| `board_post` | `text`, `type`, `board?`, `on?`, `after?`, `scope?`, `files?`, `artifacts?` | Posts a `"task"` or `"note"` (`on`: task ID a note belongs to; `after`: task IDs that must finish before a task is ready; `files`/`artifacts`: attach deliverables on `local` conversation/room boards). |
+| `board_claim` | `id?`, `board?` | Claims one task atomically (by `id`, or oldest ready task) until `board_done` or turn end (stays held while the conversation has active `background: true` commands running). Shows attached artifacts and artifacts from `after` dependencies. |
 | `board_progress` | `id`, `current?`, `total?`, `unit?`, `label?`, `etaSec?`, `clear?` | Updates numeric progress in place on a task this run holds (no append-only note spam). Pass `clear: true` to remove progress. |
-| `board_done` | `id`, `result?`, `outcome?` | Settles a claimed task as `done` (default), `failed`, `blocked` (question in `result`), or `open` (release). A non-leaf conversation can also settle an unheld `open`/`blocked` task on its own unnamed `local` board as `done` or `failed`. |
+| `board_done` | `id`, `result?`, `outcome?`, `files?`, `artifacts?` | Settles a claimed task as `done` (default), `failed`, `blocked` (question in `result`), or `open` (release), optionally attaching deliverable `files` or existing `artifacts` on `local` boards. A non-leaf conversation can also settle an unheld `open`/`blocked` task on its own unnamed `local` board as `done` or `failed`. |
 | `board_answer` | `id`, `text`, `all?` | Answers a `blocked` task's question (adds a note with `data.question`) and reopens it. With `all: true`, reopens all other `blocked` tasks on that board and posts a job note for remaining `open`/`taken` tasks. Refused for sub-agents. |
 | `board_remove` | `board?`, `id?` | Permanently removes a board or one item (and notes `about` it, stripping its ID from other tasks' `after` lists). Stops any pool sub-agent on removed items; refuses removing a board with an active pool call from this conversation. Main agent only for `global` boards. Omitted for sub-agents and untrusted runs. |
 
@@ -47,6 +47,14 @@ A `taken` task can carry optional in-place numeric progress: `{ current, total?,
   - **OSC `9;4`**: standard terminal progress sequences (`\x1b]9;4;1;<0-100>\x07` or ST `\x1b\\`; state `0` clears).
   - **Structured stdout/stderr line**: `PINE_PROGRESS {"current":42,"total":100,"unit":"frames","label":"Rendering","etaSec":18}` (or `PINE_PROGRESS clear`).
 - **Surfaces**: Desktop Board tab, Overview view (numeric-only in views, full detail in the side panel), TUI `/board`, and Mobile Live Activities / Live Updates (iOS receives only phase `"board"` + integer `step`/`total`, never free text).
+
+## Board item artifacts
+
+Tasks and notes on `scope: "local"` boards (a conversation's unnamed/named boards and owner-peer shared-room boards) can carry up to `20` immutable file artifact references (`id`, `name`, `mediaType`, `bytes`, `sha256`, `fromAgent?`, `fromPeer?`) backed by the conversation's `ArtifactStore`:
+
+- **Attaching**: pass `files` (workspace paths staged via the sandboxed streaming path, including from sub-agents) or `artifacts` (existing artifact IDs from `give_files` or `board_read`) to `board_post` or `board_done`. `agent` and `global` boards refuse artifacts; cross-conversation IDs are rejected.
+- **Shared rooms**: host rooms verify `artifactIds` on `share.board_mutate` against the room's `ArtifactStore` and stream blobs on demand over WebRTC (`a2a.artifact_read`). Remote guest agents reference existing room artifact IDs via `artifacts` or deliver new files with `give_files`.
+- **UI & expiry**: Desktop renders compact chips directly under each task or note (safe raster images open in Lightbox, video/audio toggle an inline preview with jump to **Artifacts**, other types stay download-only). Blobs evicted by quota/TTL are projected as `expired: true` with no active download link.
 
 ## Distributed room boards
 

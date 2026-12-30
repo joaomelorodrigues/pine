@@ -315,12 +315,18 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 		const base = t.state === "taken" ? `taken by ${t.holder ?? "a run"}` : waits.length ? `open, waits for ${waits.map((w) => `#${w}`).join(", ")}` : t.state;
 		return t.progress ? `${base} · ${formatProgress(t.progress)}` : base;
 	};
-	const taskLine = (t: BoardItem, n = 200) => `#${t.id} [${stateOf(t)}] ${flat(t.text, n)}${t.result ? `\n    ${t.state === "blocked" ? "waits for an answer to" : t.state === "failed" ? "failed" : "result"}: ${flat(t.result, n)}` : ""}`;
+	const fmtBytes = (b: number) => (b >= 1024 * 1024 ? `${(b / (1024 * 1024)).toFixed(1)} MiB` : b >= 1024 ? `${(b / 1024).toFixed(1)} KiB` : `${b} B`);
+	const artifactInline = (list: BoardItem["artifacts"]) =>
+		list?.length ? ` [artifacts: ${list.map((a) => `${a.name} (${fmtBytes(a.bytes)}, id: ${a.id}${a.expired ? ", expired" : ""})`).join(", ")}]` : "";
+	const artifactLines = (list: BoardItem["artifacts"]) =>
+		list?.length ? ["Artifacts:", ...list.map((a) => `- ${a.name} (${a.mediaType}, ${fmtBytes(a.bytes)}, id: ${a.id}${a.expired ? ", expired" : ""})`)] : [];
+	const taskLine = (t: BoardItem, n = 200) =>
+		`#${t.id} [${stateOf(t)}] ${flat(t.text, n)}${t.result ? `\n    ${t.state === "blocked" ? "waits for an answer to" : t.state === "failed" ? "failed" : "result"}: ${flat(t.result, n)}` : ""}${t.artifacts?.length ? `\n    artifacts: ${t.artifacts.map((a) => `${a.name} (${fmtBytes(a.bytes)}, id: ${a.id}${a.expired ? ", expired" : ""})`).join(", ")}` : ""}`;
 	/** The question a note answers, if it is an answer. */
 	const asked = (x: BoardItem) => (typeof x.data?.question === "string" ? x.data.question : undefined);
 	const noteLine = (x: BoardItem, n = 400) => {
 		const { tasks: _for, question: _q, ...fields } = x.data ?? {};
-		return `#${x.id} ${asked(x) !== undefined ? "answer" : "note"} by ${x.by}${x.about ? ` about #${x.about}` : ""}${asked(x) !== undefined ? ` to "${flat(asked(x)!, 160)}"` : ""}: ${flat(x.text, n)}${Object.keys(fields).length ? ` ${truncate(JSON.stringify(fields), 300)}` : ""}`;
+		return `#${x.id} ${asked(x) !== undefined ? "answer" : "note"} by ${x.by}${x.about ? ` about #${x.about}` : ""}${asked(x) !== undefined ? ` to "${flat(asked(x)!, 160)}"` : ""}: ${flat(x.text, n)}${Object.keys(fields).length ? ` ${truncate(JSON.stringify(fields), 300)}` : ""}${artifactInline(x.artifacts)}`;
 	};
 	/**
 	 * What is shown to this run of a board marks it like what it came from: a post by a run that had
@@ -1264,7 +1270,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					if (sharedRoom) {
 						const metas = await manager.giveFilesToSharedRoom(agent, live, r.task, sharedRoom, p.files, signal);
 						return ok(
-							`Shared ${metas.length} file${metas.length === 1 ? "" : "s"} in this room (${metas.map((f) => `${f.name}, ${(f.bytes / (1024 * 1024)).toFixed(f.bytes >= 1024 * 1024 ? 1 : 2)} MiB`).join("; ")}). Participants can preview/download them and owner-peer agents receive copies in inbox/. Mention each file by name in your answer.`,
+							`Shared ${metas.length} file${metas.length === 1 ? "" : "s"} in this room (${metas.map((f) => `${f.name}, ${(f.bytes / (1024 * 1024)).toFixed(f.bytes >= 1024 * 1024 ? 1 : 2)} MiB`).join("; ")}). Artifact IDs: ${metas.map((m) => `${m.name}=${m.id}`).join(", ")}. Participants can preview/download them and owner-peer agents receive copies in inbox/. Mention each file by name in your answer.`,
 						);
 					}
 					const asker = r.task.kind === "delegate" || r.task.kind === "thread" ? (r.task.meta.chain ?? []).at(-1) : undefined;
@@ -1284,7 +1290,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						throw new Error(`there is nobody to give files to: this run cannot publish conversation artifacts. To send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`);
 					}
 					const { metas } = await manager.publishConversationArtifacts(agent, live, r.task, p.files, { signal });
-					return ok(`Published ${metas.length} file${metas.length === 1 ? "" : "s"} as conversation artifact${metas.length === 1 ? "" : "s"} (${metas.map((m) => m.name).join(", ")}). Your owner can preview and download them in this turn and in the Artifacts panel.`);
+					return ok(`Published ${metas.length} file${metas.length === 1 ? "" : "s"} as conversation artifact${metas.length === 1 ? "" : "s"} (${metas.map((m) => m.name).join(", ")}). Artifact IDs: ${metas.map((m) => `${m.name}=${m.id}`).join(", ")}. Your owner can preview and download them in this turn and in the Artifacts panel.`);
 				},
 			}),
 		);
@@ -4646,7 +4652,7 @@ ${found.description}`,
 			return t.progress ? `${base} · ${formatProgress(t.progress)}` : base;
 		};
 		const remoteTaskLine = (t: BoardItem, byId: Map<number, BoardItem>, n = 200) =>
-			`#${t.id} [${remoteStateOf(t, byId)}] ${flat(t.text, n)}${t.result ? `\n    ${t.state === "blocked" ? "waits for an answer to" : t.state === "failed" ? "failed" : "result"}: ${flat(t.result, n)}` : ""}`;
+			`#${t.id} [${remoteStateOf(t, byId)}] ${flat(t.text, n)}${t.result ? `\n    ${t.state === "blocked" ? "waits for an answer to" : t.state === "failed" ? "failed" : "result"}: ${flat(t.result, n)}` : ""}${t.artifacts?.length ? `\n    artifacts: ${t.artifacts.map((a) => `${a.name} (${fmtBytes(a.bytes)}, id: ${a.id}${a.expired ? ", expired" : ""})`).join(", ")}` : ""}`;
 		const formatRemoteBoard = (label: string, items: BoardItem[], counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number }) => {
 			shownRemote(label, items);
 			const byId = new Map(items.map((x) => [x.id, x]));
@@ -4671,6 +4677,7 @@ ${found.description}`,
 				item.text,
 				...(item.data ? [`Fields: ${JSON.stringify(item.data)}`] : []),
 				...(item.result ? [`${item.state === "blocked" ? "It waits for an answer to" : item.state === "failed" ? "Why it failed" : "Result"}:\n${item.result}`] : []),
+				...artifactLines(item.artifacts),
 				...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : []),
 			].join("\n");
 		};
@@ -4729,7 +4736,7 @@ ${found.description}`,
 						const about = item.kind === "task" ? boards.items(board.id, { about: item.id }) : [];
 						shown(board, [item, ...about]);
 						const head = item.kind === "task" ? `Task #${item.id} on ${boardLabel(board)}, posted by ${item.by}: ${stateOf(item)}` : `Note #${item.id} on ${boardLabel(board)}, by ${item.by}${item.about ? `, about task #${item.about}` : ""}`;
-						return ok([head, item.text, ...(item.data ? [`Fields: ${JSON.stringify(item.data)}`] : []), ...(item.result ? [`${item.state === "blocked" ? "It waits for an answer to" : item.state === "failed" ? "Why it failed" : "Result"}:\n${item.result}`] : []), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : [])].join("\n"));
+						return ok([head, item.text, ...(item.data ? [`Fields: ${JSON.stringify(item.data)}`] : []), ...(item.result ? [`${item.state === "blocked" ? "It waits for an answer to" : item.state === "failed" ? "Why it failed" : "Result"}:\n${item.result}`] : []), ...artifactLines(item.artifacts), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : [])].join("\n"));
 					}
 					if (remoteSid) {
 						const remote = await manager.remoteShares!.boardRead(remoteSid, { agentId: agent.id, board: wanted });
@@ -4747,7 +4754,7 @@ ${found.description}`,
 			defineTool({
 				name: "board_post",
 				label: "Post on a board",
-				description: `Post on a board. A task ("type": "task"): a piece of work for somebody to take, self-contained. With "after" it waits for other tasks, and whoever does it is shown what came of them: this is how a check follows the work it checks. A note ("type": "note"): something whoever works on the board should know, short, one thing per note; with "on" it is about one task, and whoever does that task is shown it.`,
+				description: `Post on a board. A task ("type": "task"): a piece of work for somebody to take, self-contained. With "after" it waits for other tasks, and whoever does it is shown what came of them: this is how a check follows the work it checks. A note ("type": "note"): something whoever works on the board should know, short, one thing per note; with "on" it is about one task, and whoever does that task is shown it. On conversation or shared-room boards, attach relevant deliverables with "files" (workspace paths) or "artifacts" (existing artifact IDs).`,
 				parameters: Type.Object({
 					text: Type.String({ description: "The note, or the task: what is to be done, self-contained" }),
 					type: Type.Union([Type.Literal("task"), Type.Literal("note")], { description: 'task (work for somebody to take) or note (something to know)' }),
@@ -4755,9 +4762,11 @@ ${found.description}`,
 					on: Type.Optional(Type.Number({ description: "For a note: the number of the task it is about" })),
 					after: Type.Optional(Type.Array(Type.Number(), { description: "For a task: numbers of tasks that have to be done before this one can be taken" })),
 					scope: Type.Optional(Type.String({ description: `Needed when the name is a new board: whom it is for. "local": this conversation and the sub-agents it starts, nobody else. "agent": all your conversations.${isMain ? ' "global": all agents.' : ""} Go by what your owner said; "local" when they said nothing` })),
+					files: Type.Optional(Type.Array(Type.String(), { description: "Workspace file paths to stage and attach as previewable/downloadable artifacts (conversation/room boards only)" })),
+					artifacts: Type.Optional(Type.Array(Type.String(), { description: "Existing conversation/room artifact IDs (from give_files or board_read) to attach" })),
 				}),
-				execute: async (_id, p) => {
-					run();
+				execute: async (_id, p, signal) => {
+					const r = run();
 					const wanted = p.board === undefined || String(p.board).trim() === "" ? "" : boardName(p.board);
 					const asked = p.scope === undefined || String(p.scope).trim() === "" ? undefined : scopeOfBoard(p.scope);
 					if (asked && asked !== "local" && !wanted) throw new Error(`a board for ${asked === "global" ? "all agents" : "all your conversations"} needs a name: give "board" too`);
@@ -4769,6 +4778,9 @@ ${found.description}`,
 							useRemote = remoteBoards.some((b) => b.name === wanted);
 						}
 						if (useRemote) {
+							if (p.files?.length) {
+								throw new Error('attaching local file paths directly to a remote shared-room board item is not supported; deliver files with give_files or attach existing room artifact IDs via "artifacts"');
+							}
 							const kind: "task" | "note" = p.type;
 							const { item, boardName: postedBoard, created } = await manager.remoteShares!.boardPost(remoteSid, {
 								agentId: agent.id,
@@ -4778,12 +4790,14 @@ ${found.description}`,
 								text: String(p.text ?? ""),
 								after: p.after,
 								about: p.on,
+								artifactIds: p.artifacts,
 								tainted: live.tainted,
 							});
 							const label = remoteBoardLabel(remoteSid, postedBoard);
 							const madeRemote = created && postedBoard ? " The board is new and shared across this room." : "";
+							const attachedNote = item.artifacts?.length ? ` Attached ${item.artifacts.length} artifact${item.artifacts.length === 1 ? "" : "s"} (${item.artifacts.map((a) => `${a.name}, id: ${a.id}`).join("; ")}).` : "";
 							const said = kind === "task" ? `Posted task #${item.id} on ${label}${item.after.length ? `; it can be taken when ${item.after.map((a) => `#${a}`).join(", ")} ${item.after.length === 1 ? "is" : "are"} done` : ""}.` : `Posted note #${item.id} on ${label}.`;
-							return ok(`${said}${madeRemote}`);
+							return ok(`${said}${attachedNote}${madeRemote}`);
 						}
 					}
 					const place = (scope: BoardScope): [BoardScope, string, string, string] => (scope === "local" ? ["local", who.conversation.agent, who.conversation.session, wanted] : [scope, agent.id, "", wanted]);
@@ -4807,9 +4821,11 @@ ${found.description}`,
 					}
 					// (Required by the schema, which refuses a post without it: a task posted as a note would be one nobody can take.)
 					const kind: "task" | "note" = p.type;
-					const item = boards.post(board, { kind, text: String(p.text ?? ""), after: p.after, about: p.on, ...postedAs() });
+					const artifacts = await manager.resolveBoardArtifacts(agent, live, r.task, board, { files: p.files, artifactIds: p.artifacts, signal });
+					const item = boards.post(board, { kind, text: String(p.text ?? ""), after: p.after, about: p.on, artifacts, ...postedAs() });
+					const attachedNote = item.artifacts?.length ? ` Attached ${item.artifacts.length} artifact${item.artifacts.length === 1 ? "" : "s"} (${item.artifacts.map((a) => `${a.name}, id: ${a.id}`).join("; ")}).` : "";
 					const said = kind === "task" ? `Posted task #${item.id} on ${boardLabel(board)}${item.after.length ? `; it can be taken when ${item.after.map((a) => `#${a}`).join(", ")} ${item.after.length === 1 ? "is" : "are"} done` : ""}.` : `Posted note #${item.id} on ${boardLabel(board)}.`;
-					return ok(`${said}${made}${news(board, item.id)}`);
+					return ok(`${said}${attachedNote}${made}${news(board, item.id)}`);
 				},
 			}),
 			defineTool({
@@ -4836,7 +4852,7 @@ ${found.description}`,
 								const label = remoteBoardLabel(remoteSid, res.boardName);
 								const about = res.about ?? [];
 								shownRemote(label, [res.item, ...about]);
-								return ok([`You have task #${res.item.id} of ${label}, posted by ${res.item.by}:`, res.item.text, ...(res.item.data ? [`Fields: ${JSON.stringify(res.item.data)}`] : []), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : []), `When it is done, call board_done with id ${res.item.id} and the result.`].join("\n"));
+								return ok([`You have task #${res.item.id} of ${label}, posted by ${res.item.by}:`, res.item.text, ...(res.item.data ? [`Fields: ${JSON.stringify(res.item.data)}`] : []), ...artifactLines(res.item.artifacts), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : []), `When it is done, call board_done with id ${res.item.id} and the result.`].join("\n"));
 							}
 							if (!res.boardMissing || !wanted || !boards.resolve(who, wanted)) {
 								return ok(`Nothing taken: ${res.reason ?? "no task available"}.`);
@@ -4855,8 +4871,19 @@ ${found.description}`,
 					const got = boards.claim(board, { id: p.id === undefined ? undefined : Number(p.id), holder: agent.id, run: r.task.id, cause: causeOf() });
 					if (typeof got === "string") return ok(`Nothing taken: ${got}.${news(board)}`);
 					const about = boards.items(board.id, { about: got.id });
-					shown(board, [got, ...about]);
-					return ok([`You have task #${got.id} of ${boardLabel(board)}, posted by ${got.by}:`, got.text, ...(got.data ? [`Fields: ${JSON.stringify(got.data)}`] : []), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : []), `When it is done, call board_done with id ${got.id} and the result.`].join("\n") + news(board, got.id));
+					const depsWithArtifacts = got.after
+						.map((depId) => boards.item(depId))
+						.filter((dep): dep is BoardItem => Boolean(dep && dep.board === board.id && dep.artifacts?.length));
+					shown(board, [got, ...about, ...depsWithArtifacts]);
+					const depArtifactLines = depsWithArtifacts.length
+						? [
+								"Artifacts from prerequisite tasks:",
+								...depsWithArtifacts.flatMap((dep) =>
+									(dep.artifacts ?? []).map((a) => `- #${dep.id}: ${a.name} (${a.mediaType}, ${fmtBytes(a.bytes)}, id: ${a.id}${a.expired ? ", expired" : ""})`),
+								),
+							]
+						: [];
+					return ok([`You have task #${got.id} of ${boardLabel(board)}, posted by ${got.by}:`, got.text, ...(got.data ? [`Fields: ${JSON.stringify(got.data)}`] : []), ...artifactLines(got.artifacts), ...depArtifactLines, ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : []), `When it is done, call board_done with id ${got.id} and the result.`].join("\n") + news(board, got.id));
 				},
 			}),
 			defineTool({
@@ -4895,15 +4922,20 @@ ${found.description}`,
 			defineTool({
 				name: "board_done",
 				label: "Settle a task",
-				description: 'Say what became of a task you took: "done" with the result (the default), "failed" with why, "blocked" with the question that has to be answered before it can go on (whoever gave out the work answers, and the task is given out again), or "open" to give it back for somebody else. The result is what others read of your work: lead with the answer, name files by their path. A task of your own conversation\'s board that nobody has (one that waits for an answer) you can close this way too, without taking it first.',
+				description: 'Say what became of a task you took: "done" with the result (the default), "failed" with why, "blocked" with the question that has to be answered before it can go on (whoever gave out the work answers, and the task is given out again), or "open" to give it back for somebody else. The result is what others read of your work: lead with the answer, name files by their path. On conversation or shared-room boards, attach relevant deliverables with "files" (workspace paths) or "artifacts" (existing artifact IDs). A task of your own conversation\'s board that nobody has (one that waits for an answer) you can close this way too, without taking it first.',
 				parameters: Type.Object({
 					id: Type.Number({ description: "The task's number" }),
 					result: Type.Optional(Type.String({ description: "The result, why it failed, or the question it waits on" })),
 					outcome: Type.Optional(Type.Union([Type.Literal("done"), Type.Literal("failed"), Type.Literal("blocked"), Type.Literal("open")], { description: "done (default), failed, blocked or open" })),
+					files: Type.Optional(Type.Array(Type.String(), { description: "Workspace file paths to stage and attach as previewable/downloadable artifacts (conversation/room boards only)" })),
+					artifacts: Type.Optional(Type.Array(Type.String(), { description: "Existing conversation/room artifact IDs (from give_files or board_read) to attach" })),
 				}),
-				execute: async (_id, p) => {
+				execute: async (_id, p, signal) => {
 					const r = run();
 					const outcome = p.outcome ?? "done";
+					if (outcome === "open" && (p.files?.length || p.artifacts?.length)) {
+						throw new Error('artifacts cannot be attached when reopening a task ("outcome": "open")');
+					}
 					const remoteSid = activeRemoteRoomShareId();
 					const localHeld = boards.item(Number(p.id))?.run === r.task.id;
 					if (remoteSid && !localHeld) {
@@ -4917,6 +4949,9 @@ ${found.description}`,
 							});
 							return ok(`Task #${item.id} is open again for somebody else.`);
 						}
+						if (p.files?.length) {
+							throw new Error('attaching local file paths directly to a remote shared-room board item is not supported; deliver files with give_files or attach existing room artifact IDs via "artifacts"');
+						}
 						const text = String(p.result ?? "").trim();
 						if (!text) throw new Error(outcome === "blocked" ? 'give the question in "result"' : outcome === "failed" ? 'say in "result" why it failed' : 'give the result in "result"');
 						const { item } = await manager.remoteShares!.boardDone(remoteSid, {
@@ -4925,9 +4960,11 @@ ${found.description}`,
 							id: Number(p.id),
 							outcome,
 							result: text,
+							artifactIds: p.artifacts,
 							tainted: live.tainted,
 						});
-						return ok(`Task #${item.id} is ${outcome}${outcome === "blocked" ? ": it waits for an answer, and is given out again when one comes. Stop working on it now" : ""}.`);
+						const attachedNote = item.artifacts?.length && p.artifacts?.length ? ` Attached ${p.artifacts.length} artifact${p.artifacts.length === 1 ? "" : "s"}.` : "";
+						return ok(`Task #${item.id} is ${outcome}${outcome === "blocked" ? ": it waits for an answer, and is given out again when one comes. Stop working on it now" : ""}.${attachedNote}`);
 					}
 					const { item, board } = itemOf(p.id);
 					if (outcome === "open") {
@@ -4940,10 +4977,17 @@ ${found.description}`,
 					// can settle by itself, a task it does not want done after all). Nobody's claim is touched: there is none.
 					const own = !profile.leaf && board.scope === "local" && board.agent === who.conversation.agent && board.session === who.conversation.session;
 					const unheld = item.state === "blocked" || item.state === "open";
-					const settled = boards.settle(item.id, outcome, text, { ...(own && unheld && outcome !== "blocked" ? {} : { run: r.task.id }), tainted: live.tainted, untrusted: live.trust === "untrusted", cause: causeOf() });
+					const needsClaim = !(own && unheld && outcome !== "blocked");
+					if (item.kind !== "task") throw new Error(`#${item.id} is a note, not a task`);
+					if (needsClaim && (item.state !== "taken" || item.run !== r.task.id)) {
+						throw new Error(`task #${item.id} is ${item.state === "taken" ? `taken by ${item.holder ?? "another run"}` : item.state}, not held by you`);
+					}
+					const artifacts = await manager.resolveBoardArtifacts(agent, live, r.task, board, { files: p.files, artifactIds: p.artifacts, signal });
+					const settled = boards.settle(item.id, outcome, text, { ...(needsClaim ? { run: r.task.id } : {}), artifacts, tainted: live.tainted, untrusted: live.trust === "untrusted", cause: causeOf() });
+					const attachedNote = artifacts?.length ? ` Attached ${artifacts.length} artifact${artifacts.length === 1 ? "" : "s"} (${artifacts.map((a) => `${a.name}, id: ${a.id}`).join("; ")}).` : "";
 					// A check that says so itself, instead of leaving it to its answer: what failed is given out again all the same.
-					if (outcome === "done" && profile.leaf && verdictOf(settled.result) === "fail" && boards.rework(settled, postedAs())) return ok(`Task #${item.id} is done. The work you checked is given out again with what you found, and checked again after that.`);
-					return ok(`Task #${item.id} is ${outcome}${outcome === "blocked" ? ": it waits for an answer, and is given out again when one comes. Stop working on it now" : ""}.${news(board)}`);
+					if (outcome === "done" && profile.leaf && verdictOf(settled.result) === "fail" && boards.rework(settled, postedAs())) return ok(`Task #${item.id} is done.${attachedNote} The work you checked is given out again with what you found, and checked again after that.`);
+					return ok(`Task #${item.id} is ${outcome}${outcome === "blocked" ? ": it waits for an answer, and is given out again when one comes. Stop working on it now" : ""}.${attachedNote}${news(board)}`);
 				},
 			}),
 			defineTool({

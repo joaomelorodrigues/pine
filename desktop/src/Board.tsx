@@ -22,7 +22,8 @@ import { Pulse } from "@/components/pulse";
 import { Skeleton } from "@/components/ui/skeleton";
 import { type BoardOverallTask, boardOverallProgress, sortBoardTasks } from "../../src/boards.ts";
 import { boardMentionToken } from "../../src/board-mentions.ts";
-import { api, type BoardBrief, type BoardItem, type BoardProgress, type BoardView } from "./api.ts";
+import { api, type BoardBrief, type BoardItem, type BoardProgress, type BoardView, media } from "./api.ts";
+import { BoardItemArtifacts } from "./ArtifactsView.tsx";
 import { store, type Tab, useModel } from "./model.ts";
 import { plural } from "./text.ts";
 import { useLoad } from "./use-load.ts";
@@ -196,6 +197,8 @@ export interface BoardActions {
 	post(text: string): Promise<unknown> | void;
 	act(item: number, action: "reopen" | "answer" | "done" | "remove", text?: string): Promise<unknown> | void;
 	mention?: (token: string) => void;
+	resolveArtifactUrl?: (artifactId: string, inline: boolean) => string;
+	openArtifacts?: () => void;
 }
 
 /** What is on a board: its tasks, each with where it stands and what the owner can do with it, then the notes. */
@@ -214,7 +217,7 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 							const shown = open.has(t.id) || t.state === "blocked";
 							const about = notesOf(t.id);
 							const result = t.result ? <p className="whitespace-pre-wrap text-muted-foreground select-text">{t.result}</p> : null;
-							const details = Boolean(about.length || (t.result && t.state !== "failed") || Object.keys(t.data ?? {}).length);
+							const details = Boolean(about.length || (t.result && t.state !== "failed") || Object.keys(t.data ?? {}).length || (t.artifacts?.length ?? 0) > 2);
 							return (
 								<Item size="sm" key={t.id} data-task={t.id} data-state={t.state} data-by={t.by} className="flex-nowrap items-start">
 									<ItemMedia variant="icon" className="size-4">
@@ -227,13 +230,23 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 											{taskLine(t)}
 											{t.by === "owner" ? " · yours" : null}
 											{about.length ? ` · ${plural(about.length, "note")}` : null}
+											{t.artifacts?.length ? ` · ${plural(t.artifacts.length, "artifact")}` : null}
 										</ItemDescription>
 										{t.progress ? <TaskProgress progress={t.progress} /> : null}
 										{t.outside ? <Badge variant="secondary">from outside content</Badge> : null}
+										{t.artifacts?.length ? (
+											<BoardItemArtifacts
+												artifacts={t.artifacts}
+												resolveUrl={actions.resolveArtifactUrl}
+												expanded={shown}
+												onExpand={t.state !== "blocked" ? () => !shown && toggle(t.id) : undefined}
+												onOpenPanel={actions.openArtifacts}
+											/>
+										) : null}
 										<CollapsibleContent className="flex flex-col gap-1">
 											<Fields data={t.data} />
 											{t.state !== "failed" ? result : null}
-											{about.map((n) => <Note note={n} key={n.id} />)}
+											{about.map((n) => <Note note={n} key={n.id} resolveArtifactUrl={actions.resolveArtifactUrl} openArtifacts={actions.openArtifacts} />)}
 										</CollapsibleContent>
 										{t.state === "failed" ? result : null}
 										{t.state === "blocked" ? <Entry entry="answer" label={`Answer task ${t.id}`} placeholder="Your answer" icon={SendIcon} send={(text) => actions.act(t.id, "answer", text)} /> : null}
@@ -271,7 +284,7 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 							{plural(loose.length, "note")}
 						</span>
 						{loose.map((n) => (
-							<Note note={n} key={n.id} remove={() => void actions.act(n.id, "remove")} />
+							<Note note={n} key={n.id} remove={() => void actions.act(n.id, "remove")} resolveArtifactUrl={actions.resolveArtifactUrl} openArtifacts={actions.openArtifacts} />
 						))}
 					</div>
 				) : null}
@@ -281,7 +294,17 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 	);
 }
 
-function Note({ note, remove }: { note: BoardItem; remove?: () => void }) {
+function Note({
+	note,
+	remove,
+	resolveArtifactUrl,
+	openArtifacts,
+}: {
+	note: BoardItem;
+	remove?: () => void;
+	resolveArtifactUrl?: (artifactId: string, inline: boolean) => string;
+	openArtifacts?: () => void;
+}) {
 	return (
 		<div className="flex flex-col gap-1 border-l-2 border-line-soft pl-2" data-note={note.id}>
 			<span className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
@@ -298,6 +321,14 @@ function Note({ note, remove }: { note: BoardItem; remove?: () => void }) {
 			</span>
 			<p className="whitespace-pre-wrap select-text">{note.text}</p>
 			<Fields data={note.data} />
+			{note.artifacts?.length ? (
+				<BoardItemArtifacts
+					artifacts={note.artifacts}
+					resolveUrl={resolveArtifactUrl}
+					expanded
+					onOpenPanel={openArtifacts}
+				/>
+			) : null}
 		</div>
 	);
 }
@@ -346,6 +377,7 @@ export function BoardTab({ tab }: { tab: Tab }) {
 					sub: false,
 					...(it.result !== undefined ? { result: it.result } : {}),
 					...(it.progress ? { progress: it.progress } : {}),
+					...(it.artifacts?.length ? { artifacts: it.artifacts } : {}),
 					after,
 					waits: state === "open" ? after.filter((dep) => !doneIds.has(dep)) : [],
 					...(it.about !== undefined ? { about: it.about } : {}),
@@ -381,11 +413,15 @@ export function BoardTab({ tab }: { tab: Tab }) {
 				act: (item, action, text) =>
 					store.attempt(() => api.remoteShareBoardAct(liveShareId, { id: item, action, ...(text !== undefined ? { text } : {}) })).then(done),
 				mention: (token) => window.dispatchEvent(new CustomEvent("pine:room-mention", { detail: { shareId: liveShareId, token } })),
+				resolveArtifactUrl: (artifactId, inline) => media.remoteShareArtifact(liveShareId, artifactId, inline),
+				openArtifacts: () => store.openArtifacts(),
 			}
 		: {
 				post: (text) => store.attempt(() => api.boardPost(board ? board.id : { agent: tab.agent, session: tab.session }, text)).then(done),
 				act: (item, action, text) => store.attempt(() => api.boardAct(item, action, text)).then(done),
 				mention: (token) => tab.insertMention(token),
+				resolveArtifactUrl: (artifactId, inline) => media.artifact(artifactId, inline),
+				openArtifacts: () => store.openArtifacts(),
 			};
 	const add = (
 		<div className="flex-none border-t border-line-soft p-2">

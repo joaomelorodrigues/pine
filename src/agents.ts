@@ -62,7 +62,7 @@ import { CanvasStore, resolveCanvasFileTarget } from "./canvas-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
 import type { Bus, KeptQuestion, Kv, State, TaskStore } from "./store.ts";
-import { asksAtEnd, type Board, type BoardItem, type BoardProgress, type Boards, formatProgress, normalizeProgress, sameProgress, verdictOf } from "./boards.ts";
+import { asksAtEnd, type Board, type BoardArtifactRef, type BoardItem, type BoardProgress, type Boards, formatProgress, normalizeBoardArtifacts, normalizeProgress, projectBoardArtifacts, sameProgress, verdictOf } from "./boards.ts";
 import { cleanStalePiMcp, editJson, removeServer } from "./mcp-config.ts";
 import { fetchToFile, hostMatches, httpTarget, isLoopbackHost, isMetadataHost, isPrivateAddress, isUnspecifiedAddress, normalizeHost } from "./net.ts";
 import { isExplicitBrowserLocalRule, matchPermission, type PermissionRule, type PersistOffer, ruleMatches, samePermissionRule, suggestBashTarget } from "./permissions.ts";
@@ -72,6 +72,7 @@ import { plainFileTools, sandboxedFileTools, sandboxExec, sandboxStreamOut, snif
 import { ARTIFACT_HARD_BYTES, ARTIFACT_HARD_TOTAL, HAND_FILES, type HandedFile, handedText, placeFiles, placeStagedFiles } from "./handover.ts";
 import type { A2AWebRTCHost } from "./a2a-webrtc.ts";
 import {
+	ARTIFACT_ID_RE,
 	type ArtifactStore,
 	type ConversationArtifactMeta,
 	requiresLargeArtifactApproval,
@@ -9397,14 +9398,23 @@ export class AgentManager {
 		if (!board) return undefined;
 		const items = this.boards.items(id);
 		const byId = new Map(items.map((x) => [x.id, x]));
-		const all = items.map((x) => ({
-			id: x.id, kind: x.kind, text: x.text, data: x.data, state: x.state, by: x.by, holder: x.holder, run: x.run,
-			// (Whether a sub-agent has it: the run is one of the pool's.)
-			sub: x.run !== undefined && this.tasks.get(x.run)?.kind === "subagent",
-			result: x.result, after: x.after, waits: x.kind === "task" && x.state === "open" ? this.boards.waitsFor(x, byId) : [], about: x.about,
-			...(x.progress ? { progress: x.progress } : {}),
-			outside: Boolean(x.tainted) || x.trust === "untrusted", created: x.created, updated: x.updated,
-		}));
+		const all = items.map((x) => {
+			const artifacts =
+				board.scope === "local" && x.artifacts?.length
+					? projectBoardArtifacts(x.artifacts, (aid) =>
+							Boolean(this.artifacts?.canRead(aid, { conversation: { agent: board.agent, session: board.session } })),
+						)
+					: undefined;
+			return {
+				id: x.id, kind: x.kind, text: x.text, data: x.data, state: x.state, by: x.by, holder: x.holder, run: x.run,
+				// (Whether a sub-agent has it: the run is one of the pool's.)
+				sub: x.run !== undefined && this.tasks.get(x.run)?.kind === "subagent",
+				result: x.result, after: x.after, waits: x.kind === "task" && x.state === "open" ? this.boards.waitsFor(x, byId) : [], about: x.about,
+				...(x.progress ? { progress: x.progress } : {}),
+				...(artifacts?.length ? { artifacts } : {}),
+				outside: Boolean(x.tainted) || x.trust === "untrusted", created: x.created, updated: x.updated,
+			};
+		});
 		return { board: this.boardBrief(board, byId), tasks: all.filter((x) => x.kind === "task"), notes: all.filter((x) => x.kind === "note") };
 	}
 
@@ -10057,6 +10067,90 @@ export class AgentManager {
 		task.meta.artifacts = [...(task.meta.artifacts ?? []), ...metas];
 		this.tasks.update(task.id, { meta: task.meta });
 		return { records, metas };
+	}
+
+	/**
+	 * Stage file paths and/or verify existing conversation artifact IDs for attachment to a local/room board item.
+	 * Enforces conversation scoping via `ArtifactStore.canRead` and mirrors sub-agent staged artifacts onto the
+	 * root conversation task so they also surface in `CodePanel > Artifacts`.
+	 */
+	async resolveBoardArtifacts(
+		agent: AgentConfig,
+		live: Live,
+		task: Task,
+		board: Board,
+		opts: { files?: string[]; artifactIds?: string[]; signal?: AbortSignal },
+	): Promise<BoardArtifactRef[] | undefined> {
+		const files = opts.files?.filter((f) => typeof f === "string" && f.trim()) ?? [];
+		const artifactIds = opts.artifactIds?.filter((id) => typeof id === "string" && id.trim()) ?? [];
+		if (!files.length && !artifactIds.length) return undefined;
+		if (board.scope !== "local") {
+			throw new Error('artifacts can only be attached to conversation or shared-room boards (scope "local")');
+		}
+		if (!this.artifacts) throw new Error("conversation artifact store is not configured");
+		const target = { agent: board.agent, session: board.session };
+		const refs: BoardArtifactRef[] = [];
+		const seen = new Set<string>();
+		for (const rawId of artifactIds) {
+			const id = rawId.trim();
+			if (!ARTIFACT_ID_RE.test(id)) throw new Error(`invalid artifact id "${id}"`);
+			if (seen.has(id)) continue;
+			if (!this.artifacts.canRead(id, { conversation: target })) {
+				throw new Error(`artifact "${id}" is not available in this conversation`);
+			}
+			const rec = this.artifacts.get(id);
+			if (!rec) throw new Error(`artifact "${id}" is not available in this conversation`);
+			seen.add(id);
+			refs.push({
+				id: rec.id,
+				name: rec.name,
+				mediaType: rec.mediaType,
+				bytes: rec.bytes,
+				sha256: rec.sha256,
+				...(rec.scope.kind === "conversation" && rec.scope.fromAgent ? { fromAgent: rec.scope.fromAgent } : {}),
+				...(rec.scope.kind === "conversation" && rec.scope.fromPeer ? { fromPeer: rec.scope.fromPeer } : {}),
+			});
+		}
+		if (files.length) {
+			if (live.trust !== "owner") {
+				throw new Error("this run cannot attach workspace files as conversation artifacts");
+			}
+			const isSharedRoom = Boolean(this.shares?.hasActiveGrants(board.agent, board.session));
+			const metas = isSharedRoom
+				? await this.giveFilesToSharedRoom(agent, live, task, target, files, opts.signal)
+				: (
+						await this.publishConversationArtifacts(agent, live, task, files, {
+							targetAgent: board.agent,
+							targetSession: board.session,
+							signal: opts.signal,
+						})
+					).metas;
+			if (task.meta.root && task.meta.root !== task.id) {
+				const root = this.tasks.get(task.meta.root);
+				if (root && root.agent === board.agent && root.session === board.session) {
+					const existing = new Set((root.meta.artifacts ?? []).map((a) => a.id));
+					const added = metas.filter((m) => !existing.has(m.id));
+					if (added.length) {
+						root.meta.artifacts = [...(root.meta.artifacts ?? []), ...added];
+						this.tasks.update(root.id, { meta: root.meta });
+					}
+				}
+			}
+			for (const m of metas) {
+				if (seen.has(m.id)) continue;
+				seen.add(m.id);
+				refs.push({
+					id: m.id,
+					name: m.name,
+					mediaType: m.mediaType,
+					bytes: m.bytes,
+					sha256: m.sha256,
+					...(m.fromAgent ? { fromAgent: m.fromAgent } : {}),
+					...(m.fromPeer ? { fromPeer: m.fromPeer } : {}),
+				});
+			}
+		}
+		return normalizeBoardArtifacts(refs);
 	}
 
 	/** Resolve the active shared room `(agent, session)` for a host task, if any grants are active on it. */

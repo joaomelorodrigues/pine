@@ -1,12 +1,14 @@
 // Safe rendering for conversation file artifacts (inline under turns and in CodePanel > Artifacts).
 // - Inline preview is strictly limited to magic-byte-verified raster images, video, and audio.
 // - HTML, SVG, JS, and arbitrary binaries NEVER render inline (download-only with forced attachment).
-import { DownloadIcon, FileIcon, FilmIcon, ImageIcon, MusicIcon, PackageIcon } from "lucide-react";
+import { DownloadIcon, FileIcon, FilmIcon, ImageIcon, MusicIcon, PackageIcon, PlayIcon, SquareIcon, XIcon } from "lucide-react";
+import { useMemo, useState } from "react";
+import { LightboxDialog } from "@/components/image-lightbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import type { ConversationArtifactMeta } from "./api.ts";
+import type { BoardArtifactRef, ConversationArtifactMeta } from "./api.ts";
 
 export type ArtifactPreviewKind = "image" | "video" | "audio";
 
@@ -243,6 +245,283 @@ export function ArtifactsPanel({
 					})}
 				</div>
 			</ScrollArea>
+		</div>
+	);
+}
+
+const MAX_COLLAPSED_BOARD_ARTIFACTS = 2;
+
+/**
+ * Compact artifact chips rendered directly under a board task or note.
+ * - Collapsed tasks show up to 2 chips without byte sizes + a `+N` expand pill.
+ * - Safe raster images show a tiny thumbnail and open in `LightboxDialog`.
+ * - Video and audio toggle a compact inline preview drawer below the chips.
+ * - Non-previewable files (PDF, archives, SVG, HTML, JS) are strictly download-only.
+ * - Expired blobs render as a dashed muted chip with no active download link.
+ */
+export function BoardItemArtifacts({
+	artifacts,
+	resolveUrl,
+	expanded = false,
+	onExpand,
+	onOpenPanel,
+}: {
+	artifacts?: BoardArtifactRef[];
+	resolveUrl?: (artifactId: string, inline: boolean) => string;
+	expanded?: boolean;
+	onExpand?: () => void;
+	onOpenPanel?: () => void;
+}) {
+	const [showAll, setShowAll] = useState(false);
+	const [previewId, setPreviewId] = useState<string | null>(null);
+	const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
+	const list = artifacts ?? [];
+	const imageArtifacts = useMemo(
+		() =>
+			resolveUrl
+				? list.filter((a) => !a.expired && safeArtifactPreviewKind(a.mediaType) === "image")
+				: [],
+		[list, resolveUrl],
+	);
+	const imageSlides = useMemo(
+		() =>
+			resolveUrl
+				? imageArtifacts.map((a) => ({
+						key: a.id,
+						src: resolveUrl(a.id, true),
+						alt: a.name,
+						title: `${a.name} (${formatArtifactBytes(a.bytes)})`,
+					}))
+				: [],
+		[imageArtifacts, resolveUrl],
+	);
+
+	if (!list.length) return null;
+
+	const revealAll = expanded || showAll;
+	const visible = revealAll ? list : list.slice(0, MAX_COLLAPSED_BOARD_ARTIFACTS);
+	const hidden = list.length - visible.length;
+	const activePreview =
+		previewId && resolveUrl
+			? list.find((a) => a.id === previewId && !a.expired && (safeArtifactPreviewKind(a.mediaType) === "video" || safeArtifactPreviewKind(a.mediaType) === "audio"))
+			: undefined;
+	const activeKind = activePreview ? safeArtifactPreviewKind(activePreview.mediaType) : undefined;
+	const activeInlineHref = activePreview && resolveUrl ? resolveUrl(activePreview.id, true) : undefined;
+	const activeDownloadHref = activePreview && resolveUrl ? resolveUrl(activePreview.id, false) : undefined;
+	const activeSourceLabel = activePreview
+		? activePreview.fromPeer
+			? `${activePreview.fromAgent ?? "agent"}@${activePreview.fromPeer}`
+			: activePreview.fromAgent
+		: undefined;
+
+	return (
+		<div className="mt-1 flex w-full min-w-0 flex-col gap-1.5" data-board-artifacts="true">
+			<div className="flex flex-wrap items-center gap-1">
+				{visible.map((art) => {
+					const preview = safeArtifactPreviewKind(art.mediaType);
+					const sizeText = formatArtifactBytes(art.bytes);
+					const sourceLabel = art.fromPeer ? `${art.fromAgent ?? "agent"}@${art.fromPeer}` : art.fromAgent;
+					const tooltip = [art.name, sizeText, sourceLabel, art.expired ? "expired" : undefined].filter(Boolean).join(" · ");
+
+					if (art.expired || !resolveUrl) {
+						return (
+							<span
+								key={art.id}
+								title={tooltip}
+								data-board-artifact={art.id}
+								data-expired="true"
+								className="inline-flex h-6 max-w-full items-center gap-1 rounded-md border border-dashed border-border/60 bg-muted/20 px-1.5 text-[11px] text-muted-foreground/75"
+							>
+								<ArtifactKindIcon kind={preview} />
+								<span className="max-w-36 truncate line-through">{art.name}</span>
+								<span className="shrink-0 text-[10px]">· expired</span>
+							</span>
+						);
+					}
+
+					const downloadHref = resolveUrl(art.id, false);
+					const inlineHref = preview ? resolveUrl(art.id, true) : undefined;
+
+					if (preview === "image" && inlineHref) {
+						const imgIdx = imageArtifacts.findIndex((x) => x.id === art.id);
+						return (
+							<span
+								key={art.id}
+								data-board-artifact={art.id}
+								className="inline-flex h-6 max-w-full items-center overflow-hidden rounded-md border border-border/75 bg-muted/30 text-[11px] text-foreground"
+							>
+								<button
+									type="button"
+									title={tooltip}
+									onClick={() => imgIdx >= 0 && setLightboxIndex(imgIdx)}
+									className="inline-flex h-full min-w-0 items-center gap-1.5 px-1.5 hover:bg-muted/70"
+									data-board-artifact-preview={art.id}
+								>
+									<img
+										src={inlineHref}
+										alt=""
+										loading="lazy"
+										className="size-4 shrink-0 rounded-[3px] object-cover"
+									/>
+									<span className="max-w-36 truncate font-medium">{art.name}</span>
+									{revealAll ? <span className="shrink-0 text-muted-foreground tabular-nums">{sizeText}</span> : null}
+								</button>
+								<a
+									href={downloadHref}
+									download={art.name}
+									rel="noopener noreferrer"
+									aria-label={`Download ${art.name}`}
+									title={`Download ${art.name}`}
+									data-board-artifact-download={art.id}
+									className="inline-flex h-full shrink-0 items-center border-l border-border/60 px-1 text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+								>
+									<DownloadIcon className="size-3" />
+								</a>
+							</span>
+						);
+					}
+
+					if ((preview === "video" || preview === "audio") && inlineHref) {
+						const isPlaying = previewId === art.id;
+						return (
+							<span
+								key={art.id}
+								data-board-artifact={art.id}
+								data-preview-open={isPlaying ? "true" : undefined}
+								className={`inline-flex h-6 max-w-full items-center overflow-hidden rounded-md border text-[11px] ${
+									isPlaying
+										? "border-primary/50 bg-primary/10 text-foreground"
+										: "border-border/75 bg-muted/30 text-foreground"
+								}`}
+							>
+								<button
+									type="button"
+									title={tooltip}
+									aria-label={isPlaying ? `Hide preview of ${art.name}` : `Preview ${art.name}`}
+									onClick={() => setPreviewId((cur) => (cur === art.id ? null : art.id))}
+									data-board-artifact-preview={art.id}
+									className="inline-flex h-full min-w-0 items-center gap-1 px-1.5 hover:bg-muted/70"
+								>
+									{isPlaying ? <SquareIcon className="size-2.5 shrink-0 fill-current text-primary" /> : <PlayIcon className="size-2.5 shrink-0 fill-current text-muted-foreground" />}
+									<ArtifactKindIcon kind={preview} />
+									<span className="max-w-36 truncate font-medium">{art.name}</span>
+									{revealAll ? <span className="shrink-0 text-muted-foreground tabular-nums">{sizeText}</span> : null}
+								</button>
+								<a
+									href={downloadHref}
+									download={art.name}
+									rel="noopener noreferrer"
+									aria-label={`Download ${art.name}`}
+									title={`Download ${art.name}`}
+									data-board-artifact-download={art.id}
+									className="inline-flex h-full shrink-0 items-center border-l border-border/60 px-1 text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+								>
+									<DownloadIcon className="size-3" />
+								</a>
+							</span>
+						);
+					}
+
+					return (
+						<a
+							key={art.id}
+							href={downloadHref}
+							download={art.name}
+							rel="noopener noreferrer"
+							title={tooltip}
+							data-board-artifact={art.id}
+							data-board-artifact-download={art.id}
+							className="inline-flex h-6 max-w-full items-center gap-1 rounded-md border border-border/75 bg-muted/30 px-1.5 text-[11px] text-foreground hover:bg-muted/70"
+						>
+							<ArtifactKindIcon kind={preview} />
+							<span className="max-w-36 truncate font-medium">{art.name}</span>
+							{revealAll ? <span className="shrink-0 text-muted-foreground tabular-nums">{sizeText}</span> : null}
+							<DownloadIcon className="size-3 shrink-0 text-muted-foreground" />
+						</a>
+					);
+				})}
+				{hidden > 0 ? (
+					<button
+						type="button"
+						data-board-artifacts-more={hidden}
+						onClick={() => (onExpand ? onExpand() : setShowAll(true))}
+						className="inline-flex h-6 items-center rounded-md border border-border/70 bg-background px-1.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+					>
+						+{hidden}
+					</button>
+				) : null}
+			</div>
+
+			{activePreview && activeInlineHref && activeDownloadHref ? (
+				<div
+					className="overflow-hidden rounded-md border border-border/75 bg-muted/20 text-[11px]"
+					data-board-artifact-drawer={activePreview.id}
+				>
+					{activeKind === "video" ? (
+						<div className="bg-black/90">
+							<video
+								src={activeInlineHref}
+								controls
+								playsInline
+								preload="metadata"
+								className="max-h-36 w-full object-contain"
+							/>
+						</div>
+					) : (
+						<div className="bg-background/60 px-2 pt-2">
+							<audio src={activeInlineHref} controls preload="metadata" className="h-8 w-full" />
+						</div>
+					)}
+					<div className="flex flex-wrap items-center gap-1.5 px-2 py-1 text-muted-foreground">
+						<span className="min-w-0 truncate font-medium text-foreground" title={activePreview.name}>
+							{activePreview.name}
+						</span>
+						<span className="shrink-0 tabular-nums">{formatArtifactBytes(activePreview.bytes)}</span>
+						{activeSourceLabel ? <span className="shrink-0">· {activeSourceLabel}</span> : null}
+						<div className="ml-auto flex items-center gap-1">
+							{onOpenPanel ? (
+								<Button
+									variant="ghost"
+									size="xs"
+									onClick={onOpenPanel}
+									className="h-5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+								>
+									Artifacts
+								</Button>
+							) : null}
+							<a
+								href={activeDownloadHref}
+								download={activePreview.name}
+								rel="noopener noreferrer"
+								aria-label={`Download ${activePreview.name}`}
+								className="inline-flex size-5 items-center justify-center rounded hover:bg-muted hover:text-foreground"
+							>
+								<DownloadIcon className="size-3" />
+							</a>
+							<button
+								type="button"
+								aria-label="Close preview"
+								onClick={() => setPreviewId(null)}
+								className="inline-flex size-5 items-center justify-center rounded hover:bg-muted hover:text-foreground"
+							>
+								<XIcon className="size-3" />
+							</button>
+						</div>
+					</div>
+				</div>
+			) : null}
+
+			{lightboxIndex !== null && imageSlides.length > 0 ? (
+				<LightboxDialog
+					open
+					onOpenChange={(isOpen) => {
+						if (!isOpen) setLightboxIndex(null);
+					}}
+					slides={imageSlides}
+					initialIndex={lightboxIndex}
+				/>
+			) : null}
 		</div>
 	);
 }
