@@ -1035,7 +1035,14 @@ export class HttpServer {
 							target.kind === "local-agent"
 								? `${target.agent} (${speaker}'s agent)`
 								: `${target.agent} (${roomGuests.find((g) => g.grantId === target.grantId && g.id === target.agent)?.ownerName ?? "remote"}'s agent)`;
-						const sourceTrust: "owner" | "untrusted" = target.kind === "local-agent" ? "owner" : "untrusted";
+						const ownerPeerTarget =
+							target.kind === "guest-agent" &&
+							Boolean(
+								this.shares?.isOwnerPeerRoom(parts[1], sessionName) &&
+									this.shares?.isOwnerPeerGrant(target.grantId),
+							);
+						const sourceTrust: "owner" | "untrusted" =
+							target.kind === "local-agent" || ownerPeerTarget ? "owner" : "untrusted";
 						const grantId = target.kind === "guest-agent" ? target.grantId : undefined;
 						void this.manager.wait(task.id).then(
 							(res) => {

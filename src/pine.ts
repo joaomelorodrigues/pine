@@ -342,6 +342,11 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			canvasListCursors: (agentId, session) => agents.canvas.listCursors(agentId, session),
 			designSnapshot: (agentId, session) => agents.sharedDesignSnapshot(agentId, session),
 			a2a: a2aHost,
+			peerTrust: (peerId, agentId) => peers.ownerPeerTrust(peerId, agentId),
+			sessionLevel: (agentId, session) => {
+				const a = cfg.agents[agentId];
+				return a ? agents.sessionLevel(a, session) : undefined;
+			},
 		},
 	});
 	startup.defer(() => shares.stop());
@@ -381,6 +386,8 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 				}),
 			runLocalAgentInRoom: (o) => agents.runLocalAgentInRoom(o),
 			onLeft: (shareId) => void agents.cleanupRemoteShareSessions(shareId),
+			a2a: a2aHost,
+			peerTrust: (peerId, agentId) => peers.ownerPeerTrust(peerId, agentId),
 		},
 	});
 	startup.defer(() => remoteShares.stop());

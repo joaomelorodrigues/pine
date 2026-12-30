@@ -15,15 +15,23 @@ import path from "node:path";
 import type { Duplex } from "node:stream";
 import {
 	type A2AAgentCard,
+	type A2ACardResponse,
+	type A2ASendResponse,
 	type A2ATask,
+	type A2ATaskArtifactUpdateEvent,
+	type A2ATaskStatusUpdateEvent,
+	cardSupportsRoomChat,
 	DEFAULT_A2A_BUNDLE_RATE,
 	DEFAULT_A2A_SEND_RATE,
 	extractA2ATaskText,
+	isTerminalA2AState,
 	MAX_A2A_PAYLOAD_BYTES,
 	parseA2ARoomChatMetadata,
 	parseA2ASendParams,
+	PINE_A2A_ROOM_CHAT_EXTENSION_URI,
 	type ShareA2AProvider,
 } from "./a2a-webrtc.ts";
+import type { Level } from "./config.ts";
 import {
 	buildRoomAgents,
 	type ChatParticipantMeta,
@@ -374,6 +382,7 @@ export interface GuestShareInfo {
 	agent: ShareAgentMeta;
 	session: string;
 	agents?: RoomAgentInfo[];
+	ownerRoom?: boolean;
 }
 
 export interface GuestSnapshot {
@@ -509,6 +518,10 @@ export interface ShareDataProvider {
 	designSnapshot?(agent: string, session: string): SharedDesignSnapshot | undefined;
 	/** Optional opt-in A2A v1.0 over WebRTC PeerChannel handler (zero open ports). */
 	a2a?: ShareA2AProvider;
+	/** Verify whether an Ed25519 `peerId` belongs to a locally paired `trust: "owner"`, `approval: "auto"` peer. */
+	peerTrust?(peerId: string, agentId?: string): { owner: boolean; peerName?: string };
+	/** Effective mode ceiling for an owner-trusted room conversation. */
+	sessionLevel?(agent: string, session: string): Level | undefined;
 }
 
 const SAFE_LIVE_KINDS = new Set<GuestStreamEvent["kind"]>([
@@ -1048,6 +1061,15 @@ interface ActiveGuestConnection {
 	unsubBus?: () => void;
 }
 
+interface PendingGuestA2ATask {
+	grantId: string;
+	taskId: string;
+	task: A2ATask;
+	resolve: (task: A2ATask) => void;
+	reject: (err: Error) => void;
+	settled: boolean;
+}
+
 export class ShareManager {
 	private dir: string;
 	private mediaDir: string;
@@ -1065,6 +1087,8 @@ export class ShareManager {
 	private typingByRoom = new Map<string, Map<string, ShareTypingState>>();
 	private seenByRoom = new Map<string, Map<string, ShareSeenState>>();
 	private workingByRoom = new Map<string, Map<string, ShareAgentWorkingState>>();
+	private guestA2ACards = new Map<string, { cards: A2AAgentCard[]; unsupported?: boolean; refreshedAt: number }>();
+	private pendingGuestA2ATasks = new Map<string, PendingGuestA2ATask>();
 	private rateLimiter: RateLimiter;
 
 	constructor(opts: { dataDir: string; bus?: Bus; log?: Logger; now?: () => number; provider?: ShareDataProvider }) {
@@ -1524,23 +1548,132 @@ export class ShareManager {
 		return this.roomAgents(agent, session).filter((a) => a.owner === "guest");
 	}
 
-	/** Notify all live guests in `(agent, session)` and the host UI that the room's agent roster changed. */
+	/** Whether a chat grant belongs to a locally paired `trust: "owner"`, `approval: "auto"` peer (Ed25519 verified). */
+	isOwnerPeerGrant(grantId: string, agentId?: string): boolean {
+		const g = this.grants.get(grantId);
+		if (!g || g.role !== "chat") return false;
+		return Boolean(this.provider?.peerTrust?.(g.guestId, agentId)?.owner);
+	}
+
+	/**
+	 * Whether every active `"chat"` grant in `(agent, session)` belongs to a locally paired
+	 * `trust: "owner"`, `approval: "auto"` peer (zero untrusted guests in the room).
+	 */
+	isOwnerPeerRoom(agent: string, session: string): boolean {
+		let chatGrants = 0;
+		for (const g of this.grants.values()) {
+			if (g.agent !== agent || g.session !== session || g.role !== "chat") continue;
+			chatGrants++;
+			if (!this.isOwnerPeerGrant(g.id)) return false;
+		}
+		return chatGrants > 0;
+	}
+
+	private rejectPendingGuestA2ATasks(grantId: string, err: PeerError): void {
+		for (const [key, pending] of [...this.pendingGuestA2ATasks]) {
+			if (pending.grantId !== grantId) continue;
+			this.pendingGuestA2ATasks.delete(key);
+			if (!pending.settled) {
+				pending.settled = true;
+				pending.reject(err);
+			}
+		}
+	}
+
+	private handleGuestA2ANotification(grantId: string, method: string, params: unknown): void {
+		const p = params && typeof params === "object" ? (params as Record<string, unknown>) : undefined;
+		if (!p) return;
+		const taskId = typeof p.taskId === "string" ? p.taskId : "";
+		if (!taskId) return;
+		const key = `${grantId}:${taskId}`;
+		const pending = this.pendingGuestA2ATasks.get(key);
+		if (!pending || pending.settled) return;
+
+		if (method === "a2a.artifact") {
+			const ev = p as unknown as A2ATaskArtifactUpdateEvent;
+			if (ev.artifact && Array.isArray(ev.artifact.parts)) {
+				if (ev.lastChunk === true || !ev.append) {
+					const others = (pending.task.artifacts ?? []).filter((a) => a.artifactId !== ev.artifact.artifactId);
+					pending.task.artifacts = [...others, ev.artifact];
+				}
+			}
+			return;
+		}
+		if (method === "a2a.status") {
+			const ev = p as unknown as A2ATaskStatusUpdateEvent;
+			if (ev.status && typeof ev.status.state === "string") {
+				pending.task.status = ev.status;
+				if (ev.final === true || isTerminalA2AState(ev.status.state)) {
+					pending.settled = true;
+					this.pendingGuestA2ATasks.delete(key);
+					pending.resolve(pending.task);
+				}
+			}
+		}
+	}
+
+	private recoverPendingGuestA2ATasks(grantId: string, channel: PeerChannel): void {
+		for (const [key, pending] of [...this.pendingGuestA2ATasks]) {
+			if (pending.grantId !== grantId || pending.settled) continue;
+			void channel.call<A2ATask>("a2a.get", { id: pending.taskId }).then(
+				(task) => {
+					if (pending.settled || !task?.status?.state) return;
+					pending.task = task;
+					if (isTerminalA2AState(task.status.state)) {
+						pending.settled = true;
+						this.pendingGuestA2ATasks.delete(key);
+						pending.resolve(task);
+					}
+				},
+				() => {},
+			);
+		}
+	}
+
+	private async fetchGuestA2ACard(
+		grantId: string,
+		agentId: string,
+		channel: PeerChannel,
+		signal?: AbortSignal,
+	): Promise<A2AAgentCard | undefined> {
+		const cached = this.guestA2ACards.get(grantId);
+		if (cached && this.now() - cached.refreshedAt < 30_000) {
+			return cached.unsupported ? undefined : cached.cards.find((c) => c.name === agentId);
+		}
+		try {
+			const res = await channel.call<A2ACardResponse>("a2a.card", {}, signal);
+			const cards = Array.isArray(res?.cards) ? res.cards : [];
+			this.guestA2ACards.set(grantId, { cards, refreshedAt: this.now() });
+			return cards.find((c) => c.name === agentId);
+		} catch (err) {
+			if (err instanceof PeerError && (err.code === "forbidden" || err.code === "bad_request")) {
+				this.guestA2ACards.set(grantId, { cards: [], unsupported: true, refreshedAt: this.now() });
+			}
+			return undefined;
+		}
+	}
+
+	/** Notify all live guests in `(agent, session)` and the host UI that the room's agent roster or trust changed. */
 	notifyAgentsChanged(agent: string, session: string): void {
 		const agents = this.roomAgents(agent, session);
+		const ownerRoom = this.isOwnerPeerRoom(agent, session);
 		for (const g of this.grants.values()) {
 			if (g.agent !== agent || g.session !== session) continue;
 			const set = this.liveByGrant.get(g.id);
 			if (!set) continue;
 			for (const conn of set) {
 				if (!conn.channel.isClosed) {
-					conn.channel.notify("share.meta", { agents });
+					conn.channel.notify("share.meta", { agents, ownerRoom });
 				}
 			}
 		}
 		this.emitChanged(agent, session);
 	}
 
-	/** Reverse RPC (`guest.ask`): ask a guest-brought agent over its owner's live PeerChannel (sandboxed on the guest's Pine). */
+	/**
+	 * Reverse RPC (`a2a.send` with `room-chat/v1` when supported, falling back to legacy `guest.ask`):
+	 * ask a guest-brought agent over its owner's live PeerChannel.
+	 */
 	async askGuestBroughtAgent(opts: {
 		agent: string;
 		session: string;
@@ -1552,8 +1685,9 @@ export class ShareManager {
 		roomInstruction?: string;
 		mediaRefs?: string[];
 		ambient?: boolean;
+		async?: boolean;
 		signal?: AbortSignal;
-	}): Promise<{ answer: string; silent?: boolean; agent: string; hostName: string; agentMeta?: ShareAgentMeta }> {
+	}): Promise<{ answer: string; silent?: boolean; agent: string; hostName: string; agentMeta?: ShareAgentMeta; a2aTask?: A2ATask }> {
 		const grant = this.grants.get(opts.grantId);
 		if (!grant || grant.agent !== opts.agent || grant.session !== opts.session || grant.role !== "chat") {
 			throw new PeerError("forbidden", "guest agent is no longer in this shared chat");
@@ -1562,8 +1696,11 @@ export class ShareManager {
 		if (!brought) {
 			throw new PeerError("forbidden", `agent "${opts.remoteAgent}" has not joined this shared chat`);
 		}
-		const set = this.liveByGrant.get(grant.id);
-		const liveConn = set ? [...set].find((c) => !c.channel.isClosed) : undefined;
+		const liveChannelOf = () => {
+			const set = this.liveByGrant.get(grant.id);
+			return set ? [...set].find((c) => !c.channel.isClosed) : undefined;
+		};
+		const liveConn = liveChannelOf();
 		if (!liveConn) {
 			throw new PeerError("offline", `${opts.remoteAgent} (${grant.device}) is offline right now`);
 		}
@@ -1583,7 +1720,108 @@ export class ShareManager {
 				active: true,
 			});
 		}
+		const defaultMeta: ShareAgentMeta = {
+			id: brought.id,
+			...(brought.color ? { color: brought.color } : {}),
+			...(brought.initials ? { initials: brought.initials } : {}),
+			...(brought.description ? { description: brought.description } : {}),
+		};
 		try {
+			const card = await this.fetchGuestA2ACard(grant.id, opts.remoteAgent, liveConn.channel, opts.signal);
+			if (card && cardSupportsRoomChat(card)) {
+				const useAsync = Boolean(opts.async && !opts.ambient);
+				try {
+					const sendRes = await liveConn.channel.call<A2ASendResponse>(
+						"a2a.send",
+						{
+							agent: opts.remoteAgent,
+							message: {
+								messageId: crypto.randomUUID(),
+								role: "ROLE_USER",
+								contextId: `room:${opts.agent}:${opts.session}`,
+								parts: [{ text: opts.text }],
+							},
+							...(useAsync ? { configuration: { returnImmediately: true } } : {}),
+							metadata: {
+								[PINE_A2A_ROOM_CHAT_EXTENSION_URI]: {
+									guestName: opts.from,
+									...(opts.roomContext ? { roomContext: opts.roomContext } : {}),
+									...(opts.roomInstruction ? { roomInstruction: opts.roomInstruction } : {}),
+									...(cleanMediaRefs.length ? { mediaRefs: cleanMediaRefs } : {}),
+									...(opts.ambient ? { ambient: true } : {}),
+								},
+							},
+						},
+						opts.signal,
+					);
+					let finalTask = sendRes.task;
+					if (useAsync && finalTask && !isTerminalA2AState(finalTask.status.state)) {
+						const key = `${grant.id}:${finalTask.id}`;
+						finalTask = await new Promise<A2ATask>((resolve, reject) => {
+							const pending: PendingGuestA2ATask = {
+								grantId: grant.id,
+								taskId: finalTask.id,
+								task: finalTask,
+								resolve,
+								reject,
+								settled: false,
+							};
+							this.pendingGuestA2ATasks.set(key, pending);
+							const onAbort = () => {
+								if (pending.settled) return;
+								pending.settled = true;
+								this.pendingGuestA2ATasks.delete(key);
+								const ch = liveChannelOf()?.channel;
+								if (ch && !ch.isClosed) {
+									void ch.call("a2a.cancel", { id: pending.taskId }).catch(() => {});
+								}
+								reject(new PeerError("denied", "request aborted"));
+							};
+							if (opts.signal) {
+								if (opts.signal.aborted) onAbort();
+								else opts.signal.addEventListener("abort", onAbort, { once: true });
+							}
+							const cleanup = () => {
+								opts.signal?.removeEventListener("abort", onAbort);
+							};
+							const origResolve = pending.resolve;
+							const origReject = pending.reject;
+							pending.resolve = (t) => {
+								cleanup();
+								origResolve(t);
+							};
+							pending.reject = (e) => {
+								cleanup();
+								origReject(e);
+							};
+						});
+					}
+					if (finalTask.status.state !== "TASK_STATE_COMPLETED") {
+						const detail = extractA2ATaskText(finalTask) || `a2a task ended with status ${finalTask.status.state}`;
+						throw new PeerError(finalTask.status.state === "TASK_STATE_CANCELED" ? "denied" : "internal", detail);
+					}
+					const extracted = extractA2ATaskText(finalTask);
+					const isSilent = silent(extracted) || (Boolean(opts.ambient) && !extracted.trim());
+					const rawAnswer = isSilent ? "" : extracted || "(empty answer)";
+					const answer = rawAnswer && this.provider?.redact ? this.provider.redact(rawAnswer) : rawAnswer;
+					return {
+						answer,
+						...(isSilent ? { silent: true } : {}),
+						agent: opts.remoteAgent,
+						hostName: grant.device,
+						agentMeta: defaultMeta,
+						a2aTask: finalTask,
+					};
+				} catch (err) {
+					const canFallback =
+						err instanceof PeerError &&
+						(err.code === "forbidden" || err.code === "bad_request") &&
+						/not allowed on a guest room channel|does not expose A2A/i.test(err.message);
+					if (!canFallback) throw err;
+					this.guestA2ACards.delete(grant.id);
+				}
+			}
+
 			const res = await liveConn.channel.call<{ answer: string; silent?: boolean; agent?: string; agentMeta?: ShareAgentMeta }>(
 				"guest.ask",
 				{
@@ -1605,12 +1843,7 @@ export class ShareManager {
 				...(isSilent ? { silent: true } : {}),
 				agent: opts.remoteAgent,
 				hostName: grant.device,
-				agentMeta: res?.agentMeta ?? {
-					id: brought.id,
-					...(brought.color ? { color: brought.color } : {}),
-					...(brought.initials ? { initials: brought.initials } : {}),
-					...(brought.description ? { description: brought.description } : {}),
-				},
+				agentMeta: res?.agentMeta ?? defaultMeta,
 			};
 		} finally {
 			this.setRoomAgentWorking(opts.agent, opts.session, {
@@ -1760,7 +1993,6 @@ export class ShareManager {
 	revokeGrant(id: string): boolean {
 		const g = this.grants.get(id);
 		if (!g) return false;
-		const hadAgents = Boolean(g.broughtAgents?.length);
 		if (g.inviteSecretHash) {
 			for (const inv of this.invites.values()) {
 				if (timingSafeTextEqual(inv.secretHash, g.inviteSecretHash)) {
@@ -1774,7 +2006,9 @@ export class ShareManager {
 			}
 		}
 		this.grants.delete(id);
+		this.guestA2ACards.delete(id);
 		this.save();
+		this.rejectPendingGuestA2ATasks(id, new PeerError("forbidden", "share grant revoked"));
 		try {
 			this.provider?.a2a?.cancelGrant(id);
 		} catch {}
@@ -1782,8 +2016,7 @@ export class ShareManager {
 		try {
 			this.provider?.onGrantRevoked?.(id);
 		} catch {}
-		if (hadAgents) this.notifyAgentsChanged(g.agent, g.session);
-		else this.emitChanged(g.agent, g.session);
+		this.notifyAgentsChanged(g.agent, g.session);
 		return true;
 	}
 
@@ -1801,6 +2034,7 @@ export class ShareManager {
 		for (const [id, g] of [...this.grants]) {
 			if (g.agent === agent && g.session === session) {
 				this.grants.delete(id);
+				this.guestA2ACards.delete(id);
 				grantIds.push(id);
 				revokedGrants++;
 			}
@@ -1808,6 +2042,7 @@ export class ShareManager {
 		if (revokedInvites || revokedGrants) {
 			this.save();
 			for (const gid of grantIds) {
+				this.rejectPendingGuestA2ATasks(gid, new PeerError("forbidden", "shared conversation stopped"));
 				try {
 					this.provider?.a2a?.cancelGrant(gid);
 				} catch {}
@@ -2091,7 +2326,7 @@ export class ShareManager {
 			try {
 				this.provider?.onGuestJoined?.(grant);
 			} catch {}
-			this.emitChanged(grant.agent, grant.session);
+			this.notifyAgentsChanged(grant.agent, grant.session);
 			return grant;
 		}
 
@@ -2239,6 +2474,7 @@ export class ShareManager {
 					agent: agentMeta,
 					session: current.session,
 					agents: this.roomAgents(current.agent, current.session),
+					ownerRoom: this.isOwnerPeerRoom(current.agent, current.session),
 				};
 				return out;
 			}
@@ -2552,6 +2788,7 @@ export class ShareManager {
 					let a2aTask: A2ATask | undefined;
 
 					// Unified A2A v1.0 execution path for opt-in A2A agents; non-A2A room agents keep legacy askGuestAgent.
+					const ownerTrusted = this.isOwnerPeerRoom(current.agent, current.session) && this.isOwnerPeerGrant(current.id, entry.id);
 					const useA2A = Boolean(this.provider?.a2a?.agentCard(entry.id));
 					if (useA2A && this.provider?.a2a) {
 						const effectiveParams: Record<string, unknown> = ask.a2aParams ?? {
@@ -2559,6 +2796,7 @@ export class ShareManager {
 							message: {
 								messageId: crypto.randomUUID(),
 								role: "ROLE_USER",
+								contextId: `room:${current.agent}:${current.session}`,
 								parts: [{ text: rawText }],
 							},
 						};
@@ -2567,6 +2805,8 @@ export class ShareManager {
 							channelId: conn.channelId,
 							agentId: entry.id,
 							params: effectiveParams,
+							trust: ownerTrusted ? "owner" : "untrusted",
+							...(ownerTrusted ? { level: this.provider?.sessionLevel?.(current.agent, current.session) } : {}),
 							room: {
 								guestName: current.device,
 								...(roomContext ? { roomContext } : {}),
@@ -2617,9 +2857,9 @@ export class ShareManager {
 							hostName: hostNameOf(),
 							...(agentMeta.color ? { color: agentMeta.color } : {}),
 							...(agentMeta.initials ? { initials: agentMeta.initials } : {}),
-							sandboxed: true,
+							sandboxed: !ownerTrusted,
 						},
-						trust: "untrusted",
+						trust: ownerTrusted ? "owner" : "untrusted",
 					});
 					const speakerKey = `host::${entry.id}`;
 					const chained = this.provider?.onRoomAgentReplied?.({
@@ -2628,7 +2868,7 @@ export class ShareManager {
 						text: answer,
 						speakerKey,
 						speakerName: `${entry.id} (${hostNameOf()}'s agent)`,
-						sourceTrust: "untrusted",
+						sourceTrust: ownerTrusted ? "owner" : "untrusted",
 						grantId: current.id,
 						...(gen !== undefined ? { generation: gen } : {}),
 					}) ?? new Set<string>();
@@ -2840,6 +3080,7 @@ export class ShareManager {
 						remoteAgent: rec,
 					});
 				}
+				this.guestA2ACards.delete(current.id);
 				this.notifyAgentsChanged(current.agent, current.session);
 				return { ok: true, agents: this.roomAgents(current.agent, current.session) };
 			}
@@ -2955,9 +3196,6 @@ export class ShareManager {
 					if ("error" in parsed) {
 						throw new PeerError("bad_request", parsed.error);
 					}
-					if (parsed.returnImmediately) {
-						throw new PeerError("bad_request", "room-chat a2a.send does not support returnImmediately");
-					}
 					if (Buffer.byteLength(parsed.prompt, "utf8") > MAX_SHARE_MESSAGE_BYTES) {
 						throw new PeerError("bad_request", `message exceeds ${MAX_SHARE_MESSAGE_BYTES} byte limit`);
 					}
@@ -2967,6 +3205,101 @@ export class ShareManager {
 						this.save();
 						if (current.broughtAgents?.length) this.notifyAgentsChanged(current.agent, current.session);
 						else this.emitChanged(current.agent, current.session);
+					}
+					if (parsed.returnImmediately) {
+						const ownerTrusted = this.isOwnerPeerRoom(current.agent, current.session) && this.isOwnerPeerGrant(current.id, hostEntry.id);
+						const roomContext = this.provider?.roomContext?.(current.agent, current.session);
+						const rawLower = parsed.prompt.trimStart().toLowerCase();
+						const fullPromptText =
+							rawLower.startsWith(`@${hostEntry.handle.toLowerCase()}`) || rawLower.startsWith(`@${hostEntry.qualifiedHandle.toLowerCase()}`)
+								? parsed.prompt
+								: `@${hostEntry.handle} ${parsed.prompt}`;
+						this.provider?.postGuestMessage?.({
+							agent: current.agent,
+							session: current.session,
+							grantId: current.id,
+							guestName: current.device,
+							text: fullPromptText,
+						});
+						const gen = this.provider?.resetRoomChain?.(current.agent, current.session);
+						const roomTitle = this.provider?.conversationInfo(current.agent, current.session)?.name ?? current.session;
+						const roomInstruction = formatHotRoomInstruction({
+							myName: hostEntry.id,
+							myOwner: hostEntry.ownerName,
+							roomTitle,
+							hostName: hostNameOf(),
+							guests: this.guestNames(current.agent, current.session),
+							roomAgents: roster,
+							ambient: false,
+							directMention: true,
+							speakerName: current.device,
+						});
+						this.setRoomAgentWorking(current.agent, current.session, {
+							agentId: hostEntry.id,
+							ownerName: hostNameOf(),
+							active: true,
+						});
+						const notifyLive = (methodName: string, payload: unknown) => {
+							const set = this.liveByGrant.get(current.id);
+							if (!set) return;
+							for (const c of set) {
+								if (!c.channel.isClosed) c.channel.notify(methodName, payload);
+							}
+						};
+						return await this.provider.a2a.send({
+							grantId: current.id,
+							channelId: conn.channelId,
+							agentId: hostEntry.id,
+							params: p,
+							trust: ownerTrusted ? "owner" : "untrusted",
+							...(ownerTrusted ? { level: this.provider?.sessionLevel?.(current.agent, current.session) } : {}),
+							keepAliveOnChannelClose: ownerTrusted,
+							room: {
+								guestName: current.device,
+								...(roomContext ? { roomContext } : {}),
+								roomInstruction,
+							},
+							onStatus: (ev) => notifyLive("a2a.status", ev),
+							onArtifact: (ev) => notifyLive("a2a.artifact", ev),
+							onSettled: (settledTask) => {
+								this.setRoomAgentWorking(current.agent, current.session, {
+									agentId: hostEntry.id,
+									ownerName: hostNameOf(),
+									active: false,
+								});
+								if (settledTask.status.state !== "TASK_STATE_COMPLETED") return;
+								const rawAnswer = extractA2ATaskText(settledTask);
+								if (!rawAnswer || silent(rawAnswer)) return;
+								const answer = this.provider?.redact ? this.provider.redact(rawAnswer) : rawAnswer;
+								const agentMeta = this.provider?.agentMeta?.(hostEntry.id) ?? { id: hostEntry.id };
+								this.provider?.postRoomAgentTurn?.({
+									agent: current.agent,
+									session: current.session,
+									answer,
+									responder: {
+										kind: "local-agent",
+										name: hostEntry.id,
+										agentId: hostEntry.id,
+										hostName: hostNameOf(),
+										...(agentMeta.color ? { color: agentMeta.color } : {}),
+										...(agentMeta.initials ? { initials: agentMeta.initials } : {}),
+										sandboxed: !ownerTrusted,
+									},
+									trust: ownerTrusted ? "owner" : "untrusted",
+								});
+								this.provider?.onRoomAgentReplied?.({
+									agent: current.agent,
+									session: current.session,
+									text: answer,
+									speakerKey: `host::${hostEntry.id}`,
+									speakerName: `${hostEntry.id} (${hostNameOf()}'s agent)`,
+									sourceTrust: ownerTrusted ? "owner" : "untrusted",
+									grantId: current.id,
+									...(gen !== undefined ? { generation: gen } : {}),
+								});
+							},
+							signal,
+						});
 					}
 					const hostRes = await runHostRoomAsk({
 						entry: hostEntry,
@@ -3043,6 +3376,10 @@ export class ShareManager {
 		}, (method, params) => {
 			const current = this.grants.get(grant.id);
 			if (!current) return;
+			if (method === "a2a.status" || method === "a2a.artifact") {
+				this.handleGuestA2ANotification(current.id, method, params);
+				return;
+			}
 			handlePresence(current, method, params);
 		});
 
@@ -3054,6 +3391,7 @@ export class ShareManager {
 			this.liveByGrant.set(grant.id, set);
 		}
 		set.add(conn);
+		this.recoverPendingGuestA2ATasks(grant.id, channel);
 
 		// Stream live events strictly filtered to `(conn.agent, conn.session)`.
 		if (this.bus) {
@@ -3165,6 +3503,9 @@ export class ShareManager {
 	}
 
 	stop(): void {
+		for (const grantId of new Set([...this.pendingGuestA2ATasks.values()].map((p) => p.grantId))) {
+			this.rejectPendingGuestA2ATasks(grantId, new PeerError("offline", "share manager stopped"));
+		}
 		for (const [grantId, set] of [...this.liveByGrant]) {
 			try {
 				this.provider?.a2a?.cancelGrant(grantId);

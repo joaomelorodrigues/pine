@@ -666,6 +666,24 @@ export class PeerManager {
 		return this.peers.get(name);
 	}
 
+	/**
+	 * Verify whether an Ed25519-authenticated `peerId` belongs to a locally paired `trust: "owner"`,
+	 * `approval: "auto"` peer (and, when `agentId` is supplied, that `agentId` is exposed to that peer).
+	 */
+	ownerPeerTrust(peerId: string, agentId?: string): { owner: boolean; peerName?: string } {
+		if (!peerId) return { owner: false };
+		for (const p of this.peers.values()) {
+			if (p.peerId !== peerId) continue;
+			if (p.trust !== "owner" || p.approval !== "auto") continue;
+			if (agentId) {
+				const allowed = catalogForPeer(p, this.localCatalog()).some((a) => a.id === agentId);
+				if (!allowed) continue;
+			}
+			return { owner: true, peerName: p.name };
+		}
+		return { owner: false };
+	}
+
 	list(): PeerSummary[] {
 		return [...this.peers.values()]
 			.sort((a, b) => a.name.localeCompare(b.name))

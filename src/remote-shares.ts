@@ -23,8 +23,12 @@ import {
 	type A2ATaskArtifactUpdateEvent,
 	type A2ATaskStatusUpdateEvent,
 	cardSupportsRoomChat,
+	DEFAULT_A2A_SEND_RATE,
 	extractA2ATaskText,
+	MAX_A2A_PAYLOAD_BYTES,
+	parseA2ASendParams,
 	PINE_A2A_ROOM_CHAT_EXTENSION_URI,
+	type ShareA2AProvider,
 } from "./a2a-webrtc.ts";
 import {
 	extractMentionedHandles,
@@ -88,6 +92,8 @@ export interface RemoteShareRecord {
 	agentMeta?: ShareAgentMeta;
 	/** Local agents this Pine has explicitly introduced into this shared chat room. */
 	broughtAgents?: string[];
+	/** Host-declared flag indicating every chat grant in this room belongs to a paired `trust: "owner"` peer (verified locally too). */
+	ownerRoom?: boolean;
 	addedAt: number;
 	lastSeenAt: number;
 	revoked?: boolean;
@@ -105,6 +111,8 @@ export interface RemoteShareSummary {
 	title: string;
 	agentMeta?: ShareAgentMeta;
 	broughtAgents?: string[];
+	/** True only when both host and local peer-trust verify every room chat grant is a paired `trust: "owner"` peer. */
+	ownerRoom?: boolean;
 	addedAt: number;
 	lastSeenAt: number;
 	online: boolean;
@@ -150,6 +158,10 @@ export interface RemoteShareProvider {
 	}): Promise<{ answer: string; taskId: number; silent?: boolean; toolImages?: string[] }>;
 	/** Called when the owner leaves a remote live room so internal backing sessions can be removed immediately. */
 	onLeft?(shareId: string): void;
+	/** Optional opt-in A2A v1.0 over WebRTC PeerChannel handler for guest-brought room agents. */
+	a2a?: ShareA2AProvider;
+	/** Verify whether the Ed25519-authenticated host `peerId` is a locally paired `trust: "owner"`, `approval: "auto"` peer allowed to invoke `agentId`. */
+	peerTrust?(peerId: string, agentId?: string): { owner: boolean; peerName?: string };
 }
 
 interface RemoteShareStoreFile {
@@ -306,6 +318,7 @@ export class RemoteShareManager {
 			title: rec.title,
 			...(rec.agentMeta ? { agentMeta: rec.agentMeta } : {}),
 			...(rec.broughtAgents?.length ? { broughtAgents: rec.broughtAgents } : {}),
+			...(this.isOwnerPeerHost(rec.id) ? { ownerRoom: true } : {}),
 			addedAt: rec.addedAt,
 			lastSeenAt: rec.lastSeenAt,
 			online: this.isOnline(rec.id),
@@ -400,6 +413,7 @@ export class RemoteShareManager {
 				title: info?.title || snapshot.title || snapshot.agent.id,
 				agentMeta: info?.agent ?? snapshot.agent,
 				...(existing?.broughtAgents?.length ? { broughtAgents: existing.broughtAgents } : {}),
+				...(typeof info?.ownerRoom === "boolean" ? { ownerRoom: info.ownerRoom } : {}),
 				addedAt: existing ? existing.addedAt : t,
 				lastSeenAt: t,
 				lastSnapshot: snapshot,
@@ -530,17 +544,181 @@ export class RemoteShareManager {
 		return p;
 	}
 
+	/** Whether the remote room is verified owner-peer-only both by the host daemon and our local Ed25519 peer config. */
+	isOwnerPeerHost(shareId: string, agentId?: string): boolean {
+		const rec = this.shares.get(shareId);
+		if (!rec || rec.revoked || rec.role !== "chat" || rec.ownerRoom !== true) return false;
+		return Boolean(this.provider?.peerTrust?.(rec.hostPeerId, agentId)?.owner);
+	}
+
 	private createChannel(idRef: string | { id: string }, stream: Duplex, reader: import("./peer-protocol.ts").FrameReader): PeerChannel {
 		const idOf = () => (typeof idRef === "string" ? idRef : idRef.id);
+		const channelId = crypto.randomUUID();
+		const notifyHost = (shareId: string, methodName: string, payload: unknown) => {
+			const liveCh = this.live.get(shareId);
+			const target = liveCh && !liveCh.isClosed ? liveCh : !channel.isClosed ? channel : undefined;
+			target?.notify(methodName, payload);
+		};
 		const channel = new PeerChannel(
 			stream,
 			reader,
 			async (method, params, signal) => {
+				const id = idOf();
+				const rec = this.shares.get(id);
+				const grantKey = `remote-share:${id}`;
+
+				if (method === "a2a.card") {
+					if (!rec || rec.revoked || rec.role !== "chat") {
+						throw new PeerError("forbidden", "this shared room does not accept agent questions");
+					}
+					const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+					const requested = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : undefined;
+					const broughtIds = rec.broughtAgents ?? [];
+					if (requested) {
+						if (!broughtIds.includes(requested)) {
+							throw new PeerError("forbidden", `agent "${requested}" has not joined this shared room`);
+						}
+						const card = this.provider?.a2a?.agentCard(requested);
+						if (!card) {
+							throw new PeerError("forbidden", `agent "${requested}" does not expose A2A`);
+						}
+						return { card, cards: [card] };
+					}
+					const cards: A2AAgentCard[] = [];
+					if (this.provider?.a2a) {
+						for (const aid of broughtIds) {
+							const card = this.provider.a2a.agentCard(aid);
+							if (card) cards.push(card);
+						}
+					}
+					return { cards };
+				}
+
+				if (method === "a2a.get") {
+					if (!rec || rec.revoked || rec.role !== "chat") {
+						throw new PeerError("forbidden", "this shared room does not accept agent questions");
+					}
+					if (!this.provider?.a2a) throw new PeerError("internal", "a2a is not configured");
+					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+					return this.provider.a2a.get(grantKey, p);
+				}
+
+				if (method === "a2a.cancel") {
+					if (!rec || rec.revoked || rec.role !== "chat") {
+						throw new PeerError("forbidden", "this shared room does not accept agent questions");
+					}
+					if (!this.provider?.a2a) throw new PeerError("internal", "a2a is not configured");
+					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+					return this.provider.a2a.cancel(grantKey, p);
+				}
+
+				if (method === "a2a.send") {
+					if (!rec || rec.revoked || rec.role !== "chat") {
+						throw new PeerError("forbidden", "this shared room does not accept agent questions");
+					}
+					if (!this.provider?.a2a) throw new PeerError("internal", "a2a is not configured");
+					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+					let payloadBytes = 0;
+					try {
+						payloadBytes = Buffer.byteLength(JSON.stringify(p), "utf8");
+					} catch {
+						throw new PeerError("bad_request", "invalid a2a payload");
+					}
+					if (payloadBytes > MAX_A2A_PAYLOAD_BYTES) {
+						throw new PeerError("bad_request", `a2a payload exceeds ${MAX_A2A_PAYLOAD_BYTES} byte limit`);
+					}
+					const agentId = typeof p.agent === "string" ? p.agent.trim() : "";
+					if (!agentId || !rec.broughtAgents?.includes(agentId)) {
+						throw new PeerError("forbidden", `agent "${agentId}" has not joined this shared room`);
+					}
+					if (!this.provider.hasAgent(agentId)) {
+						throw new PeerError("forbidden", `agent "${agentId}" is not available`);
+					}
+					if (!this.provider.a2a.agentCard(agentId)) {
+						throw new PeerError("forbidden", `agent "${agentId}" does not expose A2A`);
+					}
+					const parsed = parseA2ASendParams(p);
+					if ("error" in parsed) {
+						throw new PeerError("bad_request", parsed.error);
+					}
+					const rawMeta =
+						p.metadata && typeof p.metadata === "object" && !Array.isArray(p.metadata)
+							? (p.metadata as Record<string, unknown>)[PINE_A2A_ROOM_CHAT_EXTENSION_URI]
+							: undefined;
+					const extObj = rawMeta && typeof rawMeta === "object" && !Array.isArray(rawMeta)
+						? (rawMeta as Record<string, unknown>)
+						: undefined;
+					const isAmbient = Boolean(extObj?.ambient);
+					const rateKey = isAmbient ? `guest-ambient:${id}` : `guest-a2a:${id}`;
+					const rateLimit = isAmbient ? DEFAULT_SHARE_AMBIENT_RATE : DEFAULT_A2A_SEND_RATE;
+					const rate = this.rateLimiter.consume(rateKey, rateLimit);
+					if (!rate.ok) {
+						throw new PeerError("rate_limited", "a2a rate limit exceeded; try again later");
+					}
+					const from =
+						typeof extObj?.guestName === "string" && extObj.guestName.trim()
+							? cleanDeviceName(extObj.guestName)
+							: rec.hostName;
+					const roomContext =
+						typeof extObj?.roomContext === "string" && extObj.roomContext.trim()
+							? extObj.roomContext.slice(-4000)
+							: undefined;
+					const roomInstruction =
+						typeof extObj?.roomInstruction === "string" && extObj.roomInstruction.trim()
+							? extObj.roomInstruction.slice(0, 2400)
+							: undefined;
+					const rawMediaRefs = Array.isArray(extObj?.mediaRefs)
+						? extObj.mediaRefs.filter((r): r is string => typeof r === "string" && r.length > 0 && r.length <= 160).slice(0, MAX_ROOM_CONTEXT_IMAGES)
+						: [];
+					const images =
+						rawMediaRefs.length && this.provider.canSee?.(agentId)
+							? await this.fetchRoomImages(channel, rawMediaRefs)
+							: [];
+					const ownerTrusted = this.isOwnerPeerHost(id, agentId);
+					let markedWorking = false;
+					const setWorking = (active: boolean) => {
+						if (active) {
+							if (markedWorking) return;
+							markedWorking = true;
+							notifyHost(id, "share.agent_working", { agent: agentId, active: true });
+						} else if (markedWorking) {
+							markedWorking = false;
+							notifyHost(id, "share.agent_working", { agent: agentId, active: false });
+						}
+					};
+					if (!isAmbient) setWorking(true);
+					try {
+						return await this.provider.a2a.send({
+							grantId: grantKey,
+							channelId,
+							agentId,
+							params: p,
+							trust: ownerTrusted ? "owner" : "untrusted",
+							keepAliveOnChannelClose: ownerTrusted && parsed.returnImmediately,
+							...(extObj
+								? {
+										room: {
+											guestName: from,
+											...(roomContext ? { roomContext } : {}),
+											...(roomInstruction ? { roomInstruction } : {}),
+											...(images.length ? { images } : {}),
+										},
+									}
+								: {}),
+							onStatus: (ev) => notifyHost(id, "a2a.status", ev),
+							onArtifact: (ev) => notifyHost(id, "a2a.artifact", ev),
+							onSettled: () => setWorking(false),
+							signal,
+						});
+					} catch (err) {
+						setWorking(false);
+						throw err;
+					}
+				}
+
 				if (method !== "guest.ask") {
 					throw new PeerError("forbidden", `method "${method}" is not allowed on a guest room channel`);
 				}
-				const id = idOf();
-				const rec = this.shares.get(id);
 				if (!rec || rec.revoked || rec.role !== "chat") {
 					throw new PeerError("forbidden", "this shared room does not accept agent questions");
 				}
@@ -617,6 +795,10 @@ export class RemoteShareManager {
 				if (!rec) return;
 				if (method === "share.revoked") {
 					rec.revoked = true;
+					rec.ownerRoom = false;
+					try {
+						this.provider?.a2a?.cancelGrant(`remote-share:${id}`);
+					} catch {}
 					this.save();
 					this.bus?.publish("pine/remote-share-event", { id, kind: "revoked" }, { source: "shares", persist: false });
 					this.emitChanged(id);
@@ -630,6 +812,7 @@ export class RemoteShareManager {
 					if (title) rec.title = title;
 					if (typeof m.agent === "string" && m.agent) rec.remoteAgent = m.agent;
 					if (typeof m.session === "string") rec.remoteSession = m.session;
+					if (typeof m.ownerRoom === "boolean") rec.ownerRoom = m.ownerRoom;
 					// If the host removed one of our brought agents from the room, keep local broughtAgents in sync.
 					if (agents && rec.broughtAgents?.length) {
 						const stillPresent = new Set(
@@ -703,6 +886,9 @@ export class RemoteShareManager {
 		);
 
 		channel.onClose(() => {
+			try {
+				this.provider?.a2a?.cancelChannel(channelId);
+			} catch {}
 			const id = idOf();
 			if (this.live.get(id) === channel) {
 				this.live.delete(id);
@@ -1472,6 +1658,9 @@ export class RemoteShareManager {
 	leave(id: string): boolean {
 		const rec = this.shares.get(id);
 		if (!rec) return false;
+		try {
+			this.provider?.a2a?.cancelGrant(`remote-share:${id}`);
+		} catch {}
 		this.shares.delete(id);
 		this.a2aCardCache.delete(id);
 		this.clearMediaCache(id);
