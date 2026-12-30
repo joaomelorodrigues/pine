@@ -113,6 +113,8 @@ export function skillDirs(cfg: PineConfig, agent: AgentConfig, session: string):
 	return [globalSkillsDir(cfg), ...(session === "main" ? [] : [localSkillsDir(agent, session)])].filter((d) => fs.existsSync(d));
 }
 
+const MAX_ARGUMENT_HINT = 320;
+
 /** Optional `argument-hint:` field from a SKILL.md YAML header, for `/skill:` autocomplete. */
 function argumentHintOf(filePath: string): string | undefined {
 	try {
@@ -121,7 +123,24 @@ function argumentHintOf(filePath: string): string | undefined {
 		if (!fm) return undefined;
 		const line = /^argument-hint\s*:\s*(.+)$/m.exec(fm)?.[1]?.trim();
 		if (!line) return undefined;
-		return line.replace(/^["']|["']$/g, "").trim().slice(0, 80) || undefined;
+		const hint = line.replace(/^["']|["']$/g, "").trim();
+		if (!hint) return undefined;
+		if (hint.length <= MAX_ARGUMENT_HINT) return hint;
+		// Avoid slicing mid-bracket (`[--flag <a|b>]`), which breaks structured option parsing.
+		const cut = hint.slice(0, MAX_ARGUMENT_HINT);
+		let depthSq = 0;
+		let depthAn = 0;
+		let lastSafe = -1;
+		for (let i = 0; i < cut.length; i++) {
+			const ch = cut[i];
+			if (ch === "[") depthSq++;
+			else if (ch === "]" && depthSq > 0) depthSq--;
+			else if (ch === "<") depthAn++;
+			else if (ch === ">" && depthAn > 0) depthAn--;
+			else if (/\s/.test(ch) && depthSq === 0 && depthAn === 0) lastSafe = i;
+		}
+		if (depthSq === 0 && depthAn === 0 && /\s/.test(hint[MAX_ARGUMENT_HINT])) return cut.trim() || undefined;
+		return (lastSafe > 0 ? cut.slice(0, lastSafe) : cut).trim() || undefined;
 	} catch {
 		return undefined;
 	}
