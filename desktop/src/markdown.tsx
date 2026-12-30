@@ -1068,6 +1068,9 @@ export const Markdown = memo(
 					? {
 							agent: where.agent,
 							session: where.session,
+							folder: where.folder,
+							baseDir: where.baseDir,
+							home: where.home,
 							id: where.id,
 							arrived: where.arrived,
 							shareId: where.shareId,
@@ -1075,7 +1078,7 @@ export const Markdown = memo(
 							localFiles: where.localFiles,
 						}
 					: undefined,
-			[where?.agent, where?.session, where?.id, where?.arrived, where?.shareId, where?.guestShare, where?.localFiles],
+			[where?.agent, where?.session, where?.folder, where?.baseDir, where?.home, where?.id, where?.arrived, where?.shareId, where?.guestShare, where?.localFiles],
 		);
 		return (
 			<WhereContext.Provider value={stableWhere}>
@@ -1109,6 +1112,8 @@ export const Markdown = memo(
 		a.where?.agent === b.where?.agent &&
 		a.where?.session === b.where?.session &&
 		a.where?.folder === b.where?.folder &&
+		a.where?.baseDir === b.where?.baseDir &&
+		a.where?.home === b.where?.home &&
 		a.where?.id === b.where?.id &&
 		a.where?.arrived === b.where?.arrived &&
 		a.where?.shareId === b.where?.shareId &&

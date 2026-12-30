@@ -365,6 +365,7 @@ test("safeLocalFilePath allows workspace-relative file links and rejects URLs, t
 	// Markdown gates local file links strictly to owner chats (never guest/shared views or OS openPath).
 	const mdSrc = fs.readFileSync(path.join(root, "src/markdown.tsx"), "utf8");
 	assert.match(mdSrc, /where\?\.localFiles && where\.agent && where\.session && !where\.shareId && !where\.guestShare \? safeLocalFilePath\(url, where\.baseDir\)/);
+	assert.match(mdSrc, /const stableWhere = useMemo\([\s\S]*?folder: where\.folder,[\s\S]*?baseDir: where\.baseDir,[\s\S]*?home: where\.home,/);
 	assert.match(mdSrc, /store\.openCodeFile\(where\.agent, where\.session, file\)/);
 	assert.doesNotMatch(mdSrc, /openPath/);
 
