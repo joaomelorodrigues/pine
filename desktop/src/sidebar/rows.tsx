@@ -10,12 +10,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
+import { ModelIcon } from "@/components/model-icon";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
 import type { Conversation as Conv } from "../api.ts";
 import { bridge, type SidebarLayout } from "../bridge.ts";
 import { SHOW_IN } from "../FileActions.tsx";
-import { conversationKey, type Entry, isEphemeral } from "../lenses.ts";
+import { conversationKey, type Entry, isEphemeral, type SessionDetail } from "../lenses.ts";
+import { EFFORT_SHORT } from "../model-effort.ts";
 import { canShareText, shareConversation } from "../share.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
 import { type ActiveSubtask, BROWSER_AUDIO, type LoadedWorktree, store, useModel } from "../model.ts";
@@ -440,7 +442,21 @@ export function ConversationRow(props: ConversationRowProps) {
 	const shareLive = store.sessionLiveCount(props.agent, props.c.session);
 	const shareActive = store.sessionHasShared(props.agent, props.c.session);
 	const browserAudio = store.browserAudioOf(props.agent, props.c.session);
-	return <Row {...props} layout={layout} shareLive={shareLive} shareActive={shareActive} browserAudioAudible={Boolean(browserAudio?.audible)} browserAudioMuted={Boolean(browserAudio?.muted)} />;
+	const agentInfo = store.sidebarAgent(props.agent);
+	return (
+		<Row
+			{...props}
+			layout={layout}
+			shareLive={shareLive}
+			shareActive={shareActive}
+			browserAudioAudible={Boolean(browserAudio?.audible)}
+			browserAudioMuted={Boolean(browserAudio?.muted)}
+			sessionDetails={store.sessionDetails}
+			agentModel={agentInfo?.model}
+			agentMode={agentInfo?.mode}
+			agentThinking={agentInfo?.thinking}
+		/>
+	);
 }
 
 /** Live elapsed timer for a running turn: shares one app-wide 1s interval only while active. */
@@ -488,7 +504,7 @@ function ConversationNameInput({ title, onDone }: { title: string; onDone: (to: 
 	);
 }
 
-const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, inPinned = false, layout, shareLive = 0, shareActive = false, browserAudioAudible = false, browserAudioMuted = false }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; inPinned?: boolean; layout: SidebarLayout; shareLive?: number; shareActive?: boolean; browserAudioAudible?: boolean; browserAudioMuted?: boolean }) {
+const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, inPinned = false, layout, shareLive = 0, shareActive = false, browserAudioAudible = false, browserAudioMuted = false, sessionDetails, agentModel, agentMode, agentThinking }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; inPinned?: boolean; layout: SidebarLayout; shareLive?: number; shareActive?: boolean; browserAudioAudible?: boolean; browserAudioMuted?: boolean; sessionDetails: readonly SessionDetail[]; agentModel?: string; agentMode?: Conv["mode"]; agentThinking?: string }) {
 	const s = store;
 	const wide = useContext(WideSlot);
 	const canHover = useCanHover();
@@ -537,8 +553,13 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const elapsed = useElapsed(standing === "working" ? s.workingSince(agent, c.session) : undefined);
 	const time = elapsed ?? (queued ? `#${queued.position}` : c.tasks ? shortAgo(c.last) : undefined);
 	const git = c.worktree ? s.worktreeGit(agent, c.session) : undefined;
-	const showGit = hasGitCounts(git);
+	const showGit = sessionDetails.includes("git") && hasGitCounts(git);
 	const gitSummary = git ? gitTitle(git, "worktree") : "";
+	const effectiveModel = c.model ?? agentModel;
+	const isModelOverride = Boolean(c.model && agentModel && c.model !== agentModel);
+	const effectiveMode = c.mode ?? agentMode;
+	const effectiveThinking = c.thinking ?? agentThinking;
+	const folderLabel = c.folder ? s.projectName(c.folder) : undefined;
 	const hasBrowserAudio = browserAudioAudible || browserAudioMuted;
 	const pad = hasBrowserAudio
 		? elapsed
@@ -692,14 +713,92 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 								<TooltipContent>{ephemeralTooltip(s.ephemeralOriginOf(agent, c.session), c.pinned)}</TooltipContent>
 							</HoverTooltip>
 						) : null}
-						{showGit && git ? (
-							<GitCounts
-								git={git}
-								showTitle={!(canHover && s.hoverPreviews)}
-								onOpenPr={(url) => void bridge.open(url)}
-								onOpenChanges={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }), void s.openChangesFromSidebar(agent, c.session))}
-							/>
-						) : null}
+						{sessionDetails.map((detail) => {
+							if (detail === "git") {
+								return showGit && git ? (
+									<GitCounts
+										key="git"
+										git={git}
+										showTitle={!(canHover && s.hoverPreviews)}
+										onOpenPr={(url) => void bridge.open(url)}
+										onOpenChanges={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }), void s.openChangesFromSidebar(agent, c.session))}
+									/>
+								) : null;
+							}
+							if (detail === "model") {
+								if (!effectiveModel) return null;
+								const tip = isModelOverride ? `${effectiveModel} (override)` : effectiveModel;
+								return (
+									<HoverTooltip key="model">
+										<TooltipTrigger
+											render={
+												<span
+													data-slot="row-model"
+													data-model={effectiveModel}
+													data-override={isModelOverride ? "" : undefined}
+													className={cn(
+														"inline-flex shrink-0 items-center",
+														mutedRow
+															? "opacity-55 group-hover/menu-button:opacity-100"
+															: isModelOverride
+																? "opacity-100"
+																: "opacity-80 group-hover/menu-button:opacity-100",
+													)}
+												/>
+											}
+										>
+											<ModelIcon model={effectiveModel} className="size-3!" />
+										</TooltipTrigger>
+										<TooltipContent>{tip}</TooltipContent>
+									</HoverTooltip>
+								);
+							}
+							if (detail === "folder") {
+								if (!folderLabel) return null;
+								return (
+									<span
+										key="folder"
+										data-slot="row-folder"
+										title={c.folder}
+										className="hidden max-w-20 shrink-0 truncate rounded bg-sidebar-accent/70 px-1 text-[10.5px] leading-4 text-muted-foreground @[130px]/details:inline"
+									>
+										{folderLabel}
+									</span>
+								);
+							}
+							if (detail === "mode") {
+								if (!effectiveMode) return null;
+								return (
+									<span
+										key="mode"
+										data-slot="row-mode"
+										className={cn(
+											"hidden shrink-0 rounded px-1 text-[10.5px] leading-4 font-medium @[130px]/details:inline",
+											effectiveMode === "bypass"
+												? "bg-del/14 text-del"
+												: effectiveMode === "plan"
+													? "bg-plan/14 text-plan"
+													: "bg-sidebar-accent/70 text-muted-foreground",
+										)}
+									>
+										{effectiveMode}
+									</span>
+								);
+							}
+							if (detail === "reasoning") {
+								if (!effectiveThinking) return null;
+								return (
+									<span
+										key="reasoning"
+										data-slot="row-reasoning"
+										className="hidden shrink-0 font-mono text-[10.5px] leading-4 text-faint @[130px]/details:inline"
+									>
+										{EFFORT_SHORT[effectiveThinking] ?? effectiveThinking}
+									</span>
+								);
+							}
+							return null;
+						})}
 					</span>
 				</SidebarMenuButton>
 				{/* More and the trailing avatar share one centre across both zones and the main list (16px from list/zone edge). */}

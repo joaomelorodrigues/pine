@@ -29,6 +29,14 @@ const LAYOUTS = [
 	{ value: "flush", label: "Flush" },
 ];
 
+const SESSIONS = [
+	{ value: "git", label: "Git" },
+	{ value: "model", label: "Model" },
+	{ value: "folder", label: "Folder" },
+	{ value: "mode", label: "Mode" },
+	{ value: "reasoning", label: "Reasoning" },
+];
+
 type Args = Parameters<typeof Menu<string, string, string>>[0];
 
 const meta = {
@@ -53,6 +61,7 @@ function Held(args: Args) {
 	const [hideArchive, setHideArchive] = useState(false);
 	const [hideEphemeral, setHideEphemeral] = useState(false);
 	const [hideRules, setHideRules] = useState<HideRule[]>([{ pattern: "/^reel-pr-[0-9]+/", enabled: false }]);
+	const [sessionDetails, setSessionDetails] = useState<string[]>(["git", "model"]);
 	const toggleGroup = (g: string) => {
 		args.onToggleGroup(g);
 		setGroup((cur) => (cur.includes(g) ? cur.filter((x) => x !== g) : [...cur, g]));
@@ -106,10 +115,16 @@ function Held(args: Args) {
 							onRemoveRule: (pattern) => setHideRules((cur) => cur.filter((r) => r.pattern !== pattern)),
 							preview: previewPattern,
 						}}
+						sessions={{
+							options: SESSIONS,
+							active: sessionDetails,
+							onToggle: (v) => setSessionDetails((cur) => (cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v])),
+							onReorder: (next) => setSessionDetails([...next]),
+						}}
 						layout={{ options: LAYOUTS, value: layout, onChange: setLayout }}
 						onlyHere={{ label: "Only show in zones", checked: onlyHere, onChange: setOnlyHere }}
-						atDefault={group.length === 1 && group[0] === "agent" && by.length === 1 && by[0] === "last" && !up && active.length === 0 && layout === "curved" && onlyHere === true && !hideArchive && !hideEphemeral && !hasActiveHideRules}
-						onReset={() => (args.onReset?.(), setGroup(["agent"]), setBy(["last"]), setUp(false), setActive([]), setLayout("curved"), setOnlyHere(true), setHideArchive(false), setHideEphemeral(false), setHideRules((cur) => cur.map((r) => ({ ...r, enabled: false }))))}
+						atDefault={group.length === 1 && group[0] === "agent" && by.length === 1 && by[0] === "last" && !up && active.length === 0 && sessionDetails.length === 2 && sessionDetails[0] === "git" && sessionDetails[1] === "model" && layout === "curved" && onlyHere === true && !hideArchive && !hideEphemeral && !hasActiveHideRules}
+						onReset={() => (args.onReset?.(), setGroup(["agent"]), setBy(["last"]), setUp(false), setActive([]), setSessionDetails(["git", "model"]), setLayout("curved"), setOnlyHere(true), setHideArchive(false), setHideEphemeral(false), setHideRules((cur) => cur.map((r) => ({ ...r, enabled: false }))))}
 					/>
 				</SidebarMenuItem>
 			</SidebarMenu>
@@ -129,6 +144,7 @@ export const ViewMenuOpen: Story = {
 		const body = within(document.body);
 		await expect(await body.findByRole("menuitem", { name: /Group by/ })).toHaveTextContent("Agent");
 		await expect(body.getByRole("menuitem", { name: /Sort by/ })).toHaveTextContent("Last used");
+		await expect(body.getByRole("menuitem", { name: /Sessions/ })).toHaveTextContent("Git › Model");
 		await expect(body.getByRole("menuitem", { name: /Layout/ })).toHaveTextContent("Curved rail");
 		await expect(body.getByRole("menuitem", { name: "Reset to defaults" })).toHaveAttribute("aria-disabled", "true");
 	},

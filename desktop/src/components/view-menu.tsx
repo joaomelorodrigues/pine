@@ -64,7 +64,7 @@ export type HideMenuProps = {
 	preview: (raw: string) => { ok: true; count: number } | { ok: false; error: string };
 };
 
-export type ViewMenuItemsProps<G extends string, S extends string, F extends string, L extends string = string> = {
+export type ViewMenuItemsProps<G extends string, S extends string, F extends string, L extends string = string, SD extends string = string> = {
 	/** The grouping levels offered as checkboxes (excluding "none"), the default first. */
 	groups: Option<G>[];
 	/** Active group-by level(s), in nesting order. Empty means ungrouped ("None"). */
@@ -89,6 +89,13 @@ export type ViewMenuItemsProps<G extends string, S extends string, F extends str
 	onToggle: (value: F) => void;
 	/** Global exclusion submenu ("Hide"): Archive, Ephemeral, and inline custom pattern rules. */
 	hide?: HideMenuProps;
+	/** Ordered inline details shown on sidebar session rows ("Sessions"): checked items appear in priority order. */
+	sessions?: {
+		options: Option<SD>[];
+		active: readonly SD[];
+		onToggle: (value: SD) => void;
+		onReorder: (order: readonly SD[]) => void;
+	};
 	/** Sidebar presentation preference (e.g. flush vs tree rail), synced with Settings. */
 	layout?: { options: Option<L>[]; value: L; onChange: (value: L) => void };
 	/** Master toggle in global ViewMenu ("Only show in zones"): supports tri-state (`true` / `false` / `"mixed"`) and stays open on click. */
@@ -100,7 +107,7 @@ export type ViewMenuItemsProps<G extends string, S extends string, F extends str
 	onReset?: () => void;
 };
 
-type ViewMenuProps<G extends string, S extends string, F extends string, L extends string = string> = ViewMenuItemsProps<G, S, F, L> & {
+type ViewMenuProps<G extends string, S extends string, F extends string, L extends string = string, SD extends string = string> = ViewMenuItemsProps<G, S, F, L, SD> & {
 	atDefault: boolean;
 	onReset: () => void;
 	disabled?: boolean;
@@ -110,14 +117,17 @@ const labelOf = <T extends string>(options: Option<T>[], value: T) => options.fi
 
 /**
  * Shared menu body for both the sidebar toolbar `ViewMenu` and per-zone `⋯` menus: Group by, Sort by, Show,
- * optional Hide submenu (Archive, Ephemeral, and inline pattern rules), Layout, `Only show in zones`,
- * then either `Global defaults` (when `globalDefaults` is provided) or `Reset to defaults`.
+ * optional Hide submenu (Archive, Ephemeral, and inline pattern rules), optional Sessions submenu (ordered
+ * session-row details), Layout, `Only show in zones`, then either `Global defaults` (when `globalDefaults` is
+ * provided) or `Reset to defaults`.
  */
-export function ViewMenuItems<G extends string, S extends string, F extends string, L extends string = string>({ groups, group, onToggleGroup, onReorderGroup, sort, filters, active, count, onToggle, hide, layout, onlyHere, globalDefaults, atDefault = true, onReset }: ViewMenuItemsProps<G, S, F, L>) {
+export function ViewMenuItems<G extends string, S extends string, F extends string, L extends string = string, SD extends string = string>({ groups, group, onToggleGroup, onReorderGroup, sort, filters, active, count, onToggle, hide, sessions, layout, onlyHere, globalDefaults, atDefault = true, onReset }: ViewMenuItemsProps<G, S, F, L, SD>) {
 	const { checked: checkedGroups, unchecked: uncheckedGroups } = splitChecked(groups, group);
 	const groupValue = checkedGroups.length ? checkedGroups.map((o) => o.label).join(" › ") : "None";
 	const splitSort = sort ? splitChecked(sort.options, sort.by) : undefined;
 	const sortValue = splitSort ? (splitSort.checked.length ? splitSort.checked.map((o) => o.label).join(" › ") : "None") : "";
+	const splitSessions = sessions ? splitChecked(sessions.options, sessions.active) : undefined;
+	const sessionsValue = splitSessions ? (splitSessions.checked.length ? splitSessions.checked.map((o) => o.label).join(" › ") : "None") : "";
 	const shown = active.length ? active.map((f) => labelOf(filters, f)).join(", ") : "All";
 	const hiddenParts = hide
 		? [
@@ -161,6 +171,14 @@ export function ViewMenuItems<G extends string, S extends string, F extends stri
 						<Line data-view="hide" label="Hide" value={hiddenValue} disabled={locked} />
 						<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-68 max-w-(--available-width)">
 							<HideSubmenu hide={hide} />
+						</DropdownMenuSubContent>
+					</DropdownMenuSub>
+				) : null}
+				{sessions && splitSessions ? (
+					<DropdownMenuSub>
+						<Line data-view="sessions" label="Sessions" value={sessionsValue} disabled={locked} />
+						<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-fit min-w-44">
+							<OrderedCheckItems kind="session" checked={splitSessions.checked} unchecked={splitSessions.unchecked} onToggle={sessions.onToggle} onReorder={sessions.onReorder} />
 						</DropdownMenuSubContent>
 					</DropdownMenuSub>
 				) : null}
@@ -217,7 +235,7 @@ export function ViewMenuItems<G extends string, S extends string, F extends stri
  * says what it is at and opens its choices, then Reset to defaults. Its button is lit while anything in the view is
  * not at its default.
  */
-export function ViewMenu<G extends string, S extends string, F extends string, L extends string = string>({ disabled = false, ...props }: ViewMenuProps<G, S, F, L>) {
+export function ViewMenu<G extends string, S extends string, F extends string, L extends string = string, SD extends string = string>({ disabled = false, ...props }: ViewMenuProps<G, S, F, L, SD>) {
 	const { checked: checkedGroups } = splitChecked(props.groups, props.group);
 	const groupSummary = checkedGroups.length ? `Grouped by ${checkedGroups.map((o) => o.label.toLowerCase()).join(" then ")}` : "Not grouped";
 	const label = `${groupSummary}${props.active.length ? `, ${props.active.length === 1 ? "1 filter" : `${props.active.length} filters`} on` : ""}. Group, sort and filter`;
@@ -249,7 +267,7 @@ function OrderedCheckItems<T extends string>({
 	onToggle,
 	onReorder,
 }: {
-	kind: "group" | "sort";
+	kind: "group" | "sort" | "session";
 	checked: Option<T>[];
 	unchecked: Option<T>[];
 	onToggle: (value: T) => void;
@@ -404,7 +422,9 @@ function OrderedCheckItems<T extends string>({
 		const itemData =
 			kind === "group"
 				? { "data-group-by": o.value, "data-group-order": isChecked ? displayIndex + 1 : undefined }
-				: { "data-sort-by": o.value, "data-sort-order": isChecked ? displayIndex + 1 : undefined };
+				: kind === "sort"
+					? { "data-sort-by": o.value, "data-sort-order": isChecked ? displayIndex + 1 : undefined }
+					: { "data-session-detail": o.value, "data-session-order": isChecked ? displayIndex + 1 : undefined };
 		return (
 			<DropdownMenuItem
 				key={o.value}

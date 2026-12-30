@@ -23,7 +23,7 @@ import {
 } from "../../src/live-links.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatLateScheduleNotification, formatQuestionNotification, lateSchedule } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
-import { cleanEnvSidebar, cleanFavorites, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
+import { cleanEnvSidebar, cleanFavorites, cleanSessionDetails, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
 import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { attachedFiles } from "../../src/attached.ts";
@@ -41,7 +41,7 @@ import * as dock from "./dock.ts";
 import { EMPTY_TILE_STATUS, isWorkingBackground, STANDING_WEIGHT, type Standing, type TileStatus } from "./standing.ts";
 import { cleanHideRules, compileHideRules, matchesHidePattern, MAX_HIDE_RULES, parseHidePattern, type HideRule } from "./hide-rules.ts";
 import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewDraft, type PreviewMetadata } from "./conversation-preview.ts";
-import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isEphemeral, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
+import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SESSION_DETAILS, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSessionDetails, sameSort, type SessionDetail, type Sort, type SortBy, standingWeight, toggleSessionDetailIn, toggleSortByIn, conversationKey, isEphemeral, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 import { composeQuestionReply, isOwnerQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
 import { type NavEntry, NavHistory, type NavHistoryItem } from "./nav-history.ts";
@@ -1311,6 +1311,8 @@ export class Store extends Model {
 	showArchive = localStorage.getItem("pine.showArchive") !== "false";
 	/** Whether ephemeral `_t...` sessions are shown in the sidebar list (default true). */
 	showEphemeral = localStorage.getItem("pine.showEphemeral") !== "false";
+	/** Ordered inline details shown on sidebar session rows (default `["git", "model"]`). */
+	sessionDetails: SessionDetail[] = cleanSessionDetails(localJson("pine.sessionDetails", undefined as unknown, Array.isArray)) ?? [...DEFAULT_SESSION_DETAILS];
 	/** User-defined sidebar exclusion rules (plain substring or `/regex/flags`). */
 	hideRules: HideRule[] = cleanHideRules(localJson("pine.hideRules", [] as unknown[], Array.isArray));
 	/** Latest native mobile push status (Android/iOS only), used by the one-time contextual opt-in primer. */
@@ -1826,6 +1828,7 @@ export class Store extends Model {
 			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 			...(this.showArchive ? {} : { showArchive: false }),
 			...(this.showEphemeral ? {} : { showEphemeral: false }),
+			...(sameSessionDetails(this.sessionDetails, DEFAULT_SESSION_DETAILS) ? {} : { sessionDetails: [...this.sessionDetails] }),
 			...(this.hideRules.length ? { hideRules: this.hideRules.map((r) => ({ ...r })) } : {}),
 			...(zoneViews ? { zoneViews } : {}),
 			...(this.favorites !== undefined ? { favorites: this.favorites } : {}),
@@ -1849,6 +1852,7 @@ export class Store extends Model {
 		this.onlyShowInZones = saved?.onlyShowInZones !== false;
 		this.showArchive = saved?.showArchive !== false;
 		this.showEphemeral = saved?.showEphemeral !== false;
+		this.sessionDetails = cleanSessionDetails(saved?.sessionDetails) ?? [...DEFAULT_SESSION_DETAILS];
 		this.hideRules = cleanHideRules(saved?.hideRules);
 		this.zoneViews = this.loadZoneViews(saved?.zoneViews);
 		this.favorites = saved?.favorites !== undefined ? cleanFavorites(saved.favorites) : undefined;
@@ -1867,6 +1871,8 @@ export class Store extends Model {
 			localStorage.setItem("pine.onlyShowInZones", this.onlyShowInZones ? "true" : "false");
 			localStorage.setItem("pine.showArchive", this.showArchive ? "true" : "false");
 			localStorage.setItem("pine.showEphemeral", this.showEphemeral ? "true" : "false");
+			if (sameSessionDetails(this.sessionDetails, DEFAULT_SESSION_DETAILS)) localStorage.removeItem("pine.sessionDetails");
+			else localStorage.setItem("pine.sessionDetails", JSON.stringify(this.sessionDetails));
 			localStorage.setItem("pine.hideRules", JSON.stringify(this.hideRules));
 			localStorage.setItem("pine.zoneViews", JSON.stringify(this.savedZoneViews() ?? {}));
 			if (this.favorites !== undefined) localStorage.setItem("pine.favorites", JSON.stringify(this.favorites));
@@ -1918,6 +1924,7 @@ export class Store extends Model {
 			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 			...(this.showArchive ? {} : { showArchive: false }),
 			...(this.showEphemeral ? {} : { showEphemeral: false }),
+			...(sameSessionDetails(this.sessionDetails, DEFAULT_SESSION_DETAILS) ? {} : { sessionDetails: [...this.sessionDetails] }),
 			...(this.hideRules.length ? { hideRules: this.hideRules.map((r) => ({ ...r })) } : {}),
 			...(zoneViews ? { zoneViews } : {}),
 			...(foldedZones ? { foldedZones } : {}),
@@ -1940,6 +1947,7 @@ export class Store extends Model {
 		this.onlyShowInZones = remote.onlyShowInZones !== false;
 		this.showArchive = remote.showArchive !== false;
 		this.showEphemeral = remote.showEphemeral !== false;
+		this.sessionDetails = cleanSessionDetails(remote.sessionDetails) ?? [...DEFAULT_SESSION_DETAILS];
 		this.hideRules = cleanHideRules(remote.hideRules);
 		this.zoneViews = this.loadZoneViews(remote.zoneViews);
 		if (remote.favorites !== undefined) this.favorites = cleanFavorites(remote.favorites);
@@ -5176,6 +5184,20 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/** Set the ordered inline detail badges shown on sidebar session rows. */
+	setSessionDetails(next: readonly SessionDetail[]): void {
+		const cleaned = cleanSessionDetails(next) ?? [];
+		if (sameSessionDetails(this.sessionDetails, cleaned)) return;
+		this.sessionDetails = cleaned;
+		this.keepSidebar(true, true);
+		this.touch();
+	}
+
+	/** Toggle a single session-row detail badge on or off. */
+	toggleSessionDetail(detail: SessionDetail): void {
+		this.setSessionDetails(toggleSessionDetailIn(this.sessionDetails, detail));
+	}
+
 	/** Whether any custom hide rule is currently active. */
 	hasActiveHideRules(): boolean {
 		return this.hideRules.some((r) => r.enabled);
@@ -5842,6 +5864,10 @@ export class Store extends Model {
 				this.showEphemeral = true;
 				changed = true;
 			}
+			if (!sameSessionDetails(this.sessionDetails, DEFAULT_SESSION_DETAILS)) {
+				this.sessionDetails = [...DEFAULT_SESSION_DETAILS];
+				changed = true;
+			}
 			if (this.hasActiveHideRules()) {
 				this.hideRules = this.hideRules.map((r) => (r.enabled ? { ...r, enabled: false } : r));
 				changed = true;
@@ -5881,7 +5907,7 @@ export class Store extends Model {
 		const zonesAtDefault =
 			(this.zoneRawEntries("pinned").length === 0 || !this.pinnedOnlyHere) &&
 			this.zones.every((z) => this.zoneRawEntries(z.id).length === 0 || z.onlyHere);
-		return this.sidebarLayout === "curved" && this.showArchive && this.showEphemeral && !this.hasActiveHideRules() && zonesAtDefault;
+		return this.sidebarLayout === "curved" && this.showArchive && this.showEphemeral && sameSessionDetails(this.sessionDetails, DEFAULT_SESSION_DETAILS) && !this.hasActiveHideRules() && zonesAtDefault;
 	}
 
 	/** The side bar's order for conversations across agents, by active standing, when each was last used, or title. */
@@ -8438,6 +8464,7 @@ export class Store extends Model {
 				...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 				...(this.showArchive ? {} : { showArchive: false }),
 				...(this.showEphemeral ? {} : { showEphemeral: false }),
+				...(sameSessionDetails(this.sessionDetails, DEFAULT_SESSION_DETAILS) ? {} : { sessionDetails: [...this.sessionDetails] }),
 				...(this.hideRules.length ? { hideRules: this.hideRules.map((r) => ({ ...r })) } : {}),
 				...(this.savedZoneViews() ? { zoneViews: this.savedZoneViews() } : {}),
 				...(this.favorites !== undefined ? { favorites: this.favorites } : {}),

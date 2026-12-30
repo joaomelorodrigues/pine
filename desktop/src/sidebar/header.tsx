@@ -18,7 +18,7 @@ import { SubscriptionPill } from "@/components/subscription-pill";
 import { ViewMenu } from "@/components/view-menu";
 import type { AgentInfo } from "../api.ts";
 import type { SidebarLayout } from "../bridge.ts";
-import { FILTER_LABEL, FILTERS, type GroupBy, groupByOptions, SORT_BY, SORT_LABEL } from "../lenses.ts";
+import { FILTER_LABEL, FILTERS, type GroupBy, groupByOptions, SESSION_DETAIL_LABEL, SESSION_DETAILS, SORT_BY, SORT_LABEL } from "../lenses.ts";
 import { store } from "../model.ts";
 import { type AgentEdit, agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
 import { LENS_VIEW } from "./index.tsx";
@@ -231,6 +231,16 @@ function LensToolbar() {
 									onAddRule: (pattern) => s.addHideRule(pattern),
 									onRemoveRule: (pattern) => s.removeHideRule(pattern),
 									preview: (raw) => s.previewHidePattern(raw),
+								}
+							: undefined
+					}
+					sessions={
+						lens === "all"
+							? {
+									options: SESSION_DETAILS.map((d) => ({ value: d, label: SESSION_DETAIL_LABEL[d] })),
+									active: s.sessionDetails,
+									onToggle: (d) => s.toggleSessionDetail(d),
+									onReorder: (order) => s.setSessionDetails(order),
 								}
 							: undefined
 					}

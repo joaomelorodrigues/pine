@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, waitFor } from "storybook/test";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import type { AgentInfo, Conversation } from "../api.ts";
-import { type Entry, freshLensViews } from "../lenses.ts";
+import { DEFAULT_SESSION_DETAILS, type Entry, freshLensViews } from "../lenses.ts";
 import { store, Tab, useModel } from "../model.ts";
 import { EntryRows } from "./rows.tsx";
 
@@ -39,7 +39,7 @@ const meta = {
 	component: Rows,
 	parameters: { layout: "centered" },
 	beforeEach: () => {
-		const { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees } = store;
+		const { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees, sessionDetails } = store;
 		store.agents = AGENTS;
 		store.titled = true;
 		store.scope = [];
@@ -50,7 +50,8 @@ const meta = {
 		store.subtasks = new Map();
 		store.gitFolders = new Map();
 		store.gitWorktrees = new Map();
-		return () => void Object.assign(store, { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees });
+		store.sessionDetails = [...DEFAULT_SESSION_DETAILS];
+		return () => void Object.assign(store, { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees, sessionDetails });
 	},
 } satisfies Meta<typeof Rows>;
 export default meta;

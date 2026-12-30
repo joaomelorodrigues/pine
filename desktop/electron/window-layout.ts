@@ -94,6 +94,8 @@ export interface WindowLayout {
 	showArchive?: boolean;
 	/** Whether ephemeral `_t...` sessions are shown in the sidebar list (default true). */
 	showEphemeral?: boolean;
+	/** Ordered list of inline detail badges shown on sidebar session rows (default `["git", "model"]`; `[]` hides all). */
+	sessionDetails?: SessionDetail[];
 	/** User-defined sidebar exclusion rules (plain substring or `/regex/flags`). */
 	hideRules?: HideRule[];
 	/** Per-zone view overrides ("pinned", "archive", or custom zone ids) when "Global defaults" is unchecked. */
@@ -106,6 +108,27 @@ export interface WindowLayout {
 export interface HideRule {
 	pattern: string;
 	enabled: boolean;
+}
+
+/** Inline detail chips configurable (checked and reordered) on sidebar session rows via the view menu's "Sessions" section. */
+export const SESSION_DETAILS = ["git", "model", "folder", "mode", "reasoning"] as const;
+export type SessionDetail = (typeof SESSION_DETAILS)[number];
+export const DEFAULT_SESSION_DETAILS: readonly SessionDetail[] = ["git", "model"];
+
+const VALID_SESSION_DETAIL = new Set<string>(SESSION_DETAILS);
+
+/** Sanitizes a persisted ordered list of sidebar session-row details (`undefined` means default; `[]` means explicitly none). */
+export function cleanSessionDetails(raw: unknown): SessionDetail[] | undefined {
+	if (!Array.isArray(raw)) return undefined;
+	const seen = new Set<string>();
+	const out: SessionDetail[] = [];
+	for (const item of raw) {
+		if (typeof item === "string" && VALID_SESSION_DETAIL.has(item) && !seen.has(item)) {
+			seen.add(item);
+			out.push(item as SessionDetail);
+		}
+	}
+	return out;
 }
 
 export const SIDEBAR_FAVORITE_ICONS = ["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"] as const;
@@ -184,10 +207,10 @@ export function cleanDockItem(raw: unknown): DockItem | undefined {
 }
 
 /** Chrome-only layout preserved as the fallback when reopening after all windows are closed. */
-export type ChromeLayout = Pick<WindowLayout, "sidebar" | "favoritesRail" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "hideRules" | "zoneViews" | "favorites">;
+export type ChromeLayout = Pick<WindowLayout, "sidebar" | "favoritesRail" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "sessionDetails" | "hideRules" | "zoneViews" | "favorites">;
 
 /** Per-environment sidebar configuration kept separately for each pine environment (`host ?? ""`). */
-export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "hideRules" | "zoneViews" | "favorites">;
+export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "sessionDetails" | "hideRules" | "zoneViews" | "favorites">;
 
 /** Options for opening a new desktop window via `bridge.newWindow`. */
 export interface NewWindowOptions {
@@ -553,6 +576,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 	const zoneViews = cleanZoneViews(r.zoneViews);
 	const favorites = cleanFavorites(r.favorites);
 	const hideRules = cleanHideRules(r.hideRules);
+	const sessionDetails = cleanSessionDetails(r.sessionDetails);
 	return {
 		...(host ? { host } : {}),
 		tabs,
@@ -585,6 +609,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(r.showArchive === false ? { showArchive: false } : {}),
 		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(sessionDetails !== undefined ? { sessionDetails } : {}),
 		...(hideRules ? { hideRules } : {}),
 		...(zoneViews ? { zoneViews } : {}),
 		...(favorites !== undefined ? { favorites } : {}),
@@ -609,6 +634,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 	const zoneViews = cleanZoneViews(r.zoneViews);
 	const favorites = cleanFavorites(r.favorites);
 	const hideRules = cleanHideRules(r.hideRules);
+	const sessionDetails = cleanSessionDetails(r.sessionDetails);
 	return {
 		sidebar: r.sidebar !== false,
 		...(r.favoritesRail === true ? { favoritesRail: true } : {}),
@@ -631,6 +657,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(r.showArchive === false ? { showArchive: false } : {}),
 		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(sessionDetails !== undefined ? { sessionDetails } : {}),
 		...(hideRules ? { hideRules } : {}),
 		...(zoneViews ? { zoneViews } : {}),
 		...(favorites !== undefined ? { favorites } : {}),
@@ -661,6 +688,7 @@ export function chromeOf(layout: WindowLayout): ChromeLayout {
 		...(layout.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(layout.showArchive === false ? { showArchive: false } : {}),
 		...(layout.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(layout.sessionDetails !== undefined ? { sessionDetails: [...layout.sessionDetails] } : {}),
 		...(cloneHideRules(layout.hideRules) ? { hideRules: cloneHideRules(layout.hideRules) } : {}),
 		...(cloneZoneViews(layout.zoneViews) ? { zoneViews: cloneZoneViews(layout.zoneViews) } : {}),
 		...(layout.favorites !== undefined ? { favorites: cloneFavorites(layout.favorites) } : {}),
@@ -683,6 +711,7 @@ export function sidebarOf(layout: Pick<ChromeLayout, keyof EnvSidebar>): EnvSide
 		...(layout.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(layout.showArchive === false ? { showArchive: false } : {}),
 		...(layout.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(layout.sessionDetails !== undefined ? { sessionDetails: [...layout.sessionDetails] } : {}),
 		...(cloneHideRules(layout.hideRules) ? { hideRules: cloneHideRules(layout.hideRules) } : {}),
 		...(cloneZoneViews(layout.zoneViews) ? { zoneViews: cloneZoneViews(layout.zoneViews) } : {}),
 		...(layout.favorites !== undefined ? { favorites: cloneFavorites(layout.favorites) } : {}),
@@ -720,6 +749,7 @@ export function cleanEnvSidebar(raw: unknown): EnvSidebar | undefined {
 	const zoneViews = cleanZoneViews(r.zoneViews);
 	const favorites = cleanFavorites(r.favorites);
 	const hideRules = cleanHideRules(r.hideRules);
+	const sessionDetails = cleanSessionDetails(r.sessionDetails);
 	return {
 		folded: cleanFolded(r.folded),
 		...(lens ? { lens } : {}),
@@ -734,6 +764,7 @@ export function cleanEnvSidebar(raw: unknown): EnvSidebar | undefined {
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(r.showArchive === false ? { showArchive: false } : {}),
 		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(sessionDetails !== undefined ? { sessionDetails } : {}),
 		...(hideRules ? { hideRules } : {}),
 		...(zoneViews ? { zoneViews } : {}),
 		...(favorites !== undefined ? { favorites } : {}),

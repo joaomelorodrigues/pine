@@ -1,8 +1,27 @@
 import type { BoardBrief, Conversation, GoalInfo, Route, Schedule, SourceInfo, SwarmInfo, TodoEntry, WorkLists } from "./api.ts";
 import { type Standing, STANDING_WEIGHT } from "./standing.ts";
-import { DEFAULT_LENS, isLens, LENSES, type Lens } from "../electron/window-layout.ts";
+import { DEFAULT_LENS, DEFAULT_SESSION_DETAILS, isLens, LENSES, type Lens, SESSION_DETAILS, type SessionDetail } from "../electron/window-layout.ts";
 
-export { DEFAULT_LENS, isLens, LENSES, type Lens };
+export { DEFAULT_LENS, DEFAULT_SESSION_DETAILS, isLens, LENSES, type Lens, SESSION_DETAILS, type SessionDetail };
+
+export const SESSION_DETAIL_LABEL: Record<SessionDetail, string> = {
+	git: "Git",
+	model: "Model",
+	folder: "Folder",
+	mode: "Mode",
+	reasoning: "Reasoning",
+};
+
+/** Whether two ordered session-row detail lists match identically. */
+export function sameSessionDetails(a: readonly SessionDetail[], b: readonly SessionDetail[]): boolean {
+	return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/** Toggles a session-row detail on or off in display order. */
+export function toggleSessionDetailIn(current: readonly SessionDetail[], picked: SessionDetail): SessionDetail[] {
+	if (!(SESSION_DETAILS as readonly SessionDetail[]).includes(picked)) return [...current];
+	return current.includes(picked) ? current.filter((d) => d !== picked) : [...current, picked];
+}
 
 export const LENS_LABEL: Record<Lens, string> = {
 	all: "Conversations",

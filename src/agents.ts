@@ -372,6 +372,7 @@ export interface UiSidebar {
 	onlyShowInZones?: boolean;
 	showArchive?: boolean;
 	showEphemeral?: boolean;
+	sessionDetails?: string[];
 	hideRules?: UiHideRule[];
 	zoneViews?: Record<string, UiZoneView>;
 	foldedZones?: string[];
@@ -383,6 +384,7 @@ export interface UiSidebar {
 const UI_FAV_ICONS = new Set(["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"]);
 const UI_FAV_GROUPS = new Set(["agent", "folder", "time", "none", "kind"]);
 const UI_FAV_FILTERS = new Set(["unread", "working", "drafts", "pinned", "active", "needs", "errors"]);
+const UI_SESSION_DETAILS = new Set(["git", "model", "folder", "mode", "reasoning"]);
 const uiFavGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function cleanUiFolderCode(raw: unknown): string | undefined {
@@ -563,6 +565,18 @@ export function cleanUiSidebar(raw: unknown): UiSidebar {
 		}
 		if (out.length) hideRules = out;
 	}
+	let sessionDetails: string[] | undefined;
+	if (Array.isArray(r.sessionDetails)) {
+		const seen = new Set<string>();
+		const out: string[] = [];
+		for (const item of r.sessionDetails) {
+			if (typeof item === "string" && UI_SESSION_DETAILS.has(item) && !seen.has(item)) {
+				seen.add(item);
+				out.push(item);
+			}
+		}
+		sessionDetails = out;
+	}
 	return {
 		...(colored ? { colored } : {}),
 		...(named ? { named } : {}),
@@ -571,6 +585,7 @@ export function cleanUiSidebar(raw: unknown): UiSidebar {
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(r.showArchive === false ? { showArchive: false } : {}),
 		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(sessionDetails !== undefined ? { sessionDetails } : {}),
 		...(hideRules ? { hideRules } : {}),
 		...(zoneViews ? { zoneViews } : {}),
 		...(foldedZones.length ? { foldedZones } : {}),

@@ -314,7 +314,7 @@ export interface Zone {
 	members: string[];
 }
 
-import type { HideRule, SidebarFavorite } from "../electron/window-layout.ts";
+import type { HideRule, SessionDetail, SidebarFavorite } from "../electron/window-layout.ts";
 
 /** Durable owner sidebar preferences synced across devices via `/ui/sidebar`. */
 export interface UiSidebar {
@@ -325,6 +325,7 @@ export interface UiSidebar {
 	onlyShowInZones?: boolean;
 	showArchive?: boolean;
 	showEphemeral?: boolean;
+	sessionDetails?: SessionDetail[];
 	hideRules?: HideRule[];
 	zoneViews?: Record<string, { global?: boolean; group?: string; sort?: string; filters?: string[]; layout?: "flush" | "tree" | "curved" }>;
 	foldedZones?: string[];
