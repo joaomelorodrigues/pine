@@ -10704,7 +10704,7 @@ export class Store extends Model {
 			if (r) this.flash(`${plural(r.commits, "commit")} of ${w.branch} ${r.how === "squash" ? "squashed into" : "merged into"} ${w.base}${r.how === "ff" ? " (a fast-forward)" : ""}.`, "good");
 		} else if (chosen === "update") {
 			const r = await this.attempt(() => api.updateWorktree(agent, session));
-			if (r) this.flash("conflicts" in r ? `${w.base} and the worktree both changed ${r.conflicts.join(", ")}, so nothing was merged. Ask the agent to merge ${w.base} and resolve the conflicts.` : `The worktree now has the ${plural(r.merged, "new commit")} from ${w.base}.`, "conflicts" in r ? "bad" : "good");
+			if (r) this.flash("conflicts" in r ? `${w.base} and the worktree both changed ${r.conflicts.join(", ")}, so nothing was merged. Ask the agent to merge ${w.base} and resolve the conflicts.` : r.merged === 0 ? `The worktree is already up to date with ${w.base}.` : `The worktree now has the ${plural(r.merged, "new commit")} from ${w.base}.`, "conflicts" in r ? "bad" : "good");
 		} else if (chosen === "commit") {
 			if (tab) await this.submit(tab, WORKTREE_COMMIT_PROMPT, "queue", true);
 			else if (await this.attempt(() => api.prompt(agent, WORKTREE_COMMIT_PROMPT, session, undefined, "queue", undefined, undefined, !this.remote))) this.flash(`Asked ${this.titleOf(agent, session)} to commit.`, "muted", 4000);

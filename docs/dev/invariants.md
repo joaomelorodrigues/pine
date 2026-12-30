@@ -729,7 +729,14 @@ git folder comes from pine's record of it (`gitRights`, `Roots.fixed`), never fr
 worktree, and goes into both sandboxes; ignored directories linked from `.worktreeinclude` are
 verified real directories inside `repo` and granted read-only in `gitRights`, never writable.
 pine's git calls for it run behind `helperArgv()` and replace every filter and merge driver
-the repository names (`neutral`): its configuration is one an agent may have written.
+the repository names (`neutral`): its configuration is one an agent may have written. When the
+owner creates or updates a conversation worktree whose base is a remote-tracking ref (e.g.
+`origin/next`), `fetchRemoteBase()` runs a single best-effort hardened `git fetch` for that ref
+behind `helperArgv([common], { network: true })` (still read-only everywhere outside `<common>`),
+refusing any repository whose local `.git/config` sets executable or protocol overrides
+(`core.sshCommand`, `core.askPass`, `core.gitProxy`, `credential.*.helper`, `remote.*.uploadpack`,
+`remote.*.vcs`, `remote.*.proxy`, `protocol.*.allow`), locking protocols to an explicit allowlist,
+and falling back to the cached local ref on failure.
 Undo is the owner's in the same way (`AgentManager.undo` and `.redo`, `src/undo.ts`): the
 control API only, no tool, and only a message the owner typed is taken back
 (`ownerMessage`), never a run that outside content started. It is the one place where the
