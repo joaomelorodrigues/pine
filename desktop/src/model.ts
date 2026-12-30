@@ -542,7 +542,7 @@ export interface ComputerUseState {
 export class Tab extends Model {
 	id = uid();
 	readonly createdAt = Date.now();
-	kind: "chat" | "peer-chat" | "live-share" | "task" | "events" | "settings" | "manual" | "files";
+	kind: "chat" | "peer-chat" | "live-share" | "task" | "events" | "settings" | "manual" | "files" | "view";
 	agent: string;
 	session: string;
 	/** Remote live share id when `kind === "live-share"`. */
@@ -3799,6 +3799,10 @@ export class Store extends Model {
 			this.view = got.chosen === "off" ? null : (native.find((v) => v.id === got.view)?.id ?? native[0]?.id ?? null);
 		}
 		this.viewChosen = got.chosen;
+		if (!this.hasView) {
+			const open = this.tabs.find((t) => t.kind === "view");
+			if (open) this.closeTab(open);
+		}
 		this.touch();
 	}
 
@@ -6804,6 +6808,19 @@ export class Store extends Model {
 		return false;
 	}
 
+	/** The View tab: pine's live sessions overview, agents control room, or a custom view script. */
+	openView(): void {
+		if (!this.hasView) return;
+		let tab = this.tabs.find((t) => t.kind === "view");
+		if (!tab) {
+			tab = new Tab("view", "view", "");
+			tab.loaded = true;
+			this.tabs.push(tab);
+		}
+		this.activate(tab);
+		this.touch();
+	}
+
 	/** The Files tab: pine's home, read-only, a folder tree beside the file chosen in it (`HomeFiles.tsx`). */
 	openFiles(): void {
 		if (this.waitingForDaemon) return;
@@ -8275,6 +8292,8 @@ export class Store extends Model {
 				return { kind: "manual" };
 			case "files":
 				return { kind: "files" };
+			case "view":
+				return { kind: "view" };
 		}
 	}
 
@@ -8286,6 +8305,7 @@ export class Store extends Model {
 
 	private navEntryValid(entry: NavEntry): boolean {
 		if (this.waitingForDaemon) return entry.kind === "settings";
+		if (entry.kind === "view") return this.hasView;
 		if (entry.kind === "chat") {
 			if (this.tabs.some((t) => t.kind === "chat" && t.agent === entry.agent && t.session === entry.session)) return true;
 			if (!this.agent(entry.agent)) return false;
@@ -8341,6 +8361,8 @@ export class Store extends Model {
 				return this.tabs.find((t) => t.kind === "manual");
 			case "settings":
 				return this.tabs.find((t) => t.kind === "settings");
+			case "view":
+				return this.tabs.find((t) => t.kind === "view");
 		}
 	}
 
@@ -8397,6 +8419,9 @@ export class Store extends Model {
 					break;
 				case "settings":
 					this.openSettings(entry.section, entry.agent);
+					break;
+				case "view":
+					this.openView();
 					break;
 			}
 		} finally {
@@ -8495,7 +8520,7 @@ export class Store extends Model {
 				...(settings ? { settings } : {}),
 				...(this.scrolls.size ? { scroll: Object.fromEntries(this.scrolls) } : {}),
 				aside: false,
-				view: this.hasPane("view"),
+				view: this.tabs.some((t) => t.kind === "view"),
 				dock: arranged,
 				widths: { ...this.widths },
 				folded: [...this.folded],
@@ -8567,7 +8592,7 @@ export class Store extends Model {
 
 	/** A kept item read back: the open tab of that conversation/kind, or the pane. */
 	private readItem(raw: unknown): string | undefined {
-		if (raw === "code" || raw === "view") return PANE[raw];
+		if (raw === "code") return PANE.code;
 		if (isNonChatTab(raw)) return this.tabs.find((t) => t.kind === raw)?.item;
 		if (!raw || typeof raw !== "object") return undefined;
 		const { agent, session } = raw as Record<string, unknown>;
@@ -8582,9 +8607,12 @@ export class Store extends Model {
 		const restored = kept === undefined ? undefined : dock.restore(kept, (x) => this.readItem(x));
 		let tree: dock.Node = restored && dock.itemsOf(restored).length ? restored : dock.group(this.tabs.map((t) => t.item));
 		if (tree !== restored) {
-			if (panes.view) {
+			if (panes.view && this.hasView && !this.tabs.some((t) => t.kind === "view")) {
+				const tab = new Tab("view", "view", "");
+				tab.loaded = true;
+				this.tabs.push(tab);
 				const first = dock.groupsOf(tree)[0];
-				tree = first ? dock.insert(tree, first.id, PANE.view) : dock.group([PANE.view], PANE.view);
+				tree = first ? dock.insert(tree, first.id, tab.item) : dock.group([tab.item], tab.item);
 			}
 			if (panes.code) tree = dock.splitWindow(tree, "right", PANE.code, CODE_SHARE);
 		}
@@ -13928,15 +13956,20 @@ export class Store extends Model {
 		return which === "code" ? Boolean(this.codeTab) : this.hasView;
 	}
 
-	/** Whether a pane is open: in the layout of a wide window, or as the sheet of a narrow one. */
+	/** Whether a pane is open: `view` is a normal tab; `code` is in the dock or narrow sheet. */
 	isOpen(which: Beside): boolean {
 		if (!this.available(which)) return false;
+		if (which === "view") return this.tabs.some((t) => t.kind === "view");
 		return this.sheets ? this.sheet === which : this.hasPane(which);
 	}
 
 	/** Whether a pane is open and drawn: in front of its group (the sheet in a narrow window). */
 	shown(which: Beside): boolean {
 		if (!this.isOpen(which)) return false;
+		if (which === "view") {
+			if (this.sheets) return this.active?.kind === "view";
+			return dock.groupsOf(this.dock).some((g) => this.tabOf(g.front)?.kind === "view");
+		}
 		return this.sheets || dock.groupHolding(this.dock, PANE[which])?.front === PANE[which];
 	}
 
@@ -13945,8 +13978,9 @@ export class Store extends Model {
 		return this.isOpen(which) && !this.shown(which);
 	}
 
-	/** Opens a pane: `view` opens as a full tab in the active tab group (like Settings/Manual); `code` splits at the right. */
+	/** Opens a pane: `view` opens as a first-class tab (like Settings/Manual); `code` splits at the right. */
 	open(which: Beside): void {
+		if (which === "view") return this.openView();
 		const wasShown = this.shown(which);
 		if (this.sheets) {
 			this.sheet = which;
@@ -13957,18 +13991,7 @@ export class Store extends Model {
 			return this.touch();
 		}
 		const item = PANE[which];
-		if (which === "view") {
-			if (this.hasPane("view")) {
-				this.dock = dock.setFront(this.dock, item);
-			} else {
-				const target = this.targetGroup() ?? dock.groupsOf(this.dock)[0];
-				this.dock = target ? dock.insert(this.dock, target.id, item) : dock.group([item], item);
-				this.dock = dock.setFront(this.dock, item);
-			}
-			this.focus = dock.groupHolding(this.dock, item)?.id ?? this.focus;
-		} else {
-			this.dock = this.hasPane(which) ? dock.setFront(this.dock, item) : dock.splitWindow(this.dock, "right", item, CODE_SHARE);
-		}
+		this.dock = this.hasPane(which) ? dock.setFront(this.dock, item) : dock.splitWindow(this.dock, "right", item, CODE_SHARE);
 		if (which === "code" && !wasShown) {
 			if (this.codeView === "running") void this.pollPrograms();
 			if (this.codeView === "design" && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
@@ -13978,6 +14001,11 @@ export class Store extends Model {
 	}
 
 	close(which: Beside): void {
+		if (which === "view") {
+			const tab = this.tabs.find((t) => t.kind === "view");
+			if (tab) this.closeTab(tab);
+			return;
+		}
 		if (which === "code") this.designFullscreen = false;
 		if (which === "code" && this.codeTab) {
 			this.pendingCodeViews.delete(this.codeTab.key);

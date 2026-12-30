@@ -160,7 +160,7 @@ export const DEFAULT_LENS: Lens = "all";
 export const isLens = (value: unknown): value is Lens => typeof value === "string" && (LENSES as readonly string[]).includes(value);
 
 /** Non-chat tabs that can be persisted in a window's dock and restored across restarts. */
-export const NON_CHAT_TABS = ["settings", "files", "events", "manual"] as const;
+export const NON_CHAT_TABS = ["settings", "files", "events", "manual", "view"] as const;
 
 export type NonChatTab = (typeof NON_CHAT_TABS)[number];
 

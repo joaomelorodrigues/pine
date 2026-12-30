@@ -7,12 +7,10 @@
 // Without a view (none in the folder, or `ui.view` "off") the app shows no button for the panel.
 import { BotIcon, ChevronRightIcon, CircleCheckIcon, CircleXIcon, ClipboardListIcon, ClockIcon, CopyIcon, ExternalLinkIcon, HourglassIcon, LayoutGridIcon, PenLineIcon, RadarIcon, RadioIcon, ShieldIcon, ShieldOffIcon, SparklesIcon, TriangleAlertIcon, UserIcon, WebhookIcon, WrenchIcon, XIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useMediaQuery } from "usehooks-ts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Item, ItemActions, ItemContent, ItemTitle } from "@/components/ui/item";
-import { Kbd } from "@/components/ui/kbd";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { type Layout, usePanelRef } from "react-resizable-panels";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -33,11 +31,11 @@ import { boardLabel, taskLine, TaskProgress } from "./Board.tsx";
 import { TranscriptEntries } from "./Conversation.tsx";
 import { SessionsView } from "./SessionsView.tsx";
 import { useLoad } from "./use-load.ts";
-import { ROOM, store, useModel } from "./model.ts";
+import { store, useModel } from "./model.ts";
 import { AGENT_COLORS } from "./theme.ts";
 import { type Holdings, happeningsOf, knownTarget, talkHappenings, viewStateOf } from "./view-state.ts";
 import { colorFor, ENDED, type From, fromText, type Job, World } from "./view-world.ts";
-import { count, shortcut } from "./text.ts";
+import { count } from "./text.ts";
 
 
 const NARROW_TO_WIDE = ["manual", "plan", "safe", "auto", "bypass"];
@@ -354,13 +352,12 @@ function openJob(j: Job): void {
 
 export function ViewAside() {
 	const s = useModel(store);
-	const sheet = !useMediaQuery(ROOM);
 	const id = s.view ?? "";
 	return (
 		<SideSheet
 			slot="view-aside"
 			title="View"
-			sheet={sheet}
+			sheet={false}
 			barClassName="pl-3 text-sm font-medium"
 			onClose={() => store.close("view")}
 			bar={
@@ -368,7 +365,6 @@ export function ViewAside() {
 					{id === "overview" ? <LayoutGridIcon className="size-3.5 shrink-0 text-muted-foreground" /> : id === "agents" ? <BotIcon className="size-3.5 shrink-0 text-muted-foreground" /> : <RadarIcon className="size-3.5 shrink-0 text-muted-foreground" />}
 					{s.views.length > 1 ? <ViewSelect id={id} /> : <span className="truncate font-medium">{id}</span>}
 					<span className="min-w-0 flex-1" />
-					{sheet ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => store.close("view")} aria-label="Close the view"><XIcon /></Button>} /><TooltipContent>Close the view<Kbd>{shortcut("⇧⌘O")}</Kbd></TooltipContent></HoverTooltip> : null}
 				</>
 			}
 		>
