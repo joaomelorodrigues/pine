@@ -596,7 +596,14 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 		for (const field of ["grouped", "sorted"] as const) {
 			const map = next[field];
 			if (!map) continue;
-			const kept = Object.fromEntries(Object.entries(map).filter(([k]) => !k.endsWith(`:${id}`)));
+			const kept = Object.fromEntries(
+				Object.entries(map).filter(([k]) => {
+					const colon = k.indexOf(":");
+					if (colon <= 0) return true;
+					const rest = k.slice(colon + 1);
+					return rest !== id && !rest.startsWith(`${id}:folder:`);
+				}),
+			);
 			if (Object.keys(kept).length !== Object.keys(map).length) {
 				if (Object.keys(kept).length) next[field] = kept;
 				else delete next[field];
@@ -827,12 +834,22 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 		for (const field of ["grouped", "sorted"] as const) {
 			const map = next[field];
 			if (!map) continue;
-			const suffix = `:${from}`;
 			const renamed = Object.fromEntries(
 				Object.entries(map).map(([k, v]) => {
-					const mapped = k.endsWith(suffix) ? `${k.slice(0, -suffix.length)}:${to}` : k;
-					if (mapped !== k) dirty = true;
-					return [mapped, v];
+					const colon = k.indexOf(":");
+					if (colon > 0) {
+						const lens = k.slice(0, colon);
+						const rest = k.slice(colon + 1);
+						if (rest === from) {
+							dirty = true;
+							return [`${lens}:${to}`, v];
+						}
+						if (rest.startsWith(`${from}:folder:`)) {
+							dirty = true;
+							return [`${lens}:${to}${rest.slice(from.length)}`, v];
+						}
+					}
+					return [k, v];
 				}),
 			);
 			next[field] = renamed;

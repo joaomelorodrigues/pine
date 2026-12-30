@@ -291,6 +291,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 				scope: snap.scope.length ? snap.scope : undefined,
 				folder: snap.folder,
 				group: snap.group,
+				sort: snap.sort,
 				filters: snap.filters.length ? snap.filters : undefined,
 			});
 		} else if (picked === "divider-below") {
@@ -571,6 +572,7 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 			...(snap.scope.length ? { scope: snap.scope } : {}),
 			...(snap.folder ? { folder: snap.folder } : {}),
 			...(snap.group?.length ? { group: snap.group } : {}),
+			...(snap.sort ? { sort: snap.sort } : {}),
 			...(snap.filters.length ? { filters: snap.filters } : {}),
 		});
 		setSavingView(false);

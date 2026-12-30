@@ -394,7 +394,7 @@ export type UiSidebarFavorite =
 	| { id: string; kind: "ask"; label?: string; icon?: string; initials?: string; color?: string }
 	| { id: string; kind: "agent"; agent: string; label?: string }
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
-	| { id: string; kind: "view"; label: string; icon?: string; initials?: string; color?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; filters?: string[] }
+	| { id: string; kind: "view"; label: string; icon?: string; initials?: string; color?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; sort?: string; filters?: string[] }
 	| { id: string; kind: "tab"; tab: "settings" | "files" | "events" | "manual" | "view"; label?: string; icon?: string; initials?: string; color?: string }
 	| { id: string; kind: "divider" };
 
@@ -484,6 +484,7 @@ function cleanUiFavorites(raw: unknown): UiSidebarFavorite[] | undefined {
 			const group = Array.isArray(r.group)
 				? [...new Set(r.group.filter((x): x is string => typeof x === "string" && UI_FAV_GROUPS.has(x)))].slice(0, 4)
 				: undefined;
+			const sort = typeof r.sort === "string" && UI_VIEW_VALUE.test(r.sort) ? r.sort : undefined;
 			const filters = Array.isArray(r.filters)
 				? [...new Set(r.filters.filter((x): x is string => typeof x === "string" && UI_FAV_FILTERS.has(x)))].slice(0, 8)
 				: undefined;
@@ -499,6 +500,7 @@ function cleanUiFavorites(raw: unknown): UiSidebarFavorite[] | undefined {
 				...(scope?.length ? { scope } : {}),
 				...(folder ? { folder } : {}),
 				...(group?.length ? { group } : {}),
+				...(sort ? { sort } : {}),
 				...(filters?.length ? { filters } : {}),
 			});
 		} else if (r.kind === "tab") {
@@ -533,8 +535,21 @@ function isUiViewKey(key: string): boolean {
 	if (UI_LENSES.has(key)) return true;
 	const colon = key.indexOf(":");
 	if (colon <= 0 || key.includes("\0")) return false;
-	const agent = key.slice(colon + 1);
-	return UI_LENSES.has(key.slice(0, colon)) && agent.length > 0 && agent.length <= 60;
+	const lens = key.slice(0, colon);
+	if (!UI_LENSES.has(lens)) return false;
+	const rest = key.slice(colon + 1);
+	if (!rest) return false;
+	if (rest.startsWith("folder:")) {
+		const folder = rest.slice("folder:".length);
+		return lens === "all" && folder.length > 0 && folder.length <= 400;
+	}
+	const folderIdx = rest.indexOf(":folder:");
+	if (folderIdx >= 0) {
+		const agent = rest.slice(0, folderIdx);
+		const folder = rest.slice(folderIdx + ":folder:".length);
+		return lens === "all" && agent.length > 0 && agent.length <= 60 && folder.length > 0 && folder.length <= 400;
+	}
+	return rest.length <= 60;
 }
 
 function cleanUiViewMap(raw: unknown): Record<string, string> | undefined {

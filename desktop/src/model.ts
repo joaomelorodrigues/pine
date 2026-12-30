@@ -1419,6 +1419,8 @@ export class Store extends Model {
 	})();
 	/** Ephemeral folder scope filter set when activating a folder or folder-scoped view from the favorites rail. */
 	folderFilter?: string;
+	/** Ephemeral sidebar view override while a saved view (`kind: "view"`) favorite is active, kept apart from per-agent/folder/All-agents `lensViews`. */
+	private activeViewOverride?: { favId: string; lens: Lens; scope: string[]; folder?: string; view: LensView };
 	/** Which part of the side panel is in front (its files, the browser, the terminal...). */
 	codeView: CodeView = "files";
 	/** Sub-view of the Files tab ("files" for Workspace, "artifacts" for Shared data), kept independent when split. */
@@ -1881,6 +1883,7 @@ export class Store extends Model {
 		this.zoneViews = this.loadZoneViews(saved?.zoneViews);
 		this.favorites = saved?.favorites !== undefined ? cleanFavorites(saved.favorites) : undefined;
 		this.folderFilter = undefined;
+		this.activeViewOverride = undefined;
 	}
 
 	private syncFlatSidebarStorage(): void {
@@ -5795,6 +5798,7 @@ export class Store extends Model {
 
 	setLens(lens: Lens): void {
 		if (lens === this.lens) return;
+		this.activeViewOverride = undefined;
 		this.lens = lens;
 		this.selected = new Set();
 		this.keepSidebar();
@@ -5916,13 +5920,29 @@ export class Store extends Model {
 		};
 	}
 
-	/** The view (group-by, sort, filters) for a lens and scope: each single agent keeps its own apart from All agents. */
-	lensView(lens: Lens = this.lens, scope: string[] = this.scope): LensView {
-		return this.lensViews[viewKey(lens, scope)] ?? { filters: [] };
+	private matchesOverride(lens: Lens, scope: string[], folder?: string): boolean {
+		const ov = this.activeViewOverride;
+		if (!ov) return false;
+		return ov.lens === lens && ov.folder === folder && ov.scope.length === scope.length && ov.scope.every((id, i) => id === scope[i]);
 	}
 
-	private patchLens(lens: Lens, patch: Partial<LensView>, scope: string[] = this.scope): void {
-		const key = viewKey(lens, scope);
+	/** The view (group-by, sort, filters) for a lens and scope: each single agent, pinned folder, and All agents keeps its own independently. */
+	lensView(lens: Lens = this.lens, scope: string[] = this.scope, folder: string | undefined = this.folderFilter): LensView {
+		if (this.matchesOverride(lens, scope, folder)) return this.activeViewOverride!.view;
+		return this.lensViews[viewKey(lens, scope, folder)] ?? { filters: [] };
+	}
+
+	private patchLens(lens: Lens, patch: Partial<LensView>, scope: string[] = this.scope, folder: string | undefined = this.folderFilter): void {
+		if (this.matchesOverride(lens, scope, folder)) {
+			this.activeViewOverride = {
+				...this.activeViewOverride!,
+				view: { ...this.activeViewOverride!.view, ...patch },
+			};
+			if ("filters" in patch) this.selected = new Set();
+			this.touch();
+			return;
+		}
+		const key = viewKey(lens, scope, folder);
 		const next: LensView = { ...(this.lensViews[key] ?? { filters: [] }), ...patch };
 		const empty = !next.group && !next.sort && next.filters.length === 0;
 		if (empty && !isLens(key)) {
@@ -5938,6 +5958,7 @@ export class Store extends Model {
 
 	/** The agents the side bar shows across every lens (all of them for an empty list): the picker's "All agents", or one agent alone for a click on its row. Each agent keeps its own view. */
 	setScope(scope: string[]): void {
+		this.activeViewOverride = undefined;
 		this.scope = [...new Set(scope)];
 		// Switching agent scope leaves any ephemeral folder-scoped favorite view behind.
 		this.folderFilter = undefined;
@@ -5989,10 +6010,12 @@ export class Store extends Model {
 
 	/** The list as a window first shows it: default grouping, order, filters, layout, and sidebar toggles. The agents shown stay. */
 	resetView(lens: Lens = this.lens): void {
+		const hadFolder = Boolean(this.folderFilter);
 		this.patchLens(lens, { group: undefined, sort: undefined, filters: [] });
 		let changed = false;
-		if (this.folderFilter) {
+		if (hadFolder) {
 			this.folderFilter = undefined;
+			this.activeViewOverride = undefined;
 			changed = true;
 		}
 		if (lens === "all") {
@@ -6097,7 +6120,8 @@ export class Store extends Model {
 		for (const [key, view] of Object.entries(this.lensViews)) {
 			const agent = viewKeyAgent(key);
 			const lens = viewKeyLens(key);
-			next[agent === from && lens ? `${lens}:${to}` : key] = view;
+			const renamed = agent === from && lens ? `${lens}:${to}${key.slice(`${lens}:${from}`.length)}` : key;
+			next[renamed] = view;
 		}
 		this.lensViews = next;
 	}
@@ -6108,6 +6132,7 @@ export class Store extends Model {
 		const live = this.scope.filter(known);
 		const prunedViews = this.agents.length > 0 && this.dropAgentViews((id) => !known(id));
 		if (live.length === this.scope.length && !prunedViews) return;
+		if (live.length !== this.scope.length) this.activeViewOverride = undefined;
 		this.scope = live;
 		this.keepSideView();
 	}
@@ -6814,8 +6839,10 @@ export class Store extends Model {
 	/** A project brought into view: the Agents lens by folder, every agent, no filter, its line unfolded and scrolled to. */
 	showProject(folder: string): void {
 		this.sidebar = true;
+		this.activeViewOverride = undefined;
+		this.folderFilter = undefined;
 		this.scope = [];
-		this.lensViews = { ...this.lensViews, all: { ...this.lensView("all", []), group: ["folder"], filters: [] } };
+		this.lensViews = { ...this.lensViews, all: { ...this.lensView("all", [], undefined), group: ["folder"], filters: [] } };
 		this.folded.delete(sectionFold("all", projectKey(folder)));
 		this.keepSideView(true);
 		this.pendingProjectReveal = folder;
@@ -8191,6 +8218,7 @@ export class Store extends Model {
 	revealConversation(agent: string, session: string, silent = false): void {
 		if (this.emptyingArchive > 0 && this.isArchived(agent, session)) return;
 		if (this.scope.length && !this.scope.includes(agent)) {
+			this.activeViewOverride = undefined;
 			this.scope = this.scope.length === 1 ? [agent] : [...this.scope, agent];
 			this.keepSideView();
 		}
@@ -8241,6 +8269,7 @@ export class Store extends Model {
 	/** Shows a live shared room in the side bar's `Live · Shared with you` section and scrolls it into view. */
 	revealLiveShare(id: string, silent = false): void {
 		if (this.lens !== "all") {
+			this.activeViewOverride = undefined;
 			this.lens = "all";
 			this.selected = new Set();
 			this.keepSidebar();
@@ -13931,6 +13960,7 @@ export class Store extends Model {
 	setFolderFilter(folder?: string): void {
 		const next = folder?.trim() || undefined;
 		if (next === this.folderFilter) return;
+		this.activeViewOverride = undefined;
 		this.folderFilter = next;
 		this.selected = new Set();
 		this.touch();
@@ -13980,13 +14010,14 @@ export class Store extends Model {
 		this.quickAsk = false;
 		// Switch the sidebar to main with no filters (same as picking the main agent tile, even if unpinned)
 		// so the new conversation is immediately visible instead of hidden behind an unrelated folder or filter.
+		this.activeViewOverride = undefined;
 		this.lens = "all";
 		this.scope = [main.id];
 		this.folderFilter = undefined;
 		this.searchOpen = false;
 		this.searchQuery = "";
 		this.selected = new Set();
-		this.patchLens("all", { filters: [] }, [main.id]);
+		this.patchLens("all", { filters: [] }, [main.id], undefined);
 		const tab = await this.openDraft({ agent: main.id, folder: "", reuse: false });
 		if (!tab) return false;
 		await this.submit(tab, text, "steer", true);
@@ -14094,20 +14125,22 @@ export class Store extends Model {
 		this.saveFavorites();
 	}
 
-	/** Snapshot of the current sidebar view (lens, scope, folder filter, group-by, filters) for one-click saving in the `+` popover. */
-	currentViewSnapshot(): { lens: Lens; scope: string[]; folder?: string; group?: GroupBy[]; filters: Filter[]; summary: string; defaultLabel: string } {
+	/** Snapshot of the current sidebar view (lens, scope, folder filter, group-by, sort, filters) for one-click saving in the `+` popover. */
+	currentViewSnapshot(): { lens: Lens; scope: string[]; folder?: string; group?: GroupBy[]; sort?: string; filters: Filter[]; summary: string; defaultLabel: string } {
 		const lens = this.lens;
 		const scope = [...this.scope];
 		const folder = this.folderFilter;
-		const view = this.lensView(lens, scope);
-		const group = view.group?.length ? [...view.group] : undefined;
+		const view = this.lensView(lens);
+		const group = [...this.groupBys(lens)];
+		const nonDefaultGroup = !sameGroupBy(group, [defaultGroupBy(lens, scope)]);
+		const sort = lens === "all" && !sameSort(this.sort(), DEFAULT_SORT) ? formatSort(this.sort()) : undefined;
 		const filters = [...view.filters];
 		const parts: string[] = [];
 		if (lens !== "all") parts.push(lens === "work" ? "Work" : "Automations");
 		if (scope.length === 1) parts.push(scope[0]);
 		else if (scope.length > 1) parts.push(`${scope.length} agents`);
 		if (folder) parts.push(this.projectName(folder));
-		if (group?.length) parts.push(`By ${group.join(" / ")}`);
+		if (nonDefaultGroup) parts.push(`By ${group.join(" / ")}`);
 		if (filters.length) parts.push(filters.join(" + "));
 		const summary = parts.length ? parts.join(" · ") : "All conversations";
 		const defaultLabel = folder
@@ -14121,34 +14154,54 @@ export class Store extends Model {
 						: lens === "automations"
 							? "Automations"
 							: "Saved view";
-		return { lens, scope, ...(folder ? { folder } : {}), ...(group ? { group } : {}), filters, summary, defaultLabel };
+		return { lens, scope, ...(folder ? { folder } : {}), ...(group.length ? { group } : {}), ...(sort ? { sort } : {}), filters, summary, defaultLabel };
 	}
 
 	/** Which favorite tile currently matches the active sidebar state, if any. */
 	activeFavoriteId(): string | undefined {
 		const list = this.resolvedFavorites();
-		const curFilters = [...this.lensView(this.lens).filters].sort().join(",");
+		const curView = this.lensView(this.lens);
+		const curFilters = [...curView.filters].sort().join(",");
 		const curScope = [...this.scope].sort().join(",");
-		const curGroup = this.lensView(this.lens).group?.join(",") ?? "";
-		// Check specific views first so a scoped view wins over a plain agent/folder pin.
-		for (const f of list) {
-			if (f.kind !== "view") continue;
-			if (f.lens !== this.lens) continue;
-			if ((f.folder ?? undefined) !== this.folderFilter) continue;
+		const curGroup = this.groupBys(this.lens).join(",");
+		const curSort = formatSort(this.sort());
+		const override = this.matchesOverride(this.lens, this.scope, this.folderFilter) ? this.activeViewOverride : undefined;
+
+		const matchesSavedView = (f: Extract<SidebarFavorite, { kind: "view" }>): boolean => {
+			if (f.lens !== this.lens) return false;
+			if ((f.folder ?? undefined) !== this.folderFilter) return false;
 			const fScope = [...(f.scope ?? [])].sort().join(",");
-			if (fScope !== curScope) continue;
+			if (fScope !== curScope) return false;
 			const fFilters = [...(f.filters ?? [])].sort().join(",");
-			if (fFilters !== curFilters) continue;
-			if (f.group?.length && f.group.join(",") !== curGroup) continue;
-			return f.id;
+			if (fFilters !== curFilters) return false;
+			if (f.group?.length) {
+				const fGroup = groupBysOf(f.lens, f.scope ?? [], f.group as GroupBy[]).join(",");
+				if (fGroup !== curGroup) return false;
+			}
+			if (f.sort && f.lens === "all") {
+				const parsed = parseSort(f.sort);
+				if (parsed && formatSort(parsed) !== curSort) return false;
+			}
+			return true;
+		};
+
+		if (override) {
+			const own = list.find((f): f is Extract<SidebarFavorite, { kind: "view" }> => f.kind === "view" && f.id === override.favId);
+			if (own && matchesSavedView(own)) return own.id;
+			for (const f of list) if (f.kind === "view" && matchesSavedView(f)) return f.id;
+			return undefined;
 		}
-		if (this.lens === "all" && this.folderFilter && this.scope.length === 0 && !curFilters) {
+
+		if (this.lens === "all" && this.folderFilter && this.scope.length === 0) {
 			const hit = list.find((f) => f.kind === "folder" && f.folder === this.folderFilter);
 			if (hit) return hit.id;
 		}
-		if (this.lens === "all" && !this.folderFilter && this.scope.length === 1 && !curFilters) {
+		if (this.lens === "all" && !this.folderFilter && this.scope.length === 1) {
 			const hit = list.find((f) => f.kind === "agent" && f.agent === this.scope[0]);
 			if (hit) return hit.id;
+		}
+		if (this.lens !== "all") {
+			for (const f of list) if (f.kind === "view" && matchesSavedView(f)) return f.id;
 		}
 		return undefined;
 	}
@@ -14239,17 +14292,18 @@ export class Store extends Model {
 		}
 		const already = !wasClosed && this.activeFavoriteId() === fav.id;
 		if (already) {
+			this.activeViewOverride = undefined;
 			this.lens = "all";
 			this.scope = [];
 			this.folderFilter = undefined;
-			this.patchLens("all", { filters: [] }, []);
 			this.selected = new Set();
-			this.keepSidebar();
+			this.keepSideView();
 			this.touch();
 			this.autoSelectRecentInView();
 			return;
 		}
 		if (fav.kind === "agent") {
+			this.activeViewOverride = undefined;
 			this.lens = "all";
 			this.folderFilter = undefined;
 			this.scope = [fav.agent];
@@ -14260,6 +14314,7 @@ export class Store extends Model {
 			return;
 		}
 		if (fav.kind === "folder") {
+			this.activeViewOverride = undefined;
 			this.lens = "all";
 			this.scope = [];
 			this.folderFilter = fav.folder;
@@ -14273,19 +14328,18 @@ export class Store extends Model {
 		this.scope = [...(fav.scope ?? [])];
 		this.folderFilter = fav.folder;
 		const validGroup = fav.group?.length ? normalizeGroupBy(fav.lens, fav.group as GroupBy[]) : undefined;
+		const validSort = fav.lens === "all" ? parseSort(fav.sort) : undefined;
 		const validFilters = (fav.filters ?? []).filter((f): f is Filter => (FILTERS[fav.lens] as readonly string[]).includes(f));
-		const key = viewKey(fav.lens, this.scope);
-		const prev = this.lensViews[key] ?? { filters: [] };
+		const base = this.lensViews[viewKey(fav.lens, this.scope, fav.folder)] ?? { filters: [] };
 		const def = [defaultGroupBy(fav.lens, this.scope)];
 		const nextGroup = validGroup?.length && !sameGroupBy(validGroup, def) ? validGroup : undefined;
-		this.lensViews = {
-			...this.lensViews,
-			[key]: {
-				...(nextGroup ? { group: nextGroup } : prev.group && !fav.group ? { group: prev.group } : {}),
-				...(prev.sort ? { sort: prev.sort } : {}),
-				filters: validFilters,
-			},
+		const nextSort = validSort && !sameSort(validSort, DEFAULT_SORT) ? validSort : undefined;
+		const overrideView: LensView = {
+			...(nextGroup ? { group: nextGroup } : base.group && !fav.group?.length ? { group: base.group } : {}),
+			...(nextSort ? { sort: nextSort } : base.sort && !fav.sort ? { sort: base.sort } : {}),
+			filters: validFilters,
 		};
+		this.activeViewOverride = { favId: fav.id, lens: fav.lens, scope: [...this.scope], folder: fav.folder, view: overrideView };
 		this.selected = new Set();
 		this.keepSidebar(true, false);
 		this.touch();

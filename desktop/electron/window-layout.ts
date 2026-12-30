@@ -141,7 +141,7 @@ export type SidebarFavorite =
 	| { id: string; kind: "ask"; label?: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string }
 	| { id: string; kind: "agent"; agent: string; label?: string }
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
-	| { id: string; kind: "view"; label: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string; lens: Lens; scope?: string[]; folder?: string; group?: string[]; filters?: string[] }
+	| { id: string; kind: "view"; label: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string; lens: Lens; scope?: string[]; folder?: string; group?: string[]; sort?: string; filters?: string[] }
 	| { id: string; kind: "tab"; tab: NonChatTab; label?: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string }
 	| { id: string; kind: "divider" };
 
@@ -350,9 +350,22 @@ function cleanFolded(raw: unknown): string[] {
 function isViewKey(key: string): boolean {
 	if (isLens(key)) return true;
 	const colon = key.indexOf(":");
-	if (colon <= 0) return false;
-	const agent = key.slice(colon + 1);
-	return isLens(key.slice(0, colon)) && agent.length > 0 && agent.length <= 60;
+	if (colon <= 0 || key.includes("\0")) return false;
+	const lens = key.slice(0, colon);
+	if (!isLens(lens)) return false;
+	const rest = key.slice(colon + 1);
+	if (!rest) return false;
+	if (rest.startsWith("folder:")) {
+		const folder = rest.slice("folder:".length);
+		return lens === "all" && folder.length > 0 && folder.length <= 400;
+	}
+	const folderIdx = rest.indexOf(":folder:");
+	if (folderIdx >= 0) {
+		const agent = rest.slice(0, folderIdx);
+		const folder = rest.slice(folderIdx + ":folder:".length);
+		return lens === "all" && agent.length > 0 && agent.length <= 60 && folder.length > 0 && folder.length <= 400;
+	}
+	return rest.length <= 60;
 }
 
 /** Sanitizes the owner's group-by, or order, of each lens (and each single agent's view of it): key to a short word ("folder", "folder,time", "name:up", "active,last:down"). Whether the lens has it, the page decides. */
@@ -558,6 +571,7 @@ export function cleanFavorites(raw: unknown): SidebarFavorite[] | undefined {
 			const group = Array.isArray(r.group)
 				? [...new Set(r.group.filter((x): x is string => typeof x === "string" && FAV_GROUPS.has(x)))].slice(0, 4)
 				: undefined;
+			const sort = typeof r.sort === "string" && /^[a-z]{1,20}(,[a-z]{1,20}){0,3}(:[a-z]{1,10})?$/.test(r.sort) ? r.sort : undefined;
 			const filters = Array.isArray(r.filters)
 				? [...new Set(r.filters.filter((x): x is string => typeof x === "string" && FAV_FILTERS.has(x)))].slice(0, 8)
 				: undefined;
@@ -573,6 +587,7 @@ export function cleanFavorites(raw: unknown): SidebarFavorite[] | undefined {
 				...(scope?.length ? { scope } : {}),
 				...(folder ? { folder } : {}),
 				...(group?.length ? { group } : {}),
+				...(sort ? { sort } : {}),
 				...(filters?.length ? { filters } : {}),
 			});
 		} else if (r.kind === "tab") {
