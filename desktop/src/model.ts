@@ -7090,19 +7090,24 @@ export class Store extends Model {
 	/** The toast about skill files pine cannot read: its id while shown, and which files it was said for. */
 	private unread: { id?: string; said?: string } = {};
 
-	/** Cache key for conversation-scoped skills (changes whenever agent, session, or opened folder changes). */
-	private skillKey(tab: Pick<Tab, "agent" | "session" | "folder">): string {
-		return `${tab.agent}\0${tab.session}\0${tab.folder ?? ""}`;
+	/** Target git ref when an unsent draft will start a worktree from a branch/ref different from the local checkout. */
+	private skillRefFor(tab: Pick<Tab, "draftSetup" | "worktree">): string | undefined {
+		return tab.draftSetup?.worktree && !tab.worktree ? tab.draftSetup.base || undefined : undefined;
+	}
+
+	/** Cache key for conversation-scoped skills (changes whenever agent, session, opened folder, or draft worktree base changes). */
+	private skillKey(tab: Pick<Tab, "agent" | "session" | "folder" | "draftSetup" | "worktree">): string {
+		return `${tab.agent}\0${tab.session}\0${tab.folder ?? ""}\0${this.skillRefFor(tab) ?? ""}`;
 	}
 
 	/** Skills list backing `/skill:` autocomplete and ghost hints for one tab (falls back to base `this.skills` until folder skills load). */
-	skillsListFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder">): Skill[] {
+	skillsListFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder" | "draftSetup" | "worktree">): Skill[] {
 		if (tab.kind !== "chat") return [];
 		return this.tabSkills.get(this.skillKey(tab)) ?? this.skills;
 	}
 
 	/** Whether autocomplete already holds the up-to-date skills list for this tab (including project skills when a folder is open). */
-	hasSkillsFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder">): boolean {
+	hasSkillsFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder" | "draftSetup" | "worktree">): boolean {
 		if (tab.kind !== "chat") return true;
 		if (this.tabSkills.has(this.skillKey(tab))) return true;
 		return !tab.folder && this.skillsLoaded;
@@ -7130,13 +7135,14 @@ export class Store extends Model {
 	}
 
 	/** Fetch active skills for one conversation (including project `.agents/skills` and `.claude/skills` when a folder is open). */
-	async refreshSkillsFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder" | "draftSetup">): Promise<Skill[]> {
+	async refreshSkillsFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder" | "draftSetup" | "worktree">): Promise<Skill[]> {
 		if (tab.kind !== "chat") return [];
 		if (!tab.folder) return this.refreshSkills();
 		const key = this.skillKey(tab);
+		const ref = this.skillRefFor(tab);
 		const epoch = this.skillsEpoch;
 		const current = this.beginRefresh(`skills:${key}`);
-		const list = await api.skillsFor(tab.agent, tab.session, tab.draftSetup ? tab.folder : undefined).catch(() => undefined);
+		const list = await api.skillsFor(tab.agent, tab.session, tab.draftSetup ? tab.folder : undefined, ref).catch(() => undefined);
 		if (!list || !current() || epoch !== this.skillsEpoch) return this.tabSkills.get(key) ?? this.skills;
 		if (this.tabSkills.size >= 50 && !this.tabSkills.has(key)) {
 			const oldest = this.tabSkills.keys().next().value;
@@ -10401,6 +10407,7 @@ export class Store extends Model {
 			}
 			tab.touch();
 			this.touch();
+			if (!SPARING && !this.hasSkillsFor(tab)) void this.refreshSkillsFor(tab);
 		})();
 		tab.draftProbe = run;
 		await run;
@@ -10413,6 +10420,7 @@ export class Store extends Model {
 		if (worktree && !tab.draftSetup.base) tab.draftSetup.base = tab.draftSetup.head ?? tab.draftSetup.branches[0];
 		tab.touch();
 		this.touch();
+		if (!SPARING && tab.folder && !this.hasSkillsFor(tab)) void this.refreshSkillsFor(tab);
 	}
 
 	/** Pick the base branch/ref for an unsent Git worktree draft. */
@@ -10421,6 +10429,7 @@ export class Store extends Model {
 		tab.draftSetup.base = base;
 		tab.touch();
 		this.touch();
+		if (!SPARING && tab.folder && tab.draftSetup.worktree && !this.hasSkillsFor(tab)) void this.refreshSkillsFor(tab);
 	}
 
 	/** Switch or clear the Goal / Swarm / Board task mode on an unsent draft. */

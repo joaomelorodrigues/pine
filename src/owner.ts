@@ -379,11 +379,16 @@ export class OwnerApi {
 				const session = q.get("session") || "main";
 				const untrusted = session.endsWith("~u");
 				let folder = untrusted ? undefined : this.manager.folderOf(agent.id, session);
+				let ref: string | undefined;
 				if (!folder && !untrusted) {
 					const candidate = q.get("folder");
-					if (candidate) folder = this.manager.previewFolder(agent.id, session, candidate);
+					if (candidate) {
+						folder = this.manager.previewFolder(agent.id, session, candidate);
+						const wantedRef = q.get("ref")?.trim();
+						if (folder && wantedRef) ref = wantedRef;
+					}
 				}
-				return await conversationSkills(cfg, agent, session, folder);
+				return await conversationSkills(cfg, agent, session, folder, ref);
 			}
 			return (await allSkillsWithExtensions(cfg)).map((s) => ({ ...s, instructions: skillBody(s.dir) }));
 		}

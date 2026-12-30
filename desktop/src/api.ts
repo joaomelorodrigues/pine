@@ -2011,9 +2011,10 @@ export const api = {
 	removeExtension: (source: string, agent?: string) => post<{ removed: boolean }>("/extensions/remove", { source, agent }),
 	updateExtension: (source: string, agent?: string, check?: boolean) => post<{ from: string | null; to: string | null; source: string | null; updated: boolean }>("/extensions/update", { source, agent, check }),
 	skills: (peer?: string) => get<Skill[]>(`${peerRoot(peer)}/skills`),
-	skillsFor: (agent: string, session: string, folder?: string) => {
+	skillsFor: (agent: string, session: string, folder?: string, ref?: string) => {
 		const q = new URLSearchParams({ agent, session });
 		if (folder) q.set("folder", folder);
+		if (ref) q.set("ref", ref);
 		return get<Skill[]>(`/skills?${q.toString()}`);
 	},
 	addSkill: (body: { name: string; description: string; instructions: string; agent?: string }) => post<{ name: string; dir: string; replaced: boolean }>("/skills", body),
