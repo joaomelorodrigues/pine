@@ -46,7 +46,7 @@ import { type Brand, cleanBrand, keepBrand, keptBrand } from "./brand.ts";
 import { inOrder, placed } from "./order.ts";
 import { conversationKey, type Entry, isEphemeral } from "./entries.ts";
 import { singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
-import { composeQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
+import { composeQuestionReply, isOwnerQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
 import { type NavEntry, NavHistory, type NavHistoryItem } from "./nav-history.ts";
 import { agentName, namesFrom } from "./agent-names.ts";
 
@@ -604,6 +604,10 @@ export class Tab extends Model {
 	roots = new Set<number>();
 	/** Non-steered top-level owner reply tasks, matching daemon `ANSWERED_BY_MESSAGE`. */
 	ownerTurns = new Set<number>();
+	/** Steered owner reply tasks (`isOwnerQuestionReply`), by steered task id, with target turn and timestamp. */
+	steeredOwnerReplies = new Map<number, { into: number; at: number }>();
+	/** Questions answered or cancelled one by one (Attention, API), by turn task id -> `at` indices. */
+	settledQuestions = new Map<number, Set<number>>();
 	running = new Set<number>();
 	/** Running ambient room turns whose Working indicator stays hidden until they actually stream text or call a tool. */
 	silentRunning = new Set<number>();
@@ -972,7 +976,7 @@ export class Tab extends Model {
 
 	clear(): void {
 		this.items = [];
-		for (const live of [this.roots, this.ownerTurns, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals, this.designTouchesByTask, this.memoryUpdatesByTask]) live.clear();
+		for (const live of [this.roots, this.ownerTurns, this.steeredOwnerReplies, this.settledQuestions, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals, this.designTouchesByTask, this.memoryUpdatesByTask]) live.clear();
 		this.awaiting = [];
 		this.work = this.said = this.lastThought = this.steps = this.folded = this.questionDraft = this.suggestedReply = undefined;
 		this.thinking = false;
@@ -7079,6 +7083,7 @@ export class Store extends Model {
 		// What is still at work goes on live from here (marked first so `past` knows which steered messages are still unread).
 		for (const t of history) {
 			tab.roots.add(t.id);
+			this.trackOwnerTurn(tab, t);
 			if (t.status === "running") tab.running.add(t.id);
 			if (t.status !== "running" && t.status !== "pending") done.add(t.id);
 		}
@@ -7135,7 +7140,10 @@ export class Store extends Model {
 						tab.items.push(item);
 					}
 				} else if (item.t === "user" && !item.from && !item.steer && (item.task === undefined || !told.has(item.task)) && tab.awaiting.some((x) => ownMessage(said(item), x))) {
-					if (item.task !== undefined) tab.roots.add(item.task);
+					if (item.task !== undefined) {
+						tab.roots.add(item.task);
+						if (!item.roomOnly) tab.ownerTurns.add(item.task);
+					}
 					tab.items.push(item);
 				}
 			}
@@ -7198,6 +7206,7 @@ export class Store extends Model {
 		if (opts.markLoaded) tab.loaded = true;
 		this.rehome(tab);
 		tab.touch();
+		void this.recallSettled(tab);
 	}
 
 	/** Reads what waits in `toRead` one conversation at a time, so that it never crowds out what the owner looks at. One that is brought to the front is read at once (`activate`). */
@@ -7270,6 +7279,7 @@ export class Store extends Model {
 					if (t.status !== "running" && t.status !== "pending") sync.done.add(t.id);
 					if (tab.roots.has(t.id)) continue;
 					tab.roots.add(t.id);
+					this.trackOwnerTurn(tab, t);
 					fresh.push(t);
 				}
 				if (fresh.length) {
@@ -7350,9 +7360,40 @@ export class Store extends Model {
 		if (changed) this.dirty.add(this);
 	}
 
+	/** Record a history task in `tab.ownerTurns` / `tab.steeredOwnerReplies` when it counts as an owner reply (`ANSWERED_BY_MESSAGE`). */
+	private trackOwnerTurn(tab: Tab, t: Task): void {
+		if (!isOwnerQuestionReply(t)) return;
+		if (t.meta?.steered === undefined) tab.ownerTurns.add(t.id);
+		else tab.steeredOwnerReplies.set(t.id, { into: t.meta.steered, at: t.created });
+	}
+
+	/** One question of a turn was answered or cancelled by itself: the turn's others stay open. */
+	private settleQuestion(tab: Tab, task: number, at: number): void {
+		let set = tab.settledQuestions.get(task);
+		if (!set) tab.settledQuestions.set(task, (set = new Set()));
+		set.add(at);
+		this.openQCache.delete(tab);
+		this.reconcileDock(tab);
+		this.dirty.add(tab).add(this);
+	}
+
+	/** The history does not say which questions were settled one by one: the daemon does, when the tab shows one as open. */
+	private async recallSettled(tab: Tab): Promise<void> {
+		// `tab.v` may not say yet that the tab was filled again.
+		this.openQCache.delete(tab);
+		if (tab.kind !== "chat" || !this.openQuestions(tab)) return;
+		const kept = await api.questions("all").catch(() => []);
+		if (!this.tabs.includes(tab)) return;
+		for (const q of kept) if (q.state !== "open" && q.by !== "message" && q.agent === tab.agent && q.session === tab.session) this.settleQuestion(tab, q.task, q.at);
+		for (const m of this.dirty) m.touch();
+		this.dirty.clear();
+	}
+
 	/** Remove a withdrawn message and its media. Returns whether the tab changed. */
 	private dropWaiting(tab: Tab, task: number): boolean {
 		const had = tab.roots.delete(task);
+		tab.ownerTurns.delete(task);
+		tab.steeredOwnerReplies.delete(task);
 		this.clearQueued(task);
 		const item = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && (x.steer?.task === task || x.task === task));
 		if (!item) return had;
@@ -9564,6 +9605,7 @@ export class Store extends Model {
 					const aside = this.openChoice(tab) ? undefined : this.hiddenChoice(tab);
 					if (aside) void this.decide(aside.req.id, false, false, undefined, true);
 					if (steered === undefined) {
+						tab.ownerTurns.add(task);
 						mine.task = task;
 						mine.v++;
 						// Queued: it goes on waiting, now as its task, until that starts.
@@ -9571,6 +9613,7 @@ export class Store extends Model {
 					} else if (mine.task === undefined) {
 						// When it came, until the daemon's event says it on its own clock.
 						mine.steer ??= { task, into: steered, at: Date.now() };
+						tab.steeredOwnerReplies.set(task, { into: steered, at: mine.steer.at ?? Date.now() });
 						mine.v++;
 						tab.awaiting = tab.awaiting.filter((p) => p !== text);
 						// Steered: stays below the running work until read (or until that work ends without reading it).
@@ -9705,8 +9748,12 @@ export class Store extends Model {
 		if (!r) return;
 		tab.clear();
 		const history = (await api.history(tab.agent, tab.session).catch(() => [] as Task[])).filter((t) => isConversationTurn(t)).reverse();
-		for (const t of history) tab.roots.add(t.id);
+		for (const t of history) {
+			tab.roots.add(t.id);
+			this.trackOwnerTurn(tab, t);
+		}
 		this.pastHistory(tab, history);
+		await this.recallSettled(tab);
 		const said = undoLines(r, redo);
 		// A redo puts the conversation back as it was, which says it by itself: only what it could not do is said
 		// (a warning). An undo says that it went back, with the way forward again beside it.
@@ -10143,6 +10190,7 @@ export class Store extends Model {
 	private firstRound(tab: Tab, mine: Of<"user">, task?: number): void {
 		if (task === undefined) return;
 		tab.roots.add(task);
+		tab.ownerTurns.add(task);
 		mine.task = task;
 		mine.v++;
 		this.sentAs(tab, mine, task);
@@ -10496,47 +10544,46 @@ export class Store extends Model {
 	}
 
 	private computeOpenQuestions(tab: Tab): Of<"questions"> | undefined {
-		let at = -1;
-		for (let i = tab.items.length - 1; i >= 0; i--) {
-			if (tab.items[i].t === "questions") {
-				at = i;
-				break;
-			}
-		}
-		if (at < 0) return undefined;
-		const item = tab.items[at] as Of<"questions">;
-		// The latest turn: a message steered into running work is no turn of its own.
-		let steered: Set<number> | undefined;
-		let told = -Infinity;
-		for (let i = 0; i < tab.items.length; i++) {
-			const it = tab.items[i];
-			if (it.t !== "user") continue;
-			if (it.steer) {
-				(steered ??= new Set()).add(it.steer.task);
-				if (it.steer.into === item.task) {
-					const t = it.steer.at ?? (i > at ? Infinity : -Infinity);
-					if (t > told) told = t;
-				} else if (i > at) {
-					return undefined;
+		for (let at = tab.items.length - 1; at >= 0; at--) {
+			if (tab.items[at].t !== "questions") continue;
+			const item = tab.items[at] as Of<"questions">;
+			// Only a subsequent owner reply turn (`ANSWERED_BY_MESSAGE`) closes earlier questions;
+			// `notify` turns (goal rounds, background completions) and non-reply events leave them open.
+			let answeredByLaterTurn = false;
+			for (const id of tab.ownerTurns) {
+				if (id > item.task) {
+					answeredByLaterTurn = true;
+					break;
 				}
-			} else if (i > at) {
-				// A message after them that is not steered into the turn answers them all: one on its way too (not a task yet).
-				return undefined;
 			}
+			if (answeredByLaterTurn) return undefined;
+			// An optimistic owner message typed here that does not have a task id yet closes them immediately.
+			// A peer chat holds the owner's turns alone, each begun by a message of theirs: any after them closes them.
+			for (let i = at + 1; i < tab.items.length; i++) {
+				const it = tab.items[i];
+				if (it.t === "user" && !it.roomOnly && (tab.kind === "peer-chat" || (!it.from && !it.steer && it.task === undefined))) return undefined;
+			}
+			// Steered owner replies into this turn close questions asked at or before them;
+			// a steered owner reply into a later turn closes them all.
+			let told = -Infinity;
+			for (const [steerTask, info] of tab.steeredOwnerReplies) {
+				if (steerTask <= item.task) continue;
+				if (info.into !== item.task) return undefined;
+				if (info.at > told) told = info.at;
+			}
+			const settled = tab.settledQuestions.get(item.task);
+			const open: AskedQuestion[] = [];
+			let definedCount = 0;
+			for (let idx = 0; idx < item.asked.length; idx++) {
+				const q = item.asked[idx];
+				if (!q) continue;
+				definedCount++;
+				if (settled?.has(idx)) continue;
+				if ((q.when ?? 0) > told) open.push(q);
+			}
+			if (open.length) return open.length === definedCount ? item : { ...item, asked: open };
 		}
-		let latestRoot = -Infinity;
-		for (const id of tab.roots) if (!steered?.has(id) && id > latestRoot) latestRoot = id;
-		// A peer chat holds the owner's turns alone, each begun by a message of theirs: the check above has settled it.
-		if (tab.kind !== "peer-chat" && item.task !== latestRoot) return undefined;
-		const open: AskedQuestion[] = [];
-		let definedCount = 0;
-		for (const q of item.asked) {
-			if (!q) continue;
-			definedCount++;
-			if ((q.when ?? 0) > told) open.push(q);
-		}
-		if (!open.length) return undefined;
-		return open.length === definedCount ? item : { ...item, asked: open };
+		return undefined;
 	}
 
 	/** Whether a new conversation in a git repository starts in a worktree by default (Settings > General). */
@@ -11967,6 +12014,10 @@ export class Store extends Model {
 				}
 				this.dirty.add(this);
 			}
+			if (typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number" && typeof p.at === "number") {
+				const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
+				if (tab) this.settleQuestion(tab, p.task, p.at);
+			}
 			return;
 		}
 		if (e.source === "timer") return void this.tellLateSchedule(e);
@@ -12720,6 +12771,7 @@ export class Store extends Model {
 			if (tab.said) tab.said = undefined;
 			// When it came, on the daemon's clock as a question's `when` is: what the turn asked before it, it answers.
 			const at = Number(e.ts) || Date.now();
+			if (isOwnerQuestionReply(p)) tab.steeredOwnerReplies.set(Number(p.by), { into: Number(p.task), at });
 			if (tab.roots.has(p.by)) {
 				// Ours, whose request came back first: it had only the page's clock until now.
 				const it = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && x.steer?.task === Number(p.by));
@@ -12809,6 +12861,7 @@ export class Store extends Model {
 						own.items.find((it): it is Of<"user"> => it.t === "user" && Boolean(it.waits) && Boolean(it.steer) && !it.steer?.read && ownMessage(p.prompt, said(it)));
 					if (mine) {
 						const oldId = mine.steer?.task;
+						if (oldId !== undefined) own.steeredOwnerReplies.delete(oldId);
 						mine.steer = undefined;
 						mine.task = Number(p.task);
 						if (mine.images?.length && oldId !== undefined) {
@@ -12837,6 +12890,7 @@ export class Store extends Model {
 					}
 				}
 				own.roots.add(p.task);
+				if (isOwnerQuestionReply(p)) own.ownerTurns.add(p.task);
 				own.running.add(p.task);
 				if (own.unread) own.unread = false;
 				if (own.running.size === 1) {
