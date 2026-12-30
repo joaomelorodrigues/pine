@@ -69,6 +69,12 @@ const SAMPLE_CARDS: SessionCardData[] = [
 		subagents: 0,
 		segments: ["done", "done", "done", "done", "active", "empty"],
 		badge: { label: "Chrome", tone: "info" },
+		surfaces: [
+			{ kind: "share", label: "Live share (2)", active: true, count: 2 },
+			{ kind: "browser", label: "Browser (Chrome)", active: true },
+			{ kind: "design", label: "Design workspace" },
+			{ kind: "worktree", label: "Worktree · pine/saved-views" },
+		],
 		preview: {
 			kind: "browser",
 			url: "http://localhost:5173/views",
@@ -98,6 +104,10 @@ const SAMPLE_CARDS: SessionCardData[] = [
 		outside: false,
 		subagents: 0,
 		segments: ["done", "done", "done", "active", "empty", "empty"],
+		surfaces: [
+			{ kind: "terminal", label: "Terminal · 1 running", active: true, count: 1 },
+			{ kind: "worktree", label: "Worktree · pine/import-csv" },
+		],
 		preview: {
 			kind: "diff",
 			file: "import/parse.ts",

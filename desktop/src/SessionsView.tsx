@@ -2,7 +2,7 @@
 // previews (browser, app control, Design frames, code diffs, terminal/test output, chat excerpts),
 // plain-language status, elapsed timers, and segmented completion bars. Rendered directly inside
 // Pine's View panel so third-party custom view scripts stay strictly sandboxed and content-free.
-import { AppWindowIcon, ArrowUpRightIcon, GlobeIcon, LayoutGridIcon, MessageSquareTextIcon } from "lucide-react";
+import { AppWindowIcon, ArrowUpRightIcon, CheckIcon, FrameIcon, GitBranchIcon, GlobeIcon, LayersIcon, LayoutGridIcon, LayoutTemplateIcon, MessageSquareTextIcon, RadioIcon, ShieldAlertIcon, TerminalIcon, XIcon } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { DesignFrameThumbnail } from "@/components/design-chip";
@@ -25,6 +25,7 @@ import {
 	type SessionPreview,
 	type SessionSegmentTone,
 	type SessionSnapshot,
+	type SessionSurface,
 	type SessionsStats,
 } from "./sessions-view.ts";
 import type { World } from "./view-world.ts";
@@ -178,13 +179,64 @@ function TerminalStage({ preview, hasBadge }: { preview: Extract<SessionPreview,
 	);
 }
 
+function ActivityStage({ preview }: { preview: Extract<SessionPreview, { kind: "activity" }> }) {
+	return (
+		<div className="flex size-full flex-col justify-center gap-1 overflow-hidden bg-muted/70 px-2.5 py-2 font-mono text-[9.5px] leading-snug">
+			{preview.items.map((item, i) => (
+				<div key={i} className="flex min-w-0 items-center gap-1.5">
+					{item.status === "run" ? (
+						<span aria-hidden className="size-1.5 shrink-0 rounded-full bg-info motion-safe:animate-pulse" />
+					) : item.status === "fail" ? (
+						<XIcon className="size-2.5 shrink-0 text-destructive" />
+					) : (
+						<CheckIcon className="size-2.5 shrink-0 text-add" />
+					)}
+					<span className={cn("shrink-0", item.status === "run" ? "font-medium text-info" : item.status === "fail" ? "text-destructive" : "text-foreground")}>
+						{item.tool}
+					</span>
+					{item.subject ? <span className="min-w-0 flex-1 truncate text-faint">{item.subject}</span> : null}
+				</div>
+			))}
+		</div>
+	);
+}
+
 function ChatStage({ preview }: { preview: Extract<SessionPreview, { kind: "chat" }> }) {
 	return (
 		<div className="flex size-full flex-col justify-between gap-1.5 overflow-hidden bg-muted/65 px-2.5 py-2">
-			<p className="line-clamp-4 text-[10.5px] leading-snug text-muted-foreground">{preview.text}</p>
-			{preview.footer ? <span className="truncate font-mono text-[9px] text-faint">{preview.footer}</span> : null}
+			<p className={cn("line-clamp-4 text-[10.5px] leading-snug", preview.live ? "text-foreground" : "text-muted-foreground")}>{preview.text}</p>
+			{preview.footer ? (
+				<span className={cn("truncate font-mono text-[9px]", preview.live ? "text-info" : "text-faint")}>{preview.footer}</span>
+			) : null}
 		</div>
 	);
+}
+
+function SurfaceIcon({ s }: { s: SessionSurface }) {
+	const c = cn(
+		"size-3 shrink-0",
+		s.kind === "outside" ? "text-warn-ink" : s.active ? "text-info" : "text-faint",
+	);
+	switch (s.kind) {
+		case "share":
+			return <RadioIcon className={c} />;
+		case "browser":
+			return <GlobeIcon className={c} />;
+		case "terminal":
+			return <TerminalIcon className={c} />;
+		case "design":
+			return <LayoutTemplateIcon className={c} />;
+		case "canvas":
+			return <FrameIcon className={c} />;
+		case "computer":
+			return <AppWindowIcon className={c} />;
+		case "worktree":
+			return <GitBranchIcon className={c} />;
+		case "swarm":
+			return <LayersIcon className={c} />;
+		case "outside":
+			return <ShieldAlertIcon className={c} />;
+	}
 }
 
 // ---- Card & Grid ------------------------------------------------------------------------------
@@ -275,6 +327,8 @@ const SessionCard = memo(function SessionCard({
 					<DiffStage preview={card.preview} />
 				) : card.preview.kind === "terminal" ? (
 					<TerminalStage preview={card.preview} hasBadge={Boolean(showBadge)} />
+				) : card.preview.kind === "activity" ? (
+					<ActivityStage preview={card.preview} />
 				) : (
 					<ChatStage preview={card.preview} />
 				)}
@@ -346,7 +400,26 @@ const SessionCard = memo(function SessionCard({
 					<span className={cn("min-w-0 truncate", STATUS_TONE_CLASS[card.statusTone])} title={card.statusText}>
 						{card.statusText}
 					</span>
-					{elapsed !== undefined ? <span className="shrink-0 text-[11px] text-faint tabular-nums">{formatElapsed(elapsed)}</span> : null}
+					<div className="flex shrink-0 items-center gap-1.5">
+						{card.surfaces?.length ? (
+							<span className="inline-flex items-center gap-1" aria-label={card.surfaces.map((s) => s.label).join(", ")}>
+								{card.surfaces.slice(0, 5).map((sf) => (
+									<HoverTooltip key={sf.kind}>
+										<TooltipTrigger
+											render={
+												<span className="inline-flex items-center gap-0.5">
+													<SurfaceIcon s={sf} />
+													{sf.count ? <span className="text-[9.5px] text-info tabular-nums">{sf.count}</span> : null}
+												</span>
+											}
+										/>
+										<TooltipContent side="top">{sf.label}</TooltipContent>
+									</HoverTooltip>
+								))}
+							</span>
+						) : null}
+						{elapsed !== undefined ? <span className="text-[11px] text-faint tabular-nums">{formatElapsed(elapsed)}</span> : null}
+					</div>
 				</div>
 			</div>
 
@@ -688,6 +761,8 @@ export function SessionsView({
 			goalsByKey,
 			swarmsByKey,
 			snapshots: mergedSnapshots,
+			liveShareCountOf: (a, sess) => s.sessionLiveCount(a, sess),
+			backgroundCountOf: (a, sess) => s.backgrounds.get(`${a}:${sess}`)?.length ?? 0,
 		});
 	}, [world, worldVersion, now, s.agents, s.conversations, s.tabs, colorOf, todosByKey, goalsByKey, swarmsByKey, snapshots, PREVIEWS.v]);
 

@@ -24,13 +24,27 @@ export interface TerminalPreviewLine {
 	text: string;
 }
 
+export interface ActivityPreviewItem {
+	tool: string;
+	subject?: string;
+	status: "run" | "ok" | "fail";
+}
+
+export interface SessionSurface {
+	kind: "share" | "browser" | "terminal" | "design" | "canvas" | "computer" | "worktree" | "swarm" | "outside";
+	label: string;
+	active?: boolean;
+	count?: number;
+}
+
 export type SessionPreview =
 	| { kind: "browser"; url?: string; title?: string; own?: boolean; hasFrame?: boolean; hostLabel?: string }
 	| { kind: "computer"; app: string; window?: string; hasFrame?: boolean; pointer?: { x: number; y: number } }
 	| { kind: "design"; workspace: string; scope?: DesignScope; file?: string; title: string; frameKind?: "html" | "image"; version?: number }
 	| { kind: "diff"; file: string; added: number; removed: number; lines: DiffPreviewLine[] }
 	| { kind: "terminal"; command: string; lines: TerminalPreviewLine[]; failed?: boolean; testSummary?: string }
-	| { kind: "chat"; text: string; footer?: string };
+	| { kind: "activity"; items: ActivityPreviewItem[] }
+	| { kind: "chat"; text: string; footer?: string; live?: boolean };
 
 export interface SessionCardData {
 	key: string;
@@ -65,6 +79,8 @@ export interface SessionCardData {
 	segments: SessionSegmentTone[];
 	badge?: { label: string; tone?: SessionStatusTone };
 	preview: SessionPreview;
+	/** Active or attached surfaces in this session (live share, browser, terminal, design, canvas, worktree, ...). */
+	surfaces?: SessionSurface[];
 	steps?: readonly Todo[];
 	lastTool?: { name: string; subject?: string };
 	ask?: { id: string; summary: string };
@@ -101,6 +117,7 @@ const COMPUTER_TOOL = /(^|__|_)app_|^computer$/;
 const EDIT_TOOL = /^(edit|write|mcp_pine_edit|mcp_pine_write)$/;
 const BASH_TOOL = /^(bash|mcp_pine_bash)$/;
 const DESIGN_TOOL = /^(design|mcp_pine_design)$/;
+const CANVAS_TOOL = /(^|__|_)canvas(_|$)/;
 const MAX_SEGMENTS = 8;
 
 /** Crisp tabular elapsed formatting: `0:04`, `4:15`, `1h 12m`. */
@@ -310,94 +327,126 @@ function isFrameTouch(t: DesignTouch): boolean {
 	return (t.kind === "created" || t.kind === "updated") && Boolean(t.workspace && t.file) && (t.frameKind === "html" || t.frameKind === "image" || /\.html?$/i.test(t.file ?? ""));
 }
 
+function cleanToolName(name: string): string {
+	return name.replace(/^mcp_pine_/, "").replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "");
+}
+
 /**
- * Picks the richest preview for a session from open-tab live state, fetched snapshot, and world job.
- * Priority: live Browser -> Computer-Use -> Design frame -> Code Diff -> Terminal/Shell -> Chat excerpt.
+ * Picks the live preview for a session strictly by recency within the CURRENT / LATEST turn
+ * (never letting an old Design or Browser artifact from an earlier turn hijack active coding/chat).
+ * Also collects every active/attached surface indicator (`surfaces`) so you still see at a glance
+ * whether the session has browser, terminal/programs, design, canvas, live share, or worktree in use.
  */
 function resolvePreview(opts: {
 	job?: Job;
+	running: boolean;
 	tab?: Tab;
 	snapshot?: SessionSnapshot;
 	fallbackText: string;
 	conv?: Conversation;
-}): { preview: SessionPreview; badge?: SessionCardData["badge"]; statusHint?: string; wantsBrowser: boolean; wantsComputer: boolean } {
-	const { job, tab, snapshot, fallbackText, conv } = opts;
+	liveShareCount: number;
+	programCount: number;
+	subagents: number;
+	swarmActive: boolean;
+	outside: boolean;
+}): {
+	preview: SessionPreview;
+	badge?: SessionCardData["badge"];
+	statusHint?: string;
+	surfaces: SessionSurface[];
+	wantsBrowser: boolean;
+	wantsComputer: boolean;
+} {
+	const { job, running, tab, snapshot, fallbackText, conv, liveShareCount, programCount, subagents, swarmActive, outside } = opts;
 
-	// Inspect tool history from the live tab (synchronous!) or fetched transcript entries.
+	// Live parts from the CURRENT turn (for open tabs) or entries from the LATEST task (for fetched snapshots).
 	const liveParts = tab?.work?.parts ?? [];
 	const entries = snapshot?.entries ?? [];
-	const currentTool = job?.tool ?? "";
+	const currentTool = running ? (job?.tool ?? "") : "";
 	const lastCalls = job?.calls ?? [];
 
-	const usedBrowser =
-		Boolean(snapshot?.browser?.open) ||
-		BROWSER_TOOL.test(currentTool) ||
-		lastCalls.some((c) => BROWSER_TOOL.test(c.tool)) ||
-		liveParts.some((p) => p.p === "tool" && BROWSER_TOOL.test(p.tool)) ||
-		entries.some((e) => e.kind === "tool" && BROWSER_TOOL.test(e.tool ?? ""));
-
-	const usedComputer =
-		Boolean(tab?.computerUse || tab?.computerPreviewApp || snapshot?.computer?.active || snapshot?.computer?.hasFrame) ||
-		COMPUTER_TOOL.test(currentTool) ||
-		lastCalls.some((c) => COMPUTER_TOOL.test(c.tool)) ||
-		liveParts.some((p) => p.p === "tool" && COMPUTER_TOOL.test(p.tool)) ||
-		entries.some((e) => e.kind === "tool" && COMPUTER_TOOL.test(e.tool ?? ""));
-
-	// Latest design touch (from open tab or snapshot).
-	const touches: DesignTouch[] = [];
-	if (tab) {
-		for (const list of tab.designTouchesByTask.values()) touches.push(...list);
-		for (let i = tab.items.length - 1; i >= 0 && !touches.length; i--) {
-			const it = tab.items[i];
-			if (it.t === "answer" && it.designTouches?.length) touches.push(...it.designTouches);
-		}
-	}
-	if (!touches.length && snapshot?.designTouches?.length) touches.push(...snapshot.designTouches);
-	const latestDesign = [...touches].filter(isFrameTouch).sort((a, b) => b.at - a.at)[0];
-
-	// Latest diff (from open tab parts or transcript entries).
-	let latestDiff: { diff: ToolEditDiff; file?: string } | undefined;
-	for (let i = liveParts.length - 1; i >= 0; i--) {
-		const p = liveParts[i];
-		if (p.p === "tool" && p.diff) {
-			latestDiff = { diff: p.diff, file: p.subject };
-			break;
-		}
-	}
-	if (!latestDiff) {
-		for (let i = entries.length - 1; i >= 0; i--) {
-			const e = entries[i];
-			if (e.kind === "tool" && e.diff) {
-				latestDiff = { diff: e.diff, file: e.subject };
-				break;
+	const currentTurnTools: Array<{ tool: string; subject?: string; status: "run" | "ok" | "fail"; diff?: ToolEditDiff; output?: string }> = [];
+	if (liveParts.length > 0) {
+		for (const p of liveParts) {
+			if (p.p === "tool") {
+				currentTurnTools.push({
+					tool: p.tool,
+					subject: p.subject,
+					status: p.status,
+					diff: p.diff,
+					output: p.output ?? p.preview,
+				});
 			}
 		}
-	}
-
-	// Latest bash / shell tool call (from open tab parts or transcript entries).
-	let latestShell: { command: string; output?: string; failed: boolean } | undefined;
-	for (let i = liveParts.length - 1; i >= 0; i--) {
-		const p = liveParts[i];
-		if (p.p === "tool" && BASH_TOOL.test(p.tool)) {
-			latestShell = { command: p.subject || "bash", output: p.output ?? p.preview, failed: p.status === "fail" };
-			break;
-		}
-	}
-	if (!latestShell) {
-		for (let i = entries.length - 1; i >= 0; i--) {
-			const e = entries[i];
-			if (e.kind === "tool" && BASH_TOOL.test(e.tool ?? "")) {
-				latestShell = { command: e.subject || "bash", output: e.result, failed: e.ok === false };
-				break;
+	} else if (entries.length > 0) {
+		for (const e of entries) {
+			if (e.kind === "tool" && e.tool) {
+				currentTurnTools.push({
+					tool: e.tool,
+					subject: e.subject,
+					status: e.ok === false ? "fail" : "ok",
+					diff: e.diff,
+					output: e.result,
+				});
 			}
 		}
+	} else if (lastCalls.length > 0) {
+		lastCalls.forEach((c, idx) => {
+			const isLatest = idx === lastCalls.length - 1;
+			currentTurnTools.push({
+				tool: c.tool,
+				subject: isLatest && running ? job?.subject : undefined,
+				status: c.ms === undefined && isLatest && running ? "run" : c.ok === false ? "fail" : "ok",
+			});
+		});
 	}
-	if (!latestShell && BASH_TOOL.test(currentTool) && job?.subject) {
-		latestShell = { command: job.subject, failed: false };
+	if (running && currentTool && !currentTurnTools.some((t) => t.status === "run" && t.tool === currentTool)) {
+		currentTurnTools.push({ tool: currentTool, subject: job?.subject, status: "run" });
 	}
 
-	// 1. Active Browser tool or open browser page with a frame.
-	if (BROWSER_TOOL.test(currentTool) || snapshot?.browser?.open) {
+	const usedBrowserThisTurn = BROWSER_TOOL.test(currentTool) || currentTurnTools.some((t) => BROWSER_TOOL.test(t.tool));
+	const usedComputerThisTurn = COMPUTER_TOOL.test(currentTool) || Boolean(tab?.computerUse) || currentTurnTools.some((t) => COMPUTER_TOOL.test(t.tool));
+	const usedBashThisTurn = BASH_TOOL.test(currentTool) || currentTurnTools.some((t) => BASH_TOOL.test(t.tool));
+	const usedCanvasThisTurn = CANVAS_TOOL.test(currentTool) || currentTurnTools.some((t) => CANVAS_TOOL.test(t.tool));
+
+	// Design touches scoped strictly to the CURRENT / LATEST task (never older turns).
+	const currentTaskTouches: DesignTouch[] = [];
+	if (tab && job?.id !== undefined) {
+		const list = tab.designTouchesByTask.get(job.id);
+		if (list?.length) currentTaskTouches.push(...list);
+	}
+	if (!currentTaskTouches.length && snapshot?.designTouches?.length) {
+		currentTaskTouches.push(...snapshot.designTouches);
+	}
+	const currentTurnDesign = [...currentTaskTouches].filter(isFrameTouch).sort((a, b) => b.at - a.at)[0];
+
+	// Session-wide presence flags (for the compact `surfaces` icon strip — never hijacking the stage).
+	const hasAnyDesign = Boolean(
+		currentTurnDesign ||
+			tab?.design?.open ||
+			tab?.design?.workspace ||
+			(tab && tab.designTouchesByTask.size > 0) ||
+			(tab && tab.items.some((it) => it.t === "answer" && Boolean(it.designTouches?.length))),
+	);
+	const hasAnyCanvas = Boolean(usedCanvasThisTurn || (tab?.canvas?.items?.length ?? 0) > 0);
+	const hasAnyBrowser = Boolean(usedBrowserThisTurn || snapshot?.browser?.open);
+	const hasAnyComputer = Boolean(usedComputerThisTurn || tab?.computerPreviewApp || snapshot?.computer?.active || snapshot?.computer?.hasFrame);
+
+	const surfaces: SessionSurface[] = [];
+	if (liveShareCount > 0) surfaces.push({ kind: "share", label: `Live share (${liveShareCount})`, active: true, count: liveShareCount });
+	if (hasAnyBrowser) surfaces.push({ kind: "browser", label: snapshot?.browser?.own ? "Browser (Chrome)" : "Browser", active: BROWSER_TOOL.test(currentTool) || Boolean(snapshot?.browser?.open) });
+	if (programCount > 0 || usedBashThisTurn) surfaces.push({ kind: "terminal", label: programCount > 0 ? `Terminal · ${programCount} running` : "Terminal", active: BASH_TOOL.test(currentTool) || programCount > 0, count: programCount > 0 ? programCount : undefined });
+	if (hasAnyDesign) surfaces.push({ kind: "design", label: "Design workspace", active: DESIGN_TOOL.test(currentTool) || Boolean(currentTurnDesign) });
+	if (hasAnyCanvas) surfaces.push({ kind: "canvas", label: "Canvas", active: CANVAS_TOOL.test(currentTool) || Boolean((tab?.canvas?.items?.length ?? 0) > 0) });
+	if (hasAnyComputer) surfaces.push({ kind: "computer", label: `App control${tab?.computerUse?.app ? ` (${tab.computerUse.app})` : ""}`, active: COMPUTER_TOOL.test(currentTool) || Boolean(tab?.computerUse || snapshot?.computer?.active) });
+	if (conv?.worktree?.branch) surfaces.push({ kind: "worktree", label: `Worktree · ${conv.worktree.branch}` });
+	if (swarmActive || subagents > 0) surfaces.push({ kind: "swarm", label: subagents > 0 ? `${subagents} ${subagents === 1 ? "sub-agent" : "sub-agents"}` : "Swarm active", active: true, count: subagents > 0 ? subagents : undefined });
+	if (outside) surfaces.push({ kind: "outside", label: "Read outside content", active: true });
+
+	const wantsBrowser = usedBrowserThisTurn;
+	const wantsComputer = usedComputerThisTurn;
+
+	const makeBrowser = (): { preview: SessionPreview; badge: SessionCardData["badge"]; statusHint: string } => {
 		const cur = snapshot?.browser?.tabs?.[snapshot.browser.current] ?? snapshot?.browser?.tabs?.[0];
 		const url = cur?.url ?? snapshot?.browser?.visited?.[0] ?? (BROWSER_TOOL.test(currentTool) ? job?.subject : undefined);
 		const own = Boolean(snapshot?.browser?.own);
@@ -406,13 +455,10 @@ function resolvePreview(opts: {
 			preview: { kind: "browser", url, title: cur?.title, own, hasFrame: Boolean(snapshot?.browser?.open && !own), hostLabel },
 			badge: { label: own ? "Chrome" : "Browser", tone: "info" },
 			statusHint: own ? "Trying it in Chrome" : hostLabel ? `Browsing ${hostLabel}` : "Trying it in browser",
-			wantsBrowser: true,
-			wantsComputer: usedComputer,
 		};
-	}
+	};
 
-	// 2. Active or recent Computer-use frame.
-	if (COMPUTER_TOOL.test(currentTool) || tab?.computerUse || snapshot?.computer?.active || snapshot?.computer?.hasFrame) {
+	const makeComputer = (): { preview: SessionPreview; badge: SessionCardData["badge"]; statusHint: string } => {
 		const app = snapshot?.computer?.app || tab?.computerUse?.app || tab?.computerPreviewApp || job?.subject || "App";
 		return {
 			preview: {
@@ -424,84 +470,155 @@ function resolvePreview(opts: {
 			},
 			badge: { label: "App", tone: "info" },
 			statusHint: snapshot?.computer?.activity?.label || `Working in ${app}`,
-			wantsBrowser: usedBrowser,
-			wantsComputer: true,
 		};
-	}
+	};
 
-	// 3. Design frame touched in this session.
-	if (latestDesign && latestDesign.workspace) {
-		const title = baseName(latestDesign.file ?? latestDesign.workspace).replace(/\.html?$/i, "") || latestDesign.workspace;
+	const makeDesign = (touch: DesignTouch): { preview: SessionPreview; badge: SessionCardData["badge"]; statusHint: string } => {
+		const title = baseName(touch.file ?? touch.workspace).replace(/\.html?$/i, "") || touch.workspace;
 		return {
 			preview: {
 				kind: "design",
-				workspace: latestDesign.workspace,
-				scope: latestDesign.scope,
-				file: latestDesign.file,
+				workspace: touch.workspace,
+				scope: touch.scope,
+				file: touch.file,
 				title,
-				frameKind: latestDesign.frameKind,
-				version: latestDesign.at,
+				frameKind: touch.frameKind,
+				version: touch.at,
 			},
 			badge: { label: "Design", tone: "info" },
 			statusHint: DESIGN_TOOL.test(currentTool) ? `Updating ${title}` : `Design · ${title}`,
-			wantsBrowser: usedBrowser,
-			wantsComputer: usedComputer,
 		};
-	}
+	};
 
-	// 4. Approval waiting on a command/tool: show it right in the terminal stage so the owner sees what is paused.
+	const makeActivity = (): SessionPreview | undefined => {
+		if (!currentTurnTools.length) return undefined;
+		return {
+			kind: "activity",
+			items: currentTurnTools.slice(-5).map((t) => ({
+				tool: cleanToolName(t.tool),
+				subject: t.subject ? short(oneLine(t.subject), 40) : undefined,
+				status: t.status,
+			})),
+		};
+	};
+
+	// 1. Approval waiting: always show the exact paused action immediately.
 	if (job?.ask) {
-		const lines: TerminalPreviewLine[] = [
-			{ tone: "warn", text: "Paused for your approval:" },
-			{ tone: "plain", text: short(job.ask.summary || job.ask.tool, 56) },
-		];
-		return {
-			preview: { kind: "terminal", command: job.ask.tool, lines },
-			badge: { label: "Approval", tone: "warn" },
-			wantsBrowser: usedBrowser,
-			wantsComputer: usedComputer,
-		};
-	}
-
-	// 5. Latest code diff (when editing/writing, or when diff is more recent than a failed shell).
-	if (latestDiff && (!latestShell?.failed || EDIT_TOOL.test(currentTool))) {
-		const diffPrev = parseDiffPreview(latestDiff.diff, latestDiff.file);
-		return {
-			preview: diffPrev,
-			statusHint: EDIT_TOOL.test(currentTool) && latestDiff.file ? `Editing ${baseName(latestDiff.file)}` : undefined,
-			wantsBrowser: usedBrowser,
-			wantsComputer: usedComputer,
-		};
-	}
-
-	// 6. Terminal / test runner output.
-	if (latestShell) {
-		const termPrev = parseTerminalPreview(latestShell.command, latestShell.output, latestShell.failed);
-		return {
-			preview: termPrev,
-			statusHint: termPrev.testSummary ?? (/\bgit\s+worktree\b/i.test(latestShell.command) ? "Getting ready" : undefined),
-			wantsBrowser: usedBrowser,
-			wantsComputer: usedComputer,
-		};
-	}
-
-	// 7. Edit/write tool in flight before its diff lands.
-	if (EDIT_TOOL.test(currentTool) && job?.subject) {
 		return {
 			preview: {
-				kind: "diff",
-				file: shortPath(job.subject),
-				added: 0,
-				removed: 0,
-				lines: [{ op: " ", text: "editing file…" }],
+				kind: "terminal",
+				command: job.ask.tool,
+				lines: [
+					{ tone: "warn", text: "Paused for your approval:" },
+					{ tone: "plain", text: short(job.ask.summary || job.ask.tool, 56) },
+				],
 			},
-			statusHint: `Editing ${baseName(job.subject)}`,
-			wantsBrowser: usedBrowser,
-			wantsComputer: usedComputer,
+			badge: { label: "Approval", tone: "warn" },
+			surfaces,
+			wantsBrowser,
+			wantsComputer,
 		};
 	}
 
-	// 8. Chat / text excerpt fallback.
+	// 2. Active tool IN FLIGHT right now: mirror the exact live surface being used.
+	if (running && currentTool) {
+		if (BROWSER_TOOL.test(currentTool)) return { ...makeBrowser(), surfaces, wantsBrowser: true, wantsComputer };
+		if (COMPUTER_TOOL.test(currentTool)) return { ...makeComputer(), surfaces, wantsBrowser, wantsComputer: true };
+		if (DESIGN_TOOL.test(currentTool) && currentTurnDesign) return { ...makeDesign(currentTurnDesign), surfaces, wantsBrowser, wantsComputer };
+		if (BASH_TOOL.test(currentTool)) {
+			const lastBash = [...currentTurnTools].reverse().find((t) => BASH_TOOL.test(t.tool));
+			const termPrev = parseTerminalPreview(lastBash?.subject || job?.subject || "bash", lastBash?.output, lastBash?.status === "fail");
+			return {
+				preview: termPrev,
+				statusHint: termPrev.testSummary ?? (/\bgit\s+worktree\b/i.test(termPrev.command) ? "Getting ready" : undefined),
+				surfaces,
+				wantsBrowser,
+				wantsComputer,
+			};
+		}
+		if (EDIT_TOOL.test(currentTool)) {
+			const lastDiff = [...currentTurnTools].reverse().find((t) => t.diff);
+			if (lastDiff?.diff) {
+				return {
+					preview: parseDiffPreview(lastDiff.diff, lastDiff.subject),
+					statusHint: lastDiff.subject ? `Editing ${baseName(lastDiff.subject)}` : "Editing",
+					surfaces,
+					wantsBrowser,
+					wantsComputer,
+				};
+			}
+			const file = job?.subject || "file";
+			return {
+				preview: { kind: "diff", file: shortPath(file), added: 0, removed: 0, lines: [{ op: " ", text: "editing file…" }] },
+				statusHint: `Editing ${baseName(file)}`,
+				surfaces,
+				wantsBrowser,
+				wantsComputer,
+			};
+		}
+		// Any other active tool (read, grep, find, web_search, etc.): show live tool stream of THIS turn!
+		const act = makeActivity();
+		if (act) return { preview: act, surfaces, wantsBrowser, wantsComputer };
+	}
+
+	// 3. Actively streaming a written reply right now: show the live text being written!
+	if (running && job?.doing === "writing") {
+		const liveAnswer = tab && job.id !== undefined ? tab.answers.get(job.id)?.text : undefined;
+		const streamingText = liveAnswer?.trim() ? stripMarkdown(liveAnswer) : undefined;
+		if (streamingText) {
+			return {
+				preview: { kind: "chat", text: short(oneLine(streamingText), 180), footer: "writing reply…", live: true },
+				surfaces,
+				wantsBrowser,
+				wantsComputer,
+			};
+		}
+	}
+
+	// 4. Walk THIS turn's tool history from NEWEST to OLDEST so the most recent real output wins.
+	for (let i = currentTurnTools.length - 1; i >= 0; i--) {
+		const t = currentTurnTools[i];
+		if (t.diff) {
+			return {
+				preview: parseDiffPreview(t.diff, t.subject),
+				surfaces,
+				wantsBrowser,
+				wantsComputer,
+			};
+		}
+		if (BASH_TOOL.test(t.tool)) {
+			const termPrev = parseTerminalPreview(t.subject || "bash", t.output, t.status === "fail");
+			return {
+				preview: termPrev,
+				statusHint: termPrev.testSummary,
+				surfaces,
+				wantsBrowser,
+				wantsComputer,
+			};
+		}
+		if (DESIGN_TOOL.test(t.tool) && currentTurnDesign) {
+			return { ...makeDesign(currentTurnDesign), surfaces, wantsBrowser, wantsComputer };
+		}
+		if (BROWSER_TOOL.test(t.tool) && snapshot?.browser?.open) {
+			return { ...makeBrowser(), surfaces, wantsBrowser: true, wantsComputer };
+		}
+		if (COMPUTER_TOOL.test(t.tool) && (tab?.computerUse || snapshot?.computer?.hasFrame)) {
+			return { ...makeComputer(), surfaces, wantsBrowser, wantsComputer: true };
+		}
+	}
+
+	// 5. If running and thinking after read/search tools, show the live tool stream of THIS turn.
+	if (running) {
+		const act = makeActivity();
+		if (act) return { preview: act, surfaces, wantsBrowser, wantsComputer };
+	}
+
+	// 6. Current-turn design touch (if the latest turn created/updated a frame without a subsequent tool).
+	if (currentTurnDesign) {
+		return { ...makeDesign(currentTurnDesign), surfaces, wantsBrowser, wantsComputer };
+	}
+
+	// 7. Chat / assistant reply excerpt fallback (latest text of the session).
 	let text = "";
 	if (tab) {
 		for (let i = tab.items.length - 1; i >= 0; i--) {
@@ -528,14 +645,15 @@ function resolvePreview(opts: {
 	if (!text) text = stripMarkdown(snapshot?.excerpt || fallbackText || "");
 
 	const footerParts = [
-		currentTool || lastCalls.at(-1)?.tool,
+		currentTool ? cleanToolName(currentTool) : lastCalls.at(-1)?.tool ? cleanToolName(lastCalls.at(-1)!.tool) : undefined,
 		conv?.worktree?.branch ? `branch ${conv.worktree.branch}` : conv?.folder ? baseName(conv.folder) : undefined,
 	].filter(Boolean);
 
 	return {
 		preview: { kind: "chat", text: short(oneLine(text) || "Ready for a message.", 180), footer: footerParts.join(" · ") || undefined },
-		wantsBrowser: usedBrowser,
-		wantsComputer: usedComputer,
+		surfaces,
+		wantsBrowser,
+		wantsComputer,
 	};
 }
 
@@ -594,6 +712,8 @@ export interface BuildSessionsInput {
 	goalsByKey: ReadonlyMap<string, GoalInfo>;
 	swarmsByKey: ReadonlyMap<string, SwarmInfo>;
 	snapshots: ReadonlyMap<string, SessionSnapshot>;
+	liveShareCountOf?: (agent: string, session: string) => number;
+	backgroundCountOf?: (agent: string, session: string) => number;
 	maxDone?: number;
 }
 
@@ -601,7 +721,7 @@ export interface BuildSessionsInput {
  * Builds the sorted list of session cards and header stats from live world state + conversations + snapshots.
  */
 export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCardData[]; stats: SessionsStats } {
-	const { world, now, agents, colorOf, conversations, titleOf, tabs, todosByKey, goalsByKey, swarmsByKey, snapshots, maxDone = 16 } = input;
+	const { world, now, agents, colorOf, conversations, titleOf, tabs, todosByKey, goalsByKey, swarmsByKey, snapshots, liveShareCountOf, backgroundCountOf, maxDone = 16 } = input;
 	const agentMap = new Map(agents.map((a) => [a.id, a]));
 	const tabMap = new Map<string, Tab>();
 	for (const t of tabs) if (t.kind === "chat") tabMap.set(`${t.agent}:${t.session}`, t);
@@ -707,12 +827,21 @@ export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCa
 					? short(job.label, 52)
 					: conv?.name || conv?.topic || (session === "main" ? `${agent} · main` : session);
 
-		const { preview, badge: previewBadge, statusHint, wantsBrowser, wantsComputer } = resolvePreview({
+		const liveShareCount = liveShareCountOf ? liveShareCountOf(agent, session) : 0;
+		const programCount = Math.max(tab?.programs.length ?? 0, backgroundCountOf ? backgroundCountOf(agent, session) : 0);
+
+		const { preview, badge: previewBadge, statusHint, surfaces, wantsBrowser, wantsComputer } = resolvePreview({
 			job,
+			running,
 			tab,
 			snapshot: snap,
 			fallbackText: job?.label ?? conv?.topic ?? "",
 			conv,
+			liveShareCount,
+			programCount,
+			subagents,
+			swarmActive: swarm?.status === "active",
+			outside: Boolean(room?.outside),
 		});
 
 		const status = statusLineOf({
@@ -781,6 +910,7 @@ export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCa
 			segments,
 			badge,
 			preview,
+			surfaces,
 			steps: todos,
 			lastTool: job?.tool
 				? { name: job.tool, subject: job.subject }
