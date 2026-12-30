@@ -352,7 +352,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 
 				<div className="flex shrink-0 items-center gap-1.5">
 					<Button
-						variant={s.shown("code") && s.codeView === "canvas" ? "secondary" : "ghost"}
+						variant={s.isCodeTabVisible("canvas") ? "secondary" : "ghost"}
 						size="xs"
 						onClick={() => {
 							if (s.shown("code") && s.codeView === "canvas") store.close("code");
@@ -367,11 +367,11 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 						{snapshot?.canvas?.items.length ? <Badge variant="secondary" className="ml-0.5 h-4 px-1 text-[10px]">{snapshot.canvas.items.length}</Badge> : null}
 					</Button>
 					<Button
-						variant={s.shown("code") && s.codeView === "participants" ? "secondary" : "ghost"}
+						variant={s.isCodeTabVisible("participants") ? "secondary" : "ghost"}
 						size="xs"
 						data-slot="share-pill"
 						data-action="live-share-participants-toggle"
-						aria-expanded={s.shown("code") && s.codeView === "participants"}
+						aria-expanded={s.isCodeTabVisible("participants")}
 						aria-label={`Participants (${participants.length})`}
 						onClick={() => store.toggleParticipants()}
 						className="h-6 shrink-0 gap-1.5 rounded-full border border-border/60 bg-muted/50 px-2 text-xs text-muted-foreground hover:text-foreground"

@@ -23,7 +23,7 @@ import {
 } from "../../src/live-links.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatLateScheduleNotification, formatQuestionNotification, lateSchedule } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
-import { cleanEnvSidebar, cleanFavorites, cleanSessionDetails, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
+import { cleanEnvSidebar, cleanFavorites, cleanSessionDetails, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeTabName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
 import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, isRestartContinue, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { matchesAllWords, snippetAround } from "./search.ts";
 import { runnable } from "./runnable.ts";
@@ -39,6 +39,7 @@ import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, i
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
 import { agentSectionKey, clampSectionColor, zoneSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
+import { codeTabOf, defaultCodeDock, focusCodeTab, mergeCodeGroup as mergeCodeDockGroup, moveCodeTab, resizeCodeDock, restoreCodeDock, saveCodeDock, splitCodeOuter as splitCodeDockOuter, splitCodeTab, unsplitCodeDock, visibleCodeTabs } from "./code-dock.ts";
 import { EMPTY_TILE_STATUS, isWorkingBackground, STANDING_WEIGHT, type Standing, type TileStatus } from "./standing.ts";
 import { cleanHideRules, compileHideRules, matchesHidePattern, MAX_HIDE_RULES, parseHidePattern, type HideRule } from "./hide-rules.ts";
 import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewDraft, type PreviewMetadata } from "./conversation-preview.ts";
@@ -421,9 +422,18 @@ function nonChatTabsIn(kept: unknown, activeItem?: ActiveTabRef): NonChatTab[] {
 const CODE_SHARE = 0.36;
 /** Where a page without the desktop app's main process keeps its arrangement. */
 const DOCK_KEY = "pine.dock";
+const CODE_DOCK_KEY = "pine.codeDock";
 const localDock = (): unknown => {
 	try {
 		const raw = localStorage.getItem(DOCK_KEY);
+		return raw ? JSON.parse(raw) : undefined;
+	} catch {
+		return undefined;
+	}
+};
+const localCodeDock = (): unknown => {
+	try {
+		const raw = localStorage.getItem(CODE_DOCK_KEY);
 		return raw ? JSON.parse(raw) : undefined;
 	} catch {
 		return undefined;
@@ -1411,6 +1421,12 @@ export class Store extends Model {
 	folderFilter?: string;
 	/** Which part of the side panel is in front (its files, the browser, the terminal...). */
 	codeView: CodeView = "files";
+	/** Sub-view of the Files tab ("files" for Workspace, "artifacts" for Shared data), kept independent when split. */
+	filesView: "files" | "artifacts" = "files";
+	/** Internal split layout of the Code pane's own tool tabs (dock.ts). Kept with the window. */
+	codeDock: dock.Node = defaultCodeDock("files");
+	/** Focused split group inside the Code pane. */
+	codeFocus?: string;
 	/** Whether the Design canvas fills the entire window (ephemeral, never persisted). */
 	designFullscreen = false;
 	/** Monotonic focus request so AgentView jumps straight to a specific instruction file tab (e.g. `MEMORY.md`). */
@@ -2217,8 +2233,10 @@ export class Store extends Model {
 			this.widths = { ...chrome.widths };
 			this.applySidebar(first.windowLayout ? sidebarOf(first.windowLayout) : (this.envSidebars.get(initialEnv) ?? sidebarOf(chrome)));
 			if (chrome.codeView && isCodeView(chrome.codeView)) this.codeView = chrome.codeView;
+			if (this.codeView === "files" || this.codeView === "artifacts") this.filesView = this.codeView;
 			if (chrome.changesRange && isChangesRange(chrome.changesRange)) this.lastChangesRange = chrome.changesRange;
 			else if (isChangesRange(this.codeView)) this.lastChangesRange = this.codeView;
+			this.applyCodeDock(chrome.codeDock);
 		} else if (this.envSidebars.has(initialEnv)) {
 			this.applySidebar(this.envSidebars.get(initialEnv));
 		}
@@ -3611,8 +3629,10 @@ export class Store extends Model {
 				panes = { code: false, view: false };
 			} else if (initialLayout) {
 				if (initialLayout.codeView && isCodeView(initialLayout.codeView)) this.codeView = initialLayout.codeView;
+				if (this.codeView === "files" || this.codeView === "artifacts") this.filesView = this.codeView;
 				if (initialLayout.changesRange && isChangesRange(initialLayout.changesRange)) this.lastChangesRange = initialLayout.changesRange;
 				else if (isChangesRange(this.codeView)) this.lastChangesRange = this.codeView;
+				this.applyCodeDock(initialLayout.codeDock);
 				if (initialLayout.codeFiles) this.codeFiles = new Map(Object.entries(initialLayout.codeFiles));
 				if (initialLayout.scroll) this.scrolls = new Map(Object.entries(initialLayout.scroll));
 				if (initialLayout.settings?.section) this.section = initialLayout.settings.section;
@@ -3654,7 +3674,10 @@ export class Store extends Model {
 				const saved = (await earlyTabs) ?? await api.tabs().catch(() => ({ tabs: [] as Array<{ agent: string; session: string; title?: string }>, active: 0, code: false, titled: false }));
 				if (epoch !== this.loadEpoch) return;
 				// The page of the web client and the mobile app keeps its arrangement itself: the daemon keeps the tabs.
-				if (typeof bridge.windowLayout !== "function") kept = localDock();
+				if (typeof bridge.windowLayout !== "function") {
+					kept = localDock();
+					this.applyCodeDock(localCodeDock());
+				}
 				const again = saved.tabs.filter((t) => this.agents.some((a) => a.id === t.agent));
 				for (const t of again) {
 					const key = `${t.agent}:${t.session}`;
@@ -8236,16 +8259,139 @@ export class Store extends Model {
 	/** The last save of the tabs, so that what needs the daemon to know a tab (a group for a new conversation) can wait for it. */
 	private tabsSaved: Promise<unknown> = Promise.resolve();
 
+	/** Restores `codeDock` from a persisted snapshot and aligns its focus with `codeView`. */
+	private applyCodeDock(raw: unknown): void {
+		const tab = codeTabOf(this.codeView);
+		const restored = restoreCodeDock(raw, tab);
+		this.codeDock = focusCodeTab(restored, tab);
+		this.codeFocus = dock.groupHolding(this.codeDock, tab)?.id ?? dock.groupsOf(this.codeDock)[0]?.id;
+	}
+
+	/** Maps a top-level Code pane tab back to its remembered `CodeView` (Changes range or Files sub-view). */
+	codeViewForTab(tab: CodeTabName): CodeView {
+		if (tab === "changes") return this.lastChangesRange;
+		if (tab === "files") return this.filesView;
+		return tab;
+	}
+
+	/** Whether a Code pane tool tab is currently drawn (in front of any split group, or active in sheet mode). */
+	isCodeTabVisible(tab: CodeTabName): boolean {
+		if (!this.shown("code")) return false;
+		if (this.sheets) return codeTabOf(this.codeView) === tab;
+		return visibleCodeTabs(this.codeDock).includes(tab) || codeTabOf(this.codeView) === tab;
+	}
+
 	/** Sets the active view of the side panel and persists it with the window layout. */
 	setCodeView(view: CodeView): void {
 		if (view !== "design" && view !== "canvas" && this.designFullscreen) this.designFullscreen = false;
 		const changedRange = isChangesRange(view) && this.lastChangesRange !== view;
 		if (isChangesRange(view)) this.lastChangesRange = view;
-		if (this.codeView === view && !changedRange) return;
+		const changedFiles = (view === "files" || view === "artifacts") && this.filesView !== view;
+		if (view === "files" || view === "artifacts") this.filesView = view;
+		const tab = codeTabOf(view);
+		const nextDock = focusCodeTab(this.codeDock, tab);
+		const nextFocus = dock.groupHolding(nextDock, tab)?.id ?? dock.groupsOf(nextDock)[0]?.id;
+		const changedDock = nextDock !== this.codeDock || nextFocus !== this.codeFocus;
+		if (this.codeView === view && !changedRange && !changedFiles && !changedDock) return;
+		this.codeDock = nextDock;
+		this.codeFocus = nextFocus;
 		this.codeView = view;
 		if (view === "running" && this.shown("code")) void this.pollPrograms();
 		if (view === "design" && this.shown("code") && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
 		this.saveTabs();
+		this.touch();
+	}
+
+	/** Focuses a split group inside the Code pane and syncs `codeView` to its active tab. */
+	focusCodeGroup(groupId: string, front?: CodeTabName): void {
+		const g = dock.findGroup(this.codeDock, groupId);
+		const tab = front ?? (g?.front ? codeTabOf(g.front as CodeView) : undefined);
+		const nextView = tab ? this.codeViewForTab(tab) : this.codeView;
+		if (this.codeFocus === groupId && this.codeView === nextView) return;
+		this.codeFocus = groupId;
+		if (nextView !== this.codeView) {
+			if (nextView !== "design" && nextView !== "canvas" && this.designFullscreen) this.designFullscreen = false;
+			this.codeView = nextView;
+			this.saveTabs();
+		}
+		this.touch();
+	}
+
+	/** Moves `tab` into a new split on `edge` of `groupId` inside the Code pane (never duplicates). */
+	splitCodeGroup(tab: CodeTabName, groupId: string, edge: dock.Edge, available?: readonly CodeTabName[]): void {
+		const nextDock = splitCodeTab(this.codeDock, groupId, edge, tab, available);
+		if (nextDock === this.codeDock) return;
+		this.codeDock = nextDock;
+		this.codeFocus = dock.groupHolding(nextDock, tab)?.id ?? this.codeFocus;
+		const nextView = this.codeViewForTab(tab);
+		if (nextView !== "design" && nextView !== "canvas" && this.designFullscreen) this.designFullscreen = false;
+		this.codeView = nextView;
+		if (tab === "running" && this.shown("code")) void this.pollPrograms();
+		if (tab === "design" && this.shown("code") && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+		this.saveTabs();
+		this.touch();
+	}
+
+	/** Moves `tab` into a new split along an outer edge of the Code pane. */
+	splitCodeOuter(tab: CodeTabName, edge: dock.Edge): void {
+		const nextDock = splitCodeDockOuter(this.codeDock, edge, tab);
+		if (nextDock === this.codeDock) return;
+		this.codeDock = nextDock;
+		this.codeFocus = dock.groupHolding(nextDock, tab)?.id ?? this.codeFocus;
+		const nextView = this.codeViewForTab(tab);
+		if (nextView !== "design" && nextView !== "canvas" && this.designFullscreen) this.designFullscreen = false;
+		this.codeView = nextView;
+		if (tab === "running" && this.shown("code")) void this.pollPrograms();
+		if (tab === "design" && this.shown("code") && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+		this.saveTabs();
+		this.touch();
+	}
+
+	/** Moves `tab` into `groupId` (before `before`, or at the end) inside the Code pane. */
+	putCodeTab(tab: CodeTabName, groupId: string, before?: CodeTabName): void {
+		if (before === tab) return;
+		const nextDock = moveCodeTab(this.codeDock, groupId, tab, before);
+		this.codeDock = nextDock;
+		this.codeFocus = dock.groupHolding(nextDock, tab)?.id ?? this.codeFocus;
+		const nextView = this.codeViewForTab(tab);
+		if (nextView !== "design" && nextView !== "canvas" && this.designFullscreen) this.designFullscreen = false;
+		this.codeView = nextView;
+		if (tab === "running" && this.shown("code")) void this.pollPrograms();
+		if (tab === "design" && this.shown("code") && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+		this.saveTabs();
+		this.touch();
+	}
+
+	/** Closes one split group inside the Code pane by merging its tabs into an adjacent group. */
+	mergeCodeGroup(groupId: string): void {
+		const nextDock = mergeCodeDockGroup(this.codeDock, groupId);
+		if (nextDock === this.codeDock) return;
+		this.codeDock = nextDock;
+		const activeGroup = (this.codeFocus && dock.findGroup(nextDock, this.codeFocus)) || dock.groupsOf(nextDock)[0];
+		this.codeFocus = activeGroup?.id;
+		if (activeGroup?.front) {
+			const nextView = this.codeViewForTab(codeTabOf(activeGroup.front as CodeView));
+			if (nextView !== "design" && nextView !== "canvas" && this.designFullscreen) this.designFullscreen = false;
+			this.codeView = nextView;
+		}
+		this.saveTabs();
+		this.touch();
+	}
+
+	/** Collapses all Code pane splits back into a single group, keeping the active tool in front. */
+	unsplitCode(): void {
+		const front = codeTabOf(this.codeView);
+		const nextDock = unsplitCodeDock(this.codeDock, front);
+		this.codeDock = nextDock;
+		this.codeFocus = dock.groupsOf(nextDock)[0]?.id;
+		this.saveTabs();
+		this.touch();
+	}
+
+	/** Resizes a split inside the Code pane. */
+	resizeCodeSplit(splitId: string, visibleChildIds: readonly string[], sizes: readonly number[], done: boolean): void {
+		this.codeDock = resizeCodeDock(this.codeDock, splitId, visibleChildIds, sizes);
+		if (done) this.saveTabs();
 		this.touch();
 	}
 
@@ -8635,6 +8781,7 @@ export class Store extends Model {
 				...(this.favoritesRail ? { favoritesRail: true } : {}),
 				code: this.hasPane("code"),
 				codeView: this.codeView,
+				codeDock: saveCodeDock(this.codeDock),
 				changesRange: this.lastChangesRange,
 				...(this.codeFiles.size ? { codeFiles: Object.fromEntries(this.codeFiles) } : {}),
 				...(settings ? { settings } : {}),
@@ -8663,6 +8810,7 @@ export class Store extends Model {
 			this.tabsSaved = api.saveTabs(chats.map((t) => ({ agent: t.agent, session: t.session })), activeIndex, this.hasPane("code")).catch(() => {});
 			try {
 				localStorage.setItem(DOCK_KEY, JSON.stringify(arranged));
+				localStorage.setItem(CODE_DOCK_KEY, JSON.stringify(saveCodeDock(this.codeDock)));
 			} catch {
 				// no storage here (a private window): the arrangement is not kept
 			}
@@ -11403,7 +11551,7 @@ export class Store extends Model {
 	private tickPrograms(): void {
 		const t = this.active;
 		if (!t || t.kind !== "chat" || this.service.status !== "ready" || this.programReads.get(t)?.pending) return;
-		if (!t.programsRead || t.programs.length || t.busy || this.backgrounds.has(`${t.agent}:${t.session}`) || Date.now() < t.programsWatchUntil || (this.shown("code") && this.codeView === "running")) void this.pollPrograms();
+		if (!t.programsRead || t.programs.length || t.busy || this.backgrounds.has(`${t.agent}:${t.session}`) || Date.now() < t.programsWatchUntil || this.isCodeTabVisible("running")) void this.pollPrograms();
 	}
 
 	private async pollPrograms(): Promise<void> {
@@ -11425,7 +11573,7 @@ export class Store extends Model {
 			if (t.steps) t.steps.v++;
 			this.touch();
 		}
-		if (changed || (list.length > 0 && this.shown("code") && this.codeView === "running")) t.touch();
+		if (changed || (list.length > 0 && this.isCodeTabVisible("running"))) t.touch();
 	}
 
 	// ---- what the owner does in a conversation -----------------------------------------------------
@@ -14219,16 +14367,16 @@ export class Store extends Model {
 		if (this.sheets) {
 			this.sheet = which;
 			if (which === "code" && !wasShown) {
-				if (this.codeView === "running") void this.pollPrograms();
-				if (this.codeView === "design" && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+				if (this.isCodeTabVisible("running")) void this.pollPrograms();
+				if (this.isCodeTabVisible("design") && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
 			}
 			return this.touch();
 		}
 		const item = PANE[which];
 		this.dock = this.hasPane(which) ? dock.setFront(this.dock, item) : dock.splitWindow(this.dock, "right", item, CODE_SHARE);
 		if (which === "code" && !wasShown) {
-			if (this.codeView === "running") void this.pollPrograms();
-			if (this.codeView === "design" && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+			if (this.isCodeTabVisible("running")) void this.pollPrograms();
+			if (this.isCodeTabVisible("design") && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
 		}
 		this.saveTabs();
 		this.touch();

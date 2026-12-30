@@ -668,8 +668,8 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	);
 }
 
-/** What the app draws itself and lays over everything, the page in its panel among it: a dialog, a sheet, wherever it lies. */
-const COVERS = "[data-slot=dialog-overlay],[data-slot=dialog-content],[data-slot=alert-dialog-overlay],[data-slot=alert-dialog-content],[data-slot=sheet-content]";
+/** What the app draws itself and lays over everything, the page in its panel among it: a dialog, a sheet, or fullscreen Design/Canvas in a sibling split. */
+const COVERS = "[data-slot=dialog-overlay],[data-slot=dialog-content],[data-slot=alert-dialog-overlay],[data-slot=alert-dialog-content],[data-slot=sheet-content],[data-slot=design-panel][data-fullscreen],[data-slot=canvas][data-fullscreen]";
 /** What the app draws over a part of the window: a menu, a popover, a toast. Tooltips are excluded so moving from the toolbar into the page never freezes it. */
 const OVER = ["popover-content", "dropdown-menu-content", "dropdown-menu-sub-content", "context-menu-content", "context-menu-sub-content", "select-content", "combobox-content", "hover-card-content", "toast-content"].map((s) => `[data-slot=${s}]`).join(",");
 
@@ -689,8 +689,8 @@ function shownOverlay(o: Element): boolean {
 /** Whether something of the app's own lies over the place of the page: the page, a window of its own above the app's, would hide it. */
 function covered(el: HTMLElement, r: DOMRect): boolean {
 	if (fullscreenCovering(el)) return true;
-	// A tab dragged over the window: where it would land is drawn over the groups, the page's among them (App.tsx).
-	if (document.querySelector("[data-slot=dock][data-dropping]")) return true;
+	// A tab dragged over the window or inside the Code pane: where it would land is drawn over the groups, the page's among them.
+	if (document.querySelector("[data-slot=dock][data-dropping],[data-slot=code-dock][data-dropping]")) return true;
 	for (const o of document.querySelectorAll(COVERS)) if (!o.contains(el) && o.getClientRects().length && shownOverlay(o)) return true;
 	for (const o of document.querySelectorAll(OVER)) {
 		if (!shownOverlay(o)) continue;
@@ -776,9 +776,22 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 			if (wait) timer = window.setTimeout(() => void tick(), wait);
 			else frame = requestAnimationFrame(() => void tick());
 		};
+		// Kick an immediate bounds sync when a split divider resizes or a pane splits/closes.
+		const observer = place.current
+			? new ResizeObserver(() => {
+				if (over) return;
+				if (timer !== undefined) {
+					window.clearTimeout(timer);
+					timer = undefined;
+					void tick();
+				}
+			})
+			: undefined;
+		if (place.current && observer) observer.observe(place.current);
 		void tick();
 		return () => {
 			over = true;
+			observer?.disconnect();
 			unsubPreempted?.();
 			cancelAnimationFrame(frame);
 			window.clearTimeout(timer);

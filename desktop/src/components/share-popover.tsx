@@ -598,7 +598,7 @@ export function ConversationShareControl({ agent, session }: { agent: string; se
 			: "Link pending";
 	const totalCount = grants.length + guestAgents.length || share?.invites.length || 0;
 	const hostAgentInfo = s.agent(agent) ?? { id: agent };
-	const panelActive = s.shown("code") && s.codeView === "participants";
+	const panelActive = s.isCodeTabVisible("participants");
 
 	return (
 		<Button
