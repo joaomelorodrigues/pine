@@ -1,6 +1,6 @@
 // Latest GitHub release summary and cached visual-highlight media for the 0-tab What's new section.
 // Builds all external links from fixed GitHub templates and serves highlight media only from
-// allowlisted GitHub media hosts, verified by magic bytes.
+// allowlisted GitHub and Pine R2 media hosts, verified by magic bytes.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -19,6 +19,9 @@ export const RELEASES_PAGE = "https://github.com/pmndre/pine/releases";
 export const LATEST_RELEASE_API = "https://api.github.com/repos/pmndre/pine/releases/latest";
 export const RELEASES_API = "https://api.github.com/repos/pmndre/pine/releases";
 
+// Pine's public Cloudflare R2 bucket for PR reels (`DEFAULT_R2_PUBLIC_URL` in `.agents/skills/pr-reel/scripts/upload-r2.mjs`).
+export const REELS_R2_HOST = "pub-d782ee841ac9486b80ecdb057ab918db.r2.dev";
+
 export const ALLOWED_RELEASE_MEDIA_HOSTS = new Set([
 	"gist.githubusercontent.com",
 	"raw.githubusercontent.com",
@@ -26,10 +29,11 @@ export const ALLOWED_RELEASE_MEDIA_HOSTS = new Set([
 	"objects.githubusercontent.com",
 	"release-assets.githubusercontent.com",
 	"github.com",
+	REELS_R2_HOST,
 ]);
 
 const RELEASE_CACHE_TTL_MS = 30 * 60 * 1000;
-const RELEASE_CACHE_VERSION = 5;
+const RELEASE_CACHE_VERSION = 6;
 const TIMELINE_CACHE_VERSION = 1;
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
 const MAX_TIMELINE_BYTES = 256 * 1024;
@@ -138,7 +142,7 @@ export interface ReleaseSummary {
 	totalChanges: number;
 }
 
-/** Clean https URL on an allowlisted GitHub media host (no credentials or custom port). */
+/** Clean https URL on an allowlisted GitHub or Pine R2 media host (no credentials or custom port). */
 export function isAllowedReleaseMediaUrl(raw: unknown): raw is string {
 	if (typeof raw !== "string" || !raw || raw.length > 2048) return false;
 	try {

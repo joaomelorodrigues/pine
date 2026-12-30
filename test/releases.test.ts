@@ -3,17 +3,21 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isAllowedReleaseMediaUrl, isValidReleaseTag, parseRelease, parseReleases, parseTimeline } from "../src/releases.ts";
 
-test("isAllowedReleaseMediaUrl allows only clean https URLs on GitHub media hosts", () => {
+test("isAllowedReleaseMediaUrl allows only clean https URLs on GitHub and Pine R2 media hosts", () => {
 	assert.equal(isAllowedReleaseMediaUrl("https://gist.githubusercontent.com/abernier/abc/raw/preview.gif"), true);
 	assert.equal(isAllowedReleaseMediaUrl("https://raw.githubusercontent.com/pmndre/pine/main/img.png"), true);
 	assert.equal(isAllowedReleaseMediaUrl("https://user-images.githubusercontent.com/1/2.gif"), true);
 	assert.equal(isAllowedReleaseMediaUrl("https://objects.githubusercontent.com/asset/foo.png"), true);
 	assert.equal(isAllowedReleaseMediaUrl("https://release-assets.githubusercontent.com/github-production-release-asset/1/timeline.json"), true);
 	assert.equal(isAllowedReleaseMediaUrl("https://github.com/user-attachments/assets/123"), true);
+	assert.equal(isAllowedReleaseMediaUrl("https://pub-d782ee841ac9486b80ecdb057ab918db.r2.dev/reels/pr-853/07e82abc/preview.gif"), true);
 
 	for (const bad of [
 		"",
 		"http://gist.githubusercontent.com/a/b/raw/preview.gif",
+		"http://pub-d782ee841ac9486b80ecdb057ab918db.r2.dev/reels/pr-853/07e82abc/preview.gif",
+		"https://pub-00000000000000000000000000000000.r2.dev/reels/pr-853/07e82abc/preview.gif",
+		"https://pub-d782ee841ac9486b80ecdb057ab918db.r2.dev.evil.example/preview.gif",
 		"https://evil.example/preview.gif",
 		"https://gist.githubusercontent.com.evil.example/preview.gif",
 		"https://user:pass@gist.githubusercontent.com/a/b/raw/preview.gif",
@@ -39,6 +43,7 @@ test("parseRelease builds fixed GitHub links, rejects foreign media hosts, and p
 			"### Visual highlights",
 			"<p>",
 			'  <a href="https://github.com/pmndre/pine/pull/346" title="#346 Unified hovercards across tabs and sidebar rows — click to watch HD MP4"><img src="https://gist.githubusercontent.com/abernier/id1/raw/preview.gif" alt="Unified hovercards (#346)" /></a>',
+			'  <a href="https://github.com/pmndre/pine/pull/853" title="#853 Disk-backed Canvas folder import — click to watch HD MP4"><img src="https://pub-d782ee841ac9486b80ecdb057ab918db.r2.dev/reels/pr-853/07e82abc/preview.gif" alt="Disk-backed Canvas folder import (#853)" /></a>',
 			'  <a href="https://evil.example/pull/999" title="Spoofed"><img src="https://evil.example/tracker.gif" alt="Spoofed" /></a>',
 			'  <a href="https://evil.example/redirect" title="#334 Inline /skill: autocomplete"><img src="https://gist.githubusercontent.com/abernier/id2/raw/preview.gif" alt="Inline /skill: autocomplete (#334)" /></a>',
 			"</p>",
@@ -52,11 +57,13 @@ test("parseRelease builds fixed GitHub links, rejects foreign media hosts, and p
 	assert.ok(parsed);
 	assert.equal(parsed.version, "0.87.0");
 	assert.equal(parsed.url, "https://github.com/pmndre/pine/releases/tag/v0.87.0", "release url must be built from tag, never html_url");
-	assert.equal(parsed.highlights.length, 2, "foreign image host highlight must be dropped");
+	assert.equal(parsed.highlights.length, 3, "foreign image host highlight must be dropped");
 	assert.equal(parsed.highlights[0].prNumber, 346);
 	assert.equal(parsed.highlights[0].prUrl, "https://github.com/pmndre/pine/pull/346");
-	assert.equal(parsed.highlights[1].prNumber, 334);
-	assert.equal(parsed.highlights[1].prUrl, "https://github.com/pmndre/pine/pull/334", "spoofed href must be replaced by fixed PR template");
+	assert.equal(parsed.highlights[1].prNumber, 853);
+	assert.equal(parsed.highlights[1].imageUrl, "https://pub-d782ee841ac9486b80ecdb057ab918db.r2.dev/reels/pr-853/07e82abc/preview.gif");
+	assert.equal(parsed.highlights[2].prNumber, 334);
+	assert.equal(parsed.highlights[2].prUrl, "https://github.com/pmndre/pine/pull/334", "spoofed href must be replaced by fixed PR template");
 	assert.equal(parsed.changes.length, 2);
 	assert.equal(parsed.changes[1].kind, "fix");
 	assert.equal(parsed.changes[1].prNumber, 325);

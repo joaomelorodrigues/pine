@@ -21,7 +21,7 @@ const GRID = "grid-cols-2 @3xl/notab:grid-cols-3";
 const LEAD = "@lg/notab:flex-row @lg/notab:items-stretch @3xl/notab:flex-col";
 const MEDIA = "@lg/notab:w-1/2 @lg/notab:border-r @lg/notab:border-b-0 @3xl/notab:w-full @3xl/notab:border-r-0 @3xl/notab:border-b";
 
-interface ResolvedMedia { src: string; isVideo: boolean }
+interface ResolvedMedia { src: string; stillSrc?: string; isVideo: boolean }
 type MediaResolver = (url: string) => string | Promise<ResolvedMedia | null>;
 
 let cachedReleases: ReleaseSummary[] | undefined;
@@ -45,6 +45,29 @@ function trimMedia() {
 		mediaCache.delete(url);
 		mediaBytes -= media.size;
 		URL.revokeObjectURL(media.src);
+		if (media.stillSrc) URL.revokeObjectURL(media.stillSrc);
+	}
+}
+
+/** Freeze frame 0 of an animated GIF so tiles stay calm at rest and animate only on hover/focus. */
+async function extractStillFrame(blob: Blob): Promise<{ url: string; size: number } | undefined> {
+	if (typeof createImageBitmap !== "function" || typeof document === "undefined") return undefined;
+	let bitmap: ImageBitmap | undefined;
+	try {
+		bitmap = await createImageBitmap(blob);
+		const canvas = document.createElement("canvas");
+		canvas.width = bitmap.width;
+		canvas.height = bitmap.height;
+		const ctx = canvas.getContext("2d");
+		if (!ctx) return undefined;
+		ctx.drawImage(bitmap, 0, 0);
+		const still = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", 0.9));
+		if (!still) return undefined;
+		return { url: URL.createObjectURL(still), size: still.size };
+	} catch {
+		return undefined;
+	} finally {
+		bitmap?.close();
 	}
 }
 
@@ -57,12 +80,18 @@ async function defaultResolveMedia(url: string): Promise<ResolvedMedia | null> {
 	const running = mediaRequests.get(url);
 	if (running) return running;
 	const task = api.releaseMedia(url)
-		.then((pic) => {
+		.then(async (pic) => {
 			if (!pic?.base64 || !pic?.mime) return null;
 			const blob = new Blob([bytesOf(pic.base64)], { type: pic.mime });
-			const entry = { src: URL.createObjectURL(blob), size: blob.size, isVideo: pic.mime.startsWith("video/") };
+			const still = pic.mime === "image/gif" ? await extractStillFrame(blob) : undefined;
+			const entry = {
+				src: URL.createObjectURL(blob),
+				...(still ? { stillSrc: still.url } : {}),
+				size: blob.size + (still?.size ?? 0),
+				isVideo: pic.mime.startsWith("video/"),
+			};
 			mediaCache.set(url, entry);
-			mediaBytes += blob.size;
+			mediaBytes += entry.size;
 			trimMedia();
 			return entry;
 		})
@@ -132,7 +161,7 @@ function HighlightMedia({ url, fallbackUrl, alt, playing, resolveImage, classNam
 	if (media.isVideo) {
 		return <video ref={videoRef} src={media.src} muted loop playsInline preload="auto" aria-label={alt} className={cn("aspect-video w-full bg-muted/40 object-cover", className)} />;
 	}
-	return <img src={media.src} alt={alt} loading="lazy" className={cn("aspect-video w-full bg-muted/40 object-cover", className)} />;
+	return <img src={playing ? media.src : (media.stillSrc ?? media.src)} alt={alt} loading="lazy" className={cn("aspect-video w-full bg-muted/40 object-cover", className)} />;
 }
 
 function TileButton({ onClick, className, children }: { onClick: () => void; className?: string; children: (playing: boolean) => ReactNode }) {
