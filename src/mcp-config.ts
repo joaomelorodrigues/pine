@@ -256,9 +256,12 @@ export function piMcp(cfg: PineConfig, servers: Record<string, McpServerConfig>,
 		const file = path.join(dir, "mcp.json");
 		const mcpServers = Object.fromEntries(Object.entries(servers).map(([name, s]) => [name, toPiMcp(name, s)]));
 		const cli = path.join(path.dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "bundle", "cli.js");
+		// Login draws the callback page: Pi's CLI always uses Pi's mark, so pine runs its own sign-in.
+		const login = args[0] === "login" && args[1];
+		const loginCli = [path.join(PINE_ROOT, "src", "mcp-login.ts"), path.join(PINE_ROOT, "src", "mcp-login.js")].find((file) => fs.existsSync(file));
 		return new Promise<{ code: number; out: string }>((resolve) => {
 			fs.writeFileSync(file, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 });
-			const child = spawn(process.execPath, [cli, "mcp", ...args], {
+			const child = spawn(process.execPath, login && loginCli ? [loginCli, args[1]] : [cli, "mcp", ...args], {
 				cwd: dir,
 				env: { ...process.env, PI_CODING_AGENT_DIR: dir, PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0" },
 				stdio: opts.capture ? ["ignore", "pipe", "pipe"] : "inherit",
