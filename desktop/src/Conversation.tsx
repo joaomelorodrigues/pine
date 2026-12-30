@@ -2031,18 +2031,28 @@ function highlight(name: string, ranges: Range[], priority = 0) {
 
 function findRanges(root: HTMLElement | null, query: string): Range[] {
 	const ranges: Range[] = [];
-	if (!root || !query) return ranges;
-	// Match on the original text: lowercasing can change the offsets a DOM Range needs.
-	const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
-	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-		for (const match of (node.textContent ?? "").matchAll(pattern)) {
-			const range = new Range();
-			range.setStart(node, match.index);
-			range.setEnd(node, match.index + match[0].length);
-			ranges.push(range);
-			if (ranges.length >= 2000) return ranges;
+	const trimmed = query.trim();
+	if (!root || !trimmed) return ranges;
+	const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const scan = (pattern: RegExp) => {
+		const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+			for (const match of (node.textContent ?? "").matchAll(pattern)) {
+				const range = new Range();
+				range.setStart(node, match.index);
+				range.setEnd(node, match.index + match[0].length);
+				ranges.push(range);
+				if (ranges.length >= 2000) return;
+			}
 		}
+	};
+	// Match on the original text: lowercasing can change the offsets a DOM Range needs.
+	scan(new RegExp(escape(trimmed), "giu"));
+	// If an exact multi-word phrase spans separate inline elements (e.g. bold/code) or came from FTS5,
+	// fall back to matching individual query words so jumping to a hit still highlights it.
+	if (!ranges.length) {
+		const words = [...new Set(trimmed.split(/\s+/).filter((w) => w.length >= 2))].sort((a, b) => b.length - a.length);
+		if (words.length > 1) scan(new RegExp(words.map(escape).join("|"), "giu"));
 	}
 	return ranges;
 }

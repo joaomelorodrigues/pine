@@ -25,6 +25,7 @@ import { cleanText, formatApprovalNotification, formatDoneNotification, formatLa
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, cleanFavorites, cleanSessionDetails, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
 import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
+import { matchesAllWords, snippetAround } from "./search.ts";
 import { runnable } from "./runnable.ts";
 import { attachedFiles } from "../../src/attached.ts";
 import { safeLocalFilePath } from "./markdown-clean.ts";
@@ -3274,6 +3275,7 @@ export class Store extends Model {
 		this.selected = new Set();
 		this.searchQuery = "";
 		this.searchOpen = false;
+		this.clearRemoteSearch();
 		this.applySidebar(this.envSidebars.get(nextEnv));
 		if (typeof bridge.windowLayout !== "function") this.syncFlatSidebarStorage();
 		this.pendingProjectReveal = undefined;
@@ -5160,21 +5162,37 @@ export class Store extends Model {
 	}
 
 	/** Conversations in which something was said that holds these words, the latest first, each with the place. */
-	searchSaid(query: string): Array<{ agent: string; session: string; snippet: string; who: string; ts: number }> {
-		const q = query.trim().toLowerCase();
+	searchSaid(query: string): Array<{ agent: string; session: string; snippet: string; match: string; who: string; ts: number }> {
+		const q = query.trim();
 		if (q.length < 2) return [];
 		const seen = new Set<string>();
-		const out: Array<{ agent: string; session: string; snippet: string; who: string; ts: number }> = [];
-		const around = (text: string, at: number) => `${at > 30 ? "…" : ""}${oneLine(text.slice(Math.max(0, at - 30), at + q.length + 60))}${text.length > at + q.length + 60 ? "…" : ""}`;
+		const out: Array<{ agent: string; session: string; snippet: string; match: string; who: string; ts: number }> = [];
+		// Include open tabs first so messages that arrived just now are found before `/tasks` or FTS refreshes.
+		for (const tab of this.tabs) {
+			if (tab.kind !== "chat" || !this.agent(tab.agent)) continue;
+			const key = `${tab.agent}:${tab.session}`;
+			if (seen.has(key)) continue;
+			for (let i = tab.items.length - 1; i >= 0; i--) {
+				const item = tab.items[i];
+				const text = item.t === "user" || item.t === "answer" ? item.text : undefined;
+				if (!text) continue;
+				const hit = snippetAround(text, q);
+				if (!hit) continue;
+				seen.add(key);
+				out.push({ agent: tab.agent, session: tab.session, who: item.t === "user" ? "you" : tab.agent, snippet: hit.snippet, match: hit.match, ts: this.convOf(tab.agent, tab.session)?.last ?? Date.now() });
+				break;
+			}
+		}
 		for (const t of this.said) {
 			const session = t.session.replace(/~u$/, "");
 			const key = `${t.agent}:${session}`;
 			if (seen.has(key) || !this.agent(t.agent)) continue;
-			const asked = ownerSaid(t).toLowerCase().indexOf(q);
-			const answered = asked < 0 ? (t.result ?? "").toLowerCase().indexOf(q) : -1;
-			if (asked < 0 && answered < 0) continue;
+			const asked = snippetAround(ownerSaid(t), q);
+			const answered = asked ? undefined : snippetAround(t.result ?? "", q);
+			const hit = asked ?? answered;
+			if (!hit) continue;
 			seen.add(key);
-			out.push({ agent: t.agent, session, who: asked >= 0 ? (t.kind === "prompt" ? "you" : t.kind) : t.agent, snippet: asked >= 0 ? around(ownerSaid(t), asked) : around(t.result ?? "", answered), ts: t.created });
+			out.push({ agent: t.agent, session, who: asked ? (t.kind === "prompt" ? "you" : t.kind) : t.agent, snippet: hit.snippet, match: hit.match, ts: t.created });
 			if (out.length >= 30) break;
 		}
 		return out;
@@ -5741,6 +5759,7 @@ export class Store extends Model {
 		this.searchOpen = false;
 		if (this.searchQuery) {
 			this.searchQuery = "";
+			this.clearRemoteSearch();
 			if (this.selected.size) this.selected = new Set();
 		}
 		this.touch();
@@ -5754,12 +5773,58 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/** Cached daemon FTS5 conversation hits for the active sidebar search query (searches all history, not just the last 1,000 turns). */
+	private remoteSearch?: { q: string; keys: Set<string>; matches: Map<string, string> };
+	private remoteSearchTimer?: number;
+	private remoteSearchSeq = 0;
+
+	private clearRemoteSearch(): void {
+		clearTimeout(this.remoteSearchTimer);
+		this.remoteSearchTimer = undefined;
+		this.remoteSearchSeq++;
+		this.remoteSearch = undefined;
+	}
+
+	private scheduleRemoteSearch(raw: string): void {
+		clearTimeout(this.remoteSearchTimer);
+		this.remoteSearchTimer = undefined;
+		const q = raw.trim().toLowerCase();
+		if (q.length < 2) {
+			this.remoteSearchSeq++;
+			this.remoteSearch = undefined;
+			return;
+		}
+		if (this.remoteSearch?.q === q) return;
+		const seq = ++this.remoteSearchSeq;
+		const run = () => {
+			this.remoteSearchTimer = undefined;
+			if (this.service.status !== "ready") return;
+			void api
+				.searchTasks(raw.trim(), { limit: 100 })
+				.then((hits) => {
+					if (this.remoteSearchSeq !== seq || this.searchQuery.trim().toLowerCase() !== q) return;
+					const keys = new Set<string>();
+					const matches = new Map<string, string>();
+					for (const h of hits) {
+						const k = conversationKey(h.agent, h.session);
+						keys.add(k);
+						if (h.match) matches.set(k, h.match);
+					}
+					this.remoteSearch = { q, keys, matches };
+					this.touch();
+				})
+				.catch(() => {});
+		};
+		this.remoteSearchTimer = window.setTimeout(run, 150);
+	}
+
 	setSearchQuery(query: string): void {
 		if (query === this.searchQuery) return;
 		const prev = this.searchQuery;
 		this.searchQuery = query;
 		if (this.selected.size) this.selected = new Set();
 		if (query.trim() && (!prev.trim() || !this.titled)) void this.refreshSaid();
+		this.scheduleRemoteSearch(query);
 		this.touch();
 	}
 
@@ -5768,11 +5833,14 @@ export class Store extends Model {
 		const m = this.sideState();
 		if (m.searchHits?.q === q) return m.searchHits.keys;
 		const keys = new Set<string>();
+		if (this.remoteSearch?.q === q) {
+			for (const k of this.remoteSearch.keys) keys.add(k);
+		}
 		for (const t of this.said) {
 			const exact = conversationKey(t.agent, t.session);
 			const base = conversationKey(t.agent, t.session.replace(/~u$/, ""));
 			if (keys.has(exact) && keys.has(base)) continue;
-			if (ownerSaid(t).toLowerCase().includes(q) || (t.result ?? "").toLowerCase().includes(q)) {
+			if (matchesAllWords(q, ownerSaid(t)) || matchesAllWords(q, t.result)) {
 				keys.add(exact);
 				keys.add(base);
 			}
@@ -5782,15 +5850,15 @@ export class Store extends Model {
 			const key = conversationKey(tab.agent, tab.session);
 			if (keys.has(key)) continue;
 			for (const item of tab.items) {
-				if ((item.t === "user" || item.t === "answer" || item.t === "note") && item.text.toLowerCase().includes(q)) {
+				if ((item.t === "user" || item.t === "answer" || item.t === "note") && matchesAllWords(q, item.text)) {
 					keys.add(key);
 					break;
 				}
-				if (item.t === "event" && (item.label.toLowerCase().includes(q) || item.body.toLowerCase().includes(q))) {
+				if (item.t === "event" && matchesAllWords(q, item.label, item.body)) {
 					keys.add(key);
 					break;
 				}
-				if (item.t === "compact" && item.summary?.toLowerCase().includes(q)) {
+				if (item.t === "compact" && matchesAllWords(q, item.summary)) {
 					keys.add(key);
 					break;
 				}
@@ -5814,7 +5882,7 @@ export class Store extends Model {
 	private conversationMatcher(q: string) {
 		let hits: Set<string> | undefined;
 		return (agent: string, c: Conversation) => {
-			if (!q || this.titleOf(agent, c.session).toLowerCase().includes(q) || c.topic?.toLowerCase().includes(q)) return true;
+			if (!q || matchesAllWords(q, agent, this.titleOf(agent, c.session), c.topic, c.folder, c.worktree?.branch)) return true;
 			hits ??= this.contentMatchKeys(q);
 			return hits.has(conversationKey(agent, c.session));
 		};
@@ -8061,8 +8129,10 @@ export class Store extends Model {
 	/** A row of the side bar opens its conversation as a preview tab (replacing the group's last preview tab), without moving the side bar. */
 	async openFromSidebar(agent: string, session: string, preview = true): Promise<void> {
 		const q = this.searchQuery.trim();
-		const found = Boolean(q && this.matchesConversationContent(agent, session, q.toLowerCase()));
-		if (found) this.pendingFind = { key: `${agent}:${session}`, query: q };
+		const lower = q.toLowerCase();
+		const found = Boolean(q && this.matchesConversationContent(agent, session, lower));
+		const jump = this.remoteSearch?.q === lower ? (this.remoteSearch.matches.get(conversationKey(agent, session)) ?? q) : q;
+		if (found) this.pendingFind = { key: `${agent}:${session}`, query: jump };
 		this.fromSidebar = true;
 		try {
 			await this.openTab(agent, session, true, true, undefined, false, preview);

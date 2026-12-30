@@ -1533,6 +1533,19 @@ export interface ManualHit {
 	where: string;
 	line: string;
 	row: boolean;
+	score?: number;
+	coverage?: number;
+}
+
+export interface TaskSearchHit {
+	agent: string;
+	session: string;
+	task: number;
+	who: string;
+	snippet: string;
+	match: string;
+	ts: number;
+	score: number;
 }
 
 export interface WorktreeNudgeCandidate {
@@ -1768,6 +1781,7 @@ export const api = {
 		return get<Task[]>(`/tasks${qs({ agent, session, ...q })}`);
 	},
 	tasks: (agent?: string, limit = 50) => get<Task[]>(`/tasks${qs({ agent, limit })}`),
+	searchTasks: (q: string, opts?: { agent?: string; limit?: number }) => get<TaskSearchHit[]>(`/tasks/search${qs({ q, agent: opts?.agent, limit: opts?.limit })}`),
 	/** One task, as the daemon has it on record. */
 	taskRecord: (task: number) => get<Task>(`/tasks/${task}`),
 	// `via`: the answer is read in this app, where a shell code block has a Run button; the agent is told so. The button runs it

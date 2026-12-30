@@ -412,6 +412,8 @@ export interface Hit {
 	/** The line of the part that says most about the query. */
 	line: string;
 	score: number;
+	/** Share of query words matched (0–1, direct = 1, synonym = 0.5). */
+	coverage: number;
 }
 
 export interface Manual {
@@ -515,11 +517,14 @@ export function createManual(parts: Part[]): Manual {
 					}
 					if (!total) return undefined;
 					const covered = own.size + [...viaSynonym].filter((o) => !own.has(o)).length * 0.5;
-					// Soft "and": a part that has half of the words keeps half of its score.
-					total *= covered / direct.length;
+					const coverage = Math.min(1, covered / direct.length);
 					// A title that says what was asked, in the query's words or in the manual's own for them.
 					const title = entry.fields[0].tf;
 					const named = direct.filter((w, i) => title.has(w) || synonyms[i].some((syn) => title.has(syn))).length;
+					// Drop weak multi-word noise where under half the query words appear (unless the title matches every query word).
+					if (direct.length >= 2 && coverage < 0.5 && named < direct.length && !(joinedStem && title.has(joinedStem))) return undefined;
+					// Soft "and": a part that has half of the words keeps half of its score.
+					total *= coverage;
 					// A title that is the query, word for word, is the thing that was asked for by its name: "/redo", "bashTimeoutSec".
 					const exact = direct.length === entry.fields[0].len && direct.every((w) => title.has(w));
 					if (named === direct.length) total += exact ? 6 : direct.length === entry.fields[0].len ? 4 : 2.5;
@@ -537,9 +542,9 @@ export function createManual(parts: Part[]): Manual {
 					// Whoever searches here is an agent: what it can do with a tool of its own comes before what it can only pass on.
 					if (entry.tool) total *= 1.15;
 					total *= entry.part.boost ?? 1;
-					return { entry, total };
+					return { entry, total, coverage };
 				})
-				.filter((x): x is { entry: Indexed; total: number } => Boolean(x))
+				.filter((x): x is { entry: Indexed; total: number; coverage: number } => Boolean(x))
 				.sort((a, b) => b.total - a.total || a.entry.part.id.length - b.entry.part.id.length || a.entry.part.id.localeCompare(b.entry.part.id));
 			// A row and the section it stands in say the same thing twice: the better one of the two is enough.
 			const shown: typeof hits = [];
@@ -552,7 +557,7 @@ export function createManual(parts: Part[]): Manual {
 				shown.push(h);
 				if (shown.length >= limit) break;
 			}
-			return { query, total: hits.length, hits: shown.map(({ entry, total }) => ({ id: entry.part.id, where: where(entry.part), kind: entry.part.kind, chars: entry.part.text.length, note: entry.part.note, line: bestLine(entry.part, own, terms), score: Math.round(total * 100) / 100 })) };
+			return { query, total: hits.length, hits: shown.map(({ entry, total, coverage }) => ({ id: entry.part.id, where: where(entry.part), kind: entry.part.kind, chars: entry.part.text.length, note: entry.part.note, line: bestLine(entry.part, own, terms), score: Math.round(total * 100) / 100, coverage: Math.round(coverage * 100) / 100 })) };
 		},
 		read(wanted) {
 			const m = /^(.*?)(?:@(\d+))?$/.exec(String(wanted ?? "").trim());
@@ -708,7 +713,7 @@ export function chapter(manual: Manual, id: string): { id: string; title: string
 }
 
 /** A search, as a person's UI shows it: where each hit stands, and the section it opens at (a row opens at the table it is a row of). */
-export function lookUp(manual: Manual, query: string, limit = 20): Array<{ id: string; chapter: string; section: string; title: string; where: string; line: string; row: boolean }> {
+export function lookUp(manual: Manual, query: string, limit = 20): Array<{ id: string; chapter: string; section: string; title: string; where: string; line: string; row: boolean; score: number; coverage: number }> {
 	const byId = new Map(manual.parts.map((p) => [p.id, p]));
 	const tops = new Map(manual.parts.filter((p) => p.kind === "section" && p.path.length === 1).map((p) => [p.file, p.id]));
 	return manual
@@ -717,6 +722,6 @@ export function lookUp(manual: Manual, query: string, limit = 20): Array<{ id: s
 		.map((h) => {
 			const p = byId.get(h.id)!;
 			const section = p.kind === "row" ? h.id.slice(0, h.id.lastIndexOf(h.id.includes("/") ? "/" : "#")) : h.id;
-			return { id: h.id, chapter: tops.get(p.file) ?? p.file, section, title: p.title, where: p.path.slice(0, -1).join(" › "), line: h.line, row: p.kind === "row" };
+			return { id: h.id, chapter: tops.get(p.file) ?? p.file, section, title: p.title, where: p.path.slice(0, -1).join(" › "), line: h.line, row: p.kind === "row", score: h.score, coverage: h.coverage };
 		});
 }

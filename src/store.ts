@@ -32,6 +32,19 @@ CREATE TABLE IF NOT EXISTS questions (
   answer TEXT, by TEXT, message INTEGER, created INTEGER NOT NULL, decided INTEGER, UNIQUE (task, at)
 );
 CREATE INDEX IF NOT EXISTS questions_state ON questions(state, task);
+CREATE VIRTUAL TABLE IF NOT EXISTS tasks_fts USING fts5(
+  prompt, result, content='tasks', content_rowid='id', tokenize='porter unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER IF NOT EXISTS tasks_fts_ai AFTER INSERT ON tasks BEGIN
+  INSERT INTO tasks_fts(rowid, prompt, result) VALUES (new.id, new.prompt, COALESCE(new.result, ''));
+END;
+CREATE TRIGGER IF NOT EXISTS tasks_fts_ad AFTER DELETE ON tasks BEGIN
+  INSERT INTO tasks_fts(tasks_fts, rowid, prompt, result) VALUES ('delete', old.id, old.prompt, COALESCE(old.result, ''));
+END;
+CREATE TRIGGER IF NOT EXISTS tasks_fts_au AFTER UPDATE OF prompt, result ON tasks BEGIN
+  INSERT INTO tasks_fts(tasks_fts, rowid, prompt, result) VALUES ('delete', old.id, old.prompt, COALESCE(old.result, ''));
+  INSERT INTO tasks_fts(rowid, prompt, result) VALUES (new.id, new.prompt, COALESCE(new.result, ''));
+END;
 `;
 
 /** The task `t` is in a conversation the owner writes in (`ownerWrites`): only there is a question kept, listed and settled. */
@@ -54,9 +67,11 @@ export function openDb(dataDir: string): DatabaseSync {
 	const db = new DatabaseSync(path.join(dataDir, "pine.db"));
 	db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
 	const questions = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'questions'").get());
+	const hadFts = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks_fts'").get());
 	db.exec(SCHEMA);
 	// Questions asked before they had a table of their own: those of each conversation's latest turn, which were open then.
 	if (!questions) db.exec(`INSERT OR IGNORE INTO questions (task, at, created) SELECT t.id, j.key, COALESCE(json_extract(j.value, '$.when'), t.started, t.created) FROM tasks t, json_each(t.meta, '$.asked') j WHERE ${OWNER_WRITES} AND t.id IN (SELECT MAX(id) FROM tasks WHERE (parent IS NULL OR kind = 'thread') AND json_extract(meta, '$.steered') IS NULL GROUP BY agent, session)`);
+	if (!hadFts) db.exec("INSERT INTO tasks_fts(tasks_fts) VALUES('rebuild');");
 	return db;
 }
 
@@ -440,6 +455,85 @@ export interface KeptQuestion extends Omit<AskedQuestion, "when"> {
 	decided?: number;
 }
 
+/** A conversation content search hit returned by `TaskStore.search`. */
+export interface TaskSearchHit {
+	agent: string;
+	session: string;
+	task: number;
+	who: string;
+	snippet: string;
+	/** Exact matched text fragment in the message, for in-conversation highlight jump. */
+	match: string;
+	ts: number;
+	score: number;
+}
+
+/** Extract clean word tokens for FTS5 matching (Unicode letters, digits, underscores). */
+function ftsTokens(query: string): string[] {
+	const raw = query.match(/[\p{L}\p{N}_]+/gu) ?? [];
+	const out: string[] = [];
+	for (const w of raw) {
+		const lower = w.toLowerCase();
+		if (!out.includes(lower)) out.push(lower);
+		if (out.length >= 12) break;
+	}
+	return out;
+}
+
+/**
+ * Build a short snippet centered near the match with minimal leading context so the matched
+ * words stay visible even in narrow, right-truncated rows.
+ */
+function buildSearchSnippet(rawText: string, query: string, tokens: string[]): { snippet: string; match: string; exact: boolean } | undefined {
+	const text = rawText.replace(/\s+/g, " ").trim();
+	if (!text) return undefined;
+	const lower = text.toLowerCase();
+	const q = query.trim().toLowerCase();
+	let start = q ? lower.indexOf(q) : -1;
+	let len = q.length;
+	const exact = start >= 0;
+	if (!exact) {
+		// Find the earliest token occurrence (preferring a word-start match or prefix).
+		let best = -1;
+		let bestLen = 0;
+		for (const tok of tokens) {
+			const at = lower.indexOf(tok);
+			if (at >= 0 && (best < 0 || at < best)) {
+				best = at;
+				bestLen = tok.length;
+			}
+		}
+		if (best < 0) {
+			// Stemmed FTS match (e.g. "matching" matched "match"): locate a word sharing at least a 3-char prefix.
+			for (const tok of tokens) {
+				if (tok.length < 3) continue;
+				const stemPrefix = tok.slice(0, Math.min(tok.length, 4));
+				const at = lower.indexOf(stemPrefix);
+				if (at >= 0 && (best < 0 || at < best)) {
+					best = at;
+					// Extend to full word end for a clean highlight.
+					let end = at + stemPrefix.length;
+					while (end < text.length && /[\p{L}\p{N}_]/u.test(text[end])) end++;
+					bestLen = end - at;
+				}
+			}
+		}
+		if (best < 0) return undefined;
+		start = best;
+		len = bestLen;
+	}
+	const match = text.slice(start, start + len);
+	// Keep at most ~14 chars before the match (snapping forward to a word boundary) so truncation never hides the hit.
+	let from = Math.max(0, start - 14);
+	if (from > 0) {
+		const space = text.indexOf(" ", from);
+		if (space > from && space < start) from = space + 1;
+	}
+	const to = Math.min(text.length, Math.max(start + len + 72, from + 100));
+	const snippet = `${from > 0 ? "…" : ""}${text.slice(from, to).trim()}${to < text.length ? "…" : ""}`;
+	return { snippet, match, exact };
+}
+
 /** A message as the owner wrote it, without what pine put around it. */
 function ownText(prompt: string, meta: Task["meta"] | undefined): string {
 	const body = meta?.body;
@@ -498,6 +592,106 @@ export class TaskStore {
 		const raw = q.limit ?? 50;
 		const limit = Number.isFinite(raw) ? Math.min(Math.max(Math.floor(raw), 0), 1000) : 50;
 		return Array.from(this.db.prepare(sql).iterate(...args, limit), (r) => this.fromRow(r));
+	}
+
+	/**
+	 * Full-text search across all conversation turns using SQLite FTS5 + BM25, returning the best
+	 * matching turn per conversation. Falls back to substring scan for punctuation-only or mid-word queries.
+	 */
+	search(query: string, opts: { agent?: string; limit?: number } = {}): TaskSearchHit[] {
+		const q = query.trim();
+		if (q.length < 2) return [];
+		const limit = Math.min(Math.max(Math.floor(opts.limit ?? 30), 1), 100);
+		const scanLimit = Math.min(limit * 6, 300);
+		const tokens = ftsTokens(q);
+		const baseWhere = [
+			"(t.depth = 0 OR t.kind = 'thread')",
+			"t.session NOT LIKE '\\_t%' ESCAPE '\\'",
+			"COALESCE(json_extract(t.meta, '$.compact'), 0) != 1",
+		];
+		if (opts.agent) baseWhere.push("t.agent = ?");
+
+		type Row = { id: number; agent: string; session: string; kind: string; prompt: string; result: string | null; created: number; meta: string | null; rank: number };
+		let rows: Row[] = [];
+		if (tokens.length) {
+			const ftsQuery = tokens.map((w, i) => `"${w}"${i === tokens.length - 1 && w.length >= 2 ? "*" : ""}`).join(" ");
+			const args: any[] = [ftsQuery];
+			if (opts.agent) args.push(opts.agent);
+			args.push(scanLimit);
+			try {
+				rows = this.db
+					.prepare(
+						`SELECT t.id, t.agent, t.session, t.kind, t.prompt, t.result, t.created, t.meta, bm25(tasks_fts, 1.2, 1.0) AS rank
+						 FROM tasks_fts JOIN tasks t ON t.id = tasks_fts.rowid
+						 WHERE tasks_fts MATCH ? AND ${baseWhere.join(" AND ")}
+						 ORDER BY rank ASC, t.created DESC
+						 LIMIT ?`,
+					)
+					.all(...args) as Row[];
+			} catch {
+				rows = [];
+			}
+		}
+
+		// Fallback for punctuation-only queries or mid-word substrings that FTS5 word tokens cannot match.
+		if (!rows.length) {
+			const lower = q.toLowerCase();
+			const args: any[] = [lower, lower];
+			if (opts.agent) args.push(opts.agent);
+			args.push(scanLimit);
+			rows = this.db
+				.prepare(
+					`SELECT t.id, t.agent, t.session, t.kind, t.prompt, t.result, t.created, t.meta, -1.0 AS rank
+					 FROM tasks t
+					 WHERE (instr(lower(t.prompt), ?) > 0 OR instr(lower(COALESCE(t.result, '')), ?) > 0) AND ${baseWhere.join(" AND ")}
+					 ORDER BY t.id DESC
+					 LIMIT ?`,
+				)
+				.all(...args) as Row[];
+		}
+
+		const byConv = new Map<string, TaskSearchHit>();
+		const now = Date.now();
+		for (const r of rows) {
+			const session = r.session.replace(/~u$/, "");
+			const key = `${r.agent}:${session}`;
+			const meta = parse(r.meta) as Task["meta"] | undefined;
+			const askedText = stripPromptSuffixes(ownText(r.prompt, meta));
+			const replyText = r.result ?? "";
+			const askedHit = buildSearchSnippet(askedText, q, tokens);
+			const replyHit = buildSearchSnippet(replyText, q, tokens);
+			// Prefer an exact phrase match over a partial token match; otherwise prefer owner prompt over reply.
+			const chosen =
+				askedHit && replyHit
+					? replyHit.exact && !askedHit.exact
+						? { hit: replyHit, who: r.agent }
+						: { hit: askedHit, who: r.kind === "prompt" ? "you" : r.kind }
+					: askedHit
+						? { hit: askedHit, who: r.kind === "prompt" ? "you" : r.kind }
+						: replyHit
+							? { hit: replyHit, who: r.agent }
+							: undefined;
+			if (!chosen) continue;
+			// bm25() is negative (more negative = better); negate so higher score is better.
+			const bm25 = Math.max(0, -Number(r.rank) || 0);
+			const ageDays = Math.max(0, (now - r.created) / 86_400_000);
+			const recency = 1 / (1 + ageDays / 14);
+			const score = bm25 + (chosen.hit.exact ? 10 : 0) + recency * 0.5;
+			const prev = byConv.get(key);
+			if (!prev || score > prev.score || (score === prev.score && r.created > prev.ts)) {
+				byConv.set(key, {
+					agent: r.agent,
+					session,
+					task: r.id,
+					who: chosen.who,
+					snippet: chosen.hit.snippet,
+					match: chosen.hit.match,
+					ts: r.created,
+					score: Math.round(score * 100) / 100,
+				});
+			}
+		}
+		return [...byConv.values()].sort((a, b) => b.score - a.score || b.ts - a.ts).slice(0, limit);
 	}
 
 	/** Whether any owner prompt has ever succeeded (proving this pine has already been used past onboarding). */

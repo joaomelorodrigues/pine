@@ -1,4 +1,5 @@
 import type { BoardBrief, Conversation, GoalInfo, Route, Schedule, SourceInfo, SwarmInfo, TodoEntry, WorkLists } from "./api.ts";
+import { matchesAllWords } from "./search.ts";
 import { type Standing, STANDING_WEIGHT } from "./standing.ts";
 import { DEFAULT_LENS, DEFAULT_SESSION_DETAILS, isLens, LENSES, type Lens, SESSION_DETAILS, type SessionDetail } from "../electron/window-layout.ts";
 
@@ -796,28 +797,29 @@ export interface AutomationSection {
 	children?: AutomationSection[];
 }
 
-/** Whether an automation's title or contents match a lower-case sidebar search query. */
+/** Whether an automation's title or contents match a sidebar search query (multi-word across fields). */
 export function matchesAutomation(a: Automation, q: string): boolean {
 	if (!q) return true;
-	const has = (text?: string) => Boolean(text && text.toLowerCase().includes(q));
 	if (a.kind === "source") {
 		const s = a.source;
-		return has(s.name) || has(s.description) || has(s.type) || has(s.topic) || has(s.error) || has(s.status);
+		return matchesAllWords(q, s.name, s.description, s.type, s.topic, s.error, s.status, s.scope);
 	}
 	if (a.kind === "schedule") {
 		const s = a.schedule;
-		return has(s.name) || has(s.task) || has(s.when);
+		return matchesAllWords(q, s.name, s.task, s.when, s.scope);
 	}
 	const r = a.route;
-	return (
-		has(r.name) ||
-		r.on.some((t) => has(t)) ||
-		has(r.prompt) ||
-		has(r.call?.prompt) ||
-		has(r.call?.system) ||
-		has(r.run?.command) ||
-		has(r.publish?.topic) ||
-		(r.ask ? Object.values(r.ask.questions).some((ask) => has(ask.question)) : false)
+	return matchesAllWords(
+		q,
+		r.name,
+		r.agent,
+		...r.on,
+		r.prompt,
+		r.call?.prompt,
+		r.call?.system,
+		r.run?.command,
+		r.publish?.topic,
+		...(r.ask ? Object.values(r.ask.questions).map((ask) => ask.question) : []),
 	);
 }
 
@@ -958,22 +960,21 @@ export interface WorkSection {
 	children?: WorkSection[];
 }
 
-/** Whether a work item's title or contents match a lower-case sidebar search query. */
+/** Whether a work item's title or contents match a sidebar search query (multi-word across fields). */
 export function matchesWorkItem(w: WorkItem, q: string, titleOf: (agent: string, session: string) => string): boolean {
 	if (!q) return true;
-	const has = (text?: string) => Boolean(text && text.toLowerCase().includes(q));
 	if (w.kind === "board") {
 		const b = w.board;
 		const title = b.name || (b.scope === "local" ? titleOf(b.agent, b.session) : b.scope === "global" ? EVERY : b.agent);
-		return has(b.name) || has(title) || (b.scope === "local" && has(titleOf(b.agent, b.session)));
+		return matchesAllWords(q, b.name, title, b.agent, b.scope === "local" ? titleOf(b.agent, b.session) : undefined);
 	}
 	if (w.kind === "todos") {
-		return has(titleOf(w.todos.agent, w.todos.session)) || w.todos.items.some((i) => has(i.text));
+		return matchesAllWords(q, w.todos.agent, titleOf(w.todos.agent, w.todos.session), ...w.todos.items.map((i) => i.text));
 	}
 	if (w.kind === "goal") {
-		return has(w.goal.objective) || has(w.goal.reason) || has(w.goal.note) || has(titleOf(w.goal.agent, w.goal.session));
+		return matchesAllWords(q, w.goal.agent, w.goal.objective, w.goal.reason, w.goal.note, titleOf(w.goal.agent, w.goal.session));
 	}
-	return has(w.swarm.objective) || has(w.swarm.note) || has(titleOf(w.swarm.agent, w.swarm.session));
+	return matchesAllWords(q, w.swarm.agent, w.swarm.objective, w.swarm.note, titleOf(w.swarm.agent, w.swarm.session));
 }
 
 /**

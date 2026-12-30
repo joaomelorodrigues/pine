@@ -41,6 +41,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { PublishDialog } from "./PublishDialog.tsx";
 import { ShareDialog, type ShareConversationOption } from "./ShareDialog.tsx";
 import { macKeys, newApp, shortcut, tilde, until } from "./text.ts";
+import { comboboxFilter } from "./search.ts";
 import { type NavEntry, type NavHistoryItem, navShortcut } from "./nav-history.ts";
 import { LABELS } from "./settings-index.ts";
 import { onPick } from "./lists.tsx";
@@ -1419,6 +1420,7 @@ function HistoryNav({ noDrag, className }: { noDrag?: boolean; className?: strin
 				void store.goToNav(item.index);
 			}}
 			itemToStringLabel={(item) => navEntryLabel(item.entry)}
+			filter={comboboxFilter}
 			isItemEqualToValue={(a, b) => a.index === b.index}
 		>
 			<ButtonGroup data-slot="history-nav" aria-label="Navigation" className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]", className)}>
@@ -1528,7 +1530,7 @@ function tabLabel(item: string): string {
 function TabListButton({ items, front, noDrag }: { items: string[]; front?: string; noDrag?: boolean }) {
 	const say = "Search the tabs";
 	return (
-		<Combobox<string> items={items} autoHighlight value={front ?? null} onValueChange={(item) => void (item && store.front(item))} itemToStringLabel={tabLabel}>
+		<Combobox<string> items={items} autoHighlight value={front ?? null} onValueChange={(item) => void (item && store.front(item))} itemToStringLabel={tabLabel} filter={comboboxFilter}>
 			<HoverTooltip>
 				<TooltipTrigger render={<ComboboxPrimitive.Trigger render={<Button variant="ghost" size="icon-xs" data-slot="tab-list" className={cn("shrink-0 text-muted-foreground", noDrag && "[-webkit-app-region:no-drag]")} aria-label={say} />} />}><ChevronDownIcon /></TooltipTrigger>
 				<TooltipContent side="bottom">{say}</TooltipContent>

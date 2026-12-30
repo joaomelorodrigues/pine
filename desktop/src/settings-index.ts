@@ -7,7 +7,7 @@
 // No React, no store: the palette and the tests use it too.
 import type { AgentInfo, Extension, McpServer, ModelServer, Provider, Route, Schedule, Setting, Skill, SourceInfo } from "./api.ts";
 import { providerName, providerWords } from "./providers.ts";
-import { fuzzy } from "./text.ts";
+import { queryWords, tightFuzzy, wordBoundaryIndex } from "./search.ts";
 
 /** Where a found thing is: a page of Settings, an optional sub-tab, an agent's page, and the element in it. */
 export interface Place {
@@ -306,29 +306,37 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 }
 
 /**
- * The entries that fit the words, best first: every word in the title, then every word somewhere in what is
- * said of it, then the title's letters in order. Words are matched as the start of a word or anywhere in it.
+ * The entries that fit the words, best first: exact title, every word at a word boundary in the title,
+ * every word in the title, every word in title/path/keywords, every word including description, then tight
+ * fuzzy subsequence on the title.
  */
 export function search(all: Entry[], query: string): Entry[] {
 	const q = query.trim().toLowerCase();
 	if (!q) return [];
-	const words = q.split(/\s+/);
+	const words = queryWords(q);
 	const scored: Array<{ e: Entry; score: number }> = [];
 	for (const e of all) {
 		const title = e.title.toLowerCase();
 		const named = `${title} ${e.path.join(" ")} ${e.words ?? ""}`.toLowerCase();
 		const said = `${named} ${e.about ?? ""}`.toLowerCase();
-		const score = title === q
-			? 5
-			: words.every((w) => title.includes(w))
-				? title.startsWith(words[0]) || title.includes(` ${words[0]}`) ? 4 : 3
-				: words.every((w) => named.includes(w))
-					? 2
-					: words.every((w) => said.includes(w))
-						? 1
-						: q.length >= 3 && fuzzy(q, e.title) >= 0
-							? 0.5
-							: 0;
+		const score =
+			title === q
+				? 6
+				: words.every((w) => title.includes(w))
+					? words.every((w) => wordBoundaryIndex(title, w) >= 0)
+						? title.startsWith(words[0])
+							? 5
+							: 4.5
+						: 3.5
+					: words.every((w) => named.includes(w))
+						? words.every((w) => wordBoundaryIndex(named, w) >= 0)
+							? 2.5
+							: 2
+						: words.every((w) => said.includes(w))
+							? 1
+							: words.length === 1 && q.length >= 3 && tightFuzzy(q, e.title) > 0
+								? 0.5
+								: 0;
 		if (score) scored.push({ e, score });
 	}
 	// Stable: within a score, the order of the pages.
