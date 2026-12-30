@@ -5634,8 +5634,9 @@ export class Store extends Model {
 		const byAgent = new Map<string, Standing>();
 		const draftSessions = new Set<string>();
 		// Within a single conversation, active work always supersedes an earlier unread or failed mark,
-		// and an unsent draft sits below all live agent states while remaining independently tracked in `draftSessions`.
-		const sessionWeight: Record<Standing, number> = { waits: 6, working: 5, queued: 4, failed: 3, unread: 2, draft: 1 };
+		// an unsent draft sits below live agent states while remaining independently tracked in `draftSessions`,
+		// and a running background command sits lowest so every other status mark takes preference over it.
+		const sessionWeight: Record<Standing, number> = { waits: 7, working: 6, queued: 5, failed: 4, unread: 3, draft: 2, background: 1 };
 		const raiseSession = (key: string, s: Standing) => {
 			const prev = bySession.get(key);
 			if (!prev || sessionWeight[s] > sessionWeight[prev]) bySession.set(key, s);
@@ -5657,7 +5658,7 @@ export class Store extends Model {
 			const agent = key.slice(0, sep);
 			const session = key.slice(sep + 1);
 			if (!this.hasWorkingBackground(agent, session)) continue;
-			raiseSession(key, "working");
+			raiseSession(key, "background");
 		}
 		for (const [key, tasks] of this.queued) {
 			if (!tasks.size || !key.includes(":")) continue;
@@ -6880,17 +6881,20 @@ export class Store extends Model {
 		return this.workingBackgrounds(agent, session).length > 0;
 	}
 
-	/** Whether a tab has active work underway: a running turn, a working background command, or a running sub-task. */
+	/** Whether a tab has an active agent turn or running sub-task (background commands are signaled separately). */
 	isWorking(tab: Tab): boolean {
 		if (tab.busy) return true;
 		if (tab.kind !== "chat") return false;
-		return this.hasWorkingBackground(tab.agent, tab.session) || [...tab.children.values()].some((c) => c.running);
+		return [...tab.children.values()].some((c) => c.running);
 	}
 
-	/** When the conversation's active work started (for the live elapsed clock): turn start if busy, else earliest working background command. */
+	/** When the conversation's active turn started (for the live elapsed clock). */
 	workingSince(agent: string, session: string): number | undefined {
-		const since = this.busySince.get(`${agent}:${session}`);
-		if (since !== undefined) return since;
+		return this.busySince.get(`${agent}:${session}`);
+	}
+
+	/** When the conversation's earliest active background command started (for the muted elapsed clock). */
+	backgroundSince(agent: string, session: string): number | undefined {
 		const bg = this.workingBackgrounds(agent, session);
 		return bg.length ? Math.min(...bg.map((j) => j.started)) : undefined;
 	}

@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TerminalIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
 import { ModelIcon } from "@/components/model-icon";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMediaQuery } from "usehooks-ts";
@@ -1749,7 +1749,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 		case "questions":
 			return <Questions item={item} tab={tab} open={openQuestions} answer={answer} absorbed={absorbed} last={last} />;
 		case "steps":
-			return <Steps items={item.items} live={item === tab.steps && store.isWorking(tab)} />;
+			return <Steps items={item.items} live={item === tab.steps && (store.isWorking(tab) || (tab.kind === "chat" && store.hasWorkingBackground(tab.agent, tab.session)))} />;
 		case "media":
 			return item.kind === "image" ? (
 				<Picture url={item.url} name={item.name} />
@@ -2183,9 +2183,9 @@ export function StatusLine({ tab }: { tab: Tab }) {
 				clock(secs),
 				at >= 0 ? `step ${at + 1} of ${steps.length}` : "",
 			].filter(Boolean);
-			return line(<Pulse className="size-1.5" />, parts.join(" · "), <Button variant="ghost" size="xs" data-action="show" onClick={() => void store.command("code-running")}>Show</Button>, false, "background");
+			return line(<TerminalIcon className="text-add" />, parts.join(" · "), <Button variant="ghost" size="xs" data-action="show" onClick={() => void store.command("code-running")}>Show</Button>, false, "background");
 		}
-		if (tab.programs.length) return line(<PlayIcon />, `${plural(tab.programs.length, "program")} still running`, <Button variant="ghost" size="xs" data-action="show" onClick={() => void store.command("code-running")}>Show</Button>, false, "programs");
+		if (tab.programs.length) return line(<TerminalIcon />, `${plural(tab.programs.length, "program")} still running`, <Button variant="ghost" size="xs" data-action="show" onClick={() => void store.command("code-running")}>Show</Button>, false, "programs");
 		return null;
 	}
 	const startedAt = tab.startedAt || store.workingSince(tab.agent, tab.session) || 0;
@@ -2482,7 +2482,7 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 				</BreadcrumbList>
 			</Breadcrumb>
 			<div className="flex max-w-2/3 shrink-0 items-center gap-1 @max-xs:[&_[data-slot=bookmarks-button]_[data-slot=badge]]:hidden">
-				{stepItems?.length ? <StepsCapsule items={stepItems} live={store.isWorking(tab)} /> : null}
+				{stepItems?.length ? <StepsCapsule items={stepItems} live={store.isWorking(tab) || (tab.kind === "chat" && store.hasWorkingBackground(tab.agent, tab.session))} /> : null}
 				{peer ? (
 					<Button variant="ghost" size="xs" className="text-muted-foreground hover:text-foreground" onClick={() => store.openSettings("pair")} title="Manage in Settings > Pair">
 						<span className={cn("size-1.5 rounded-full", peerTarget?.online ? "bg-add" : "bg-muted-foreground/50")} />

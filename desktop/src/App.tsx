@@ -957,6 +957,7 @@ function TabFace({ item, trackVisibility = false }: { item: string; trackVisibil
 				working: s.isWorking(tab) ? 1 : 0,
 				queued: !s.isWorking(tab) && tab.isQueued ? 1 : 0,
 				draft: tab.kind === "chat" && tab.hasDraft ? 1 : 0,
+				background: tab.kind === "chat" && !s.isWorking(tab) && s.hasWorkingBackground(tab.agent, tab.session) ? 1 : 0,
 			}
 		: undefined;
 	useStatusIndicator(iconRef, {
@@ -1314,6 +1315,7 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 				working: openTab && s.isWorking(openTab) ? 1 : 0,
 				queued: !(openTab && s.isWorking(openTab)) && openTab?.isQueued ? 1 : 0,
 				draft: openTab ? (openTab.hasDraft ? 1 : 0) : s.hasDraft(entry.agent, entry.session) ? 1 : 0,
+				background: !(openTab && s.isWorking(openTab)) && s.hasWorkingBackground(entry.agent, entry.session) ? 1 : 0,
 			}
 		: undefined;
 	return (

@@ -550,7 +550,15 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const mutedRow = (ephemeral || inArchive) && !on;
 	const iconTone = mutedRow ? "text-faint/45 group-hover/menu-button:text-faint" : "text-faint";
 	const queued = standing === "queued" ? s.queuedOf(agent, c.session) : undefined;
-	const elapsed = useElapsed(standing === "working" ? s.workingSince(agent, c.session) : undefined);
+	const elapsed = useElapsed(
+		standing === "working"
+			? s.workingSince(agent, c.session)
+			: standing === "background"
+				? s.backgroundSince(agent, c.session)
+				: undefined,
+	);
+	const isRunningTurn = standing === "working" && Boolean(elapsed);
+	const isRunningBg = standing === "background" && Boolean(elapsed);
 	const time = elapsed ?? (queued ? `#${queued.position}` : c.tasks ? shortAgo(c.last) : undefined);
 	const git = c.worktree ? s.worktreeGit(agent, c.session) : undefined;
 	const showGit = sessionDetails.includes("git") && hasGitCounts(git);
@@ -804,7 +812,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				{/* More and the trailing avatar share one centre across both zones and the main list (16px from list/zone edge). */}
 				{time || showAgent ? (
 					<SidebarMenuBadge className={cn("gap-2", hasBrowserAudio && "right-7")}>
-						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !elapsed && !queued && mutedRow && "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
+						{time ? <span data-slot="row-time" data-running={isRunningTurn ? "" : undefined} data-background={isRunningBg ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", isRunningTurn && "font-mono text-add", (isRunningBg || queued) && "font-mono text-muted-foreground", !elapsed && !queued && mutedRow && "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
 						{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
 					</SidebarMenuBadge>
 				) : null}

@@ -1,4 +1,4 @@
-import { CheckCheckIcon, PencilIcon } from "lucide-react";
+import { CheckCheckIcon, PencilIcon, TerminalIcon } from "lucide-react";
 import { type ComponentProps, useCallback, useEffect, useState } from "react";
 import { AvatarBadge, AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -33,6 +33,7 @@ const STANDING_TEXT: Record<Standing, string> = {
 	working: "text-muted-foreground",
 	queued: "text-muted-foreground",
 	draft: "text-info",
+	background: "text-add",
 };
 
 type AttentionItem = { kind: "waits" | "failed" | "unread"; text: string };
@@ -73,6 +74,8 @@ export function TileBadges({
 	const items = attentionItems(status);
 	const work: "working" | "queued" | undefined = status.working > 0 ? "working" : status.queued > 0 ? "queued" : undefined;
 	const hasDraft = status.draft > 0;
+	// All other status dots take preference over a background command.
+	const hasBackgroundOnly = status.background > 0 && items.length === 0 && !work && !hasDraft;
 	const xs = size === "xs";
 	const sm = size === "sm";
 
@@ -159,6 +162,20 @@ export function TileBadges({
 					{!xs ? <PencilIcon className={cn(sm ? "size-2!" : "size-[9px]!", "stroke-[2.6]")} /> : null}
 				</span>
 			) : null}
+			{hasBackgroundOnly ? (
+				<span
+					data-slot="tile-background"
+					data-standing="background"
+					aria-hidden
+					className={cn(
+						"pointer-events-none absolute z-20 flex items-center justify-center rounded-full bg-secondary text-add ring-2 select-none",
+						ringClass,
+						xs ? "-right-[3px] -bottom-[3px] size-[11px]" : sm ? "-right-[3px] -bottom-[3px] size-[13px]" : "-right-1 -bottom-1 size-[15px]",
+					)}
+				>
+					<TerminalIcon className={cn(xs ? "size-[7px]!" : sm ? "size-2!" : "size-[9px]!", "stroke-[2.6]")} />
+				</span>
+			) : null}
 		</>
 	);
 }
@@ -200,6 +217,13 @@ export function StandingBadge({ standing, size = "sm", className }: { standing: 
 	}
 	if (standing === "draft") {
 		return <AvatarBadge data-standing={standing} className={cn("bg-info text-on-info", className)} />;
+	}
+	if (standing === "background") {
+		return (
+			<AvatarBadge data-standing={standing} className={cn("bg-secondary text-add", className)}>
+				<TerminalIcon className="size-2! stroke-[2.6]" />
+			</AvatarBadge>
+		);
 	}
 	return <AvatarBadge data-standing={standing} className={cn("bg-faint", className)} />;
 }

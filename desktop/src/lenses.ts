@@ -410,7 +410,7 @@ export function passes(filters: readonly Filter[], pinned: boolean, standing: St
 	const drafts = filters.includes("drafts");
 	if (!unread && !working && !drafts) return true;
 	if (drafts && (draft || standing === "draft")) return true;
-	if (working && (standing === "working" || standing === "queued")) return true;
+	if (working && (standing === "working" || standing === "queued" || standing === "background")) return true;
 	if (unread && (standing === "waits" || standing === "failed" || standing === "unread")) return true;
 	return false;
 }
