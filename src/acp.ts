@@ -266,11 +266,16 @@ export function acpSessionDir(own: string, parts: string[], resolve = realish): 
 	return dir !== own && isInside(own, dir) && resolve(dir) === dir ? dir : undefined;
 }
 
+/** Whether an ACP RPC error says the program needs a sign-in (ACP's auth_required, -32000, or matching text). */
+function isAuthError(e: unknown): boolean {
+	const text = errText(e);
+	return (e as { code?: unknown })?.code === -32000 || /\b(auth(entication)? required|not logged in|log ?in|sign ?in)\b/i.test(text);
+}
+
 /** What a program's refusal says, and where it wants a sign-in (ACP's auth_required, -32000), the command that does it. */
 function signInHint(id: string, e: unknown): string {
 	const text = errText(e);
-	const auth = (e as { code?: unknown })?.code === -32000 || /\b(auth(entication)? required|not logged in|log ?in|sign ?in)\b/i.test(text);
-	return auth ? `${text}. Sign in to it in Settings > Models > Agent Client Protocol, or in a terminal: pine acp login ${id}` : text;
+	return isAuthError(e) ? `${text}. Sign in to it in Settings > Models > Agent Client Protocol, or in a terminal: pine acp login ${id}` : text;
 }
 
 /** The mode of a system prompt the program takes for a session, as ACP's capabilities list it. */
@@ -819,8 +824,23 @@ export class AcpHost {
 			} finally {
 				if (msg.stopReason !== "toolUse") sess.unwatch?.();
 			}
-		})().catch((e) => fail(options?.signal?.aborted ? "aborted" : "error", `${this.nameOf(id)}: ${signInHint(id, e)}`));
+		})().catch((e) => {
+			if (!options?.signal?.aborted && isAuthError(e)) this.recordSignIn(id, errText(e));
+			fail(options?.signal?.aborted ? "aborted" : "error", `${this.nameOf(id)}: ${signInHint(id, e)}`);
+		});
 		return out;
+	}
+
+	/** Keep `acp.json`'s persisted `signIn` state in step with live session outcomes without writing when unchanged. */
+	private recordSignIn(id: string, reason: string | undefined): void {
+		if (this.file.harnesses[id]?.signIn === reason) return;
+		const file = readAcp(this.cfg.home);
+		const entry = file.harnesses[id];
+		if (!entry) return;
+		if (reason) entry.signIn = reason;
+		else delete entry.signIn;
+		writeAcp(this.cfg.home, file);
+		this.file = file;
 	}
 
 	private nameOf(id: string): string {
@@ -952,6 +972,7 @@ export class AcpHost {
 	}
 
 	private newSess(harness: string, proc: Proc, created: any, pi: string, conv: Conversation): Sess {
+		this.recordSignIn(harness, undefined);
 		if (typeof created?.sessionId !== "string") throw new Error("the program opened no session");
 		const sess: Sess = { harness, proc, id: created.sessionId, pi, word: "", tools: [], toolsPrint: "", seen: 0, print: printOf([]), systemText: "", queue: [], held: new Map(), released: new Map(), late: [], pending: [], seq: 0, prompting: false, superseded: new Set(), cancelled: 0, own: new Map(), bridged: 0, options: {}, conv };
 		this.takeOptions(sess, created?.configOptions);
@@ -1196,6 +1217,7 @@ export class AcpHost {
 					const data = (e as { data?: any })?.data;
 					const limit = data?.errorKind === "rate_limit" ? (limitOf(data.rateLimit) ?? { status: "rejected", at: Date.now() }) : undefined;
 					if (limit) this.limits.set(sess.harness, { ...limit, status: "rejected" });
+					else if (!sess.prompts?.signal.aborted && isAuthError(e)) this.recordSignIn(sess.harness, errText(e));
 					this.push(sess, { t: "end", seq, reason: "error", error: limit ? limitText(this.nameOf(sess.harness), limit) : signInHint(sess.harness, e) });
 				},
 			)

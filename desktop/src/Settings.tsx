@@ -26,7 +26,7 @@ import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "cn";
 import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, type AgentExportInventory, type AgentExportOptions, api, type BundleProvenance, type CatalogSyncStatus, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type P2PCatalogEntry, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
+import { type AcpAvailable, type AcpProgram, type AgentDetail, type AgentExportInventory, type AgentExportOptions, api, type BundleProvenance, type CatalogSyncStatus, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type P2PCatalogEntry, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
 import { bridge, type PushStatus, type VoiceModelInfo, type VoiceModelsState, type WakeWordPhrase, type WakeWordState, type WindowMaterial } from "./bridge.ts";
 import { MAX_OPACITY, materialsFor, MIN_OPACITY } from "../electron/window-appearance.ts";
 import { useInterval } from "usehooks-ts";
@@ -3313,20 +3313,31 @@ function wherePineRuns(s: { remote?: string; local: boolean; platform: string })
 	return s.remote ? `on ${s.remote}, where pine runs` : s.local ? `on this ${computerWord(s.platform)}` : "on the computer pine runs on";
 }
 
-/** A program that is installed: its models, whether it runs, who uses it; asked again, or removed when nothing uses it. */
+/** A program that is installed: its models, whether it is signed in and running, who uses it; asked again, signed in again, or removed when nothing uses it. */
 function AcpProgramRow({ p, acp }: { p: AcpProgram; acp: AcpPrograms }) {
+	const [removing, setRemoving] = useState(false);
 	const answer = acp.answers.get(p.id);
 	const busy = acp.busy?.id === p.id ? acp.busy.step : undefined;
 	const inUse = p.users.length > 0;
+	const signIn = answer?.signIn ?? p.signIn;
+	const signedIn = !signIn;
 	return (
 		<SettingsItem
 			variant="default"
 			data-acp={p.id}
 			data-state={p.running ? "running" : "stopped"}
+			data-signed-in={signedIn ? "true" : "false"}
 			title={<>
 					<ModelIcon provider={p.id} className="size-4 shrink-0" />
 					{p.name}
 					{p.version ? <Badge variant="secondary">{p.version}</Badge> : null}
+					{busy === "refresh" && !signedIn ? (
+						<Badge variant="secondary"><Spinner data-icon="inline-start" />Checking</Badge>
+					) : signedIn ? (
+						<Badge>signed in</Badge>
+					) : (
+						<Badge variant="outline">not signed in</Badge>
+					)}
 					{p.running ? <Badge>running</Badge> : null}
 				</>}
 			description={[
@@ -3335,14 +3346,28 @@ function AcpProgramRow({ p, acp }: { p: AcpProgram; acp: AcpPrograms }) {
 				...(inUse ? [`Used by ${p.users.join(", ")}. Switch those agents to another model first if you want to remove this.`] : []),
 			]}
 			actions={<>
-				<Button variant="outline" size="sm" data-action="sign-in" disabled={Boolean(acp.busy || acp.signing)} onClick={() => void acp.signIn(p.id)}>Sign in</Button>
-				<Button variant="outline" size="sm" data-action="ask-again" disabled={Boolean(acp.busy)} onClick={() => void acp.refresh(p.id)}>
-					{busy === "refresh" ? <><Spinner data-icon="inline-start" />Asking</> : "Ask for models again"}
-				</Button>
-				<ConfirmButton
-					label={busy === "remove" ? <><Spinner data-icon="inline-start" />Removing</> : "Remove"}
-					action="remove"
-					disabled={inUse || Boolean(acp.busy)}
+				{signedIn ? (
+					<Button variant="outline" size="sm" data-action="ask-again" disabled={Boolean(acp.busy)} onClick={() => void acp.refresh(p.id)}>
+						{busy === "refresh" ? <><Spinner data-icon="inline-start" />Asking</> : "Ask for models again"}
+					</Button>
+				) : (
+					<Button variant="outline" size="sm" data-action="sign-in" disabled={Boolean(acp.busy || acp.signing)} onClick={() => void acp.signIn(p.id)}>Sign in</Button>
+				)}
+				<ModelMenu name={p.name}>{(afterClose) => <>
+					{signedIn ? (
+						<DropdownMenuItem data-action="sign-in" disabled={Boolean(acp.busy || acp.signing)} onClick={() => afterClose(() => void acp.signIn(p.id))}>Sign in again</DropdownMenuItem>
+					) : (
+						<DropdownMenuItem data-action="ask-again" disabled={Boolean(acp.busy)} onClick={() => void acp.refresh(p.id)}>
+							{busy === "refresh" ? "Asking…" : "Ask for models again"}
+						</DropdownMenuItem>
+					)}
+					<DropdownMenuItem variant="destructive" data-action="remove" disabled={inUse || Boolean(acp.busy)} onClick={() => afterClose(() => setRemoving(true))}>
+						{busy === "remove" ? "Removing…" : "Remove"}
+					</DropdownMenuItem>
+				</>}</ModelMenu>
+				<ConfirmDialog
+					open={removing}
+					onOpenChange={setRemoving}
 					title={`Remove ${p.name}?`}
 					description="This removes the program and signs you out of it inside Pine. You can always install it again later."
 					confirmLabel="Remove"
@@ -3350,22 +3375,18 @@ function AcpProgramRow({ p, acp }: { p: AcpProgram; acp: AcpPrograms }) {
 				/>
 			</>}
 		>
-			{answer ? <AcpAnswerNote answer={answer} acp={acp} id={p.id} /> : null}
+			{signIn ? <AcpAnswerNote name={p.name} signIn={signIn} /> : null}
 		</SettingsItem>
 	);
 }
 
-/** What a program said when it was installed or asked again that the owner has to act on: that it needs a sign-in. */
-function AcpAnswerNote({ answer, acp, id }: { answer: AcpAnswer; acp: AcpPrograms; id: string }) {
-	if (!answer.signIn) return null;
+/** What a program said when it needed a sign-in (persisted from the last check, or from installing or asking just now). */
+function AcpAnswerNote({ name, signIn }: { name: string; signIn: string }) {
 	return (
 		<Alert data-acp-answer="sign-in">
 			<InfoIcon />
-			<AlertTitle>{answer.name} needs a sign-in</AlertTitle>
-			<AlertDescription className="flex flex-col items-start gap-2">
-				<span className="wrap-anywhere">It said: {answer.signIn}</span>
-				<Button size="sm" disabled={Boolean(acp.signing)} onClick={() => void acp.signIn(id)}>Sign in</Button>
-			</AlertDescription>
+			<AlertTitle>{name} needs a sign-in</AlertTitle>
+			<AlertDescription className="wrap-anywhere">It said: {signIn}</AlertDescription>
 		</Alert>
 	);
 }

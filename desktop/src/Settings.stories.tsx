@@ -193,6 +193,7 @@ const answers: Record<string, unknown> = {
 		installed: [
 			{ id: "claude-acp", name: "Claude Agent", version: "0.114.0", models: ["acp-claude-acp/default", "acp-claude-acp/opus", "acp-claude-acp/sonnet", "acp-claude-acp/haiku"], auth: ["oauth"], running: false, users: [], login: "pine acp login claude-acp" },
 			{ id: "antigravity-acp", name: "Google Antigravity", version: "1.5.29", models: ["acp-antigravity-acp/default", "acp-antigravity-acp/gemini-4-neon", "acp-antigravity-acp/gemini-4-carbon"], auth: ["oauth"], running: true, users: ["main", "scout"], login: "pine acp login antigravity-acp" },
+			{ id: "gemini", name: "Gemini CLI", version: "0.34.0", models: ["acp-gemini/default"], auth: ["oauth"], running: false, users: [], login: "pine acp login gemini", signIn: "Authentication required" },
 		],
 	},
 	"/schedules": schedules,
@@ -383,13 +384,20 @@ export const Models: Story = {
 	},
 };
 
-/** Models › Coding agents (ACP): installed vendor CLIs and the explanation of why ACP exists. */
+/** Models › Coding agents (ACP): signed-in and unsigned vendor CLIs, plus the explanation of why ACP exists. */
 export const ModelsAcp: Story = {
 	args: { section: "models" },
-	play: async ({ canvas, userEvent }) => {
+	play: async ({ canvas, canvasElement, userEvent }) => {
 		await userEvent.click(await canvas.findByRole("tab", { name: "Coding agents (ACP)" }));
 		await expect(await canvas.findByText("What is this for?")).toBeVisible();
 		await expect(await canvas.findByText("Claude Agent")).toBeVisible();
+		const claude = canvasElement.querySelector('[data-acp="claude-acp"]') as HTMLElement;
+		await expect(within(claude).getByText("signed in")).toBeVisible();
+		await expect(within(claude).queryByRole("button", { name: "Sign in" })).toBeNull();
+		const gemini = canvasElement.querySelector('[data-acp="gemini"]') as HTMLElement;
+		await expect(within(gemini).getByText("not signed in")).toBeVisible();
+		await expect(within(gemini).getByRole("button", { name: "Sign in" })).toBeVisible();
+		await expect(within(gemini).getByText("Gemini CLI needs a sign-in")).toBeVisible();
 	},
 };
 
