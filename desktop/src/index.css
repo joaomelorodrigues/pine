@@ -1426,6 +1426,17 @@ button.group\/tile:enabled:active > [data-slot="card"],
 ) {
 	right: 0.625rem;
 }
+/* Stock SelectItem puts `shrink-0 whitespace-nowrap` on ItemText (`div`), letting long labels
+   overflow across the check indicator and past the row. Keep ItemText and SelectValue inside
+   their padded slots without modifying registry files in `components/ui/`. */
+[data-slot="select-item"] > :first-child:not(.absolute) {
+	min-width: 0;
+	flex-shrink: 1;
+	overflow: hidden;
+}
+[data-slot="select-value"] {
+	min-width: 0;
+}
 :is(
 	[data-slot="dropdown-menu-label"],
 	[data-slot="context-menu-label"],
