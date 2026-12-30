@@ -124,7 +124,7 @@ for you across connected machines.
   first** in the agent's menu drops the order. A click on a section's name folds it. Pins and the order sync across devices via `/ui/sidebar`;
   sections are kept per device.
 - **Search** (`🔍`): finds conversations of every agent by title or by what was said, the newest first.
-- **Pine's menu** (`☰`, at the foot of the sidebar): **View** (`⇧⌘O`), **Events**, **Files**,
+- **Pine's menu** (`☰`, at the foot of the sidebar): **Views** (`⇧⌘O`), **Events**, **Files**,
   **Settings** (`⌘,`), **Manual**, the environments, and app menus on Linux/Windows.
 - **Sidebar footer**: Displays update notices, older-pine warnings, and Pine's menu with the
   environment/machine switcher (adapts to sidebar width).

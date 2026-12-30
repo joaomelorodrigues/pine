@@ -23,11 +23,15 @@ All flags are optional and may appear in any order alongside `<ref|#PR>`:
 | `--runtime <mode>` | Force the runtime (`preview`, `electron`, `daemon`, `web`, or `mobile`) instead of auto-detecting from the diff. |
 | `--keep` | Keep `.scratch/verify-e2e-<slug>.mts` after the run for iteration/debugging (still gitignored, never committed; spawned processes and temp homes are still cleaned up). |
 
-## 1. Inspect scope
+## 1. Inspect scope and build the Surface Matrix
 
 - Check the diff against `origin/next` (`git diff --stat origin/next...HEAD`, or `git diff --stat origin/next...<ref>` / `gh pr view <ref|#PR>` + `gh pr diff` when a branch or PR is passed).
-- Identify every user-facing behavioral flow and edge case touched by the change.
 - If the diff is non-behavioral (docs, comments, config, or workflow metadata only): skip running a script, remove the `Not verified end-to-end yet.` warning from the PR's `## Evidence` if present (unless `--no-pr`), and report `no-runtime-change`.
+- Otherwise, enumerate the **entire touched surface** into a checkable **Surface Matrix** before writing the proof:
+  - **Entry points & routes**: every new or modified HTTP endpoint, RPC method, CLI subcommand, MCP tool, and Electron/preview proxy path (`desktop/electron/daemon.ts`, `src/http.ts`).
+  - **UI components & every caller**: `grep` every mount site of each modified component or prop (e.g. `Conversation`, `LiveShareTab`, `GuestConversation`, `CatalogsTab`, `CodePanel`, `Settings`) so every caller is accounted for, not just the primary screen.
+  - **Trust, role, and source branches**: every distinct mode the diff branches on (`owner` vs `untrusted`, `viewer` vs `chat`, `peer` vs `share`, `local` vs `remote`, `auto` vs `safe`).
+  - **Thresholds & fail-closed paths**: every size/wire threshold (e.g. inline vs chunked), range/content-type guard, revocation/cleanup path, and error boundary introduced or modified.
 
 ## 2. Pick the real runtime path
 
@@ -40,11 +44,11 @@ If `--runtime <mode>` is passed, use that runtime directly. Otherwise choose the
 | Web / Relay (`web/`, `web/relay/`) | `web` | Real Vite preview / `wrangler` local runtime + headless Chrome for Testing or HTTP/WebSocket checks. |
 | Mobile (`mobile/`) | `mobile` | Headless iOS Simulator / Android Emulator (never physical devices unless explicitly asked). |
 
-## 3. Run the throwaway proof
+## 3. Run the throwaway proof (full-surface bar)
 
 - Write an ephemeral script under `.scratch/verify-e2e-<slug>.mts` (or drive `pine-driver` MCP tools directly if already connected).
-- Exercise the touched user-facing scenarios and key edge cases with real assertions on observable outcomes (state, DOM/ARIA behavior, API responses, events, files).
-- For UI proofs, assert zero `consoleErrors` and zero `pageErrors`.
+- **Completion criterion:** every row in the Surface Matrix must be exercised with a real assertion on observable outcomes (state, DOM/ARIA behavior, HTTP status/headers/hashes, events, files) — splitting into multiple phases/topologies inside the proof when needed (e.g. untrusted guest + owner-peer + every UI caller). Only omit a matrix row if it is genuinely impossible in the available runtime, and record that row as an explicit exclusion with a one-line reason; never silently stop after the primary happy path.
+- For UI proofs, assert zero `consoleErrors` and zero `pageErrors` across every visited surface.
 - Follow [`pine-driver`](../pine-driver/SKILL.md) guardrails: keep `headless: true`, never touch `~/.pine`, never click real external links in Electron, and spy on `navigator.clipboard.writeText` for clipboard actions.
 - Always clean up spawned daemons, browsers, Electron processes, and temp homes in a `finally` block.
 
@@ -66,12 +70,12 @@ If `--runtime <mode>` is passed, use that runtime directly. Otherwise choose the
 
 - If `--no-pr` was passed, skip this step.
 - Check whether an open PR exists for the current branch (`gh pr view --json number,body` or the passed `#PR`).
-- If present, update the PR body (`gh pr edit`) to replace the `> [!WARNING]` `Not verified end-to-end yet.` block with a concise bullet list of the verified scenarios, runtime mode used, and results, and include any `pr-evidence` visual captures (keep existing checks and visual evidence intact).
+- If present, update the PR body (`gh pr edit`) to replace the `> [!WARNING]` `Not verified end-to-end yet.` block with a concise bullet list of the verified Surface Matrix rows, runtime mode used, results, and any explicit exclusions with reason, keeping existing checks and visual evidence intact.
 
 ## 7. Report
 
 Reply concisely with:
 - Runtime path used (`pine-driver` `preview`/`electron`, CLI, HTTP, mobile, etc.).
-- Scenarios verified and outcomes (including `0 console/page errors` for UI).
+- Surface Matrix coverage: rows verified (including `0 console/page errors` for UI) and any explicitly excluded rows with one-line reasons.
 - Visual evidence attached (or `no-visual-change` / already present / `skipped (--no-visual)`) when UI was touched.
 - Confirmation that temporary scratch/harness files were deleted (or kept at `.scratch/verify-e2e-<slug>.mts` with `--keep`) and PR `## Evidence` updated (or skipped with `--no-pr`).

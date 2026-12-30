@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
-import { callDaemon, cleanDownloadName, dispositionName, DOWNLOAD, downloadFromDaemon, followEvents, isDownloadPath, MEDIA, mediaFromDaemon, pageCsp, suggestedDownloadName } from "../electron/daemon.ts";
+import { callDaemon, cleanDownloadName, dispositionName, DOWNLOAD, downloadFromDaemon, followEvents, formatMediaRejection, isDownloadPath, MEDIA, mediaFromDaemon, type MediaRejection, pageCsp, suggestedDownloadName } from "../electron/daemon.ts";
+import { createMediaUrls } from "../src/lib/media-urls.ts";
 
 const TOKEN = "secret-token";
 const seen: Array<{ method?: string; url?: string; auth?: string; body: string }> = [];
@@ -21,6 +22,7 @@ before(async () => {
 			if (req.url === "/echo") return void res.writeHead(201, { "content-type": "application/json" }).end(body);
 			if (req.url === "/media/tool/pic") return void res.writeHead(200, { "content-type": "image/png" }).end("PNG");
 			if (req.url === "/media/tool/page") return void res.writeHead(200, { "content-type": "text/html" }).end("<script></script>");
+			if (req.url === "/media/tool/bad") return void res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: "bad media request" }));
 			if (req.url === "/artifacts/art_png_12345?inline=1") {
 				return void res.writeHead(200, { "content-type": "image/png", "content-disposition": 'inline; filename="hero.png"' }).end("PNG");
 			}
@@ -276,4 +278,49 @@ test("mediaFromDaemon serves conversation artifact previews & safe attachments w
 	assert.match(peerBin.headers.get("content-disposition") ?? "", /^attachment;/);
 	assert.equal(peerBin.headers.get("x-content-type-options"), "nosniff");
 	assert.equal(await peerBin.text(), "GZP");
+});
+
+test("every media.* URL factory matches the MEDIA allowlist", () => {
+	const BASE = "pine-media://daemon";
+	const urls = createMediaUrls(BASE);
+	const samples: Record<keyof typeof urls, string[]> = {
+		browser: [urls.browser("main", "s1", 1), urls.browser("dev@mm", "s1", 2)],
+		computer: [urls.computer("main", "s1", 1), urls.computer("dev@mm", "s1", 2)],
+		tool: [urls.tool("pic"), urls.tool("pic", "mm")],
+		share: [urls.share("abcdefgh12.png"), urls.share("abcdefgh12.png", "mm")],
+		task: [urls.task(1, 0), urls.task(1, 0, "mm")],
+		workspace: [urls.workspace("main", "pic.png", "s1"), urls.workspace("dev@mm", "pic.png", "s1", "/tmp")],
+		home: [urls.home("pic.png")],
+		designAsset: [urls.designAsset("main", "ws", "frame.png", 1, { session: "s1", scope: "session" }), urls.designAsset("dev@mm", "ws", "frame.png")],
+		remoteShare: [urls.remoteShare("sh1", "ref1")],
+		artifact: [urls.artifact("art_12345678"), urls.artifact("art_12345678", true)],
+		remoteShareArtifact: [urls.remoteShareArtifact("sh1", "art_12345678"), urls.remoteShareArtifact("sh1", "art_12345678", true)],
+		peerArtifact: [urls.peerArtifact("mbp2", "art_12345678"), urls.peerArtifact("mbp2", "art_12345678", true)],
+	};
+	assert.deepEqual(Object.keys(samples).sort(), Object.keys(urls).sort());
+	for (const [name, list] of Object.entries(samples)) {
+		for (const full of list) {
+			assert.ok(full.startsWith(`${BASE}/`), `${name}: expected ${BASE}/ prefix, got ${full}`);
+			const pathname = full.slice(BASE.length).split("?", 1)[0];
+			assert.ok(MEDIA.some((re) => re.test(pathname)), `${name}: ${pathname} is not in MEDIA allowlist`);
+		}
+	}
+});
+
+test("mediaFromDaemon reports masked upstream/allowlist/MIME rejections to onReject", async () => {
+	const events: MediaRejection[] = [];
+	const onReject = (info: MediaRejection) => events.push(info);
+
+	assert.equal((await mediaFromDaemon(daemon, "GET", "/media/tool/bad", "", undefined, undefined, onReject)).status, 404);
+	assert.equal((await mediaFromDaemon(daemon, "GET", "/agents", "", undefined, undefined, onReject)).status, 404);
+	assert.equal((await mediaFromDaemon(daemon, "GET", "/media/tool/page", "", undefined, undefined, onReject)).status, 415);
+
+	assert.equal(events.length, 3);
+	assert.equal(events[0].reason, "upstream");
+	assert.equal(events[0].upstreamStatus, 400);
+	assert.match(events[0].detail ?? "", /bad media request/);
+	assert.match(formatMediaRejection(events[0]), /^upstream upstream=400 \/media\/tool\/bad /);
+	assert.equal(events[1].reason, "not-allowed");
+	assert.equal(events[2].reason, "mime");
+	assert.equal(events[2].detail, "text/html");
 });

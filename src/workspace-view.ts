@@ -31,13 +31,14 @@ const MAX_OUT = 2_000_000;
  */
 export function git(cwd: string, args: string[], opts: GitOptions = {}): Promise<{ code: number; out: string; raw: Buffer; err: string }> {
 	const none = { out: "", raw: Buffer.alloc(0) };
-	const jail = helperArgv(opts.write);
+	const jail = helperArgv(opts.write, opts.network ? { network: true } : undefined);
 	if (!jail) return Promise.resolve({ code: 127, ...none, err: "there is no sandbox on this system to run git in" });
 	const safe = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "diff.external=", "-c", "safe.directory=*", "-c", "color.ui=false", "-c", "core.quotePath=false"];
 	const max = opts.maxBytes ?? MAX_OUT;
+	const netEnv = opts.network && process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {};
 	// On a Mac git is found once, outside the sandbox, before the first call (`findTools`).
 	return findTools().then(() => new Promise((resolve) => {
-		const child = spawn(jail[0], [...jail.slice(1), bin("git"), "-C", cwd, ...safe, ...args], { stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...helperBase(), PATH: helperPath(), HOME: process.env.HOME ?? os.homedir(), GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", ...opts.env } });
+		const child = spawn(jail[0], [...jail.slice(1), bin("git"), "-C", cwd, ...safe, ...args], { stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...helperBase(), PATH: helperPath(), HOME: process.env.HOME ?? os.homedir(), GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", ...netEnv, ...opts.env } });
 		const chunks: Buffer[] = [];
 		let size = 0;
 		let err = "";
@@ -77,6 +78,8 @@ export interface GitOptions {
 	stdin?: Buffer | string;
 	/** More environment: a git directory, an index file of its own. */
 	env?: Record<string, string>;
+	/** Allow outbound network (only for owner-initiated remote-base `git fetch`). Defaults to false. */
+	network?: boolean;
 	maxBytes?: number;
 	timeoutMs?: number;
 }
@@ -460,8 +463,9 @@ export async function findFiles(root: string, query: string, limit = 20): Promis
 		};
 		walk("", 0);
 	}
-	const q = query.toLowerCase();
+	const q = query.trim().toLowerCase();
 	if (!q) return files.sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b)).slice(0, limit);
+	const words = q.split(/\s+/).filter(Boolean);
 	// Letters in order, with anything between them: "agts" finds "src/agents.ts".
 	const inOrder = (text: string) => {
 		let i = 0;
@@ -471,7 +475,14 @@ export async function findFiles(root: string, query: string, limit = 20): Promis
 	const rank = (file: string) => {
 		const lower = file.toLowerCase();
 		const name = lower.slice(lower.lastIndexOf("/") + 1);
-		return name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : lower.includes(q) ? 3 : inOrder(name) ? 4 : inOrder(lower) ? 5 : -1;
+		if (name === q) return 0;
+		if (name.startsWith(q)) return 1;
+		if (name.includes(q)) return 2;
+		if (lower.includes(q)) return 3;
+		if (words.length > 1 && words.every((w) => lower.includes(w))) return words.every((w) => name.includes(w)) ? 2.5 : 3.5;
+		if (words.length === 1 && inOrder(name)) return 4;
+		if (words.length === 1 && inOrder(lower)) return 5;
+		return -1;
 	};
 	return files
 		.map((file) => ({ file, rank: rank(file) }))

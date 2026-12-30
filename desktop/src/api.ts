@@ -1,5 +1,6 @@
 // The control API, typed. Every call goes through the main process, which holds the token.
 import { bridge, MEDIA_BASE } from "./bridge.ts";
+import { agentBasePath, createMediaUrls, peerRoot } from "./lib/media-urls.ts";
 import { MEDIA_THUMB_WIDTHS, mediaSrcSet as buildMediaSrcSet, mediaVariant as buildMediaVariant, type MediaThumbWidth } from "./lib/media-variant.ts";
 import type { Background } from "./backgrounds.ts";
 import type { ThemeEntry } from "./theme.ts";
@@ -239,7 +240,7 @@ export interface Task {
 	parent?: number;
 	depth: number;
 	reply?: unknown;
-	meta: { images?: unknown[]; shareMedia?: string[]; toolImages?: string[]; artifacts?: ConversationArtifactMeta[]; label?: string; noticeMeta?: string[]; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; tainted?: string; answers?: number; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; memoryUpdate?: MemoryUpdate; instructionUpdates?: MemoryUpdate[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
+	meta: { images?: unknown[]; shareMedia?: string[]; toolImages?: string[]; artifacts?: ConversationArtifactMeta[]; label?: string; noticeMeta?: string[]; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; interrupted?: { resume?: boolean; inSession?: boolean; mode?: Mode; needsMode?: "bypass" | "plan"; resumed?: number }; resumedFrom?: number; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; tainted?: string; answers?: number; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; memoryUpdate?: MemoryUpdate; instructionUpdates?: MemoryUpdate[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
 }
 
 export interface TranscriptEntry {
@@ -506,12 +507,25 @@ export interface TodoEntry {
 	updated?: number;
 }
 
-/** Ongoing work across every agent: boards, step lists, goals and swarms. */
+/** Lightweight per-conversation surface presence reported by the daemon on `/work`. */
+export interface SessionSurfaceFacts {
+	design?: boolean;
+	designOpen?: boolean;
+	canvas?: number;
+	canvasOpen?: boolean;
+	browser?: boolean;
+	browserOwn?: boolean;
+	computer?: boolean;
+	programs?: number;
+}
+
+/** Ongoing work across every agent: boards, step lists, goals, swarms, and active surfaces. */
 export interface WorkLists {
 	boards: Array<BoardBrief & { runs?: number[] }>;
 	todos: TodoEntry[];
 	goals: GoalInfo[];
 	swarms: SwarmInfo[];
+	surfaces?: Record<string, SessionSurfaceFacts>;
 }
 
 /** A board (docs/references/boards.md): whom it is for, and how many tasks on it are in which state. */
@@ -534,6 +548,12 @@ export interface BoardProgress {
 	updatedAt: number;
 }
 
+/** Artifact reference attached to a board item (projected from daemon `ArtifactStore`). */
+export interface BoardArtifactRef extends ConversationArtifactMeta {
+	/** True when the underlying blob was evicted or is no longer readable. */
+	expired?: boolean;
+}
+
 /** A task or a note of a board. Its text is an agent's (or the owner's) and is drawn as plain text. */
 export interface BoardItem {
 	id: number;
@@ -548,6 +568,7 @@ export interface BoardItem {
 	sub: boolean;
 	result?: string;
 	progress?: BoardProgress;
+	artifacts?: BoardArtifactRef[];
 	after: number[];
 	/** The tasks an open task still waits for. */
 	waits: number[];
@@ -1505,16 +1526,8 @@ export const peerOf = (agent?: string): string | undefined => {
 	return at > 0 && at < agent.length - 1 ? agent.slice(at + 1) : undefined;
 };
 
-/** Control API path prefix for an agent — routes `<agent>@<peer>` through the peer proxy. */
-export const agentBasePath = (agent: string) => {
-	const at = agent.indexOf("@");
-	if (at > 0 && at < agent.length - 1) {
-		return `/peers/proxy/${e(agent.slice(at + 1))}/agents/${e(agent.slice(0, at))}`;
-	}
-	return `/agents/${e(agent)}`;
-};
+export { agentBasePath };
 const a = agentBasePath;
-const peerRoot = (peer?: string) => (peer ? `/peers/proxy/${e(peer)}` : "");
 const s = (session: string) => `?session=${e(session)}`;
 /** As `s`, with the folder chosen for a conversation that is still a draft (`Tab.viewFolder`): pine knows it only from the first message on. */
 const v = (session: string, folder?: string) => `${s(session)}${folder ? `&folder=${e(folder)}` : ""}`;
@@ -1541,6 +1554,19 @@ export interface ManualHit {
 	where: string;
 	line: string;
 	row: boolean;
+	score?: number;
+	coverage?: number;
+}
+
+export interface TaskSearchHit {
+	agent: string;
+	session: string;
+	task: number;
+	who: string;
+	snippet: string;
+	match: string;
+	ts: number;
+	score: number;
 }
 
 export interface WorktreeNudgeCandidate {
@@ -1772,6 +1798,7 @@ export const api = {
 		return get<Task[]>(`/tasks${qs({ agent, session, ...q })}`);
 	},
 	tasks: (agent?: string, limit = 50) => get<Task[]>(`/tasks${qs({ agent, limit })}`),
+	searchTasks: (q: string, opts?: { agent?: string; limit?: number }) => get<TaskSearchHit[]>(`/tasks/search${qs({ q, agent: opts?.agent, limit: opts?.limit })}`),
 	/** One task, as the daemon has it on record. */
 	taskRecord: (task: number) => get<Task>(`/tasks/${task}`),
 	// `via`: the answer is read in this app, where a shell code block has a Run button; the agent is told so. The button runs it
@@ -1815,7 +1842,7 @@ export const api = {
 	updateWorktree: (agent: string, session: string) => post<{ merged: number } | { conflicts: string[] }>(`${a(agent)}/worktree/update`, { session }),
 	discardWorktree: (agent: string, session: string, keepBranch = false) => post<{ folder?: string }>(`${a(agent)}/worktree/remove`, { session, keepBranch }),
 	setThinking: (agent: string, level: string | null, session?: string) => post<{ thinking?: string; level?: string; override?: string }>(`${a(agent)}/thinking`, session ? { session, level } : { level }),
-	setMode: (agent: string, mode: string | null, session?: string, anyway = false) => post<{ mode: AgentInfo["mode"]; override?: AgentInfo["mode"] }>(`${a(agent)}/mode`, { mode, ...(session ? { session } : {}), ...(anyway ? { anyway: true } : {}) }),
+	setMode: (agent: string, mode: string | null, session?: string, anyway = false, resume = true) => post<{ mode: AgentInfo["mode"]; override?: AgentInfo["mode"]; resumed?: number }>(`${a(agent)}/mode`, { mode, ...(session ? { session } : {}), ...(anyway ? { anyway: true } : {}), ...(resume === false ? { resume: false } : {}) }),
 	setModel: (agent: string, model: string | null, session?: string) => post<{ model?: string; override?: string }>(`${a(agent)}/model`, session ? { session, model } : { model }),
 	approvals: () => get<Approval[]>("/approvals"),
 	decide: (id: string, allow: boolean, always = false, values?: Record<string, string>, persist = false) => post<{ decided: boolean }>(`/approvals/${e(id)}`, { allow, always, values, ...(persist ? { persist: true } : {}) }),
@@ -1965,7 +1992,7 @@ export const api = {
 	// The themes of pine's home, as colors (theme.ts), and the one in force. A pine older than themes has none: an empty list.
 	themes: () => get<{ theme: string; chosen: string | null; themes: ThemeEntry[] }>("/themes"),
 	/** The views of the panel (src/views.ts): the one in force, none when there is none or `ui.view` is off. */
-	views: () => get<{ view: string | null; chosen: string | null; views: Array<{ id: string; problem?: string }> }>("/views"),
+	views: () => get<{ view: string | null; chosen: string | null; views: Array<{ id: string; native?: boolean; problem?: string }> }>("/views"),
 	/** A view's code, its types taken away: run only in the view frame (View.tsx). */
 	viewCode: (id: string) => get<{ id: string; code: string } | { id: string; problem: string }>(`/views/${encodeURIComponent(id)}`),
 	agentDetail: (agent: string, brief = false) => get<AgentDetail>(`${a(agent)}/detail${brief ? "?brief=1" : ""}`),
@@ -2035,9 +2062,10 @@ export const api = {
 	removeExtension: (source: string, agent?: string) => post<{ removed: boolean }>("/extensions/remove", { source, agent }),
 	updateExtension: (source: string, agent?: string, check?: boolean) => post<{ from: string | null; to: string | null; source: string | null; updated: boolean }>("/extensions/update", { source, agent, check }),
 	skills: (peer?: string) => get<Skill[]>(`${peerRoot(peer)}/skills`),
-	skillsFor: (agent: string, session: string, folder?: string) => {
+	skillsFor: (agent: string, session: string, folder?: string, ref?: string) => {
 		const q = new URLSearchParams({ agent, session });
 		if (folder) q.set("folder", folder);
+		if (ref) q.set("ref", ref);
 		return get<Skill[]>(`/skills?${q.toString()}`);
 	},
 	addSkill: (body: { name: string; description: string; instructions: string; agent?: string }) => post<{ name: string; dir: string; replaced: boolean }>("/skills", body),
@@ -2188,6 +2216,7 @@ export const api = {
 				after?: number[];
 				about?: number;
 				progress?: BoardProgress;
+				artifacts?: BoardArtifactRef[];
 				created?: number;
 				updated?: number;
 			}>;
@@ -2479,32 +2508,7 @@ export type BackgroundChange = { preset?: string; picture?: string; dim?: number
 
 export type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState };
 
-export const media = {
-	/** The page of a conversation's browser as a picture; `n` only makes each address a new one. */
-	browser: (agent: string, session: string, n: number) => `${MEDIA_BASE}${a(agent)}/browser/frame?session=${e(session)}&n=${n}`,
-	/** Latest live JPEG frame of the app currently steered by computer-use; `n` busts browser cache. */
-	computer: (agent: string, session: string, n: number) => `${MEDIA_BASE}${a(agent)}/computer/frame?session=${e(session)}&n=${n}`,
-	tool: (id: string, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/media/tool/${e(id)}`,
-	/** An uploaded P2P shared-room media file (`<dataDir>/media/share/<file>`). */
-	share: (file: string, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/media/share/${e(file)}`,
-	task: (task: number, n: number, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/tasks/${task}/images/${n}`,
-	workspace: (agent: string, file: string, session?: string, folder?: string) => `${MEDIA_BASE}${a(agent)}/image?path=${e(file)}${session ? `&session=${e(session)}` : ""}${folder ? `&folder=${e(folder)}` : ""}`,
-	/** A picture, a video or a sound in pine's home, for the Files tab. */
-	home: (file: string) => `${MEDIA_BASE}/home/media?path=${e(file)}`,
-	/** An image frame inside a session's or agent's design workspace. */
-	designAsset: (agent: string, workspace: string, file: string, v?: number, opts?: { session?: string; scope?: DesignScope }) =>
-		`${MEDIA_BASE}${a(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}${v ? `&v=${v}` : ""}`,
-	/** An allowlisted image fetched over P2P from a remote live share. */
-	remoteShare: (id: string, ref: string) => `${MEDIA_BASE}/shares/remote/${e(id)}/media?ref=${e(ref)}`,
-	/** A staged conversation file artifact (`GET /artifacts/:id`). */
-	artifact: (id: string, inline = false) => `${MEDIA_BASE}/artifacts/${e(id)}${inline ? "?inline=1" : ""}`,
-	/** A room file artifact pulled over P2P from a remote live share (`GET /shares/remote/:id/artifacts/:artifactId`). */
-	remoteShareArtifact: (shareId: string, artifactId: string, inline = false) =>
-		`${MEDIA_BASE}/shares/remote/${e(shareId)}/artifacts/${e(artifactId)}${inline ? "?inline=1" : ""}`,
-	/** An A2A file artifact pulled over P2P from a paired peer (`GET /peers/:name/artifacts/:artifactId`). */
-	peerArtifact: (peerName: string, artifactId: string, inline = false) =>
-		`${MEDIA_BASE}/peers/${e(peerName)}/artifacts/${e(artifactId)}${inline ? "?inline=1" : ""}`,
-};
+export const media = createMediaUrls(MEDIA_BASE);
 
 export { MEDIA_THUMB_WIDTHS, type MediaThumbWidth };
 

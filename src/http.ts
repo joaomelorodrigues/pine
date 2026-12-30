@@ -499,6 +499,7 @@ export class HttpServer {
 					}));
 				}
 				if (url.pathname === "/tasks") return send(200, this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, after: num("after"), before: num("before"), limit: num("limit") }));
+				if (url.pathname === "/tasks/search") return send(200, this.tasks.search((q.get("q") ?? "").slice(0, 200), { agent: q.get("agent") ?? undefined, limit: num("limit") }));
 				if (url.pathname === "/models") return send(200, q.get("all") === "1" ? await this.manager.catalogModels() : await this.manager.availableModels());
 				// Agent Client Protocol: the programs installed, and what the registry offers (read only when asked).
 				if (url.pathname === "/acp") {
@@ -1775,7 +1776,7 @@ export class HttpServer {
 				if (typeof body.session === "string" && body.session) {
 					const mode = overrideVal(body.mode);
 					if (mode === undefined) throw new HttpError(400, "mode required");
-					return send(200, this.manager.setSessionMode(parts[1], body.session, mode as any, body.anyway === true));
+					return send(200, this.manager.setSessionMode(parts[1], body.session, mode as any, body.anyway === true, body.resume !== false));
 				}
 				this.manager.setMode(parts[1], body.mode);
 				return send(200, { mode: body.mode });

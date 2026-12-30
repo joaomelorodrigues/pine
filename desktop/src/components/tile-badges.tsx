@@ -1,3 +1,4 @@
+import { TerminalIcon } from "lucide-react";
 import { useState } from "react";
 import { pulseDelay } from "@/lib/pulse";
 import { cn } from "@/lib/utils";
@@ -38,6 +39,8 @@ export function TileBadges({
 	const [animationDelay] = useState(() => pulseDelay());
 	const items = attentionItems(status);
 	const work: "working" | "queued" | undefined = status.working > 0 ? "working" : status.queued > 0 ? "queued" : undefined;
+	// Every other mark comes before a command left running.
+	const backgroundOnly = status.background > 0 && !items.length && !work;
 	const xs = size === "xs";
 	const sm = size === "sm";
 
@@ -109,6 +112,20 @@ export function TileBadges({
 							: "bg-faint",
 					)}
 				/>
+			) : null}
+			{backgroundOnly ? (
+				<span
+					data-slot="tile-background"
+					data-standing="background"
+					aria-hidden
+					className={cn(
+						"pointer-events-none absolute z-20 flex items-center justify-center rounded-full bg-secondary text-add ring-2 select-none",
+						ringClass,
+						xs ? "-right-[3px] -bottom-[3px] size-[11px]" : sm ? "-right-[3px] -bottom-[3px] size-[13px]" : "-right-1 -bottom-1 size-[15px]",
+					)}
+				>
+					<TerminalIcon className={cn(xs ? "size-[7px]!" : sm ? "size-2!" : "size-[9px]!", "stroke-[2.6]")} />
+				</span>
 			) : null}
 		</>
 	);

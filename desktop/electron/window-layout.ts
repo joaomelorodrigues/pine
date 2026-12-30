@@ -78,7 +78,7 @@ export interface WindowLayout {
 	favorites?: SidebarFavorite[];
 }
 
-export const SIDEBAR_FAVORITE_ICONS = ["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"] as const;
+export const SIDEBAR_FAVORITE_ICONS = ["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark", "grid", "events", "files", "settings", "book"] as const;
 export type SidebarFavoriteIcon = (typeof SIDEBAR_FAVORITE_ICONS)[number];
 
 /** A pin of the owner: an agent in the list of agents. The other kinds are an older app's, kept as they came. */
@@ -86,7 +86,9 @@ export type SidebarFavorite =
 	| { id: string; kind: "ask"; label?: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string }
 	| { id: string; kind: "agent"; agent: string; label?: string }
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
-	| { id: string; kind: "view"; label: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string; lens: Lens; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
+	| { id: string; kind: "view"; label: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string; lens: Lens; scope?: string[]; folder?: string; group?: string[]; filters?: string[] }
+	| { id: string; kind: "tab"; tab: NonChatTab; label?: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string }
+	| { id: string; kind: "divider" };
 
 /** The lists an older app's saved view (`SidebarFavorite`) can be of. */
 const LENSES = ["all", "work", "automations"] as const;
@@ -96,7 +98,7 @@ type Lens = (typeof LENSES)[number];
 const isLens = (value: unknown): value is Lens => typeof value === "string" && (LENSES as readonly string[]).includes(value);
 
 /** Non-chat tabs that can be persisted in a window's dock and restored across restarts. */
-export const NON_CHAT_TABS = ["settings", "files", "events", "manual"] as const;
+export const NON_CHAT_TABS = ["settings", "files", "events", "manual", "view"] as const;
 
 export type NonChatTab = (typeof NON_CHAT_TABS)[number];
 
@@ -369,8 +371,26 @@ export function cleanFavorites(raw: unknown): SidebarFavorite[] | undefined {
 				...(group?.length ? { group } : {}),
 				...(filters?.length ? { filters } : {}),
 			});
+		} else if (r.kind === "tab") {
+			if (!isNonChatTab(r.tab)) continue;
+			const icon = typeof r.icon === "string" && (SIDEBAR_FAVORITE_ICONS as readonly string[]).includes(r.icon) ? (r.icon as SidebarFavoriteIcon) : undefined;
+			const initials = typeof r.initials === "string" && isFavoriteInitials(r.initials.trim()) ? r.initials.trim() : undefined;
+			const color = typeof r.color === "string" && FAV_HEX.test(r.color) ? r.color.toLowerCase() : undefined;
+			seen.add(id);
+			out.push({
+				id,
+				kind: "tab",
+				tab: r.tab,
+				...(label ? { label } : {}),
+				...(icon ? { icon } : {}),
+				...(initials ? { initials } : {}),
+				...(color ? { color } : {}),
+			});
+		} else if (r.kind === "divider") {
+			seen.add(id);
+			out.push({ id, kind: "divider" });
 		}
-		if (out.length >= 40) break;
+		if (out.length >= 60) break;
 	}
 	return out;
 }

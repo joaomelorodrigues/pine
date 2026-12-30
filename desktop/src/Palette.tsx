@@ -3,6 +3,7 @@ import { useMediaQuery } from "usehooks-ts";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
 import { useManualSearch } from "./hooks/use-manual-search.ts";
+import { useTaskSearch } from "./hooks/use-task-search.ts";
 import { COMMANDS } from "./commands.ts";
 import { worktreeGroups } from "./entries.ts";
 import { bridge } from "./bridge.ts";
@@ -10,13 +11,32 @@ import { SHOW_IN } from "./FileActions.tsx";
 import { computerWord, isLocalHome, localHomeOf, peerHostOf } from "./machines.ts";
 import { useNamedLine } from "./lists.tsx";
 import { store, useModel } from "./model.ts";
-import { ago, baseName, fuzzy, plural, shortcut, tilde } from "./text.ts";
+import { highlightSegments, queryWords, scoreText } from "./search.ts";
+import { ago, baseName, plural, shortcut, tilde } from "./text.ts";
 import { navShortcut } from "./nav-history.ts";
 import { useSettingsIndex } from "./Settings.tsx";
 import { goTo } from "./things.ts";
 import { LABELS, NAV_GROUPS, search } from "./settings-index.ts";
 import { Skeleton } from "@/components/ui/skeleton";
 import { agentName } from "./agent-names.ts";
+
+function Highlighted({ text, query }: { text: string; query: string }) {
+	const parts = highlightSegments(text, query);
+	if (parts.length === 1 && !parts[0].hit) return <>{text}</>;
+	return (
+		<>
+			{parts.map((p, i) =>
+				p.hit ? (
+					<span key={i} className="font-medium text-foreground">
+						{p.text}
+					</span>
+				) : (
+					<span key={i}>{p.text}</span>
+				),
+			)}
+		</>
+	);
+}
 
 export function Palette() {
 	const s = store;
@@ -30,9 +50,10 @@ export function Palette() {
 	}, [s, s.local]);
 	const term = query.trim();
 	const manual = useManualSearch(term.length >= 3 ? term : "", 200);
+	const remoteTasks = useTaskSearch(term.length >= 2 ? term : "", 120, 30);
 	const failed = manual.error !== undefined;
-	// The first selectable row may arrive with the manual response, including Try again.
-	const line = useNamedLine(`${query}:${manual.loading}:${failed}`);
+	// The first selectable row may arrive with the FTS or manual response, including Try again.
+	const line = useNamedLine(`${query}:${manual.loading}:${remoteTasks.loading}:${failed}`);
 	const input = useRef<HTMLInputElement>(null);
 	const list = useRef<HTMLDivElement>(null);
 	const retry = () => {
@@ -44,7 +65,7 @@ export function Palette() {
 	const all = useMemo(() => {
 		const chat = s.active?.kind === "chat";
 		const rows: Row[] = [];
-		for (const t of s.tabs) rows.push({ id: `t:${t.id}`, group: "Open tabs", label: t.kind === "chat" ? `${agentName(t.agent)} · ${s.titleOf(t.agent, t.session)}` : t.kind === "task" ? `${agentName(t.agent)} task #${t.task}` : t.kind === "settings" ? "Settings" : t.kind === "manual" ? "Manual" : t.kind === "files" ? "Files" : "Events", run: () => s.activate(t), conv: t.kind === "chat" ? { agent: t.agent, session: t.session } : undefined });
+		for (const t of s.tabs) rows.push({ id: `t:${t.id}`, group: "Open tabs", label: t.kind === "chat" ? `${agentName(t.agent)} · ${s.titleOf(t.agent, t.session)}` : t.kind === "task" ? `${agentName(t.agent)} task #${t.task}` : t.kind === "settings" ? "Settings" : t.kind === "manual" ? "Manual" : t.kind === "files" ? "Files" : t.kind === "view" ? (s.view ? `Views · ${s.view}` : "Views") : "Events", run: () => s.activate(t), conv: t.kind === "chat" ? { agent: t.agent, session: t.session } : undefined });
 		const open = new Set(s.tabs.filter((t) => t.kind === "chat").map((t) => t.key));
 		for (const [agent, convs] of s.conversations) for (const c of convs) if (!open.has(`${agent}:${c.session}`)) rows.push({ id: `s:${agent}:${c.session}`, group: "Conversations", label: `${agentName(agent)} · ${s.titleOf(agent, c.session)}`, time: ago(c.last), about: c.folder, run: () => void s.openTab(agent, c.session, true, true, undefined, false, true), conv: { agent, session: c.session } });
 		for (const w of worktreeGroups(s.allEntries())) rows.push({ id: `w:${w.path}`, group: "Worktrees", label: `${baseName(w.repo)} · ${w.branch}`, about: plural(w.entries.length, "conversation"), run: () => void s.openTab(w.entries[0].agent, w.entries[0].c.session, true, true, undefined, false, true) });
@@ -80,37 +101,75 @@ export function Palette() {
 		return rows;
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [s.active, s.tabs.length, s.canGoBack, s.canGoForward, s.agents, s.titles, s.titled, s.localDaemons, s.prefs.hosts, s.peersStatus?.peers, s.service.host, [...s.conversations.values()].reduce((n, c) => n + c.length, s.conversations.size)]);
-	// Wait for both conversations and the manual before showing “No matches.”
-	const loading = !s.titled || s.agents.some((a) => !s.conversations.has(a.id)) || manual.loading;
-	// What fits by its name comes first; then the conversations in which the words were said; then
-	// what only fits by its description, and last what fits by letters in order.
-	const matches = useMemo(() => new Map(s.searchSaid(term).map((m) => [`${m.agent}:${m.session}`, m])), [term, s.said, s.agents]);
+	// Wait for conversations, FTS, and the manual before showing “No matches.”
+	const loading = !s.titled || s.agents.some((a) => !s.conversations.has(a.id)) || manual.loading || remoteTasks.loading;
+	// Combine daemon FTS5 results (full history, BM25-ranked) with local live/in-memory hits so newly arrived
+	// messages and older daemons without `/tasks/search` work seamlessly.
+	const matches = useMemo(() => {
+		const map = new Map<string, { agent: string; session: string; snippet: string; match: string; who: string; ts: number }>();
+		for (const m of remoteTasks.hits ?? []) {
+			if (!s.agent(m.agent)) continue;
+			map.set(`${m.agent}:${m.session}`, { agent: m.agent, session: m.session, snippet: m.snippet, match: m.match, who: m.who, ts: m.ts });
+		}
+		for (const m of s.searchSaid(term)) {
+			const key = `${m.agent}:${m.session}`;
+			if (!map.has(key)) map.set(key, m);
+		}
+		return map;
+	}, [term, remoteTasks.hits, s.said, s.agents]);
 	const shown = useMemo(() => {
 		if (!term) return all;
-		const q = term.toLowerCase();
-		const named: Row[] = [];
-		const described: Row[] = [];
-		const loose: Row[] = [];
+		const named: Array<{ r: Row; score: number }> = [];
+		const described: Array<{ r: Row; score: number }> = [];
+		const loose: Array<{ r: Row; score: number }> = [];
 		for (const r of all) {
-			if (r.label.toLowerCase().includes(q)) named.push(r);
-			else if ([r.time, r.about].filter(Boolean).join(" · ").toLowerCase().includes(q)) described.push(r);
-			else if (fuzzy(q, r.label) >= 0) loose.push(r);
+			const score = scoreText(term, r.label, r.about, r.time);
+			if (score >= 50) named.push({ r, score });
+			else if (score >= 25) described.push({ r, score });
+			else if (score > 0) loose.push({ r, score });
 		}
+		named.sort((a, b) => b.score - a.score);
+		described.sort((a, b) => b.score - a.score);
+		loose.sort((a, b) => b.score - a.score);
 		// A conversation is listed once. One that fits by its name and also holds the words opens at the words.
 		const remaining = new Map(matches);
-		const byName = named.map((r) => {
+		const byName = named.map(({ r }) => {
 			if (!r.conv) return r;
 			const key = `${r.conv.agent}:${r.conv.session}`;
 			const m = remaining.get(key);
 			if (!m) return r;
 			remaining.delete(key);
-			return { ...r, about: `${m.who}: ${m.snippet}`, time: ago(m.ts), run: () => void s.openFound(m.agent, m.session, term) };
+			return { ...r, about: `${agentName(m.who)}: ${m.snippet}`, time: ago(m.ts), run: () => void s.openFound(m.agent, m.session, m.match || term) };
 		});
-		const settings: Row[] = search(index, q).slice(0, 8).map((e) => ({ id: `f:${e.id}`, group: "In Settings", label: e.title, about: e.path.join(" › "), run: () => goTo(e.place) }));
-		const read: Row[] = (manual.hits?.slice(0, 4) ?? []).map((h) => ({ id: `r:${h.id}`, group: "In the manual", label: h.title, about: h.where.split(" › ").slice(1).join(" › ") || undefined, run: () => s.openManual({ chapter: h.chapter, section: h.section, row: h.row ? h.title : undefined }) }));
-		const said: Row[] = [...remaining.values()].map((m) => ({ id: `m:${m.agent}:${m.session}`, group: "In conversations", label: `${agentName(m.agent)} · ${s.titleOf(m.agent, m.session)}`, about: `${m.who}: ${m.snippet}`, time: ago(m.ts), run: () => void s.openFound(m.agent, m.session, term) }));
+		const said: Row[] = [...remaining.values()].map((m) => ({
+			id: `m:${m.agent}:${m.session}`,
+			group: "In conversations",
+			label: `${agentName(m.agent)} · ${s.titleOf(m.agent, m.session)}`,
+			about: `${agentName(m.who)}: ${m.snippet}`,
+			time: ago(m.ts),
+			run: () => void s.openFound(m.agent, m.session, m.match || term),
+		}));
+		const settings: Row[] = search(index, term).slice(0, 8).map((e) => ({ id: `f:${e.id}`, group: "In Settings", label: e.title, about: e.path.join(" › "), run: () => goTo(e.place) }));
+		const hasOtherHits = byName.length > 0 || said.length > 0 || settings.length > 0;
+		const multiWord = queryWords(term).length >= 2;
+		// Keep manual hits relevant: drop weak partial manual matches when searching multi-word phrases
+		// that already matched conversations, commands, or settings.
+		const filteredManual = (manual.hits ?? []).filter((h) => {
+			if (multiWord && hasOtherHits && h.coverage !== undefined && h.coverage < 0.65) return false;
+			if (hasOtherHits && h.score !== undefined && h.score < 8 && (h.coverage === undefined || h.coverage < 1)) return false;
+			return true;
+		});
+		const read: Row[] = filteredManual.slice(0, 4).map((h) => ({ id: `r:${h.id}`, group: "In the manual", label: h.title, about: h.where.split(" › ").slice(1).join(" › ") || undefined, run: () => s.openManual({ chapter: h.chapter, section: h.section, row: h.row ? h.title : undefined }) }));
 		const notListed = (r: Row) => !r.conv || !matches.has(`${r.conv.agent}:${r.conv.session}`);
-		return [...byName, ...settings, ...read, ...said, ...described.filter(notListed), ...loose.filter(notListed)].slice(0, 80);
+		// Conversations and Settings rank ahead of manual docs so exact thread matches are never buried under manual hits.
+		return [
+			...byName,
+			...said,
+			...settings,
+			...described.map((x) => x.r).filter(notListed),
+			...read,
+			...loose.map((x) => x.r).filter(notListed),
+		].slice(0, 80);
 	}, [term, all, matches, index, manual.hits]);
 	const empty = !shown.length && !failed;
 	useEffect(() => {
@@ -132,7 +191,7 @@ export function Palette() {
 							{g.rows.map((r) => (
 								<CommandItem key={r.id} value={r.id} onSelect={() => run(r)} className="[&>svg]:hidden">
 									<span className="min-w-0 truncate">{r.conv && !s.titleKnown(r.conv.agent, r.conv.session) ? <>{agentName(r.conv.agent)} · <Skeleton className="inline-block h-3 w-24 align-middle" /></> : r.label}</span>
-									{r.about ? <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{r.about}</span> : null}
+									{r.about ? <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{term && r.group === "In conversations" ? <Highlighted text={r.about} query={term} /> : r.about}</span> : null}
 									{r.time ? <span className="ml-auto shrink-0 text-xs whitespace-nowrap text-muted-foreground tabular-nums">{r.time}</span> : null}
 									{r.keys ? <CommandShortcut className="shrink-0 whitespace-nowrap">{shortcut(r.keys)}</CommandShortcut> : null}
 								</CommandItem>

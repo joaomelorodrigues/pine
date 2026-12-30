@@ -368,7 +368,7 @@ export class OwnerApi {
 		// its types taken away. The daemon runs none of it: the app runs it in a sandboxed frame.
 		if (at === "views") {
 			const entries = listViews(cfg.home);
-			const views = entries.map((v) => ("problem" in v ? { id: v.id, problem: v.problem } : { id: v.id }));
+			const views = entries.map((v) => ("native" in v ? { id: v.id, native: true } : "problem" in v ? { id: v.id, problem: v.problem } : { id: v.id }));
 			return { view: viewInForce(cfg.ui.view, entries) ?? null, chosen: cfg.ui.view ?? null, views };
 		}
 		if (parts[0] === "views" && parts.length === 2) return viewCode(cfg.home, parts[1]);
@@ -380,11 +380,16 @@ export class OwnerApi {
 				const session = q.get("session") || "main";
 				const untrusted = session.endsWith("~u");
 				let folder = untrusted ? undefined : this.manager.folderOf(agent.id, session);
+				let ref: string | undefined;
 				if (!folder && !untrusted) {
 					const candidate = q.get("folder");
-					if (candidate) folder = this.manager.previewFolder(agent.id, session, candidate);
+					if (candidate) {
+						folder = this.manager.previewFolder(agent.id, session, candidate);
+						const wantedRef = q.get("ref")?.trim();
+						if (folder && wantedRef) ref = wantedRef;
+					}
 				}
-				return await conversationSkills(cfg, agent, session, folder);
+				return await conversationSkills(cfg, agent, session, folder, ref);
 			}
 			return (await allSkillsWithExtensions(cfg)).map((s) => ({ ...s, instructions: skillBody(s.dir) }));
 		}

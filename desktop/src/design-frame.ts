@@ -414,7 +414,7 @@ document.addEventListener(
 			}
 			return;
 		}
-		if (e.code === "Space" && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
+		if (!canvasMode && e.code === "Space" && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
 			const tag = (e.target instanceof Element ? e.target.tagName : "").toLowerCase();
 			if (tag !== "input" && tag !== "textarea" && !(e.target instanceof HTMLElement && e.target.isContentEditable)) {
 				e.preventDefault();
@@ -428,7 +428,7 @@ document.addEventListener(
 document.addEventListener(
 	"keyup",
 	(e) => {
-		if (e.code === "Space") tell({ type: "space", held: false });
+		if (!canvasMode && e.code === "Space") tell({ type: "space", held: false });
 	},
 	true,
 );
@@ -459,8 +459,28 @@ window.addEventListener(
 	{ passive: true },
 );
 
-function canScrollInner(dx: number, dy: number): boolean {
+function canScrollElement(el: Element, dx: number, dy: number): boolean {
+	const cs = window.getComputedStyle(el);
+	const allowY = cs.overflowY === "auto" || cs.overflowY === "scroll" || cs.overflowY === "overlay";
+	const allowX = cs.overflowX === "auto" || cs.overflowX === "scroll" || cs.overflowX === "overlay";
+	const canY =
+		allowY &&
+		((dy > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1) ||
+			(dy < 0 && el.scrollTop > 1));
+	const canX =
+		allowX &&
+		((dx > 0 && el.scrollLeft + el.clientWidth < el.scrollWidth - 1) ||
+			(dx < 0 && el.scrollLeft > 1));
+	return canY || canX;
+}
+
+function canScrollInner(target: EventTarget | null, dx: number, dy: number): boolean {
+	let node: Element | null = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
 	const root = document.scrollingElement ?? document.documentElement;
+	while (node && node !== root && node !== document.body) {
+		if (canScrollElement(node, dx, dy)) return true;
+		node = node.parentElement;
+	}
 	if (!root) return false;
 	const canY =
 		(dy > 0 && root.scrollTop + root.clientHeight < root.scrollHeight - 1) ||
@@ -474,8 +494,9 @@ function canScrollInner(dx: number, dy: number): boolean {
 window.addEventListener(
 	"wheel",
 	(e) => {
+		if (canvasMode) return;
 		const zoomGesture = e.ctrlKey || e.metaKey;
-		if (!zoomGesture && mode === "preview" && canScrollInner(e.deltaX, e.deltaY)) return;
+		if (!zoomGesture && mode === "preview" && canScrollInner(e.target, e.deltaX, e.deltaY)) return;
 		e.preventDefault();
 		tell({
 			type: "wheel",
@@ -496,6 +517,7 @@ let lastGestureScale = 1;
 window.addEventListener(
 	"gesturestart",
 	(e) => {
+		if (canvasMode) return;
 		e.preventDefault();
 		const ge = e as Event & { scale?: number };
 		lastGestureScale = typeof ge.scale === "number" && ge.scale > 0 ? ge.scale : 1;
@@ -505,6 +527,7 @@ window.addEventListener(
 window.addEventListener(
 	"gesturechange",
 	(e) => {
+		if (canvasMode) return;
 		e.preventDefault();
 		const ge = e as Event & { scale?: number; clientX?: number; clientY?: number };
 		const scale = typeof ge.scale === "number" && ge.scale > 0 ? ge.scale : 1;
@@ -524,6 +547,7 @@ window.addEventListener(
 window.addEventListener(
 	"gestureend",
 	(e) => {
+		if (canvasMode) return;
 		e.preventDefault();
 		lastGestureScale = 1;
 	},

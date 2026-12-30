@@ -512,6 +512,13 @@ export function CanvasSurface({
 		return [...seen.values()];
 	}, [activeCursors, transport.me.id]);
 
+	const selectItems = useMemo(
+		() => sessionState.items.map((item) => ({ value: item.id, label: item.title })),
+		[sessionState.items],
+	);
+	const activeItem = sessionState.items.find((i) => i.id === activeId);
+	const activeTitle = doc?.title ?? activeItem?.title ?? "Canvas";
+
 	useEffect(() => {
 		if (!fullscreen || !onToggleFullscreen) return;
 		const onKey = (e: KeyboardEvent) => {
@@ -556,6 +563,7 @@ export function CanvasSurface({
 			>
 				{sessionState.items.length > 0 && !followHost ? (
 					<Select
+						items={selectItems}
 						value={activeId ?? ""}
 						onValueChange={(v) => {
 							if (!v) return;
@@ -563,23 +571,29 @@ export function CanvasSurface({
 							void transport.setOpen?.({ open: true, activeId: v }).catch(() => {});
 						}}
 					>
-						<SelectTrigger size="sm" className="h-7 max-w-48 text-xs">
-							<SelectValue placeholder="Select canvas" />
+						<SelectTrigger size="sm" aria-label="Which canvas" title={activeTitle} className="min-w-0 max-w-48">
+							<SelectValue className="min-w-0" placeholder="Select canvas">
+								<span className="truncate">{activeItem?.title ?? doc?.title ?? "Select canvas"}</span>
+							</SelectValue>
 						</SelectTrigger>
-						<SelectContent>
+						<SelectContent
+							alignItemWithTrigger={false}
+							align="start"
+							className="w-auto min-w-(--anchor-width) max-w-[min(24rem,var(--available-width))]"
+						>
 							<SelectGroup>
 								{sessionState.items.map((item) => (
 									<SelectItem key={item.id} value={item.id}>
-										<span className="truncate">{item.title}</span>
-										<span className="ml-1.5 text-muted-foreground">v{item.version}</span>
+										<span className="min-w-0 flex-1 wrap-anywhere whitespace-normal">{item.title}</span>
+										<span className="shrink-0 self-start text-xs leading-5 text-muted-foreground tabular-nums">v{item.version}</span>
 									</SelectItem>
 								))}
 							</SelectGroup>
 						</SelectContent>
 					</Select>
 				) : (
-					<span className="max-w-48 truncate px-1 text-xs font-medium text-foreground/90">
-						{doc?.title ?? sessionState.items.find((i) => i.id === activeId)?.title ?? "Canvas"}
+					<span className="min-w-0 max-w-48 truncate px-1 text-xs font-medium text-foreground/90" title={activeTitle}>
+						{activeTitle}
 					</span>
 				)}
 

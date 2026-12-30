@@ -1446,8 +1446,8 @@ export const SETTINGS: Record<string, Setting> = {
 		live: true,
 	},
 	"ui.view": {
-		title: "View",
-		about: "Which visual view shows in the Pine app's side panel, matched by file name in Pine's views folder (for example, office for office.ts). You can also switch views at the top of the panel. Set to off to hide the panel and its button. If not set, Pine uses overview (or the first view in the folder).",
+		title: "Views",
+		about: "Which visual view opens in Pine's Views tab: overview (built-in grid of active and recent sessions with live previews and completion status), agents (built-in agent operations and topology view), or a custom script in Pine's views folder (for example, office or workshop). You can also switch views at the top of the tab. Set to off to hide Views. If not set, Pine uses overview.",
 		kind: "view",
 		now: (c) => c.ui.view ?? `not set (${viewInForce(undefined, listViews(c.home)) ?? "no view"})`,
 		live: true,

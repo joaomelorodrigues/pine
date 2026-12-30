@@ -189,7 +189,7 @@ export const SELECT_ACTION_GRID =
 export const SECTION_ACTION = "@min-[29.75rem]/page:w-40";
 
 /** Model names can be longer than their trigger. Let options use the available width and wrap. */
-export const LIST = "w-auto min-w-(--anchor-width) max-w-(--available-width) [&_[data-slot=select-item]>span:first-child]:min-w-0";
+export const LIST = "w-auto min-w-(--anchor-width) max-w-(--available-width)";
 
 export function Wrapped({ children }: { children: ReactNode }) {
 	return <span className="min-w-0 whitespace-normal wrap-anywhere">{children}</span>;

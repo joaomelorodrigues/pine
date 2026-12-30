@@ -3,12 +3,12 @@
 // chapters on the left, the chapter in the middle, what is on this page on the right; the search at the top of
 // the left column looks through all of it as an agent's search does. The text is pine's own docs, drawn by
 // `markdown.tsx` like an answer, with its links to other files of the manual followed inside this tab.
-import { BookOpenIcon, ChevronLeftIcon, ChevronRightIcon, SearchIcon } from "lucide-react";
+import { BookOpenIcon, ChevronLeftIcon, ChevronRightIcon, SearchIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Item, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "@/components/ui/item";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
@@ -315,7 +315,12 @@ function Search({ field, query, setQuery, keys, className }: { field: React.RefO
 			<InputGroupAddon>
 				<SearchIcon />
 			</InputGroupAddon>
-			<InputGroupInput ref={field} type="search" aria-label="Search the manual" placeholder="Search the manual" data-slot="manual-search" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={keys} />
+			<InputGroupInput ref={field} type="search" className="[&::-webkit-search-cancel-button]:hidden" aria-label="Search the manual" placeholder="Search the manual" data-slot="manual-search" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={keys} />
+			{query ? (
+				<InputGroupAddon align="inline-end">
+					<InputGroupButton size="icon-xs" aria-label="Clear search" onClick={() => (setQuery(""), field.current?.focus())}><XIcon /></InputGroupButton>
+				</InputGroupAddon>
+			) : null}
 		</InputGroup>
 	);
 }

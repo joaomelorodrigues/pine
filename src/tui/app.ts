@@ -610,6 +610,7 @@ const STOP_GRACE = 3000;
  */
 const ownerWords = (prompt: unknown, x?: { quotes?: unknown; body?: unknown }) => String((Array.isArray(x?.quotes) && x.quotes.length) || typeof x?.body !== "string" ? (prompt ?? "") : x.body);
 const isGoalRound = (kind: unknown, label: unknown) => kind === "notify" && typeof label === "string" && (label.startsWith("goal: ") || label.startsWith("swarm: "));
+const isRestartContinue = (kind: unknown, label: unknown) => kind === "notify" && label === "continued after restart";
 
 /** Mirrors daemon `ANSWERED_BY_MESSAGE` (`src/store.ts`): only an untainted owner `prompt` or reply-bearing `event` closes open questions. */
 const isOwnerQuestionReply = (t: {
@@ -2262,7 +2263,7 @@ export class PineTui {
 		const stand = `${w.ahead} commit${w.ahead === 1 ? "" : "s"} ahead of ${w.base}${w.behind ? `, ${w.behind} behind` : ""}${w.dirty ? `, ${w.dirty} file${w.dirty === 1 ? "" : "s"} not committed` : ""}`;
 		const items: SelectItem[] = [];
 		if (w.mergeable && w.ahead) items.push({ value: "merge", label: `Merge into ${w.base}`, description: stand }, { value: "squash", label: `Squash into ${w.base}`, description: "all of it as one commit" });
-		if (w.behind) items.push({ value: "update", label: `Update from ${w.base}`, description: `bring the ${w.behind} new commit${w.behind === 1 ? "" : "s"} of ${w.base} into the worktree` });
+		if (w.behind || (!w.mergeable && w.base.includes("/"))) items.push({ value: "update", label: `Update from ${w.base}`, description: w.behind ? `bring the ${w.behind} new commit${w.behind === 1 ? "" : "s"} of ${w.base} into the worktree` : `fetch and merge any new commits of ${w.base}` });
 		if (w.dirty) items.push({ value: "commit", label: "Ask the agent to commit", description: "a merge takes what is committed" });
 		items.push({ value: "discard", label: "Discard the worktree…", description: w.merged && !w.dirty ? "everything in it is merged" : "the worktree's changes and branch are deleted" });
 		items.push({ value: "keep", label: "Discard, keep the branch", description: `the folder goes, ${w.branch} stays for git` });
@@ -2274,7 +2275,7 @@ export class PineTui {
 				this.say(t, c.gray(`${r.commits} commit${r.commits === 1 ? "" : "s"} of ${w.branch} ${r.how === "squash" ? "squashed into" : "merged into"} ${c.bold(w.base)}${r.how === "ff" ? " (a fast-forward)" : ""}${r.updated ? `; the files in ${tilde(r.updated)} are up to date` : ""}.`));
 			} else if (chosen === "update") {
 				const r = await this.client.updateWorktree(t.agent, t.session);
-				this.say(t, "conflicts" in r ? c.yellow(`${w.base} and the worktree both changed ${r.conflicts.join(", ")}; nothing was changed. Ask the agent to merge ${w.base} and settle it.`) : c.gray(`the worktree has the ${r.merged} new commit${r.merged === 1 ? "" : "s"} of ${w.base} now.`));
+				this.say(t, "conflicts" in r ? c.yellow(`${w.base} and the worktree both changed ${r.conflicts.join(", ")}; nothing was changed. Ask the agent to merge ${w.base} and settle it.`) : r.merged === 0 ? c.gray(`the worktree is already up to date with ${w.base}.`) : c.gray(`the worktree has the ${r.merged} new commit${r.merged === 1 ? "" : "s"} of ${w.base} now.`));
 			} else if (chosen === "commit") {
 				await this.submit("Commit what you changed in this worktree that is meant to stay, with a message that says what it does.", "queue");
 			} else {
@@ -2718,6 +2719,12 @@ export class PineTui {
 			this.add(tab, new Answer(t.result || "(no answer)"));
 			this.answerPictures(tab, t.agent, t.result, false);
 		}
+		else if (t.status === "failed" && t.meta?.interrupted?.resumed !== undefined) {
+			// Auto-continued right below as "↻ continued after restart".
+		}
+		else if (t.status === "failed" && t.meta?.interrupted?.needsMode) {
+			this.say(tab, c.yellow(`↻ interrupted by restart — /mode ${t.meta.interrupted.needsMode} to continue`));
+		}
 		else if (t.status === "failed" || t.status === "cancelled") this.say(tab, c.red(`✗ ${t.status}${t.error ? `: ${t.error}` : ""}`));
 		else this.say(tab, c.gray(`… ${t.status}`));
 	}
@@ -2749,6 +2756,7 @@ export class PineTui {
 		}
 		if (t.kind === "event" && t.meta?.label) this.eventLine(tab, t.meta.label, t.prompt);
 		else if (isGoalRound(t.kind, t.meta?.label)) this.say(tab, c.gray(`↻ ${t.meta.label}`));
+		else if (isRestartContinue(t.kind, t.meta?.label)) this.say(tab, c.gray("↻ continued after restart"));
 		else if (t.kind === "notify") this.pineLine(tab, t.meta?.label, t.meta?.body);
 		else this.user(tab, ownerWords(t.prompt, t.meta), t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind);
 		(t.meta?.images ?? []).forEach((_, i) => this.picture(tab, `attached picture ${i + 1}`, () => this.client.taskImage(t.id, i)));
@@ -4153,7 +4161,8 @@ export class PineTui {
 					if (p.kind === "event" && p.label) this.eventLine(own, String(p.label), String(p.prompt ?? ""));
 					// A round of a goal was announced by the goal's own line; its text is the same every round.
 					else if (p.kind === "notify") {
-						if (!isGoalRound(p.kind, p.label)) this.pineLine(own, p.label, p.body);
+						if (isRestartContinue(p.kind, p.label)) this.say(own, c.gray("↻ continued after restart"));
+						else if (!isGoalRound(p.kind, p.label)) this.pineLine(own, p.label, p.body);
 					} else this.user(own, ownerWords(p.prompt, p), p.kind === "prompt" ? "elsewhere" : p.kind === "thread" ? threadFrom(p.from, p.agent) : p.kind);
 					// What came with it and was not typed here: a photo sent on Telegram, a picture a camera saved.
 					for (let n = 0; n < Number(p.images ?? 0); n++) this.picture(own, `picture ${n + 1}`, () => this.client.taskImage(p.task, n));

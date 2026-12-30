@@ -765,13 +765,15 @@ export function findTools(): Promise<void> {
 
 /**
  * What to put in front of a helper that works on things from anywhere (git looking at a folder,
- * a picture converter): it may read, write only in `write`, and has no network. Undefined where
- * there is no sandbox.
+ * a picture converter): it may read, write only in `write`, and has no network unless `opts.network`
+ * is explicitly set (used only for owner-initiated remote-base `git fetch`). Undefined where there
+ * is no sandbox.
  */
-export function helperArgv(write: string[] = []): string[] | undefined {
+export function helperArgv(write: string[] = [], opts: { network?: boolean } = {}): string[] | undefined {
 	const k = sandboxKind();
-	if (k === "linux") return jailed(bwrap, helperArgs(write), false);
-	if (k === "macos") return ["/usr/bin/sandbox-exec", "-p", `(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* ${subpaths(write)} (literal "/dev/null"))`];
+	const net = Boolean(opts.network);
+	if (k === "linux") return jailed(bwrap, helperArgs(write, undefined, undefined, net), net);
+	if (k === "macos") return ["/usr/bin/sandbox-exec", "-p", `(version 1)(allow default)${net ? "" : "(deny network*)"}(deny file-write*)(allow file-write* ${subpaths(write)} (literal "/dev/null"))`];
 	return undefined;
 }
 

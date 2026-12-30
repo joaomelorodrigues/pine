@@ -15,6 +15,7 @@ table.
 | [overview.md](overview.md) | Inside the daemon: an event's fields, topics only a UI uses |
 | [operations.md](operations.md) | Running pine from a checkout, `pine dev-model`, how a version reaches an owner |
 | [stack.md](stack.md) | The libraries, how pi is embedded, what the baseline found, the request pi sends |
+| [pi-behaviours.md](pi-behaviours.md) | pi SDK behaviours pine relies on and their mitigations (re-check on pi upgrades) |
 | [acp.md](acp.md) | ACP programs as models: the provider, the bridge, lining up two loops, the stand-in |
 | [agents.md](agents.md) | Tool families, a request that begins the same, llama.cpp slots |
 | [boards.md](boards.md) | Where boards live in the code; the pool benchmark |

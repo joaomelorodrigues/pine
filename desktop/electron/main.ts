@@ -21,7 +21,7 @@ import type { Cipher } from "../../src/access/host.ts";
 import { ACCESS_FILE, type AccessChange, type AccessPrefs, type AccessState, pairAddress, parseAccessChange, readAccessPrefs } from "../../src/access/prefs.ts";
 import { fileClipboardEntries } from "./clipboard-file.ts";
 import { type Command, install, look, remove, said } from "./command.ts";
-import { callDaemon, cleanDownloadName, DESIGN_CSP, downloadFromDaemon, followEvents, isDownloadPath, mediaFromDaemon, pageCsp, pagePermits, VIEW_CSP } from "./daemon.ts";
+import { callDaemon, cleanDownloadName, DESIGN_CSP, downloadFromDaemon, followEvents, formatMediaRejection, isDownloadPath, mediaFromDaemon, pageCsp, pagePermits, VIEW_CSP } from "./daemon.ts";
 import { NotificationCenter, type NotifyOptions } from "./notifications.ts";
 import { cleanShareFileName, MAX_SHARE_TOTAL_BYTES, type ShareOutcome, validateSharePayload } from "./share.ts";
 import { droppedHosts, notePrefs, readPrefsFile, setAside, writePrefsFile } from "./prefs-file.ts";
@@ -1157,7 +1157,15 @@ async function media(request: Request): Promise<Response> {
 	const url = new URL(request.url);
 	const m = /^window-(.+)$/.exec(url.host);
 	const w = m ? windows.get(m[1]) : focusedWindow();
-	return mediaFromDaemon(w?.service, request.method, url.pathname, url.search, request.headers.get("range") ?? undefined, request.signal);
+	return mediaFromDaemon(
+		w?.service,
+		request.method,
+		url.pathname,
+		url.search,
+		request.headers.get("range") ?? undefined,
+		request.signal,
+		app.isPackaged ? undefined : (info) => console.warn(`[media] ${formatMediaRejection(info)}`),
+	);
 }
 
 // ---- browser access ----------------------------------------------------------------------------
@@ -2111,7 +2119,7 @@ function buildMenu(): void {
 				item("Terminal", "code-terminal", "Ctrl+`"),
 				item("Toggle Browser", "browser", "CmdOrCtrl+Shift+B"),
 				item("Toggle Design", "design", "CmdOrCtrl+Shift+U"),
-				item("Toggle View", "view", "CmdOrCtrl+Shift+O"),
+				item("Toggle Views", "view", "CmdOrCtrl+Shift+O"),
 				item("Attention", "attention", "CmdOrCtrl+Shift+N"),
 				item("Events", "events", "CmdOrCtrl+Shift+L"),
 				{ type: "separator" },
@@ -2833,6 +2841,7 @@ function wire(): void {
 	// The owner's terminal beside a conversation. What is written into it comes from the page's
 	// keyboard, or from a code block of an answer that the owner ran with its button.
 	handle("pine:term-open", (w, id: string, cwd?: string, cols?: number, rows?: number) => terminals.open(String(id), cwd, cols, rows, w.id));
+	handle("pine:term-list", (w, prefix: string) => terminals.list(String(prefix), w.id));
 	handle("pine:term-write", (w, id: string, data: string) => terminals.write(String(id), data, w.id));
 	handle("pine:term-run", (w, id: string, code: string) => terminals.run(String(id), code, w.id));
 	handle("pine:term-resize", (w, id: string, cols: number, rows: number) => terminals.resize(String(id), cols, rows, w.id));

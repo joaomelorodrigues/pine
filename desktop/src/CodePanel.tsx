@@ -15,6 +15,7 @@ import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "
 import { useMediaQuery } from "usehooks-ts";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { DiffView, useFileDiff } from "@/components/diff-view";
 import { contextMenu } from "@/components/page-menu";
 import { type LineMark, lineMarks, parseDiff } from "@/lib/diff-rows";
@@ -23,7 +24,7 @@ import { SHEET_CLOSE, SideSheet } from "@/components/side-sheet";
 import { agentBasePath, api, type Change, type GitBrief, type GitPrBrief, media, mediaSrcSet } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
 import { Pinned } from "./Pinned.tsx";
-import { ArtifactsPanel } from "./ArtifactsView.tsx";
+import { ArtifactsPanel, formatArtifactBytes } from "./ArtifactsView.tsx";
 import { hasParticipantsForTab, participantsCountForTab, ParticipantsPanel } from "@/components/participants-panel";
 import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
@@ -1545,11 +1546,12 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 	const canLiveShareBoard = Boolean(isLiveShare && liveShare?.ownerRoom && liveShare.role === "chat" && !liveShare.revoked);
 	const rawView = store.codeView;
 	const view = isLiveShare
-		? rawView === "canvas" || rawView === "design" || rawView === "artifacts" || (rawView === "board" && canLiveShareBoard)
+		? rawView === "canvas" || rawView === "design" || rawView === "files" || rawView === "artifacts" || (rawView === "board" && canLiveShareBoard)
 			? rawView
 			: "participants"
 		: viewOf(tab);
-	const strip = useFileTabStrip(view, true);
+	const activeTab = view === "turn" || view === "base" ? "changes" : view === "artifacts" ? "files" : view;
+	const strip = useFileTabStrip(activeTab, true);
 	const remoteHost = store.remote ?? (isPeer ? tab.peerName : undefined);
 	const changed = changedCount(tab);
 	const pins = store.pinsOf(tab.agent).length;
@@ -1564,8 +1566,8 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 	return (
 		<ScrollArea className={cn("flex min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x", bar && "[-webkit-app-region:initial]")}>
 		<ScrollContent className={cn("min-w-fit", !bar && "pb-1.5 max-md:pb-0")}>
-		{/* Since base and Last turn are ranges of Changes, chosen inside that view: one tab for all three. */}
-		<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => store.setCodeView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
+		{/* Since base and Last turn are ranges of Changes, and Workspace / Shared data live under Files: one tab for each. */}
+		<Tabs value={activeTab} onValueChange={(v) => store.setCodeView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
 			{/* Stock keeps the line's mark under each tab in either variant, unseen in this one: it reached out of the row and gave it a scrollbar. */}
 			<TabsList ref={strip} aria-label="Panel" variant={bar ? "default" : "line"} className={cn(bar && "*:after:hidden")} activateOnFocus>
 				{isLiveShare ? (
@@ -1574,9 +1576,9 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 							Participants
 							{participantsCount ? <Badge variant="secondary">{participantsCount}</Badge> : null}
 						</TabsTrigger>
-						{artifactsCount > 0 || view === "artifacts" ? (
-							<TabsTrigger value="artifacts" data-view="artifacts" data-count={artifactsCount || undefined}>
-								Artifacts
+						{artifactsCount > 0 || view === "files" || view === "artifacts" ? (
+							<TabsTrigger value="files" data-view="files" data-count={artifactsCount || undefined}>
+								Files
 								{artifactsCount ? <Badge variant="secondary">{artifactsCount}</Badge> : null}
 							</TabsTrigger>
 						) : null}
@@ -1599,12 +1601,6 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 					{changed ? <Badge variant="secondary">{changed}</Badge> : null}
 				</TabsTrigger>
 				<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
-				{!isPeer && (artifactsCount > 0 || view === "artifacts") ? (
-					<TabsTrigger value="artifacts" data-view="artifacts" data-count={artifactsCount || undefined}>
-						Artifacts
-						{artifactsCount ? <Badge variant="secondary">{artifactsCount}</Badge> : null}
-					</TabsTrigger>
-				) : null}
 				{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
 				{remoteHost ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
 				<TabsTrigger value="browser" data-view="browser">Browser</TabsTrigger>
@@ -1664,7 +1660,7 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 	const browserAudio = !isPeer && !isLiveShare ? store.browserAudioOf(tab.agent, tab.session) : undefined;
 	const rawView = store.codeView;
 	const view: CodeView = isLiveShare
-		? rawView === "canvas" || rawView === "design" || rawView === "artifacts" || (rawView === "board" && canLiveShareBoard)
+		? rawView === "canvas" || rawView === "design" || rawView === "files" || rawView === "artifacts" || (rawView === "board" && canLiveShareBoard)
 			? rawView
 			: "participants"
 		: viewOf(tab);
@@ -1672,6 +1668,7 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 	const canvasCount = isLiveShare ? (liveShareSnap?.canvas?.items.length ?? 0) : tab.canvas.items.length;
 	const artifacts = isPeer ? [] : store.artifactsOf(tab);
 	const artifactsCount = artifacts.length;
+	const artifactsBytes = useMemo(() => artifacts.reduce((sum, a) => sum + a.bytes, 0), [artifacts]);
 	const setView = (v: CodeView) => store.setCodeView(v);
 	const range = isLiveShare ? undefined : changesRange(view, tab);
 	const openFile = store.codeFile(tab.key);
@@ -1730,15 +1727,48 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 				<ParticipantsPanel tab={tab} />
 			) : range ? (
 				<Changes tab={tab} range={range} setRange={setView} openFile={(f) => (setFile(f), setView("files"))} />
-			) : view === "files" ? (
-				<Files key={treeKey(tab)} tab={tab} file={openFile} setFile={setFile} />
-			) : view === "artifacts" ? (
-				<ArtifactsPanel
-					artifacts={artifacts}
-					resolveUrl={(id, inline) =>
-						isLiveShare && tab.liveShareId ? media.remoteShareArtifact(tab.liveShareId, id, inline) : media.artifact(id, inline)
-					}
-				/>
+			) : view === "files" || view === "artifacts" ? (
+				isLiveShare ? (
+					<ArtifactsPanel
+						artifacts={artifacts}
+						resolveUrl={(id, inline) =>
+							tab.liveShareId ? media.remoteShareArtifact(tab.liveShareId, id, inline) : media.artifact(id, inline)
+						}
+					/>
+				) : isPeer || (view === "files" && openFile && !artifactsCount) ? (
+					<Files key={treeKey(tab)} tab={tab} file={openFile} setFile={setFile} />
+				) : (
+					<>
+						<div className={SUB}>
+							<ToggleGroup
+								aria-label="Files view"
+								variant="outline"
+								size="sm"
+								className="flex-wrap"
+								value={[view]}
+								onValueChange={(v) => v[0] && setView(v[0] as CodeView)}
+							>
+								<ToggleGroupItem value="files" data-files-view="workspace">Workspace</ToggleGroupItem>
+								<ToggleGroupItem value="artifacts" data-files-view="shared">
+									Shared data
+									{artifactsCount ? <Badge variant="secondary">{artifactsCount}</Badge> : null}
+								</ToggleGroupItem>
+							</ToggleGroup>
+							{view === "artifacts" && artifactsCount > 0 ? (
+								<span className="ms-auto text-xs text-muted-foreground tabular-nums">{formatArtifactBytes(artifactsBytes)}</span>
+							) : null}
+						</div>
+						{view === "artifacts" ? (
+							<ArtifactsPanel
+								artifacts={artifacts}
+								resolveUrl={(id, inline) => media.artifact(id, inline)}
+								showHeader={false}
+							/>
+						) : (
+							<Files key={treeKey(tab)} tab={tab} file={openFile} setFile={setFile} />
+						)}
+					</>
+				)
 			) : view === "board" ? (
 				<BoardTab tab={tab} />
 			) : view === "browser" ? (
@@ -1748,7 +1778,7 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 			) : view === "canvas" ? (
 				<CanvasPanel key={panelKey(tab)} tab={tab} />
 			) : view === "terminal" ? (
-				remoteHost ? <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>No terminal here</EmptyTitle><EmptyDescription>The terminal is a shell on this computer, but this conversation works on {remoteHost}. Open a terminal there with ssh.</EmptyDescription></EmptyHeader></Empty> : <TerminalView tab={tab} />
+				remoteHost ? <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>No terminal here</EmptyTitle><EmptyDescription>The terminal is a shell on this computer, but this conversation works on {remoteHost}. Open a terminal there with ssh.</EmptyDescription></EmptyHeader></Empty> : <TerminalView key={tab.key} tab={tab} />
 			) : (
 				<Running tab={tab} />
 			)}

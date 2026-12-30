@@ -21,6 +21,7 @@ import {
 	readArtifactChunk,
 } from "./a2a-artifacts.ts";
 import {
+	ARTIFACT_ID_RE,
 	ArtifactStore,
 	type ConversationArtifactMeta,
 	publicArtifactMeta,
@@ -45,7 +46,18 @@ import {
 	PINE_A2A_ROOM_CHAT_EXTENSION_URI,
 	type ShareA2AProvider,
 } from "./a2a-webrtc.ts";
-import { type Board, type BoardItem, boardName, type Boards, type Counts, normalizeProgress } from "./boards.ts";
+import {
+	type Board,
+	type BoardArtifactRef,
+	type BoardItem,
+	boardName,
+	type Boards,
+	type Counts,
+	MAX_BOARD_ITEM_ARTIFACTS,
+	normalizeBoardArtifacts,
+	normalizeProgress,
+	projectBoardArtifacts,
+} from "./boards.ts";
 import type { Level } from "./config.ts";
 import {
 	buildRoomAgents,
@@ -625,13 +637,24 @@ export interface RoomBoardUpdateEvent {
 	boards: RoomBoardBrief[];
 }
 
-function sanitizeRoomBoardItem(item: BoardItem, redact?: (text: string) => string): BoardItem {
-	if (!redact) return item;
-	return {
-		...item,
-		text: redact(item.text),
-		...(item.result !== undefined ? { result: redact(item.result) } : {}),
-	};
+function sanitizeRoomBoardItem(
+	item: BoardItem,
+	redact?: (text: string) => string,
+	hasArtifact?: (id: string) => boolean,
+): BoardItem {
+	const artifacts = item.artifacts?.length
+		? projectBoardArtifacts(item.artifacts, hasArtifact ?? (() => true))
+		: undefined;
+	const out: BoardItem = redact
+		? {
+				...item,
+				text: redact(item.text),
+				...(item.result !== undefined ? { result: redact(item.result) } : {}),
+			}
+		: { ...item };
+	if (artifacts?.length) out.artifacts = artifacts;
+	else delete out.artifacts;
+	return out;
 }
 
 const SAFE_LIVE_KINDS = new Set<GuestStreamEvent["kind"]>([
@@ -3864,7 +3887,41 @@ export class ShareManager {
 				}
 				const redact = this.provider?.redact;
 				const scrub = (s: string) => (redact ? redact(s) : s);
-				const cleanItem = (it: BoardItem) => sanitizeRoomBoardItem(it, scrub);
+				const roomConv = { agent: current.agent, session: current.session };
+				const hasRoomArtifact = (aid: string) => this.artifacts.canRead(aid, { conversation: roomConv });
+				const cleanItem = (it: BoardItem) => sanitizeRoomBoardItem(it, scrub, hasRoomArtifact);
+				const resolveRoomArtifactIds = (raw: unknown): BoardArtifactRef[] | undefined => {
+					if (raw === undefined || raw === null) return undefined;
+					if (!Array.isArray(raw)) throw new PeerError("bad_request", "artifactIds must be an array of artifact IDs");
+					if (!raw.length) return undefined;
+					if (raw.length > MAX_BOARD_ITEM_ARTIFACTS) {
+						throw new PeerError("bad_request", `at most ${MAX_BOARD_ITEM_ARTIFACTS} artifacts per board item`);
+					}
+					const refs: BoardArtifactRef[] = [];
+					const seen = new Set<string>();
+					for (const entry of raw) {
+						if (typeof entry !== "string") throw new PeerError("bad_request", "invalid artifact id");
+						const aid = entry.trim();
+						if (!ARTIFACT_ID_RE.test(aid)) throw new PeerError("bad_request", `invalid artifact id "${aid}"`);
+						if (seen.has(aid)) continue;
+						if (!this.artifacts.canRead(aid, { conversation: roomConv })) {
+							throw new PeerError("forbidden", `artifact "${aid}" is not available in this shared room`);
+						}
+						const rec = this.artifacts.get(aid);
+						if (!rec) throw new PeerError("forbidden", `artifact "${aid}" is not available in this shared room`);
+						seen.add(aid);
+						refs.push({
+							id: rec.id,
+							name: rec.name,
+							mediaType: rec.mediaType,
+							bytes: rec.bytes,
+							sha256: rec.sha256,
+							...(rec.scope.kind === "conversation" && rec.scope.fromAgent ? { fromAgent: rec.scope.fromAgent } : {}),
+							...(rec.scope.kind === "conversation" && rec.scope.fromPeer ? { fromPeer: rec.scope.fromPeer } : {}),
+						});
+					}
+					return normalizeBoardArtifacts(refs);
+				};
 				const resolveActor = (requireBrought: boolean): { agentId: string; actor: string } => {
 					const aid = typeof p.agentId === "string" ? p.agentId.trim() : "";
 					if (!aid) throw new PeerError("bad_request", "agentId required");
@@ -3951,8 +4008,9 @@ export class ShareManager {
 					const after = Array.isArray(p.after) ? p.after.map(Number).filter((n) => Number.isInteger(n) && n > 0) : undefined;
 					if (after?.length) for (const dep of after) requireRoomBoardItem(dep, roomBoard.id);
 					const about = p.about !== undefined ? requireRoomBoardItem(p.about, roomBoard.id).item.id : undefined;
+					const artifacts = resolveRoomArtifactIds(p.artifactIds);
 					try {
-						const item = boards.post(roomBoard, { kind, text: scrub(text), after, about, by: actor, trust: "owner", tainted: cleanTainted });
+						const item = boards.post(roomBoard, { kind, text: scrub(text), after, about, artifacts, by: actor, trust: "owner", tainted: cleanTainted });
 						return { item: cleanItem(item), boardName: roomBoard.name, ...(!existing ? { created: true } : {}) } satisfies RoomBoardPostResponse;
 					} catch (e) {
 						throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));
@@ -3995,10 +4053,16 @@ export class ShareManager {
 					const { item } = requireRoomBoardItem(p.id);
 					const outcome = p.outcome === "done" || p.outcome === "failed" || p.outcome === "blocked" || p.outcome === "open" ? p.outcome : "done";
 					try {
-						if (outcome === "open") return { item: cleanItem(boards.reopen(item.id, { run: runNum })) } satisfies RoomBoardItemResponse;
+						if (outcome === "open") {
+							if (Array.isArray(p.artifactIds) && p.artifactIds.length) {
+								throw new PeerError("bad_request", "artifacts cannot be attached when reopening a task");
+							}
+							return { item: cleanItem(boards.reopen(item.id, { run: runNum })) } satisfies RoomBoardItemResponse;
+						}
 						const resultText = typeof p.result === "string" ? p.result.trim() : "";
 						if (!resultText) throw new PeerError("bad_request", "result required");
-						const settled = boards.settle(item.id, outcome, scrub(resultText), { run: runNum, tainted: cleanTainted, untrusted: false });
+						const artifacts = resolveRoomArtifactIds(p.artifactIds);
+						const settled = boards.settle(item.id, outcome, scrub(resultText), { run: runNum, artifacts, tainted: cleanTainted, untrusted: false });
 						return { item: cleanItem(settled) } satisfies RoomBoardItemResponse;
 					} catch (e) {
 						if (e instanceof PeerError) throw e;

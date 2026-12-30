@@ -588,7 +588,8 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		area.current?.focus();
 	};
 
-	const activeSkills = useMemo(() => activeSkillsFor(store.skills, tab.agent, tab.session), [store.skills, tab.agent, tab.session]);
+	const rawSkills = store.skillsListFor(tab);
+	const activeSkills = useMemo(() => activeSkillsFor(rawSkills, tab.agent, tab.session), [rawSkills, tab.agent, tab.session]);
 	const slashItemsFor = (before: string, skills = activeSkills): { items: Suggestion[]; kind: "slash" | "skill" } | undefined => {
 		const tok = slashTokenAt(before);
 		if (!tok) return undefined;
@@ -615,6 +616,18 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		return matched.length ? { items: matched, kind: "skill" } : undefined;
 	};
 
+	useEffect(() => {
+		if (kind !== "slash" && kind !== "skill") return;
+		const el = area.current;
+		if (!el) return;
+		const before = el.value.slice(0, el.selectionStart);
+		const next = slashItemsFor(before, activeSkills);
+		if (next !== undefined) {
+			setKind(next.kind);
+			setItems(next.items);
+		}
+	}, [activeSkills]);
+
 	/** What is being typed right before the cursor: a `/` command at start, an inline `/skill:` or `/<skill>` anywhere, or a file/conversation after `@`. */
 	const suggest = async (value: string, cursor: number) => {
 		cancelFind();
@@ -631,9 +644,9 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			} else {
 				close();
 			}
-			if (!store.skillsLoaded && (!tok.atStart || /^\/skill:/i.test(tok.token) || tok.token.length > 1)) {
+			if (!store.hasSkillsFor(tab) && (!tok.atStart || /^\/skill:/i.test(tok.token) || tok.token.length > 1)) {
 				const id = findId.current;
-				const loaded = await store.refreshSkills();
+				const loaded = await store.refreshSkillsFor(tab);
 				if (!wanted(id)) return;
 				const next = slashItemsFor(before, activeSkillsFor(loaded, tab.agent, tab.session));
 				if (next !== undefined) {
@@ -894,7 +907,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			return;
 		}
 		// Ensure skills are loaded if a complete `/skill:<name> ` invocation was typed or pasted directly (at start or inline).
-		if (!store.skillsLoaded && /(?:^|\s)\/skill:[^\s/]+\s/i.test(before)) void store.refreshSkills();
+		if (!store.hasSkillsFor(tab) && /(?:^|\s)\/skill:[^\s/]+\s/i.test(before)) void store.refreshSkillsFor(tab);
 		close();
 	};
 
