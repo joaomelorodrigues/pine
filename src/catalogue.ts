@@ -32,7 +32,7 @@ import type { McpServerConfig } from "./config.ts";
 export const FIND_TOOLS = "find_tools";
 
 /** Tools that stay declared by themselves: what almost every conversation uses. */
-export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "design", "open_file", "manual", "download", FIND_TOOLS];
+export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "design", "canvas", "open_file", "manual", "download", FIND_TOOLS];
 /** Of pine's bundled MCP servers, those whose tools stay declared by themselves (by the `pine` name of the server). */
 export const DECLARED_SERVERS = ["web"];
 
@@ -190,7 +190,7 @@ const BROWSER_BRIEF: Record<string, string> = {
 	browser_find: "search the page text for words or a regular expression",
 	browser_wait_for: "wait for text to appear or to go, or for a number of seconds",
 	browser_navigate_back: "go back one page",
-	browser_tabs: "list, open, close or select a tab",
+	browser_tabs: 'list, open, close or select a tab (in Pine in Chrome, action "new" with newWindow: true opens a new foreground browser window when your owner asks for a separate window)',
 	browser_take_screenshot: "a picture of the page or of one element",
 	browser_console_messages: "what the page wrote to the console",
 	browser_handle_dialog: "answer a dialog the page opened",
@@ -199,7 +199,7 @@ const BROWSER_BRIEF: Record<string, string> = {
 	browser_close: "close the browser with every tab you opened (never your owner's), when your owner asks or <pine-note> says so (a page you have read can stay open otherwise)",
 	browser_show: "show the browser as a window on your owner's screen",
 	browser_hide: "take the browser's window off your owner's screen again",
-	browser_to_chrome: 'switch to Pine in Chrome: opens a "pine" tab group inside your owner\'s real browser (Chrome, Brave or Edge) where all their logins and auth are already present. When Pine in Chrome is connected and not already active (see <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals, logins/auth) — or when your owner says "my browser", "Chrome", "Brave", "your tab group" or "the extension"',
+	browser_to_chrome: 'switch to Pine in Chrome: opens a "pine" tab group inside your owner\'s real browser (Chrome, Brave or Edge) where all their logins and auth are already present. When Pine in Chrome is connected and not already active (see <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals, logins/auth) — or when your owner says "my browser", "Chrome", "Brave", "your tab group" or "the extension". Pass newWindow: true only when your owner explicitly asks for a new or separate browser window',
 	browser_to_pine: "switch back to Pine's built-in Playwright browser (isolated, no personal logins): ALWAYS call this before browser_navigate for localhost, 127.0.0.1, dev servers, app debugging, and local MCP/preview services when currently in Pine in Chrome",
 };
 
@@ -434,6 +434,7 @@ const SHORT: Record<string, string> = {
 	todo: "Maintain a short step list for multi-step tasks; send the full list each update (pending, in_progress, done) or empty to clear.",
 	question: "Ask your owner a clarifying, confirmation, or choice question with clickable options (recommended first, optional multiSelect) instead of plain text; attach local image/video/audio paths via `media` (shared gallery) or `options[].media` (per option) instead of Markdown embeds. One call per question; end your turn to wait. Not for permissions.",
 	design: 'Manage Design pane artboards (scope: "session" default, or "agent" for reusable assets). Actions: open, status, list, export (pdf/png), move, handoff, clear_pins, close.',
+	canvas: 'Build and operate live interactive HTML apps/playgrounds in the Canvas tab (files & assets on disk, shared state in SQLite; live across owner, guests, and room agents). Injected `window.pine` bridge: `pine.state` (value/rev/get/watch/set/delete/merge/push/patch), `pine.presence` (me/list/watch/set), `pine.send({text?,data?,target?})`, `pine.asset(path)` / `pine.loadAsset(path)`, `pine.download(blob,name)`, `pine.meta` (read manual "canvas" for full API). Actions: list, create, write, edit, read, sync, state, patch_state, cursor, errors, run, open, close, delete.',
 	open_file: "Open a workspace file in pine's side-panel viewer (Markdown renders formatted); call after writing a plan, spec, or report.",
 	manual: 'Search pine\'s manual ("search": short plain words; "read": part ids in full). Search first, then read matching parts.',
 };
@@ -534,7 +535,7 @@ export function shortTool(name: string, description: string, parameters: any): {
 }
 
 /** The order tools are declared in: see shortDeclarations. */
-const FIRST = ["read", "bash", "edit", "write", "grep", "find", "ls", "download", "manual", "question", "todo", "design", "open_file", FIND_TOOLS];
+const FIRST = ["read", "bash", "edit", "write", "grep", "find", "ls", "download", "manual", "question", "todo", "design", "canvas", "open_file", FIND_TOOLS];
 const LAST = ["pine_list", "pine_other", "pine_mcp", "pine_skills", "pine_extensions", "pine_sources", "pine_schedules", "pine_board", "subagent", "delegate", "pine_agents", "pine_settings", "pine_conversations"];
 
 /**

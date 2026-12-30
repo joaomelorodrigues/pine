@@ -36,7 +36,7 @@ export const AGENT_FILES: Array<{ key: "instructions" | "soul" | "tooling" | "me
 	{ key: "instructions", label: "AGENTS.md", name: "AGENTS.md", about: "What the agent is for and how it works. The agent keeps this file up to date, and you can change it here.", edit: true },
 	{ key: "soul", label: "SOUL.md", name: "SOUL.md", about: "The agent's character and tone.", edit: true },
 	{ key: "tooling", label: "TOOLS.md", name: "TOOLS.md", about: "How this agent prefers to use tools, on top of the notes for all agents. May be empty.", edit: true },
-	{ key: "memory", label: "MEMORY.md", name: "MEMORY.md", about: "Notes the agent keeps to remember things between conversations. Only the agent changes this file.", edit: false },
+	{ key: "memory", label: "MEMORY.md", name: "MEMORY.md", about: "Notes the agent keeps to remember things between conversations. You and the agent can edit this file.", edit: true },
 	{ key: "rules", label: "Your rules", name: "agents/<id>/AGENTS.md", about: "Your rules for this agent, which the agent reads and cannot change. Edit the file in pine's home.", edit: false },
 ];
 
@@ -48,8 +48,11 @@ export const changedFiles = (files: AgentDetail["files"], texts: Partial<Record<
  * does not change it here. `texts` holds what was typed and not saved, which the page keeps: it knows what
  * else is unsaved, and saves all of it at once (`onSave`, also ⌘S in the editor).
  */
-export function AgentFiles({ id, files, texts, onText, onSave }: { id: string; files: AgentDetail["files"]; texts: Partial<Record<AgentFileKey, string>>; onText: (key: AgentFileKey, text: string) => void; onSave: () => void }) {
-	const [file, setFile] = useState<AgentFileKey>("instructions");
+export function AgentFiles({ id, files, texts, onText, onSave, focus }: { id: string; files: AgentDetail["files"]; texts: Partial<Record<AgentFileKey, string>>; onText: (key: AgentFileKey, text: string) => void; onSave: () => void; focus?: { key: AgentFileKey; seq: number } }) {
+	const [file, setFile] = useState<AgentFileKey>(focus?.key ?? "instructions");
+	useEffect(() => {
+		if (focus) setFile(focus.key);
+	}, [focus?.seq]);
 	return (
 		// The agent's four files always have their tab, MEMORY.md also before the agent wrote one; your rules only when there are some.
 		<FileTabs files={AGENT_FILES.filter((f) => f.key !== "rules" || files.rules !== undefined)} value={file} onChange={setFile}>

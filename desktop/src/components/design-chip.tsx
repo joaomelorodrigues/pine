@@ -1,4 +1,4 @@
-import { CrosshairIcon, DownloadIcon, LayoutTemplateIcon, MapPinIcon, PaletteIcon, XIcon } from "lucide-react";
+import { AtSignIcon, CrosshairIcon, DownloadIcon, LayoutTemplateIcon, MapPinIcon, PaletteIcon, XIcon } from "lucide-react";
 import { type MouseEvent, type MouseEventHandler, useEffect, useRef, useState } from "react";
 import {
 	type DesignFrameKind,
@@ -55,6 +55,10 @@ export interface DesignChipProps {
 	version?: number;
 	/** Shimmer while the agent is actively updating this frame. */
 	processing?: boolean;
+	/** Composer callout action: adds an `@` button in `AttachmentActions` that inserts a mention into the prompt. */
+	onCallout?: (event: MouseEvent<HTMLButtonElement>) => void;
+	/** Display token inserted by `onCallout` (for accessible labeling and tooltip). */
+	calloutToken?: string;
 	/** Click action: opens Design pane and focuses the workspace, frame, or zone. */
 	onOpen?: (event: MouseEvent<HTMLButtonElement>) => void;
 	/** Optional feedback hook when an exported file download succeeds or fails. */
@@ -709,6 +713,8 @@ export function DesignChip({
 	note,
 	version,
 	processing,
+	onCallout,
+	calloutToken,
 	onOpen,
 	onExportNotice,
 	lightbox,
@@ -769,7 +775,6 @@ export function DesignChip({
 	const hasAction = Boolean(onOpen || isExportImage || canDownloadExport);
 	const trigger = (
 		<AttachmentTrigger
-			onMouseDown={(e) => e.preventDefault()}
 			onClick={hasAction ? handleClick : undefined}
 			data-action="open"
 			aria-label={hasAction ? `Open design: ${title} (${description})` : `Design: ${title} (${description})`}
@@ -821,7 +826,7 @@ export function DesignChip({
 				const thumbSrcSet = mediaSrcSet(thumbUrl);
 				return (
 					<AttachmentMedia variant="image">
-						<img src={thumbUrl} srcSet={thumbSrcSet} sizes={thumbSrcSet ? "auto, 40px" : undefined} alt="" loading="lazy" />
+						<img src={thumbUrl} srcSet={thumbSrcSet} sizes={thumbSrcSet ? "auto, 40px" : undefined} alt="" draggable={false} loading="lazy" />
 					</AttachmentMedia>
 				);
 			})() : (
@@ -833,14 +838,33 @@ export function DesignChip({
 				<AttachmentTitle>{title}</AttachmentTitle>
 				<AttachmentDescription>{description}</AttachmentDescription>
 			</AttachmentContent>
-			{onRemove ? (
+			{onCallout || onRemove ? (
 				<AttachmentActions>
-					<HoverTooltip>
-						<TooltipTrigger render={<AttachmentAction onClick={onRemove} data-action="remove" aria-label={`Remove ${title}`} />}>
-							<XIcon />
-						</TooltipTrigger>
-						<TooltipContent>Remove</TooltipContent>
-					</HoverTooltip>
+					{onCallout ? (
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<AttachmentAction
+										onMouseDown={(e) => e.preventDefault()}
+										onClick={onCallout}
+										data-action="callout"
+										aria-label={`Mention ${calloutToken || title} in the message`}
+									/>
+								}
+							>
+								<AtSignIcon />
+							</TooltipTrigger>
+							<TooltipContent>Insert {calloutToken || title} into the message</TooltipContent>
+						</HoverTooltip>
+					) : null}
+					{onRemove ? (
+						<HoverTooltip>
+							<TooltipTrigger render={<AttachmentAction onClick={onRemove} data-action="remove" aria-label={`Remove ${title}`} />}>
+								<XIcon />
+							</TooltipTrigger>
+							<TooltipContent>Remove</TooltipContent>
+						</HoverTooltip>
+					) : null}
 				</AttachmentActions>
 			) : null}
 			{exportImageUrl && !gallery ? (

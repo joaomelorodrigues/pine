@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { changesOf } from "./changes.mjs";
+import { buildTimeline } from "./timeline.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const out = path.join(root, "build");
@@ -48,6 +49,12 @@ try {
 	// not a repository
 }
 fs.writeFileSync(path.join(out, "changes.json"), `${JSON.stringify(changesOf(log, pkg.version), null, "\t")}\n`);
+try {
+	const timeline = buildTimeline(root);
+	if (timeline) fs.writeFileSync(path.join(out, "timeline.json"), `${JSON.stringify(timeline, null, "\t")}\n`);
+} catch {
+	// not a repository or shallow checkout without history
+}
 
 const left = fs.readdirSync(out, { recursive: true }).filter((f) => String(f).endsWith(".ts") && !String(f).endsWith(".d.ts") && !String(f).startsWith("examples") && !String(f).startsWith("docs") && String(f) !== path.join("src", "view-kit.ts"));
 if (left.length) throw new Error(`uncompiled sources in the package: ${left.join(", ")}`);

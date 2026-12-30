@@ -3,7 +3,8 @@
 // `connect-src 'none'`). All communication with Design.tsx flows over a private MessageChannel
 // port transferred on boot before any design script runs, so design JavaScript can never spoof
 // host messages or trigger file writes.
-import { type DesignTokenMode, rewriteCssUrls } from "../../src/design.ts";
+import { type DesignTokenMode, resolveRelativeAsset, rewriteCssUrls } from "../../src/design.ts";
+import { applyCanvasOps, type CanvasActor, type CanvasStateOp, type SurfaceCursor } from "../../src/canvas.ts";
 
 type ToolMode = "select" | "annotate" | "preview";
 
@@ -43,7 +44,24 @@ type InMsg =
 	| { type: "live-style"; nodeId: string; styles: Record<string, string | null> }
 	| { type: "resize-preview"; nodeId: string; width?: string; height?: string; left?: string; top?: string }
 	| { type: "resize-commit"; nodeId: string; width?: string; height?: string; left?: string; top?: string }
-	| { type: "measure"; selectedId?: string; pinNodeIds?: string[] };
+	| { type: "measure"; selectedId?: string; pinNodeIds?: string[] }
+	| {
+			type: "canvas-render";
+			id: string;
+			version: number;
+			html: string;
+			assets?: Record<string, { mime: string; data: string }>;
+			state: Record<string, unknown>;
+			rev: number;
+			me: { id: string; name: string; color: string; kind: "host" | "guest" | "agent"; role: "owner" | "chat" | "viewer" };
+			presence: SurfaceCursor[];
+			readOnly: boolean;
+	  }
+	| { type: "canvas-state"; id: string; rev: number; state: Record<string, unknown>; by?: CanvasActor }
+	| { type: "canvas-presence-update"; id: string; entries: SurfaceCursor[] }
+	| { type: "canvas-send-result"; reqId: string; ok: boolean; error?: string }
+	| { type: "canvas-asset-result"; reqId: string; ok: boolean; path?: string; mime?: string; data?: string; error?: string }
+	| { type: "canvas-run"; runId: string; code: string };
 
 interface BoxRect {
 	x: number;
@@ -521,6 +539,17 @@ function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
 	return out;
 }
 
+function rewriteJsModuleImports(js: string, baseFile: string, assetMap: Record<string, string>): string {
+	return js.replace(
+		/((?:\bfrom\s*|\bimport\s*|\bimport\s*\(\s*))(['"])(\.{1,2}\/[^'"]+)\2/g,
+		(full, prefix: string, q: string, spec: string) => {
+			const resolved = resolveRelativeAsset(baseFile, spec);
+			if (!resolved || !Object.hasOwn(assetMap, resolved)) return full;
+			return `${prefix}${q}${assetMap[resolved]}${q}`;
+		},
+	);
+}
+
 function buildAssetUrls(assets: Record<string, { mime: string; data: string }>): Record<string, string> {
 	for (const [rel, cached] of blobCache) {
 		if (!(rel in assets)) {
@@ -530,8 +559,9 @@ function buildAssetUrls(assets: Record<string, { mime: string; data: string }>):
 	}
 	const map: Record<string, string> = {};
 	const nonCssParts: string[] = [];
+	const isJs = (rel: string) => /\.(?:m?js)$/i.test(rel);
 	for (const [rel, info] of Object.entries(assets)) {
-		if (rel.toLowerCase().endsWith(".css")) continue;
+		if (rel.toLowerCase().endsWith(".css") || isJs(rel)) continue;
 		const prev = blobCache.get(rel);
 		if (prev && prev.data === info.data && prev.mime === info.mime) {
 			map[rel] = prev.url;
@@ -564,6 +594,29 @@ function buildAssetUrls(assets: Record<string, { mime: string; data: string }>):
 		const url = URL.createObjectURL(new Blob([rewritten], { type: "text/css; charset=utf-8" }));
 		blobCache.set(rel, { mime: "text/css; charset=utf-8", data: rewritten, url, rawData: info.data, depsSig });
 		map[rel] = url;
+	}
+	// Two-pass JS/MJS blob URLs so static relative ES module imports resolve to sibling blob URLs.
+	const jsEntries = Object.entries(assets).filter(([rel]) => isJs(rel));
+	if (jsEntries.length) {
+		const rawJs = new Map<string, string>();
+		for (const [rel, info] of jsEntries) {
+			const code = new TextDecoder().decode(base64ToBytes(info.data));
+			rawJs.set(rel, code);
+			const prev = blobCache.get(rel);
+			if (prev) URL.revokeObjectURL(prev.url);
+			const url = URL.createObjectURL(new Blob([code], { type: "text/javascript; charset=utf-8" }));
+			blobCache.set(rel, { mime: "text/javascript; charset=utf-8", data: code, url, rawData: info.data });
+			map[rel] = url;
+		}
+		for (const [rel, code] of rawJs) {
+			const rewritten = rewriteJsModuleImports(code, rel, map);
+			if (rewritten === code) continue;
+			const prev = blobCache.get(rel);
+			if (prev) URL.revokeObjectURL(prev.url);
+			const url = URL.createObjectURL(new Blob([rewritten], { type: "text/javascript; charset=utf-8" }));
+			blobCache.set(rel, { mime: "text/javascript; charset=utf-8", data: rewritten, url, rawData: assets[rel]?.data });
+			map[rel] = url;
+		}
 	}
 	return map;
 }
@@ -846,7 +899,9 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 			if (ps.src) {
 				await runBlobScript(ps.src, ps.kind === "module");
 			} else if (ps.code) {
-				const url = URL.createObjectURL(new Blob([ps.code], { type: "text/javascript; charset=utf-8" }));
+				// Isolate classic canvas scripts in a block scope so top-level `const`/`let` never collide across renders.
+				const body = canvasMode && ps.kind === "classic" ? `{ ${ps.code}\n}` : ps.code;
+				const url = URL.createObjectURL(new Blob([body], { type: "text/javascript; charset=utf-8" }));
 				try {
 					await runBlobScript(url, ps.kind === "module");
 				} finally {
@@ -1169,6 +1224,414 @@ function handleMessage(m: InMsg) {
 		if (m.selectedId !== undefined) selectedId = m.selectedId;
 		if (m.pinNodeIds) pinNodeIds = m.pinNodeIds;
 		emitRects();
+		return;
+	}
+	if (m.type === "canvas-render") {
+		void renderCanvasDocument(m);
+		return;
+	}
+	if (m.type === "canvas-state") {
+		if (m.id === canvasId) {
+			canvasStateValue = m.state ?? {};
+			canvasRev = m.rev;
+			notifyCanvasState(m.by);
+		}
+		return;
+	}
+	if (m.type === "canvas-presence-update") {
+		if (m.id === canvasId) {
+			canvasPresenceList = Array.isArray(m.entries) ? m.entries : [];
+			notifyCanvasPresence();
+		}
+		return;
+	}
+	if (m.type === "canvas-send-result") {
+		const pending = canvasSendPending.get(m.reqId);
+		if (pending) {
+			canvasSendPending.delete(m.reqId);
+			if (m.ok) pending.resolve({ ok: true });
+			else pending.reject(new Error(m.error || "Send failed"));
+		}
+		return;
+	}
+	if (m.type === "canvas-asset-result") {
+		const pending = canvasAssetPending.get(m.reqId);
+		if (pending) {
+			canvasAssetPending.delete(m.reqId);
+			if (m.ok && typeof m.path === "string" && typeof m.mime === "string" && typeof m.data === "string") {
+				const prev = blobCache.get(m.path);
+				if (prev) URL.revokeObjectURL(prev.url);
+				const url = URL.createObjectURL(new Blob([base64ToBytes(m.data)], { type: m.mime }));
+				blobCache.set(m.path, { mime: m.mime, data: m.data, url });
+				currentAssetMap[m.path] = url;
+				pending.resolve(url);
+			} else {
+				pending.reject(new Error(m.error || "Failed to load canvas asset"));
+			}
+		}
+		return;
+	}
+	if (m.type === "canvas-run") {
+		void runCanvasScript(m.runId, m.code);
+	}
+}
+
+// ---- Canvas Playground Runtime (`window.pine`) ---------------------------------------------------
+
+let canvasMode = false;
+let canvasId = "";
+let canvasVersion = 0;
+let canvasRev = 0;
+let canvasReadOnly = false;
+let canvasStateValue: Record<string, unknown> = {};
+let canvasMe: { id: string; name: string; color: string; kind: "host" | "guest" | "agent"; role: "owner" | "chat" | "viewer" } = {
+	id: "host",
+	name: "You",
+	color: "#3b82f6",
+	kind: "host",
+	role: "owner",
+};
+let canvasPresenceList: SurfaceCursor[] = [];
+const canvasStateWatchers = new Set<(state: Record<string, unknown>, meta: { rev: number; by?: CanvasActor }) => void>();
+const canvasPresenceWatchers = new Set<(entries: SurfaceCursor[]) => void>();
+const canvasSendPending = new Map<string, { resolve: (v: { ok: true }) => void; reject: (e: Error) => void }>();
+const canvasAssetPending = new Map<string, { resolve: (url: string) => void; reject: (e: Error) => void }>();
+let canvasErrorBuffer: Array<{ kind: "console" | "uncaught" | "blocked"; text: string }> = [];
+let canvasErrorTimer: number | undefined;
+let canvasHooksInstalled = false;
+let lastCursorSentAt = 0;
+let lastPresenceSentAt = 0;
+
+function notifyCanvasState(by?: CanvasActor) {
+	const snap = structuredClone(canvasStateValue);
+	const meta = { rev: canvasRev, ...(by ? { by } : {}) };
+	for (const fn of [...canvasStateWatchers]) {
+		try {
+			fn(snap, meta);
+		} catch (e) {
+			queueCanvasError("uncaught", e instanceof Error ? e.stack || e.message : String(e));
+		}
+	}
+}
+
+function notifyCanvasPresence() {
+	const snap = structuredClone(canvasPresenceList);
+	for (const fn of [...canvasPresenceWatchers]) {
+		try {
+			fn(snap);
+		} catch (e) {
+			queueCanvasError("uncaught", e instanceof Error ? e.stack || e.message : String(e));
+		}
+	}
+}
+
+function queueCanvasError(kind: "console" | "uncaught" | "blocked", text: string) {
+	if (!canvasMode || !canvasId) return;
+	const clean = String(text || "").trim().slice(0, 2000);
+	if (!clean) return;
+	if (canvasErrorBuffer.length < 20) canvasErrorBuffer.push({ kind, text: clean });
+	if (canvasErrorTimer === undefined) {
+		canvasErrorTimer = window.setTimeout(() => {
+			canvasErrorTimer = undefined;
+			if (!canvasErrorBuffer.length || !canvasId) return;
+			const batch = canvasErrorBuffer;
+			canvasErrorBuffer = [];
+			tell({ type: "canvas-errors", id: canvasId, version: canvasVersion, errors: batch });
+		}, 150);
+	}
+}
+
+function installCanvasHooksOnce() {
+	if (canvasHooksInstalled) return;
+	canvasHooksInstalled = true;
+
+	const origConsoleError = console.error.bind(console);
+	console.error = (...args: unknown[]) => {
+		origConsoleError(...args);
+		if (!canvasMode) return;
+		const msg = args
+			.map((a) => {
+				if (a instanceof Error) return a.stack || a.message;
+				if (typeof a === "string") return a;
+				try {
+					return JSON.stringify(a);
+				} catch {
+					return String(a);
+				}
+			})
+			.join(" ");
+		queueCanvasError("console", msg);
+	};
+
+	window.addEventListener("error", (ev) => {
+		if (!canvasMode) return;
+		const msg = ev.error instanceof Error ? ev.error.stack || ev.error.message : ev.message || "Uncaught error";
+		queueCanvasError("uncaught", msg);
+	});
+	window.addEventListener("unhandledrejection", (ev) => {
+		if (!canvasMode) return;
+		const r = ev.reason;
+		queueCanvasError("uncaught", r instanceof Error ? r.stack || r.message : String(r));
+	});
+	document.addEventListener("securitypolicyviolation", (ev) => {
+		if (!canvasMode) return;
+		queueCanvasError("blocked", `CSP blocked ${ev.violatedDirective}: ${ev.blockedURI || "inline"}`);
+	});
+
+	window.addEventListener(
+		"pointermove",
+		(ev) => {
+			if (!canvasMode || !canvasId) return;
+			const now = performance.now();
+			if (now - lastCursorSentAt < 45) return;
+			lastCursorSentAt = now;
+			const w = Math.max(1, window.innerWidth);
+			const h = Math.max(1, window.innerHeight);
+			const x = Math.max(0, Math.min(1, ev.clientX / w));
+			const y = Math.max(0, Math.min(1, ev.clientY / h));
+			tell({ type: "canvas-cursor", id: canvasId, x: +x.toFixed(4), y: +y.toFixed(4), visible: true });
+		},
+		{ passive: true },
+	);
+	window.addEventListener(
+		"pointerleave",
+		() => {
+			if (!canvasMode || !canvasId) return;
+			tell({ type: "canvas-cursor", id: canvasId, visible: false });
+		},
+		{ passive: true },
+	);
+
+	// The canvas iframe intentionally stays `sandbox="allow-scripts"` (no `allow-forms`, `form-action 'none'`),
+	// which causes browsers to suppress native `<form>` submit events silently. Bridge submit-button clicks and
+	// Enter presses in form inputs into a JS `submit` event so `<form onsubmit>` handlers work while real form
+	// navigation remains impossible.
+	const dispatchFormSubmit = (form: HTMLFormElement, submitter: HTMLElement | null) => {
+		const skipValid = form.noValidate || (submitter as HTMLButtonElement | HTMLInputElement | null)?.formNoValidate === true;
+		if (!skipValid && typeof form.checkValidity === "function" && !form.checkValidity()) {
+			form.reportValidity?.();
+			return;
+		}
+		const subEv =
+			typeof SubmitEvent === "function"
+				? new SubmitEvent("submit", { bubbles: true, cancelable: true, ...(submitter ? { submitter } : {}) })
+				: new Event("submit", { bubbles: true, cancelable: true });
+		form.dispatchEvent(subEv);
+	};
+	document.addEventListener("click", (ev) => {
+		if (!canvasMode || ev.defaultPrevented) return;
+		const target = ev.target as Element | null;
+		const btn = target?.closest?.("button, input[type='submit'], input[type='image']") as HTMLButtonElement | HTMLInputElement | null;
+		if (!btn || btn.disabled) return;
+		if (btn.tagName === "BUTTON" && btn.type !== "submit") return;
+		const form = btn.form ?? btn.closest("form");
+		if (!form) return;
+		ev.preventDefault();
+		dispatchFormSubmit(form, btn);
+	});
+	document.addEventListener("keydown", (ev) => {
+		if (!canvasMode || ev.defaultPrevented || ev.key !== "Enter" || ev.isComposing || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+		const el = ev.target as HTMLInputElement | null;
+		if (!el || el.tagName !== "INPUT") return;
+		if (/^(?:button|submit|reset|image|checkbox|radio|file|color|range)$/i.test(el.type || "")) return;
+		const form = el.form ?? el.closest("form");
+		if (!form) return;
+		ev.preventDefault();
+		const submitter = form.querySelector<HTMLElement>("button:not([type]):not(:disabled), button[type='submit']:not(:disabled), input[type='submit']:not(:disabled)");
+		dispatchFormSubmit(form, submitter);
+	});
+}
+
+function installWindowPine() {
+	const applyLocalPatch = (ops: CanvasStateOp[]) => {
+		if (canvasReadOnly) {
+			return Promise.reject(new Error("Read-only viewer cannot modify shared canvas state."));
+		}
+		try {
+			canvasStateValue = applyCanvasOps(canvasStateValue, ops);
+			canvasRev += 1;
+			notifyCanvasState({ id: canvasMe.id, name: canvasMe.name, kind: canvasMe.kind, color: canvasMe.color });
+			tell({ type: "canvas-patch", id: canvasId, ops });
+			return Promise.resolve({ rev: canvasRev, state: structuredClone(canvasStateValue) });
+		} catch (e) {
+			return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+		}
+	};
+
+	const pineApi = {
+		get meta() {
+			return { id: canvasId, version: canvasVersion, readOnly: canvasReadOnly };
+		},
+		state: {
+			get value() {
+				return structuredClone(canvasStateValue);
+			},
+			get rev() {
+				return canvasRev;
+			},
+			get() {
+				return Promise.resolve(structuredClone(canvasStateValue));
+			},
+			watch(fn: (state: Record<string, unknown>, meta: { rev: number; by?: CanvasActor }) => void) {
+				if (typeof fn !== "function") return () => {};
+				canvasStateWatchers.add(fn);
+				try {
+					fn(structuredClone(canvasStateValue), { rev: canvasRev });
+				} catch (e) {
+					queueCanvasError("uncaught", e instanceof Error ? e.stack || e.message : String(e));
+				}
+				return () => {
+					canvasStateWatchers.delete(fn);
+				};
+			},
+			subscribe(fn: (state: Record<string, unknown>, meta: { rev: number; by?: CanvasActor }) => void) {
+				return pineApi.state.watch(fn);
+			},
+			patch(ops: CanvasStateOp[]) {
+				return applyLocalPatch(ops);
+			},
+			set(keyOrPath: string | string[], value: unknown) {
+				const path = Array.isArray(keyOrPath) ? keyOrPath.map(String) : [String(keyOrPath)];
+				return applyLocalPatch([{ op: "set", path, value }]);
+			},
+			delete(keyOrPath: string | string[]) {
+				const path = Array.isArray(keyOrPath) ? keyOrPath.map(String) : [String(keyOrPath)];
+				return applyLocalPatch([{ op: "delete", path }]);
+			},
+			merge(value: Record<string, unknown>, path?: string[]) {
+				return applyLocalPatch([{ op: "merge", ...(path ? { path } : {}), value }]);
+			},
+			push(keyOrPath: string | string[], value: unknown, max?: number) {
+				const path = Array.isArray(keyOrPath) ? keyOrPath.map(String) : [String(keyOrPath)];
+				return applyLocalPatch([{ op: "push", path, value, ...(max ? { max } : {}) }]);
+			},
+		},
+		presence: {
+			get me() {
+				return { ...canvasMe };
+			},
+			list() {
+				return structuredClone(canvasPresenceList);
+			},
+			watch(fn: (entries: SurfaceCursor[]) => void) {
+				if (typeof fn !== "function") return () => {};
+				canvasPresenceWatchers.add(fn);
+				try {
+					fn(structuredClone(canvasPresenceList));
+				} catch (e) {
+					queueCanvasError("uncaught", e instanceof Error ? e.stack || e.message : String(e));
+				}
+				return () => {
+					canvasPresenceWatchers.delete(fn);
+				};
+			},
+			subscribe(fn: (entries: SurfaceCursor[]) => void) {
+				return pineApi.presence.watch(fn);
+			},
+			set(data: unknown) {
+				if (canvasReadOnly) return;
+				const now = performance.now();
+				if (now - lastPresenceSentAt < 90) return;
+				lastPresenceSentAt = now;
+				tell({ type: "canvas-presence", id: canvasId, data });
+			},
+		},
+		send(payloadOrText: string | { text?: string; data?: unknown; target?: string }, extraData?: unknown) {
+			if (canvasReadOnly) {
+				return Promise.reject(new Error("Read-only viewer cannot send to the agent."));
+			}
+			const reqId = `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+			const payload =
+				typeof payloadOrText === "string"
+					? { text: payloadOrText, ...(extraData !== undefined ? { data: extraData } : {}) }
+					: payloadOrText && typeof payloadOrText === "object"
+						? payloadOrText
+						: { data: payloadOrText };
+			return new Promise<{ ok: true }>((resolve, reject) => {
+				canvasSendPending.set(reqId, { resolve, reject });
+				tell({
+					type: "canvas-send",
+					id: canvasId,
+					reqId,
+					...(typeof payload.text === "string" ? { text: payload.text } : {}),
+					...("data" in payload ? { data: payload.data } : {}),
+					...(typeof payload.target === "string" ? { target: payload.target } : {}),
+				});
+			});
+		},
+		asset(relPath: string): string | undefined {
+			const clean = resolveRelativeAsset("index.html", String(relPath || ""));
+			if (!clean) return undefined;
+			return currentAssetMap[clean];
+		},
+		loadAsset(relPath: string): Promise<string> {
+			const clean = resolveRelativeAsset("index.html", String(relPath || ""));
+			if (!clean) return Promise.reject(new Error("Invalid relative asset path."));
+			if (currentAssetMap[clean]) return Promise.resolve(currentAssetMap[clean]);
+			const reqId = `a_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+			return new Promise<string>((resolve, reject) => {
+				canvasAssetPending.set(reqId, { resolve, reject });
+				tell({ type: "canvas-load-asset", id: canvasId, reqId, path: clean });
+			});
+		},
+		async download(blobOrText: Blob | string, filename = "canvas-export.txt"): Promise<boolean> {
+			const blob = blobOrText instanceof Blob ? blobOrText : new Blob([String(blobOrText)], { type: "text/plain;charset=utf-8" });
+			const buf = await blob.arrayBuffer();
+			const bytes = new Uint8Array(buf);
+			let bin = "";
+			for (let i = 0; i < bytes.length; i += 0x8000) {
+				bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+			}
+			tell({ type: "canvas-download", id: canvasId, filename: String(filename || "download.bin").slice(0, 200), dataBase64: btoa(bin) });
+			return true;
+		},
+	};
+	(window as any).pine = pineApi;
+}
+
+async function runCanvasScript(runId: string, code: string) {
+	try {
+		const AsyncFn = Object.getPrototypeOf(async function () {}).constructor as new (arg: string, body: string) => (pine: unknown) => Promise<unknown>;
+		const fn = new AsyncFn("pine", code);
+		const raw = await fn((window as any).pine);
+		let value: unknown = null;
+		if (raw !== undefined) {
+			const encoded = JSON.stringify(raw);
+			if (encoded && encoded.length > 1024 * 1024) throw new Error("return value exceeds 1 MiB limit");
+			value = encoded !== undefined ? JSON.parse(encoded) : null;
+		}
+		tell({ type: "canvas-run-result", runId, ok: true, value });
+	} catch (e) {
+		tell({ type: "canvas-run-result", runId, ok: false, error: e instanceof Error ? e.stack || e.message : String(e) });
+	}
+}
+
+async function renderCanvasDocument(msg: Extract<InMsg, { type: "canvas-render" }>) {
+	const seq = ++renderSeq;
+	canvasMode = true;
+	canvasId = msg.id;
+	canvasVersion = msg.version;
+	canvasRev = msg.rev;
+	canvasReadOnly = msg.readOnly;
+	canvasMe = msg.me;
+	canvasStateValue = msg.state ?? {};
+	canvasPresenceList = Array.isArray(msg.presence) ? msg.presence : [];
+	canvasStateWatchers.clear();
+	canvasPresenceWatchers.clear();
+	canvasErrorBuffer = [];
+
+	installCanvasHooksOnce();
+	installWindowPine();
+
+	await renderDocument({
+		type: "render",
+		file: `canvas:${msg.id}@v${msg.version}`,
+		html: msg.html,
+		assets: msg.assets ?? {},
+		mode: "preview",
+	});
+	if (seq === renderSeq) {
+		tell({ type: "canvas-ready", id: msg.id, version: msg.version });
 	}
 }
 

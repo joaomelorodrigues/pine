@@ -58,7 +58,7 @@ function theme(): ITheme {
 /** A terminal while its shell starts: a few short lines, from stock Skeleton blocks. */
 export function TerminalSkeleton({ className }: { className?: string }) {
 	return (
-		<div data-slot="terminal-skeleton" className={cn("flex flex-col gap-2 bg-background p-3", className)}>
+		<div data-slot="terminal-skeleton" className={cn("flex flex-col gap-2 bg-background px-2.5 py-2", className)}>
 			<Skeleton className="h-3.5 w-1/2" />
 			<Skeleton className="h-3.5 w-1/3" />
 			<Skeleton className="h-3.5 w-2/5" />
@@ -196,7 +196,7 @@ export function TerminalView({ tab }: { tab: Tab }) {
 					<TooltipContent>Restart the shell</TooltipContent>
 				</HoverTooltip>
 			</div>
-			<div className="relative flex min-h-0 flex-1 flex-col p-1.5" onClick={() => !state.error && term.current?.focus()}>
+			<div className="relative flex min-h-0 flex-1 flex-col px-2.5 py-2" onClick={() => !state.error && term.current?.focus()}>
 				<div ref={host} data-slot="terminal" className={cn("min-h-0 flex-1", (!state.cwd || state.error) && "opacity-0")} />
 				{state.error ? (
 					<div className="absolute inset-0 flex overflow-auto bg-background">

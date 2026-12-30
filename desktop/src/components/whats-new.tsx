@@ -1,7 +1,7 @@
 import { cn } from "cn";
 import { ArrowUpRightIcon, ChevronRightIcon, FilmIcon, SparklesIcon, XIcon } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { api, bytesOf, type ReleaseHighlight, type ReleaseSummary } from "@/api";
+import { api, bytesOf, type ReleaseHighlight, type ReleaseSummary, type ReleaseTimeline } from "@/api";
 import { bridge } from "@/bridge";
 import { store, useModel } from "@/model";
 import { plural } from "@/text";
@@ -11,6 +11,8 @@ import { Card, CardAction, CardDescription, CardHeader, CardTitle } from "@/comp
 import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from "@/components/ui/item";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { WhatsNewTimeline } from "./whats-new-timeline.tsx";
 
 const DISMISSED_KEY = "pine.whatsNew.dismissed";
 const TILE = "h-full transition-colors";
@@ -24,6 +26,8 @@ type MediaResolver = (url: string) => string | Promise<ResolvedMedia | null>;
 
 let cachedReleases: ReleaseSummary[] | undefined;
 let releasesRequest: Promise<ReleaseSummary[]> | undefined;
+let cachedTimeline: ReleaseTimeline | null | undefined;
+let timelineRequest: Promise<ReleaseTimeline | null> | undefined;
 const enrichedTags = new Map<string, string>();
 const highlightSig = (r: ReleaseSummary) => r.highlights.map((h) => h.imageUrl).join("\n");
 // A release can show five 20 MB videos. Keep a small cache across visits, but never revoke a
@@ -174,6 +178,8 @@ export interface WhatsNewViewProps {
 	/** Available releases (newest first); when 2+ are present with `onSelectTag`, renders a version Select in the header. */
 	releases?: ReleaseSummary[];
 	onSelectTag?: (tag: string) => void;
+	timeline?: ReleaseTimeline | null;
+	defaultView?: "highlights" | "timeline";
 	loading?: boolean;
 	dismissed?: boolean;
 	onDismiss?: () => void;
@@ -183,8 +189,9 @@ export interface WhatsNewViewProps {
 }
 
 /** Responsive Bento What's new section: borderless on background, hover-only video playback, stock shadcn primitives. */
-export function WhatsNewView({ release, releases, onSelectTag, loading = false, dismissed = false, onDismiss, onRestore, onOpenUrl, resolveImage = defaultResolveMedia }: WhatsNewViewProps) {
+export function WhatsNewView({ release, releases, onSelectTag, timeline, defaultView = "highlights", loading = false, dismissed = false, onDismiss, onRestore, onOpenUrl, resolveImage = defaultResolveMedia }: WhatsNewViewProps) {
 	const openUrl = useCallback((url: string) => (onOpenUrl ? onOpenUrl(url) : void bridge.open(url)), [onOpenUrl]);
+	const [view, setView] = useState<"highlights" | "timeline">(defaultView);
 
 	if (loading) {
 		return (
@@ -232,8 +239,9 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 	}
 
 	const highlights = release.highlights;
-	if (!highlights.length && !release.changes.length) return null;
+	if (!highlights.length && !release.changes.length && !timeline) return null;
 
+	const activeView = timeline ? view : "highlights";
 	const versions = releases && releases.length > 1 && onSelectTag ? releases : undefined;
 	const versionItems = versions?.map((r) => ({ value: r.tag, label: r.tag }));
 	const meta = formatReleaseMeta(release);
@@ -246,7 +254,7 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 
 	return (
 		<section data-slot="whats-new" aria-label={`What's new in Pine ${release.tag}`} className="flex w-full max-w-4xl flex-col gap-3">
-			<div className="flex items-center justify-between gap-3">
+			<div className="flex flex-wrap items-center justify-between gap-3">
 				<div className="flex min-w-0 flex-wrap items-center gap-2">
 					<span className="font-medium text-foreground">What&apos;s new</span>
 					{versions && versionItems ? (
@@ -280,9 +288,25 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 					)}
 					{meta ? <span className="hidden text-xs text-muted-foreground @sm/notab:inline">{meta}</span> : null}
 				</div>
-				{!hasBottomRow || onDismiss ? (
-					<div className="flex shrink-0 items-center gap-1">
-						{!hasBottomRow ? (
+				{timeline || !hasBottomRow || onDismiss ? (
+					<div className="flex shrink-0 items-center gap-1.5">
+						{timeline ? (
+							<ToggleGroup
+								variant="outline"
+								size="sm"
+								spacing={0}
+								aria-label="What's new view"
+								value={[activeView]}
+								onValueChange={(next) => {
+									const picked = next[0];
+									if (picked === "highlights" || picked === "timeline") setView(picked);
+								}}
+							>
+								<ToggleGroupItem value="highlights">Highlights</ToggleGroupItem>
+								<ToggleGroupItem value="timeline">Timeline</ToggleGroupItem>
+							</ToggleGroup>
+						) : null}
+						{activeView === "highlights" && !hasBottomRow ? (
 							<Button variant="ghost" size="sm" className="hidden @lg/notab:inline-flex" onClick={() => openUrl(release.url)}>
 								Changelog<ArrowUpRightIcon data-icon="inline-end" />
 							</Button>
@@ -296,7 +320,14 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 				) : null}
 			</div>
 
-			{hero ? (
+			{activeView === "timeline" && timeline ? (
+				<WhatsNewTimeline
+					timeline={timeline}
+					selectedTag={release.tag}
+					selectedPublishedAt={release.publishedAt}
+					onOpenUrl={openUrl}
+				/>
+			) : hero ? (
 				<div className="flex flex-col gap-2 @lg/notab:gap-3">
 					<div className={cn("grid gap-2 @lg/notab:gap-3", highlights.length === 1 ? "grid-cols-1" : highlights.length === 2 ? "grid-cols-1 @sm/notab:grid-cols-2" : GRID)}>
 						<TileButton key={hero.imageUrl} onClick={() => openUrl(hero.prUrl)} className={cn(highlights.length >= 3 && "col-span-2 @3xl/notab:row-span-2")}>
@@ -405,6 +436,7 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 export function WhatsNew() {
 	const ready = useModel(store).service.status === "ready";
 	const [releases, setReleases] = useState<ReleaseSummary[] | undefined>(() => cachedReleases);
+	const [timeline, setTimeline] = useState<ReleaseTimeline | null | undefined>(() => cachedTimeline);
 	const [selectedTag, setSelectedTag] = useState<string | null>(null);
 	const [dismissedTag, setDismissedTag] = useState<string | null>(() => readDismissed());
 
@@ -426,6 +458,17 @@ export function WhatsNew() {
 			.finally(() => { releasesRequest = undefined; });
 		void releasesRequest.then((res) => {
 			if (!cancelled && (res.length || !cachedReleases)) setReleases(res);
+		});
+
+		timelineRequest ??= api.releaseTimeline()
+			.then((res) => {
+				if (res) cachedTimeline = res;
+				return res;
+			})
+			.catch(() => cachedTimeline ?? null)
+			.finally(() => { timelineRequest = undefined; });
+		void timelineRequest.then((res) => {
+			if (!cancelled && (res || cachedTimeline === undefined)) setTimeline(res);
 		});
 		return () => { cancelled = true; };
 	}, [ready]);
@@ -454,6 +497,7 @@ export function WhatsNew() {
 			release={active}
 			releases={releases}
 			onSelectTag={handleSelectTag}
+			timeline={timeline ?? null}
 			loading={releases === undefined}
 			dismissed={Boolean(latest && dismissedTag === latest.tag)}
 			onDismiss={() => latest && (writeDismissed(latest.tag), setDismissedTag(latest.tag))}

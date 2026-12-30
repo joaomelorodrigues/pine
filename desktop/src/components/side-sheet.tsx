@@ -3,7 +3,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 
 /** What in a sheet takes Escape for itself: the editor (its search), a field, the page in the browser, fullscreen Design. */
-export const ESCAPE_KEEPERS = ".cm-editor, input, textarea, [contenteditable], [data-slot=browser] canvas, [data-slot=design-panel][data-fullscreen]";
+export const ESCAPE_KEEPERS = ".cm-editor, input, textarea, [contenteditable], [data-slot=browser] canvas, [data-slot=design-panel][data-fullscreen], [data-slot=canvas][data-fullscreen]";
 
 /** The sides of a bar across a phone's screen: 12, or past the window's own buttons where the app runs in a window that narrow. */
 export const PHONE_INSET = "max-md:pl-[max(var(--spacing-window-buttons),--spacing(3))] max-md:pr-[max(var(--spacing-window-controls),--spacing(3))]";

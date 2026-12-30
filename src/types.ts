@@ -4,6 +4,9 @@ import type { DesignTouch, SentDesignChip } from "./design.ts";
 import type { ChatParticipantMeta } from "./live-links.ts";
 import type { SentQuote } from "./quotes.ts";
 import type { SentReference } from "./references.ts";
+import type { MemoryUpdate } from "./memory-diff.ts";
+
+export type { MemoryUpdate };
 /** Where a handler's answer should go: an event on `topic` whose payload is `payload` plus `text`. */
 export interface ReplyTarget {
 	topic: string;
@@ -89,6 +92,8 @@ export interface AskedQuestion {
 	when?: number;
 }
 
+export type CanvasTargetRef = { kind?: "local"; agent: string; session: string } | { kind: "remote"; shareId: string };
+
 export interface TaskMeta {
 	/**
 	 * For a task another agent handed on: the files its run gave back with give_files, as the copies
@@ -99,6 +104,10 @@ export interface TaskMeta {
 	references?: SentReference[];
 	designChips?: SentDesignChip[];
 	designTouches?: DesignTouch[];
+	/** Persistent diff of `MEMORY.md` modified during this owner turn (never forwarded to guests/peers). */
+	memoryUpdate?: MemoryUpdate;
+	/** Shared-room conversation whose Canvas this delegated room-agent turn operates on. */
+	canvasTarget?: CanvasTargetRef;
 	/**
 	 * What a UI shows of the message instead of `prompt`: with `quotes`, what was typed after them; without,
 	 * the owner's own words where pine wrote its own around them (the first message of a goal or a swarm),
@@ -171,6 +180,10 @@ export interface TaskMeta {
 	via?: "app";
 	/** A steered message that the work it was meant for did not read any more; it is answered as work of its own. */
 	requeued?: boolean;
+	/** The superseded steered task id that this requeued turn replaced. */
+	requeuedFrom?: number;
+	/** A scheduled task already retried once after OS sleep interrupted it before any tools ran. */
+	sleepRetried?: boolean;
 	/** The owner's answer to this one question (its id in `GET /questions`), which leaves the turn's other questions open. */
 	answers?: number;
 	/** Trust of whatever started this task. Children inherit the weaker of theirs and their parent's. */

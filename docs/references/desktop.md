@@ -2,8 +2,8 @@
 
 **Pine** is pine's desktop app for macOS, Linux, and Windows. It talks to the pine daemon over the
 control API—sharing the same conversations, approvals, and state as the terminal UI and
-Telegram—and adds a multi-pane workspace, code editor, terminal, embedded browser, Design canvas,
-visual View panel, Settings, Manual, media players, and notifications. Contributor build/test
+Telegram—and adds a multi-pane workspace, code editor, terminal, embedded browser, Design and
+Canvas tabs, visual View panel, Settings, Manual, media players, and notifications. Contributor build/test
 internals live in [dev/desktop.md](../dev/desktop.md).
 
 ## Getting and updating it
@@ -175,7 +175,7 @@ for you across connected machines.
   weekly plan limits with reset times. At ≥ 65% the limiting window shows in yellow in place of the
   percentage (red at ≥ 85%). A task's page has it in its header.
 - **GitHub PR and CI state**: the preview card of a conversation and the Changes view name its branch,
-  pull request (`#number`, open, merged, closed or draft), CI state and branch stack.
+  pull request (`#number`, open, merged, closed or draft), CI state and branch stack. GitHub PR/CI badges and branch stacks (`index/size`, `parent ← branch`) stay with that conversation.
 - **Messages**: Both sides are in bubbles, yours in the agent's color where it has one and else in the
   theme's brand color. **Reply**, **React** and a `…` menu (pin, copy, quote, read aloud, branch, **Undo from
   here…**) stand beside each message. The last is [`/undo`](coding.md) to that message: everything after
@@ -210,6 +210,11 @@ for you across connected machines.
   the list. Picking one writes its kind, name and agent: `@schedule:morning@books` is the schedule `morning` of the
   agent `books`, and without an agent it is for all agents. The main agent's chat lists those of every agent, any
   other chat its own agent's and those for all agents. A mention changes nothing by itself.
+- **Inline memory updates**: Whenever an agent updates its `MEMORY.md` during an owner turn, an
+  inline diff card appears below the turn in the conversation (outside folded work). Use **Edit**
+  to modify the updated snippet inline (`⌘↩`/`Ctrl+↩` to save, `Esc` to cancel, or **Full file** to
+  open `MEMORY.md` in the Agent panel), or **Undo** to revert the change (switching to a compact
+  marker with **Restore**). Memory update cards are owner-only and never shared with guests or peers.
 - **Conversation references & deep links**: Attach up to 10 other conversations as chips above the
   composer via sidebar right-click (**Copy Reference**, **Reference Here**, or multi-select
   **Reference N Here**), dragging a sidebar conversation or open chat tab onto the composer,
@@ -219,7 +224,8 @@ for you across connected machines.
   server) that opens directly in Pine Desktop (`pine://conversation/...`), paired Web browsers,
   Android (App Links), or iOS while showing a neutral private notice to non-owners — ideal for
   linking one or more sessions from a PR or issue. Hover a chip for a last-message preview; click
-  to open it. Only the reference is sent (not the transcript), granting scoped read-only
+  the chip to open it, or use its `@` action button in the composer to insert its `@` mention into
+  the prompt. Only the reference is sent (not the transcript), granting scoped read-only
   `read_conversation` access from the referencing conversation; `~u` (incognito) threads cannot be
   referenced.
 
@@ -231,7 +237,7 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 
 | Control / Key | Behavior |
 |---|---|
-| Input bar (`+`, stash, read aloud, mic, Send/Stop) | `+` / paste attaches copies of up to 10 files (20 MB each; click chip to insert `@name`). A dropped folder goes with the message by its path (several per message): a chip above the text shows the path, the text names it `@My files`, and the agent gets the whole path. It never changes the conversation's folder: that is the folder button's. In `safe` and `manual`, pine asks when the agent needs a folder it cannot reach. A dropped file goes in by its path too in `auto` and `bypass` on this computer; pictures, and files anywhere else, are attached as copies. Shows `outside content` + **Trust thread** once tainted (clears taint on owner threads without resetting; unavailable on `~u` threads). |
+| Input bar (`+`, stash, read aloud, mic, Send/Stop) | `+` / paste attaches copies of up to 10 files (20 MB each; click chip to insert `@name`). A dropped folder goes with the message by its path (several per message): a chip above the text shows the path, the text names it `@My files`, and the agent gets the whole path. It never changes the conversation's folder: that is the folder button's. In `safe` and `manual`, pine asks when the agent needs a folder it cannot reach. A dropped file goes in by its path too in `auto` and `bypass` on this computer; pictures, and files anywhere else, are attached as copies. Clicking a composer chip with a target (image, conversation, design, quote, or question answer) opens or previews it, and every composer chip exposes an `@` action button to insert its `@` mention into the prompt. Shows `outside content` + **Trust thread** once tainted (clears taint on owner threads without resetting; unavailable on `~u` threads). |
 | Permanent footer bar (left) | **Folder** (`Agent workspace`, known folders, `Browse…`, `Copy path`, `Show in Finder`/`Explorer`/`Files`, `Open terminal`) and, in a Git repo, checkout mode (`Local` or `Worktree` with `Branch from` before sending; `Copy branch`, `Copy repository path`, worktree actions, or `Move into a worktree` once active). |
 | Permanent footer bar (right) | `ModelEffortPicker` (searchable list of signed-in, non-hidden models with a **Show all providers** toggle, flagged in-use hidden/signed-out models, segmented reasoning effort, **Connect a model**) and **Mode** menu (`auto`, `plan`, `safe`, `manual`, `bypass`; `⇧⇥` cycles when empty; includes **Trust thread** when tainted). |
 | **Drafts & Stash** (`⇧⌘S` / `/stash`) | Unsent messages, quotes, references, and stashed drafts persist per host across tab closes and restarts (file attachments stay in memory for the current session). `⇧⌘S` stashes the current draft above the input (click to restore). |
@@ -304,10 +310,11 @@ All TUI commands ([tui.md](tui.md)) work in the composer and palette:
 | Command / Shortcut | Action |
 |---|---|
 | `/untaint` | Clear outside-content mark (**Trust thread**) without resetting. |
-| `/code [tab\|off]` / `⌥⌘B` | Toggle the panel (`changes`, `base`, `turn`, `files`, `terminal`, `browser`, `design`, `agent`, `running`, `board`, `off`). |
+| `/code [tab\|off]` / `⌥⌘B` | Toggle the panel (`changes`, `base`, `turn`, `files`, `terminal`, `browser`, `design`, `canvas`, `agent`, `pinned`, `running`, `board`, `off`). |
 | `/terminal` / `` ⌃` `` | Open Terminal tab in the panel. |
 | `/browser` / `⇧⌘B` | Open Browser tab in the panel. |
 | `/design [ws\|off]` / `⇧⌘U` | Open Design tab in the panel ([design.md](design.md)). |
+| `/canvas [id\|fullscreen\|off]` | Open Canvas playground in the panel ([canvas.md](canvas.md)). |
 | `/stash` / `⇧⌘S` | Stash current draft. |
 | `/share [full]` | Share the current conversation as Markdown via the native share sheet (`full` includes thinking and tool output; shown only where native sharing is supported). |
 | `/voice [lang]` / `⌃R` | Toggle local dictation. |
@@ -331,6 +338,7 @@ order:
 | `Terminal` | Local login shell (`$SHELL`, PowerShell on Windows) in the folder. Hidden on remote pines. |
 | `Browser` | Conversation's embedded browser (`⇧⌘B`; "The browser"). |
 | `Design` | Multi-frame HTML/image design canvas (`⇧⌘U`; [design.md](design.md)). |
+| `Canvas` | Live interactive HTML playground shared with agents and room guests (`/canvas`; [canvas.md](canvas.md)). |
 | `Agent` | (Only for another machine's agent.) Editable purpose, model, reasoning, mode; delegates, skills, MCP servers, sources, schedules, routes, inline instruction editors (`MEMORY.md` read-only), and **Manage** links to Settings. |
 | `Running` | Conditional (shown while background commands run or `/code running`): port links, tail output, Stop. |
 | `Board` | Conditional (shown when a board exists or `/code board`): tasks by state, inline answers for blocked tasks, Take back / Reopen / Done / Remove, notes, add task, Clear ([boards.md](boards.md)). |

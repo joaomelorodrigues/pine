@@ -9,7 +9,7 @@ import { computerName, peersFrom, remoteAgentAbout } from "./peer-names.ts";
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundChange, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar,  media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundChange, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type MemoryUpdate, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar,  media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type BrowserAudioMap, type BrowserRoomAudio, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget,  type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
@@ -31,6 +31,7 @@ import { attachedFiles } from "../../src/attached.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
 import { isUntrustedSession, MAX_REFERENCES, parseReferenceUrl, parseReferenceUrls, referenceUrl, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
 import { type DesignPin, type DesignScope, type DesignSelection, type DesignState, type DesignTouch, EMPTY_DESIGN, formatDesignPinsForPrompt, MAX_DESIGN_CHIPS, sanitizeDesignState, type SentDesignChip, stripDesignRefsNote } from "../../src/design.ts";
+import { type CanvasSessionState, type CanvasUpdateEvent, CURSOR_TTL_MS, EMPTY_CANVAS_STATE, PRESENCE_TTL_MS, type SharedDesignSnapshot, type SurfaceCursor } from "../../src/canvas.ts";
 import { silent } from "../../src/silent.ts";
 import type { PinnedMessage } from "../../src/pins.ts";
 import type { Reaction } from "../../src/reactions.ts";
@@ -251,6 +252,7 @@ export type Item = Base &
 		| { t: "goal"; goal: GoalInfo; full?: boolean }
 		| { t: "swarm"; swarm: SwarmInfo; full?: boolean }
 		| { t: "btw"; btwId: string; question: string; text: string; live: boolean; model?: string; error?: string; at: number }
+		| { t: "memory"; task: number; agent: string; update: MemoryUpdate }
 		| { t: "divider"; text: string }
 		| { t: "entry"; entry: TranscriptEntry }
 	);
@@ -303,7 +305,12 @@ function revokeAttachments(list: Attachment[]): void {
 /** How an attached file is named as a callout in a message: `@foo.png`, or quoted when the name holds whitespace. */
 export const attachmentMention = (name: string): string => (/\s/.test(name) ? `@"${name}"` : `@${name}`);
 
-export type { DesignTouch, QuoteSource, SentDesignChip, SentQuote, SentReference };
+/** How any composer chip (conversation, design, quote, question) is named as a callout in a message. */
+export const chipMention = (label: string): string => {
+	const clean = label.replace(/\s+/g, " ").trim().replace(/"/g, "'");
+	return clean ? attachmentMention(clean) : "";
+};
+export type { DesignTouch, MemoryUpdate, QuoteSource, SentDesignChip, SentQuote, SentReference };
 
 export interface ReferenceCandidate {
 	agent: string;
@@ -508,6 +515,10 @@ export interface DraftOptions {
 	loop?: DraftLoop;
 	/** Reuse an identical untouched blank draft when true (default true). */
 	reuse?: boolean;
+	/** When true, fall back to the repo's HEAD/default branch if `base` no longer exists. */
+	validateBase?: boolean;
+	/** Optional initial text pre-filled in the composer (never auto-sent). */
+	draft?: string;
 }
 
 function firstQueued(queue: Map<number, QueuedTask> | undefined): QueuedTask | undefined {
@@ -593,6 +604,10 @@ export class Tab extends Model {
 	roots = new Set<number>();
 	/** Non-steered top-level owner reply tasks, matching daemon `ANSWERED_BY_MESSAGE`. */
 	ownerTurns = new Set<number>();
+	/** Steered owner reply tasks (`isOwnerQuestionReply`), by steered task id, with target turn and timestamp. */
+	steeredOwnerReplies = new Map<number, { into: number; at: number }>();
+	/** Individual questions explicitly answered or cancelled via API/Attention during this session, by turn task id -> `at` indices. */
+	settledQuestions = new Map<number, Set<number>>();
 	running = new Set<number>();
 	/** Running ambient room turns whose Working indicator stays hidden until they actually stream text or call a tool. */
 	silentRunning = new Set<number>();
@@ -703,10 +718,13 @@ export class Tab extends Model {
 	reactions: Reaction[] = [];
 	/** The conversation's live Design pane state (open artboards, selected element, pinned annotations). */
 	design: DesignState = { ...EMPTY_DESIGN, files: [], pins: [] };
+	canvas: CanvasSessionState = { ...EMPTY_CANVAS_STATE, items: [] };
 	/** Incremented when the Design pane should jump to & pulse a specific workspace, frame, or element. */
 	designFocus?: { workspace?: string; scope?: DesignScope; file?: string; kind?: DesignTouch["kind"]; nodeId?: string; selector?: string; lines?: { start: number; end: number }; seq: number };
 	/** Live `DesignTouch[]` recorded per running task before its final answer settles. */
 	designTouchesByTask = new Map<number, DesignTouch[]>();
+	/** Live `MemoryUpdate` recorded per running task before its final answer settles. */
+	memoryUpdatesByTask = new Map<number, MemoryUpdate>();
 	/** Incremented only when the agent itself updates design state (never on owner selection/pin clicks). */
 	designAgentTick = 0;
 	stashes: Stash[] = [];
@@ -916,6 +934,7 @@ export class Tab extends Model {
 	insertMention(token: string, start = this.draft.length, end = start): number {
 		const from = Math.max(0, Math.min(start, this.draft.length));
 		const to = Math.max(from, Math.min(end, this.draft.length));
+		if (!token) return to;
 		let before = this.draft.slice(0, from);
 		const after = this.draft.slice(to);
 		// Replacing a lone `@` just typed before clicking avoids `@ @foo.png`.
@@ -925,6 +944,11 @@ export class Tab extends Model {
 		this.draft = `${before}${lead}${token}${trail}${after}`;
 		this.touchDraft();
 		return before.length + lead.length + token.length + trail.length;
+	}
+
+	/** Insert an `@` reference to an attached file at the caret (or end) with single-space boundaries, returning the new caret position. */
+	mentionAttachment(name: string, start = this.draft.length, end = start): number {
+		return this.insertMention(attachmentMention(name), start, end);
 	}
 
 	add<T extends Item["t"]>(item: Omit<Of<T>, "id" | "v"> & { t: T }): Of<T> {
@@ -952,7 +976,7 @@ export class Tab extends Model {
 
 	clear(): void {
 		this.items = [];
-		for (const live of [this.roots, this.ownerTurns, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals, this.designTouchesByTask]) live.clear();
+		for (const live of [this.roots, this.ownerTurns, this.steeredOwnerReplies, this.settledQuestions, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals, this.designTouchesByTask, this.memoryUpdatesByTask]) live.clear();
 		this.awaiting = [];
 		this.work = this.said = this.lastThought = this.steps = this.folded = this.questionDraft = this.suggestedReply = undefined;
 		this.thinking = false;
@@ -1224,6 +1248,15 @@ export class Store extends Model {
 	guestDisplayName = "";
 	/** Live snapshot per redeemed remote share id, updated from P2P stream events. */
 	liveShareSnapshots = new Map<string, GuestShareSnapshot>();
+	/** Live shared Design snapshot per redeemed remote share id. */
+	liveShareDesigns = new Map<string, SharedDesignSnapshot | null>();
+	/** Latest pushed Canvas event per room key (`"agent:session"` or `"live:<id>"`). */
+	canvasEvents = new Map<string, { seq: number; event: CanvasUpdateEvent }>();
+	/** Latest agent `canvas.run` RPC request per owner conversation key (`"agent:session"`). */
+	canvasRuns = new Map<string, { seq: number; canvasId: string; runId: string; code: string }>();
+	private canvasEventSeq = 0;
+	/** Live A2A v1.0 tasks observed or triggered per remote share id (newest first). */
+	liveShareA2ATasks = new Map<string, A2ATask[]>();
 	/** Remote share ids currently connecting over WebRTC. */
 	liveShareConnecting = new Set<string>();
 	/** Temporary tab ids currently redeeming a pasted live share link over WebRTC. */
@@ -1231,8 +1264,6 @@ export class Store extends Model {
 	private redeemingLiveLinks = new Map<string, Tab>();
 	/** Last connection error per remote share id. */
 	liveShareErrors = new Map<string, string>();
-	/** A2A tasks observed on a live share, by share id. */
-	liveShareA2ATasks = new Map<string, A2ATask[]>();
 	/** Ephemeral shared-room presence (`typing`, `seen`, `working` room agents) keyed by `"agent:session"` or `"live:<id>"`. */
 	roomPresence = new Map<
 		string,
@@ -1240,8 +1271,11 @@ export class Store extends Model {
 			typing: Map<string, ShareTypingState>;
 			seen: Map<string, ShareSeenState>;
 			working: Map<string, ShareAgentWorkingState>;
+			cursors: Map<string, SurfaceCursor>;
+			cursorsList: SurfaceCursor[];
 		}
 	>();
+	private readonly emptyCursors: SurfaceCursor[] = [];
 	private presenceCleanTimer?: number;
 	private typingSentAt = new Map<string, number>();
 	private seenSentMax = new Map<string, number>();
@@ -1366,6 +1400,8 @@ export class Store extends Model {
 	codeView: CodeView = "files";
 	/** Whether the Design canvas fills the entire window (ephemeral, never persisted). */
 	designFullscreen = false;
+	/** Monotonic focus request so AgentView jumps straight to a specific instruction file tab (e.g. `MEMORY.md`). */
+	agentFileFocus?: { key: "instructions" | "soul" | "tooling" | "memory" | "rules"; seq: number };
 	/** Last selected Changes range, restored when returning to Changes; defaults to Since base (Uncommitted outside a worktree). */
 	lastChangesRange: ChangesRange = "base";
 	/** Open file path in the Files view per conversation key ("agent:session") or "home" for the Files tab. */
@@ -2542,6 +2578,7 @@ export class Store extends Model {
 
 	private pendingNotificationTap?: { tap: NotificationTap; host: string };
 	private pendingConversationLink?: { agent: string; session: string };
+	private pendingLiveShareLink?: string;
 	private pendingAssistUntil = 0;
 
 	/**
@@ -2641,6 +2678,13 @@ export class Store extends Model {
 		if (!ref || this.service.status !== "ready") return;
 		this.pendingConversationLink = undefined;
 		void this.openConversationLink(ref);
+	}
+
+	private flushPendingLiveShareLink(): void {
+		const link = this.pendingLiveShareLink;
+		if (!link || this.service.status !== "ready") return;
+		this.pendingLiveShareLink = undefined;
+		void this.redeemLiveShare(link);
 	}
 
 	private flushPendingNotificationTap(): void {
@@ -4046,7 +4090,7 @@ export class Store extends Model {
 	private ensureRoomPresence(key: string) {
 		let entry = this.roomPresence.get(key);
 		if (!entry) {
-			entry = { typing: new Map(), seen: new Map(), working: new Map() };
+			entry = { typing: new Map(), seen: new Map(), working: new Map(), cursors: new Map(), cursorsList: [] };
 			this.roomPresence.set(key, entry);
 		}
 		return entry;
@@ -4063,6 +4107,10 @@ export class Store extends Model {
 		for (const w of snap.workingAgents ?? []) {
 			if (w.active) entry.working.set(`${w.grantId ?? "host"}:${w.agent}`, w);
 		}
+		for (const c of snap.cursors ?? []) {
+			entry.cursors.set(`${c.surface}:${c.targetId}:${c.actorId}`, c);
+		}
+		entry.cursorsList = [...entry.cursors.values()];
 	}
 
 	applyRoomPresence(key: string, ev: SharePresenceEvent): void {
@@ -4087,10 +4135,61 @@ export class Store extends Model {
 			} else {
 				entry.working.delete(k);
 			}
+		} else if (ev.kind === "cursor") {
+			const k = `${ev.surface}:${ev.targetId}:${ev.actorId}`;
+			if (ev.visible === false && ev.data === undefined) {
+				entry.cursors.delete(k);
+			} else {
+				entry.cursors.set(k, {
+					surface: ev.surface,
+					targetId: ev.targetId,
+					actorId: ev.actorId,
+					name: ev.name,
+					actorKind: ev.actorKind,
+					color: ev.color,
+					...(typeof ev.x === "number" ? { x: ev.x } : {}),
+					...(typeof ev.y === "number" ? { y: ev.y } : {}),
+					visible: ev.visible !== false,
+					...(ev.label ? { label: ev.label } : {}),
+					...(ev.data !== undefined ? { data: ev.data } : {}),
+					ts: ev.ts,
+				});
+				this.schedulePresenceSweep();
+			}
+			entry.cursorsList = [...entry.cursors.values()];
 		}
-		const tab = this.tabs.find((t) => t.key === key);
+		const tab = this.tabs.find((t) => t.key === key || (t.kind === "live-share" && `live:${t.liveShareId}` === key));
 		if (tab) this.dirty.add(tab);
 		this.dirty.add(this);
+	}
+
+	roomCursorsOf(key: string): SurfaceCursor[] {
+		const entry = this.roomPresence.get(key);
+		return entry ? entry.cursorsList : this.emptyCursors;
+	}
+
+	canvasEventOf(key: string): { seq: number; event: CanvasUpdateEvent } | undefined {
+		return this.canvasEvents.get(key);
+	}
+
+	canvasRunOf(key: string): { seq: number; canvasId: string; runId: string; code: string } | undefined {
+		return this.canvasRuns.get(key);
+	}
+
+	liveShareSnapshotOf(id: string): GuestShareSnapshot | undefined {
+		return this.liveShareSnapshots.get(id);
+	}
+
+	liveShareDesignOf(id: string): SharedDesignSnapshot | null | undefined {
+		return this.liveShareDesigns.get(id);
+	}
+
+	get remoteShareDisplayName(): string {
+		return this.guestDisplayName;
+	}
+
+	get hostDisplayName(): string {
+		return this.guestDisplayName || "You";
 	}
 
 	private schedulePresenceSweep(): void {
@@ -4116,6 +4215,20 @@ export class Store extends Model {
 						const tab = this.tabs.find((t) => t.key === key);
 						if (tab) tab.touch();
 					} else hasActive = true;
+				}
+				let cursorsChanged = false;
+				for (const [k, v] of entry.cursors) {
+					const ttl = v.data !== undefined ? PRESENCE_TTL_MS : CURSOR_TTL_MS;
+					if (now - v.ts > ttl) {
+						entry.cursors.delete(k);
+						cursorsChanged = true;
+						changed = true;
+					} else hasActive = true;
+				}
+				if (cursorsChanged) {
+					entry.cursorsList = [...entry.cursors.values()];
+					const tab = this.tabs.find((t) => t.key === key || (t.kind === "live-share" && `live:${t.liveShareId}` === key));
+					if (tab) tab.touch();
 				}
 			}
 			if (changed) this.touch();
@@ -4205,8 +4318,8 @@ export class Store extends Model {
 			const title = this.titleOf(agent, session);
 			const roleDesc =
 				role === "chat"
-					? "Single-use · chat & @ agents in this room · expires in 24 h"
-					: "Single-use · read-only · expires in 24 h";
+					? "Reusable · chat & @ agents in this room · expires in 24 h"
+					: "Reusable · read-only · expires in 24 h";
 			const canShare = Boolean(this.shareSupport && typeof bridge.share === "function");
 			toast.add({
 				title: copied ? "Chat link copied" : "Chat link created",
@@ -4248,6 +4361,10 @@ export class Store extends Model {
 
 	async redeemLiveShare(link: string): Promise<RemoteShareSummary | undefined> {
 		const clean = link.trim();
+		if (this.service.status !== "ready") {
+			this.pendingLiveShareLink = clean;
+			return undefined;
+		}
 		const inFlight = this.redeemingLiveLinks.get(clean);
 		if (inFlight) {
 			if (this.tabs.includes(inFlight)) this.activate(inFlight);
@@ -6161,7 +6278,7 @@ export class Store extends Model {
 
 	/** Sets the active view of the side panel and persists it with the window layout. */
 	setCodeView(view: CodeView): void {
-		if (view !== "design" && this.designFullscreen) this.designFullscreen = false;
+		if (view !== "design" && view !== "canvas" && this.designFullscreen) this.designFullscreen = false;
 		const changedRange = isChangesRange(view) && this.lastChangesRange !== view;
 		if (isChangesRange(view)) this.lastChangesRange = view;
 		if (this.codeView === view && !changedRange) return;
@@ -6170,6 +6287,48 @@ export class Store extends Model {
 		if (view === "design" && this.shown("code") && this.codeTab && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
 		this.saveTabs();
 		this.touch();
+	}
+
+	/** Opens the side panel directly on the Participants tab. */
+	openParticipants(): void {
+		if (!this.codeTab) return;
+		this.setCodeView("participants");
+		if (!this.shown("code")) this.open("code");
+	}
+
+	/** Opens the side panel on the Agent tab focused on `MEMORY.md`. */
+	openAgentMemory(): void {
+		if (!this.codeTab) return;
+		this.agentFileFocus = { key: "memory", seq: (this.agentFileFocus?.seq ?? 0) + 1 };
+		this.setCodeView("agent");
+		if (!this.shown("code")) this.open("code");
+		else this.touch();
+	}
+
+	/** Applies an owner edit, undo, or restore on an inline `MEMORY.md` update card. */
+	async mutateMemoryUpdate(tab: Tab, item: Of<"memory">, action: "edit" | "revert" | "restore", text?: string): Promise<string | undefined> {
+		try {
+			const res = await api.updateMemory(tab.agent, item.task, action, text);
+			item.update = res.memoryUpdate;
+			item.v++;
+			tab.touch();
+			this.diskTick++;
+			this.touch();
+			return undefined;
+		} catch (e) {
+			return e instanceof Error ? e.message : String(e);
+		}
+	}
+
+	/** Toggles the side panel on the Participants tab. */
+	toggleParticipants(): void {
+		if (!this.codeTab) return;
+		if (this.shown("code") && this.codeView === "participants") {
+			this.close("code");
+			return;
+		}
+		this.setCodeView("participants");
+		if (!this.shown("code")) this.open("code");
 	}
 
 	/** Expands or restores the Design canvas to fill the entire window without remounting its frames. */
@@ -6190,6 +6349,21 @@ export class Store extends Model {
 
 	toggleDesignFullscreen(): void {
 		this.setDesignFullscreen(!this.designFullscreen);
+	}
+
+	setCanvasFullscreen(open: boolean): void {
+		if (open) {
+			if (!this.codeTab) return;
+			const changed = !this.designFullscreen;
+			this.designFullscreen = true;
+			if (this.codeView !== "canvas") this.setCodeView("canvas");
+			if (!this.shown("code")) this.open("code");
+			else if (changed) this.touch();
+			return;
+		}
+		if (!this.designFullscreen) return;
+		this.designFullscreen = false;
+		this.touch();
 	}
 
 	/** Open file path in the Files view for a conversation key ("agent:session") or "home" for the Files tab. */
@@ -6214,17 +6388,6 @@ export class Store extends Model {
 		this.setCodeView("files");
 		if (!this.shown("code")) this.open("code");
 		this.touch();
-	}
-
-	/** Toggles the side panel on the Participants tab. */
-	toggleParticipants(): void {
-		if (!this.codeTab) return;
-		if (this.shown("code") && this.codeView === "participants") {
-			this.close("code");
-			return;
-		}
-		this.setCodeView("participants");
-		if (!this.shown("code")) this.open("code");
 	}
 
 	/** Sets or clears the open file path in the Files view and persists it with the window layout. */
@@ -6785,6 +6948,7 @@ export class Store extends Model {
 				}
 				if (boards === tab.boardAsked) tab.boards = opened.boards ?? [];
 				if (opened.design && tab.designAgentTick === designTick) tab.design = sanitizeDesignState(opened.design, EMPTY_DESIGN);
+				if (opened.canvas) tab.canvas = opened.canvas;
 				else if (!opened.design && tab === this.active) void this.refreshDesign(tab);
 				rawTodos = opened.todos ?? [];
 				return true;
@@ -7279,15 +7443,20 @@ export class Store extends Model {
 		if (t.status === "done") {
 			tab.suggestedReply = typeof t.meta?.suggestedReply === "string" && t.meta.suggestedReply ? t.meta.suggestedReply : undefined;
 			const toolImages = (t.meta?.toolImages ?? []).map((id, i) => ({ name: `generated image ${i + 1}`, url: media.tool(id, tab.peerName) }));
-			// NO_REPLY: the agent had nothing to say, which is shown as nothing (unless it produced tool images).
-			if (silent(t.result) && toolImages.length === 0) return;
+			// NO_REPLY: the agent had nothing to say, which is shown as nothing (unless it produced tool images or a memory update).
+			if (silent(t.result) && toolImages.length === 0) {
+				if (t.meta?.memoryUpdate) tab.add({ t: "memory", task: t.id, agent: t.agent, update: t.meta.memoryUpdate });
+				return;
+			}
 			if (t.result && !silent(t.result)) tab.lastAnswer = t.result;
 			const answerText = silent(t.result) ? "" : t.result || (toolImages.length ? "" : "(no answer)");
 			tab.add({ t: "answer", task: t.id, agent: t.meta?.responder?.name ?? t.agent, text: answerText, live: false, ...(t.meta?.responder ? { responder: t.meta.responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(t.meta?.designTouches?.length ? { designTouches: t.meta.designTouches } : {}), at: t.finished ?? t.created });
+			if (t.meta?.memoryUpdate) tab.add({ t: "memory", task: t.id, agent: t.agent, update: t.meta.memoryUpdate });
 		} else {
 			tab.suggestedReply = undefined;
 			if (t.status === "cancelled") tab.note("Stopped", "muted");
 			else if (t.status === "failed") this.failed(tab, t.error);
+			if (t.meta?.memoryUpdate) tab.add({ t: "memory", task: t.id, agent: t.agent, update: t.meta.memoryUpdate });
 		}
 	}
 
@@ -8149,6 +8318,11 @@ export class Store extends Model {
 			};
 			const reusable = (this.active && matches(this.active) ? this.active : undefined) ?? this.tabs.find(matches);
 			if (reusable) {
+				if (opts.draft !== undefined && !reusable.draft.trim()) {
+					reusable.draft = opts.draft;
+					reusable.touchDraft();
+					reusable.touch();
+				}
 				if (this.active !== reusable || this.onList) this.activate(reusable);
 				this.ask_("focus-input");
 				return reusable;
@@ -8165,6 +8339,10 @@ export class Store extends Model {
 		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === id && t.session === session);
 		if (!tab) return undefined;
 		tab.draftSetup = draftSetup;
+		if (opts.draft !== undefined) {
+			tab.draft = opts.draft;
+			tab.touchDraft();
+		}
 		if (folder) {
 			await this.setDraftFolder(tab, folder, { worktree, base });
 		}
@@ -8630,6 +8808,7 @@ export class Store extends Model {
 		if (!this.pushPrimerDismissed && !this.pushStatus) void this.refreshPushStatus();
 		this.flushPendingNotificationTap();
 		this.flushPendingConversationLink();
+		this.flushPendingLiveShareLink();
 		this.flushPendingAssist();
 		if (this.hasGit() && Date.now() - this.gitLastAt > 3000) void this.refreshGit();
 	}
@@ -9393,7 +9572,7 @@ export class Store extends Model {
 						mine.v++;
 						// Queued: it goes on waiting, now as its task, until that starts.
 						this.waitAs(tab, mine, task);
-					} else {
+					} else if (mine.task === undefined) {
 						// When it came, until the daemon's event says it on its own clock.
 						mine.steer ??= { task, into: steered, at: Date.now() };
 						mine.v++;
@@ -11433,6 +11612,11 @@ export class Store extends Model {
 			if (ref) return this.openConversationLink(ref);
 			return;
 		}
+		if (name.startsWith("live-share:")) {
+			const link = name.slice("live-share:".length);
+			if (parseLiveShareLink(link)) void this.redeemLiveShare(link);
+			return;
+		}
 		if (name.startsWith("approval:")) {
 			const id = name.slice(9);
 			const owner = this.tabs.find((t) => t.approvals.has(id));
@@ -11832,6 +12016,64 @@ export class Store extends Model {
 			if (t?.kind === "chat" && (p.scope === "global" || (p.agent === t.agent && (p.scope === "agent" || p.session === t.session)))) void this.refreshBoards(t);
 			return;
 		}
+		// Canvas playground updates (create/write/edit, live state patches, errors, open/close, delete).
+		if (e.topic === "pine/canvas" && typeof p?.agent === "string" && typeof p?.session === "string") {
+			const key = `${p.agent}:${p.session}`;
+			const ev = p as CanvasUpdateEvent;
+			this.canvasEvents.set(key, { seq: ++this.canvasEventSeq, event: ev });
+			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
+			if ((ev.kind === "list" || ev.kind === "delete") && ev.state) {
+				if (tab) {
+					tab.canvas = ev.state;
+					tab.touch();
+				}
+				const fromAgent = typeof e.source === "string" && e.source.startsWith("agent:");
+				if (fromAgent && ev.kind === "list") {
+					if (tab && tab === this.codeTab) {
+						this.pendingCodeViews.delete(key);
+						if (ev.state.open) {
+							this.setCodeView("canvas");
+							if (!this.shown("code")) this.open("code");
+						} else if (this.isOpen("code") && this.codeView === "canvas") {
+							this.close("code");
+						}
+					} else if (ev.state.open) {
+						this.pendingCodeViews.set(key, "canvas");
+					}
+				}
+			} else if (ev.kind === "doc") {
+				if (tab) {
+					if (ev.sessionState) tab.canvas = ev.sessionState;
+					tab.touch();
+				}
+				const fromAgent = typeof e.source === "string" && e.source.startsWith("agent:");
+				if (fromAgent && ev.open !== false) {
+					if (tab && tab === this.codeTab) {
+						this.pendingCodeViews.delete(key);
+						this.setCodeView("canvas");
+						if (!this.shown("code")) this.open("code");
+					} else {
+						this.pendingCodeViews.set(key, "canvas");
+					}
+				}
+			} else if (tab) {
+				tab.touch();
+			}
+			this.dirty.add(this);
+			return;
+		}
+		if (e.topic === "pine/canvas_cursor" && typeof p?.agent === "string" && typeof p?.session === "string" && p.cursor) {
+			this.applyRoomPresence(`${p.agent}:${p.session}`, { kind: "cursor", ...(p.cursor as SurfaceCursor) });
+			return;
+		}
+		if (e.topic === "pine/canvas_run" && typeof p?.agent === "string" && typeof p?.session === "string" && typeof p?.runId === "string" && typeof p?.canvasId === "string" && typeof p?.code === "string") {
+			const key = `${p.agent}:${p.session}`;
+			this.canvasRuns.set(key, { seq: ++this.canvasEventSeq, canvasId: p.canvasId, runId: p.runId, code: p.code });
+			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
+			if (tab) this.dirty.add(tab);
+			this.dirty.add(this);
+			return;
+		}
 		// Design pane state changed (e.g. the agent called the `design` tool to open/update artboards or clear pins).
 		if (e.topic === "pine/design") {
 			const agent = typeof p.agent === "string" ? p.agent : "";
@@ -11931,6 +12173,36 @@ export class Store extends Model {
 			}
 			if (p.kind === "presence" && p.presence && typeof p.presence === "object") {
 				this.applyRoomPresence(`live:${id}`, p.presence as SharePresenceEvent);
+				return;
+			}
+			if (p.kind === "canvas" && p.canvas && typeof p.canvas === "object") {
+				const ev = p.canvas as CanvasUpdateEvent;
+				this.canvasEvents.set(`live:${id}`, { seq: ++this.canvasEventSeq, event: ev });
+				if (cur) {
+					if ((ev.kind === "list" || ev.kind === "delete") && ev.state) {
+						this.liveShareSnapshots.set(id, { ...cur, canvas: ev.state });
+					} else if (ev.kind === "doc" && ev.sessionState) {
+						this.liveShareSnapshots.set(id, { ...cur, canvas: ev.sessionState });
+					}
+				}
+				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+				if (open) {
+					this.dirty.add(open);
+					if (open === this.codeTab && ev.kind === "doc" && ev.open !== false) {
+						this.setCodeView("canvas");
+						if (!this.shown("code")) this.open("code");
+					}
+				}
+				this.dirty.add(this);
+				return;
+			}
+			if (p.kind === "design") {
+				const snap = (p.snapshot ?? null) as SharedDesignSnapshot | null;
+				this.liveShareDesigns.set(id, snap);
+				if (cur) this.liveShareSnapshots.set(id, { ...cur, hasDesign: Boolean(snap) });
+				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+				if (open) this.dirty.add(open);
+				this.dirty.add(this);
 				return;
 			}
 			if (p.kind === "meta" && cur) {
@@ -12345,6 +12617,19 @@ export class Store extends Model {
 			}
 			return;
 		}
+		if (kind === "memory_update" && typeof p.agent === "string" && typeof p.session === "string") {
+			if (Number(p.depth ?? 0) > 0) return;
+			const taskId = typeof p.task === "number" ? p.task : Number(p.task);
+			if (!Number.isFinite(taskId)) return;
+			const update = (p.memoryUpdate as MemoryUpdate | null | undefined) ?? null;
+			for (const tab of this.tabs) {
+				if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session || !allow(tab)) continue;
+				this.applyMemoryUpdate(tab, taskId, p.agent, update, false);
+			}
+			this.diskTick++;
+			this.dirty.add(this);
+			return;
+		}
 		if (kind === "join_event" && typeof p.agent === "string" && typeof p.session === "string" && p.joinEvent) {
 			const at = Number(e.ts) || Date.now();
 			const jp = p.joinEvent as ChatParticipantMeta;
@@ -12521,9 +12806,23 @@ export class Store extends Model {
 				} else if (p.compact) {
 					own.add({ t: "compact", task: Number(p.task), status: "running", text: "Shortening the conversation: the earlier part becomes a summary…" });
 				} else if (p.requeued) {
-					// An unread steered message was requeued when its turn ended: it lands here as its own turn starts.
-					const mine = own.items.find((it): it is Of<"user"> => it.t === "user" && Boolean(it.waits) && Boolean(it.steer) && !it.steer?.read && ownMessage(p.prompt, said(it)));
-					if (mine) this.unwait(own, mine);
+					// An unread steered message was requeued when its turn ended: promote its bubble to the new task so it lands above its own answer without doubling.
+					const from = typeof p.requeuedFrom === "number" ? p.requeuedFrom : undefined;
+					const mine =
+						(from !== undefined ? own.items.find((it): it is Of<"user"> => it.t === "user" && it.steer?.task === from) : undefined) ??
+						own.items.find((it): it is Of<"user"> => it.t === "user" && Boolean(it.waits) && Boolean(it.steer) && !it.steer?.read && ownMessage(p.prompt, said(it)));
+					if (mine) {
+						const oldId = mine.steer?.task;
+						if (oldId !== undefined) own.steeredOwnerReplies.delete(oldId);
+						mine.steer = undefined;
+						mine.task = Number(p.task);
+						if (mine.images?.length && oldId !== undefined) {
+							const oldPrefix = `/tasks/${oldId}/images/`;
+							mine.images = mine.images.map((img, n) => (img.url.includes(oldPrefix) ? { ...img, url: media.task(Number(p.task), n) } : img));
+						}
+						mine.v++;
+						this.unwait(own, mine);
+					}
 					if (p.kind === "prompt" && own.stopped && Date.now() - own.stopped.at < STOP_GRACE) own.stopped.spared.add(p.task);
 				} else if (!own.roots.has(p.task)) {
 					// What came with it and was not typed here: a photo sent on Telegram, a picture a camera saved, or a message from another conversation.
@@ -12843,6 +13142,32 @@ export class Store extends Model {
 		if (speed.read || speed.write) tab.speed = speed;
 	}
 
+	/** Syncs a task's `MEMORY.md` update into its inline card (or buffers it until the turn settles). */
+	private applyMemoryUpdate(tab: Tab, task: number, agent: string, update: MemoryUpdate | null | undefined, settle = false): void {
+		const existing = tab.items.findLast((it): it is Of<"memory"> => it.t === "memory" && it.task === task);
+		if (!update) {
+			tab.memoryUpdatesByTask.delete(task);
+			if (existing) {
+				tab.remove(existing);
+				this.dirty.add(tab);
+			}
+			return;
+		}
+		if (existing) {
+			existing.update = update;
+			existing.v++;
+			this.dirty.add(tab);
+			return;
+		}
+		if (settle) {
+			tab.memoryUpdatesByTask.delete(task);
+			tab.add({ t: "memory", task, agent, update });
+			this.dirty.add(tab);
+		} else {
+			tab.memoryUpdatesByTask.set(task, update);
+		}
+	}
+
 	/** Replay one buffered event from `GET /agents/<id>/live` into a tab catching up mid-turn. */
 	private replayLive(tab: Tab, e: PineEvent, beforeBySteer?: Map<number, string>): void {
 		const p = (e.payload ?? {}) as any;
@@ -12979,6 +13304,11 @@ export class Store extends Model {
 					ans.designTouches = touches;
 					ans.v++;
 				}
+				break;
+			}
+			case "memory_update": {
+				if (depth > 0) break;
+				this.applyMemoryUpdate(tab, Number(p.task), p.agent ?? tab.agent, (p.memoryUpdate as MemoryUpdate | null | undefined) ?? null, false);
 				break;
 			}
 			case "delta": {
@@ -13233,17 +13563,24 @@ export class Store extends Model {
 						tab.add({ t: "answer", task: p.task, agent: responder?.name ?? p.agent ?? tab.agent, text: hasText ? p.text : "", live: false, ...(responder ? { responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(touches?.length ? { designTouches: touches } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
 						if (!replay && depth === 0 && hasText) this.readAloudHooks?.onDelta(tab, p.task, p.text);
 					}
+					const memoryUpdate = (p.memoryUpdate as MemoryUpdate | undefined) ?? tab.memoryUpdatesByTask.get(p.task);
+					if (memoryUpdate) this.applyMemoryUpdate(tab, p.task, p.agent ?? tab.agent, memoryUpdate, true);
 					if (!tab.busy) tab.suggestedReply = typeof p.suggestedReply === "string" && p.suggestedReply ? p.suggestedReply : undefined;
 				} else if (p.status === "cancelled") {
 					tab.designTouchesByTask.delete(p.task);
 					if (!tab.busy) tab.suggestedReply = undefined;
 					tab.note("Stopped");
+					const memoryUpdate = (p.memoryUpdate as MemoryUpdate | undefined) ?? tab.memoryUpdatesByTask.get(p.task);
+					if (memoryUpdate) this.applyMemoryUpdate(tab, p.task, p.agent ?? tab.agent, memoryUpdate, true);
 				} else if (p.status === "failed") {
 					tab.designTouchesByTask.delete(p.task);
 					if (!tab.busy) tab.suggestedReply = undefined;
 					this.failed(tab, p.error);
+					const memoryUpdate = (p.memoryUpdate as MemoryUpdate | undefined) ?? tab.memoryUpdatesByTask.get(p.task);
+					if (memoryUpdate) this.applyMemoryUpdate(tab, p.task, p.agent ?? tab.agent, memoryUpdate, true);
 				} else {
 					tab.designTouchesByTask.delete(p.task);
+					tab.memoryUpdatesByTask.delete(p.task);
 					if (!tab.busy) tab.suggestedReply = undefined;
 					tab.note(`${p.status}${p.error && p.error !== p.status ? `: ${p.error}` : ""}`, "bad");
 				}

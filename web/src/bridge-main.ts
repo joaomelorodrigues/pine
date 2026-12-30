@@ -1,7 +1,7 @@
 // The top-level document of the web client: the web bridge, and the page in an iframe sandboxed
 // with scripts only. The bridge holds the browser's key, the SSH connection and the daemon's token;
 // the page, under an opaque origin, reaches none of them and asks by message (serve.ts).
-import { chooseApp, chooseConversationApp, choiceView, computerAddress, conversationChoiceView, onIosDevice } from "./app-choice.ts";
+import { chooseApp, chooseConversationApp, chooseShareApp, choiceView, computerAddress, conversationChoiceView, onIosDevice, shareChoiceView } from "./app-choice.ts";
 import type { ShareSupport } from "../../desktop/electron/share.ts";
 import { isDesktopBrowser } from "../../desktop/src/machines.ts";
 import { webBridge } from "./host.ts";
@@ -79,6 +79,7 @@ async function main() {
 				shareLink: share.link,
 				shareProblem: share.problem,
 				sharedId,
+				chooseShare: share.link ? (link) => chooseShareApp(link, location.href, shareChoiceView(document), (url) => location.assign(url)) : undefined,
 				onShareId: (id) => {
 					const u = new URL(location.href);
 					u.hash = "";

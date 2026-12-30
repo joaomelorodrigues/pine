@@ -80,10 +80,27 @@ export interface ShareAgentWorkingState {
 	ts: number;
 }
 
+/** Ephemeral live cursor / presence entry on a shared Canvas or Design surface. */
+export interface ShareCursorState {
+	surface: "canvas" | "design";
+	targetId: string;
+	actorId: string;
+	name: string;
+	actorKind: "host" | "guest" | "agent";
+	color: string;
+	x?: number;
+	y?: number;
+	visible?: boolean;
+	label?: string;
+	data?: unknown;
+	ts: number;
+}
+
 export type SharePresenceEvent =
 	| ({ kind: "typing" } & ShareTypingState)
 	| ({ kind: "seen" } & ShareSeenState)
-	| ({ kind: "working" } & ShareAgentWorkingState);
+	| ({ kind: "working" } & ShareAgentWorkingState)
+	| ({ kind: "cursor" } & ShareCursorState);
 
 /** Relative URL path prefix used inside markdown embeds `![alt](__pine_share__/<token>)` for P2P-safe room media (no URI scheme so rehype-sanitize keeps it without adding custom protocols). */
 export const SHARE_MEDIA_PREFIX = "__pine_share__/";
@@ -146,6 +163,13 @@ export function formatHotRoomInstruction(opts: {
 
 const PEER_ID_RE = /^[A-Za-z0-9_-]{43}$/;
 const SHARE_SECRET_RE = /^[A-Za-z0-9_-]{22}$/;
+
+/** Build the custom-scheme deep link (`pine://live#<service>.<peerId>.<secret>`) that opens a shared chat in the Pine app. */
+export function liveShareAppUrl(service: string, peerId: string, secret: string): string {
+	const u = new URL(service);
+	const token = u.protocol === "http:" ? `http~${u.host}` : u.host;
+	return `pine://live#${token}.${peerId}.${secret}`;
+}
 
 /**
  * Parse a Pine live-reference link in either unified web form (`https://<host>/#share=<peerId>.<secret>`)

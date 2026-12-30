@@ -211,7 +211,12 @@ UI pull requests can include static captures under `## Evidence`
 up reels explicitly marked with `<!-- pr-reel -->` (linking a `preview.gif` thumbnail to its HD
 `.mp4` video); plain static screenshots stay in the PR body for review only. Add
 `<!-- changelog-ignore -->` on a reel line (or `<!-- changelog-ignore-pr -->` in the body) to opt
-a reel out of release notes.
+a reel out of release notes, `<!-- pr-reel-skip -->` to skip automated reel generation, or
+`<!-- pr-reel-standalone -->` to keep a stacked PR out of chain grouping. Maintainers and trusted
+collaborators can also add an optional `<!-- pr-reel-brief ... -->` key-value block (parsed via
+`.agents/skills/pr-reel/scripts/parse-pr-brief.mjs`) with bounded creative hints (`surface`,
+`device`, `mode`, `theme`, `audio`, `title`, `subtitle`, `focus`) without altering release-locked
+art direction.
 
 `scripts/changelog.mjs` extracts PR numbers from the commits entering a release, reads `pr-reel`
 embeds from those PR bodies via `gh api` (with retries), and renders a mobile-safe inline thumbnail

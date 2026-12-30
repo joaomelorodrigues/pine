@@ -110,6 +110,11 @@ test("CSP and Electron webPreferences isolate renderer and sandbox view frames",
 	assert.doesNotMatch(design, /sandbox="[^"]*allow-same-origin/, "design iframe must never allow-same-origin");
 	assert.doesNotMatch(design, /<iframe[\s\S]*?src="design\.html"[\s\S]*?allow=/, "design iframe must not delegate browser features");
 
+	const canvas = fs.readFileSync(path.join(root, "src/Canvas.tsx"), "utf8");
+	assert.match(canvas, /<iframe[\s\S]*?src="design\.html"[\s\S]*?sandbox="allow-scripts"/, "canvas iframe must be sandboxed with allow-scripts only");
+	assert.doesNotMatch(canvas, /sandbox="[^"]*allow-same-origin/, "canvas iframe must never allow-same-origin");
+	assert.doesNotMatch(canvas, /<iframe[\s\S]*?src="design\.html"[\s\S]*?allow=/, "canvas iframe must not delegate browser features");
+
 	const designChip = fs.readFileSync(path.join(root, "src/components/design-chip.tsx"), "utf8");
 	assert.match(designChip, /<iframe[\s\S]*?src="design\.html"[\s\S]*?sandbox="allow-scripts"/, "design chip preview iframe must be sandboxed with allow-scripts only");
 	assert.doesNotMatch(designChip, /sandbox="[^"]*allow-same-origin/, "design chip preview iframe must never allow-same-origin");

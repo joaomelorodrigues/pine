@@ -24,12 +24,15 @@ export const ALLOWED_RELEASE_MEDIA_HOSTS = new Set([
 	"raw.githubusercontent.com",
 	"user-images.githubusercontent.com",
 	"objects.githubusercontent.com",
+	"release-assets.githubusercontent.com",
 	"github.com",
 ]);
 
 const RELEASE_CACHE_TTL_MS = 30 * 60 * 1000;
-const RELEASE_CACHE_VERSION = 4;
+const RELEASE_CACHE_VERSION = 5;
+const TIMELINE_CACHE_VERSION = 1;
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
+const MAX_TIMELINE_BYTES = 256 * 1024;
 const MAX_CACHED_MEDIA_FILES = 96;
 const MAX_RELEASES = 15;
 const MIN_RELEASES_PAGE1 = 10;
@@ -38,6 +41,74 @@ const MAX_HIGHLIGHTS = 60;
 const MAX_CHANGES = 120;
 const MAX_VIDEO_ENRICH = 5;
 const STABLE_TAG_RE = /^v(\d{1,5}\.\d{1,5}\.\d{1,5})$/;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SHA_RE = /^[0-9a-f]{7,40}$/i;
+
+export interface TimelineSeries {
+	id: string;
+	name: string;
+	commits: number;
+	added: number;
+	deleted: number;
+	share: number;
+	focus?: string;
+	contributors?: number;
+}
+
+export interface TimelineAge {
+	id: string;
+	label: string;
+	from: string;
+	to?: string;
+}
+
+export interface TimelinePoint {
+	date: string;
+	shares: number[];
+	commits: number;
+	velocity: number;
+}
+
+export interface TimelineMilestone {
+	date: string;
+	label: string;
+	pr?: number;
+	author?: string;
+	featured?: boolean;
+}
+
+export interface TimelineReleaseMark {
+	tag: string;
+	date: string;
+}
+
+export interface TimelineModule {
+	name: string;
+	added: number;
+	shares: number[];
+}
+
+export interface ReleaseTimeline {
+	v: 1;
+	headSha: string;
+	from: string;
+	to: string;
+	totals: {
+		commits: number;
+		contributors: number;
+		releases: number;
+		adrs: number;
+		added: number;
+		deleted: number;
+		days: number;
+	};
+	series: TimelineSeries[];
+	ages: TimelineAge[];
+	points: TimelinePoint[];
+	milestones: TimelineMilestone[];
+	releases: TimelineReleaseMark[];
+	modules: TimelineModule[];
+}
 
 export interface ReleaseHighlight {
 	prNumber?: number;
@@ -61,6 +132,7 @@ export interface ReleaseSummary {
 	name: string;
 	publishedAt: string;
 	url: string;
+	timelineUrl?: string;
 	highlights: ReleaseHighlight[];
 	changes: ReleaseChange[];
 	totalChanges: number;
@@ -158,15 +230,226 @@ export function parseRelease(raw: unknown): ReleaseSummary | undefined {
 		const match = !h.description && h.prNumber ? byPr.get(h.prNumber) : undefined;
 		if (match && match.text.toLowerCase() !== h.title.toLowerCase()) h.description = match.text;
 	}
+	let timelineUrl: string | undefined;
+	if (Array.isArray(rec.assets)) {
+		for (const asset of rec.assets) {
+			if (!asset || typeof asset !== "object") continue;
+			const a = asset as Record<string, unknown>;
+			if (a.name === "timeline.json" && isAllowedReleaseMediaUrl(a.browser_download_url)) {
+				timelineUrl = a.browser_download_url;
+				break;
+			}
+		}
+	}
 	return {
 		version,
 		tag,
 		name: typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : tag,
 		publishedAt: typeof rec.published_at === "string" ? rec.published_at : "",
 		url,
+		...(timelineUrl ? { timelineUrl } : {}),
 		highlights,
 		changes,
 		totalChanges: Math.max(changes.length, highlights.length),
+	};
+}
+
+const isPlainObject = (raw: unknown): raw is Record<string, unknown> => Boolean(raw) && typeof raw === "object" && !Array.isArray(raw);
+
+function isIsoDate(raw: unknown): raw is string {
+	if (typeof raw !== "string" || !ISO_DATE_RE.test(raw)) return false;
+	const [y, m, d] = raw.split("-").map(Number);
+	const dt = new Date(Date.UTC(y, m - 1, d));
+	return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+const boundedString = (raw: unknown, maxLen: number): string | undefined => {
+	if (typeof raw !== "string" || raw.length > maxLen) return undefined;
+	const trimmed = raw.trim();
+	return trimmed.length > 0 ? trimmed : undefined;
+};
+
+const nonNegInt = (raw: unknown, max = 1_000_000_000): number | undefined =>
+	typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && raw <= max ? raw : undefined;
+
+const posInt = (raw: unknown, max = 9_999_999): number | undefined =>
+	typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= max ? raw : undefined;
+
+const finitePercent = (raw: unknown): number | undefined =>
+	typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && raw <= 100 ? raw : undefined;
+
+const finiteNonNeg = (raw: unknown, max = 1_000_000): number | undefined =>
+	typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && raw <= max ? raw : undefined;
+
+function parseShares(raw: unknown, expectedLen: number): number[] | undefined {
+	if (!Array.isArray(raw) || raw.length !== expectedLen) return undefined;
+	const out: number[] = [];
+	for (const item of raw) {
+		const n = finitePercent(item);
+		if (n === undefined) return undefined;
+		out.push(n);
+	}
+	return out;
+}
+
+/** Strictly validate an untrusted timeline JSON payload into a clean ReleaseTimeline. */
+export function parseTimeline(raw: unknown): ReleaseTimeline | undefined {
+	if (!isPlainObject(raw)) return undefined;
+	if (raw.v !== 1) return undefined;
+	if (typeof raw.headSha !== "string" || !SHA_RE.test(raw.headSha)) return undefined;
+	if (!isIsoDate(raw.from) || !isIsoDate(raw.to) || raw.from > raw.to) return undefined;
+
+	if (!isPlainObject(raw.totals)) return undefined;
+	const tCommits = nonNegInt(raw.totals.commits);
+	const tContributors = nonNegInt(raw.totals.contributors, 100_000);
+	const tReleases = nonNegInt(raw.totals.releases, 100_000);
+	const tAdrs = nonNegInt(raw.totals.adrs, 100_000);
+	const tAdded = nonNegInt(raw.totals.added);
+	const tDeleted = nonNegInt(raw.totals.deleted);
+	const tDays = nonNegInt(raw.totals.days, 100_000);
+	if (
+		tCommits === undefined ||
+		tContributors === undefined ||
+		tReleases === undefined ||
+		tAdrs === undefined ||
+		tAdded === undefined ||
+		tDeleted === undefined ||
+		tDays === undefined
+	) {
+		return undefined;
+	}
+
+	if (!Array.isArray(raw.series) || raw.series.length < 1 || raw.series.length > 8) return undefined;
+	const series: TimelineSeries[] = [];
+	for (const item of raw.series) {
+		if (!isPlainObject(item)) return undefined;
+		const id = boundedString(item.id, 64);
+		const name = boundedString(item.name, 80);
+		const commits = nonNegInt(item.commits);
+		const added = nonNegInt(item.added);
+		const deleted = nonNegInt(item.deleted);
+		const share = finitePercent(item.share);
+		if (!id || !name || commits === undefined || added === undefined || deleted === undefined || share === undefined) {
+			return undefined;
+		}
+		let focus: string | undefined;
+		if (item.focus !== undefined) {
+			focus = boundedString(item.focus, 200);
+			if (!focus) return undefined;
+		}
+		let contributors: number | undefined;
+		if (item.contributors !== undefined) {
+			contributors = posInt(item.contributors, 100_000);
+			if (contributors === undefined) return undefined;
+		}
+		series.push({
+			id,
+			name,
+			commits,
+			added,
+			deleted,
+			share,
+			...(focus ? { focus } : {}),
+			...(contributors !== undefined ? { contributors } : {}),
+		});
+	}
+
+	if (!Array.isArray(raw.ages) || raw.ages.length > 16) return undefined;
+	const ages: TimelineAge[] = [];
+	for (const item of raw.ages) {
+		if (!isPlainObject(item)) return undefined;
+		const id = boundedString(item.id, 16);
+		const label = boundedString(item.label, 80);
+		if (!id || !label || !isIsoDate(item.from)) return undefined;
+		let to: string | undefined;
+		if (item.to !== undefined) {
+			if (!isIsoDate(item.to) || item.from > item.to) return undefined;
+			to = item.to;
+		}
+		ages.push({ id, label, from: item.from, ...(to ? { to } : {}) });
+	}
+
+	if (!Array.isArray(raw.points) || raw.points.length < 1 || raw.points.length > 64) return undefined;
+	const points: TimelinePoint[] = [];
+	for (const item of raw.points) {
+		if (!isPlainObject(item)) return undefined;
+		if (!isIsoDate(item.date)) return undefined;
+		const shares = parseShares(item.shares, series.length);
+		const commits = nonNegInt(item.commits);
+		const velocity = finiteNonNeg(item.velocity);
+		if (!shares || commits === undefined || velocity === undefined) return undefined;
+		points.push({ date: item.date, shares, commits, velocity });
+	}
+
+	if (!Array.isArray(raw.milestones) || raw.milestones.length > 40) return undefined;
+	const milestones: TimelineMilestone[] = [];
+	for (const item of raw.milestones) {
+		if (!isPlainObject(item)) return undefined;
+		const label = boundedString(item.label, 120);
+		if (!isIsoDate(item.date) || !label) return undefined;
+		let pr: number | undefined;
+		if (item.pr !== undefined) {
+			pr = posInt(item.pr, 9_999_999);
+			if (pr === undefined) return undefined;
+		}
+		let author: string | undefined;
+		if (item.author !== undefined) {
+			author = boundedString(item.author, 80);
+			if (!author) return undefined;
+		}
+		let featured: boolean | undefined;
+		if (item.featured !== undefined) {
+			if (typeof item.featured !== "boolean") return undefined;
+			featured = item.featured;
+		}
+		milestones.push({
+			date: item.date,
+			label,
+			...(pr !== undefined ? { pr } : {}),
+			...(author ? { author } : {}),
+			...(featured !== undefined ? { featured } : {}),
+		});
+	}
+
+	if (!Array.isArray(raw.releases) || raw.releases.length > 500) return undefined;
+	const releases: TimelineReleaseMark[] = [];
+	for (const item of raw.releases) {
+		if (!isPlainObject(item)) return undefined;
+		if (!isValidReleaseTag(item.tag) || !isIsoDate(item.date)) return undefined;
+		releases.push({ tag: item.tag, date: item.date });
+	}
+
+	if (!Array.isArray(raw.modules) || raw.modules.length > 16) return undefined;
+	const modules: TimelineModule[] = [];
+	for (const item of raw.modules) {
+		if (!isPlainObject(item)) return undefined;
+		const name = boundedString(item.name, 80);
+		const added = nonNegInt(item.added);
+		const shares = parseShares(item.shares, series.length);
+		if (!name || added === undefined || !shares) return undefined;
+		modules.push({ name, added, shares });
+	}
+
+	return {
+		v: 1,
+		headSha: raw.headSha,
+		from: raw.from,
+		to: raw.to,
+		totals: {
+			commits: tCommits,
+			contributors: tContributors,
+			releases: tReleases,
+			adrs: tAdrs,
+			added: tAdded,
+			deleted: tDeleted,
+			days: tDays,
+		},
+		series,
+		ages,
+		points,
+		milestones,
+		releases,
+		modules,
 	};
 }
 
@@ -187,8 +470,11 @@ export function parseReleases(raw: unknown, limit = MAX_RELEASES): ReleaseSummar
 }
 
 interface DiskReleasesCache { v?: number; fetchedAt: number; releases: ReleaseSummary[]; enriched?: string[] }
+interface DiskTimelineCache { v?: number; fetchedAt: number; timeline: ReleaseTimeline }
 const memReleases = new Map<string, DiskReleasesCache>();
+const memTimeline = new Map<string, DiskTimelineCache>();
 const inFlightReleases = new Map<string, Promise<ReleaseSummary[]>>();
+const inFlightTimeline = new Map<string, Promise<ReleaseTimeline | null>>();
 const inFlightEnrich = new Map<string, Promise<ReleaseSummary | null>>();
 const inFlightMedia = new Map<string, Promise<{ mime: string; bytes: Buffer } | undefined>>();
 
@@ -378,11 +664,11 @@ export async function latestRelease(home: string, opts: { fresh?: boolean; apiUr
 	}
 }
 
-async function fetchAllowedMedia(rawUrl: string): Promise<Buffer | undefined> {
+async function fetchAllowedBytes(rawUrl: string, maxBytes: number, timeoutMs: number): Promise<Buffer | undefined> {
 	let current = rawUrl;
 	for (let hops = 0; hops < 6; hops++) {
 		if (!isAllowedReleaseMediaUrl(current)) return undefined;
-		const res = await fetch(current, { redirect: "manual", headers: { "user-agent": "Pine" }, signal: AbortSignal.timeout(25_000) });
+		const res = await fetch(current, { redirect: "manual", headers: { "user-agent": "Pine" }, signal: AbortSignal.timeout(timeoutMs) });
 		if (res.status >= 300 && res.status < 400) {
 			const loc = res.headers.get("location");
 			void res.body?.cancel().catch(() => {});
@@ -390,17 +676,82 @@ async function fetchAllowedMedia(rawUrl: string): Promise<Buffer | undefined> {
 			try { current = new URL(loc, current).href; } catch { return undefined; }
 			continue;
 		}
-		if (!res.ok || !res.body || Number(res.headers.get("content-length") ?? 0) > MAX_MEDIA_BYTES) { void res.body?.cancel().catch(() => {}); return undefined; }
+		if (!res.ok || !res.body || Number(res.headers.get("content-length") ?? 0) > maxBytes) { void res.body?.cancel().catch(() => {}); return undefined; }
 		const chunks: Uint8Array[] = [];
 		let total = 0;
 		for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
 			// Returning from the loop cancels the stream through its iterator.
-			if ((total += chunk.length) > MAX_MEDIA_BYTES) return undefined;
+			if ((total += chunk.length) > maxBytes) return undefined;
 			chunks.push(chunk);
 		}
 		return Buffer.concat(chunks, total);
 	}
 	return undefined;
+}
+
+function readTimelineCache(cacheFile: string): DiskTimelineCache | undefined {
+	let cached = memTimeline.get(cacheFile);
+	if (!cached) {
+		try {
+			const stat = fs.statSync(cacheFile);
+			if (stat.size > MAX_TIMELINE_BYTES + 4096) return undefined;
+			const raw = JSON.parse(fs.readFileSync(cacheFile, "utf8")) as { v?: unknown; fetchedAt?: unknown; timeline?: unknown };
+			const timeline = parseTimeline(raw?.timeline);
+			if (raw?.v === TIMELINE_CACHE_VERSION && typeof raw?.fetchedAt === "number" && Number.isFinite(raw.fetchedAt) && timeline) {
+				cached = { v: TIMELINE_CACHE_VERSION, fetchedAt: raw.fetchedAt, timeline };
+				memTimeline.set(cacheFile, cached);
+			}
+		} catch { /* absent or malformed */ }
+	}
+	return cached;
+}
+
+function readPackagedTimeline(): ReleaseTimeline | null {
+	const root = path.resolve(import.meta.dirname, "..");
+	// Published packages keep timeline.json beside changes.json; a local checkout may have build/timeline.json.
+	for (const file of [path.join(root, "timeline.json"), path.join(root, "build", "timeline.json")]) {
+		try {
+			const stat = fs.statSync(file);
+			if (stat.size > MAX_TIMELINE_BYTES) continue;
+			const parsed = parseTimeline(JSON.parse(fs.readFileSync(file, "utf8")));
+			if (parsed) return parsed;
+		} catch { /* absent or invalid */ }
+	}
+	return null;
+}
+
+/** Return the release timeline, cached on disk with allowlisted GitHub fetch and packaged fallback (never shells out to git). */
+export async function releaseTimeline(home: string, opts: { fresh?: boolean; apiUrl?: string; ttlMs?: number } = {}): Promise<ReleaseTimeline | null> {
+	const cacheFile = path.join(home, "cache", "release-timeline.json");
+	const cached = readTimelineCache(cacheFile);
+	if (!opts.fresh && cached && Date.now() - cached.fetchedAt < (opts.ttlMs ?? RELEASE_CACHE_TTL_MS)) return cached.timeline;
+	const key = `${cacheFile}:${opts.apiUrl ?? ""}`;
+	const running = inFlightTimeline.get(key);
+	if (running) return running;
+	const task = (async (): Promise<ReleaseTimeline | null> => {
+		try {
+			const latest = await latestRelease(home, opts);
+			if (latest?.timelineUrl && isAllowedReleaseMediaUrl(latest.timelineUrl)) {
+				const bytes = await fetchAllowedBytes(latest.timelineUrl, MAX_TIMELINE_BYTES, 15_000);
+				if (bytes) {
+					const parsed = parseTimeline(JSON.parse(bytes.toString("utf8")));
+					if (parsed) {
+						const entry: DiskTimelineCache = { v: TIMELINE_CACHE_VERSION, fetchedAt: Date.now(), timeline: parsed };
+						memTimeline.set(cacheFile, entry);
+						writeAtomic(cacheFile, `${JSON.stringify(entry)}\n`);
+						return parsed;
+					}
+				}
+			}
+			return cached?.timeline ?? readPackagedTimeline();
+		} catch {
+			return cached?.timeline ?? readPackagedTimeline();
+		} finally {
+			inFlightTimeline.delete(key);
+		}
+	})();
+	inFlightTimeline.set(key, task);
+	return task;
 }
 
 export async function releaseMedia(home: string, rawUrl: string): Promise<{ mime: string; bytes: Buffer } | undefined> {
@@ -417,7 +768,7 @@ export async function releaseMedia(home: string, rawUrl: string): Promise<{ mime
 				const mime = sniffMedia(cached.subarray(0, 16));
 				if (mime) return { mime, bytes: cached };
 			}
-			const bytes = await fetchAllowedMedia(rawUrl);
+			const bytes = await fetchAllowedBytes(rawUrl, MAX_MEDIA_BYTES, 25_000);
 			const mime = bytes ? sniffMedia(bytes.subarray(0, 16)) : null;
 			if (!bytes || !mime) return undefined;
 			writeAtomic(file, bytes);
@@ -448,6 +799,9 @@ export async function handleReleaseFallback(cacheHome: string, url: string): Pro
 	}
 	if (parsed.pathname === "/releases/latest") {
 		return { ok: true, status: 200, data: { release: await latestRelease(cacheHome, { fresh: parsed.searchParams.get("fresh") === "1" }) } };
+	}
+	if (parsed.pathname === "/releases/timeline") {
+		return { ok: true, status: 200, data: { timeline: await releaseTimeline(cacheHome, { fresh: parsed.searchParams.get("fresh") === "1" }) } };
 	}
 	if (parsed.pathname === "/releases/media") {
 		const pic = await releaseMedia(cacheHome, parsed.searchParams.get("url") ?? "");

@@ -14,6 +14,7 @@ import { createLogger } from "../../src/util.ts";
 // test sees does not depend on the browsers of whoever runs it. A test about them names an account of its own.
 process.env.PINE_CHROME_ACCOUNT ??= path.join(os.tmpdir(), "pine-test-no-browsers");
 process.env.PINE_STANDARD_SKILLS_DIR ??= path.join(os.tmpdir(), "pine-test-no-standard-skills");
+process.env.PINE_NO_KEEP_AWAKE ??= "1";
 
 /** The notes pine puts in front of a message when the mode, the state or the day has changed. */
 const NOTE = /<pine-note>[\s\S]*?<\/pine-note>\s*/g;

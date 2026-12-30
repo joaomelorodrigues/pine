@@ -10,7 +10,29 @@ import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { PinnedMessage } from "../../src/pins.ts";
 import type { Reaction } from "../../src/reactions.ts";
+import type { CanvasDoc, CanvasHtmlEdit, CanvasSessionState, CanvasStateOp, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
+import type { MemoryUpdate } from "../../src/memory-diff.ts";
+import type {
+	ReleaseTimeline,
+	TimelineAge,
+	TimelineMilestone,
+	TimelineModule,
+	TimelinePoint,
+	TimelineReleaseMark,
+	TimelineSeries,
+} from "../../src/releases.ts";
+
+export type {
+	MemoryUpdate,
+	ReleaseTimeline,
+	TimelineAge,
+	TimelineMilestone,
+	TimelineModule,
+	TimelinePoint,
+	TimelineReleaseMark,
+	TimelineSeries,
+};
 
 export interface ReleaseHighlight {
 	prNumber?: number;
@@ -202,7 +224,7 @@ export interface Task {
 	parent?: number;
 	depth: number;
 	reply?: unknown;
-	meta: { images?: unknown[]; shareMedia?: string[]; toolImages?: string[]; label?: string; noticeMeta?: string[]; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; tainted?: string; answers?: number; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
+	meta: { images?: unknown[]; shareMedia?: string[]; toolImages?: string[]; label?: string; noticeMeta?: string[]; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; tainted?: string; answers?: number; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; memoryUpdate?: MemoryUpdate; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
 }
 
 export interface TranscriptEntry {
@@ -976,6 +998,49 @@ export interface AgentExportPreview {
 	dryRun: true;
 }
 
+export interface BundleProvenance {
+	catalog?: string;
+	source: string;
+	plugin: string;
+	version?: string;
+	commit?: string;
+	importedAt: string;
+	updatedAt?: string;
+	kind: "agent" | "plugin";
+}
+
+export type CatalogSyncArea = "instructions" | "files" | "skills" | "metadata";
+
+export type CatalogSyncState =
+	| "unchanged"
+	| "local-only"
+	| "upstream-only"
+	| "both-modified"
+	| "converged"
+	| "added-upstream"
+	| "deleted-upstream"
+	| "deleted-local";
+
+export interface CatalogSyncFileEntry {
+	path: string;
+	area: CatalogSyncArea;
+	state: CatalogSyncState;
+	binary?: boolean;
+}
+
+export interface CatalogSyncStatus {
+	agentId: string;
+	origin: BundleProvenance;
+	upstreamCommit?: string;
+	upstreamVersion?: string;
+	upstreamError?: string;
+	upToDate: boolean;
+	hasLocalChanges: boolean;
+	hasUpstreamChanges: boolean;
+	files: CatalogSyncFileEntry[];
+	untrackedWorkspaceFiles: string[];
+}
+
 export interface AgentDetail {
 	id: string;
 	main: boolean;
@@ -991,6 +1056,7 @@ export interface AgentDetail {
 	workspace: string;
 	designsDir?: string;
 	dir: string;
+	origin?: BundleProvenance;
 	model?: string;
 	defaultModel?: string;
 	thinking: string;
@@ -1491,6 +1557,7 @@ export interface OpenConversation {
 	programs: Program[];
 	boards: BoardBrief[];
 	design?: DesignState;
+	canvas?: CanvasSessionState;
 	nudge?: WorktreeNudge | null;
 }
 
@@ -1553,6 +1620,37 @@ export const api = {
 	computer: (agent: string, session: string) => get<ComputerState>(`${a(agent)}/computer${s(session)}`),
 	computerFocus: (agent: string, session: string) => post<{ ok: boolean }>(`${a(agent)}/computer/focus`, { session }),
 	design: (agent: string, session: string) => get<DesignState>(`${a(agent)}/design${s(session)}`),
+	canvasList: (agent: string, session: string) => get<{ state: CanvasSessionState; cursors: SurfaceCursor[] }>(`${a(agent)}/canvas${s(session)}`),
+	canvasDoc: (agent: string, session: string, id: string, version?: number) =>
+		get<{ doc: CanvasDoc; cursors: SurfaceCursor[] }>(`${a(agent)}/canvas/doc?session=${e(session)}&id=${e(id)}${version !== undefined ? `&version=${version}` : ""}`),
+	canvasAsset: (agent: string, session: string, id: string, file: string) =>
+		get<{ path: string; mime: string; hash: string; data: string }>(`${a(agent)}/canvas/asset?session=${e(session)}&id=${e(id)}&file=${e(file)}`),
+	canvasSync: (agent: string, session: string, id: string, force = true) =>
+		post<{ doc: CanvasDoc; changed: boolean }>(`${a(agent)}/canvas/sync`, { session, id, force }),
+	canvasImportFolder: (agent: string, session: string, sourceDir: string, title?: string) =>
+		post<{ doc: CanvasDoc }>(`${a(agent)}/canvas/import-folder`, { session, sourceDir, ...(title ? { title } : {}) }),
+	canvasOpen: (agent: string, session: string, patch: { open?: boolean; activeId?: string }) =>
+		post<{ state: CanvasSessionState }>(`${a(agent)}/canvas`, { session, ...patch }),
+	canvasWrite: (
+		agent: string,
+		session: string,
+		body: { id?: string; title?: string; html?: string; edits?: CanvasHtmlEdit[]; state?: Record<string, unknown>; open?: boolean },
+	) => post<{ doc: CanvasDoc }>(`${a(agent)}/canvas/write`, { session, ...body }),
+	canvasPatch: (agent: string, session: string, id: string, ops: CanvasStateOp[]) =>
+		post<{ id: string; rev: number; state: Record<string, unknown> }>(`${a(agent)}/canvas/patch`, { session, id, ops }),
+	canvasDelete: (agent: string, session: string, id: string) =>
+		post<{ state: CanvasSessionState }>(`${a(agent)}/canvas/delete`, { session, id }),
+	canvasErrors: (agent: string, session: string, id: string, version: number, errors: Array<{ kind: "console" | "uncaught" | "blocked"; text: string }>) =>
+		post<{ errors: unknown[] }>(`${a(agent)}/canvas/errors`, { session, id, version, errors }),
+	canvasCursor: (
+		agent: string,
+		session: string,
+		body: { surface: "canvas" | "design"; targetId: string; x?: number; y?: number; visible?: boolean; label?: string; data?: unknown },
+	) => post<{ cursor: SurfaceCursor }>(`${a(agent)}/canvas/cursor`, { session, ...body }),
+	canvasSend: (agent: string, session: string, body: { id: string; text?: string; data?: unknown; target?: string }) =>
+		post<{ taskId: number }>(`${a(agent)}/canvas/send`, { session, ...body }),
+	canvasRunResult: (agent: string, session: string, body: { runId: string; ok: boolean; value?: unknown; error?: string }) =>
+		post<{ ok: boolean }>(`${a(agent)}/canvas/run-result`, { session, ...body }),
 	setDesign: (
 		agent: string,
 		session: string,
@@ -1770,6 +1868,15 @@ export const api = {
 			return null;
 		}
 	},
+	/** Deterministic AoE2-style release timeline (cached on the daemon), or null when unavailable/unsupported. */
+	releaseTimeline: async (fresh = false): Promise<ReleaseTimeline | null> => {
+		try {
+			const res = await get<{ timeline: ReleaseTimeline | null }>(`/releases/timeline${fresh ? "?fresh=1" : ""}`);
+			return res?.timeline ?? null;
+		} catch {
+			return null;
+		}
+	},
 	/** Cached release highlight media bytes from an allowlisted GitHub media host. */
 	releaseMedia: (url: string) => get<{ mime: string; base64: string }>(`/releases/media?url=${e(url)}`),
 	/** A daemon media endpoint's bytes and MIME type (the paths `media.*` builds). */
@@ -1834,6 +1941,8 @@ export const api = {
 	/** A view's code, its types taken away: run only in the view frame (View.tsx). */
 	viewCode: (id: string) => get<{ id: string; code: string } | { id: string; problem: string }>(`/views/${encodeURIComponent(id)}`),
 	agentDetail: (agent: string, brief = false) => get<AgentDetail>(`${a(agent)}/detail${brief ? "?brief=1" : ""}`),
+	agentCatalogStatus: (agent: string, opts?: { refresh?: boolean }) =>
+		get<CatalogSyncStatus>(`/catalogs/agents/${e(agent)}/status${opts?.refresh ? "?refresh=1" : ""}`),
 	// What it is for is the first paragraph of `instructions` (the daemon's `purposeOf`).
 	createAgent: (body: { id: string; name?: string; instructions: string; model?: string; tools?: string[] }) => post<{ id: string; workspace: string }>("/agents", body),
 	importAgent: (body: { source?: string; zipBase64?: string; filename?: string; id?: string; dryRun?: boolean; env?: Record<string, string> }) => post<AgentImportResult>("/agents/import", body),
@@ -1877,6 +1986,8 @@ export const api = {
 	exportAgent: (agent: string, body: AgentExportOptions & { outDir: string }) =>
 		post<{ agentId: string; outDir: string; skills: string[]; mcpServers: string[]; automations: AgentImportAutomations; requiredEnv: string[] }>(`${a(agent)}/export`, { format: "dir", ...body }),
 	updateAgent: (agent: string, change: Record<string, unknown>) => post<{ lines: string[]; warnings: string[] }>(`${a(agent)}/update`, change),
+	updateMemory: (agent: string, task: number, action: "edit" | "revert" | "restore", text?: string) =>
+		post<{ memoryUpdate: MemoryUpdate }>(`${a(agent)}/memory/update`, text !== undefined ? { task, action, text } : { task, action }),
 	setSubscriptionsPaused: (agent: string, paused: boolean) => post<{ subscriptions: number; schedules?: number; subscriptionsPaused: boolean }>(`${a(agent)}/subscriptions`, { paused }),
 	// Another id for an agent: its own address, with the agent's name once more ("rename" is a conversation's).
 	renameAgent: (agent: string, to: string) => post<{ id: string; routes: string[]; addresses: string[]; problem?: string }>(`${a(agent)}/id`, { agent, to }),
@@ -1988,6 +2099,25 @@ export const api = {
 		post<{ ok: boolean; answer?: string; taskId?: number }>("/shares/remote/run-local", { id, agent, text, wait: false }),
 	remoteShareTyping: (id: string, active: boolean) => post<{ ok: boolean }>("/shares/remote/typing", { id, active }),
 	remoteShareSeen: (id: string, taskId: number) => post<{ ok: boolean }>("/shares/remote/seen", { id, taskId }),
+	remoteShareCursor: (
+		id: string,
+		body: { surface: "canvas" | "design"; targetId: string; x?: number; y?: number; visible?: boolean; label?: string; data?: unknown },
+	) => post<{ ok: boolean }>("/shares/remote/cursor", { id, ...body }),
+	remoteShareCanvasList: (id: string) => get<{ state: CanvasSessionState; cursors: SurfaceCursor[] }>(`/shares/remote/${e(id)}/canvas`),
+	remoteShareCanvasDoc: (id: string, canvasId: string) => get<{ doc: CanvasDoc; cursors: SurfaceCursor[] }>(`/shares/remote/${e(id)}/canvas/doc?id=${e(canvasId)}`),
+	remoteShareCanvasAsset: (id: string, canvasId: string, file: string) =>
+		get<{ path: string; mime: string; hash: string; data: string }>(`/shares/remote/${e(id)}/canvas/asset?id=${e(canvasId)}&file=${e(file)}`),
+	remoteShareCanvasWrite: (
+		shareId: string,
+		body: { id?: string; title?: string; html?: string; edits?: CanvasHtmlEdit[]; state?: Record<string, unknown>; open?: boolean },
+	) => post<{ doc: CanvasDoc }>("/shares/remote/canvas/write", { shareId, ...body }),
+	remoteShareCanvasPatch: (shareId: string, id: string, ops: CanvasStateOp[]) =>
+		post<{ id: string; rev: number; state: Record<string, unknown> }>("/shares/remote/canvas/patch", { shareId, id, ops }),
+	remoteShareCanvasErrors: (shareId: string, id: string, version: number, errors: Array<{ kind: "console" | "uncaught" | "blocked"; text: string }>) =>
+		post<{ ok: boolean }>("/shares/remote/canvas/errors", { shareId, id, version, errors }),
+	remoteShareCanvasSend: (shareId: string, body: { id: string; text?: string; data?: unknown; target?: string }) =>
+		post<{ ok: boolean; taskId: number; ts: number }>("/shares/remote/canvas/send", { shareId, ...body }),
+	remoteShareDesign: (id: string) => get<{ snapshot: SharedDesignSnapshot | null; cursors: SurfaceCursor[] }>(`/shares/remote/${e(id)}/design`),
 	remoteShareLeave: (id: string) => post<{ ok: boolean }>("/shares/remote/leave", { id }),
 	remoteShareProfile: (displayName: string) => post<{ displayName: string }>("/shares/remote/profile", { displayName }),
 	remoteShareA2ACards: (id: string, agent?: string) =>
@@ -2149,6 +2279,7 @@ export interface ShareInviteSummary {
 	role: ShareRole;
 	createdAt: number;
 	expiresAt: number;
+	uses?: number;
 }
 
 export interface ShareGrantSummary {

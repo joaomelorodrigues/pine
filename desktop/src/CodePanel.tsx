@@ -29,6 +29,7 @@ import { Editor } from "./Editor.tsx";
 import { Markdown, Video, type Where } from "./markdown.tsx";
 import { isMarkdownFile } from "./markdown-clean.ts";
 import { BoardTab } from "./Board.tsx";
+import { CanvasPanel, LiveShareDesignPanel } from "./Canvas.tsx";
 import { bridge } from "./bridge.ts";
 import { onMediaContextMenu } from "./media-menu.ts";
 import { BROWSER_AUDIO, changeRanges, changesRange, type ChangesRange, type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
@@ -1476,7 +1477,7 @@ const RANGE_LABELS: Record<ChangesRange, string> = { base: "Since base", changes
 
 /** What of the panel a conversation has: another machine's agent has no canvas, commands or boards here. */
 const viewOf = (tab: Tab): CodeView =>
-	(tab.kind === "peer-chat" && ["design", "running", "board", "pinned"].includes(store.codeView)) || (store.codeView === "agent" && store.agentOnItsPage(tab)) ? "files" : store.codeView;
+	(tab.kind === "peer-chat" && ["design", "canvas", "running", "board", "pinned"].includes(store.codeView)) || (store.codeView === "agent" && store.agentOnItsPage(tab)) ? "files" : store.codeView;
 
 /**
  * The panel's tabs, in its own bar or, with `bar`, as the tabs of the group it is alone in (App's GroupBar).
@@ -1491,11 +1492,15 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 	useModel(tab);
 	useModel(store);
 	const isPeer = tab.kind === "peer-chat";
-	const view = viewOf(tab);
+	const isLiveShare = tab.kind === "live-share";
+	const view = isLiveShare ? (store.codeView === "canvas" || store.codeView === "design" ? store.codeView : "participants") : viewOf(tab);
 	const strip = useFileTabStrip(view, true);
 	const remoteHost = store.remote ?? (isPeer ? tab.peerName : undefined);
 	const changed = changedCount(tab);
 	const pins = store.pinsOf(tab.agent).length;
+	const liveShareSnap = isLiveShare && tab.liveShareId ? store.liveShareSnapshotOf(tab.liveShareId) : undefined;
+	const canvasCount = isLiveShare ? (liveShareSnap?.canvas?.items.length ?? 0) : tab.canvas.items.length;
+	const participantsCount = participantsCountForTab(tab);
 	// The tasks of its boards that are not settled yet: what the tab's number says.
 	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
 	return (
@@ -1505,6 +1510,20 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 		<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => store.setCodeView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
 			{/* Stock keeps the line's mark under each tab in either variant, unseen in this one: it reached out of the row and gave it a scrollbar. */}
 			<TabsList ref={strip} aria-label="Panel" variant={bar ? "default" : "line"} className={cn(bar && "*:after:hidden")} activateOnFocus>
+				{isLiveShare ? (
+					<>
+						<TabsTrigger value="participants" data-view="participants" data-count={participantsCount || undefined}>
+							Participants
+							{participantsCount ? <Badge variant="secondary">{participantsCount}</Badge> : null}
+						</TabsTrigger>
+						<TabsTrigger value="canvas" data-view="canvas" data-count={canvasCount || undefined}>
+							Canvas
+							{canvasCount ? <Badge variant="secondary">{canvasCount}</Badge> : null}
+						</TabsTrigger>
+						<TabsTrigger value="design" data-view="design">Design</TabsTrigger>
+					</>
+				) : (
+				<>
 				<TabsTrigger value="changes" data-view="changes" data-count={changed || undefined}>
 					Changes
 					{changed ? <Badge variant="secondary">{changed}</Badge> : null}
@@ -1514,10 +1533,16 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 				{remoteHost ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
 				<TabsTrigger value="browser" data-view="browser">Browser</TabsTrigger>
 				{isPeer ? null : (
+					<>
 					<TabsTrigger value="design" data-view="design" data-count={tab.design.pins.length || undefined}>
 						Design
 						{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
 					</TabsTrigger>
+					<TabsTrigger value="canvas" data-view="canvas" data-count={canvasCount || undefined}>
+						Canvas
+						{canvasCount ? <Badge variant="secondary">{canvasCount}</Badge> : null}
+					</TabsTrigger>
+					</>
 				)}
 				{store.agentOnItsPage(tab) ? null : <TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>}
 				{/* The agent's, whichever of its conversations is in front. */}
@@ -1541,6 +1566,8 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 						{unsettled ? <Badge variant="secondary">{unsettled}</Badge> : null}
 					</TabsTrigger>
 				) : null}
+				</>
+				)}
 			</TabsList>
 		</Tabs>
 		</ScrollContent>
@@ -1555,9 +1582,13 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 	useModel(BROWSER_AUDIO);
 	const [, redraw] = useState(0);
 	const isPeer = tab.kind === "peer-chat";
-	const view = viewOf(tab);
+	const isLiveShare = tab.kind === "live-share";
+	const browserAudio = !isPeer && !isLiveShare ? store.browserAudioOf(tab.agent, tab.session) : undefined;
+	const view = isLiveShare ? (store.codeView === "canvas" || store.codeView === "design" ? store.codeView : "participants") : viewOf(tab);
+	const liveShareSnap = isLiveShare && tab.liveShareId ? store.liveShareSnapshotOf(tab.liveShareId) : undefined;
+	const canvasCount = isLiveShare ? (liveShareSnap?.canvas?.items.length ?? 0) : tab.canvas.items.length;
 	const setView = (v: CodeView) => store.setCodeView(v);
-	const range = changesRange(view, tab);
+	const range = isLiveShare ? undefined : changesRange(view, tab);
 	const openFile = store.codeFile(tab.key);
 	const setFile = (file?: string) => (store.setCodeFile(tab.key, file), redraw((n) => n + 1));
 	// In a window narrower than that there is no room beside the conversation: the panel is a stock sheet over it,
@@ -1609,7 +1640,9 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 			) : view === "browser" ? (
 				<BrowserView key={panelKey(tab)} tab={tab} />
 			) : view === "design" ? (
-				<DesignPanel key={panelKey(tab)} tab={tab} />
+				isLiveShare ? <LiveShareDesignPanel key={panelKey(tab)} tab={tab} /> : <DesignPanel key={panelKey(tab)} tab={tab} />
+			) : view === "canvas" ? (
+				<CanvasPanel key={panelKey(tab)} tab={tab} />
 			) : view === "terminal" ? (
 				remoteHost ? <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>No terminal here</EmptyTitle><EmptyDescription>The terminal is a shell on this computer, but this conversation works on {remoteHost}. Open a terminal there with ssh.</EmptyDescription></EmptyHeader></Empty> : <TerminalView tab={tab} />
 			) : (

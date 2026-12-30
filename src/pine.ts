@@ -4,6 +4,7 @@ import path from "node:path";
 import { Agent, type Dispatcher, getGlobalDispatcher, Pool, setGlobalDispatcher } from "undici";
 import { A2AWebRTCHost } from "./a2a-webrtc.ts";
 import { AgentManager, NO_MODEL } from "./agents.ts";
+import { AwakeClock } from "./awake.ts";
 import { DaemonAccess } from "./access/daemon.ts";
 import { Boards } from "./boards.ts";
 import { loadConfig, PINE_ROOT, type PineConfig, purposeOf, sharedFiles } from "./config.ts";
@@ -182,8 +183,10 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		boards.scrub(secret);
 	};
 	const approvals = new Approvals(bus, log.child("approvals"), cfg.security.approvalTimeoutMs);
+	const awake = new AwakeClock();
+	startup.defer(() => awake.stop());
 	const peers = new PeerManager({ cfg, bus, log: log.child("peers") });
-	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents") });
+	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents"), awake });
 	const push = new PushService({ cfg, bus, approvals, agents, log: log.child("push") });
 	startup.defer(() => agents.stop());
 	startup.defer(() => peers.stop());
@@ -302,7 +305,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 						session: invite.session,
 						label: "share: chat shared",
 						body: invite.role === "chat" ? "Can chat" : "View only",
-						meta: ["single-use", "24h", ...(switchedToSafe ? ["safe mode"] : [])],
+						meta: ["reusable", "24h", ...(switchedToSafe ? ["safe mode"] : [])],
 					});
 				}
 			},
@@ -333,6 +336,18 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			},
 			onGrantRevoked: (grantId) => void agents.cleanupGrantSessions(grantId),
 			askGuestAgent: (o) => agents.askGuestAgent(o),
+			canvasState: (agentId, session) => agents.canvas.sessionState(agentId, session),
+			canvasGet: (agentId, session, id) => agents.canvas.get(agentId, session, id),
+			canvasAsset: (agentId, session, id, file) => agents.canvas.readAsset(agentId, session, id, file),
+			canvasWrite: (agentId, session, opts) =>
+				opts.edits?.length
+					? agents.canvas.edit(agentId, session, { id: opts.id ?? "", edits: opts.edits, title: opts.title, open: opts.open, actor: opts.actor, source: "shares" })
+					: agents.canvas.write(agentId, session, { id: opts.id, title: opts.title, html: opts.html, state: opts.state, open: opts.open, actor: opts.actor, source: "shares" }),
+			canvasPatch: (agentId, session, opts) => agents.canvas.patchState(agentId, session, { ...opts, source: "shares" }),
+			canvasErrors: (agentId, session, opts) => agents.canvas.reportErrors(agentId, session, opts),
+			canvasUpdateCursor: (agentId, session, input, excludeGrantId) => agents.canvas.updateCursor(agentId, session, input, excludeGrantId),
+			canvasListCursors: (agentId, session) => agents.canvas.listCursors(agentId, session),
+			designSnapshot: (agentId, session) => agents.sharedDesignSnapshot(agentId, session),
 			a2a: a2aHost,
 		},
 	});
@@ -378,6 +393,8 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	startup.defer(() => remoteShares.stop());
 	agents.shares = shares;
 	agents.remoteShares = remoteShares;
+	agents.canvas.onChange = (agentId, session, ev) => shares.notifyCanvasChanged(agentId, session, ev);
+	agents.canvas.onCursor = (agentId, session, cursor, excludeGrantId) => shares.broadcastCursor(agentId, session, cursor, excludeGrantId);
 	peers.setShareManager(shares);
 	peers.setA2AProvider(a2aHost);
 	peers.setDelegateExecutor((call) => agents.runPeerDelegate(call));

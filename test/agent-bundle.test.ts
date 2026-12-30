@@ -1420,18 +1420,20 @@ test("agent bundle: .mcp.json skips unconfigured empty placeholders and normaliz
 	assert.ok(strictValidated.warnings.some((w) => /snowflake.*needs "command", "url", or "pine"/.test(w)));
 	assert.ok(strictValidated.warnings.some((w) => /badCmdPlaceholder.*only allowed in args, env, and cwd/.test(w)));
 
-	const vars = { PINE_WORKSPACE: "/ws", PINE_HOME: "/home", PLUGIN_ROOT: "/root", PLUGIN_DATA: "/data" };
+	const root = path.join(dir, "root");
+	const data = path.join(dir, "data");
+	const vars = { PINE_WORKSPACE: path.join(dir, "ws"), PINE_HOME: path.join(dir, "home"), PLUGIN_ROOT: root, PLUGIN_DATA: data };
 	const strictExpanded = resolveMcpServerPlaceholders(
 		{ command: "${PLUGIN_ROOT}/bin/srv", args: ["${PLUGIN_ROOT}/a.js"], env: { D: "${PLUGIN_DATA}" }, cwd: "${PLUGIN_ROOT}" },
 		vars,
 		true,
 	);
 	assert.equal(strictExpanded.command, "${PLUGIN_ROOT}/bin/srv");
-	assert.deepEqual(strictExpanded.args, ["/root/a.js"]);
-	assert.deepEqual(strictExpanded.env, { D: "/data" });
-	assert.equal(strictExpanded.cwd, "/root");
+	assert.deepEqual(strictExpanded.args, [path.join(root, "a.js")]);
+	assert.deepEqual(strictExpanded.env, { D: data });
+	assert.equal(strictExpanded.cwd, root);
 	const claudeExpanded = resolveMcpServerPlaceholders({ command: "${PLUGIN_ROOT}/bin/srv" }, vars, false);
-	assert.equal(claudeExpanded.command, "/root/bin/srv");
+	assert.equal(claudeExpanded.command, path.join(root, "bin", "srv"));
 
 	// Claude-only plugin with hooks/commands/agents/.lsp.json and 0 installable skills/MCP surfaces clear warnings.
 	const claudeOnlyDir = path.join(dir, "claude-only");

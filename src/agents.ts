@@ -21,9 +21,10 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { allUnreadSkills, bundledSkillDirsFor, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
+import { AwakeClock, SleepLock } from "./awake.ts";
 import { loadedFor } from "./extensions.ts";
 import { calledOf } from "./agent-name.ts";
-import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
+import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionCanvasesDir, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { buildCompactionPrompt, buildConsolidationPrompt, collectCompactionFiles, extractInitialRequest, formatCompactionFiles, pinOriginalRequest, shouldConsolidateCompaction } from "./compaction.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs, supportsNativeVideo } from "./models.ts";
@@ -40,6 +41,7 @@ import { type CatalogInstallResult, installFromCatalog, type InstallFromCatalogO
 import type { Router } from "./router.ts";
 import { fitQuotes, type SentQuote, shortQuotes, withQuotes } from "./quotes.ts";
 import { conversationLink, formatReferencesNote, isUntrustedSession, readReferences, type SentReference } from "./references.ts";
+import { applyMemoryEdit, buildMemoryUpdate, restoreMemoryUpdate, revertMemoryUpdate } from "./memory-diff.ts";
 import { Refusal } from "./owner.ts";
 import {
 	designFrameKind,
@@ -55,9 +57,11 @@ import {
 	sanitizeDesignState,
 	type SentDesignChip,
 } from "./design.ts";
-import { copyDesignWorkspace, listDesignWorkspaces, pruneOldDesigns, readDesignWorkspace, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
+import { bundleWorkspaceFrame, copyDesignWorkspace, listDesignWorkspaces, pruneOldDesigns, readDesignWorkspace, readWorkspaceAsset, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
 import { MAX_PIN_CHARS, MAX_PINS, type PinnedMessage } from "./pins.ts";
 import { isEmoji, type Reaction, reactionLines, reactionList, remapReactions, withReaction } from "./reactions.ts";
+import { actorColorFor, type CanvasActor, formatCanvasNote, MAX_CANVAS_SEND_BYTES, type SharedDesignFrame, type SharedDesignSnapshot } from "./canvas.ts";
+import { CanvasStore, resolveCanvasFileTarget } from "./canvas-store.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
 import type { Bus, KeptQuestion, Kv, State, TaskStore } from "./store.ts";
 import { asksAtEnd, type Board, type BoardItem, type BoardProgress, type Boards, formatProgress, normalizeProgress, sameProgress, verdictOf } from "./boards.ts";
@@ -110,7 +114,7 @@ import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as
 import { classify, isProtectedPath, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
 import { type Quota, Quotas } from "./quota.ts";
 import { Type } from "typebox";
-import type { AskedQuestion, AttachmentRef, ContextUse, CostUse, ImageRef, PineEvent, PublishOptions, ReplyTarget, RestoredAttachment, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
+import type { AskedQuestion, AttachmentRef, CanvasTargetRef, ContextUse, CostUse, ImageRef, PineEvent, PublishOptions, ReplyTarget, RestoredAttachment, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
 import { AUTO_SESSION, callTiming, cleanName, conversationTitle, errText, expandHome, type Logger, hashedKey, onPath, programName, safeName, since, sleep, speedOf, speedText, stripPromptSuffixes, truncate } from "./util.ts";
 
 const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
@@ -836,6 +840,12 @@ export interface SubmitOptions {
 	whenBusy?: "queue" | "steer";
 	/** See TaskMeta.requeued. */
 	requeued?: boolean;
+	/** See TaskMeta.requeuedFrom. */
+	requeuedFrom?: number;
+	/** Internal: preserve structured metadata when requeuing an unread steered task without re-formatting `prompt`. */
+	preservedMeta?: Pick<Task["meta"], "attachments" | "quotes" | "references" | "designChips" | "body">;
+	/** See TaskMeta.sleepRetried. */
+	sleepRetried?: boolean;
 	/** See TaskMeta.coalesced. */
 	coalesced?: { items: string[]; dropped: number };
 	/** See TaskMeta.answers. */
@@ -845,6 +855,8 @@ export interface SubmitOptions {
 	quotes?: SentQuote[];
 	references?: SentReference[];
 	designChips?: SentDesignChip[];
+	/** Shared-room conversation whose Canvas this delegated room-agent turn operates on. */
+	canvasTarget?: CanvasTargetRef;
 	/**
 	 * What a UI shows of the message, where `prompt` holds words of pine's for the agent: the owner's
 	 * own words in the first message of a goal or a swarm, and of a note of pine's (`notify`) what it
@@ -961,6 +973,7 @@ export const bgCircuitTiming = {
 };
 
 const isBgEvent = (kind: TaskKind, reply?: ReplyTarget, answers?: number) => kind === "event" && !reply && answers === undefined;
+const isScheduledTask = (t: Task) => t.kind === "event" && t.meta.trust === "owner" && Boolean(t.meta.label?.startsWith("schedule:"));
 const bgSourceKey = (event?: Pick<PineEvent, "source">, label?: string) => event?.source || label || "";
 const formatCoalescedBg = (items: string[], dropped: number) => {
 	const note = dropped > 0 ? `[${dropped} earlier ${dropped === 1 ? "event" : "events"} from this source ${dropped === 1 ? "was" : "were"} skipped while the previous turn ran]\n\n` : "";
@@ -986,6 +999,10 @@ export interface RunContext {
 	handedOff?: boolean;
 	/** This run called `question` while a goal was active: pause further non-question tools until answered. */
 	goalPaused?: boolean;
+	/** Total estimated OS sleep time (ms) observed while this task was running. */
+	sleptMs?: number;
+	/** Wall-clock timestamp of the most recent OS wake observed while this task was running. */
+	lastWakeAt?: number;
 }
 
 /** What goes in front of a message of the owner's that is given to running work. */
@@ -1019,10 +1036,26 @@ interface Steering {
 	event?: PineEvent;
 	level?: Level;
 	read: boolean;
+	/** See TaskMeta.via: kept when it is answered as work of its own. */
+	via?: "app";
 	/** See TaskMeta.answers: kept when it is answered as work of its own. */
 	answers?: number;
 	/** Earlier unread background events from the same source dropped before this one. */
 	dropped?: number;
+	/** Unread steered task ids superseded when coalesced into one requeued task. */
+	superseded?: number[];
+}
+
+/**
+ * Whether user message text emitted by pi matches a steered entry.
+ * pi normalizes queued image attachments on delivery (`_normalizeQueuedMessageImages`), which may
+ * append `[Image ...]` hint lines (resize/conversion/omission notes) separated by `\n\n`.
+ */
+export function steeredMessageMatches(said: string, read: string, hasImages: boolean): boolean {
+	if (read === said) return true;
+	if (!hasImages || !read.startsWith(`${said}\n\n`)) return false;
+	const tail = read.slice(said.length + 2);
+	return tail.length > 0 && tail.split("\n").every((line) => line.startsWith("[Image") && line.endsWith("]"));
 }
 
 export interface Live {
@@ -1129,6 +1162,7 @@ export interface AgentManagerDeps {
 	boards: Boards;
 	approvals: Approvals;
 	log: Logger;
+	awake?: AwakeClock;
 }
 
 export class AgentManager {
@@ -1139,6 +1173,8 @@ export class AgentManager {
 	tasks: TaskStore;
 	/** Tasks and notes that several runs share (src/boards.ts). */
 	boards: Boards;
+	/** Per-conversation interactive HTML Canvas playgrounds and live multi-user cursors (src/canvas-store.ts). */
+	canvas: CanvasStore;
 	/** Board task IDs kept claimed across turns while a conversation has active background commands, keyed by `"agent:session"`. */
 	private bgClaims = new Map<string, Set<number>>();
 	private bgProgressTimer?: NodeJS.Timeout;
@@ -1156,6 +1192,10 @@ export class AgentManager {
 	private bgWaiting = new Map<number, Limiter>();
 	/** Consecutive background failure tracking per agent for circuit-breaking broken providers. */
 	private bgFailures = new Map<string, { count: number; until: number; lastError: string; lastLogAt: number }>();
+	private awake: AwakeClock;
+	private ownsAwake: boolean;
+	private sleepLock: SleepLock;
+	private sleepRetries = new Set<NodeJS.Timeout>();
 	/** Which slot of a llama.cpp server each conversation's requests go to. */
 	private slots: SlotBook;
 	private askingSlots = new Set<string>();
@@ -1408,6 +1448,9 @@ export class AgentManager {
 		this.boards.onChange = (board, what, item, cause) => this.boardChanged(board, what, item, cause as PineEvent | null | undefined);
 		this.approvals = deps.approvals;
 		this.log = deps.log;
+		this.awake = deps.awake ?? new AwakeClock();
+		this.ownsAwake = !deps.awake;
+		this.sleepLock = new SleepLock(deps.log);
 		this.acp = new AcpHost(deps.cfg, deps.log, (id) => this.acpConversation(id));
 		cleanStalePiMcp(deps.cfg.dataDir);
 		this.limiter = new Limiter(deps.cfg.limits.maxConcurrentRuns, () => this.syncQueue(this.limiter));
@@ -1426,6 +1469,9 @@ export class AgentManager {
 		this.goals = new Goals(this, deps.log, sessionKey);
 		this.swarms = new Swarms(this, deps.log, sessionKey);
 		this.btw = new BtwManager(this, deps.log, sessionKey);
+		this.canvas = new CanvasStore(deps.kv, deps.bus, {
+			resolveDir: (agentId, session) => this.canvasesDir(agentId, session),
+		});
 		this.programs.onEnded = (conversation) => void this.tellEnded(conversation);
 		this.programs.onChange = (conversation) => this.backgroundChanged(conversation);
 		this.snapshots = new Snapshots(path.join(deps.cfg.dataDir, "snapshots"));
@@ -2653,7 +2699,7 @@ export class AgentManager {
 				// owner's own message is said to be theirs; anything else goes in as it came.
 				const said = trust === "owner" && steered.kind === "prompt" ? `<pine-note>\n${STEER_NOTE}\n</pine-note>\n\n${text}` : text;
 				const steerImages = ctxImgs.length ? [...(images ?? []), ...ctxImgs] : images;
-				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, label: o.label, sourceKey, images: steerImages, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, answers: o.answers };
+				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, label: o.label, sourceKey, images: steerImages, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, via: trust === "owner" && o.via === "app" ? "app" : undefined, answers: o.answers };
 				// Bound unread steered background events per source (not per topic/label) so a slow run
 				// cannot accumulate an unbounded backlog of expired alerts inside pi's steering queue.
 				let pruned = false;
@@ -2730,7 +2776,7 @@ export class AgentManager {
 			reply: o.reply,
 			meta: {
 				images,
-				...(attachments ? { attachments } : {}),
+				...((attachments ?? (o.requeued ? o.preservedMeta?.attachments : undefined)) ? { attachments: attachments ?? o.preservedMeta?.attachments } : {}),
 				...(shareMedia ? { shareMedia } : {}),
 				notify: o.notify ? { ...o.notify, untold: true } : undefined,
 				chain: o.parent ? [...(o.parent.meta.chain ?? []), o.parent.agent] : [],
@@ -2753,14 +2799,17 @@ export class AgentManager {
 				// started (`~u`) or a one-off.
 				...(ephemeral && trust === "owner" && o.copyOf && !o.copyOf.endsWith("~u") && this.tasks.sessions(agent.id).some((x) => x.session === o.copyOf) ? { copyOf: o.copyOf } : {}),
 				requeued: o.requeued,
+				...(o.requeuedFrom !== undefined ? { requeuedFrom: o.requeuedFrom } : {}),
+				...(o.sleepRetried ? { sleepRetried: true } : {}),
 				...(o.coalesced ? { coalesced: o.coalesced } : {}),
 				answers: o.answers,
 				compact: o.compact,
 				via: trust === "owner" && o.via === "app" ? "app" : undefined,
-				quotes,
-				references,
-				designChips,
-				body,
+				quotes: quotes ?? (o.requeued ? o.preservedMeta?.quotes : undefined),
+				references: references ?? (o.requeued ? o.preservedMeta?.references : undefined),
+				designChips: designChips ?? (o.requeued ? o.preservedMeta?.designChips : undefined),
+				...(o.canvasTarget ? { canvasTarget: o.canvasTarget } : {}),
+				body: body ?? (o.requeued ? o.preservedMeta?.body : undefined),
 				trust,
 				tainted: o.tainted,
 				level,
@@ -4897,6 +4946,7 @@ export class AgentManager {
 			programs: this.programsOf(agentId, session),
 			boards: this.boardsFor(agentId, session),
 			design: this.designOf(agentId, session),
+			canvas: this.canvas.sessionState(agentId, session),
 			nudge: this.worktreeNudgeOf(agentId, session),
 		};
 	}
@@ -5894,12 +5944,15 @@ export class AgentManager {
 		for (const name of servers) removeServer(this.cfg, name, agentId);
 		if (own) {
 			const sessDesigns = sessionDesignsDir(agent, keys[0]);
-			if (fs.existsSync(sessDesigns)) {
-				await removeAll(conversationsDir(agent), [sessDesigns]);
-				const convParent = path.dirname(sessDesigns);
-				if (fs.existsSync(convParent) && !fs.readdirSync(convParent).length) fs.rmdirSync(convParent);
-				if (fs.existsSync(conversationsDir(agent)) && !fs.readdirSync(conversationsDir(agent)).length) fs.rmdirSync(conversationsDir(agent));
+			const sessCanvases = sessionCanvasesDir(agent, keys[0]);
+			for (const dir of [sessDesigns, sessCanvases]) {
+				if (fs.existsSync(dir)) {
+					await removeAll(conversationsDir(agent), [dir]);
+				}
 			}
+			const convParent = path.dirname(sessDesigns);
+			if (fs.existsSync(convParent) && !fs.readdirSync(convParent).length) fs.rmdirSync(convParent);
+			if (fs.existsSync(conversationsDir(agent)) && !fs.readdirSync(conversationsDir(agent)).length) fs.rmdirSync(conversationsDir(agent));
 		}
 		if (own && keys[0] !== "main") dropConversationSkills(agent, keys[0]);
 		if (own) this.schedules?.closeSession(agentId, keys[0]);
@@ -5918,6 +5971,7 @@ export class AgentManager {
 				removed = true;
 			}
 			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "reactions", "title", "todos", "todos-at", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss", "ensure"])) removed = true;
+			this.canvas.dropConversation(agentId, key);
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
 			this.shares?.removeSession(agentId, key);
 		}
@@ -6339,6 +6393,7 @@ export class AgentManager {
 		this.goals.rename(agentId, a, b);
 		this.swarms.rename(agentId, a, b);
 		this.btw.rename(agentId, a, b);
+		this.canvas.moveConversation(agentId, a, agentId, b);
 		this.shares?.renameSession(agentId, a, b);
 		const verdict = this.kv.get<Verdict>(`verdict:${agentId}`);
 		if (verdict?.released) {
@@ -6557,6 +6612,7 @@ export class AgentManager {
 			const nextSlug = movedSessionDesignSlugs.get(prevDesign.workspace);
 			if (nextSlug) this.kv.set(`design:${toAgent}:${to}`, { ...prevDesign, workspace: nextSlug, scope: "session" });
 		}
+		this.canvas.moveConversation(agentId, from, toAgent, to);
 		const name = this.nameOf(agentId, from);
 		if (name) this.nameSession(toAgent, to, name);
 		const title = this.kv.get<StoredTitle>(`title:${agentId}:${from}`);
@@ -6599,7 +6655,7 @@ export class AgentManager {
 		const roomSess = sessionKey(`room-${shareId}`);
 		let gone = 0;
 		for (const agent of Object.values(this.cfg.agents)) {
-			const targets = [roomSess, `share-${shareId}-${agent.id}~u`];
+			const targets = [roomSess, `${roomSess}~safe`, `${roomSess}~manual`, `share-${shareId}-${agent.id}~u`];
 			for (const sess of targets) {
 				try {
 					if ((await this.removeSession(agent.id, sess)).removed) gone++;
@@ -6627,8 +6683,9 @@ export class AgentManager {
 
 	/** Whether an internal live-room backing session still belongs to an active remote share or host grant. */
 	private isInternalRoomSessionActive(agentId: string, session: string): boolean {
-		if (session.startsWith("room-live-")) {
-			const shareId = session.slice("room-".length);
+		const base = session.replace(/~[^~]+$/, "");
+		if (base.startsWith("room-live-")) {
+			const shareId = base.slice("room-".length);
 			return Boolean(this.remoteShares?.hasShare(shareId));
 		}
 		if (isGuestShareSession(session)) {
@@ -7884,6 +7941,10 @@ export class AgentManager {
 		this.modelsWatcher = undefined;
 		for (const t of this.warmTimers.values()) clearTimeout(t);
 		this.warmTimers.clear();
+		for (const t of this.sleepRetries) clearTimeout(t);
+		this.sleepRetries.clear();
+		this.sleepLock.stop();
+		if (this.ownsAwake) this.awake.stop();
 		this.programs.close();
 		this.denials.stop();
 		this.approvals.denyAll("shutdown");
@@ -7900,11 +7961,16 @@ export class AgentManager {
 		await this.acp.stop();
 	}
 
+	private syncSleepLock(): void {
+		this.sleepLock.sync(this.running.size > 0 || this.waiting.size > 0 || this.bgWaiting.size > 0 || this.sleepRetries.size > 0);
+	}
+
 	private enqueue(task: Task): void {
 		const next = (this.lanes.get(`${task.agent}:${task.session}`) ?? Promise.resolve())
 			.then(() => this.execute(task))
 			.catch((e) => {
 				this.running.delete(task.id);
+				this.syncSleepLock();
 				this.liveTurns.delete(task.id);
 				this.settleWaiters({ id: task.id, agent: task.agent, status: "failed", text: "", error: errText(e) });
 				this.log.error(`task #${task.id} crashed`, e);
@@ -7945,18 +8011,22 @@ export class AgentManager {
 		if (isBg) {
 			const agentLim = this.bgAgentLimiter(agent.id);
 			this.bgWaiting.set(task.id, agentLim);
+			this.syncSleepLock();
 			try {
 				bgAgentSlot = await agentLim.tryAcquire(task.priority, task.id);
 			} finally {
 				this.bgWaiting.delete(task.id);
+				this.syncSleepLock();
 			}
 			if (!bgAgentSlot) return;
 			if (this.stopping || this.tasks.get(task.id)?.status !== "pending") return releaseBg();
 			this.bgWaiting.set(task.id, this.bgGlobalLimiter);
+			this.syncSleepLock();
 			try {
 				bgGlobalSlot = await this.bgGlobalLimiter.tryAcquire(task.priority, task.id);
 			} finally {
 				this.bgWaiting.delete(task.id);
+				this.syncSleepLock();
 			}
 			if (!bgGlobalSlot) return releaseBg();
 			const current = this.tasks.get(task.id);
@@ -7968,11 +8038,13 @@ export class AgentManager {
 		const limiter = this.limiterOf(ref);
 		const perModel = limiter !== this.limiter ? ref : undefined;
 		this.waiting.set(task.id, { task, limiter, model: perModel, since: Date.now() });
+		this.syncSleepLock();
 		let slot: Slot | undefined;
 		try {
 			slot = await limiter.tryAcquire(task.priority, task.id);
 		} finally {
 			this.waiting.delete(task.id);
+			this.syncSleepLock();
 		}
 		if (!slot) return releaseBg();
 		const lane = `${task.agent}:${task.session}`;
@@ -7987,6 +8059,7 @@ export class AgentManager {
 		task.meta = stored.meta;
 		const ctx: RunContext & { live?: Live } = { task, slot };
 		this.running.set(task.id, ctx);
+		this.syncSleepLock();
 		const started = Date.now();
 		task.started = started;
 		if (task.depth === 0 || (task.kind === "thread" && !task.session.startsWith("_t"))) this.liveTurns.set(task.id, []);
@@ -8002,13 +8075,14 @@ export class AgentManager {
 		try {
 			this.tasks.update(task.id, { status: "running", started, meta: task.meta });
 			if (task.kind !== "subagent" && !task.session.startsWith("_t")) this.adoptBgClaims(`${agent.id}:${task.session}`, task.id);
-			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, trust: task.meta.trust, ...(task.meta.tainted ? { tainted: true } : {}), ...(task.meta.answers !== undefined ? { answers: task.meta.answers } : {}), label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), ...(usedModel ? { model: usedModel } : {}), thinking: usedThinking, prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, designChips: task.meta.designChips, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000), ...(task.meta.ambient ? { silentStart: true } : {}) }, { source, cause: this.causeOf(task) });
+			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, trust: task.meta.trust, ...(task.meta.tainted ? { tainted: true } : {}), ...(task.meta.answers !== undefined ? { answers: task.meta.answers } : {}), label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), ...(usedModel ? { model: usedModel } : {}), thinking: usedThinking, prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, ...(task.meta.requeuedFrom !== undefined ? { requeuedFrom: task.meta.requeuedFrom } : {}), compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, designChips: task.meta.designChips, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000), ...(task.meta.ambient ? { silentStart: true } : {}) }, { source, cause: this.causeOf(task) });
 			this.titles.started(task);
 		} catch (e) {
 			slot.release();
 			releaseBg();
 			this.liveTurns.delete(task.id);
 			this.running.delete(task.id);
+			this.syncSleepLock();
 			return this.finish(task, "failed", "", errText(e), undefined);
 		}
 
@@ -8028,6 +8102,11 @@ export class AgentManager {
 				: this.cfg.limits.backgroundTimeoutSec
 			: agent.taskTimeoutSec;
 		const timeoutError = () => (isBg ? `timed out after ${timeoutSec} s` : `timed out after ${timeoutSec} s with no activity`);
+		const unsubWake = this.awake.onWake((e) => {
+			ctx.sleptMs = (ctx.sleptMs ?? 0) + e.sleptMs;
+			ctx.lastWakeAt = e.to;
+			this.log.info(`task #${task.id} ${agent.id}/${task.session}: system woke after ${Math.round(e.sleptMs / 1000)} s asleep`);
+		});
 		try {
 			await this.ensureModelsFresh();
 			if (ctx.cancelled) throw new Error("cancelled");
@@ -8093,21 +8172,40 @@ export class AgentManager {
 			/** The addresses of browser_navigate calls that have not ended, by call. */
 			const going = new Map<string, unknown>();
 			const designWrites = new Map<string, { target: { workspace: string; rel: string; exists: boolean }; scope: DesignScope; root: string; args: any; tool: string }>();
+			const canvasWrites = new Map<string, { id: string; rel: string; session: string }>();
+			const memoryPath = path.join(agent.workspace, "MEMORY.md");
+			const trackMemory = live.trust === "owner" && !live.leaf && !live.guestShare && !isA2ASession(live.key);
+			const memoryCalls = new Set<string>();
+			let memoryBefore: string | undefined;
+			const targetsMemory = (toolName: string, args: any): boolean => {
+				if (!trackMemory) return false;
+				const base = toolName.replace(/^mcp_pine_/, "");
+				if ((base === "write" || base === "edit") && typeof args?.path === "string") {
+					const baseDir = live!.folder ?? agent.workspace;
+					const given = tilde(args.path);
+					const resolved = realish(path.isAbsolute(given) ? given : path.resolve(baseDir, given));
+					return resolved === realish(memoryPath);
+				}
+				if (base === "bash" && typeof args?.command === "string") {
+					return /\bMEMORY\.md\b/i.test(args.command);
+				}
+				return false;
+			};
 			/**
 			 * Semantic progress watchdog for HTTP model streams: undici's bodyTimeout resets on raw
 			 * TCP bytes (including SSE `ping` and `: keepalive` comments that pi-ai discards), so a
 			 * stalled upstream proxy can otherwise hold a turn open until taskTimeoutSec.
 			 */
-			let streamTimer: NodeJS.Timeout | undefined;
+			let streamTimer: (() => void) | undefined;
 			let gotDelta = false;
 			const clearStreamWatch = () => {
-				clearTimeout(streamTimer);
+				streamTimer?.();
 				streamTimer = undefined;
 			};
 			const armStreamWatch = (ms: number, phase: "headers" | "stream") => {
 				clearStreamWatch();
 				if (this.isAcp(live!) || !(ms > 0)) return;
-				streamTimer = setTimeout(() => {
+				streamTimer = this.awake.setTimeout(() => {
 					streamTimer = undefined;
 					if (ctx.cancelled || ctx.timedOut || ctx.interrupted) return;
 					const sec = +(ms / 1000).toFixed(2);
@@ -8116,19 +8214,18 @@ export class AgentManager {
 						: `model stream stalled (no progress for ${sec} s)`;
 					ctx.slot.cancel();
 					void live!.session.abort().catch(() => {});
-				}, ms);
-				streamTimer.unref();
+				}, ms, true);
 			};
-			let taskTimer: NodeJS.Timeout | undefined;
+			let taskTimer: (() => void) | undefined;
 			let taskTimerPaused = false;
 			const clearTaskTimer = () => {
-				clearTimeout(taskTimer);
+				taskTimer?.();
 				taskTimer = undefined;
 			};
 			const armTaskTimer = () => {
 				clearTaskTimer();
 				if (!(timeoutSec > 0) || taskTimerPaused || ctx.cancelled || ctx.timedOut) return;
-				taskTimer = setTimeout(() => {
+				taskTimer = this.awake.setTimeout(() => {
 					taskTimer = undefined;
 					if (ctx.cancelled || ctx.timedOut) return;
 					ctx.timedOut = true;
@@ -8203,7 +8300,7 @@ export class AgentManager {
 				} else if (e.type === "message_end" && e.message?.role === "user") {
 					// The work has read a message that was steered into it.
 					const read = (Array.isArray(e.message.content) ? e.message.content : [{ type: "text", text: e.message.content }]).filter((c: any) => c.type === "text").map((c: any) => String(c.text)).join("");
-					const waiting = live!.steering.find((x) => !x.read && x.said === read);
+					const waiting = live!.steering.find((x) => !x.read && steeredMessageMatches(x.said, read, Boolean(x.images?.length)));
 					if (waiting) {
 						const before = replyBeforeSteer;
 						replyBeforeSteer = undefined;
@@ -8286,6 +8383,15 @@ export class AgentManager {
 							const agentTarget = resolveDesignFileTarget(agentRoot, e.args.path, baseDir);
 							if (agentTarget) designWrites.set(String(e.toolCallId), { target: agentTarget, scope: "agent", root: agentRoot, args: e.args, tool: e.toolName });
 						}
+						const sessCanvasRoot = sessionCanvasesDir(agent, permSess);
+						const canvasTarget = resolveCanvasFileTarget(sessCanvasRoot, e.args.path, baseDir);
+						if (canvasTarget) {
+							canvasWrites.set(String(e.toolCallId), { id: canvasTarget.id, rel: canvasTarget.rel, session: permSess });
+						}
+					}
+					if (targetsMemory(String(e.toolName), e.args)) {
+						if (memoryBefore === undefined) memoryBefore = ownText(this.readInstructionFile(agent, undefined, memoryPath) ?? "");
+						memoryCalls.add(String(e.toolCallId));
 					}
 					// A question is said when it was asked, not when the model began the call (which may never run: its
 					// arguments cut off, or refused): its start goes out with its end, below, carrying what was asked.
@@ -8306,6 +8412,17 @@ export class AgentManager {
 					// An address it opened is offered to the owner again where the browser has no page (GET /agents/<id>/browser).
 					if (shown === "browser_navigate" && going.has(String(e.toolCallId))) this.visit(live!.perm, going.get(String(e.toolCallId)));
 					going.delete(String(e.toolCallId));
+					const pendingCanvas = canvasWrites.get(String(e.toolCallId));
+					canvasWrites.delete(String(e.toolCallId));
+					if (pendingCanvas && !e.isError) {
+						try {
+							this.canvas.syncFromDisk(agent.id, pendingCanvas.session, pendingCanvas.id, {
+								actor: this.canvasActorForAgent(agent.id),
+								source: `agent:${agent.id}`,
+								open: true,
+							});
+						} catch {}
+					}
 					const pendingDesign = designWrites.get(String(e.toolCallId));
 					designWrites.delete(String(e.toolCallId));
 					if (pendingDesign && !e.isError) {
@@ -8342,6 +8459,17 @@ export class AgentManager {
 								...(isShared && ws && ws.frames.length > 1 ? { detail: `${ws.frames.length} frames` } : {}),
 								at: Date.now(),
 							});
+						} catch {
+							// Best-effort UI enrichment; never fail tool handling.
+						}
+					}
+					const wasMemoryCall = memoryCalls.delete(String(e.toolCallId));
+					if (wasMemoryCall && !e.isError && memoryBefore !== undefined) {
+						try {
+							const after = ownText(this.readInstructionFile(agent, undefined, memoryPath) ?? "");
+							const update = buildMemoryUpdate(memoryBefore, after);
+							task.meta.memoryUpdate = update;
+							this.publishLive(task, `agent/${agent.id}/memory_update`, { ...ids, memoryUpdate: update ?? null }, live_);
 						} catch {
 							// Best-effort UI enrichment; never fail tool handling.
 						}
@@ -8513,6 +8641,7 @@ export class AgentManager {
 			status = ctx.cancelled ? "cancelled" : "failed";
 			error = ctx.cancelled ? "cancelled" : ctx.timedOut ? timeoutError() : (streamStalled ?? errText(e));
 		} finally {
+			unsubWake();
 			slot.release();
 			releaseBg();
 			stats.ms = Date.now() - started;
@@ -8563,10 +8692,21 @@ export class AgentManager {
 							dropped: skipped,
 							images: imgs.length ? imgs.slice(-4) : undefined,
 							tainted: g.items.find((x) => x.tainted)?.tainted,
+							superseded: g.items.map((x) => x.id),
 						};
 					}
 					for (const s of pending) {
 						try {
+							const orig = s.superseded ? undefined : this.tasks.get(s.id);
+							const preservedMeta = orig
+								? {
+										attachments: orig.meta.attachments,
+										quotes: orig.meta.quotes,
+										references: orig.meta.references,
+										designChips: orig.meta.designChips,
+										body: orig.meta.body,
+									}
+								: undefined;
 							const requeued = this.submit({
 								agent: agent.id,
 								session: parsed.session,
@@ -8581,10 +8721,19 @@ export class AgentManager {
 								event: s.event,
 								priority: isBgEvent(s.kind, s.reply, s.answers) ? 0 : 10,
 								requeued: true,
+								requeuedFrom: s.id,
+								via: s.via,
+								preservedMeta,
 								...(s.dropped !== undefined ? { coalesced: { items: [s.text], dropped: s.dropped } } : {}),
 								answers: s.answers,
 							});
 							if (s.answers !== undefined && requeued.id) this.tasks.repointQuestionAnswer(s.id, requeued.id);
+							// Remove superseded unread steered placeholder row(s) so history and UIs do not double the message.
+							const superseded = (s.superseded ?? [s.id]).filter((id) => !this.tasks.get(id)?.meta.before);
+							if (superseded.length) {
+								this.tasks.take(superseded);
+								for (const id of superseded) this.taints.delete(id);
+							}
 						} catch (requeueErr) {
 							// Never let a queue-full / shutdown error during requeue abort cleanup and wedge live.current.
 							this.log.warn(`could not requeue steered message #${s.id} for ${agent.id}:${parsed.session}`, errText(requeueErr));
@@ -8599,8 +8748,9 @@ export class AgentManager {
 				else this.armIdle(live);
 			}
 		}
+		const slept = Boolean(ctx.sleptMs);
 		if (status === "done") this.recordBgOutcome(agent.id, true);
-		else if (isBg && status === "failed" && !ctx.cancelled) this.recordBgOutcome(agent.id, false, error);
+		else if (isBg && status === "failed" && !ctx.cancelled && !slept) this.recordBgOutcome(agent.id, false, error);
 		// What the task left in its conversation's folder, for the owner's undo. A sub-agent's work is recorded when the task above it ends.
 		const top = task.meta.root ?? task.id;
 		try {
@@ -8612,11 +8762,53 @@ export class AgentManager {
 			// stopped (a restart, the owner's stop) or set aside, and a list nobody keeps would stand "in work" for good.
 			if (status === "done" && live && stepsBefore !== undefined && JSON.stringify(this.todos(live.perm)) === stepsBefore) this.dropSteps(live, task);
 			this.finish(task, status, text, error, stats);
+			// If OS sleep interrupted a scheduled task before any tools ran (e.g. DarkWake on battery),
+			// retry it once after a brief settle window so Wi-Fi/DNS can reconnect.
+			if (!this.stopping && slept && status === "failed" && !ctx.cancelled && isScheduledTask(task) && stats.tools.length === 0 && !task.meta.sleepRetried) {
+				const settleMs = ctx.lastWakeAt !== undefined ? Math.max(0, 5_000 - (Date.now() - ctx.lastWakeAt)) : 0;
+				this.log.info(`task #${task.id} ${agent.id}/${task.session} failed after system sleep (${error}); retrying scheduled task once${settleMs ? ` in ${Math.ceil(settleMs / 1000)} s` : ""}`);
+				const retry = () => {
+					if (this.stopping) return;
+					const parsed = parseSessionKey(task.session);
+					try {
+						this.submit({
+							agent: agent.id,
+							session: task.session.startsWith("_t") ? "new" : parsed.session,
+							level: parsed.level ?? task.meta.level,
+							prompt: task.prompt,
+							trust: task.meta.trust,
+							kind: task.kind,
+							label: task.meta.label,
+							images: task.meta.images,
+							tainted: task.meta.tainted,
+							reply: task.reply,
+							priority: task.priority,
+							whenBusy: "steer",
+							requeued: true,
+							sleepRetried: true,
+						});
+					} catch (retryErr) {
+						this.log.warn(`could not retry scheduled task #${task.id} for ${agent.id}/${task.session} after sleep`, errText(retryErr));
+					}
+				};
+				if (settleMs > 0) {
+					const timer = setTimeout(() => {
+						this.sleepRetries.delete(timer);
+						retry();
+						this.syncSleepLock();
+					}, settleMs);
+					timer.unref();
+					this.sleepRetries.add(timer);
+				} else {
+					retry();
+				}
+			}
 			// The run may have written a skill file, or put one right.
 			this.lookAtSkills();
 		} finally {
 			this.running.delete(task.id);
 			this.contextImages.delete(task.id);
+			this.syncSleepLock();
 		}
 	}
 
@@ -8917,7 +9109,7 @@ export class AgentManager {
 		}
 		this.log.info(`task #${task.id} ${task.agent}/${task.session} ${status}${error ? `: ${error}` : ""}${stats ? ` (${stats.ms} ms, ${stats.turns} turns, ${stats.tools.length} tool calls, ${stats.input} tokens read${stats.cached ? ` + ${stats.cached} from cache` : ""}${speedText(speedOf(stats.timing)) ? `, ${speedText(speedOf(stats.timing))}` : ""})` : ""}`);
 		this.liveTurns.delete(task.id);
-		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}), ...(task.meta.designTouches?.length ? { designTouches: task.meta.designTouches } : {}) }, { source, cause, hop: true });
+		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}), ...(task.meta.designTouches?.length ? { designTouches: task.meta.designTouches } : {}), ...(task.meta.memoryUpdate ? { memoryUpdate: task.meta.memoryUpdate } : {}) }, { source, cause, hop: true });
 		if (task.depth > 0) this.recordLive(task, ev);
 		if (task.reply && status !== "cancelled" && !(status === "done" && silent(text))) {
 			const body = status === "done" ? text || "(no answer)" : `${task.agent} could not finish: ${error ?? status}`;
@@ -9597,12 +9789,25 @@ export class AgentManager {
 		return out;
 	}
 
-	/** Bounded, redacted excerpt of recent shared-room messages passed as untrusted context to sandboxed room replies (tail-preserved so newest turns are never dropped). */
+	/** Bounded, redacted excerpt of recent shared-room messages (plus active Canvas state) passed as untrusted context to sandboxed room replies (tail-preserved so newest turns are never dropped). */
 	roomContextForGuest(agentId: string, session: string): string {
 		const raw = this.recentTranscriptForInvited(agentId, session, 0);
-		if (!raw) return "";
-		const redacted = this.bus.redact ? this.bus.redact(raw) : raw;
-		return tailText(redacted, 4000);
+		const cState = this.canvas.sessionState(agentId, session);
+		let canvasSummary = "";
+		if (cState.items.length) {
+			const activeId = cState.activeId ?? cState.items[0]?.id;
+			const doc = activeId ? this.canvas.get(agentId, session, activeId) : undefined;
+			const listLine = cState.items.map((i) => `${i.id} ("${i.title}", v${i.version}, rev ${i.rev}${i.id === activeId ? ", active" : ""})`).join("; ");
+			const statePreview = doc ? truncate(JSON.stringify(doc.state), 1100) : "";
+			canvasSummary = `[Active Canvas playground: ${listLine}${statePreview ? `\nActive "${doc!.id}" state: ${statePreview}` : ""}]`;
+		}
+		if (!raw && !canvasSummary) return "";
+		const redactedTranscript = raw ? (this.bus.redact ? this.bus.redact(raw) : raw) : "";
+		const redactedCanvas = canvasSummary ? (this.bus.redact ? this.bus.redact(canvasSummary) : canvasSummary) : "";
+		if (!redactedCanvas) return tailText(redactedTranscript, 4000);
+		const budget = Math.max(800, 4000 - redactedCanvas.length - 2);
+		const clippedTranscript = redactedTranscript ? tailText(redactedTranscript, budget) : "";
+		return clippedTranscript ? `${clippedTranscript}\n\n${redactedCanvas}` : redactedCanvas;
 	}
 
 	/** Collect up to `maxImages` recent safe raster image refs from `extraRefs` + the last 6 turns of `(agentId, session)` (oldest to newest). */
@@ -9948,6 +10153,7 @@ export class AgentManager {
 							trust: "owner",
 							...(roomLevel ? { level: roomLevel } : {}),
 							priority: 10,
+							canvasTarget: { agent, session: sessionKey(session) },
 							...(ctxImages.length ? { contextImages: ctxImages } : {}),
 							label: truncate(`Room ${roomTitle}: ${cleanText}`, 80),
 						});
@@ -10207,6 +10413,7 @@ export class AgentManager {
 			level: "safe",
 			priority: opts.ambient ? 5 : 10,
 			ambient: opts.ambient,
+			canvasTarget: { kind: "remote", shareId: opts.shareId },
 			...(opts.images?.length ? { contextImages: opts.images } : {}),
 			label: truncate(`Room ${opts.hostName}: ${opts.text}`, 80),
 		});
@@ -10662,6 +10869,7 @@ export class AgentManager {
 				trust: "owner",
 				level: roomLevel,
 				priority: 10,
+				canvasTarget: { agent: hostAgent.id, session: sessionKey(session) },
 				...(ctxImages.length ? { contextImages: ctxImages } : {}),
 				label: truncate(`@${targetCfg.id} in ${hostAgent.id}: ${opts.prompt}`, 80),
 			});
@@ -11078,11 +11286,15 @@ export class AgentManager {
 				if (!roots.secrets.includes(r)) roots.secrets.push(r);
 			}
 		}
-		// Session-scoped designs live under `conversations/<session>/designs/` and are writable only by that conversation.
+		// Session-scoped designs and canvases live under `conversations/<session>/` and are writable only by that conversation.
 		if (trust === "owner") {
-			const sessDesigns = realish(sessionDesignsDir(agent, this.permSession(task)));
-			for (const list of [roots.ownedWrite, roots.write, roots.ownedRead, roots.read]) {
-				if (!list.includes(sessDesigns)) list.push(sessDesigns);
+			const permSess = this.permSession(task);
+			const sessDesigns = realish(sessionDesignsDir(agent, permSess));
+			const sessCanvases = realish(sessionCanvasesDir(agent, permSess));
+			for (const dir of [sessDesigns, sessCanvases]) {
+				for (const list of [roots.ownedWrite, roots.write, roots.ownedRead, roots.read]) {
+					if (!list.includes(dir)) list.push(dir);
+				}
 			}
 		}
 		// Extensions installed into pine's home (src/extensions.ts), and the skills their packages bring.
@@ -11741,6 +11953,13 @@ export class AgentManager {
 		return agentDesignsDir(agent);
 	}
 
+	/** Returns the session-scoped canvases folder holding `<canvas-id>/` directories for a conversation. */
+	canvasesDir(agentId: string, session: string): string | undefined {
+		const agent = this.cfg.agents[agentId];
+		if (!agent || !session) return undefined;
+		return sessionCanvasesDir(agent, sessionKey(session));
+	}
+
 	/** Records a Design file/zone/export touched during an active task and publishes a live update. */
 	recordDesignTouch(task: Task | undefined, touch: DesignTouch): void {
 		if (!task || task.meta.trust !== "owner") return;
@@ -11748,6 +11967,36 @@ export class AgentManager {
 		task.meta.designTouches = next;
 		const ids = { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth };
 		this.publishLive(task, `agent/${task.agent}/design_touch`, { ...ids, touches: next }, { persist: false, source: `agent:${task.agent}` });
+	}
+
+	/** Owner-only inline edit, undo, or restore of a turn's recorded `MEMORY.md` update. */
+	mutateMemoryUpdate(agentId: string, taskId: number, op: { action: "edit" | "revert" | "restore"; text?: string }): { memoryUpdate: NonNullable<Task["meta"]["memoryUpdate"]> } {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) throw new Refusal(404, `unknown agent "${agentId}"`);
+		const task = this.tasks.get(taskId);
+		if (!task || task.agent !== agentId) throw new Refusal(404, `task #${taskId} was not found for agent "${agentId}"`);
+		const currentUpdate = task.meta.memoryUpdate;
+		if (!currentUpdate) throw new Refusal(404, `task #${taskId} has no recorded memory update`);
+
+		const memoryPath = path.join(agent.workspace, "MEMORY.md");
+		const currentText = ownText(this.readInstructionFile(agent, undefined, memoryPath) ?? "");
+		const res =
+			op.action === "edit"
+				? applyMemoryEdit(currentText, currentUpdate, op.text ?? "")
+				: op.action === "revert"
+					? revertMemoryUpdate(currentText, currentUpdate)
+					: restoreMemoryUpdate(currentText, currentUpdate);
+		if (!res.ok) throw new Refusal(409, res.error);
+
+		// Replace atomically without following symlinks (same pattern as applyAgentChange).
+		fs.rmSync(memoryPath, { force: true });
+		fs.writeFileSync(memoryPath, res.nextText, { mode: 0o600, flag: "wx" });
+
+		const nextMeta = { ...task.meta, memoryUpdate: res.nextUpdate };
+		this.tasks.update(task.id, { meta: nextMeta });
+		const ids = { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth };
+		this.bus.publish(`agent/${agent.id}/memory_update`, { ...ids, memoryUpdate: res.nextUpdate }, { persist: false, source: "pine" });
+		return { memoryUpdate: res.nextUpdate };
 	}
 
 	/** Updates a conversation's Design pane state and notifies UIs on `pine/design`. */
@@ -11759,7 +12008,141 @@ export class AgentManager {
 		const next = sanitizeDesignState(patch, cur);
 		this.kv.set(`design:${perm}`, next);
 		this.bus.publish("pine/design", { agent: agentId, session: key, source, state: next }, { persist: false, source: source === "agent" ? `agent:${agentId}` : "pine" });
+		this.shares?.notifyDesignChanged(agentId, key);
 		return next;
+	}
+
+	/** Read-only Design snapshot projected to shared-room guests for a conversation. */
+	sharedDesignSnapshot(agentId: string, session: string): SharedDesignSnapshot | undefined {
+		const state = this.designOf(agentId, session);
+		if (!state.workspace) return undefined;
+		const scope: DesignScope = state.scope === "session" ? "session" : "agent";
+		const root = this.designsDir(agentId, session, scope);
+		if (!root) return undefined;
+		const ws = readDesignWorkspace(root, state.workspace);
+		if (!ws || !ws.frames.length) return undefined;
+		const frames: SharedDesignFrame[] = [];
+		let totalBytes = 0;
+		const MAX_TOTAL_BYTES = 12 * 1024 * 1024;
+		for (const f of ws.frames.slice(0, 12)) {
+			if (f.kind === "html") {
+				const bundled = bundleWorkspaceFrame(root, ws.slug, f.file);
+				if (!bundled) continue;
+				const frameBytes = Buffer.byteLength(bundled.html, "utf8");
+				if (totalBytes + frameBytes > MAX_TOTAL_BYTES) continue;
+				totalBytes += frameBytes;
+				frames.push({
+					file: f.file,
+					kind: "html",
+					...(f.label ? { label: f.label } : {}),
+					x: f.x,
+					y: f.y,
+					width: f.width,
+					height: f.height,
+					html: bundled.html,
+					assets: bundled.assets,
+				});
+			} else {
+				const asset = readWorkspaceAsset(root, ws.slug, f.file);
+				if (!asset || totalBytes + asset.bytes.length > MAX_TOTAL_BYTES) continue;
+				totalBytes += asset.bytes.length;
+				frames.push({
+					file: f.file,
+					kind: "image",
+					...(f.label ? { label: f.label } : {}),
+					x: f.x,
+					y: f.y,
+					width: f.width,
+					height: f.height,
+					imageDataUrl: `data:${asset.mime};base64,${asset.bytes.toString("base64")}`,
+				});
+			}
+		}
+		if (!frames.length) return undefined;
+		return {
+			workspace: ws.slug,
+			name: ws.name,
+			scope,
+			...(state.activeFile ? { activeFile: state.activeFile } : {}),
+			frames,
+			updatedAt: Date.now(),
+		};
+	}
+
+	/** Resolve which conversation's Canvas (local or remote shared room) an agent turn operates on. */
+	canvasTargetOf(agentId: string, session: string, task?: Task): { kind: "local"; agent: string; session: string } | { kind: "remote"; shareId: string } {
+		const mapped = task?.meta?.canvasTarget;
+		if (mapped) {
+			if (mapped.kind === "remote") {
+				if (mapped.shareId && this.remoteShares?.hasShare(mapped.shareId)) {
+					return { kind: "remote", shareId: mapped.shareId };
+				}
+			} else if (mapped.agent && mapped.session && this.cfg.agents[mapped.agent]) {
+				return { kind: "local", agent: mapped.agent, session: sessionKey(mapped.session) };
+			}
+		}
+		// Strip level/trust suffixes (`~safe`, `~manual`, `~u`) before matching `room-<shareId>` so
+		// safe-capped guest room sessions (`room-live-<id>~safe`) still target the host room's Canvas.
+		const base = session.replace(/~[^~]+$/, "");
+		const clean = sessionKey(base);
+		if (clean.startsWith("room-live-") || clean.startsWith("room-")) {
+			const shareId = clean.slice("room-".length);
+			if (shareId && this.remoteShares?.hasShare(shareId)) {
+				return { kind: "remote", shareId };
+			}
+		}
+		return { kind: "local", agent: agentId, session: clean };
+	}
+
+	/** Submit a structured interaction sent from a Canvas (`window.pine.send(...)`) into the conversation. */
+	sendCanvasMessage(
+		agentId: string,
+		session: string,
+		opts: {
+			canvasId: string;
+			text?: string;
+			data?: unknown;
+			target?: string;
+			actor?: CanvasActor;
+		},
+	): { taskId: number } {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		const key = sessionKey(session);
+		const doc = this.canvas.get(agentId, key, opts.canvasId);
+		if (!doc) throw new Error(`no such canvas "${opts.canvasId}"`);
+		const rawText = typeof opts.text === "string" ? opts.text.trim() : "";
+		const dataStr = opts.data !== undefined ? JSON.stringify(opts.data) : "";
+		if (Buffer.byteLength(rawText, "utf8") + Buffer.byteLength(dataStr, "utf8") > MAX_CANVAS_SEND_BYTES) {
+			throw new Error(`canvas send payload exceeds ${MAX_CANVAS_SEND_BYTES} byte limit`);
+		}
+		if (!rawText && !dataStr) throw new Error("canvas send requires text or data");
+		const targetPrefix = typeof opts.target === "string" && opts.target.trim() ? `${opts.target.trim().startsWith("@") ? opts.target.trim() : `@${opts.target.trim()}`} ` : "";
+		const shown = rawText
+			? `${targetPrefix}[Canvas: ${doc.title}] ${rawText}`
+			: `${targetPrefix}[Canvas: ${doc.title}] ${truncate(dataStr, 240)}`;
+		const prompt = `${targetPrefix}<canvas-send id="${doc.id}" title="${doc.title}" version="${doc.version}" rev="${doc.rev}">\n${rawText ? `${rawText}\n` : ""}${dataStr ? `data: ${dataStr}\n` : ""}</canvas-send>`;
+		const task = this.submit({
+			agent: agentId,
+			session: key,
+			prompt,
+			shown,
+			kind: "prompt",
+			trust: "owner",
+			via: "app",
+			whenBusy: "steer",
+		});
+		return { taskId: task.id };
+	}
+
+	/** Actor descriptor for an agent operating on a Canvas. */
+	canvasActorForAgent(agentId: string): CanvasActor {
+		const a = this.cfg.agents[agentId];
+		return {
+			id: `agent:${agentId}`,
+			name: agentId,
+			kind: "agent",
+			color: actorColorFor(`agent:${agentId}`, a?.color),
+		};
 	}
 
 	/** Opens an existing file inside the conversation's folder (or workspace) in the owner's side-panel file viewer via `pine/file`. */
@@ -13184,7 +13567,7 @@ export class AgentManager {
 				lines.push(
 					`Browser (tool "${browserToolName}"): Pine in Chrome is CONNECTED (${ownerBrowser}; opens a "pine" tab group inside their real browser where all their logins, cookies, and auth are already present). Currently active: ${activeInChrome ? `Pine in Chrome (${realBrowser})` : "Pine's built-in Playwright browser (isolated, no personal logins)"}.\n` +
 						`Pick the right browser BEFORE calling "${browserToolName}" with tool "browser_navigate":\n` +
-						`- Remote/public website (any URL not on localhost/127.0.0.1/local network — including normal browsing, reading pages, shopping, portals, or sites needing login/auth): ${activeInChrome ? `already in Pine in Chrome — call "${browserToolName}" with tool "browser_navigate" directly (no need to call browser_to_chrome).` : `ALWAYS call "${browserToolName}" with tool "browser_to_chrome" first, before browser_navigate.`}\n` +
+						`- Remote/public website (any URL not on localhost/127.0.0.1/local network — including normal browsing, reading pages, shopping, portals, or sites needing login/auth): ${activeInChrome ? `already in Pine in Chrome — call "${browserToolName}" with tool "browser_navigate" directly (or "browser_tabs" with action "new" and newWindow: true if your owner asks for a separate browser window).` : `ALWAYS call "${browserToolName}" with tool "browser_to_chrome" first (pass newWindow: true only if your owner asks for a separate browser window), before browser_navigate.`}\n` +
 						`- Local/dev target (localhost, 127.0.0.1, local dev servers, app debugging, local MCP or preview services): ${activeInChrome ? `ALWAYS call "${browserToolName}" with tool "browser_to_pine" first, before browser_navigate.` : `already in Pine's built-in Playwright browser — call "${browserToolName}" with tool "browser_navigate" directly.`}\n` +
 						(activeInChrome && this.cfg.defaults.closeBrowserTabs ? "When your task in these tabs is done, close the ones you opened: browser_close closes them all, browser_tabs with action close closes one. Leave open only a page your owner asked to see or has to finish (a form, a payment, a sign-in), and tell them it is there. Never navigate away from a page your owner put into the group for something else: open a new tab.\n" : "") +
 						`Never use computer tools to drive ${realBrowser} for web tasks.`,
@@ -13204,6 +13587,26 @@ export class AgentManager {
 		const designWsDir = designState?.workspace ? resolveWorkspaceDir(designRoot, designState.workspace) : undefined;
 		const designNote = designState ? formatDesignNote(designState, designWsDir) : undefined;
 		if (designNote) lines.push(designNote);
+		if (live.trust === "owner") {
+			const cTarget = this.canvasTargetOf(agent.id, designPermSess, live.current?.task);
+			if (cTarget.kind === "local") {
+				const cState = this.canvas.sessionState(cTarget.agent, cTarget.session);
+				const activeDoc = cState.activeId ? this.canvas.get(cTarget.agent, cTarget.session, cState.activeId) : undefined;
+				const viewers = cState.activeId ? this.canvas.listCursors(cTarget.agent, cTarget.session, { surface: "canvas", targetId: cState.activeId }).length : 0;
+				const canvasNote = formatCanvasNote(cState, {
+					activeErrors: activeDoc?.errors,
+					activeViewers: viewers,
+					canvasesDir: this.canvasesDir(cTarget.agent, cTarget.session),
+				});
+				if (canvasNote) lines.push(canvasNote);
+			} else if (cTarget.kind === "remote") {
+				const cState = this.remoteShares?.get(cTarget.shareId)?.snapshot?.canvas;
+				if (cState) {
+					const canvasNote = formatCanvasNote(cState);
+					if (canvasNote) lines.push(canvasNote);
+				}
+			}
+		}
 		// Where the owner reads the answer decides what a code block is there: in the Pine app a shell block runs with a press.
 		if (via === "app") lines.push("Your owner is in the Pine app. To suggest a command for them to run, write a code block marked bash: the app shows a Run button in their terminal in this folder; do not run it yourself or write a helper script. Pine reports the result (and once at ~10s if still running). For a series of commands one after another, give only the next one with a one-line note.");
 		if (live.folder) lines.push(`Your owner opened the folder ${live.folder} for this conversation. Your shell and file tools start there, and you may read and change what is in it without asking. Your own workspace (${agent.workspace}) is still yours.`);

@@ -6,13 +6,15 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { ServiceState } from "../../desktop/src/bridge.ts";
 import { readPairLink } from "../../desktop/src/machines.ts";
-import { appAddress, chooseApp, computerAddress, onIosDevice, type ChoiceView } from "../src/app-choice.ts";
+import { parseLiveShareLink } from "../../src/live-links.ts";
+import { appAddress, chooseApp, chooseShareApp, computerAddress, onIosDevice, shareAppAddress, type ChoiceView } from "../src/app-choice.ts";
 import { pairAddress } from "../../src/access/prefs.ts";
 import { testServiceOf } from "../../desktop/src/machines.ts";
 import { frameBridge } from "../src/frame-bridge.ts";
 import { webBridge, type Store } from "../src/host.ts";
-import { pairedFingerprint, type PairLink } from "../src/pairing.ts";
+import { pairedFingerprint, type PairLink, type ShareLink } from "../src/pairing.ts";
 import { serve } from "../src/serve.ts";
+import { guestShareBridge } from "../src/share-client.ts";
 import { DIGITS, fakeMachine, fakeStream, startDaemon, type Daemon, type Machine } from "./support/fake-ssh.ts";
 import { windows } from "./support/windows.ts";
 
@@ -193,4 +195,45 @@ test("'Open Pine on this computer' opens pine://pair with this deployment's orig
 		// The app pairs there only for a test service, and the official one is none.
 		assert.equal(testServiceOf(read!.service!) === origin, origin !== "https://pine-main.drcmda.workers.dev", origin);
 	}
+});
+
+test("shared chat link offers Open in the Pine app without dialing the host until Continue in this browser is chosen", async () => {
+	const shareLink: ShareLink = { peerId: ID, secret: CODE };
+	for (const origin of ["https://pine.example.workers.dev", "https://pine.example:8443", "http://127.0.0.1:8787"]) {
+		const addr = shareAppAddress(`${origin}/path`, shareLink);
+		assert.deepEqual(parseLiveShareLink(addr), { service: origin, peerId: ID, secret: CODE });
+	}
+
+	const choice = view();
+	const went: string[] = [];
+	const dialed: string[] = [];
+	const bridge = guestShareBridge({
+		store: memoryStore(),
+		peer: (peerId) => async () => {
+			dialed.push(peerId);
+			return fakeStream(`peer:${peerId}`)();
+		},
+		shareLink,
+		chooseShare: (link) => chooseShareApp(link, SERVICE, choice.v, (url) => void went.push(url)),
+		version: "9.9.9",
+		wait: () => new Promise<void>(() => {}),
+	});
+	bridge.ready();
+	await until(() => choice.said.length > 0);
+	assert.deepEqual(choice.said, ["shown"]);
+	assert.deepEqual(dialed, []);
+
+	// Clicking "Open in the Pine app" hands off pine://live#... without connecting the browser.
+	choice.app();
+	await until(() => went.length > 0 && choice.said.length > 1);
+	assert.deepEqual(went, [shareAppAddress(SERVICE, shareLink)]);
+	assert.deepEqual(choice.said, ["shown", "tried"]);
+	assert.deepEqual(dialed, []);
+
+	// Clicking "Continue in this browser" closes the chooser and starts dialing.
+	choice.browser();
+	await until(() => dialed.length > 0);
+	assert.deepEqual(choice.said, ["shown", "tried", "closed"]);
+	assert.deepEqual(dialed, [ID]);
+	bridge.stop();
 });

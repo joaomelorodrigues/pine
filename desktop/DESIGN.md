@@ -248,6 +248,25 @@ non-blocking contextual primer above the composer (`Item` `variant="outline"` `s
 - **Quiet and one-time.** Never block typing or sending, never re-show once dismissed or once the
   capability is already installed/enabled, and never render on platforms that don't support it.
 
+## In-flow over modals
+
+Keep configuration and multi-step work in-flow. Settings forms, detail editors, import/export,
+pairing, and any multi-step or content-rich flow open as a `<Page back>` drill-down
+(`settings-parts:Page`) or an inline `Collapsible` / `Disclosure` — matching chat approvals and
+questionnaires, which stay inline above the composer.
+
+- **Settings and entry points into Settings.** Build every Settings form (including single-field
+  key or folder prompts) as a `<Page back>` sub-page or inline disclosure. Entry points outside
+  Settings (sidebar, `AgentView`) navigate to that Settings sub-page with a back target instead of
+  stacking a form dialog over chat.
+- **Where `Dialog` and `AlertDialog` belong.** Reserve modals for blocking binary confirmations
+  (`ConfirmDialog` / `AlertDialog`, `AccessTurnOnDialog`, incoming pairing) and short global
+  overlays over the active workspace (`Palette`, media `LightboxDialog`, `Keys and commands`,
+  `ShareDialog`, `QuickAskDialog`, `PublishDialog`, `EditFavoriteDialog`, startup notices).
+- **Migrate as you touch.** Existing `SettingsDialog` and `ThingDialog` modals in `Settings.tsx`,
+  `Peers.tsx`, and `DevicePairing.tsx` are legacy. When adding or editing a flow there, convert it
+  to `<Page back>` or an inline disclosure rather than adding or extending a modal.
+
 ## When a request and stock disagree
 
 Stock wins, unless one of the reasons above covers the request. Build the stock version and name
@@ -441,7 +460,7 @@ inspector. The dock has its own drag and sizing logic in `App:TabRow`. The same 
 | Editor Find / Replace | CodeMirror's own controls, not transcript Find. Panel `secondary`, fields and actions `card`, foreground ink, r8, height 28. Close 24, checks 16, labels 12/16. Fields use the ordinary editing size. Match wash and 1px outline. Wrap related fields and actions together. Escape closes Find and returns focus to the document, not the sheet behind it. Read-only text keeps Find, not Replace. |
 | Diff of a file (`C/diff-view`) | Code 14/21 mono, tabs 2 wide, no frame and no git headers. Numbers 12 in one column below @448, else two. 12% wash on a changed line, 30% on its changed words. Unchanged stretches over 3 lines fold to a 28 row. A wrapped line goes on under its own indent. Side by side from 640. |
 | Diff in text and Running (`C/diff-block`, `C/printed`, `CodePanel`) | Panel code 14/21 mono, block r10, body 12. Put the 8 inset on the parent in Diff. Running uses compact Items with Stop 24. Add/remove signs, 14% wash and 2px stripe; hunk 11% info wash. Wrap commands and ports before losing Stop or the exit code. |
-| `Terminal` | Sub-bar, path in mono, Restart 24. Live xterm 14 mono, line factor 1.35, host inset 6. Starting skeleton padding 12, gap 8. Starting, failed, running and ended are distinct. Shorten only the path, never the exit status. Offer the full path on tap or keyboard activation. Keep shell keys and Run behaviour. |
+| `Terminal` | Sub-bar, path in mono, Restart 24. Live xterm 14 mono, line factor 1.35, host inset 10/8 (sharing the 10px edge of `SUB`). Starting skeleton padding 10/8, gap 8. Starting, failed, running and ended are distinct. Shorten only the path, never the exit status. Offer the full path on tap or keyboard activation. Keep shell keys and Run behaviour. |
 
 ## Conversation and reading
 
@@ -497,7 +516,7 @@ inspector. The dock has its own drag and sizing logic in `App:TabRow`. The same 
 | `Section`, `SettingsRows`, `Disclosure` | Group headings and actions sit 8 above the card. Inset rows 14 and separate them with hairlines. Minimum height 44 for fields, 52 for providers and local servers. Align controls across cards: at @448 **field group** use a 192 px column. `ACTION_GRID` splits it into two 92 px buttons with an 8 px gap. `SELECT_ACTION_GRID` pairs a 192 px selector with a 92 px action on one line from @576 **page**, folding into `ACTION_GRID` below. `SECTION_ACTION` holds repeated section header buttons on a shared 160 px column. On narrow screens use half the row for short choices and stack longer controls below their labels. Put explanations beside labels in accessible popovers. Keep warnings and errors visible. |
 | `Settings` | `C/subscription-pill` 18 high, sides 6, gap 4, 11/11 with 6px dot; hit area ≥24. Use `LIST` and `Wrapped` for long options. Paths and saved permission rules wrap clear of the removal column. Keep saved rules at 12/16. Rule action and Rule target use monospace at the [ordinary editing size](#type-space-and-edges): 16/24 below 768, 14/20 from 768. Link errors to their fields. A validation summary must reopen the right tab and focus the first invalid field above Save. |
 | `TrashSection` | Browser 460 high. Split at @672 **Trash**, list 256 wide; otherwise stack with list ≤192 high. Records 12/10, gap 10; locked folder entries 12/8, gap 8, type 12/16. These aren't tree rows. Use the shared file preview, `Failed` Alert and destructive confirmation. |
-| Add, edit, publish and sign-in | Use the same forms from the side bar and Settings. Common width caps 512/576, complex source and route forms 672/768. `PublishDialog` ≤512, payload 96–240. `SettingsDialog` and `DialogFields` reserve at least 96 for the field viewport. Even a list capped at 50, 55 or 65vh has to fit **with** header, validation, actions and margins. Keep Back, Cancel and Save reachable. |
+| Add, edit, publish and sign-in | Follow [In-flow over modals](#in-flow-over-modals): build Settings create, edit, import, export, and pairing flows as `<Page back>` drill-downs or inline `Collapsible` disclosures, shared with sidebar and `AgentView` entry points. For `PublishDialog` (≤512, payload 96–240) and legacy `SettingsDialog` / `DialogFields` not yet migrated (common width caps 512/576, complex source and route forms 672/768), reserve at least 96 for the field viewport so lists capped at 50–65vh still fit **with** header, validation, actions and margins, and keep Back, Cancel and Save reachable. |
 | `Manual` | Chapter ≤768 including sides 24, 40 at @512, top 32, bottom 40. Section gap 32, results 24. Use the shared reading, search and table rules. Show a two-line plain excerpt. Strip emphasis from prose but keep literal bars and double underscores in code. Keep anchors and previous/next chapter controls reachable. |
 | Manual search in `Manual` and `Palette` | Use `hooks/use-manual-search` and the same plain title for display and row lookup. Undo table escapes. A Palette choice replaces any open Manual search and highlights the requested row. While waiting, don't offer stale results or show No matches. If the lookup fails, offer Try again. In Palette, put it after any other matches as a normal command row. Keep those matches usable during retry and scroll back to the first row. |
 
