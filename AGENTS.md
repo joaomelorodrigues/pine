@@ -47,90 +47,30 @@ macOS/Windows helpers build on first use; code naming pine's own module files at
 | `src/boards.ts`, `src/swarm.ts`, `src/catalogue.ts`, `src/slots.ts` | [docs/dev/boards.md](docs/dev/boards.md), [docs/dev/agents.md](docs/dev/agents.md), [docs/dev/invariants.md](docs/dev/invariants.md) (Rules 3, 14) |
 | `src/worktrees.ts`, `src/undo.ts`, `src/snapshots.ts`, `src/programs.ts`, `src/cleanup.ts` | [docs/dev/coding.md](docs/dev/coding.md), [docs/dev/invariants.md](docs/dev/invariants.md) (Rules 11, 12, 17) |
 | `src/tui/` | [docs/dev/tui.md](docs/dev/tui.md), [docs/dev/invariants.md](docs/dev/invariants.md) (Rules 9, 10) |
+| Upgrading `@earendil-works/pi-*` | [docs/dev/pi-behaviours.md](docs/dev/pi-behaviours.md), [docs/dev/stack.md](docs/dev/stack.md) |
 | Tests or CI workflows / releases | [TESTS.md](TESTS.md), [docs/dev/testing.md](docs/dev/testing.md), [docs/dev/releasing.md](docs/dev/releasing.md) |
 
 ## Layout
 
 ```
 src/
-  cli.ts              CLI entry; the only file that calls process.exit
-  pine.ts             startPine(): wires daemon and returns handle with stop()
-  config.ts           loads/validates pine.json, agent.json, .env; all defaults live here
-  store.ts            SQLite: event log (Bus), shared state (State), private Kv, tasks
-  agents.ts           AgentManager: task queue, pi sessions, conversations, coreExtension gate, download, contextNote
-  tools.ts            agent tools: delegate, subagent/workPool, boards, lists, setup, admin, cleanup, manual
-  admin.ts            main-agent admin: checkAgentChange, SETTINGS, checkRoute, eraseAgent, renameAgent
-  agent-admin.ts      create_agent validation and folder creation
-  security.ts         sandbox profiles (sandboxArgv, helperArgv), levelOf, path checks, approvals, redaction, audit
-  sandbox-linux.ts    bubblewrap mounts + post-command Guard
-  sandbox-setup.ts    Linux pine init: bubblewrap, AppArmor rule, browser libs
-  sandbox-fs.ts       read/write/edit/grep/find/ls inside the sandbox (or directly without one)
-  access.ts           out-of-sandbox access detection (reaches, macOS Denials) for owner prompts
-  actions.ts          classify() action classes, Hard Red Lines, protected paths, pineOwn unsandboxed shell net
-  permissions.ts      persistent ordered permission rules (matchPermission, permissionGlob, PersistOffer)
-  sources.ts          event sources & subscriptions (lazy start, subscription -> route)
-  source-types.ts     source type declaration (summary, schema, plan)
-  sources/            built-in source types (SOURCE_TYPES in config.ts) + system helpers (system.swift/.cs/-linux.ts)
-  watching.ts         shared polling/diff/selector/cap helpers for source types
-  mime.ts             e-mail parser for mail and smtp sources
-  router.ts           event routes: filter, debounce, set / publish / call / agent
-  timers.ts           cron/interval/one-off/start scheduler + periodic cleanup chore
-  boards.ts           shared task/note boards for sub-agents and multi-agent work
-  goals.ts            /goal mode objective, judge and continuation prompts
-  swarm.ts            /swarm lead loop and board-driven checker sub-agent
-  hatch.ts            one-time agent self-introduction (INTRODUCE)
-  handover.ts         copying files between agents (delegate files / give_files)
-  cleanup.ts          age/cap/trash/review sweeps and boxed helper deletions
-  skills.ts           managed skills and workspace skill folders
-  extensions.ts       pi extensions/packages installed under <home>/packages and agents/<id>/packages
-  models.ts           pi model runtime, "$NAME" .env key interpolation, local model server discovery
-  login.ts            pine login (pi auth flows in <home>/auth.json)
-  acp.ts              ACP provider (acp-<id>): sandboxed external agent harnesses + MCP bridge
-  acp-install.ts      ACP registry install/remove/sign-in (OFFERED)
-  mcp-config.ts       MCP server config & pi mcp OAuth login
-  catalogue.ts        tool families, short declarations (withDeclarations), arg easing, find_tools
-  slots.ts            llama.cpp slot booking (SlotBook), idle warming, slot paging
-  limiter.ts          prioritized model concurrency slots
-  http.ts             control API and webhooks
-  owner.ts            owner control-API mutations (reuses tool check/apply logic without prompts)
-  service.ts          ensureDaemon / pine service
-  remote.ts           SSH and WSL (connectWsl) remote daemon tunnel (Node built-ins only)
-  peers.ts            Pine-to-Pine PeerManager: identity, invites, rosters, remote delegate, direct chats
-  peer-protocol.ts    Ed25519 mutual auth, length-prefixed framing, RPC multiplexer, SAS derivation
-  peer-pairing.ts     single-use pine://peer# invites, LAN SAS/refusal throttle, rate limits, matching
-  peer-transport.ts   WebRTC P2P (/meet/), Bonjour LAN (_pine-peer._tcp), and direct SSH stdio transports
-  workspace-view.ts   code pane: sandboxed git, listings, putInto/inFolder owner edits, homeWrite
-  snapshots.ts        git-tree folder snapshots under data/snapshots for undo
-  worktrees.ts        conversation/task git worktrees (.pine/worktrees/<name>)
-  undo.ts             /undo and /redo turn history & pi session rewind
-  programs.ts         daemon-tracked left-running and background shell commands
-  background.ts       background & terminal-Run notice formatting
-  computer.ts         app control session gating (computerSession) and appTarget
-  chrome.ts           owner's Chrome/Brave/Edge native messaging registration & extension copy
-  browser-view.ts     control-API bridge to a conversation's bundled browser door
-  browser-build.ts    checks whether Playwright's browser binary is installed
-  open-link.ts        sandbox-bin/open handler (checked http(s) URLs only)
-  net.ts              SSRF/private-range address guard (publicOnlyAgent, localTarget) and fetchToFile
-  notices.ts          unified startup notices/prompts across all UIs (GET /notices)
-  themes.ts           VS Code color themes in <home>/themes
-  theme-colors.ts     theme -> pine hex color roles (Node-free; shared with Storybook)
-  views.ts            panel views in <home>/views, seeding built-ins & views/AGENTS.md guide
-  view-kit.ts         pine/view runtime/types for sandboxed view frames (Node/DOM-free)
-  canvas.ts           interactive HTML Canvas playground schema, op validation, starter HTML, and `<pine-note>` formatting
-  canvas-store.ts     SQLite-backed per-conversation Canvas store, live cursors/presence, error capture, and `run` RPC
-  manual.ts           BM25 search over docs/SKILL.md and docs/references/ + SYNONYMS
-  env-file.ts         .env secret read/write/remove
-  update.ts           pine update (git or npm)
-  prebuilt.ts         locator for prebuilt helpers shipped in the Pine app
-  csharp.ts           Windows C# 5 helper compiler (csc.exe)
-  tui/                terminal UI client (app, client, run, code-pane, undo, theme, highlight, picture, levels, welcome, voice)
-  types.ts, util.ts   shared types, topics, templates, filters, durations, foldsIn, logger
-  dev/claude-model.ts dev-only OpenAI-compatible server backed by claude -p
-  dev/driver.ts       dev-only stdio MCP server (pine-driver) driving an isolated Pine daemon + preview/Electron UI
-mcp/                  bundled MCP servers (web, browser, commands, computer, lib) + acp-bridge, chrome host, render, computer helpers
+  cli.ts, pine.ts, config.ts, store.ts, service.ts   CLI entry (only process.exit), daemon wiring, config/defaults, SQLite bus/state/kv
+  agents.ts, tools.ts, admin.ts, models.ts, acp*.ts  AgentManager, agent tools, admin mutations, pi/ACP runtimes, catalogue/slots
+  security.ts, actions.ts, permissions.ts, sandbox*  Sandbox profiles (macOS/Linux), action classification, permission rules, net/SSRF guard
+  http.ts, owner.ts, notices.ts, manual.ts           Control API, owner mutations, startup notices, BM25 docs search
+  sources/, sources.ts, router.ts, timers.ts         Event sources & subscriptions, routes, schedules
+  peers.ts, peer-*.ts, shares.ts, remote-shares.ts   P2P Ed25519 peers, WebRTC/LAN/SSH transports, live room shares, A2A & room artifacts
+  agent-bundle.ts, agent-catalog.ts, p2p-catalog.ts  Portable agent bundles and decentralized/ARD catalogs
+  workspace-view.ts, worktrees.ts, undo.ts, cleanup* Code pane, git worktrees, snapshots/undo, tracked programs, disk cleanup
+  boards.ts, goals.ts, swarm.ts, handover.ts         Shared boards, /goal & /swarm loops, sandboxed inter-agent file handover
+  views.ts, view-kit.ts, canvas*.ts, design*.ts      Sandboxed panel views, HTML Canvas playground, Design artboards
+  access/                                            Daemon-hosted Remote Access (web/mobile pairing & encrypted relay host)
+  tui/                                               Terminal UI client and on-device voice helpers
+  dev/                                               Dev-only claude-model server and pine-driver stdio MCP server
+mcp/                  Bundled MCP servers (web, browser, commands, computer, lib) + acp-bridge, chrome host, computer helpers
 extension/            Manifest V3 browser extension for Chrome/Brave/Edge (plain JS, no build)
-sandbox-bin/          sandboxed open/xdg-open shims forwarding http(s) links to pine
-examples/home/        files copied by pine init
+sandbox-bin/          Sandboxed open/xdg-open shims forwarding checked http(s) links to pine
+examples/home/        Files copied by pine init
 test/                 node:test suite; support/harness.ts builds a temp home + daemon
 baseline/             pi SDK behaviour checks and scripted mock model server (baseline/tests/mock.mjs)
 docs/                 SKILL.md + references/ (indexed by manual tool); dev/ (contributors only, unindexed); adr/
@@ -247,30 +187,6 @@ boundaries.**
     `untrusted` runs stay `~u` with rate limits/approvals/sandboxed `handover.ts`; local
     `delegates: ["*"]` never leaks remotely (`test/peers-security.test.ts`).
 
-## pi behaviours pine depends on
-
-Re-check with `npm run baseline` and `npm test` after upgrading pi.
-
-| pi behaviour | Pine mitigation |
-|---|---|
-| SDK sessions trust project by default | `SettingsManager.create(..., { projectTrusted: agent.trustWorkspace })` in `agents.ts` |
-| Silent stream after headers hangs | `installModelTimeouts()` in `pine.ts` |
-| `session.dispose()` leaves MCP servers running | Dispose through `AgentSessionRuntime` |
-| Global `mcp.json` / session dirs in `~/.pi` | `PI_CODING_AGENT_DIR` -> `data/pi`; `registerMcpServer()` per session; explicit `sessionDir` |
-| `bash` has no default timeout & kills on timeout | Gate caps `input.timeout` at `bashTimeoutSec`; `background` runs via `Programs.start` |
-| `session.reload()` restarts MCP servers (drops browser) | Owner turns use `steady()` without reload; outside runs reload on mtime change |
-| `AGENTS.md` / skills discovered in parent dirs / `~` | `agentsFilesOverride` (`instructionFiles()`) and `skillsOverride` restrict locations |
-| `streamSimple` `onPayload` only runs if provider calls it | `src/acp.ts` keys by `sessionId` and calls `onPayload({ tools })` (no `messages`, so `steady`/`slotted` return early while `catalogue.ts` resolves families) |
-| `prompt()` resolves on model error | `execute()` inspects last assistant message |
-| `branch()` moves in memory only | `rewind()` in `undo.ts` appends `pine-undo` on closed session |
-| Session writes via stored `sessionDir`/`sessionFile` | `renameNow` in `agents.ts` updates both (`test/rename-busy.test.ts`) |
-| `SessionManager.continueRecent(cwd, sessionDir)` filters by header `cwd` | `continueSession()` in `agents.ts` opens the newest file with `SessionManager.open(..., cwd)` (`test/worktrees.test.ts`) |
-| `tools: [...]` hides extension tools | Use `excludeTools` for built-ins instead |
-| Provider-specific tool declaration shapes | `withDeclarations()` in `src/catalogue.ts` handles OpenAI/Anthropic/Gemini/Bedrock (`test/catalogue.test.ts`) |
-| Default system prompt describes pi CLI | `systemPromptOverride` supplies `BASE_PROMPT`/`SHORT_PROMPT` |
-| Runtime model list overlay from `pi.dev` | `PI_OFFLINE` in `startPine`; owner adds new models via `add_model` (`test/models.test.ts`) |
-| `defaultModelPerProvider` not exported | `piDefaults()` in `src/models.ts` reads `core/model-resolver.js` with first-model fallback (`test/hatch.test.ts`) |
-
 ## Releases
 
 Work lands on `next` (previews: `<next-version>-next.<N>` under npm tag `next`); `main` is
@@ -287,16 +203,10 @@ released by fast-forwarding only (`git push origin next:main` — never a merge 
 
 ## Tests
 
-**Read [TESTS.md](TESTS.md) before touching any test.** `TESTS.md` is the sole test policy for this
-repo and overrides any global or personal testing/TDD skills. See [docs/dev/testing.md](docs/dev/testing.md)
-for existing harness stand-ins and test-only env vars.
-
-- **Do not write new tests unless explicitly asked by the owner, or required for a new security invariant (Tier 1).** Default to zero new tests and verify changes by running the existing suite (`npm run check`, `npm run test:rules`, `npm test`, `npm run desktop:test`).
-- **Throwaway E2E verification in `.scratch/` (encouraged, never run unprompted, never committed):** instead of committing unsolicited tests, offer `/skill:verify-e2e` (`.agents/skills/verify-e2e/SKILL.md`) before marking a PR ready for review (never before intermediate commits or draft PRs, never behind the owner's back). On unverified draft PRs, keep the PR template's `Not verified end-to-end yet` warning with `<branch>` filled in; `/skill:verify-e2e` replaces it with the summary and deletes the scratch script (keep `.scratch/<feature>/` untouched).
-- **Pure unit tests only when adding tests.** Keep them tiny, deterministic, and synchronous against pure functions asserting observable behaviour (not implementation restatement). **Never write tests that rely on wall-clock time, timers, sleeps, polling loops, concurrent promise races, `fs.watch`, or timing-sensitive async coordination** — inject time/state as arguments instead.
-- **Never write browser, Electron window, Playwright, TUI, desktop page-store, visual, layout, or exact-copy tests.**
-- When editing an existing daemon test, use `harness()` (`test/support/harness.ts`) with port 0, temp folders, and `baseline/tests/mock.mjs` (`<<MOCK {"steps":[...]}>>`, `@@REF:name@@`; never put `>>` inside a directive), and skip OS-specific tests with an explicit reason (`skip: process.platform === "win32" && "..."`), never silently.
-- Every new security invariant needs a focused regression test that fails without the code providing it.
+**Read [TESTS.md](TESTS.md) before touching any test.** It is the sole test policy for this repo and
+overrides any global or personal testing/TDD skills (default-zero new tests, pure unit tests only,
+no browsers/timers, and `/skill:verify-e2e`). See [docs/dev/testing.md](docs/dev/testing.md) for
+harness stand-ins, `baseline/tests/mock.mjs`, and test-only env vars.
 
 ## Style
 

@@ -21,7 +21,7 @@ import type { Cipher } from "../../src/access/host.ts";
 import { ACCESS_FILE, type AccessChange, type AccessPrefs, type AccessState, pairAddress, parseAccessChange, readAccessPrefs } from "../../src/access/prefs.ts";
 import { fileClipboardEntries } from "./clipboard-file.ts";
 import { type Command, install, look, remove, said } from "./command.ts";
-import { callDaemon, cleanDownloadName, DESIGN_CSP, downloadFromDaemon, followEvents, isDownloadPath, mediaFromDaemon, pageCsp, pagePermits, VIEW_CSP } from "./daemon.ts";
+import { callDaemon, cleanDownloadName, DESIGN_CSP, downloadFromDaemon, followEvents, formatMediaRejection, isDownloadPath, mediaFromDaemon, pageCsp, pagePermits, VIEW_CSP } from "./daemon.ts";
 import { NotificationCenter, type NotifyOptions } from "./notifications.ts";
 import { cleanShareFileName, MAX_SHARE_TOTAL_BYTES, type ShareOutcome, validateSharePayload } from "./share.ts";
 import { droppedHosts, notePrefs, readPrefsFile, setAside, writePrefsFile } from "./prefs-file.ts";
@@ -1140,7 +1140,15 @@ async function media(request: Request): Promise<Response> {
 	const url = new URL(request.url);
 	const m = /^window-(.+)$/.exec(url.host);
 	const w = m ? windows.get(m[1]) : focusedWindow();
-	return mediaFromDaemon(w?.service, request.method, url.pathname, url.search, request.headers.get("range") ?? undefined, request.signal);
+	return mediaFromDaemon(
+		w?.service,
+		request.method,
+		url.pathname,
+		url.search,
+		request.headers.get("range") ?? undefined,
+		request.signal,
+		app.isPackaged ? undefined : (info) => console.warn(`[media] ${formatMediaRejection(info)}`),
+	);
 }
 
 // ---- browser access ----------------------------------------------------------------------------

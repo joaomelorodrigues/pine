@@ -1,5 +1,6 @@
 // The control API, typed. Every call goes through the main process, which holds the token.
 import { bridge, MEDIA_BASE } from "./bridge.ts";
+import { agentBasePath, createMediaUrls, peerRoot } from "./lib/media-urls.ts";
 import { MEDIA_THUMB_WIDTHS, mediaSrcSet as buildMediaSrcSet, mediaVariant as buildMediaVariant, type MediaThumbWidth } from "./lib/media-variant.ts";
 import type { ThemeEntry } from "./theme.ts";
 import type { SentQuote } from "../../src/quotes.ts";
@@ -1484,16 +1485,8 @@ export const peerOf = (agent?: string): string | undefined => {
 	return at > 0 && at < agent.length - 1 ? agent.slice(at + 1) : undefined;
 };
 
-/** Control API path prefix for an agent — routes `<agent>@<peer>` through the peer proxy. */
-export const agentBasePath = (agent: string) => {
-	const at = agent.indexOf("@");
-	if (at > 0 && at < agent.length - 1) {
-		return `/peers/proxy/${e(agent.slice(at + 1))}/agents/${e(agent.slice(0, at))}`;
-	}
-	return `/agents/${e(agent)}`;
-};
+export { agentBasePath };
 const a = agentBasePath;
-const peerRoot = (peer?: string) => (peer ? `/peers/proxy/${e(peer)}` : "");
 const s = (session: string) => `?session=${e(session)}`;
 /** As `s`, with the folder chosen for a conversation that is still a draft (`Tab.viewFolder`): pine knows it only from the first message on. */
 const v = (session: string, folder?: string) => `${s(session)}${folder ? `&folder=${e(folder)}` : ""}`;
@@ -2421,32 +2414,7 @@ export interface BrowserState {
 
 export type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState };
 
-export const media = {
-	/** The page of a conversation's browser as a picture; `n` only makes each address a new one. */
-	browser: (agent: string, session: string, n: number) => `${MEDIA_BASE}${a(agent)}/browser/frame?session=${e(session)}&n=${n}`,
-	/** Latest live JPEG frame of the app currently steered by computer-use; `n` busts browser cache. */
-	computer: (agent: string, session: string, n: number) => `${MEDIA_BASE}${a(agent)}/computer/frame?session=${e(session)}&n=${n}`,
-	tool: (id: string, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/media/tool/${e(id)}`,
-	/** An uploaded P2P shared-room media file (`<dataDir>/media/share/<file>`). */
-	share: (file: string, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/media/share/${e(file)}`,
-	task: (task: number, n: number, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/tasks/${task}/images/${n}`,
-	workspace: (agent: string, file: string, session?: string, folder?: string) => `${MEDIA_BASE}${a(agent)}/image?path=${e(file)}${session ? `&session=${e(session)}` : ""}${folder ? `&folder=${e(folder)}` : ""}`,
-	/** A picture, a video or a sound in pine's home, for the Files tab. */
-	home: (file: string) => `${MEDIA_BASE}/home/media?path=${e(file)}`,
-	/** An image frame inside a session's or agent's design workspace. */
-	designAsset: (agent: string, workspace: string, file: string, v?: number, opts?: { session?: string; scope?: DesignScope }) =>
-		`${MEDIA_BASE}${a(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}${v ? `&v=${v}` : ""}`,
-	/** An allowlisted image fetched over P2P from a remote live share. */
-	remoteShare: (id: string, ref: string) => `${MEDIA_BASE}/shares/remote/${e(id)}/media?ref=${e(ref)}`,
-	/** A staged conversation file artifact (`GET /artifacts/:id`). */
-	artifact: (id: string, inline = false) => `${MEDIA_BASE}/artifacts/${e(id)}${inline ? "?inline=1" : ""}`,
-	/** A room file artifact pulled over P2P from a remote live share (`GET /shares/remote/:id/artifacts/:artifactId`). */
-	remoteShareArtifact: (shareId: string, artifactId: string, inline = false) =>
-		`${MEDIA_BASE}/shares/remote/${e(shareId)}/artifacts/${e(artifactId)}${inline ? "?inline=1" : ""}`,
-	/** An A2A file artifact pulled over P2P from a paired peer (`GET /peers/:name/artifacts/:artifactId`). */
-	peerArtifact: (peerName: string, artifactId: string, inline = false) =>
-		`${MEDIA_BASE}/peers/${e(peerName)}/artifacts/${e(artifactId)}${inline ? "?inline=1" : ""}`,
-};
+export const media = createMediaUrls(MEDIA_BASE);
 
 export { MEDIA_THUMB_WIDTHS, type MediaThumbWidth };
 
