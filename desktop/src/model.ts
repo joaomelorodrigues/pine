@@ -947,7 +947,7 @@ const worktreeNote = (made: WorktreeMade) =>
 export type UpdatePhase = { phase: "waiting" | "ready" | "downloading" | "installing" | "link"; version: string; mine: string; url: string; reason?: string; interrupted?: boolean };
 
 /** `loading`: the dialog is open while what it lists is still asked for, and draws skeleton lines. */
-export type Picker = { title: string; loading?: boolean; items: Array<{ value: string; label: string; about?: string; tone?: Tone; /** Not shown: more it is found by in the search (`narrow`). */ words?: string }>; current?: string; done: (value: string | undefined) => void; placeholder?: string; free?: boolean; /** With `free`: the text it starts with, and how much of it is selected (a file's name without its extension). */ initial?: string; selected?: number };
+export type Picker = { title: string; loading?: boolean; items: Array<{ value: string; label: string; about?: string; tone?: Tone; /** Model ref (`provider/model`) to render its brand icon in the row. */ model?: string; /** Not shown: more it is found by in the search (`narrow`). */ words?: string }>; current?: string; done: (value: string | undefined) => void; placeholder?: string; free?: boolean; /** With `free`: the text it starts with, and how much of it is selected (a file's name without its extension). */ initial?: string; selected?: number };
 
 const storedLens = (value: string | null | undefined): Lens => (isLens(value) ? value : DEFAULT_LENS);
 
@@ -7258,8 +7258,8 @@ export class Store extends Model {
 			return;
 		}
 		const items = [
-			...(!among?.length && current && !models.includes(current) ? [{ value: current, label: current, about: "hidden or unavailable" }] : []),
-			...models.map((m) => ({ value: m, label: m })),
+			...(!among?.length && current && !models.includes(current) ? [{ value: current, label: current, model: current, about: "hidden or unavailable" }] : []),
+			...models.map((m) => ({ value: m, label: m, model: m })),
 		];
 		const model = await this.pick({ title, items, current, placeholder: "Search models" });
 		if (!model) return;
@@ -12034,9 +12034,9 @@ export class Store extends Model {
 		if (!models.length && !current) return void (tab.kind === "peer-chat" ? undefined : await this.connectModel());
 		const problem = this.modelProblemOf(tab);
 		const items = [
-			...(tab.model && info.model ? [{ value: "default", label: `${tab.agent}'s default`, about: info.model }] : []),
-			...(current && !models.includes(current) ? [{ value: current, label: current, about: problem ?? "hidden or unavailable" }] : []),
-			...models.map((m) => ({ value: m, label: m, about: m === info.model ? `${tab.agent}'s default` : undefined })),
+			...(tab.model && info.model ? [{ value: "default", label: `${tab.agent}'s default`, about: info.model, model: info.model }] : []),
+			...(current && !models.includes(current) ? [{ value: current, label: current, model: current, about: problem ?? "hidden or unavailable" }] : []),
+			...models.map((m) => ({ value: m, label: m, model: m, about: m === info.model ? `${tab.agent}'s default` : undefined })),
 		];
 		const model = await this.pick({ title: `Model for ${tab.agent} · ${tab.session}`, items, current, placeholder: "Search models" });
 		if (!model) return;
