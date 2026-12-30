@@ -1086,6 +1086,7 @@ function AgentPage({ id, back }: { id: string; /** Back to the list of agents, w
 		const page = store.active;
 		if (!(await store.removeAgent(id))) return;
 		if (back) back();
+		else if (store.agentSettingsOpen) store.closeAgentSettings();
 		else if (page?.kind === "settings") store.closeTab(page);
 	};
 	const addFolder = async (kind: "read" | "write") => {
@@ -6154,6 +6155,40 @@ function SettingsSearch({ field, query, setQuery, keys, narrow }: { field: React
 				</InputGroupAddon>
 			) : null}
 		</InputGroup>
+	);
+}
+
+/** The agent's own page, for the drawer that opens it beside the conversation. */
+export function AgentSettingsPage({ id }: { id: string }) {
+	const root = useRef<HTMLDivElement>(null);
+	// The drawer opens from no width: the tab strip can keep the end it scrolled to while it was narrow.
+	useLayoutEffect(() => {
+		const host = root.current;
+		if (!host) return;
+		const reveal = () => {
+			const list = host.querySelector<HTMLElement>("[role=tablist]");
+			const selected = list?.querySelector<HTMLElement>('[role=tab][aria-selected="true"]');
+			if (!list || !selected) return;
+			const box = list.getBoundingClientRect();
+			const tab = selected.getBoundingClientRect();
+			if (tab.left < box.left) list.scrollLeft -= Math.ceil(box.left - tab.left);
+			else if (tab.right > box.right) list.scrollLeft += Math.ceil(tab.right - box.right);
+		};
+		reveal();
+		const resize = new ResizeObserver(reveal);
+		resize.observe(host);
+		const mutation = new MutationObserver(reveal);
+		mutation.observe(host, { childList: true, subtree: true });
+		return () => (resize.disconnect(), mutation.disconnect());
+	}, [id]);
+	return (
+		<div ref={root} className="@container/settings flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-sm">
+			<ScrollArea className={PAGE_SCROLL}>
+				<ScrollContent>
+					<AgentPage id={id} />
+				</ScrollContent>
+			</ScrollArea>
+		</div>
 	);
 }
 

@@ -239,6 +239,7 @@ export const TitleBarWithTabs: Story = {
 	beforeEach: onSystem("darwin"),
 	render: () => {
 		store.local = true;
+		store.agents = [agent("main", "Administers pine and is the one to ask", true)];
 		setTabs([new Tab("chat", "main", "main"), new Tab("events", "events", ""), new Tab("settings", "settings", "")]);
 		return (
 			<SidebarProvider className="min-h-0 w-full" open={false}>
@@ -249,8 +250,10 @@ export const TitleBarWithTabs: Story = {
 		);
 	},
 	play: async ({ canvas, userEvent }) => {
+		const settings = canvas.getByRole("button", { name: "Agent settings" });
+		await expect(settings).toBeVisible();
 		const tabs = canvas.getAllByRole("tab");
-		await expect(tabs).toHaveLength(3);
+		await expect(tabs).toHaveLength(2);
 		await expect(tabs[0]).toHaveAttribute("data-active");
 		const back = canvas.getByRole("button", { name: "Back" });
 		const forward = canvas.getByRole("button", { name: "Forward" });
@@ -267,6 +270,8 @@ export const TitleBarWithTabs: Story = {
 		await expect(forward).toBeEnabled();
 		await userEvent.click(forward);
 		await waitFor(() => expect(canvas.getAllByRole("tab")[1]).toHaveAttribute("data-active"));
+		await userEvent.click(settings);
+		await expect(settings).toHaveAttribute("aria-pressed", "true");
 	},
 };
 

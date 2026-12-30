@@ -1421,6 +1421,9 @@ export class Store extends Model {
 	publishing = false;
 	/** Whether the Attention drawer (multi-agent approvals, tokens, and questionnaires) is open. */
 	attentionOpen = false;
+	/** Whether the agent-settings drawer is open, and for which agent. */
+	agentSettingsOpen = false;
+	agentSettingsId?: string;
 	/** Key (`a:<id>` or `q:<agent>:<session>:<task>`) to expand and scroll into view inside the Attention drawer. */
 	attentionFocus?: string;
 	attentionFilter: AttentionFilter = "all";
@@ -2549,6 +2552,7 @@ export class Store extends Model {
 		this.pendingAssistUntil = Date.now() + 15_000;
 		if (this.sheet) this.sheet = undefined;
 		if (this.attentionOpen) this.attentionOpen = false;
+		if (this.agentSettingsOpen) this.agentSettingsOpen = false;
 		if (this.palette) this.palette = false;
 		if (this.active?.kind !== "chat") {
 			const existing = this.tabs.find((t) => t.kind === "chat");
@@ -3018,6 +3022,8 @@ export class Store extends Model {
 		this.browserChecked = false;
 		this.attentionOpen = false;
 		this.attentionFocus = undefined;
+		this.agentSettingsOpen = false;
+		this.agentSettingsId = undefined;
 		this.allApprovals.clear();
 		this.allQuestions.clear();
 		this.clearAttentionToasts();
@@ -3395,6 +3401,12 @@ export class Store extends Model {
 		if (epoch !== this.loadEpoch) return;
 		this.arrange(kept, panes);
 		if (keepSettingsSection) this.openSettings(keepSettingsSection, keepSettingsAgent);
+		else if (this.agentSettings()) {
+			const id = this.settingsAgent!;
+			const tab = this.tabs.find((t) => t.kind === "settings");
+			if (tab) this.closeTab(tab);
+			this.openAgentSettings(id);
+		}
 		this.saveTabs();
 		if (restoredEvents) void this.fillEvents(restoredEvents);
 		const front = this.active as Tab | undefined;
@@ -5392,9 +5404,12 @@ export class Store extends Model {
 	}
 
 	openSettings(section?: string, agent?: string): void {
+		// An agent's own page is a drawer beside the conversation, not a tab in the bar.
+		if (section === "agents" && agent) return this.openAgentSettings(agent);
 		if (this.loadingWorkspace) this.waitingSection = section ?? this.waitingSection ?? "pair";
 		else if (section) this.section = section;
 		this.settingsAgent = agent;
+		this.closeAgentSettings();
 		let tab = this.tabs.find((t) => t.kind === "settings");
 		if (!tab) {
 			tab = new Tab("settings", "settings", "");
@@ -5402,6 +5417,33 @@ export class Store extends Model {
 			this.tabs.push(tab);
 		}
 		this.activate(tab);
+	}
+
+	openAgentSettings(id: string): void {
+		if (this.loadingWorkspace) {
+			this.waitingSection = "agents";
+			this.settingsAgent = id;
+			return;
+		}
+		if (!this.agent(id)) return;
+		this.designFullscreen = false;
+		if (this.attentionOpen) this.closeAttention();
+		this.section = "agents";
+		this.settingsAgent = id;
+		this.agentSettingsId = id;
+		this.agentSettingsOpen = true;
+		this.touch();
+	}
+
+	closeAgentSettings(): void {
+		if (!this.agentSettingsOpen) return;
+		this.agentSettingsOpen = false;
+		this.touch();
+	}
+
+	toggleAgentSettings(id: string): void {
+		if (this.agentSettingsOpen && this.agentSettingsId === id) this.closeAgentSettings();
+		else this.openAgentSettings(id);
 	}
 
 	/** Approvals and open questions that were waiting before this window was there. */
@@ -10730,6 +10772,7 @@ export class Store extends Model {
 
 	openAttention(focus?: string): void {
 		this.designFullscreen = false;
+		if (this.agentSettingsOpen) this.closeAgentSettings();
 		this.attentionOpen = true;
 		if (focus !== undefined) {
 			this.attentionFocus = focus;

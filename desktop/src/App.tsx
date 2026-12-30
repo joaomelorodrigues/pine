@@ -34,6 +34,7 @@ import { Manual } from "./Manual.tsx";
 import { computerName } from "./peer-names.ts";
 import { computerWord, firstScreen, isLocalHome, isPaired, isPeerHost, localHomeOf, noMachineSaid, peerHostOf } from "./machines.ts";
 import { AttentionDrawer } from "./Attention.tsx";
+import { AgentSettingsDrawer } from "./AgentSettings.tsx";
 import { BRAND_NAME } from "./brand.ts";
 import { Palette } from "./Palette.tsx";
 import { QuickAskDialog } from "./QuickAskDialog.tsx";
@@ -1214,15 +1215,26 @@ function PineItems({ button }: { button: RefObject<HTMLButtonElement | null> }) 
 	);
 }
 
-/** Opens the settings of the agent whose conversation is named in the title bar. */
-function AgentSettingsButton({ item, noDrag }: { item: string; noDrag?: boolean }) {
+/** The conversation the title bar names: the one in front, or the last chat that was. */
+function namedChat(s: typeof store): Tab | undefined {
+	const active = s.active;
+	if (active && (active.kind === "chat" || active.kind === "peer-chat")) return active;
+	for (let i = s.ordered.length - 1; i >= 0; i--) {
+		const tab = s.ordered[i];
+		if (tab.kind === "chat" || tab.kind === "peer-chat") return tab;
+	}
+}
+
+/** Opens the settings of the agent whose conversation is named in the title bar, beside the chat menu. */
+function AgentSettingsButton({ phone }: { phone?: boolean }) {
 	const s = useModel(store);
-	const tab = s.tabOf(item);
-	if (!tab || (tab.kind !== "chat" && tab.kind !== "peer-chat") || s.isPeerTarget(tab.agent) || !s.agent(tab.agent)) return null;
+	const tab = namedChat(s);
+	if (!tab || s.isPeerTarget(tab.agent) || !s.agent(tab.agent)) return null;
+	const on = s.agentSettingsOpen && s.agentSettingsId === tab.agent;
 	const label = "Agent settings";
 	return (
 		<HoverTooltip>
-			<TooltipTrigger render={<Button variant="ghost" size="icon-sm" data-slot="agent-settings" aria-label={label} className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]")} onClick={() => s.openSettings("agents", tab.agent)} />}><SettingsIcon /></TooltipTrigger>
+			<TooltipTrigger render={<Button variant={phone ? "secondary" : "ghost"} size="icon-sm" data-slot="agent-settings" aria-pressed={on} aria-label={label} className={cn("shrink-0 [-webkit-app-region:no-drag]", phone && ROUND, on && "bg-muted text-foreground")} onClick={() => s.toggleAgentSettings(tab.agent)} />}><SettingsIcon /></TooltipTrigger>
 			<TooltipContent side="bottom">{label}</TooltipContent>
 		</HoverTooltip>
 	);
@@ -1263,10 +1275,11 @@ function WindowControls({ phone }: { phone?: boolean }) {
 		</DropdownMenuItem>
 	);
 	// On a phone Attention is on the list, and the panel an entry of this menu: the bar keeps the conversation's name.
-	const buttons = phone ? null : <><AttentionButton />{s.codeTab ? <PanelButton /> : null}</>;
-	if (!talk) return phone ? <span className="size-11 shrink-0" /> : buttons;
+	const settings = <AgentSettingsButton phone={phone} />;
+	const buttons = phone ? settings : <><AttentionButton />{s.codeTab ? <PanelButton /> : null}{settings}</>;
+	if (!talk) return phone ? <>{settings}<span className="size-11 shrink-0" /></> : buttons;
 	return (
-		<div className="relative flex shrink-0">
+		<div className="relative flex shrink-0 items-center gap-1">
 			{buttons}
 			<DropdownMenu
 				onOpenChangeComplete={(open) => {
@@ -1672,7 +1685,6 @@ function Tabbed({ items, group, front, noDrag }: { items: string[]; group?: stri
 		<>
 			<span className="h-full min-w-0 flex-1" />
 			<ConversationTitle item={shown} front={shown === front} noDrag={noDrag} />
-			<AgentSettingsButton item={shown} noDrag={noDrag} />
 			{others.length ? <TabRow items={others} group={group} front={front} noDrag={noDrag} /> : null}
 		</>
 	);
@@ -2072,7 +2084,7 @@ function DockArea({
 	const drawerWidth = Math.min(28 * unit, window.innerWidth * 0.44);
 	const single = s.sheets || Boolean(room && tree.kind === "split" && (room.width < needed || room.height - GAP < dock.leastOf(tree, "column", compact, GAP)));
 	const overlay = single || !room || room.width - drawerWidth < needed;
-	const drawer = s.attentionOpen && !overlay ? drawerWidth : 0;
+	const drawer = (s.attentionOpen || s.agentSettingsOpen) && !overlay ? drawerWidth : 0;
 	const settledArea = !single && room ? { x: leftInset, y: 0, width: Math.max(0, room.width - gutter - drawer), height: room.height - GAP } : undefined;
 	const settledAt = settledArea ? dock.layout(tree, settledArea, GAP, { row: (PANE_MIN / 16) * unit, column: compact.column }) : undefined;
 	const liveWidth = contentRoom ? contentRoom.width : room ? room.width - drawer : 0;
@@ -2181,6 +2193,7 @@ function DockArea({
 		<div ref={measure} className="relative flex min-h-0 min-w-0 flex-1">
 			{content}
 			<AttentionDrawer sheet={overlay} />
+			<AgentSettingsDrawer sheet={overlay} />
 		</div>
 	);
 }
