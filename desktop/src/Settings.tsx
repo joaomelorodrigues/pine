@@ -1125,7 +1125,7 @@ function AgentOriginRow({ id, origin }: { id: string; origin: BundleProvenance }
 	);
 }
 
-function AgentPage({ id, back }: { id: string; /** Back to the list of agents, where Settings has one. */ back?: () => void }) {
+function AgentPage({ id, back, onDirty }: { id: string; /** Back to the list of agents, where Settings has one. */ back?: () => void; /** Told whether the page has changes that are not saved. */ onDirty?: (dirty: boolean) => void }) {
 	const s = useModel(store);
 	useModel(DISK);
 	useModel(LISTS);
@@ -1143,6 +1143,12 @@ function AgentPage({ id, back }: { id: string; /** Back to the list of agents, w
 	useEffect(() => {
 		if (untouched) setRead(s.diskTick);
 	}, [s.diskTick, untouched]);
+	const dirtyFiles = d ? changedFiles(d.files, texts) : [];
+	const dirty = Object.keys(change).length > 0 || dirtyFiles.length > 0;
+	useLayoutEffect(() => {
+		onDirty?.(dirty);
+		return () => onDirty?.(false);
+	}, [dirty, onDirty]);
 	const [writing, setWriting] = useState(false);
 	const busy = writing || refreshing;
 	const [clearingDesigns, setClearingDesigns] = useState(false);
@@ -1167,8 +1173,6 @@ function AgentPage({ id, back }: { id: string; /** Back to the list of agents, w
 	}
 	const now = <K extends keyof AgentDetail>(key: K): AgentDetail[K] => (key in change ? (change[key as string] as AgentDetail[K]) : d[key]);
 	const put = (key: string, value: unknown) => setChange({ ...change, [key]: value });
-	const dirtyFiles = changedFiles(d.files, texts);
-	const dirty = Object.keys(change).length > 0 || dirtyFiles.length > 0;
 	const save = async () => {
 		if (busy || !dirty || anyCleanBad) return;
 		setWriting(true);
@@ -6261,6 +6265,8 @@ function SettingsSearch({ field, query, setQuery, keys, narrow }: { field: React
 	);
 }
 
+const markDirty = (dirty: boolean) => void (store.agentSettingsDirty = dirty);
+
 /** The agent's own page, for the drawer that opens it beside the conversation. */
 export function AgentSettingsPage({ id }: { id: string }) {
 	const root = useRef<HTMLDivElement>(null);
@@ -6288,7 +6294,8 @@ export function AgentSettingsPage({ id }: { id: string }) {
 		<div ref={root} className="@container/settings flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-sm">
 			<ScrollArea className={PAGE_SCROLL}>
 				<ScrollContent>
-					<AgentPage id={id} />
+					{/* By its agent: what was typed for one is never another's. */}
+					<AgentPage key={id} id={id} onDirty={markDirty} />
 				</ScrollContent>
 			</ScrollArea>
 		</div>

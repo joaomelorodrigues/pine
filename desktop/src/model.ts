@@ -1460,6 +1460,8 @@ export class Store extends Model {
 	/** Whether the agent-settings drawer is open, and for which agent. */
 	agentSettingsOpen = false;
 	agentSettingsId?: string;
+	/** Whether that drawer holds changes that are not saved: it stays with its agent until they are. */
+	agentSettingsDirty = false;
 	/** Key (`a:<id>` or `q:<agent>:<session>:<task>`) to expand and scroll into view inside the Attention drawer. */
 	attentionFocus?: string;
 	attentionFilter: AttentionFilter = "all";
@@ -5542,7 +5544,7 @@ export class Store extends Model {
 			this.settingsAgent = id;
 			return;
 		}
-		if (!this.agent(id)) return;
+		if (!this.agent(id) || this.holdsAgentSettings(id)) return;
 		this.designFullscreen = false;
 		if (this.attentionOpen) this.closeAttention();
 		this.section = "agents";
@@ -5556,6 +5558,21 @@ export class Store extends Model {
 		if (!this.agentSettingsOpen) return;
 		this.agentSettingsOpen = false;
 		this.touch();
+	}
+
+	/** Whether the drawer keeps to its agent when another's settings are asked for, and says why: what was typed there is not saved. */
+	private holdsAgentSettings(id: string): boolean {
+		if (!this.agentSettingsOpen || !this.agentSettingsDirty || id === this.agentSettingsId) return false;
+		this.flash(`Still showing ${agentName(this.agentSettingsId ?? "")}'s settings: they have unsaved changes.`, "warn");
+		return true;
+	}
+
+	/** The open drawer goes with the conversation that comes to the front: another agent's shows that agent's settings. */
+	private followAgentSettings(tab: Tab): void {
+		if (!this.agentSettingsOpen || (tab.kind !== "chat" && tab.kind !== "peer-chat") || tab.agent === this.agentSettingsId) return;
+		if (this.holdsAgentSettings(tab.agent)) return;
+		if (this.isPeerTarget(tab.agent) || !this.agent(tab.agent)) return this.closeAgentSettings();
+		this.settingsAgent = this.agentSettingsId = tab.agent;
 	}
 
 	toggleAgentSettings(id: string): void {
@@ -6172,7 +6189,10 @@ export class Store extends Model {
 
 	activate(tab: Tab | undefined, options?: { skipLiveFetch?: boolean }): void {
 		if (!tab) return;
-		if (tab !== this.active) this.designFullscreen = false;
+		if (tab !== this.active) {
+			this.designFullscreen = false;
+			this.followAgentSettings(tab);
+		}
 		this.active = tab;
 		// Something asked for a tab: on a phone it takes the list's place. What a start brings back stays behind it.
 		if (this.opened) this.atList = false;
