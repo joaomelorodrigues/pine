@@ -604,10 +604,6 @@ export class Tab extends Model {
 	roots = new Set<number>();
 	/** Non-steered top-level owner reply tasks, matching daemon `ANSWERED_BY_MESSAGE`. */
 	ownerTurns = new Set<number>();
-	/** Steered owner reply tasks (`isOwnerQuestionReply`), by steered task id, with target turn and timestamp. */
-	steeredOwnerReplies = new Map<number, { into: number; at: number }>();
-	/** Individual questions explicitly answered or cancelled via API/Attention during this session, by turn task id -> `at` indices. */
-	settledQuestions = new Map<number, Set<number>>();
 	running = new Set<number>();
 	/** Running ambient room turns whose Working indicator stays hidden until they actually stream text or call a tool. */
 	silentRunning = new Set<number>();
@@ -976,7 +972,7 @@ export class Tab extends Model {
 
 	clear(): void {
 		this.items = [];
-		for (const live of [this.roots, this.ownerTurns, this.steeredOwnerReplies, this.settledQuestions, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals, this.designTouchesByTask, this.memoryUpdatesByTask]) live.clear();
+		for (const live of [this.roots, this.ownerTurns, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals, this.designTouchesByTask, this.memoryUpdatesByTask]) live.clear();
 		this.awaiting = [];
 		this.work = this.said = this.lastThought = this.steps = this.folded = this.questionDraft = this.suggestedReply = undefined;
 		this.thinking = false;
@@ -12813,7 +12809,6 @@ export class Store extends Model {
 						own.items.find((it): it is Of<"user"> => it.t === "user" && Boolean(it.waits) && Boolean(it.steer) && !it.steer?.read && ownMessage(p.prompt, said(it)));
 					if (mine) {
 						const oldId = mine.steer?.task;
-						if (oldId !== undefined) own.steeredOwnerReplies.delete(oldId);
 						mine.steer = undefined;
 						mine.task = Number(p.task);
 						if (mine.images?.length && oldId !== undefined) {
