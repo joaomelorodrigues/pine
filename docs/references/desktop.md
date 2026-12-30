@@ -414,7 +414,8 @@ update) back to the conversation.
 ## The browser
 
 The Code panel's **Browser** tab (`⇧⌘B`, `/browser`) shares pages and logins with the agent's
-browser tools without spawning a separate window.
+browser tools without spawning a separate window. You can open it in a new draft before sending your
+first prompt to browse, sign in, or inspect elements; the agent inherits the live tab once you send.
 
 - **Local vs remote**: Renders the live page locally; on remote pines, mobile, or web it streams
   frames (no upload/download/IME in picture mode).
@@ -423,9 +424,13 @@ browser tools without spawning a separate window.
 - **Guard**: URLs you type pass pine's guard; typing a local address (`localhost:3000`) or a
   private-resolving hostname (`dashboard.example-tailnet.ts.net`) allows it for that conversation
   while keeping cloud metadata, loopback rebinding, and pine's control port closed.
-- **Lifecycle**: Closes after 15 idle minutes or daemon restart (logins persist). When empty, lists
-  running conversation ports and the agent's last 12 non-refused URLs. Pages receive no browser
-  permissions and cannot keep downloads; logins stay separate from headless runs.
+- **Lifecycle & storage**: Closes after 15 idle minutes or daemon restart. Built-in browser cookies
+  and storage belong to that conversation and stay in memory while Pine Desktop is open (they
+  survive an idle shutdown or daemon restart, not a new conversation or quitting Pine Desktop). If
+  you want logins that persist across conversations and app restarts, use **Pine in Chrome**
+  (`defaults.browser: "chrome"`). When empty, lists running conversation ports and the agent's last
+  12 non-refused URLs. Pages receive no browser permissions and can't keep downloads; logins stay
+  separate from headless runs.
 
 ## The view
 

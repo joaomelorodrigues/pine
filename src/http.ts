@@ -2081,13 +2081,14 @@ export class HttpServer {
 			}
 			// What the owner does in a conversation's browser, in a UI that shows it: clicks and keys, or an address.
 			// Only here: no agent has a tool for it, and the browser's own server checks every piece.
-			if (parts[0] === "agents" && parts[2] === "browser" && (parts[3] === "input" || parts[3] === "open" || parts[3] === "inspect") && parts.length === 4) {
+			if (parts[0] === "agents" && parts[2] === "browser" && (parts[3] === "input" || parts[3] === "open" || parts[3] === "inspect" || parts[3] === "close") && parts.length === 4) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				const session = String(body.session ?? "main");
 				if (parts[3] === "input") return send(200, await this.manager.browserInput(parts[1], session, body.ops));
 				if (parts[3] === "inspect") return send(200, { element: (await this.manager.browserInspect(parts[1], session, body.x, body.y)) ?? null });
+				if (parts[3] === "close") return send(200, { closed: await this.manager.browserClose(parts[1], session) });
 				if (typeof body.url !== "string" || !body.url.trim()) throw new HttpError(400, "url required");
-				return send(200, await this.manager.browserOpen(parts[1], session, body.url));
+				return send(200, await this.manager.browserOpen(parts[1], session, body.url, body.draft === true));
 			}
 			// Owner-only: bring the currently previewed app window to the front on the host computer.
 			if (parts[0] === "agents" && parts[2] === "computer" && parts[3] === "focus" && parts.length === 4) {

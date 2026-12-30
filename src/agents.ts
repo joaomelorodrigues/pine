@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import dns from "node:dns";
 import fs from "node:fs";
@@ -135,9 +136,34 @@ export const NO_MODEL = "No model yet: sign in to a provider (Settings > Models 
  * say. Only an owner's conversation has local addresses the owner allowed, and only there may the
  * browser be put on the owner's screen.
  */
-export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean, cacheDir?: string, downloadDir?: string, controlPort?: number): Record<string, unknown> =>
+export const browserSession = (
+	owner: boolean,
+	localFile: string,
+	viewFile?: string,
+	hostFile?: string,
+	room?: string,
+	chromeFile?: string,
+	chrome?: boolean,
+	cacheDir?: string,
+	downloadDir?: string,
+	controlPort?: number,
+	handoff?: { standby?: boolean; attachFile?: string },
+): Record<string, unknown> =>
 	owner
-		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome), cacheDir: cacheDir ?? null, downloadDir: downloadDir ?? null, controlPort: controlPort ?? null }
+		? {
+				localFile,
+				window: true,
+				viewFile: viewFile ?? null,
+				hostFile: viewFile && hostFile ? hostFile : null,
+				room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null,
+				chromeFile: viewFile && chromeFile ? chromeFile : null,
+				chrome: Boolean(viewFile && chromeFile && chrome),
+				cacheDir: cacheDir ?? null,
+				downloadDir: downloadDir ?? null,
+				controlPort: controlPort ?? null,
+				...(handoff?.standby ? { standby: true } : {}),
+				...(handoff?.attachFile ? { attachFile: handoff.attachFile } : {}),
+			}
 		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: cacheDir ?? null, downloadDir: null, controlPort: controlPort ?? null };
 
 export const subtaskReport = (res: TaskResult[], left: string[] = []): string => res.map((x, i) => `## Sub-task ${i + 1}: ${x.status}\n${x.status === "done" ? x.text : (x.error ?? "")}${left[i] ? `\n\n${left[i]}` : ""}`).join("\n\n");
@@ -1315,6 +1341,8 @@ export class AgentManager {
 	/** The skill files pine could not read when it last looked: a change is said, once. */
 	private unreadSeen = "";
 	private readonly views: BrowserViews;
+	/** Standby pre-prompt browsers for unsent draft conversations, keyed by `"agent:session"`. */
+	private draftBrowsers = new Map<string, { proc: ChildProcess; timer?: NodeJS.Timeout; adopted: boolean; ready: Promise<boolean> }>();
 	private readonly computerViews: ComputerViews;
 	/** How much of a subscription's usage windows is used (Claude, ChatGPT sign-ins), from the model's answers (src/quota.ts). */
 	readonly quotas = new Quotas();
@@ -1544,7 +1572,22 @@ export class AgentManager {
 
 	async browserState(agentId: string, session: string): Promise<BrowserState> {
 		const perm = this.browserOf(agentId, session);
-		return this.withVisited(perm, await this.views.state(perm));
+		const state = this.withVisited(perm, await this.views.state(perm));
+		if (!state.open && !this.hasBrowser(agentId, session)) return { ...state, available: false };
+		return state;
+	}
+
+	/** Whether an owner conversation on `agentId` has an enabled built-in browser MCP server. */
+	private browserServerOf(agent: AgentConfig, rawSession: string): McpServerConfig | undefined {
+		if (!rawSession || rawSession.includes("~") || rawSession.startsWith("_t") || rawSession.startsWith("_e") || rawSession.startsWith("peer:")) return undefined;
+		const key = sessionKey(rawSession);
+		return Object.values(effectiveMcp(this.cfg, agent, key)).find((server) => server.pine === "browser");
+	}
+
+	private hasBrowser(agentId: string, session: string): boolean {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) return false;
+		return this.browserServerOf(agent, session) !== undefined;
 	}
 
 	/**
@@ -1577,21 +1620,153 @@ export class AgentManager {
 	private stir(perm: string): void {
 		const live = this.lives.get(perm);
 		if (live && !live.current) this.armIdle(live);
+		const draft = this.draftBrowsers.get(perm);
+		if (draft && !draft.adopted) {
+			const agentId = perm.slice(0, perm.indexOf(":"));
+			const idleMs = this.cfg.agents[agentId]?.idleMs ?? 15 * 60_000;
+			this.armDraftBrowserIdle(perm, draft, idleMs);
+		}
+	}
+
+	private armDraftBrowserIdle(perm: string, entry: { proc: ChildProcess; timer?: NodeJS.Timeout; adopted: boolean }, idleMs: number): void {
+		clearTimeout(entry.timer);
+		entry.timer = setTimeout(() => {
+			if (this.draftBrowsers.get(perm) === entry && !entry.adopted) {
+				void this.stopDraftBrowser(perm, { force: false, cleanDraft: true });
+			}
+		}, idleMs);
+		entry.timer.unref?.();
+	}
+
+	private async stopDraftBrowser(perm: string, opts?: { force?: boolean; cleanDraft?: boolean }): Promise<boolean> {
+		const entry = this.draftBrowsers.get(perm);
+		let stopped = false;
+		if (entry && (opts?.force || !entry.adopted)) {
+			clearTimeout(entry.timer);
+			entry.timer = undefined;
+			this.draftBrowsers.delete(perm);
+			stopped = true;
+			const proc = entry.proc;
+			if (proc.exitCode === null && proc.signalCode === null) {
+				const exited = new Promise<void>((resolve) => {
+					proc.once("exit", () => resolve());
+					setTimeout(() => resolve(), 2500).unref?.();
+				});
+				try {
+					proc.stdin?.end();
+					proc.kill("SIGTERM");
+				} catch {}
+				await exited;
+				if (proc.exitCode === null && proc.signalCode === null) {
+					try {
+						proc.kill("SIGKILL");
+					} catch {}
+				}
+			}
+			// Remove stale view door file if the killed child didn't clean it up.
+			const doorFile = this.views.file(perm);
+			try {
+				const said = JSON.parse(fs.readFileSync(doorFile, "utf8"));
+				if (said?.pid === proc.pid) fs.rmSync(doorFile, { force: true });
+			} catch {}
+		}
+		if (opts?.cleanDraft) {
+			const sep = perm.indexOf(":");
+			const agentId = sep > 0 ? perm.slice(0, sep) : "";
+			const key = sep > 0 ? perm.slice(sep + 1) : "";
+			const agent = this.cfg.agents[agentId];
+			if (agent && key && key !== "main" && !this.lives.has(perm) && !fs.existsSync(path.join(agent.dir, "sessions", key)) && !this.tasks.sessions(agentId).some((s) => s.session === key)) {
+				const local = this.localFile(perm);
+				if (fs.existsSync(local)) {
+					fs.rmSync(local, { force: true });
+					stopped = true;
+				}
+				if (this.kv.get(`design:${perm}`) !== undefined) {
+					this.kv.set(`design:${perm}`, null);
+					stopped = true;
+				}
+			}
+		}
+		return stopped;
+	}
+
+	/**
+	 * Spawn a lightweight standby `mcp/browser` for an unsent draft conversation without creating
+	 * a `Live` session or `sessions/<key>` directory on disk. When the owner sends their first prompt,
+	 * `createLive()` attaches directly to this running browser so the open tab, route, DOM/form state,
+	 * and cookies survive folder/worktree/model/mode materialization with zero reload.
+	 */
+	private startDraftBrowser(agent: AgentConfig, key: string): Promise<boolean> {
+		if (this.stopping) return Promise.resolve(false);
+		const perm = `${agent.id}:${key}`;
+		const existing = this.draftBrowsers.get(perm);
+		if (existing && existing.proc.exitCode === null && existing.proc.signalCode === null) return existing.ready;
+		const server = this.browserServerOf(agent, key);
+		if (!server) return Promise.resolve(false);
+		const extra = browserSession(
+			true,
+			this.localFile(perm),
+			this.views.file(perm),
+			this.views.hostFile,
+			perm,
+			chromeFile(this.cfg.dataDir),
+			this.inChrome(perm),
+			path.join(this.cfg.dataDir, "cache", "browser"),
+			browserDownloadsDir(this.cfg.dataDir, agent.id),
+			this.cfg.http?.port,
+			{ standby: true },
+		);
+		const spec = toPiMcp("browser", server, extra) as { command: string; args: string[]; env?: Record<string, string> };
+		const proc = spawn(spec.command, spec.args, {
+			cwd: agent.workspace,
+			env: { ...process.env, ...(spec.env ?? {}) },
+			stdio: ["pipe", "ignore", "inherit"],
+		});
+		proc.stdin?.on("error", () => {});
+		let resolveReady!: (ok: boolean) => void;
+		const ready = new Promise<boolean>((resolve) => {
+			resolveReady = resolve;
+		});
+		const entry = { proc, timer: undefined as NodeJS.Timeout | undefined, adopted: false, ready };
+		this.draftBrowsers.set(perm, entry);
+		this.armDraftBrowserIdle(perm, entry, agent.idleMs);
+		proc.once("exit", () => {
+			clearTimeout(entry.timer);
+			if (this.draftBrowsers.get(perm) === entry) this.draftBrowsers.delete(perm);
+		});
+		proc.on("error", (e) => {
+			this.log.warn(`the draft browser of ${perm} could not be started`, errText(e));
+			clearTimeout(entry.timer);
+			if (this.draftBrowsers.get(perm) === entry) this.draftBrowsers.delete(perm);
+		});
+		void (async () => {
+			for (let i = 0; i < 320 && !this.stopping && !this.views.has(perm) && proc.exitCode === null && proc.signalCode === null; i++) {
+				await sleep(25);
+			}
+			const ok = !this.stopping && this.views.has(perm) && proc.exitCode === null && proc.signalCode === null;
+			if (!ok && this.draftBrowsers.get(perm) === entry) await this.stopDraftBrowser(perm, { force: true });
+			resolveReady(ok);
+		})();
+		return ready;
 	}
 
 	/**
 	 * The owner opens an address and the conversation's browser is not up: its session never began
-	 * in this run of pine, or was closed after its idle time. Bring the session up as a message of
-	 * the owner's would, without a turn, and wait for the browser's door. Only for a conversation
-	 * there is: this makes none. The control API alone comes here.
+	 * in this run of pine, was closed after its idle time, or is an unsent draft (`opts.draft`).
+	 * For an existing conversation, bring the session up without a turn; for an unsent draft, start
+	 * a standby browser without creating `sessions/<key>` on disk. The control API alone comes here.
 	 */
-	private async wakeBrowser(agentId: string, session: string): Promise<boolean> {
+	private async wakeBrowser(agentId: string, session: string, opts?: { draft?: boolean }): Promise<boolean> {
 		const agent = this.cfg.agents[agentId];
 		const key = sessionKey(session);
 		const perm = `${agentId}:${key}`;
-		if (key !== "main" && !fs.existsSync(path.join(agent.dir, "sessions", key))) return false;
-		// An agent without the bundled browser has none to start, and its session is not started to find that out.
-		if (!Object.values(effectiveMcp(this.cfg, agent, key)).some((server) => server.pine === "browser")) return false;
+		// An agent without the bundled browser (or an untrusted/ephemeral/peer session) has none to start.
+		if (!this.browserServerOf(agent, session)) return false;
+		const hasDir = fs.existsSync(path.join(agent.dir, "sessions", key));
+		if (!opts?.draft && key !== "main" && !hasDir) return false;
+		if (opts?.draft && key !== "main" && !hasDir && !this.lives.has(perm)) {
+			return this.startDraftBrowser(agent, key);
+		}
 		// If an idle session is still cached after its browser MCP server exited, recycle it so the browser restarts.
 		const existing = this.lives.get(perm);
 		if (existing && !existing.current && !this.views.has(perm)) await this.dispose(existing);
@@ -1639,7 +1814,7 @@ export class AgentManager {
 	 * the owner typed it into their own window, which is the yes an agent's call would have to ask
 	 * for. Cloud metadata, loopback-via-non-loopback DNS, and pine's control port stay closed.
 	 */
-	async browserOpen(agentId: string, session: string, url: string): Promise<BrowserState> {
+	async browserOpen(agentId: string, session: string, url: string, draft = false): Promise<BrowserState> {
 		const perm = this.browserOf(agentId, session);
 		const target = httpTarget(url);
 		if (target?.metadata) return this.withVisited(perm, { ...(await this.views.state(perm)), error: `${target.key} is a link-local / cloud metadata address. It stays closed to the browser.` });
@@ -1662,10 +1837,25 @@ export class AgentManager {
 				allowPrivateHost = true;
 			}
 		}
-		if (!this.views.has(perm) && !(await this.wakeBrowser(agentId, session))) return this.withVisited(perm, { open: false, tabs: [], current: 0, window: false, scale: 1, error: "This conversation has no browser. The agent has to have the browser of the web tools, and the conversation a first message." });
+		if (!this.views.has(perm) && !(await this.wakeBrowser(agentId, session, { draft }))) {
+			const available = this.hasBrowser(agentId, session);
+			const error = available
+				? "This conversation has no browser. The agent has to have the browser of the web tools, and the conversation a first message."
+				: "This agent has no browser. Add the browser tool to this agent in Settings to browse pages here.";
+			return this.withVisited(perm, { open: false, tabs: [], current: 0, window: false, scale: 1, ...(available ? {} : { available: false }), error });
+		}
 		if (target && allowPrivateHost) this.allowLocal(perm, target.key);
 		this.stir(perm);
 		return this.withVisited(perm, await this.views.open(perm, url));
+	}
+
+	/** Tear down an unused standby draft browser and any draft-only browser/inspect state on discard or agent switch. */
+	async browserClose(agentId: string, session: string): Promise<boolean> {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		if (!session || session.includes("~") || session.startsWith("_t") || session.startsWith("_e") || session.startsWith("peer:")) return false;
+		const key = sessionKey(session);
+		if (!key || key === "main") return false;
+		return this.stopDraftBrowser(`${agentId}:${key}`, { force: false, cleanDraft: true });
 	}
 
 	/** Owner-only element inspection at (x, y) in the conversation's live browser tab. */
@@ -1674,6 +1864,7 @@ export class AgentManager {
 		const nx = typeof x === "number" && Number.isFinite(x) ? x : undefined;
 		const ny = typeof y === "number" && Number.isFinite(y) ? y : undefined;
 		if (nx === undefined || ny === undefined) return undefined;
+		this.stir(perm);
 		return this.views.inspect(perm, nx, ny);
 	}
 
@@ -3912,6 +4103,7 @@ export class AgentManager {
 			const id = `${agentId}:${key}`;
 			const live = this.lives.get(id);
 			await (live ? this.dispose(live, "end") : this.closing.get(id));
+			await this.stopDraftBrowser(id, { force: true });
 			const dir = path.join(agent.dir, "sessions", key);
 			if (fs.existsSync(dir)) {
 				fs.renameSync(dir, `${dir}.reset-${Date.now()}`);
@@ -6083,6 +6275,7 @@ export class AgentManager {
 			const id = `${agentId}:${key}`;
 			const live = this.lives.get(id);
 			await (live ? this.dispose(live, "end") : this.closing.get(id));
+			if (await this.stopDraftBrowser(id, { force: true })) removed = true;
 			// The conversation itself and the copies kept of it when it was reset.
 			for (const name of fs.existsSync(root) ? fs.readdirSync(root) : []) {
 				if (name !== key && !(name.startsWith(`${key}.reset-`) && /^\d+$/.test(name.slice(key.length + 7)))) continue;
@@ -6281,6 +6474,7 @@ export class AgentManager {
 		for (const sub of [...agent.subscribe]) await this.sources?.unsubscribe(agentId, sub.source);
 		for (const s of (this.schedules?.available(agentId) ?? []).filter((x) => x.scope === agentId)) this.schedules!.remove(agentId, s.name);
 		for (const live of [...this.lives.values()]) if (live.agent.id === agentId) await this.dispose(live, "end");
+		for (const perm of [...this.draftBrowsers.keys()]) if (perm.startsWith(`${agentId}:`)) await this.stopDraftBrowser(perm, { force: true });
 		for (const key of ["main", "main~u"]) {
 			this.releaseBgClaims(`${agentId}:${key}`);
 			this.programs.stopAll(`${agentId}:${key}`);
@@ -6346,6 +6540,7 @@ export class AgentManager {
 		const keys = [...new Set(["main", ...this.conversations(from).map((c) => this.keysOf(from, c.session)[0])])].flatMap((k) => [`${from}:${k}`, `${from}:${k}~u`]);
 		if (keys.some((k) => this.programs.list(k).length || this.programs.running(k).length)) throw new Error(`${from} left programs running in a conversation; stop them first (they are listed beside it), then rename it`);
 		for (const live of [...this.lives.values()]) if (live.agent.id === from) await this.dispose(live);
+		for (const perm of [...this.draftBrowsers.keys()]) if (perm.startsWith(`${from}:`)) await this.stopDraftBrowser(perm, { force: true });
 		await this.sources?.detach(from);
 		this.forgetAgentCaches(from);
 		const done = renameAgent(this.cfg, { kv: this.kv, tasks: this.tasks, boards: this.boards }, from, to);
@@ -8057,6 +8252,7 @@ export class AgentManager {
 		await Promise.race([Promise.allSettled([...this.lanes.values(), ...this.creating.values(), ...this.closing.values(), ...this.clearing.values(), this.tidying, ...this.settling]), new Promise((r) => (grace = setTimeout(r, 5000)))]);
 		clearTimeout(grace);
 		await Promise.allSettled([...this.lives.values()].map((l) => this.dispose(l)));
+		await Promise.allSettled([...this.draftBrowsers.keys()].map((perm) => this.stopDraftBrowser(perm, { force: true })));
 		for (const [id, w] of this.waiters) this.settleWaiters({ id, agent: w.agent, status: "cancelled", text: "", error: INTERRUPTED });
 		this.openWords.clear();
 		await this.acp.stop();
@@ -13550,7 +13746,17 @@ export class AgentManager {
 				// The browser of an owner's conversation learns which local addresses the owner allowed there,
 				// and may be put on the owner's screen. A run started from outside gets neither, whatever the options say.
 				// App control: the profile holds this server only where the session may have it; here it learns where its helper is kept.
-				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id), this.cfg.http?.port) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
+				let browserHandoff: { attachFile?: string } | undefined;
+				if (server.pine === "browser" && live.trust === "owner" && !profile.leaf) {
+					const draft = this.draftBrowsers.get(live.perm);
+					if (draft && !draft.adopted && draft.proc.exitCode === null && draft.proc.signalCode === null && this.views.has(live.perm)) {
+						draft.adopted = true;
+						clearTimeout(draft.timer);
+						draft.timer = undefined;
+						browserHandoff = { attachFile: this.views.file(live.perm) };
+					}
+				}
+				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id), this.cfg.http?.port, browserHandoff) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
 				pi.registerMcpServer(name, toPiMcp(name, server, extra, { acp }));
 			}
 

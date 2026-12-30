@@ -481,6 +481,8 @@ export interface DraftSetup {
 	loop?: DraftLoop;
 	/** Optional target zone (`"pinned"` or custom zone id) when opened from inside a zone so the draft stays in that zone and persists there on first prompt. */
 	zone?: string;
+	/** True once the owner opened a page in this draft's built-in browser before sending the first prompt. */
+	browserUsed?: boolean;
 }
 
 export interface DraftOptions {
@@ -2273,12 +2275,14 @@ export class Store extends Model {
 	async showInBrowser(tab: Tab, url: string): Promise<void> {
 		const before = { open: this.isOpen("code"), view: this.codeView };
 		const seq = ++tab.browserOpenSeq;
+		const isDraft = Boolean(tab.draftSetup);
+		if (tab.draftSetup) tab.draftSetup.browserUsed = true;
 		tab.browserOpening = url;
 		this.setCodeView("browser");
 		this.open("code");
 		tab.touch();
 		this.touch();
-		const state = await api.browserOpen(tab.agent, tab.session, url).catch(() => undefined);
+		const state = await api.browserOpen(tab.agent, tab.session, url, isDraft).catch(() => undefined);
 		if (tab.browserOpenSeq === seq) tab.browserOpening = undefined;
 		if (state?.open) {
 			if (state.error) this.flash(state.error, "warn", 6000);
@@ -10296,6 +10300,9 @@ export class Store extends Model {
 			if (tab.kind !== "chat") continue;
 			if (!detach) {
 				if (tab.draftSetup) {
+					if (tab.draftSetup.browserUsed || tab.design.pins.length > 0 || tab.design.selection) {
+						void api.browserClose(tab.agent, tab.session).catch(() => {});
+					}
 					this.navHistory.removeSession(tab.agent, tab.session);
 					continue;
 				}
@@ -10435,6 +10442,7 @@ export class Store extends Model {
 		if (opts.reuse !== false) {
 			const matches = (t: Tab): boolean => {
 				if (t.kind !== "chat" || !t.draftSetup || t.starting || t.drafted || t.items.length > 0 || t.busy) return false;
+				if (t.draftSetup.browserUsed || t.design.pins.length > 0 || t.design.selection) return false;
 				if (t.agent !== id) return false;
 				if ((t.draftSetup.folder ?? undefined) !== folder) return false;
 				if ((t.draftSetup.loop ?? undefined) !== loop) return false;
@@ -10487,6 +10495,13 @@ export class Store extends Model {
 		if (!info || tab.agent === agentId) return;
 		const oldAgent = tab.agent;
 		const oldSession = tab.session;
+		if (tab.draftSetup.browserUsed || tab.design.pins.length > 0 || tab.design.selection) {
+			void api.browserClose(oldAgent, oldSession).catch(() => {});
+			tab.draftSetup.browserUsed = false;
+			tab.browserOpening = undefined;
+			tab.browserState = undefined;
+			tab.design = EMPTY_DESIGN;
+		}
 		tab.agent = agentId;
 		tab.workspace = info.workspace;
 		tab.model = undefined;

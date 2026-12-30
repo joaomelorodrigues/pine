@@ -156,7 +156,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 			timer = undefined;
 			inflight = true;
 			again = false;
-			void api.browser(tab.agent, tab.session).then(
+			void api.browser(agent, session).then(
 				(s) => {
 					if (over) return;
 					setState(s);
@@ -177,7 +177,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 			lookNow.current = undefined;
 			window.clearTimeout(timer);
 		};
-	}, [tab.agent, tab.session]);
+	}, [agent, session]);
 
 	// Wake the poll right away when a link starts opening while the view is idle.
 	useEffect(() => {
@@ -199,6 +199,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	// In the owner's own browser the page is a tab there, which they look at and use themselves: nothing of it is drawn
 	// or driven from here. (A picture asked for again and again made that tab flash in front of them.)
 	const own = state?.own === true;
+	const unavailable = state?.available === false;
 	const open = state?.open === true && !own;
 	useEffect(() => {
 		if (!open || inApp) return void setDrawn(false);
@@ -308,10 +309,12 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	const down = useRef<{ x: number; y: number }>(undefined);
 
 	const go = async (url: string) => {
-		if (!url.trim()) return;
+		if (!url.trim() || unavailable) return;
 		setBusy(true);
+		const isDraft = Boolean(tab.draftSetup);
+		if (tab.draftSetup) tab.draftSetup.browserUsed = true;
 		try {
-			const next = await api.browserOpen(agent, session, url.trim());
+			const next = await api.browserOpen(agent, session, url.trim(), isDraft);
 			if (!lookNow.current) return;
 			took(next);
 			setAddress(undefined);
@@ -462,7 +465,8 @@ export function BrowserView({ tab }: { tab: Tab }) {
 						data-field="address"
 						className="min-w-0"
 						spellCheck={false}
-						placeholder="Enter an address, like example.com or localhost:3000"
+						disabled={unavailable}
+						placeholder={unavailable ? "This agent has no browser" : "Enter an address, like example.com or localhost:3000"}
 						ref={line}
 						value={address ?? tab.browserOpening ?? (front?.url === "about:blank" ? "" : (front?.url ?? ""))}
 						onChange={(e) => setAddress(e.target.value)}
@@ -600,6 +604,16 @@ export function BrowserView({ tab }: { tab: Tab }) {
 				</ScrollArea>
 			) : !state || opening ? (
 				lookError && !opening ? <Empty className="min-h-0 justify-center-safe overflow-y-auto"><EmptyHeader><EmptyMedia variant="icon"><EyeIcon /></EmptyMedia><EmptyTitle>Could not reach the browser</EmptyTitle><EmptyDescription>{lookError}</EmptyDescription></EmptyHeader></Empty> : <BrowserSkeleton className="min-h-0 flex-1" />
+			) : unavailable ? (
+				<Empty data-state="no-browser" className="min-h-0 justify-center-safe overflow-y-auto">
+					<EmptyHeader>
+						<EmptyMedia variant="icon">
+							<EyeIcon />
+						</EmptyMedia>
+						<EmptyTitle>This agent has no browser</EmptyTitle>
+						<EmptyDescription>Add the browser tool to this agent in Settings to open and share pages here.</EmptyDescription>
+					</EmptyHeader>
+				</Empty>
 			) : own ? (
 				<Empty data-state="own-browser" className="min-h-0 justify-center-safe overflow-y-auto">
 					<EmptyHeader>
