@@ -462,11 +462,9 @@ export function TerminalView({ tab }: { tab: Tab }) {
 	return (
 		<div data-slot="terminal-view" className="flex min-h-0 flex-1 flex-col overflow-hidden text-sm">
 			{tabs.length ? (
-				<div className="flex flex-none items-center gap-0.5 border-b border-line-soft px-2 pt-1">
-					{/* The row scrolls sideways only. The padding is the room for the line under the tab in front, which stock draws
-					    below the list: without it the row is taller than its room, and a vertical bar shows with nothing to scroll. */}
+				<div className="flex flex-none items-center gap-0.5 border-b border-line-soft px-2 py-1">
 					<ScrollArea className="flex min-h-0 min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
-						<ScrollContent className="min-w-fit pb-1.5">
+						<ScrollContent className="min-w-fit">
 							<Tabs value={activeId ?? ""} onValueChange={(next) => next && selectTab(String(next))}>
 								<TabsList ref={tabList} variant="line">
 									{tabs.map((t) => {
