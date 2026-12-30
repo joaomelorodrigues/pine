@@ -789,12 +789,39 @@ html[data-translucent="true"] [data-slot="canvas"][data-fullscreen] {
    (--add, --del, --info) with a left accent stripe, tinted row, and a clean sign gutter so diffs
    look identical and sharp in the Changes panel, chat markdown, and the manual. Outside any layer
    so it wins over stock components/ui/code-block.tsx utilities without modifying ui/. */
+[data-slot="code-block"][data-diff] {
+	--diff-pad-top: 0.75rem;
+	--diff-pad-bottom: 0.75rem;
+}
+[data-slot="code-block"][data-diff][data-size="sm"] {
+	--diff-pad-top: 0.625rem;
+	--diff-pad-bottom: 0.625rem;
+}
+[data-slot="code-block"][data-diff]:has(> [data-slot="code-block-footer"]) {
+	--diff-pad-bottom: 0.5rem;
+}
+[data-slot="code-block"][data-diff][data-truncate] {
+	--diff-pad-top: 0.375rem;
+	--diff-pad-bottom: 0.375rem;
+}
 [data-slot="code-block"][data-diff] [data-slot="code-block-content"] {
 	tab-size: 2;
+	padding-block-end: 0;
+}
+[data-slot="code-block"][data-diff]:not(:has(> [data-slot="code-block-header"])) [data-slot="code-block-content"] {
+	padding-block-start: 0;
+}
+[data-slot="code-block"][data-diff]:not(:has(> [data-slot="code-block-header"])) [data-slot="code-block-line"]:first-child {
+	padding-block-start: var(--diff-pad-top);
+}
+[data-slot="code-block"][data-diff]:not(:has(> [data-slot="code-block-header"])) [data-slot="code-block-line"]:first-child::after {
+	inset-block-start: var(--diff-pad-top);
+}
+[data-slot="code-block"][data-diff] [data-slot="code-block-line"]:last-child {
+	padding-block-end: var(--diff-pad-bottom);
 }
 [data-slot="code-block"][data-diff][data-truncate] [data-slot="code-block-content"] {
 	overflow-x: hidden;
-	padding-block: 0.375rem;
 }
 [data-slot="code-block"][data-diff][data-truncate] [data-slot="code-block-code"] {
 	grid-template-columns: minmax(0, 1fr);
