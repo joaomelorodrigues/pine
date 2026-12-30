@@ -97,6 +97,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `POST /tasks/<id>/withdraw` | Withdraw unread steered or pending queued owner message (`{ withdrawn, task?, prompt?, quotes?, references?, body?, steered? }`) |
 | `POST /tasks/<id>/cancel` | Cancel task (`{ cancelled }`) |
 | `GET /tasks?agent=&session=&status=&limit=` | List tasks (default `limit` 50, max 1000). `kind: "notify"` marks pine notices (`meta.label`, `meta.body`); `meta.asked` holds open/past `question` tool calls |
+| `GET /tasks/search?q=&agent=&limit=` | Full-text BM25 search over conversation prompts and replies (SQLite FTS5; default `limit` 30, max 100). Returns the best-matching turn per conversation with snippet, matched fragment, and score |
 | `GET /tasks/<id>` | Fetch one task record |
 | `GET /tasks/<id>/transcript` | Task steps with truncated tool results (`?full=1` up to 200,000 chars) |
 | `POST /agents/<id>/terminal` | `{ session, command, state: "running" \| "ended", code?, seconds?, output? }`: report desktop Run (▶) output (`202 { task }`, command ≤ 4000 chars, output tail ≤ 16,000 chars) |

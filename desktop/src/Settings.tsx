@@ -41,6 +41,7 @@ import { AcpPrograms, limitText, progressText, progressValue } from "./acp-progr
 /** What a part follows while what it follows is not there yet. */
 const IDLE = new Model();
 import { ago, commaList, errText, MODES, newApp, plural, REASONING, sameList, SCROLLS, short, SUBAGENT_WAITS, tilde } from "./text.ts";
+import { matchesAllWords } from "./search.ts";
 import type { DialogRootActions } from "@base-ui/react/dialog";
 import { Dialog, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockTitle } from "@/components/ui/code-block";
@@ -3182,7 +3183,7 @@ function Models() {
 	// With one: each provider whose name, id or what people call it has the words ("gemini" finds Google).
 	const rank = (p: Provider) => (p.signedIn ? 0 : p.hidden ? 1 : SUBSCRIPTIONS[p.id] ? 2 : p.oauth ? 3 : 4);
 	const usual = hosted.filter((p) => rank(p) < 3);
-	const listed = (q ? hosted.filter((p) => providerWords(p).includes(q)) : showAll || !usual.length ? hosted : usual).sort((a, b) => rank(a) - rank(b) || providerName(a).localeCompare(providerName(b)));
+	const listed = (q ? hosted.filter((p) => matchesAllWords(q, providerWords(p))) : showAll || !usual.length ? hosted : usual).sort((a, b) => rank(a) - rank(b) || providerName(a).localeCompare(providerName(b)));
 	const anyModel = Boolean(fallback.data && fallback.data !== "none") && !stuck.some((a) => !a.model);
 	const fallbackWorks = anyModel && !stuck.some((a) => !a.ownModel);
 	return (

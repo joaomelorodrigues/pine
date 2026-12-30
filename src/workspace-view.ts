@@ -463,8 +463,9 @@ export async function findFiles(root: string, query: string, limit = 20): Promis
 		};
 		walk("", 0);
 	}
-	const q = query.toLowerCase();
+	const q = query.trim().toLowerCase();
 	if (!q) return files.sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b)).slice(0, limit);
+	const words = q.split(/\s+/).filter(Boolean);
 	// Letters in order, with anything between them: "agts" finds "src/agents.ts".
 	const inOrder = (text: string) => {
 		let i = 0;
@@ -474,7 +475,14 @@ export async function findFiles(root: string, query: string, limit = 20): Promis
 	const rank = (file: string) => {
 		const lower = file.toLowerCase();
 		const name = lower.slice(lower.lastIndexOf("/") + 1);
-		return name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : lower.includes(q) ? 3 : inOrder(name) ? 4 : inOrder(lower) ? 5 : -1;
+		if (name === q) return 0;
+		if (name.startsWith(q)) return 1;
+		if (name.includes(q)) return 2;
+		if (lower.includes(q)) return 3;
+		if (words.length > 1 && words.every((w) => lower.includes(w))) return words.every((w) => name.includes(w)) ? 2.5 : 3.5;
+		if (words.length === 1 && inOrder(name)) return 4;
+		if (words.length === 1 && inOrder(lower)) return 5;
+		return -1;
 	};
 	return files
 		.map((file) => ({ file, rank: rank(file) }))

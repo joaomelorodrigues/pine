@@ -2100,7 +2100,7 @@ function buildMenu(): void {
 				item("Terminal", "code-terminal", "Ctrl+`"),
 				item("Toggle Browser", "browser", "CmdOrCtrl+Shift+B"),
 				item("Toggle Design", "design", "CmdOrCtrl+Shift+U"),
-				item("Toggle View", "view", "CmdOrCtrl+Shift+O"),
+				item("Toggle Views", "view", "CmdOrCtrl+Shift+O"),
 				item("Attention", "attention", "CmdOrCtrl+Shift+N"),
 				item("Events", "events", "CmdOrCtrl+Shift+L"),
 				{ type: "separator" },
@@ -2823,6 +2823,7 @@ function wire(): void {
 	// The owner's terminal beside a conversation. What is written into it comes from the page's
 	// keyboard, or from a code block of an answer that the owner ran with its button.
 	handle("pine:term-open", (w, id: string, cwd?: string, cols?: number, rows?: number) => terminals.open(String(id), cwd, cols, rows, w.id));
+	handle("pine:term-list", (w, prefix: string) => terminals.list(String(prefix), w.id));
 	handle("pine:term-write", (w, id: string, data: string) => terminals.write(String(id), data, w.id));
 	handle("pine:term-run", (w, id: string, code: string) => terminals.run(String(id), code, w.id));
 	handle("pine:term-resize", (w, id: string, cols: number, rows: number) => terminals.resize(String(id), cols, rows, w.id));

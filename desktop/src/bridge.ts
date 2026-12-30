@@ -466,7 +466,7 @@ export function orderShareAgents<T extends { id: string }>(agents: readonly T[],
  * The bridge as the page sees it: the preload script's, or a stand-in of the same shape (the
  * preview's, the mobile app's, the web client's).
  */
-export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | "share" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls>> & {
+export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "termList" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | "share" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls>> & {
 	state: () => Promise<AppState>;
 	onPrefs?: (fn: (prefs: Prefs) => void) => () => void;
 	/** Live shared conversation updates (web client share links only). */
@@ -500,6 +500,8 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	 * desktop app's): off a Mac the shell's Ctrl keys then reach the shell. The others leave it out.
 	 */
 	termFocus?: Bridge["termFocus"];
+	/** Running terminal tabs for a conversation prefix (`agent:session`); desktop app only. */
+	termList?: Bridge["termList"];
 	/**
 	 * The app's menus, for a bridge whose window has them and shows no menu bar (the desktop app's off a
 	 * Mac): the title bar's menu button opens them. The others leave it out, and the page draws no button.

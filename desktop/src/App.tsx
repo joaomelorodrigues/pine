@@ -1,7 +1,7 @@
 // The window: the list of agents and conversations at the side, the tabs along the top, one
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
-import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, VolumeXIcon, XIcon } from "lucide-react";
+import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, LayoutGridIcon, RadioIcon, RotateCwIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, VolumeXIcon, XIcon } from "lucide-react";
 import { useMediaQuery, useResizeObserver } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -41,6 +41,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { PublishDialog } from "./PublishDialog.tsx";
 import { ShareDialog, type ShareConversationOption } from "./ShareDialog.tsx";
 import { macKeys, newApp, shortcut, tilde, until } from "./text.ts";
+import { comboboxFilter } from "./search.ts";
 import { type NavEntry, type NavHistoryItem, navShortcut } from "./nav-history.ts";
 import { LABELS } from "./settings-index.ts";
 import { onPick } from "./lists.tsx";
@@ -910,7 +911,7 @@ function landed(e: React.DragEvent, to: { group: string; before?: string; edge?:
 function PaneLabel({ which }: { which: Beside }) {
 	const s = useModel(store);
 	const tab = s.codeTab;
-	if (which === "view") return <>View{s.view ? ` · ${s.view}` : null}</>;
+	if (which === "view") return <>Views{s.view ? ` · ${s.view}` : null}</>;
 	if (tab?.kind === "live-share") {
 		const shareId = tab.liveShareId ?? tab.session;
 		const share = s.remoteShareOf(shareId);
@@ -956,6 +957,7 @@ function TabFace({ item, trackVisibility = false }: { item: string; trackVisibil
 				working: s.isWorking(tab) ? 1 : 0,
 				queued: !s.isWorking(tab) && tab.isQueued ? 1 : 0,
 				draft: tab.kind === "chat" && tab.hasDraft ? 1 : 0,
+				background: tab.kind === "chat" && !s.isWorking(tab) && s.hasWorkingBackground(tab.agent, tab.session) ? 1 : 0,
 			}
 		: undefined;
 	useStatusIndicator(iconRef, {
@@ -969,7 +971,7 @@ function TabFace({ item, trackVisibility = false }: { item: string; trackVisibil
 		<>
 			<span ref={iconRef} data-slot="tab-icon" className="grid size-5 flex-none place-items-center">
 				{!tab ? (
-					pane === "code" ? <CodeXmlIcon /> : <RadarIcon />
+					pane === "code" ? <CodeXmlIcon /> : <LayoutGridIcon />
 				) : audio === "speaking" ? (
 					<ReadAloudInlineBars loading={speech.speakingPhase === "loading"} stopOnHover={false} className="size-4 text-primary" />
 				) : audio === "remote-speaking" ? (
@@ -999,13 +1001,13 @@ function TabFace({ item, trackVisibility = false }: { item: string; trackVisibil
 				) : tab.kind === "files" ? (
 					<FolderTreeIcon />
 				) : tab.kind === "view" ? (
-					<RadarIcon />
+					<LayoutGridIcon />
 				) : tab.kind === "task" ? (
 					<ListIcon />
 				) : null}
 			</span>
 			<span data-slot="tab-name" className={cn("flex-1 truncate", tab?.preview && "italic")}>
-				{pane ? <PaneLabel which={pane} /> : tab!.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab!.liveShareId ?? tab!.session); return rs ? `${rs.hostName} · ${rs.title}` : tab!.agent; })() : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "files" ? "Files" : tab!.kind === "view" ? <>View{s.view ? ` · ${s.view}` : null}</> : tab!.kind === "task" ? <>{tab!.agent} #{tab!.task}</> : !s.hasTitle(tab!.agent, tab!.session) ? tab!.agent : <>{tab!.agent} · <Title agent={tab!.agent} session={tab!.session} /></>}
+				{pane ? <PaneLabel which={pane} /> : tab!.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab!.liveShareId ?? tab!.session); return rs ? `${rs.hostName} · ${rs.title}` : tab!.agent; })() : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "files" ? "Files" : tab!.kind === "view" ? <>Views{s.view ? ` · ${s.view}` : null}</> : tab!.kind === "task" ? <>{tab!.agent} #{tab!.task}</> : !s.hasTitle(tab!.agent, tab!.session) ? tab!.agent : <>{tab!.agent} · <Title agent={tab!.agent} session={tab!.session} /></>}
 			</span>
 			{isLiveChat ? <RadioIcon data-slot="tab-live" aria-label="Live shared conversation" className="size-3! shrink-0 text-info" /> : null}
 			{!trackVisibility && browserAudio ? (
@@ -1116,7 +1118,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 					onClick={() => s.front(item)}
 					onDoubleClick={() => tab && s.keepTab(tab)}
 					onAuxClick={(e) => e.button === 1 && close()}
-					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
+					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "Views: all of pine at a glance"}
 				>
 					<TabFace item={item} trackVisibility />
 					{browserAudio && tab ? (
@@ -1214,8 +1216,8 @@ function WindowControls() {
 				<DropdownMenuGroup>
 					{s.hasView ? (
 						<DropdownMenuCheckboxItem data-window-menu="view" data-toggle="view" checked={s.shown("view")} closeOnClick onCheckedChange={() => s.toggle("view")}>
-							<RadarIcon />
-							View
+							<LayoutGridIcon />
+							Views
 							<DropdownMenuShortcut>{shortcut("⇧⌘O")}</DropdownMenuShortcut>
 						</DropdownMenuCheckboxItem>
 					) : null}
@@ -1275,7 +1277,7 @@ function navEntryLabel(entry: NavEntry): string {
 		case "files":
 			return "Files";
 		case "view":
-			return s.view ? `View · ${s.view}` : "View";
+			return s.view ? `Views · ${s.view}` : "Views";
 		case "settings": {
 			const parts = ["Settings"];
 			if (entry.section && LABELS[entry.section]) parts.push(LABELS[entry.section]);
@@ -1313,6 +1315,7 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 				working: openTab && s.isWorking(openTab) ? 1 : 0,
 				queued: !(openTab && s.isWorking(openTab)) && openTab?.isQueued ? 1 : 0,
 				draft: openTab ? (openTab.hasDraft ? 1 : 0) : s.hasDraft(entry.agent, entry.session) ? 1 : 0,
+				background: !(openTab && s.isWorking(openTab)) && s.hasWorkingBackground(entry.agent, entry.session) ? 1 : 0,
 			}
 		: undefined;
 	return (
@@ -1327,7 +1330,7 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 				) : entry.kind === "files" ? (
 					<FolderTreeIcon />
 				) : entry.kind === "view" ? (
-					<RadarIcon />
+					<LayoutGridIcon />
 				) : entry.kind === "task" ? (
 					<ListIcon />
 				) : audio === "speaking" ? (
@@ -1419,6 +1422,7 @@ function HistoryNav({ noDrag, className }: { noDrag?: boolean; className?: strin
 				void store.goToNav(item.index);
 			}}
 			itemToStringLabel={(item) => navEntryLabel(item.entry)}
+			filter={comboboxFilter}
 			isItemEqualToValue={(a, b) => a.index === b.index}
 		>
 			<ButtonGroup data-slot="history-nav" aria-label="Navigation" className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]", className)}>
@@ -1501,13 +1505,13 @@ function NewConversationButton({ group, disabled, noDrag }: { group?: string; di
 function tabLabel(item: string): string {
 	const s = store;
 	const pane = paneOf(item);
-	if (pane) return pane === "code" ? "Code panel" : "View";
+	if (pane) return pane === "code" ? "Code panel" : "Views";
 	const tab = s.tabOf(item);
 	if (!tab) return item;
 	if (tab.kind === "events") return "Events";
 	if (tab.kind === "manual") return "Manual";
 	if (tab.kind === "files") return "Files";
-	if (tab.kind === "view") return s.view ? `View · ${s.view}` : "View";
+	if (tab.kind === "view") return s.view ? `Views · ${s.view}` : "Views";
 	if (tab.kind === "settings") return "Settings";
 	if (tab.kind === "task") return `${tab.agent} #${tab.task}`;
 	if (tab.kind === "live-share") {
@@ -1528,7 +1532,7 @@ function tabLabel(item: string): string {
 function TabListButton({ items, front, noDrag }: { items: string[]; front?: string; noDrag?: boolean }) {
 	const say = "Search the tabs";
 	return (
-		<Combobox<string> items={items} autoHighlight value={front ?? null} onValueChange={(item) => void (item && store.front(item))} itemToStringLabel={tabLabel}>
+		<Combobox<string> items={items} autoHighlight value={front ?? null} onValueChange={(item) => void (item && store.front(item))} itemToStringLabel={tabLabel} filter={comboboxFilter}>
 			<HoverTooltip>
 				<TooltipTrigger render={<ComboboxPrimitive.Trigger render={<Button variant="ghost" size="icon-xs" data-slot="tab-list" className={cn("shrink-0 text-muted-foreground", noDrag && "[-webkit-app-region:no-drag]")} aria-label={say} />} />}><ChevronDownIcon /></TooltipTrigger>
 				<TooltipContent side="bottom">{say}</TooltipContent>
@@ -2811,7 +2815,7 @@ function OwnerApp() {
 	const ready = (s.service.status === "ready" || s.reconnectingInPlace) && s.agents.length > 0 && s.opened;
 	const showWorkspace = ready || s.connecting;
 	const tab = s.active;
-	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "view" ? (s.view ? `View · ${s.view}` : "View") : tab.kind === "task" ? `${tab.agent} #${tab.task}` : tab.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab.liveShareId ?? tab.session); return rs ? `${rs.hostName} · ${rs.title}` : tab.agent; })() : tab.kind === "peer-chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}` : !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;
+	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "view" ? (s.view ? `Views · ${s.view}` : "Views") : tab.kind === "task" ? `${tab.agent} #${tab.task}` : tab.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab.liveShareId ?? tab.session); return rs ? `${rs.hostName} · ${rs.title}` : tab.agent; })() : tab.kind === "peer-chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}` : !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;
 	const envLabel = s.remote ?? (isLocalHome(s.service.host) ? (s.service.status === "ready" ? s.service.label : s.nameOf(s.service.host!)) : undefined);
 	const windowTitle = [tabLabel, envLabel, "Pine"].filter(Boolean).join(" — ");
 	useEffect(() => {

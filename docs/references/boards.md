@@ -54,7 +54,7 @@ Tasks and notes on `scope: "local"` boards (a conversation's unnamed/named board
 
 - **Attaching**: pass `files` (workspace paths staged via the sandboxed streaming path, including from sub-agents) or `artifacts` (existing artifact IDs from `give_files` or `board_read`) to `board_post` or `board_done`. `agent` and `global` boards refuse artifacts; cross-conversation IDs are rejected.
 - **Shared rooms**: host rooms verify `artifactIds` on `share.board_mutate` against the room's `ArtifactStore` and stream blobs on demand over WebRTC (`a2a.artifact_read`). Remote guest agents reference existing room artifact IDs via `artifacts` or deliver new files with `give_files`.
-- **UI & expiry**: Desktop renders compact chips directly under each task or note (safe raster images open in Lightbox, video/audio toggle an inline preview with jump to **Artifacts**, other types stay download-only). Blobs evicted by quota/TTL are projected as `expired: true` with no active download link.
+- **UI & expiry**: Desktop renders compact chips directly under each task or note (safe raster images open in Lightbox, video/audio toggle an inline preview with jump to **Files → Shared data**, other types stay download-only). Blobs evicted by quota/TTL are projected as `expired: true` with no active download link.
 
 ## Distributed room boards
 

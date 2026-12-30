@@ -830,13 +830,32 @@ html[data-translucent="true"] [data-slot="canvas"][data-fullscreen] {
 }
 [data-slot="code-block"][data-diff][data-truncate] [data-slot="code-block-line"] {
 	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 	padding-inline-end: 0.75rem;
 }
 [data-slot="code-block"][data-diff][data-truncate] [data-slot="code-block-line-content"] {
-	display: inline;
+	display: block;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+/* Chromium suppresses glyphs past `text-overflow: ellipsis` but still paints the background boxes
+   of inline `[data-diff-change]` spans up to the clip edge, leaving stray colored stubs after `…`.
+   Fade overflowing truncated lines on the inline end instead, driven by the existing overflow-active
+   scroll timeline so lines that fit stay completely unmasked. */
+@supports (animation-timeline: scroll()) {
+	[data-slot="code-block"][data-diff][data-truncate] [data-slot="code-block-line-content"] {
+		text-overflow: clip;
+		animation: scroll-fade-active-x 1ms linear;
+		animation-timeline: scroll(self inline);
+		animation-range: 0% calc(100% + 100000px);
+		animation-fill-mode: both;
+		mask-image: linear-gradient(
+			to right,
+			#000 calc(100% - 1.5rem * var(--scroll-fade-active-x, 0)),
+			rgb(0 0 0 / calc(1 - var(--scroll-fade-active-x, 0))) 100%
+		);
+	}
 }
 [data-slot="code-block"][data-diff] [data-slot="code-block-line"] {
 	padding-inline-start: 1.75rem;
@@ -863,6 +882,23 @@ html[data-translucent="true"] [data-slot="canvas"][data-fullscreen] {
 }
 [data-slot="code-block-line"][data-variant="removed"]::after {
 	color: var(--del);
+}
+[data-slot="code-block"][data-diff] [data-diff-ellipsis] {
+	opacity: 0.55;
+	user-select: none;
+	margin-inline-end: 0.125rem;
+}
+[data-slot="code-block"][data-diff] [data-diff-change] {
+	border-radius: 0.1875rem;
+	padding-inline: 0.0625rem;
+	margin-inline: -0.0625rem;
+	color: var(--foreground);
+}
+[data-slot="code-block-line"][data-variant="added"] [data-diff-change] {
+	background-color: color-mix(in srgb, var(--add) 28%, transparent);
+}
+[data-slot="code-block-line"][data-variant="removed"] [data-diff-change] {
+	background-color: color-mix(in srgb, var(--del) 28%, transparent);
 }
 [data-slot="code-block-line"][data-variant="highlighted"] {
 	background-color: color-mix(in srgb, var(--info) 11%, transparent);
@@ -1425,6 +1461,17 @@ button.group\/tile:enabled:active > [data-slot="card"],
 	[data-slot="combobox-item"] > span.absolute
 ) {
 	right: 0.625rem;
+}
+/* Stock SelectItem puts `shrink-0 whitespace-nowrap` on ItemText (`div`), letting long labels
+   overflow across the check indicator and past the row. Keep ItemText and SelectValue inside
+   their padded slots without modifying registry files in `components/ui/`. */
+[data-slot="select-item"] > :first-child:not(.absolute) {
+	min-width: 0;
+	flex-shrink: 1;
+	overflow: hidden;
+}
+[data-slot="select-value"] {
+	min-width: 0;
 }
 :is(
 	[data-slot="dropdown-menu-label"],

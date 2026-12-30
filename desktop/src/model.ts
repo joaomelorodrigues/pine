@@ -24,7 +24,8 @@ import {
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatLateScheduleNotification, formatQuestionNotification, lateSchedule } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, cleanFavorites, cleanSessionDetails, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
-import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
+import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, isRestartContinue, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
+import { matchesAllWords, snippetAround } from "./search.ts";
 import { runnable } from "./runnable.ts";
 import { attachedFiles } from "../../src/attached.ts";
 import { safeLocalFilePath } from "./markdown-clean.ts";
@@ -745,6 +746,12 @@ export class Tab extends Model {
 	browserState?: BrowserState;
 	/** Code blocks the owner ran from an answer, waiting for the terminal to type them (Terminal.tsx). */
 	runs: string[] = [];
+	/** Open terminal tabs for this conversation (Terminal.tsx). */
+	terminalTabs?: Array<{ id: string; num: number; title?: string }>;
+	/** Active terminal tab id for this conversation. */
+	terminalActive?: string;
+	/** Next tab number to assign when opening a new terminal tab. */
+	terminalNext = 1;
 
 	constructor(kind: Tab["kind"], agent: string, session: string) {
 		super();
@@ -2142,8 +2149,8 @@ export class Store extends Model {
 		});
 		// How a block run with a Run button went: the conversation it came from is told, and goes on.
 		bridge.onTermRun((id: string, report: { command: string; state: "running" | "ended"; code?: number; seconds: number; output: string }) => {
-			const at = id.indexOf(":");
-			if (at > 0) void this.attempt(() => api.terminalRun(id.slice(0, at), id.slice(at + 1), report));
+			const parts = id.split(":");
+			if (parts.length >= 2 && parts[0] && parts[1]) void this.attempt(() => api.terminalRun(parts[0], parts[1], report));
 		});
 		bridge.onFocus((f: boolean) => {
 			this.focused = f;
@@ -3268,6 +3275,7 @@ export class Store extends Model {
 		this.selected = new Set();
 		this.searchQuery = "";
 		this.searchOpen = false;
+		this.clearRemoteSearch();
 		this.applySidebar(this.envSidebars.get(nextEnv));
 		if (typeof bridge.windowLayout !== "function") this.syncFlatSidebarStorage();
 		this.pendingProjectReveal = undefined;
@@ -3789,16 +3797,32 @@ export class Store extends Model {
 		const current = this.beginRefresh("views");
 		const got = await api.views().catch(() => undefined);
 		if (!got || !current()) return;
+		const remembered = (() => {
+			try {
+				return localStorage.getItem("pine.views.current");
+			} catch {
+				return null;
+			}
+		})();
 		if (this.viewsHere) {
 			this.views = got.views;
-			this.view = got.view;
+			const fallback = !got.chosen && remembered ? got.views.find((v) => v.id === remembered && !v.problem)?.id : undefined;
+			this.view = got.chosen === "off" ? null : (fallback ?? got.view);
 		} else {
 			// Outside the desktop app, only built-in internal views run (never sandboxed script iframes).
 			const native = got.views.filter((v) => v.native || v.id === "overview" || v.id === "agents");
 			this.views = native;
-			this.view = got.chosen === "off" ? null : (native.find((v) => v.id === got.view)?.id ?? native[0]?.id ?? null);
+			const fallback = !got.chosen && remembered ? native.find((v) => v.id === remembered)?.id : undefined;
+			this.view = got.chosen === "off" ? null : (fallback ?? native.find((v) => v.id === got.view)?.id ?? native[0]?.id ?? null);
 		}
 		this.viewChosen = got.chosen;
+		if (got.chosen && got.chosen !== "off" && this.view) {
+			try {
+				localStorage.setItem("pine.views.current", this.view);
+			} catch {
+				// Private browsing or unavailable storage.
+			}
+		}
 		if (!this.hasView) {
 			const open = this.tabs.find((t) => t.kind === "view");
 			if (open) this.closeTab(open);
@@ -3806,8 +3830,22 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** The owner picks a view, or "off": `ui.view` in pine.json. */
+	/** The owner picks a view, or "off": `ui.view` in pine.json (and cached locally so switching is instant and retained). */
 	async setView(id: string): Promise<void> {
+		try {
+			if (id === "off") localStorage.removeItem("pine.views.current");
+			else localStorage.setItem("pine.views.current", id);
+		} catch {
+			// Private browsing or unavailable storage.
+		}
+		if (id === "off") {
+			this.view = null;
+			this.viewChosen = "off";
+		} else if (this.views.some((v) => v.id === id && !v.problem)) {
+			this.view = id;
+			this.viewChosen = id;
+		}
+		this.touch();
 		const done = await this.attempt(() => api.setSetting("ui.view", id));
 		if (done) await this.refreshViews();
 	}
@@ -5124,21 +5162,37 @@ export class Store extends Model {
 	}
 
 	/** Conversations in which something was said that holds these words, the latest first, each with the place. */
-	searchSaid(query: string): Array<{ agent: string; session: string; snippet: string; who: string; ts: number }> {
-		const q = query.trim().toLowerCase();
+	searchSaid(query: string): Array<{ agent: string; session: string; snippet: string; match: string; who: string; ts: number }> {
+		const q = query.trim();
 		if (q.length < 2) return [];
 		const seen = new Set<string>();
-		const out: Array<{ agent: string; session: string; snippet: string; who: string; ts: number }> = [];
-		const around = (text: string, at: number) => `${at > 30 ? "…" : ""}${oneLine(text.slice(Math.max(0, at - 30), at + q.length + 60))}${text.length > at + q.length + 60 ? "…" : ""}`;
+		const out: Array<{ agent: string; session: string; snippet: string; match: string; who: string; ts: number }> = [];
+		// Include open tabs first so messages that arrived just now are found before `/tasks` or FTS refreshes.
+		for (const tab of this.tabs) {
+			if (tab.kind !== "chat" || !this.agent(tab.agent)) continue;
+			const key = `${tab.agent}:${tab.session}`;
+			if (seen.has(key)) continue;
+			for (let i = tab.items.length - 1; i >= 0; i--) {
+				const item = tab.items[i];
+				const text = item.t === "user" || item.t === "answer" ? item.text : undefined;
+				if (!text) continue;
+				const hit = snippetAround(text, q);
+				if (!hit) continue;
+				seen.add(key);
+				out.push({ agent: tab.agent, session: tab.session, who: item.t === "user" ? "you" : tab.agent, snippet: hit.snippet, match: hit.match, ts: this.convOf(tab.agent, tab.session)?.last ?? Date.now() });
+				break;
+			}
+		}
 		for (const t of this.said) {
 			const session = t.session.replace(/~u$/, "");
 			const key = `${t.agent}:${session}`;
 			if (seen.has(key) || !this.agent(t.agent)) continue;
-			const asked = ownerSaid(t).toLowerCase().indexOf(q);
-			const answered = asked < 0 ? (t.result ?? "").toLowerCase().indexOf(q) : -1;
-			if (asked < 0 && answered < 0) continue;
+			const asked = snippetAround(ownerSaid(t), q);
+			const answered = asked ? undefined : snippetAround(t.result ?? "", q);
+			const hit = asked ?? answered;
+			if (!hit) continue;
 			seen.add(key);
-			out.push({ agent: t.agent, session, who: asked >= 0 ? (t.kind === "prompt" ? "you" : t.kind) : t.agent, snippet: asked >= 0 ? around(ownerSaid(t), asked) : around(t.result ?? "", answered), ts: t.created });
+			out.push({ agent: t.agent, session, who: asked ? (t.kind === "prompt" ? "you" : t.kind) : t.agent, snippet: hit.snippet, match: hit.match, ts: t.created });
 			if (out.length >= 30) break;
 		}
 		return out;
@@ -5580,8 +5634,9 @@ export class Store extends Model {
 		const byAgent = new Map<string, Standing>();
 		const draftSessions = new Set<string>();
 		// Within a single conversation, active work always supersedes an earlier unread or failed mark,
-		// and an unsent draft sits below all live agent states while remaining independently tracked in `draftSessions`.
-		const sessionWeight: Record<Standing, number> = { waits: 6, working: 5, queued: 4, failed: 3, unread: 2, draft: 1 };
+		// an unsent draft sits below live agent states while remaining independently tracked in `draftSessions`,
+		// and a running background command sits lowest so every other status mark takes preference over it.
+		const sessionWeight: Record<Standing, number> = { waits: 7, working: 6, queued: 5, failed: 4, unread: 3, draft: 2, background: 1 };
 		const raiseSession = (key: string, s: Standing) => {
 			const prev = bySession.get(key);
 			if (!prev || sessionWeight[s] > sessionWeight[prev]) bySession.set(key, s);
@@ -5603,7 +5658,7 @@ export class Store extends Model {
 			const agent = key.slice(0, sep);
 			const session = key.slice(sep + 1);
 			if (!this.hasWorkingBackground(agent, session)) continue;
-			raiseSession(key, "working");
+			raiseSession(key, "background");
 		}
 		for (const [key, tasks] of this.queued) {
 			if (!tasks.size || !key.includes(":")) continue;
@@ -5705,6 +5760,7 @@ export class Store extends Model {
 		this.searchOpen = false;
 		if (this.searchQuery) {
 			this.searchQuery = "";
+			this.clearRemoteSearch();
 			if (this.selected.size) this.selected = new Set();
 		}
 		this.touch();
@@ -5718,12 +5774,58 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/** Cached daemon FTS5 conversation hits for the active sidebar search query (searches all history, not just the last 1,000 turns). */
+	private remoteSearch?: { q: string; keys: Set<string>; matches: Map<string, string> };
+	private remoteSearchTimer?: number;
+	private remoteSearchSeq = 0;
+
+	private clearRemoteSearch(): void {
+		clearTimeout(this.remoteSearchTimer);
+		this.remoteSearchTimer = undefined;
+		this.remoteSearchSeq++;
+		this.remoteSearch = undefined;
+	}
+
+	private scheduleRemoteSearch(raw: string): void {
+		clearTimeout(this.remoteSearchTimer);
+		this.remoteSearchTimer = undefined;
+		const q = raw.trim().toLowerCase();
+		if (q.length < 2) {
+			this.remoteSearchSeq++;
+			this.remoteSearch = undefined;
+			return;
+		}
+		if (this.remoteSearch?.q === q) return;
+		const seq = ++this.remoteSearchSeq;
+		const run = () => {
+			this.remoteSearchTimer = undefined;
+			if (this.service.status !== "ready") return;
+			void api
+				.searchTasks(raw.trim(), { limit: 100 })
+				.then((hits) => {
+					if (this.remoteSearchSeq !== seq || this.searchQuery.trim().toLowerCase() !== q) return;
+					const keys = new Set<string>();
+					const matches = new Map<string, string>();
+					for (const h of hits) {
+						const k = conversationKey(h.agent, h.session);
+						keys.add(k);
+						if (h.match) matches.set(k, h.match);
+					}
+					this.remoteSearch = { q, keys, matches };
+					this.touch();
+				})
+				.catch(() => {});
+		};
+		this.remoteSearchTimer = window.setTimeout(run, 150);
+	}
+
 	setSearchQuery(query: string): void {
 		if (query === this.searchQuery) return;
 		const prev = this.searchQuery;
 		this.searchQuery = query;
 		if (this.selected.size) this.selected = new Set();
 		if (query.trim() && (!prev.trim() || !this.titled)) void this.refreshSaid();
+		this.scheduleRemoteSearch(query);
 		this.touch();
 	}
 
@@ -5732,11 +5834,14 @@ export class Store extends Model {
 		const m = this.sideState();
 		if (m.searchHits?.q === q) return m.searchHits.keys;
 		const keys = new Set<string>();
+		if (this.remoteSearch?.q === q) {
+			for (const k of this.remoteSearch.keys) keys.add(k);
+		}
 		for (const t of this.said) {
 			const exact = conversationKey(t.agent, t.session);
 			const base = conversationKey(t.agent, t.session.replace(/~u$/, ""));
 			if (keys.has(exact) && keys.has(base)) continue;
-			if (ownerSaid(t).toLowerCase().includes(q) || (t.result ?? "").toLowerCase().includes(q)) {
+			if (matchesAllWords(q, ownerSaid(t)) || matchesAllWords(q, t.result)) {
 				keys.add(exact);
 				keys.add(base);
 			}
@@ -5746,15 +5851,15 @@ export class Store extends Model {
 			const key = conversationKey(tab.agent, tab.session);
 			if (keys.has(key)) continue;
 			for (const item of tab.items) {
-				if ((item.t === "user" || item.t === "answer" || item.t === "note") && item.text.toLowerCase().includes(q)) {
+				if ((item.t === "user" || item.t === "answer" || item.t === "note") && matchesAllWords(q, item.text)) {
 					keys.add(key);
 					break;
 				}
-				if (item.t === "event" && (item.label.toLowerCase().includes(q) || item.body.toLowerCase().includes(q))) {
+				if (item.t === "event" && matchesAllWords(q, item.label, item.body)) {
 					keys.add(key);
 					break;
 				}
-				if (item.t === "compact" && item.summary?.toLowerCase().includes(q)) {
+				if (item.t === "compact" && matchesAllWords(q, item.summary)) {
 					keys.add(key);
 					break;
 				}
@@ -5778,7 +5883,7 @@ export class Store extends Model {
 	private conversationMatcher(q: string) {
 		let hits: Set<string> | undefined;
 		return (agent: string, c: Conversation) => {
-			if (!q || this.titleOf(agent, c.session).toLowerCase().includes(q) || c.topic?.toLowerCase().includes(q)) return true;
+			if (!q || matchesAllWords(q, agent, this.titleOf(agent, c.session), c.topic, c.folder, c.worktree?.branch)) return true;
 			hits ??= this.contentMatchKeys(q);
 			return hits.has(conversationKey(agent, c.session));
 		};
@@ -6776,17 +6881,20 @@ export class Store extends Model {
 		return this.workingBackgrounds(agent, session).length > 0;
 	}
 
-	/** Whether a tab has active work underway: a running turn, a working background command, or a running sub-task. */
+	/** Whether a tab has an active agent turn or running sub-task (background commands are signaled separately). */
 	isWorking(tab: Tab): boolean {
 		if (tab.busy) return true;
 		if (tab.kind !== "chat") return false;
-		return this.hasWorkingBackground(tab.agent, tab.session) || [...tab.children.values()].some((c) => c.running);
+		return [...tab.children.values()].some((c) => c.running);
 	}
 
-	/** When the conversation's active work started (for the live elapsed clock): turn start if busy, else earliest working background command. */
+	/** When the conversation's active turn started (for the live elapsed clock). */
 	workingSince(agent: string, session: string): number | undefined {
-		const since = this.busySince.get(`${agent}:${session}`);
-		if (since !== undefined) return since;
+		return this.busySince.get(`${agent}:${session}`);
+	}
+
+	/** When the conversation's earliest active background command started (for the muted elapsed clock). */
+	backgroundSince(agent: string, session: string): number | undefined {
 		const bg = this.workingBackgrounds(agent, session);
 		return bg.length ? Math.min(...bg.map((j) => j.started)) : undefined;
 	}
@@ -7090,19 +7198,24 @@ export class Store extends Model {
 	/** The toast about skill files pine cannot read: its id while shown, and which files it was said for. */
 	private unread: { id?: string; said?: string } = {};
 
-	/** Cache key for conversation-scoped skills (changes whenever agent, session, or opened folder changes). */
-	private skillKey(tab: Pick<Tab, "agent" | "session" | "folder">): string {
-		return `${tab.agent}\0${tab.session}\0${tab.folder ?? ""}`;
+	/** Target git ref when an unsent draft will start a worktree from a branch/ref different from the local checkout. */
+	private skillRefFor(tab: Pick<Tab, "draftSetup" | "worktree">): string | undefined {
+		return tab.draftSetup?.worktree && !tab.worktree ? tab.draftSetup.base || undefined : undefined;
+	}
+
+	/** Cache key for conversation-scoped skills (changes whenever agent, session, opened folder, or draft worktree base changes). */
+	private skillKey(tab: Pick<Tab, "agent" | "session" | "folder" | "draftSetup" | "worktree">): string {
+		return `${tab.agent}\0${tab.session}\0${tab.folder ?? ""}\0${this.skillRefFor(tab) ?? ""}`;
 	}
 
 	/** Skills list backing `/skill:` autocomplete and ghost hints for one tab (falls back to base `this.skills` until folder skills load). */
-	skillsListFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder">): Skill[] {
+	skillsListFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder" | "draftSetup" | "worktree">): Skill[] {
 		if (tab.kind !== "chat") return [];
 		return this.tabSkills.get(this.skillKey(tab)) ?? this.skills;
 	}
 
 	/** Whether autocomplete already holds the up-to-date skills list for this tab (including project skills when a folder is open). */
-	hasSkillsFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder">): boolean {
+	hasSkillsFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder" | "draftSetup" | "worktree">): boolean {
 		if (tab.kind !== "chat") return true;
 		if (this.tabSkills.has(this.skillKey(tab))) return true;
 		return !tab.folder && this.skillsLoaded;
@@ -7130,13 +7243,14 @@ export class Store extends Model {
 	}
 
 	/** Fetch active skills for one conversation (including project `.agents/skills` and `.claude/skills` when a folder is open). */
-	async refreshSkillsFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder" | "draftSetup">): Promise<Skill[]> {
+	async refreshSkillsFor(tab: Pick<Tab, "kind" | "agent" | "session" | "folder" | "draftSetup" | "worktree">): Promise<Skill[]> {
 		if (tab.kind !== "chat") return [];
 		if (!tab.folder) return this.refreshSkills();
 		const key = this.skillKey(tab);
+		const ref = this.skillRefFor(tab);
 		const epoch = this.skillsEpoch;
 		const current = this.beginRefresh(`skills:${key}`);
-		const list = await api.skillsFor(tab.agent, tab.session, tab.draftSetup ? tab.folder : undefined).catch(() => undefined);
+		const list = await api.skillsFor(tab.agent, tab.session, tab.draftSetup ? tab.folder : undefined, ref).catch(() => undefined);
 		if (!list || !current() || epoch !== this.skillsEpoch) return this.tabSkills.get(key) ?? this.skills;
 		if (this.tabSkills.size >= 50 && !this.tabSkills.has(key)) {
 			const oldest = this.tabSkills.keys().next().value;
@@ -8019,8 +8133,10 @@ export class Store extends Model {
 	/** A row of the side bar opens its conversation as a preview tab (replacing the group's last preview tab), without moving the side bar. */
 	async openFromSidebar(agent: string, session: string, preview = true): Promise<void> {
 		const q = this.searchQuery.trim();
-		const found = Boolean(q && this.matchesConversationContent(agent, session, q.toLowerCase()));
-		if (found) this.pendingFind = { key: `${agent}:${session}`, query: q };
+		const lower = q.toLowerCase();
+		const found = Boolean(q && this.matchesConversationContent(agent, session, lower));
+		const jump = this.remoteSearch?.q === lower ? (this.remoteSearch.matches.get(conversationKey(agent, session)) ?? q) : q;
+		if (found) this.pendingFind = { key: `${agent}:${session}`, query: jump };
 		this.fromSidebar = true;
 		try {
 			await this.openTab(agent, session, true, true, undefined, false, preview);
@@ -8136,7 +8252,7 @@ export class Store extends Model {
 		if (!this.shown("code")) this.open("code");
 	}
 
-	/** Opens the side panel directly on the Artifacts tab. */
+	/** Opens the side panel directly on Files > Shared data. */
 	openArtifacts(): void {
 		if (!this.codeTab) return;
 		this.setCodeView("artifacts");
@@ -9361,14 +9477,16 @@ export class Store extends Model {
 		// For a finished turn that read steered messages, its final outcome belongs below its last read steered message
 		// (pre-steer replies are restored from each steered message's `meta.before`).
 		const lastReadSteer = new Map<number, number>();
+		let lastTopId: number | undefined;
 		for (const t of history) {
 			const into = t.meta?.steered;
 			if (into !== undefined && t.meta?.read !== undefined && byId.has(into) && !tab.running.has(into)) lastReadSteer.set(into, t.id);
+			if (into === undefined && t.kind !== "join" && t.kind !== "notice") lastTopId = t.id;
 		}
-		for (const t of history) this.past(tab, t, { byId, lastReadSteer, replayedReads });
+		for (const t of history) this.past(tab, t, { byId, lastReadSteer, replayedReads, lastTopId });
 	}
 
-	private pastOutcome(tab: Tab, t: Task): void {
+	private pastOutcome(tab: Tab, t: Task, lastTopId?: number): void {
 		const instructionUpdates = normalizeInstructionUpdates(t.meta);
 		if (t.status === "done") {
 			tab.suggestedReply = typeof t.meta?.suggestedReply === "string" && t.meta.suggestedReply ? t.meta.suggestedReply : undefined;
@@ -9386,12 +9504,47 @@ export class Store extends Model {
 		} else {
 			tab.suggestedReply = undefined;
 			if (t.status === "cancelled") tab.note("Stopped", "muted");
-			else if (t.status === "failed") this.failed(tab, t.error);
+			else if (t.status === "failed") {
+				if (t.meta?.interrupted?.resumed !== undefined) {
+					// Auto-continued right below as a "Continued after restart" note; avoid a redundant red failure line.
+				} else if (t.meta?.interrupted?.needsMode && lastTopId === t.id && this.modeOf(tab) !== t.meta.interrupted.needsMode) {
+					const need = t.meta.interrupted.needsMode;
+					const label = need === "bypass" ? "Switch to bypass & continue" : "Switch to plan & continue";
+					const text = need === "bypass" ? "Interrupted by restart — needs bypass mode" : "Interrupted by restart — was in plan mode";
+					const note = tab.note(text, "warn", {
+						kind: "restart-mode",
+						action: {
+							label,
+							aria: label,
+							run: () => void this.enableModeAndContinue(tab, need, note),
+						},
+					});
+					if (tab !== this.active) tab.unread = true;
+				} else if (t.meta?.interrupted) {
+					tab.note(t.error ? t.error.replace(/^interrupted by a daemon restart/i, "Interrupted by restart") : "Interrupted by restart", "muted");
+				} else {
+					this.failed(tab, t.error);
+				}
+			}
 			for (const update of instructionUpdates) tab.add({ t: "memory", task: t.id, agent: t.agent, update });
 		}
 	}
 
-	private past(tab: Tab, t: Task, ctx?: { byId: Map<number, Task>; lastReadSteer: Map<number, number>; replayedReads?: Set<number> }): void {
+	private async enableModeAndContinue(tab: Tab, mode: "bypass" | "plan", note: Of<"note">): Promise<void> {
+		if (!note.action) return;
+		const saved = note.action;
+		note.action = undefined;
+		note.v++;
+		tab.touch();
+		await this.setMode(tab, mode, { quiet: true });
+		if (this.modeOf(tab) !== mode) {
+			note.action = saved;
+			note.v++;
+			tab.touch();
+		}
+	}
+
+	private past(tab: Tab, t: Task, ctx?: { byId: Map<number, Task>; lastReadSteer: Map<number, number>; replayedReads?: Set<number>; lastTopId?: number }): void {
 		const steeredInto = t.meta?.steered;
 		const isUserSteer = steeredInto !== undefined && t.kind !== "event" && t.kind !== "notify" && !isGoalRound(t.kind, t.meta?.label);
 		const replayedRead = isUserSteer && ctx?.replayedReads?.has(t.id) === true;
@@ -9463,6 +9616,8 @@ export class Store extends Model {
 		} else if (isGoalRound(t.kind, t.meta?.label)) {
 			tab.note(`↻ ${t.meta.label}`, "muted", waits);
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
+		} else if (isRestartContinue(t.kind, t.meta?.label)) {
+			tab.note("↻ Continued after restart", "muted", waits);
 		} else if (t.kind === "notify") {
 			tab.add({ ...pineNote(t.meta?.label, t.meta?.body), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
@@ -9474,12 +9629,12 @@ export class Store extends Model {
 		if (steeredInto !== undefined) {
 			if (ctx?.lastReadSteer.get(steeredInto) === t.id) {
 				const parent = ctx.byId.get(steeredInto);
-				if (parent) this.pastOutcome(tab, parent);
+				if (parent) this.pastOutcome(tab, parent, ctx.lastTopId);
 			}
 			return;
 		}
 		if (t.meta?.asked?.length) tab.add({ t: "questions", task: t.id, agent: t.agent, asked: [...t.meta.asked] });
-		if (!ctx?.lastReadSteer.has(t.id)) this.pastOutcome(tab, t);
+		if (!ctx?.lastReadSteer.has(t.id)) this.pastOutcome(tab, t, ctx?.lastTopId);
 	}
 
 	/** A tab on one task, typically a sub-agent: what it was given, thought and wrote, and every tool call. */
@@ -10401,6 +10556,7 @@ export class Store extends Model {
 			}
 			tab.touch();
 			this.touch();
+			if (!SPARING && !this.hasSkillsFor(tab)) void this.refreshSkillsFor(tab);
 		})();
 		tab.draftProbe = run;
 		await run;
@@ -10413,6 +10569,7 @@ export class Store extends Model {
 		if (worktree && !tab.draftSetup.base) tab.draftSetup.base = tab.draftSetup.head ?? tab.draftSetup.branches[0];
 		tab.touch();
 		this.touch();
+		if (!SPARING && tab.folder && !this.hasSkillsFor(tab)) void this.refreshSkillsFor(tab);
 	}
 
 	/** Pick the base branch/ref for an unsent Git worktree draft. */
@@ -10421,6 +10578,7 @@ export class Store extends Model {
 		tab.draftSetup.base = base;
 		tab.touch();
 		this.touch();
+		if (!SPARING && tab.folder && tab.draftSetup.worktree && !this.hasSkillsFor(tab)) void this.refreshSkillsFor(tab);
 	}
 
 	/** Switch or clear the Goal / Swarm / Board task mode on an unsent draft. */
@@ -11671,7 +11829,7 @@ export class Store extends Model {
 			try {
 				const ok = await this.askBypassForFolder(tab.agent, tab.folder, tab.folderNeedsBypass);
 				if (!ok) return;
-				await this.setMode(tab, "bypass");
+				await this.setMode(tab, "bypass", { resume: false });
 				if (this.modeOf(tab) !== "bypass") return;
 			} finally {
 				tab.starting = false;
@@ -12192,7 +12350,7 @@ export class Store extends Model {
 		if (mode) await this.setMode(tab, mode === "default" ? null : mode);
 	}
 
-	async setMode(t: Tab, mode: string | null): Promise<void> {
+	async setMode(t: Tab, mode: string | null, opts?: { quiet?: boolean; resume?: boolean }): Promise<void> {
 		const info = this.sidebarAgent(t.agent);
 		if (!info) return;
 		this.keepTab(t);
@@ -12210,7 +12368,7 @@ export class Store extends Model {
 		const targetSession = t.kind === "peer-chat" ? t.peerRemoteSession! : t.session;
 		const gen = this.propState("mode", t.agent, t.session);
 		const write = ++gen.write;
-		const res = await this.attempt(() => api.setMode(t.agent, nextMode, targetSession, false));
+		const res = await this.attempt(() => api.setMode(t.agent, nextMode, targetSession, false, opts?.resume !== false));
 		if (!res) return;
 		if (gen.write === write) {
 			gen.follow++;
@@ -12218,20 +12376,30 @@ export class Store extends Model {
 			t.pauseNoted = false;
 		}
 		const effective = res.mode;
-		const more: Record<string, string> = {
-			bypass: "The agent no longer asks for approval, and the shell and file tools can reach your whole account and the network.",
-			plan: "The agent looks, reads and asks, but changes nothing. Ask for what you want, read the plan, then switch the mode back to have the agent carry it out.",
-			auto: "The agent's shell and file tools work without a sandbox and can reach your whole account and the network. The agent still asks before critical actions.",
-			safe: "The agent's shell and file tools work inside a sandbox, limited to the agent's own folders and anything you allow.",
-			manual: "Each command, edit and message waits for your go-ahead.",
-		};
-		t.note(
-			res.override
-				? `This conversation is now in ${effective} mode${effective === "bypass" || effective === "plan" ? " (until pine restarts)" : ", saved across restarts"}. Other conversations of ${t.agent} keep their own modes.`
-				: `This conversation uses ${t.agent}'s default mode (${effective}) again.`,
-			effective === "bypass" ? "warn" : "muted",
-			{ lines: [{ text: more[effective] ?? "" }] },
-		);
+		if (effective === "bypass" || effective === "plan") {
+			for (const it of t.items) {
+				if (it.t === "note" && it.kind === "restart-mode" && it.action) {
+					it.action = undefined;
+					it.v++;
+				}
+			}
+		}
+		if (!opts?.quiet) {
+			const more: Record<string, string> = {
+				bypass: "The agent no longer asks for approval, and the shell and file tools can reach your whole account and the network.",
+				plan: "The agent looks, reads and asks, but changes nothing. Ask for what you want, read the plan, then switch the mode back to have the agent carry it out.",
+				auto: "The agent's shell and file tools work without a sandbox and can reach your whole account and the network. The agent still asks before critical actions.",
+				safe: "The agent's shell and file tools work inside a sandbox, limited to the agent's own folders and anything you allow.",
+				manual: "Each command, edit and message waits for your go-ahead.",
+			};
+			t.note(
+				res.override
+					? `This conversation is now in ${effective} mode${effective === "bypass" || effective === "plan" ? " (until pine restarts)" : ", saved across restarts"}. Other conversations of ${t.agent} keep their own modes.`
+					: `This conversation uses ${t.agent}'s default mode (${effective}) again.`,
+				effective === "bypass" ? "warn" : "muted",
+				{ lines: [{ text: more[effective] ?? "" }] },
+			);
+		}
 		t.touch();
 		await this.refreshTaints();
 	}
@@ -13667,8 +13835,11 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Pins a new quick ask, agent, folder, or saved view shortcut to the favorites rail (deduplicating single-target shortcuts). */
-	pinFavorite(input: SidebarFavorite extends infer F ? (F extends SidebarFavorite ? Omit<F, "id"> : never) : never): SidebarFavorite {
+	/** Pins a new quick ask, agent, folder, saved view, page tab, or divider to the favorites rail (deduplicating single-target shortcuts). */
+	pinFavorite(
+		input: SidebarFavorite extends infer F ? (F extends SidebarFavorite ? Omit<F, "id"> : never) : never,
+		afterId?: string,
+	): SidebarFavorite {
 		const list = this.ensureCustomFavorites();
 		if (input.kind === "ask") {
 			const existing = list.find((f) => f.kind === "ask");
@@ -13679,10 +13850,17 @@ export class Store extends Model {
 		} else if (input.kind === "folder") {
 			const existing = list.find((f) => f.kind === "folder" && f.folder === input.folder);
 			if (existing) return existing;
+		} else if (input.kind === "tab") {
+			const existing = list.find((f) => f.kind === "tab" && f.tab === input.tab);
+			if (existing) return existing;
 		}
 		const id = `${input.kind}:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 		const item = { ...input, id } as SidebarFavorite;
-		this.favorites = [...list, item].slice(0, 40);
+		const next = [...list];
+		const afterIdx = afterId ? next.findIndex((f) => f.id === afterId) : -1;
+		if (afterIdx >= 0) next.splice(afterIdx + 1, 0, item);
+		else next.push(item);
+		this.favorites = next.slice(0, 60);
 		this.saveFavorites();
 		return item;
 	}
@@ -13844,11 +14022,35 @@ export class Store extends Model {
 		void this.openFromSidebar(best.agent, best.c.session, true);
 	}
 
-	/** Activates a favorites rail tile (opens Quick Ask directly; opens the sidebar if clicked from rail-only mode; toggles back to All when already active with sidebar open). */
+	/** Activates a favorites rail tile (opens Quick Ask or page tabs directly; opens the sidebar for filter tiles if clicked from rail-only mode; toggles back to All when already active with sidebar open). */
 	activateFavorite(fav: SidebarFavorite, opts?: { closed?: boolean }): void {
+		if (fav.kind === "divider") return;
 		if (fav.kind === "ask") {
 			this.openQuickAsk(true);
 			return;
+		}
+		if (fav.kind === "tab") {
+			switch (fav.tab) {
+				case "view":
+					if (!this.hasView) {
+						this.flash(this.viewsHere ? "No view is set. Put one into the views folder in pine's home, or choose one in Settings." : "Views are only available in the Pine app on your computer.", "muted", 6000);
+						return;
+					}
+					this.openView();
+					return;
+				case "events":
+					void this.openEvents();
+					return;
+				case "files":
+					this.openFiles();
+					return;
+				case "settings":
+					this.openSettings();
+					return;
+				case "manual":
+					this.openManual();
+					return;
+			}
 		}
 		const wasClosed = opts?.closed ?? !this.sidebar;
 		if (wasClosed && !this.sidebar) {
@@ -13912,7 +14114,7 @@ export class Store extends Model {
 
 	/** Full per-state status counts (`waits`, `failed`, `unread`, `working`, `queued`) for a favorites rail tile. */
 	favoriteBadge(fav: SidebarFavorite): TileStatus {
-		if (fav.kind === "ask") return { ...EMPTY_TILE_STATUS };
+		if (fav.kind === "ask" || fav.kind === "tab" || fav.kind === "divider") return { ...EMPTY_TILE_STATUS };
 		const m = this.sideState();
 		if (fav.kind === "agent") return this.agentTileStatus(fav.agent, undefined, m);
 		const { bySession, draftSessions } = this.standingMaps(m);
@@ -15350,8 +15552,9 @@ export class Store extends Model {
 						for (const img of images) own.add({ t: "media", kind: "image", ...img });
 					} else if (p.kind === "notify") {
 						// A round of a goal was announced by the goal's own line; its text is the same every round.
-						if (!isGoalRound(p.kind, p.label)) own.add({ ...pineNote(p.label, p.body), at: Number(e.ts) || Date.now() });
-						for (const img of images) own.add({ t: "media", kind: "image", ...img });
+						if (isRestartContinue(p.kind, p.label)) own.note("↻ Continued after restart", "muted");
+						else if (!isGoalRound(p.kind, p.label)) own.add({ ...pineNote(p.label, p.body), at: Number(e.ts) || Date.now() });
+						if (!isRestartContinue(p.kind, p.label)) for (const img of images) own.add({ t: "media", kind: "image", ...img });
 					} else {
 						const ot = ownerText(p);
 						own.add({ t: "user", ...ot, ...(images.length ? { images } : {}), from: p.kind === "prompt" ? "elsewhere" : p.kind === "thread" ? threadFrom(p.from, p.agent) : p.kind });
@@ -16094,7 +16297,10 @@ export class Store extends Model {
 						: tab.designTouchesByTask.get(p.task);
 					tab.designTouchesByTask.delete(p.task);
 					if (p.text && !silent(p.text)) tab.lastAnswer = p.text;
-					const targetAnswer = item ?? (tab.said?.task === p.task ? tab.said?.item : undefined);
+					const targetAnswer =
+						item ??
+						(tab.said?.task === p.task ? tab.said?.item : undefined) ??
+						tab.items.findLast((it): it is Of<"answer"> => it.t === "answer" && it.task === p.task);
 					const responder = p.responder && typeof p.responder === "object" ? (p.responder as ChatParticipantMeta) : undefined;
 					const toolImages = Array.isArray(p.toolImages)
 						? (p.toolImages as unknown[])
@@ -16110,10 +16316,13 @@ export class Store extends Model {
 							targetAnswer.responder = responder;
 							targetAnswer.agent = responder.name;
 						}
-						if (touches?.length || responder || toolImages.length || artifacts.length) targetAnswer.v++;
+						if (touches?.length || responder || toolImages.length || artifacts.length) {
+							targetAnswer.v++;
+							this.dirty.add(tab);
+						}
 					}
 					const hasText = Boolean(p.text && !silent(p.text));
-					if (!item && !tab.streamed.has(p.task) && (hasText || toolImages.length > 0 || artifacts.length > 0)) {
+					if (!targetAnswer && !tab.streamed.has(p.task) && (hasText || toolImages.length > 0 || artifacts.length > 0)) {
 						tab.add({ t: "answer", task: p.task, agent: responder?.name ?? p.agent ?? tab.agent, text: hasText ? p.text : "", live: false, ...(responder ? { responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(artifacts.length ? { artifacts } : {}), ...(touches?.length ? { designTouches: touches } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
 						if (!replay && depth === 0 && hasText) this.readAloudHooks?.onDelta(tab, p.task, p.text);
 					}
@@ -16139,7 +16348,8 @@ export class Store extends Model {
 				} else if (p.status === "failed") {
 					tab.designTouchesByTask.delete(p.task);
 					if (!tab.busy) tab.suggestedReply = undefined;
-					this.failed(tab, p.error);
+					if (p.willResume) tab.note("Interrupted by restart — continuing…", "muted");
+					else this.failed(tab, p.error);
 					const settledUpdates =
 						(Array.isArray(p.instructionUpdates) && p.instructionUpdates.length
 							? (p.instructionUpdates as MemoryUpdate[])

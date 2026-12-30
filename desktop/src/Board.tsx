@@ -230,7 +230,7 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 											{taskLine(t)}
 											{t.by === "owner" ? " · yours" : null}
 											{about.length ? ` · ${plural(about.length, "note")}` : null}
-											{t.artifacts?.length ? ` · ${plural(t.artifacts.length, "artifact")}` : null}
+											{t.artifacts?.length ? ` · ${plural(t.artifacts.length, "file")}` : null}
 										</ItemDescription>
 										{t.progress ? <TaskProgress progress={t.progress} /> : null}
 										{t.outside ? <Badge variant="secondary">from outside content</Badge> : null}

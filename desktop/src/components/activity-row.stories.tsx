@@ -155,10 +155,10 @@ function OverflowInteractive(args: ComponentProps<typeof Row>) {
 export const ActivityRowMixedStates: Story = {
 	args: {
 		calling: [
-			{ agent: { id: "dev", color: "#d9534f" }, standing: "waits", status: { waits: 1, failed: 1, unread: 2, working: 1, queued: 0, draft: 1 } },
-			{ agent: { id: "scout", color: "#e0805a" }, standing: "unread", status: { waits: 0, failed: 0, unread: 3, working: 1, queued: 0, draft: 0 } },
-			{ agent: { id: "notes", color: "#4a7fd9" }, standing: "failed", status: { waits: 0, failed: 2, unread: 1, working: 0, queued: 1, draft: 1 } },
-			{ agent: { id: "sec", color: "#3e7b6e" }, standing: "draft", status: { waits: 0, failed: 0, unread: 0, working: 0, queued: 0, draft: 2 } },
+			{ agent: { id: "dev", color: "#d9534f" }, standing: "waits", status: { waits: 1, failed: 1, unread: 2, working: 1, queued: 0, draft: 1, background: 0 } },
+			{ agent: { id: "scout", color: "#e0805a" }, standing: "unread", status: { waits: 0, failed: 0, unread: 3, working: 1, queued: 0, draft: 0, background: 0 } },
+			{ agent: { id: "notes", color: "#4a7fd9" }, standing: "failed", status: { waits: 0, failed: 2, unread: 1, working: 0, queued: 1, draft: 1, background: 0 } },
+			{ agent: { id: "sec", color: "#3e7b6e" }, standing: "draft", status: { waits: 0, failed: 0, unread: 0, working: 0, queued: 0, draft: 2, background: 0 } },
 		],
 		availableWidth: 200,
 	},

@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
+import { loadSkillsFromDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { sizeText } from "./cleanup.ts";
 import { type AgentConfig, agentSkillsDir, conversationsDir, globalSkillsDir, mainAgentId, PINE_ROOT, type PineConfig } from "./config.ts";
 import { hasCatalogOrigin } from "./catalog-sync.ts";
 import { listExtensions } from "./extensions.ts";
 import { isInside, realish, skillFolders } from "./security.ts";
 import { safeName, truncate } from "./util.ts";
+import { git } from "./workspace-view.ts";
+import { validateBaseRef } from "./worktrees.ts";
 
 /**
  * Skills: what an agent knows how to do, written down. A skill is a folder with a SKILL.md (a
@@ -116,31 +118,35 @@ export function skillDirs(cfg: PineConfig, agent: AgentConfig, session: string):
 const MAX_ARGUMENT_HINT = 320;
 
 /** Optional `argument-hint:` field from a SKILL.md YAML header, for `/skill:` autocomplete. */
+function argumentHintFromText(text: string): string | undefined {
+	const head = text.slice(0, 4000);
+	const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(head)?.[1];
+	if (!fm) return undefined;
+	const line = /^argument-hint\s*:\s*(.+)$/m.exec(fm)?.[1]?.trim();
+	if (!line) return undefined;
+	const hint = line.replace(/^["']|["']$/g, "").trim();
+	if (!hint) return undefined;
+	if (hint.length <= MAX_ARGUMENT_HINT) return hint;
+	// Avoid slicing mid-bracket (`[--flag <a|b>]`), which breaks structured option parsing.
+	const cut = hint.slice(0, MAX_ARGUMENT_HINT);
+	let depthSq = 0;
+	let depthAn = 0;
+	let lastSafe = -1;
+	for (let i = 0; i < cut.length; i++) {
+		const ch = cut[i];
+		if (ch === "[") depthSq++;
+		else if (ch === "]" && depthSq > 0) depthSq--;
+		else if (ch === "<") depthAn++;
+		else if (ch === ">" && depthAn > 0) depthAn--;
+		else if (/\s/.test(ch) && depthSq === 0 && depthAn === 0) lastSafe = i;
+	}
+	if (depthSq === 0 && depthAn === 0 && /\s/.test(hint[MAX_ARGUMENT_HINT])) return cut.trim() || undefined;
+	return (lastSafe > 0 ? cut.slice(0, lastSafe) : cut).trim() || undefined;
+}
+
 function argumentHintOf(filePath: string): string | undefined {
 	try {
-		const head = fs.readFileSync(filePath, "utf8").slice(0, 4000);
-		const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(head)?.[1];
-		if (!fm) return undefined;
-		const line = /^argument-hint\s*:\s*(.+)$/m.exec(fm)?.[1]?.trim();
-		if (!line) return undefined;
-		const hint = line.replace(/^["']|["']$/g, "").trim();
-		if (!hint) return undefined;
-		if (hint.length <= MAX_ARGUMENT_HINT) return hint;
-		// Avoid slicing mid-bracket (`[--flag <a|b>]`), which breaks structured option parsing.
-		const cut = hint.slice(0, MAX_ARGUMENT_HINT);
-		let depthSq = 0;
-		let depthAn = 0;
-		let lastSafe = -1;
-		for (let i = 0; i < cut.length; i++) {
-			const ch = cut[i];
-			if (ch === "[") depthSq++;
-			else if (ch === "]" && depthSq > 0) depthSq--;
-			else if (ch === "<") depthAn++;
-			else if (ch === ">" && depthAn > 0) depthAn--;
-			else if (/\s/.test(ch) && depthSq === 0 && depthAn === 0) lastSafe = i;
-		}
-		if (depthSq === 0 && depthAn === 0 && /\s/.test(hint[MAX_ARGUMENT_HINT])) return cut.trim() || undefined;
-		return (lastSafe > 0 ? cut.slice(0, lastSafe) : cut).trim() || undefined;
+		return argumentHintFromText(fs.readFileSync(filePath, "utf8"));
 	} catch {
 		return undefined;
 	}
@@ -266,15 +272,177 @@ function firstBy<T>(items: T[], key: (item: T) => string): T[] {
 	});
 }
 
+const MAX_REF_SKILL_BYTES = 256 * 1024;
+const MAX_REF_BATCH_BYTES = 1_500_000;
+
+/** Parse `git cat-file --batch` stdout into a sha -> utf8 blob map. */
+function parseBatchBlobs(raw: Buffer): Map<string, string> {
+	const out = new Map<string, string>();
+	let pos = 0;
+	while (pos < raw.length) {
+		const nl = raw.indexOf(0x0a, pos);
+		if (nl === -1) break;
+		const header = raw.subarray(pos, nl).toString("utf8");
+		pos = nl + 1;
+		const parts = header.split(" ");
+		if (parts.length < 3 || parts[1] !== "blob") continue;
+		const size = Number(parts[2]);
+		if (!Number.isFinite(size) || size < 0 || pos + size > raw.length) break;
+		out.set(parts[0], raw.subarray(pos, pos + size).toString("utf8"));
+		pos += size + 1;
+	}
+	return out;
+}
+
+/**
+ * Read project skills (`.agents/skills`, `.claude/skills`) from a git ref without creating a
+ * worktree (used by unsent worktree drafts so autocomplete matches the chosen base ref instead of
+ * a stale local checkout). Returns `undefined` when `folder` is not a git repo or `ref` cannot be
+ * resolved so callers fall back to the working tree.
+ */
+async function projectSkillsAtRef(folder: string, ref: string): Promise<SkillInfo[] | undefined> {
+	let wantedBase: string;
+	try {
+		wantedBase = validateBaseRef(ref);
+	} catch {
+		return undefined;
+	}
+	const f = realish(folder);
+	const topRes = await git(f, ["rev-parse", "--path-format=absolute", "--show-toplevel"]);
+	if (topRes.code !== 0 || !topRes.out.trim()) return undefined;
+	const top = realish(topRes.out.trim());
+	if (!isInside(top, f)) return undefined;
+	let resolved = await git(top, ["rev-parse", "--verify", "--quiet", `refs/heads/${wantedBase}^{commit}`]);
+	if (resolved.code !== 0) resolved = await git(top, ["rev-parse", "--verify", "--quiet", `refs/remotes/${wantedBase}^{commit}`]);
+	if (resolved.code !== 0) resolved = await git(top, ["rev-parse", "--verify", "--quiet", `${wantedBase}^{commit}`]);
+	const commit = resolved.out.trim();
+	if (resolved.code !== 0 || !commit) return undefined;
+
+	const sub = path.relative(top, f).split(path.sep).filter(Boolean).join("/");
+	const roots = [".agents/skills", ".claude/skills"].map((rel) => (sub ? `${sub}/${rel}` : rel));
+	const ls = await git(top, ["ls-tree", "-r", "-l", "-z", "--full-tree", commit, "--", ...roots]);
+	if (ls.code !== 0) return undefined;
+	if (!ls.out) return [];
+
+	const allEntries: Array<{ repoPath: string; sha: string; size: number }> = [];
+	for (const line of ls.out.split("\0")) {
+		if (!line) continue;
+		const tab = line.indexOf("\t");
+		if (tab === -1) continue;
+		const meta = line.slice(0, tab).trim().split(/\s+/);
+		if (meta.length < 4) continue;
+		const [mode, type, sha, sizeRaw] = meta;
+		if (type !== "blob" || (mode !== "100644" && mode !== "100755")) continue;
+		const size = Number(sizeRaw);
+		if (!Number.isFinite(size) || size < 0) continue;
+		allEntries.push({ repoPath: line.slice(tab + 1), sha, size });
+	}
+	if (!allEntries.length) return [];
+
+	const candidates: Array<{ repoPath: string; sha: string; size: number }> = [];
+	for (const root of roots) {
+		const prefix = `${root}/`;
+		const rootEntries: Array<{ rel: string; repoPath: string; sha: string; size: number }> = [];
+		for (const e of allEntries) {
+			if (!e.repoPath.startsWith(prefix)) continue;
+			const rel = e.repoPath.slice(prefix.length);
+			const segs = rel.split("/");
+			if (segs.some((s) => !s || s.startsWith(".") || s === "node_modules")) continue;
+			rootEntries.push({ rel, repoPath: e.repoPath, sha: e.sha, size: e.size });
+		}
+		if (!rootEntries.length) continue;
+		const dirsWithSkillMd = new Set<string>();
+		for (const e of rootEntries) {
+			const segs = e.rel.split("/");
+			if (segs.at(-1) === "SKILL.md") dirsWithSkillMd.add(segs.slice(0, -1).join("/"));
+		}
+		const hasAncestorSkillDir = (segs: string[]) => {
+			if (dirsWithSkillMd.has("")) return true;
+			for (let k = 1; k < segs.length - 1; k++) {
+				if (dirsWithSkillMd.has(segs.slice(0, k).join("/"))) return true;
+			}
+			return false;
+		};
+		for (const e of rootEntries) {
+			const segs = e.rel.split("/");
+			const file = segs.at(-1)!;
+			const dirKey = segs.slice(0, -1).join("/");
+			if (dirsWithSkillMd.has("")) {
+				if (dirKey !== "" || file !== "SKILL.md") continue;
+			} else if (file === "SKILL.md") {
+				if (hasAncestorSkillDir(segs)) continue;
+			} else if (!(segs.length === 1 && file.endsWith(".md"))) {
+				continue;
+			}
+			if (e.size > MAX_REF_SKILL_BYTES) continue;
+			candidates.push({ repoPath: e.repoPath, sha: e.sha, size: e.size });
+		}
+	}
+	if (!candidates.length) return [];
+
+	const shas: string[] = [];
+	const seenSha = new Set<string>();
+	let batchBytes = 0;
+	for (const c of candidates) {
+		if (seenSha.has(c.sha)) continue;
+		if (batchBytes + c.size > MAX_REF_BATCH_BYTES) continue;
+		seenSha.add(c.sha);
+		shas.push(c.sha);
+		batchBytes += c.size;
+	}
+	if (!shas.length) return [];
+
+	const cat = await git(top, ["cat-file", "--batch"], { stdin: `${shas.join("\n")}\n` });
+	if (cat.code !== 0) return undefined;
+	const blobs = parseBatchBlobs(cat.raw);
+
+	const skills: SkillInfo[] = [];
+	for (const c of candidates) {
+		const raw = blobs.get(c.sha);
+		if (raw === undefined) continue;
+		let frontmatter: Record<string, unknown>;
+		try {
+			({ frontmatter } = parseFrontmatter<Record<string, unknown>>(raw));
+		} catch {
+			continue;
+		}
+		const description = frontmatter.description;
+		if (typeof description !== "string" || description.trim() === "") continue;
+		const dirPosix = path.posix.dirname(c.repoPath);
+		const name = typeof frontmatter.name === "string" && frontmatter.name ? frontmatter.name : path.posix.basename(dirPosix);
+		const argumentHint = argumentHintFromText(raw);
+		const disableModelInvocation = frontmatter["disable-model-invocation"] === true;
+		skills.push({
+			name,
+			description,
+			scope: "local",
+			dir: path.join(top, ...dirPosix.split("/")),
+			managed: false,
+			project: true,
+			...(argumentHint ? { argumentHint } : {}),
+			...(disableModelInvocation ? { disableModelInvocation: true } : {}),
+		});
+	}
+	return skills;
+}
+
+function readSkillFolder(cfg: PineConfig, f: Folder): SkillInfo[] {
+	if (f.standard) return readStandardUser(cfg, f.dir, f.scope);
+	if (f.projectRoot) return projectSkills(f.dir, f.projectRoot).map(({ skill, rootDir }) => ({ ...toSkillInfo(skill, "local", false, { project: true }), rootDir }));
+	if (f.bundled) return read(f.dir, f.scope, false).map((s) => ({ ...s, bundled: true }));
+	return read(f.dir, f.scope, f.managed, f.own);
+}
+
 /** The skills one conversation of an agent has, the nearest first: its own, project, the agent's, global, standard. */
 export function listSkills(cfg: PineConfig, agent: AgentConfig, session: string, folder?: string): SkillInfo[] {
-	const out = foldersOf(cfg, agent, session, folder).flatMap((f) => {
-		if (f.standard) return readStandardUser(cfg, f.dir, f.scope);
-		if (f.projectRoot) return projectSkills(f.dir, f.projectRoot).map(({ skill, rootDir }) => ({ ...toSkillInfo(skill, "local", false, { project: true }), rootDir }));
-		if (f.bundled) return read(f.dir, f.scope, false).map((s) => ({ ...s, bundled: true }));
-		return read(f.dir, f.scope, f.managed, f.own);
-	});
-	return firstBy(out, (s) => s.name);
+	return firstBy(foldersOf(cfg, agent, session, folder).flatMap((f) => readSkillFolder(cfg, f)), (s) => s.name);
+}
+
+function listSkillsWithProject(cfg: PineConfig, agent: AgentConfig, session: string, project: SkillInfo[]): SkillInfo[] {
+	const folders = foldersOf(cfg, agent, session);
+	const local = session === "main" ? [] : folders.slice(0, 1).flatMap((f) => readSkillFolder(cfg, f));
+	const rest = (session === "main" ? folders : folders.slice(1)).flatMap((f) => readSkillFolder(cfg, f));
+	return firstBy([...local, ...project, ...rest], (s) => s.name);
 }
 
 /** A SKILL.md that pine leaves out, so that its skill is in nobody's list. */
@@ -430,8 +598,10 @@ export async function listAllSkills(cfg: PineConfig, agent: AgentConfig, session
  * (local -> project -> agent -> global -> standard), plus distinct installed extension packs under
  * their own namespaces.
  */
-export async function conversationSkills(cfg: PineConfig, agent: AgentConfig, session: string, folder?: string): Promise<Array<SkillInfo & { agent?: string; session?: string }>> {
-	const base = listSkills(cfg, agent, session, folder).map((s) =>
+export async function conversationSkills(cfg: PineConfig, agent: AgentConfig, session: string, folder?: string, ref?: string): Promise<Array<SkillInfo & { agent?: string; session?: string }>> {
+	const refProject = agent.standardSkills && folder && ref ? await projectSkillsAtRef(folder, ref) : undefined;
+	const raw = refProject !== undefined ? listSkillsWithProject(cfg, agent, session, refProject) : listSkills(cfg, agent, session, folder);
+	const base = raw.map((s) =>
 		s.scope === "local" ? { ...s, agent: agent.id, session } : s.scope === "agent" ? { ...s, agent: agent.id } : s,
 	);
 	const ext = firstBy(await extensionSkills(cfg, agent), (s) => `${(s.fromExtension ?? "").toLowerCase()}\0${s.name}`);

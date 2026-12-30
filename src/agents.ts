@@ -121,8 +121,13 @@ const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const DEFAULT_TOOLS = BUILTIN_TOOLS;
 const FILE_TOOLS: Record<string, "read" | "write"> = { read: "read", grep: "read", find: "read", ls: "read", write: "write", edit: "write" };
 /** What an agent with no model is told, and its owner: how a new home starts. */
-/** How a run that was still at work when pine stopped ends at the next start: it is not resumed, since its tool calls may have had effects. */
+/** How a run that was still at work when pine stopped ends: marked interrupted so owner work auto-continues on the next start. */
 const INTERRUPTED = "interrupted by a daemon restart";
+const RESTART_CONTINUE_LABEL = "continued after restart";
+const RESTART_CONTINUE_PROMPT =
+	"[pine: pine restarted while you were working on the previous turn. Check the conversation above and verify any files or commands that may have been cut off mid-way, then finish your owner's request without repeating completed work.]";
+const RESTART_RERUN_PREFIX =
+	"[pine: pine restarted before your previous turn could start. Handle your owner's request below now.]";
 
 export const NO_MODEL = "No model yet: sign in to a provider (Settings > Models in the Pine app, or pine login <provider>) or add a model server of your own.";
 /**
@@ -358,12 +363,14 @@ export interface UiZoneView {
 	layout?: "flush" | "tree" | "curved";
 }
 
-/** One pinned shortcut on the sidebar's favorites icon rail (quick ask, agent, folder, or saved sidebar view). */
+/** One pinned shortcut (or visual divider) on the sidebar's favorites icon rail. */
 export type UiSidebarFavorite =
 	| { id: string; kind: "ask"; label?: string; icon?: string; initials?: string; color?: string }
 	| { id: string; kind: "agent"; agent: string; label?: string }
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
-	| { id: string; kind: "view"; label: string; icon?: string; initials?: string; color?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
+	| { id: string; kind: "view"; label: string; icon?: string; initials?: string; color?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; filters?: string[] }
+	| { id: string; kind: "tab"; tab: "settings" | "files" | "events" | "manual" | "view"; label?: string; icon?: string; initials?: string; color?: string }
+	| { id: string; kind: "divider" };
 
 /** User-defined sidebar exclusion rule (plain substring or `/regex/flags`). */
 export interface UiHideRule {
@@ -389,7 +396,8 @@ export interface UiSidebar {
 	favorites?: UiSidebarFavorite[];
 }
 
-const UI_FAV_ICONS = new Set(["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"]);
+const UI_FAV_ICONS = new Set(["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark", "grid", "events", "files", "settings", "book"]);
+const UI_FAV_TABS = new Set<"settings" | "files" | "events" | "manual" | "view">(["settings", "files", "events", "manual", "view"]);
 const UI_FAV_GROUPS = new Set(["agent", "folder", "time", "none", "kind"]);
 const UI_FAV_FILTERS = new Set(["unread", "working", "drafts", "pinned", "active", "needs", "errors"]);
 const UI_SESSION_DETAILS = new Set(["git", "model", "folder", "mode", "reasoning"]);
@@ -467,8 +475,26 @@ function cleanUiFavorites(raw: unknown): UiSidebarFavorite[] | undefined {
 				...(group?.length ? { group } : {}),
 				...(filters?.length ? { filters } : {}),
 			});
+		} else if (r.kind === "tab") {
+			if (typeof r.tab !== "string" || !UI_FAV_TABS.has(r.tab as "settings" | "files" | "events" | "manual" | "view")) continue;
+			const icon = typeof r.icon === "string" && UI_FAV_ICONS.has(r.icon) ? r.icon : undefined;
+			const initials = typeof r.initials === "string" && isInitials(r.initials.trim()) ? r.initials.trim() : undefined;
+			const color = typeof r.color === "string" && UI_HEX_COLOR.test(r.color) ? r.color.toLowerCase() : undefined;
+			seen.add(id);
+			out.push({
+				id,
+				kind: "tab",
+				tab: r.tab as "settings" | "files" | "events" | "manual" | "view",
+				...(label ? { label } : {}),
+				...(icon ? { icon } : {}),
+				...(initials ? { initials } : {}),
+				...(color ? { color } : {}),
+			});
+		} else if (r.kind === "divider") {
+			seen.add(id);
+			out.push({ id, kind: "divider" });
 		}
-		if (out.length >= 40) break;
+		if (out.length >= 60) break;
 	}
 	return out;
 }
@@ -835,6 +861,8 @@ export interface SubmitOptions {
 	requeued?: boolean;
 	/** See TaskMeta.requeuedFrom. */
 	requeuedFrom?: number;
+	/** See TaskMeta.resumedFrom. */
+	resumedFrom?: number;
 	/** Internal: preserve structured metadata when requeuing an unread steered task without re-formatting `prompt`. */
 	preservedMeta?: Pick<Task["meta"], "attachments" | "quotes" | "references" | "designChips" | "body">;
 	/** See TaskMeta.sleepRetried. */
@@ -977,6 +1005,8 @@ export interface RunContext {
 	task: Task;
 	slot: Slot;
 	cancelled?: boolean;
+	/** Set when the daemon itself stopped this running task during shutdown (distinguished from an owner Stop). */
+	shutdown?: boolean;
 	timedOut?: boolean;
 	/** Set when an assistant turn ends with stopReason === "error" so background events stop steering into a failing run. */
 	errored?: boolean;
@@ -1891,18 +1921,200 @@ export class AgentManager {
 		this.views.clear();
 		this.computerViews.clear();
 		this.lookAtSkills();
-		// Whatever was running when the daemon stopped is not resumed: its tool calls may have had effects.
-		for (const t of this.tasks.byStatus("running")) this.finish(t, "failed", "", INTERRUPTED, undefined);
-		for (const t of this.tasks.byStatus("pending")) this.enqueue(t);
-		this.batchesLeft();
-		this.notifiesLeft();
+		// Snapshot already-queued tasks before startup recovery submits any new continuation tasks.
+		const pending = this.tasks.byStatus("pending");
+		// Tasks still marked running from an unclean exit end as interrupted and auto-continue below when eligible.
+		for (const t of this.tasks.byStatus("running")) {
+			if (this.isResumableOnRestart(t)) {
+				t.meta = { ...t.meta, interrupted: { resume: true, inSession: this.wasPromptedInSession(t) } };
+			}
+			this.finish(t, "failed", "", INTERRUPTED, undefined);
+		}
 		// A task of a board that a run of the last start still held is open again: no run survived.
 		this.boards.releaseStale(() => false);
 		this.goals.restore();
 		this.swarms.restore();
+		this.resumeInterrupted();
+		for (const t of pending) if (this.tasks.get(t.id)?.status === "pending") this.enqueue(t);
+		this.batchesLeft();
+		this.notifiesLeft();
 		// Commands in the background went on without the daemon: those that ended meanwhile are told now, the others when they end.
 		this.programs.adopt();
 		this.introducedBefore();
+	}
+
+	/** Whether an interrupted conversation cannot safely auto-continue right now (plan mode or protected folder needing bypass). */
+	cannotAutoResume(agentId: string, session: string, wasMode?: Mode): { reason: string; needsMode: "bypass" | "plan" } | undefined {
+		const key = sessionKey(session);
+		const current = this.sessionModeInfo(agentId, key);
+		if (wasMode === "plan" && current.mode !== "plan") return { reason: "conversation was in plan mode", needsMode: "plan" };
+		const savedFolder = this.kv.get<string>(`folder:${agentId}:${key}`) ?? undefined;
+		if (current.level !== "bypass" && this.folderNeedsBypass(agentId, savedFolder)) return { reason: "re-enable bypass mode to continue", needsMode: "bypass" };
+		return undefined;
+	}
+
+	private isResumableOnRestart(task: Task): boolean {
+		if (task.parent !== undefined) return false;
+		if (task.meta.batch || task.meta.notify) return false;
+		if (task.meta.trust !== "owner") return false;
+		if (task.session.endsWith("~u") || task.session.startsWith("_t")) return false;
+		if (task.meta.unattended || task.meta.copyOf || task.meta.compact) return false;
+		if (task.meta.steered !== undefined || task.meta.boardTask !== undefined) return false;
+		if (task.kind === "prompt" || task.kind === "notify" || task.kind === "thread") return true;
+		if (task.kind === "event" && Boolean(task.reply)) return true;
+		return false;
+	}
+
+	/** Best-effort check for crash-reaped tasks: did this task's user message already land in the session transcript? */
+	private wasPromptedInSession(task: Task): boolean {
+		const agent = this.cfg.agents[task.agent];
+		if (!agent) return false;
+		const dir = path.join(agent.dir, "sessions", sessionKey(task.session));
+		const msgs = this.readBranchMessages(dir);
+		const needle = task.prompt.trim().slice(0, 200);
+		if (!msgs.length || !needle) return false;
+		const since = task.started ?? task.created;
+		for (let i = msgs.length - 1; i >= 0; i--) {
+			const m = msgs[i];
+			if (m?.role !== "user") continue;
+			const ts = typeof m.timestamp === "number" ? m.timestamp : 0;
+			if (ts < since - 1_000) break;
+			const content = Array.isArray(m.content)
+				? m.content.filter((c: any) => c?.type === "text").map((c: any) => String(c.text ?? "")).join("")
+				: typeof m.content === "string" ? m.content : "";
+			if (content.includes(needle)) return true;
+		}
+		return false;
+	}
+
+	/** Auto-continue top-level owner work that was interrupted by a daemon stop or crash. */
+	private resumeInterrupted(): void {
+		const interrupted = this.tasks.resumableInterrupted();
+		if (!interrupted.length) return;
+		// Keep only the latest interrupted task per conversation; clear older markers so nothing runs twice.
+		const latestByConv = new Map<string, Task>();
+		for (const t of interrupted) {
+			const conv = `${t.agent}:${sessionKey(t.session)}`;
+			const prev = latestByConv.get(conv);
+			if (prev) this.tasks.update(prev.id, { meta: { ...prev.meta, interrupted: { ...prev.meta.interrupted, resume: false } } });
+			latestByConv.set(conv, t);
+		}
+		for (const t of latestByConv.values()) {
+			const clearFlag = (extra?: Partial<NonNullable<Task["meta"]["interrupted"]>>, error?: string) => {
+				const meta = { ...t.meta, interrupted: { ...t.meta.interrupted, resume: false, ...extra } };
+				this.tasks.update(t.id, { meta, ...(error !== undefined ? { error } : {}) });
+			};
+			if (!this.cfg.agents[t.agent]) {
+				clearFlag();
+				continue;
+			}
+			const parsed = parseSessionKey(t.session);
+			// Active goals and swarms resume themselves via restore().
+			if (this.goals.get(t.agent, parsed.session)?.status === "active" || this.swarms.get(t.agent, parsed.session)?.status === "active") {
+				clearFlag();
+				continue;
+			}
+			const blocked = this.cannotAutoResume(t.agent, parsed.session, t.meta.interrupted?.mode);
+			if (blocked) {
+				const err = `${INTERRUPTED} (${blocked.reason})`;
+				clearFlag({ needsMode: blocked.needsMode }, err);
+				if (t.reply) {
+					this.bus.publish(t.reply.topic, { ...(t.reply.payload ?? {}), text: `${t.agent} could not finish: ${err}`, agent: t.agent, task: t.id, failed: true }, { source: `agent:${t.agent}`, cause: this.causeOf(t), hop: true });
+				}
+				continue;
+			}
+			const next = this.continueInterruptedTask(t);
+			if (next) clearFlag({ needsMode: undefined, resumed: next.id });
+			else clearFlag();
+		}
+	}
+
+	private continueInterruptedTask(t: Task): Task | undefined {
+		const parsed = parseSessionKey(t.session);
+		const inSession = t.meta.interrupted?.inSession === true;
+		const prompt = inSession
+			? RESTART_CONTINUE_PROMPT
+			: t.prompt.startsWith("[pine: pine restarted")
+				? t.prompt
+				: `${RESTART_RERUN_PREFIX}\n\n${t.prompt}`;
+		try {
+			const next = this.submit({
+				agent: t.agent,
+				session: parsed.session,
+				level: parsed.level ?? t.meta.level,
+				kind: "notify",
+				trust: "owner",
+				priority: 10,
+				label: RESTART_CONTINUE_LABEL,
+				shown: "",
+				prompt,
+				...(!inSession && t.meta.images?.length ? { images: t.meta.images } : {}),
+				reply: t.reply,
+				via: t.meta.via,
+				...(t.meta.ambient ? { ambient: true } : {}),
+				...(t.event ? { event: { id: t.event, hops: t.hops, trust: "owner" } as PineEvent } : {}),
+				resumedFrom: t.id,
+			});
+			this.log.info(`task #${t.id} ${t.agent}/${t.session}: continuing after restart as task #${next.id} (${inSession ? "mid-turn" : "before-start"})`);
+			return next;
+		} catch (e) {
+			this.log.warn(`could not continue interrupted task #${t.id} for ${t.agent}/${t.session}`, errText(e));
+			return undefined;
+		}
+	}
+
+	/** Clear any pending post-restart mode wait on a conversation (e.g. owner sent a new message instead). */
+	private clearWaitingForMode(agentId: string, session: string): void {
+		const key = sessionKey(session);
+		this.goals.clearNeedsMode(agentId, key);
+		this.swarms.clearNeedsMode(agentId, key);
+		for (const t of this.tasks.waitingForMode(agentId, key)) {
+			const { needsMode: _, ...rest } = t.meta.interrupted ?? {};
+			this.tasks.update(t.id, { meta: { ...t.meta, interrupted: rest } });
+		}
+	}
+
+	/** Auto-continue work that paused on restart waiting for bypass or plan mode once the owner re-enables that mode. */
+	private resumeWaitingForMode(agentId: string, session: string, mode: "bypass" | "plan"): number | undefined {
+		const key = sessionKey(session);
+		const goalTask = this.goals.resumeForMode(agentId, key, mode);
+		if (goalTask !== undefined) {
+			for (const t of this.tasks.waitingForMode(agentId, key)) {
+				const { needsMode: _, ...rest } = t.meta.interrupted ?? {};
+				this.tasks.update(t.id, { meta: { ...t.meta, interrupted: { ...rest, resumed: goalTask } } });
+			}
+			return goalTask;
+		}
+		const swarmTask = this.swarms.resumeForMode(agentId, key, mode);
+		if (swarmTask !== undefined) {
+			for (const t of this.tasks.waitingForMode(agentId, key)) {
+				const { needsMode: _, ...rest } = t.meta.interrupted ?? {};
+				this.tasks.update(t.id, { meta: { ...t.meta, interrupted: { ...rest, resumed: swarmTask } } });
+			}
+			return swarmTask;
+		}
+		const waiting = this.tasks.waitingForMode(agentId, key);
+		if (!waiting.length) return undefined;
+		const latest = waiting.at(-1)!;
+		for (const t of waiting) {
+			if (t.id !== latest.id) {
+				const { needsMode: _, ...rest } = t.meta.interrupted ?? {};
+				this.tasks.update(t.id, { meta: { ...t.meta, interrupted: rest } });
+			}
+		}
+		if (latest.meta.interrupted?.needsMode !== mode) return undefined;
+		const hasNewerOwnerPrompt = this.tasks
+			.list({ agent: agentId, session: key, limit: 20 })
+			.some((x) => x.id > latest.id && x.kind === "prompt" && x.meta.trust === "owner");
+		if (hasNewerOwnerPrompt || this.cannotAutoResume(agentId, key, latest.meta.interrupted?.mode)) {
+			const { needsMode: _, ...rest } = latest.meta.interrupted ?? {};
+			this.tasks.update(latest.id, { meta: { ...latest.meta, interrupted: rest } });
+			return undefined;
+		}
+		const next = this.continueInterruptedTask(latest);
+		const { needsMode: _, ...rest } = latest.meta.interrupted ?? {};
+		this.tasks.update(latest.id, { meta: { ...latest.meta, interrupted: { ...rest, ...(next ? { resumed: next.id } : {}) } } });
+		return next?.id;
 	}
 
 	private static readonly MODEL_FILES = ["models.json", "auth.json", ".env"] as const;
@@ -2406,7 +2618,11 @@ export class AgentManager {
 		const written = quotes ? withQuotes(quotes, o.prompt) : o.prompt;
 		// A message of the owner's own in a conversation that works on a goal: the goal waits for their word (src/goals.ts).
 		// Never let tainted events (e.g. untrusted source deliveries with `reply`) pause a goal or inject into a swarm.
-		if (trust === "owner" && !o.tainted && !ephemeral && !o.parent) this.goals.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply));
+		if (trust === "owner" && !o.tainted && !ephemeral && !o.parent) {
+			const incomingKind = o.kind ?? (o.event ? "event" : "prompt");
+			if (incomingKind === "prompt" || Boolean(o.reply)) this.clearWaitingForMode(agent.id, session);
+			this.goals.incoming(agent.id, session, incomingKind, Boolean(o.reply));
+		}
 		// And one in a conversation whose swarm waits for their answer: the swarm goes on with it (src/swarm.ts).
 		if (trust === "owner" && !o.tainted && !ephemeral && !o.parent) this.swarms.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply), o.event ? "" : String(o.shown ?? written ?? ""));
 		let prompt = truncate(written, limit);
@@ -2715,6 +2931,7 @@ export class AgentManager {
 				...(ephemeral && trust === "owner" && o.copyOf && !o.copyOf.endsWith("~u") && this.tasks.sessions(agent.id).some((x) => x.session === o.copyOf) ? { copyOf: o.copyOf } : {}),
 				requeued: o.requeued,
 				...(o.requeuedFrom !== undefined ? { requeuedFrom: o.requeuedFrom } : {}),
+				...(o.resumedFrom !== undefined ? { resumedFrom: o.resumedFrom } : {}),
 				...(o.sleepRetried ? { sleepRetried: true } : {}),
 				...(o.coalesced ? { coalesced: o.coalesced } : {}),
 				answers: o.answers,
@@ -7830,7 +8047,10 @@ export class AgentManager {
 		this.denials.stop();
 		this.approvals.denyAll("shutdown");
 		for (const id of new Set([...this.waiting.keys(), ...this.bgWaiting.keys()])) this.dropQueued(id);
-		for (const id of this.running.keys()) this.cancel(id);
+		for (const [id, active] of this.running) {
+			if (!active.cancelled) active.shutdown = true;
+			this.cancel(id);
+		}
 		// Leave pending rows for the next start, not promises waiting on this daemon.
 		for (const [id, w] of this.waiters) if (!this.running.has(id)) this.settleWaiters({ id, agent: w.agent, status: "cancelled", text: "", error: INTERRUPTED });
 		let grace: NodeJS.Timeout | undefined;
@@ -7975,6 +8195,9 @@ export class AgentManager {
 		// Whether the agent meets its owner in this turn (src/hatch.ts).
 		let introducing = false;
 		let stepsBefore: string | undefined;
+		let promptSent = false;
+		let leafBeforePrompt: string | null = null;
+		const runMode = this.sessionModeInfo(agent.id, sessionKey(task.session)).mode;
 		// Unattended background events keep a hard wall-clock cap; all other runs use taskTimeoutSec as an inactivity timeout (0 = off).
 		const timeoutSec = isBg
 			? agent.taskTimeoutSec > 0
@@ -8529,6 +8752,8 @@ export class AgentManager {
 					};
 					const extraImages = this.contextImages.get(task.id);
 					const promptImages = extraImages?.length ? [...(task.meta.images ?? []), ...extraImages] : task.meta.images;
+					leafBeforePrompt = live.session.sessionManager.getLeafId();
+					promptSent = true;
 					await live.session.prompt(prompt, { expandPromptTemplates: false, images: loadImages(promptImages) }).catch(stoppedForNow);
 					// The owner stopped the step under way for a message steered into this work (`sendNow`): the
 					// work goes on with that message, in pine's words, so that it is answered and not only read.
@@ -8570,7 +8795,8 @@ export class AgentManager {
 				flush(true);
 			}
 			const last = live.session.messages.findLast((m: any) => m.role === "assistant");
-			if (ctx.cancelled) (status = "cancelled"), (error = "cancelled");
+			if (ctx.shutdown) (status = "failed"), (error = INTERRUPTED);
+			else if (ctx.cancelled) (status = "cancelled"), (error = "cancelled");
 			else if (ctx.timedOut) (status = "failed"), (error = timeoutError());
 			else if (streamStalled) (status = "failed"), (error = streamStalled);
 			else if (compacted) text = compacted;
@@ -8631,13 +8857,17 @@ export class AgentManager {
 				}
 			}
 		} catch (e) {
-			status = ctx.cancelled ? "cancelled" : "failed";
-			error = ctx.cancelled ? "cancelled" : ctx.timedOut ? timeoutError() : (streamStalled ?? errText(e));
+			status = ctx.shutdown ? "failed" : ctx.cancelled ? "cancelled" : "failed";
+			error = ctx.shutdown ? INTERRUPTED : ctx.cancelled ? "cancelled" : ctx.timedOut ? timeoutError() : (streamStalled ?? errText(e));
 		} finally {
 			unsubWake();
 			slot.release();
 			releaseBg();
 			stats.ms = Date.now() - started;
+			if (ctx.shutdown && this.isResumableOnRestart(task)) {
+				const inSession = promptSent && Boolean(live) && live!.session.sessionManager.getLeafId() !== leafBeforePrompt;
+				task.meta = { ...task.meta, interrupted: { resume: true, inSession, mode: runMode } };
+			}
 			if (live) {
 				// A failed request can leave without message_end or agent_end.
 				this.finishPrefixWarm(live, false);
@@ -8730,6 +8960,54 @@ export class AgentManager {
 						} catch (requeueErr) {
 							// Never let a queue-full / shutdown error during requeue abort cleanup and wedge live.current.
 							this.log.warn(`could not requeue steered message #${s.id} for ${agent.id}:${parsed.session}`, errText(requeueErr));
+						}
+					}
+				} else {
+					// Preserve unread owner/reply-bearing steered messages across a daemon restart so they run right after the interrupted turn continues.
+					const parsed = parseSessionKey(task.session);
+					for (const s of live.steering.splice(0)) {
+						if (s.read || isBgEvent(s.kind, s.reply, s.answers)) continue;
+						const orig = this.tasks.get(s.id);
+						if (!orig) continue;
+						try {
+							const saved = this.tasks.insert({
+								agent: agent.id,
+								session: parsed.session,
+								kind: s.kind,
+								prompt: s.text,
+								status: "pending",
+								priority: 10,
+								created: Date.now(),
+								event: s.event?.id || undefined,
+								hops: s.event?.hops ?? 0,
+								depth: 0,
+								reply: s.reply,
+								meta: {
+									images: s.images,
+									...(orig.meta.attachments ? { attachments: orig.meta.attachments } : {}),
+									label: s.label,
+									requeued: true,
+									requeuedFrom: s.id,
+									answers: s.answers,
+									via: live.trust === "owner" && s.via === "app" ? "app" : undefined,
+									quotes: orig.meta.quotes,
+									references: orig.meta.references,
+									designChips: orig.meta.designChips,
+									body: orig.meta.body,
+									trust: live.trust,
+									tainted: s.tainted,
+									level: s.level ?? parsed.level ?? task.meta.level,
+								},
+							});
+							saved.meta.root = saved.id;
+							this.tasks.update(saved.id, { meta: saved.meta });
+							if (s.answers !== undefined) this.tasks.repointQuestionAnswer(s.id, saved.id);
+							if (!orig.meta.before) {
+								this.tasks.take([s.id]);
+								this.taints.delete(s.id);
+							}
+						} catch (requeueErr) {
+							this.log.warn(`could not preserve steered message #${s.id} across restart for ${agent.id}:${parsed.session}`, errText(requeueErr));
 						}
 					}
 				}
@@ -9101,9 +9379,10 @@ export class AgentManager {
 		}
 		this.log.info(`task #${task.id} ${task.agent}/${task.session} ${status}${error ? `: ${error}` : ""}${stats ? ` (${stats.ms} ms, ${stats.turns} turns, ${stats.tools.length} tool calls, ${stats.input} tokens read${stats.cached ? ` + ${stats.cached} from cache` : ""}${speedText(speedOf(stats.timing)) ? `, ${speedText(speedOf(stats.timing))}` : ""})` : ""}`);
 		this.liveTurns.delete(task.id);
-		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}), ...(task.meta.designTouches?.length ? { designTouches: task.meta.designTouches } : {}), ...(task.meta.memoryUpdate ? { memoryUpdate: task.meta.memoryUpdate } : {}), ...(task.meta.instructionUpdates?.length ? { instructionUpdates: task.meta.instructionUpdates } : {}), ...(task.meta.artifacts?.length ? { artifacts: task.meta.artifacts } : {}) }, { source, cause, hop: true });
+		const willResume = status === "failed" && error === INTERRUPTED && Boolean(task.meta.interrupted?.resume);
+		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(willResume ? { willResume: true } : {}), ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}), ...(task.meta.designTouches?.length ? { designTouches: task.meta.designTouches } : {}), ...(task.meta.memoryUpdate ? { memoryUpdate: task.meta.memoryUpdate } : {}), ...(task.meta.instructionUpdates?.length ? { instructionUpdates: task.meta.instructionUpdates } : {}), ...(task.meta.artifacts?.length ? { artifacts: task.meta.artifacts } : {}) }, { source, cause, hop: true });
 		if (task.depth > 0) this.recordLive(task, ev);
-		if (task.reply && status !== "cancelled" && !(status === "done" && silent(text))) {
+		if (task.reply && status !== "cancelled" && !willResume && !(status === "done" && silent(text))) {
 			const body = status === "done" ? text || "(no answer)" : `${task.agent} could not finish: ${error ?? status}`;
 			this.bus.publish(task.reply.topic, { ...(task.reply.payload ?? {}), text: body, agent: task.agent, task: task.id, ...(status !== "done" ? { failed: true } : {}) }, { source, cause, hop: true });
 		}
@@ -12274,7 +12553,7 @@ export class AgentManager {
 	 * "bypass" and "plan" hold until the daemon restarts. `anyway` keeps bypass active in this
 	 * conversation even though it has read outside content.
 	 */
-	setSessionMode(agentId: string, session: string, mode: Mode | null, anyway = false): { mode: Mode; override?: Mode } {
+	setSessionMode(agentId: string, session: string, mode: Mode | null, anyway = false, resume = true): { mode: Mode; override?: Mode; resumed?: number } {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		if (mode !== null && !MODES.includes(mode)) throw new Error(`mode must be one of ${MODES.join(", ")}`);
@@ -12307,7 +12586,8 @@ export class AgentManager {
 		const override = this.sessionModeOverride(agentId, key);
 		const effective = override ?? agent.mode;
 		this.log.info(override ? `conversation ${key} of ${agentId} is now in ${effective} mode${effective === "bypass" && anyway ? " (also while tainted, by the owner's choice)" : ""}` : `conversation ${key} of ${agentId} uses ${agentId}'s default mode (${agent.mode}) again`);
-		return { mode: effective, ...(override ? { override } : {}) };
+		const resumed = resume && (effective === "bypass" || effective === "plan") ? this.resumeWaitingForMode(agentId, key, effective) : undefined;
+		return { mode: effective, ...(override ? { override } : {}), ...(resumed !== undefined ? { resumed } : {}) };
 	}
 
 	/** Switch an unsandboxed conversation (`auto` or `bypass`) to `safe` when live `chat` sharing starts; the owner can still switch back manually. */
@@ -12434,13 +12714,65 @@ export class AgentManager {
 		return out;
 	}
 
-	/** Everything currently tracked as ongoing work across agents: boards, step lists, goals and swarms. */
+	/** Compact per-conversation surface presence across all agents (Design, Canvas, Browser, App control, running programs). */
+	sessionSurfaces(): Record<string, { design?: boolean; designOpen?: boolean; canvas?: number; canvasOpen?: boolean; browser?: boolean; browserOwn?: boolean; computer?: boolean; programs?: number }> {
+		const out: Record<string, { design?: boolean; designOpen?: boolean; canvas?: number; canvasOpen?: boolean; browser?: boolean; browserOwn?: boolean; computer?: boolean; programs?: number }> = {};
+		const ensure = (perm: string) => {
+			const sep = perm.indexOf(":");
+			if (sep <= 0) return undefined;
+			const agent = perm.slice(0, sep);
+			const session = perm.slice(sep + 1);
+			if (!this.cfg.agents[agent] || !session || session.endsWith("~u") || session.startsWith("_t")) return undefined;
+			return (out[perm] ??= {});
+		};
+		for (const key of this.kv.keys("design:")) {
+			const perm = key.slice("design:".length);
+			const sep = perm.indexOf(":");
+			if (sep <= 0) continue;
+			const agent = perm.slice(0, sep);
+			const session = perm.slice(sep + 1);
+			if (!this.cfg.agents[agent] || !session || session.endsWith("~u") || session.startsWith("_t")) continue;
+			const st = this.designOf(agent, session);
+			if (!st.open && !st.workspace && !st.files.length) continue;
+			const entry = ensure(perm);
+			if (!entry) continue;
+			entry.design = true;
+			if (st.open) entry.designOpen = true;
+		}
+		for (const item of this.canvas.listActive()) {
+			const entry = ensure(`${item.agent}:${item.session}`);
+			if (!entry) continue;
+			entry.canvas = item.count;
+			if (item.open) entry.canvasOpen = true;
+		}
+		for (const key of this.kv.keys("visited:")) {
+			const perm = key.slice("visited:".length);
+			if (!this.visitedOf(perm).length) continue;
+			const entry = ensure(perm);
+			if (!entry) continue;
+			entry.browser = true;
+			if (this.inChrome(perm)) entry.browserOwn = true;
+		}
+		for (const [perm, granted] of this.grants) {
+			if (!granted.apps.length) continue;
+			const entry = ensure(perm);
+			if (entry) entry.computer = true;
+		}
+		for (const job of this.programs.active()) {
+			const entry = ensure(job.conversation);
+			if (entry) entry.programs = (entry.programs ?? 0) + 1;
+		}
+		return out;
+	}
+
+	/** Everything currently tracked as ongoing work across agents: boards, step lists, goals, swarms, and active surfaces. */
 	workList() {
 		return {
 			boards: this.boardList(),
 			todos: this.allTodos(),
 			goals: this.goals.list(),
 			swarms: this.swarms.list(),
+			surfaces: this.sessionSurfaces(),
 		};
 	}
 

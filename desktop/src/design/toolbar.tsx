@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { memo, type RefObject, useMemo, useState } from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { matchesAllWords } from "../search.ts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
@@ -221,10 +222,10 @@ export const DesignToolbar = memo(function DesignToolbar({
 						defaultValue={activeValue}
 						className="h-auto"
 						filter={(value, query, keywords) => {
-							const term = query.trim().toLowerCase();
+							const term = query.trim();
 							if (!term) return 1;
 							const slug = value.includes(":") ? value.slice(value.indexOf(":") + 1) : value;
-							return slug.toLowerCase().includes(term) || keywords?.some((k) => k.toLowerCase().includes(term)) ? 1 : 0;
+							return matchesAllWords(term, slug, ...(keywords ?? [])) ? 1 : 0;
 						}}
 					>
 						<CommandInput autoFocus data-slot="design-workspace-search" aria-label="Search workspaces" placeholder="Search workspaces…" />

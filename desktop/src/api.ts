@@ -238,7 +238,7 @@ export interface Task {
 	parent?: number;
 	depth: number;
 	reply?: unknown;
-	meta: { images?: unknown[]; shareMedia?: string[]; toolImages?: string[]; artifacts?: ConversationArtifactMeta[]; label?: string; noticeMeta?: string[]; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; tainted?: string; answers?: number; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; memoryUpdate?: MemoryUpdate; instructionUpdates?: MemoryUpdate[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
+	meta: { images?: unknown[]; shareMedia?: string[]; toolImages?: string[]; artifacts?: ConversationArtifactMeta[]; label?: string; noticeMeta?: string[]; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; interrupted?: { resume?: boolean; inSession?: boolean; mode?: Mode; needsMode?: "bypass" | "plan"; resumed?: number }; resumedFrom?: number; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; tainted?: string; answers?: number; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; memoryUpdate?: MemoryUpdate; instructionUpdates?: MemoryUpdate[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
 }
 
 export interface TranscriptEntry {
@@ -493,12 +493,25 @@ export interface TodoEntry {
 	updated?: number;
 }
 
-/** Ongoing work across every agent: boards, step lists, goals and swarms. */
+/** Lightweight per-conversation surface presence reported by the daemon on `/work`. */
+export interface SessionSurfaceFacts {
+	design?: boolean;
+	designOpen?: boolean;
+	canvas?: number;
+	canvasOpen?: boolean;
+	browser?: boolean;
+	browserOwn?: boolean;
+	computer?: boolean;
+	programs?: number;
+}
+
+/** Ongoing work across every agent: boards, step lists, goals, swarms, and active surfaces. */
 export interface WorkLists {
 	boards: Array<BoardBrief & { runs?: number[] }>;
 	todos: TodoEntry[];
 	goals: GoalInfo[];
 	swarms: SwarmInfo[];
+	surfaces?: Record<string, SessionSurfaceFacts>;
 }
 
 /** A board (docs/references/boards.md): whom it is for, and how many tasks on it are in which state. */
@@ -1520,6 +1533,19 @@ export interface ManualHit {
 	where: string;
 	line: string;
 	row: boolean;
+	score?: number;
+	coverage?: number;
+}
+
+export interface TaskSearchHit {
+	agent: string;
+	session: string;
+	task: number;
+	who: string;
+	snippet: string;
+	match: string;
+	ts: number;
+	score: number;
 }
 
 export interface WorktreeNudgeCandidate {
@@ -1755,6 +1781,7 @@ export const api = {
 		return get<Task[]>(`/tasks${qs({ agent, session, ...q })}`);
 	},
 	tasks: (agent?: string, limit = 50) => get<Task[]>(`/tasks${qs({ agent, limit })}`),
+	searchTasks: (q: string, opts?: { agent?: string; limit?: number }) => get<TaskSearchHit[]>(`/tasks/search${qs({ q, agent: opts?.agent, limit: opts?.limit })}`),
 	/** One task, as the daemon has it on record. */
 	taskRecord: (task: number) => get<Task>(`/tasks/${task}`),
 	// `via`: the answer is read in this app, where a shell code block has a Run button; the agent is told so. The button runs it
@@ -1798,7 +1825,7 @@ export const api = {
 	updateWorktree: (agent: string, session: string) => post<{ merged: number } | { conflicts: string[] }>(`${a(agent)}/worktree/update`, { session }),
 	discardWorktree: (agent: string, session: string, keepBranch = false) => post<{ folder?: string }>(`${a(agent)}/worktree/remove`, { session, keepBranch }),
 	setThinking: (agent: string, level: string | null, session?: string) => post<{ thinking?: string; level?: string; override?: string }>(`${a(agent)}/thinking`, session ? { session, level } : { level }),
-	setMode: (agent: string, mode: string | null, session?: string, anyway = false) => post<{ mode: AgentInfo["mode"]; override?: AgentInfo["mode"] }>(`${a(agent)}/mode`, { mode, ...(session ? { session } : {}), ...(anyway ? { anyway: true } : {}) }),
+	setMode: (agent: string, mode: string | null, session?: string, anyway = false, resume = true) => post<{ mode: AgentInfo["mode"]; override?: AgentInfo["mode"]; resumed?: number }>(`${a(agent)}/mode`, { mode, ...(session ? { session } : {}), ...(anyway ? { anyway: true } : {}), ...(resume === false ? { resume: false } : {}) }),
 	setModel: (agent: string, model: string | null, session?: string) => post<{ model?: string; override?: string }>(`${a(agent)}/model`, session ? { session, model } : { model }),
 	approvals: () => get<Approval[]>("/approvals"),
 	decide: (id: string, allow: boolean, always = false, values?: Record<string, string>, persist = false) => post<{ decided: boolean }>(`/approvals/${e(id)}`, { allow, always, values, ...(persist ? { persist: true } : {}) }),
@@ -2011,9 +2038,10 @@ export const api = {
 	removeExtension: (source: string, agent?: string) => post<{ removed: boolean }>("/extensions/remove", { source, agent }),
 	updateExtension: (source: string, agent?: string, check?: boolean) => post<{ from: string | null; to: string | null; source: string | null; updated: boolean }>("/extensions/update", { source, agent, check }),
 	skills: (peer?: string) => get<Skill[]>(`${peerRoot(peer)}/skills`),
-	skillsFor: (agent: string, session: string, folder?: string) => {
+	skillsFor: (agent: string, session: string, folder?: string, ref?: string) => {
 		const q = new URLSearchParams({ agent, session });
 		if (folder) q.set("folder", folder);
+		if (ref) q.set("ref", ref);
 		return get<Skill[]>(`/skills?${q.toString()}`);
 	},
 	addSkill: (body: { name: string; description: string; instructions: string; agent?: string }) => post<{ name: string; dir: string; replaced: boolean }>("/skills", body),

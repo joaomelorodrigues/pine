@@ -130,6 +130,8 @@ const bridge = {
 	wslInstall: (distro: string) => ipcRenderer.invoke("pine:wsl-install", distro),
 	/** The owner's terminal of a conversation: started in `cwd` when it does not run yet; what it printed so far comes back. */
 	termOpen: (id: string, cwd: string | undefined, cols: number, rows: number) => ipcRenderer.invoke("pine:term-open", id, cwd, cols, rows) as Promise<{ kept: string; cwd: string; fresh: boolean }>,
+	/** Running terminal tabs for a conversation prefix (`agent:session`), e.g. after moving a conversation to another window. */
+	termList: (prefix: string) => ipcRenderer.invoke("pine:term-list", prefix) as Promise<Array<{ id: string; cwd: string }>>,
 	termWrite: (id: string, data: string) => ipcRenderer.invoke("pine:term-write", id, data),
 	/** A code block of an answer, run with its button: typed into the terminal and followed until it ends. `reports`: whether the shell says how it went. */
 	termRun: (id: string, code: string) => ipcRenderer.invoke("pine:term-run", id, code) as Promise<{ reports: boolean }>,

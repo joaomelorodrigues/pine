@@ -35,6 +35,7 @@ const SAMPLE_CARDS: SessionCardData[] = [
 		subagents: 0,
 		segments: ["done", "done", "done", "done", "warn", "empty"],
 		badge: { label: "Approval", tone: "warn" },
+		surfaces: [{ kind: "terminal", label: "Terminal", title: "Running terminal commands", active: true }],
 		preview: {
 			kind: "terminal",
 			command: "gh pr merge 748 --squash",
@@ -68,12 +69,10 @@ const SAMPLE_CARDS: SessionCardData[] = [
 		outside: false,
 		subagents: 0,
 		segments: ["done", "done", "done", "done", "active", "empty"],
-		badge: { label: "Chrome", tone: "info" },
 		surfaces: [
-			{ kind: "share", label: "Live share (2)", active: true, count: 2 },
-			{ kind: "browser", label: "Browser (Chrome)", active: true },
-			{ kind: "design", label: "Design workspace" },
-			{ kind: "worktree", label: "Worktree · pine/saved-views" },
+			{ kind: "share", label: "Live · 2", title: "Live share · 2 guests online", active: true, count: 2 },
+			{ kind: "browser", label: "Chrome", title: "Connected to your browser (Chrome/Brave)", active: true },
+			{ kind: "design", label: "Design", title: "Has Design workspace" },
 		],
 		preview: {
 			kind: "browser",
@@ -105,8 +104,8 @@ const SAMPLE_CARDS: SessionCardData[] = [
 		subagents: 0,
 		segments: ["done", "done", "done", "active", "empty", "empty"],
 		surfaces: [
-			{ kind: "terminal", label: "Terminal · 1 running", active: true, count: 1 },
-			{ kind: "worktree", label: "Worktree · pine/import-csv" },
+			{ kind: "canvas", label: "Canvas", title: "Canvas open", active: true },
+			{ kind: "terminal", label: "Terminal · 1", title: "1 background program running", active: true, count: 1 },
 		],
 		preview: {
 			kind: "diff",
@@ -144,7 +143,10 @@ const SAMPLE_CARDS: SessionCardData[] = [
 		outside: false,
 		subagents: 0,
 		segments: ["done", "done", "done", "done", "active", "empty"],
-		badge: { label: "Checking", tone: "info" },
+		surfaces: [
+			{ kind: "share", label: "Shared", title: "Session sharing enabled" },
+			{ kind: "terminal", label: "Terminal", title: "Running terminal commands", active: true },
+		],
 		preview: {
 			kind: "terminal",
 			command: "npm test -- invoices",

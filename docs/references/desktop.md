@@ -113,11 +113,14 @@ for you across connected machines.
   (plus app menus on Linux/Windows).
 - **Favorites rail**: A 52 px icon strip beside the conversation list (and inside the mobile drawer)
   for one-click access to **Quick ask** (`⌘J`, pinned at position #1 above `main` by default),
-  **agents**, **folders**, and **saved sidebar views** (lens, scope, folder, grouping, and filters).
-  Tiles show unread counts and working dots, drag to reorder, and open the sidebar if clicked from
-  rail-only mode (Quick ask opens its popup directly). Click an active tile again to clear the
-  filter, or right-click to edit, update a view, or unpin. Use `+` at the bottom to save the current
-  view or pin agents, folders, Quick ask, and presets — synced across devices via `/ui/sidebar`.
+  **agents**, **folders**, **saved sidebar views** (lens, scope, folder, grouping, and filters),
+  **app pages** (**Views**, **Events**, **Files**, **Settings**, and **Manual**), and draggable
+  **dividers**. Tiles show unread counts and working dots, drag to reorder, and open the sidebar if
+  clicked from rail-only mode (Quick ask and app pages open directly without expanding the sidebar).
+  Click an active sidebar tile again to clear the filter, or right-click any tile to edit, update a
+  view, add a divider below, or unpin. Use `+` at the bottom to save the current view, pin agents,
+  folders, Quick ask, presets, or app pages, or add a divider — synced across devices via
+  `/ui/sidebar`.
 - **Sidebar footer**: Displays update notices, older-pine warnings, and the environment/machine
   switcher (adapts to sidebar width). View and Manual live in `☰`, not the footer.
 

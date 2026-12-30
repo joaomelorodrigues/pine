@@ -6,7 +6,7 @@
 // its part on the agent's page in Settings, one way there ("Manage"), and rows that open the thing itself,
 // in the same dialog Settings opens (`openThing`) or at its place in Settings. A row says whom the thing is
 // for only when that is not this agent: "all agents" or "this conversation".
-import { BlocksIcon, BookIcon, CheckIcon, ChevronRightIcon, ClockIcon, FolderIcon, GitBranchIcon, PlugIcon, SettingsIcon, TriangleAlertIcon, ZapIcon } from "lucide-react";
+import { BlocksIcon, BookIcon, CheckIcon, ChevronRightIcon, ClockIcon, FolderIcon, GitBranchIcon, PlugIcon, SettingsIcon, TerminalIcon, TriangleAlertIcon, ZapIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentFacts } from "@/components/agent-facts";
@@ -190,9 +190,12 @@ function AgentDetails({ tab }: { tab: Tab }) {
 				{tab.busy || bg.length || helpers.length || elsewhere.length ? (
 					<AgentSection title="At work">
 						<ItemGroup>
-							{tab.busy ? <AgentRow media={<Pulse />} title="this conversation" about={`${tab.thinking ? "thinking" : "working"}${tab.toolCalls ? ` · ${plural(tab.toolCalls, "tool call")}` : ""}`} /> : bg.length ? <AgentRow media={<Pulse />} title="this conversation" about={`${plural(bg.length, "background command")} running`} onOpen={() => void s.command("code-running")} /> : null}
+							{tab.busy ? <AgentRow media={<Pulse />} title="this conversation" about={`${tab.thinking ? "thinking" : "working"}${tab.toolCalls ? ` · ${plural(tab.toolCalls, "tool call")}` : ""}`} /> : bg.length ? <AgentRow media={<TerminalIcon className="text-add" />} title="this conversation" about={`${plural(bg.length, "background command")} running`} onOpen={() => void s.command("code-running")} /> : null}
 							{helpers.map(([task, c]) => <AgentRow key={task} media={c.running ? <Pulse /> : <CheckIcon />} title={c.agent} about={`${childKind(c.kind)} #${task}: ${c.label}`} onOpen={() => void s.openTask(task, true)} />)}
-							{elsewhere.map((session) => <AgentRow key={session} media={<Pulse />} title={session} about={`another conversation with ${id}`} onOpen={() => void s.openTab(id, session, true, true, undefined, false, true)} />)}
+							{elsewhere.map((session) => {
+								const activeTurn = (s.busy.get(`${id}:${session}`)?.size ?? 0) > 0;
+								return <AgentRow key={session} media={activeTurn ? <Pulse /> : <TerminalIcon className="text-add" />} title={session} about={activeTurn ? `another conversation with ${id}` : `background command in ${id}`} onOpen={() => void s.openTab(id, session, true, true, undefined, false, true)} />;
+							})}
 						</ItemGroup>
 					</AgentSection>
 				) : null}

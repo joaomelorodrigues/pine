@@ -100,7 +100,7 @@ export interface WindowLayout {
 	hideRules?: HideRule[];
 	/** Per-zone view overrides ("pinned", "archive", or custom zone ids) when "Global defaults" is unchecked. */
 	zoneViews?: Record<string, ZoneViewSaved>;
-	/** Pinned shortcuts shown in the favorites icon rail (agents, folders, and saved sidebar views). */
+	/** Pinned shortcuts shown in the favorites icon rail (agents, folders, saved views, app pages, and dividers). */
 	favorites?: SidebarFavorite[];
 }
 
@@ -131,15 +131,17 @@ export function cleanSessionDetails(raw: unknown): SessionDetail[] | undefined {
 	return out;
 }
 
-export const SIDEBAR_FAVORITE_ICONS = ["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"] as const;
+export const SIDEBAR_FAVORITE_ICONS = ["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark", "grid", "events", "files", "settings", "book"] as const;
 export type SidebarFavoriteIcon = (typeof SIDEBAR_FAVORITE_ICONS)[number];
 
-/** One pinned shortcut on the sidebar's favorites icon rail. */
+/** One pinned shortcut (or visual divider) on the sidebar's favorites icon rail. */
 export type SidebarFavorite =
 	| { id: string; kind: "ask"; label?: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string }
 	| { id: string; kind: "agent"; agent: string; label?: string }
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
-	| { id: string; kind: "view"; label: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string; lens: Lens; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
+	| { id: string; kind: "view"; label: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string; lens: Lens; scope?: string[]; folder?: string; group?: string[]; filters?: string[] }
+	| { id: string; kind: "tab"; tab: NonChatTab; label?: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string }
+	| { id: string; kind: "divider" };
 
 /** Per-zone view overrides persisted per window/environment; absent means Global defaults is on. */
 export interface ZoneViewSaved {
@@ -534,8 +536,26 @@ export function cleanFavorites(raw: unknown): SidebarFavorite[] | undefined {
 				...(group?.length ? { group } : {}),
 				...(filters?.length ? { filters } : {}),
 			});
+		} else if (r.kind === "tab") {
+			if (!isNonChatTab(r.tab)) continue;
+			const icon = typeof r.icon === "string" && (SIDEBAR_FAVORITE_ICONS as readonly string[]).includes(r.icon) ? (r.icon as SidebarFavoriteIcon) : undefined;
+			const initials = typeof r.initials === "string" && isFavoriteInitials(r.initials.trim()) ? r.initials.trim() : undefined;
+			const color = typeof r.color === "string" && FAV_HEX.test(r.color) ? r.color.toLowerCase() : undefined;
+			seen.add(id);
+			out.push({
+				id,
+				kind: "tab",
+				tab: r.tab,
+				...(label ? { label } : {}),
+				...(icon ? { icon } : {}),
+				...(initials ? { initials } : {}),
+				...(color ? { color } : {}),
+			});
+		} else if (r.kind === "divider") {
+			seen.add(id);
+			out.push({ id, kind: "divider" });
 		}
-		if (out.length >= 40) break;
+		if (out.length >= 60) break;
 	}
 	return out;
 }

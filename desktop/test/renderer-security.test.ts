@@ -12,7 +12,7 @@ import rehypeSanitize from "rehype-sanitize";
 import { DESIGN_CSP, pageCsp, pagePermits, VIEW_CSP } from "../electron/daemon.ts";
 import { cleanShareFileName, isShareUrl, MAX_SHARE_FILE_BYTES, MAX_SHARE_FILES, validateSharePayload } from "../electron/share.ts";
 import { MERMAID_SECURITY_CONFIG, prepareMermaidSource, sanitizeMermaidSvg } from "../src/lib/mermaid-safe.ts";
-import { CLEAN, parentDirOf, resolveMarkdownMediaPath, safeLocalFilePath } from "../src/markdown-clean.ts";
+import { CLEAN, parentDirOf, resolveMarkdownMediaPath, safeLocalFilePath, safeToolFilePath } from "../src/markdown-clean.ts";
 import { questionMediaKind, safeQuestionMediaPath } from "../src/questions.ts";
 import { viewStateOf } from "../src/view-state.ts";
 import { World } from "../src/view-world.ts";
@@ -353,6 +353,15 @@ test("safeLocalFilePath allows workspace-relative file links and rejects URLs, t
 	assert.equal(safeLocalFilePath("sub/%2e%2e/secret.txt", "classes"), undefined);
 	assert.equal(safeLocalFilePath("/etc/passwd", "classes"), undefined);
 	assert.equal(safeLocalFilePath("a.md", "../outside"), undefined);
+	assert.equal(safeLocalFilePath("desktop/src/sidebar/rows.stories.tsx", "/Users/dev/dev/pine"), undefined);
+
+	assert.equal(safeToolFilePath("desktop/src/sidebar/rows.stories.tsx", "/Users/dev/dev/pine"), "desktop/src/sidebar/rows.stories.tsx");
+	assert.equal(safeToolFilePath("./desktop/src/sidebar/rows.stories.tsx", "/Users/dev/dev/pine"), "desktop/src/sidebar/rows.stories.tsx");
+	assert.equal(safeToolFilePath("/Users/dev/dev/pine/desktop/src/sidebar/rows.stories.tsx", "/Users/dev/dev/pine"), "desktop/src/sidebar/rows.stories.tsx");
+	assert.equal(safeToolFilePath("/Users/dev/dev/pine/desktop/src/sidebar/rows.stories.tsx", "/Users/dev/dev/pine/"), "desktop/src/sidebar/rows.stories.tsx");
+	assert.equal(safeToolFilePath("/Users/dev/dev/pine-other/rows.stories.tsx", "/Users/dev/dev/pine"), undefined);
+	assert.equal(safeToolFilePath("/Users/dev/dev/pine/../secret.txt", "/Users/dev/dev/pine"), undefined);
+	assert.equal(safeToolFilePath("/etc/passwd", "/Users/dev/dev/pine"), undefined);
 
 	assert.equal(resolveMarkdownMediaPath("images/01-whiteboard.jpg", "classes"), "classes/images/01-whiteboard.jpg");
 	assert.equal(resolveMarkdownMediaPath("./images/01.jpg", "classes"), "classes/images/01.jpg");
