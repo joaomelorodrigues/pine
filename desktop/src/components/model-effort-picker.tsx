@@ -59,10 +59,12 @@ export interface ModelEffortPickerProps {
 	allModels?: string[];
 	/** Preloaded provider status map (for Storybook when "Show all providers" is toggled). */
 	providers?: ProviderVisibility[];
+	/** Preloaded hidden model ids (for Storybook when "Show all providers" is toggled). */
+	hiddenModels?: string[];
 	/** Fetched on open when `models` is not provided; refreshes in the background on subsequent opens. */
 	loadModels?: () => Promise<string[] | undefined>;
 	/** Fetched when the user toggles "Show all providers" to browse signed-out or hidden providers. */
-	loadAllModels?: () => Promise<{ models: string[]; providers: ProviderVisibility[] } | undefined>;
+	loadAllModels?: () => Promise<{ models: string[]; providers: ProviderVisibility[]; hiddenModels?: string[] } | undefined>;
 	onPickModel: (model: string | null) => void;
 	onPickThinking: (level: string | null) => void;
 	onConnectModel?: () => void;
@@ -90,6 +92,7 @@ export function ModelEffortPicker({
 	models: providedModels,
 	allModels: providedAllModels,
 	providers: providedProviders,
+	hiddenModels: providedHiddenModels,
 	loadModels,
 	loadAllModels,
 	onPickModel,
@@ -217,6 +220,7 @@ export function ModelEffortPicker({
 					models={models}
 					allModels={providedAllModels}
 					providers={providedProviders}
+					hiddenModels={providedHiddenModels}
 					loadAllModels={loadAllModels}
 					loading={waiting}
 					findRef={find}
@@ -243,6 +247,7 @@ function ModelEffortBody({
 	models,
 	allModels: providedAllModels,
 	providers: providedProviders,
+	hiddenModels: providedHiddenModels,
 	loadAllModels,
 	loading,
 	findRef,
@@ -263,7 +268,8 @@ function ModelEffortBody({
 	models: string[];
 	allModels?: string[];
 	providers?: ProviderVisibility[];
-	loadAllModels?: () => Promise<{ models: string[]; providers: ProviderVisibility[] } | undefined>;
+	hiddenModels?: string[];
+	loadAllModels?: () => Promise<{ models: string[]; providers: ProviderVisibility[]; hiddenModels?: string[] } | undefined>;
 	loading: boolean;
 	findRef: RefObject<HTMLInputElement | null>;
 	onPickModel: (model: string | null) => void;
@@ -273,7 +279,7 @@ function ModelEffortBody({
 }) {
 	const [query, setQuery] = useState("");
 	const [showAll, setShowAll] = useState(false);
-	const [fetchedAll, setFetchedAll] = useState<{ models: string[]; providers: ProviderVisibility[] } | undefined>(undefined);
+	const [fetchedAll, setFetchedAll] = useState<{ models: string[]; providers: ProviderVisibility[]; hiddenModels?: string[] } | undefined>(undefined);
 	const [loadingAll, setLoadingAll] = useState(false);
 	const allSeq = useRef(0);
 	const loadAllRef = useRef(loadAllModels);
@@ -294,10 +300,11 @@ function ModelEffortBody({
 
 	const allModels = providedAllModels ?? fetchedAll?.models;
 	const providers = providedProviders ?? fetchedAll?.providers;
+	const hiddenModels = providedHiddenModels ?? fetchedAll?.hiddenModels;
 	const waiting = loading || (showAll && loadingAll && allModels === undefined);
 	const groups = useMemo(
-		() => groupPickerModels({ models, allModels, providers, showAll, current: model, modelProblem, query }),
-		[models, allModels, providers, showAll, model, modelProblem, query],
+		() => groupPickerModels({ models, allModels, providers, hiddenModels, showAll, current: model, modelProblem, query }),
+		[models, allModels, providers, hiddenModels, showAll, model, modelProblem, query],
 	);
 	const line = useNamedLine(query, model, !waiting);
 

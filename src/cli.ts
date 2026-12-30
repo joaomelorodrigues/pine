@@ -1244,9 +1244,14 @@ async function main(): Promise<void> {
 			}
 			for (const s of servers) {
 				out(`${s.name}${hidden.has(s.name) ? " (hidden)" : ""}  ${s.baseUrl}  key: ${s.key}`);
-				for (const m of s.models) out(`    ${s.name}/${m.id}  ${sized(m)}`);
+				for (const m of s.models) {
+					const ref = `${s.name}/${m.id}`;
+					if (!showAll && cfg.providers.hiddenModels.includes(ref)) continue;
+					out(`    ${ref}${cfg.providers.hiddenModels.includes(ref) ? " (hidden)" : ""}  ${sized(m)}`);
+				}
 			}
 			if (!showAll && cfg.providers.hidden.length) out(`hidden providers: ${cfg.providers.hidden.join(", ")} (pass --all to include hidden servers)`);
+			if (!showAll && cfg.providers.hiddenModels.length) out(`hidden models: ${cfg.providers.hiddenModels.join(", ")} (pass --all to include hidden models)`);
 			return;
 		}
 		if (sub === "add") {

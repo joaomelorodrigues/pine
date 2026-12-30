@@ -2369,13 +2369,14 @@ export class AgentManager {
 		return model;
 	}
 
-	/** Models that have credentials (or need none), as "provider/id". Excludes hidden providers unless `includeHidden` is true. */
+	/** Models that have credentials (or need none), as "provider/id". Excludes hidden providers and hidden models unless `includeHidden` is true. */
 	async availableModels(opts?: { includeHidden?: boolean }): Promise<string[]> {
 		await this.ensureModelsFresh();
 		const rt = this.modelRuntime;
 		const hidden = opts?.includeHidden ? undefined : new Set(this.cfg.providers.hidden);
+		const hiddenModels = opts?.includeHidden ? undefined : new Set(this.cfg.providers.hiddenModels);
 		return [...(await rt.getAvailable())]
-			.filter((m: any) => rt.hasConfiguredAuth(m.provider) && (!hidden || !hidden.has(m.provider)))
+			.filter((m: any) => rt.hasConfiguredAuth(m.provider) && (!hidden || !hidden.has(m.provider)) && (!hiddenModels || !hiddenModels.has(`${m.provider}/${m.id}`)))
 			.map((m: any) => `${m.provider}/${m.id}`)
 			.sort();
 	}
@@ -2414,6 +2415,8 @@ export class AgentManager {
 					? `${ref} needs a sign-in to ${provider} or a key for it, and there is none.`
 					: this.cfg.providers.hidden.includes(provider)
 						? `${ref} belongs to ${provider}, which is hidden.`
+						: this.cfg.providers.hiddenModels.includes(ref)
+							? `${ref} is hidden.`
 						: provider.startsWith(ACP_PREFIX) && acpCannotRun()
 							? `${ref} is an ACP program, and ${acpCannotRun()}.`
 							: provider.startsWith(ACP_PREFIX) && this.acp.installed.harnesses[provider.slice(ACP_PREFIX.length)]?.signIn
@@ -5918,7 +5921,7 @@ export class AgentManager {
 	settingChanged(key: string): void {
 		this.limiter.setMax(this.cfg.limits.maxConcurrentRuns);
 		this.bus.publish("pine/settings", { key }, { persist: false, source: "pine" });
-		if (key === "providers.hidden") this.bus.publish("pine/models", {}, { persist: false, source: "pine" });
+		if (key === "providers.hidden" || key === "providers.hiddenModels") this.bus.publish("pine/models", {}, { persist: false, source: "pine" });
 	}
 
 	/** Tell running UIs that an agent's configuration changed so they refresh their agent list immediately. */

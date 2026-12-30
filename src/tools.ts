@@ -1342,16 +1342,19 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					await manager.ensureModelsFresh();
 					const mine = live.model ?? agent.model ?? cfg.defaults.model;
 					const hidden = new Set(cfg.providers.hidden);
+					const hiddenModels = new Set(cfg.providers.hiddenModels);
 					const rt = manager.models;
 					const all = [...(await rt.getAvailable())]
-						.filter((m: any) => rt.hasConfiguredAuth(m.provider) && !hidden.has(m.provider))
+						.filter((m: any) => rt.hasConfiguredAuth(m.provider) && !hidden.has(m.provider) && !hiddenModels.has(modelRef(m)))
 						.sort((x: any, y: any) => modelRef(x).localeCompare(modelRef(y)));
-					const hiddenNote = cfg.providers.hidden.length
-						? `\n\nHidden providers (excluded from this list${agent.id === mainAgentId(cfg) ? "; change with set_setting providers.hidden" : ""}): ${cfg.providers.hidden.join(", ")}.`
-						: "";
+					const hiddenNote = [
+						cfg.providers.hidden.length ? `Hidden providers (excluded from this list${agent.id === mainAgentId(cfg) ? "; change with set_setting providers.hidden" : ""}): ${cfg.providers.hidden.join(", ")}.` : "",
+						cfg.providers.hiddenModels.length ? `Hidden models (excluded from this list${agent.id === mainAgentId(cfg) ? "; change with set_setting providers.hiddenModels" : ""}): ${cfg.providers.hiddenModels.join(", ")}.` : "",
+					].filter(Boolean).join("\n");
+					const hiddenNoteText = hiddenNote ? `\n\n${hiddenNote}` : "";
 					const mineProvider = mine?.slice(0, Math.max(0, mine.indexOf("/")));
-					const mineHidden = Boolean(mine && mineProvider && hidden.has(mineProvider));
-					if (!all.length) return ok(`${mineHidden ? `Your current model ${mine} belongs to hidden provider "${mineProvider}". ` : ""}No ${cfg.providers.hidden.length ? "visible " : ""}model is set up.${hiddenNote}`);
+					const mineHidden = Boolean(mine && ((mineProvider && hidden.has(mineProvider)) || hiddenModels.has(mine)));
+					if (!all.length) return ok(`${mineHidden ? `Your current model ${mine} is hidden. ` : ""}No ${cfg.providers.hidden.length || cfg.providers.hiddenModels.length ? "visible " : ""}model is set up.${hiddenNoteText}`);
 					const own = new Set(listModelServers(cfg.home).map((s) => s.name));
 					const lines = all.slice(0, 60).map((m: any) => {
 						const ref = modelRef(m);
@@ -1371,8 +1374,8 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					);
 					const asked = servers.length ? `\n\nWhat the model servers of your owner's own serve (asked just now):\n${servers.join("\n")}` : "";
 					const admin = agent.id === mainAgentId(cfg) ? `\n\nAs the main agent you set models up: add_model_server and add_model add, configure_model changes context, longest answer, pictures, reasoning and how many run at a time (runs; without a number of its own a model shares pine's ${cfg.limits.maxConcurrentRuns}), remove_model and remove_model_server take out.` : "";
-					const mineLine = mineHidden ? `\nNote: your current model ${mine} belongs to hidden provider "${mineProvider}".` : "";
-					return ok(`${all.length} model${all.length === 1 ? "" : "s"}:\n${lines.join("\n")}${all.length > 60 ? `\n... and ${all.length - 60} more` : ""}${mineLine}${hiddenNote}\n\nsubagent takes one of them as "model", for sub-tasks another model does better than yours. Your own model is changed by your owner${agent.id === mainAgentId(cfg) ? " or by you with update_agent" : ` or by the main agent (${mainAgentId(cfg)})`}, not by you.${asked}${admin}${Object.keys(cfg.decisions).length ? `\n\nDecision models (they answer the typed questions of routes, as ask_model, in a fraction of a second; no agent runs on one):\n${decisionsText(cfg)}` : ""}`);
+					const mineLine = mineHidden ? `\nNote: your current model ${mine} is hidden.` : "";
+					return ok(`${all.length} model${all.length === 1 ? "" : "s"}:\n${lines.join("\n")}${all.length > 60 ? `\n... and ${all.length - 60} more` : ""}${mineLine}${hiddenNoteText}\n\nsubagent takes one of them as "model", for sub-tasks another model does better than yours. Your own model is changed by your owner${agent.id === mainAgentId(cfg) ? " or by you with update_agent" : ` or by the main agent (${mainAgentId(cfg)})`}, not by you.${asked}${admin}${Object.keys(cfg.decisions).length ? `\n\nDecision models (they answer the typed questions of routes, as ask_model, in a fraction of a second; no agent runs on one):\n${decisionsText(cfg)}` : ""}`);
 				},
 			}),
 		);

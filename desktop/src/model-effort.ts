@@ -72,17 +72,19 @@ export function groupPickerModels(opts: {
 	models: readonly string[];
 	allModels?: readonly string[];
 	providers?: readonly ProviderVisibility[];
+	hiddenModels?: readonly string[];
 	showAll?: boolean;
 	current?: string;
 	modelProblem?: string;
 	query: string;
 }): PickerModelGroup[] {
 	const usable = new Set(opts.models);
+	const hiddenModels = new Set(opts.hiddenModels ?? []);
 	const byProvider = new Map((opts.providers ?? []).map((p) => [p.id, p]));
 	const statusOf = (ref: string, provider: string): ModelAvailability => {
 		if (usable.has(ref)) return "usable";
 		const p = byProvider.get(provider);
-		if (p?.hidden) return "hidden";
+		if (p?.hidden || hiddenModels.has(ref)) return "hidden";
 		if (p && !p.signedIn) return "signed-out";
 		if (opts.current === ref && opts.modelProblem && /\bhidden\b/i.test(opts.modelProblem)) return "hidden";
 		return "signed-out";

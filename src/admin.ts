@@ -1243,7 +1243,7 @@ interface Setting {
 	/** What it does, in a sentence or two that need no other page to be understood. One that takes one of a few words says each on a line of its own. */
 	about: string;
 	/** What a value has to be. */
-	kind: "model" | "theme" | "view" | "boolean" | "duration" | "providers" | { one: string[] } | { from: number; to: number };
+	kind: "model" | "theme" | "view" | "boolean" | "duration" | "providers" | "models" | { one: string[] } | { from: number; to: number };
 	labels?: Record<string, string>;
 	/** What is in force now, in the words the setting is written in. */
 	now(cfg: PineConfig): string;
@@ -1410,9 +1410,16 @@ export const SETTINGS: Record<string, Setting> = {
 		now: (c) => (c.providers.hidden.length ? c.providers.hidden.join(", ") : "none"),
 		live: true,
 	},
+	"providers.hiddenModels": {
+		title: "Hidden models",
+		about: "Individual models kept out of model pickers, /model, pine model list, and the models tool. Comma-separated provider/model ids (for example acp-cursor/gpt-5.4), or none. In-use models stay visible and flagged.",
+		kind: "models",
+		now: (c) => (c.providers.hiddenModels.length ? c.providers.hiddenModels.join(", ") : "none"),
+		live: true,
+	},
 };
 
-const kindText = (k: Setting["kind"]) => (k === "model" ? "a model, as provider/model" : k === "theme" ? "the name of a theme in the themes folder" : k === "view" ? "the name of a view in the views folder, or off" : k === "boolean" ? "true or false" : k === "duration" ? "a time such as 90s or 5m" : k === "providers" ? 'comma-separated provider ids (for example openrouter), or "none"' : "one" in k ? k.one.join(", ") : `a number from ${k.from} to ${k.to}`);
+const kindText = (k: Setting["kind"]) => (k === "model" ? "a model, as provider/model" : k === "theme" ? "the name of a theme in the themes folder" : k === "view" ? "the name of a view in the views folder, or off" : k === "boolean" ? "true or false" : k === "duration" ? "a time such as 90s or 5m" : k === "providers" ? 'comma-separated provider ids (for example openrouter), or "none"' : k === "models" ? 'comma-separated models as provider/model (for example acp-cursor/gpt-5.4), or "none"' : "one" in k ? k.one.join(", ") : `a number from ${k.from} to ${k.to}`);
 
 /** The settings as a list for the agent: name, what is in force, what it is. */
 export function settingsText(cfg: PineConfig): string {
@@ -1473,6 +1480,17 @@ export function checkSetting(cfg: PineConfig, key: string, given: unknown, model
 		if (!items) throw new Error(`${key} is a list of provider ids (for example "openrouter"), or "none"`);
 		if (!items.length || (items.length === 1 && items[0].toLowerCase() === "none")) return { key, setting, value: undefined, text: "none" };
 		for (const id of items) if (!SERVER_KEY.test(id)) throw new Error(`"${id}" is not a valid provider id (letters, digits, ., _ and -)`);
+		const list = [...new Set(items)].sort();
+		return { key, setting, value: list, text: list.join(", ") };
+	} else if (k === "models") {
+		const items = Array.isArray(raw)
+			? raw.map((x) => String(x ?? "").trim()).filter(Boolean)
+			: typeof raw === "string"
+				? raw.split(",").map((x) => x.trim()).filter(Boolean)
+				: null;
+		if (!items) throw new Error(`${key} is a list of models as provider/model (for example "acp-cursor/gpt-5.4"), or "none"`);
+		if (!items.length || (items.length === 1 && items[0].toLowerCase() === "none")) return { key, setting, value: undefined, text: "none" };
+		for (const id of items) if (!MODEL_KEY.test(id)) throw new Error(`"${id}" is not a model as provider/model`);
 		const list = [...new Set(items)].sort();
 		return { key, setting, value: list, text: list.join(", ") };
 	} else if ("one" in k) {
@@ -1539,6 +1557,15 @@ export function setProviderHidden(cfg: PineConfig, provider: string, hidden: boo
 	const next = hidden ? [...new Set([...cfg.providers.hidden, id])].sort() : cfg.providers.hidden.filter((x) => x !== id);
 	applySetting(cfg, checkSetting(cfg, "providers.hidden", next, []));
 	return cfg.providers.hidden;
+}
+
+/** Hide or unhide one model in `pine.json` (`providers.hiddenModels`). Survives sign-out and re-sign-in. */
+export function setModelHidden(cfg: PineConfig, model: string, hidden: boolean): string[] {
+	const id = model.trim();
+	if (!MODEL_KEY.test(id)) throw new Error(`"${model}" is not a model as provider/model`);
+	const next = hidden ? [...new Set([...cfg.providers.hiddenModels, id])].sort() : cfg.providers.hiddenModels.filter((x) => x !== id);
+	applySetting(cfg, checkSetting(cfg, "providers.hiddenModels", next, []));
+	return cfg.providers.hiddenModels;
 }
 
 /**

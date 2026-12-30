@@ -680,7 +680,7 @@ export interface Setting {
 	/** A few words that name it. (A pine older than the app has none: the key stands in.) */
 	title?: string;
 	about: string;
-	kind: "model" | "theme" | "view" | "boolean" | "duration" | "providers" | { one: string[] } | { from: number; to: number };
+	kind: "model" | "theme" | "view" | "boolean" | "duration" | "providers" | "models" | { one: string[] } | { from: number; to: number };
 	labels?: Record<string, string>;
 	now: string;
 	live: boolean;
@@ -2067,6 +2067,9 @@ export const api = {
 	removeModelServer: (name: string) => post<{ removed: boolean }>("/models/servers/remove", { name }),
 	providers: (peer?: string) => get<Provider[]>(`${peerRoot(peer)}/models/providers`),
 	setProviderHidden: (provider: string, hidden: boolean) => post<{ provider: string; hidden: boolean; providers: string[] }>("/models/providers/hidden", { provider, hidden }),
+	/** Models kept out of pickers (`providers.hiddenModels` in pine.json). */
+	hiddenModels: () => get<string[]>("/models/hidden"),
+	setModelHidden: (model: string, hidden: boolean) => post<{ model: string; hidden: boolean; models: string[] }>("/models/hidden", { model, hidden }),
 	/** The programs of the Agent Client Protocol that are installed. */
 	acp: () => get<AcpPrograms>("/acp"),
 	/** What can be installed: read from the ACP Registry on the web, so only when the owner asks. */

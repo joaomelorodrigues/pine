@@ -291,6 +291,7 @@ Owner-only administration routes (`src/owner.ts`) reuse the same validators as m
 | `GET /models/local` | Probe local servers (Ping `7464` or installed models under `PING_HOME` / `%LOCALAPPDATA%\ping` / `~/.ping`, llama.cpp `8080`, Ollama `11434`, LM Studio `1234`, Pinecone `8080`/`8090`) |
 | `GET /models/providers` | Providers with `signedIn`, `via` (`oauth\|api_key`), `models` count, `oauth`, and `hidden` booleans |
 | `POST /models/providers/hidden` | Hide or unhide one provider `{ provider, hidden }` in `providers.hidden` |
+| `GET /models/hidden`, `POST /models/hidden` | Hidden model ids (`providers.hiddenModels`); POST `{ model, hidden }` hides or shows one |
 | `POST /models/login`, `GET /models/login/<id>`, `POST /models/login/<id>`, `POST /models/logout` | Interactive provider sign-in (`{ provider, type?: "api_key" \| "oauth" }` → `{ id }`; poll state; post `{ answer }` or `{ cancel: true }`; up to 4 concurrent sign-ins) and logout `{ provider }` |
 | `GET /mcp/states`, `POST /mcp/login` | Live MCP connection states; run remote MCP OAuth sign-in `{ name, agent? }` (`{ code, out }`) |
 

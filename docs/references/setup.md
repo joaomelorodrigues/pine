@@ -113,6 +113,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `ui.view` | Pine app side-panel view name from `views/`, or `off` |
 | `ui.toolCalls` | Live tool-call display: `compact`, `standard`, or `extended` |
 | `providers.hidden` | Comma-separated provider ids kept out of model pickers, `/model`, `pine model list`, and `models` (or `none`) |
+| `providers.hiddenModels` | Comma-separated models as `provider/model` kept out of model pickers, `/model`, `pine model list`, and `models` (or `none`) |
 
 ## Model servers and models
 

@@ -45,6 +45,7 @@ const settings: Setting[] = [
 
 // One name longer than a control: its list is as wide as it, and wraps it at a phone's width.
 const models = ["anthropic/claude-sonnet", "anthropic/claude-haiku", "fireworks/accounts/my-company/routers/deepseek-v4-instruct-turbo", "local/qwen3-coder"];
+const catalog = [...models, "anthropic/claude-opus", "local/gemma-4-vision"];
 
 const agents: AgentInfo[] = [
 	{ id: "main", main: true, description: "Your assistant: it runs pine and hands work to the others.", workspace: "/Users/owner/.pine/agents/main/workspace", model: "anthropic/claude-sonnet", mode: "safe", thinking: "medium", delegates: ["scout", "mail"] },
@@ -150,6 +151,8 @@ const answers: Record<string, unknown> = {
 	"/catalogs/agents/pine-social/status?refresh=1": pineSocialStatus,
 	"/settings": settings,
 	"/models": models,
+	"/models?all=1": catalog,
+	"/models/hidden": ["anthropic/claude-opus", "acp-claude-acp/haiku", "local/gemma-4-vision"],
 	// Signed-in accounts, a hidden provider, and both ways to connect.
 	"/models/providers": [
 		{ id: "anthropic", name: "Anthropic", signedIn: true, oauth: true, models: 6, hidden: false },
@@ -381,6 +384,11 @@ export const Models: Story = {
 		await expect(canvasElement.querySelector('[data-setting="model-runs:studio/glm-5.3"] [data-slot=select-trigger]')).toHaveTextContent("Pine default (8)");
 		await expect(canvasElement.querySelector('[data-setting="model-runs:local/gemma-4-vision"] [data-slot=select-trigger]')).toHaveTextContent("1 at a time");
 		await expect(canvasElement.querySelector('[data-setting="model-runs:local/qwen3-coder"] [data-slot=select-trigger]')).toHaveTextContent("Pine default (8)");
+		await userEvent.click(await canvas.findByRole("button", { name: /^Claude/ }));
+		await expect(canvas.getByRole("checkbox", { name: /claude-opus/ })).not.toBeChecked();
+		await expect(canvas.getByRole("checkbox", { name: /claude-sonnet/ })).toBeChecked();
+		await expect(canvas.getAllByRole("checkbox", { name: "Show all" }).length).toBeGreaterThan(0);
+		await expect(canvas.getByRole("checkbox", { name: /gemma-4-vision/ })).not.toBeChecked();
 	},
 };
 
@@ -398,6 +406,10 @@ export const ModelsAcp: Story = {
 		await expect(within(gemini).getByText("not signed in")).toBeVisible();
 		await expect(within(gemini).getByRole("button", { name: "Sign in" })).toBeVisible();
 		await expect(within(gemini).getByText("Gemini CLI needs a sign-in")).toBeVisible();
+		await userEvent.click(within(claude).getByRole("button", { name: "Claude Agent" }));
+		await expect(within(claude).getByRole("checkbox", { name: /haiku/ })).not.toBeChecked();
+		await expect(within(claude).getByRole("checkbox", { name: /sonnet/ })).toBeChecked();
+		await expect(within(claude).getByRole("checkbox", { name: "Show all" })).toBeVisible();
 	},
 };
 
