@@ -1,4 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { ArrowUpRightIcon, ChevronDownIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { dedentDiffHunks } from "@/lib/diff-lines";
 import { DiffBlock } from "./diff-block.tsx";
 
 const sample = [
@@ -40,3 +43,36 @@ export const MarkdownDiff: Story = { args: { language: "diff" } };
 
 /** As drawn in a chat markdown block with a file title: ```diff title="src/util.ts". */
 export const WithFileTitle: Story = { args: { language: "diff", file: "src/util.ts" } };
+
+const compactSample = dedentDiffHunks(
+	[
+		'-export type Picker = { title: string; loading?: boolean; items: Array<{ value: string; label: string; about?: string; tone?: Tone; /** Not shown: more it is found by in the search (`narrow`). */ words?: string }>; current?: string; done: (value: string | undefined) => void; placeholder?: string; free?: boolean };',
+		'+export type Picker = { title: string; loading?: boolean; items: Array<{ value: string; label: string; about?: string; tone?: Tone; /** Model ref (`provider/model`) to render its brand icon in the row. */ model?: string; words?: string }>; current?: string; done: (value: string | undefined) => void; placeholder?: string; free?: boolean };',
+		"@@ ... @@",
+		'-\t\t\t\t\t\t{ value: "fireworks/accounts/my-company/routers/deepseek-v4-instruct-turbo", label: "fireworks/accounts/my-company/routers/deepseek-v4-instruct-turbo" },',
+		'+\t\t\t\t\t\t{ value: "mock/m", label: "mock/m", model: "mock/m" },',
+	].join("\n"),
+);
+
+/** As drawn inline under a live `edit` tool call inside `Work`: dedented, single-line ellipsis, no copy button. */
+export const CompactToolPreview: Story = {
+	decorators: [(Story) => <div className="w-full max-w-xl"><Story /></div>],
+	args: {
+		text: compactSample,
+		size: "sm",
+		hideActions: true,
+		truncateLines: true,
+		footer: (
+			<>
+				<Button variant="ghost" size="xs" className="text-muted-foreground">
+					<ChevronDownIcon data-icon="inline-start" />
+					+9 more lines
+				</Button>
+				<Button variant="ghost" size="xs" className="ms-auto text-muted-foreground">
+					Open in Code
+					<ArrowUpRightIcon data-icon="inline-end" />
+				</Button>
+			</>
+		),
+	},
+};

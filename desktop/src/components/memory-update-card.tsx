@@ -120,7 +120,7 @@ export function MemoryUpdateCard({ update, defaultEditing = false, onEdit, onRev
 			setDraft(update.snippetAfter);
 		};
 		return (
-			<CodeBlock data-item="memory" data-file={file} data-scope={scope} data-slot="memory-editing" data-state="editing">
+			<CodeBlock data-item="memory" data-file={file} data-scope={scope} data-state="editing">
 				<CodeBlockHeader className="flex-wrap gap-y-1.5">
 					<CodeBlockTitle className="flex items-center gap-1.5">
 						<Icon className="size-3.5 shrink-0 text-primary" />
@@ -231,7 +231,6 @@ export function MemoryUpdateCard({ update, defaultEditing = false, onEdit, onRev
 			data-item="memory"
 			data-file={file}
 			data-scope={scope}
-			data-slot="memory-update"
 			data-state={update.state}
 			text={shownDiff}
 			wrap

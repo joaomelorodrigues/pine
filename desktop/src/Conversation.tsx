@@ -26,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Printed } from "@/components/printed";
 import { DiffBlock } from "@/components/diff-block";
+import { dedentDiffHunks } from "@/lib/diff-lines";
 import { safeLocalFilePath } from "./markdown-clean.ts";
 import { approvalHeadline } from "./approval-view.ts";
 import { ComposerDock } from "./ComposerDock.tsx";
@@ -163,11 +164,11 @@ const MAX_AUTO_OPEN_EDITS = 2;
 /** Compact inline diff preview rendered inside an `edit` / `write` tool call row. */
 function ToolDiffPreview({ diff, compact, onOpenFile }: { diff: ToolEditDiff; compact: boolean; onOpenFile?: () => void }) {
 	const [expanded, setExpanded] = useState(false);
-	const allLines = useMemo(() => diff.diff.split("\n"), [diff.diff]);
+	const allLines = useMemo(() => dedentDiffHunks(diff.diff).split("\n"), [diff.diff]);
 	const limit = compact ? LIVE_EDIT_PREVIEW_LINES : EXPANDED_EDIT_PREVIEW_LINES;
 	const collapsible = allLines.length > limit;
 	const hiddenCount = Math.max(0, diff.totalLines - (expanded ? allLines.length : Math.min(allLines.length, limit)));
-	const shownDiff = collapsible && !expanded ? allLines.slice(0, limit).join("\n") : diff.diff;
+	const shownDiff = collapsible && !expanded ? allLines.slice(0, limit).join("\n") : allLines.join("\n");
 
 	const footer =
 		collapsible || diff.truncated || onOpenFile ? (
@@ -200,7 +201,7 @@ function ToolDiffPreview({ diff, compact, onOpenFile }: { diff: ToolEditDiff; co
 			</>
 		) : undefined;
 
-	return <DiffBlock data-slot="tool-edit-diff" size="sm" text={shownDiff} wrap footer={footer} />;
+	return <DiffBlock data-tool-edit-diff="" size="sm" hideActions truncateLines text={shownDiff} footer={footer} />;
 }
 
 /** One tool call (Tool): a line with what it did, which opens on what it returned or why it failed. */

@@ -38,3 +38,48 @@ export function parseDiffLines(text: string): DiffLine[] {
 			return { kind: "context", text: line.startsWith(" ") ? line.slice(1) : line };
 		});
 }
+
+/**
+ * Strips shared leading indentation within each hunk (expanding tabs to 2 spaces) so compact
+ * inline diff previews show the actual code instead of blank leading columns.
+ */
+export function dedentDiffHunks(text: string): string {
+	const rawLines = text.replace(/\r?\n$/, "").split(/\r?\n/);
+	const out: string[] = [];
+	let hunk: string[] = [];
+
+	const flush = () => {
+		if (!hunk.length) return;
+		const expanded = hunk.map((line) => {
+			const prefix = line[0];
+			if (prefix === "+" || prefix === "-" || prefix === " ") {
+				return { prefix, body: line.slice(1).replace(/\t/g, "  ") };
+			}
+			return { prefix: "", body: line };
+		});
+		let minIndent = Number.POSITIVE_INFINITY;
+		for (const item of expanded) {
+			if (!item.prefix || !item.body.trim()) continue;
+			const m = item.body.match(/^ +/);
+			const indent = m ? m[0].length : 0;
+			if (indent < minIndent) minIndent = indent;
+		}
+		const trim = Number.isFinite(minIndent) ? minIndent : 0;
+		for (const item of expanded) {
+			if (!item.prefix) out.push(item.body);
+			else out.push(`${item.prefix}${item.body.slice(Math.min(trim, item.body.length))}`);
+		}
+		hunk = [];
+	};
+
+	for (const line of rawLines) {
+		if (line.startsWith("@@")) {
+			flush();
+			out.push(line);
+		} else {
+			hunk.push(line);
+		}
+	}
+	flush();
+	return out.join("\n");
+}
