@@ -151,6 +151,7 @@ Legacy aliases read when the matching `cleanup.*` key is unset: `limits.conversa
 | `ui.phoneAlerts` | `all` | What phones get as notifications: `all`, or `important` (only permission requests, questions and errors, without finished answers and live progress). An agent with notifications muted sends none ([mobile.md](mobile.md#push-notifications)) |
 | `ui.toolCalls` | `standard` | Live tool-call display in TUI, Pine app, and web client: `compact` (summary only), `standard` (summary + last 6), `extended` (summary + all). Folds to one line after the turn ([tui.md](tui.md)). |
 | `providers.hidden` | `[]` | Provider ids (for example `["openrouter"]`) kept out of model pickers, `/model`, `pine model list`, and the `models` tool, even when signed in or set via an environment variable. Survives sign-out and re-sign-in; in-use models stay visible and flagged via `modelProblem`. |
+| `providers.hiddenModels` | `[]` | Individual models as `provider/model` (for example `["acp-cursor/gpt-5.4"]`) kept out of the same pickers and lists. Survives sign-out and re-sign-in; in-use models stay visible and flagged via `modelProblem`. |
 
 Legacy keys `security.taint`, `security.taintTools`, and `security.bypassWhenTainted` are accepted for config compatibility and ignored on owner chats (`security.taint` and `security.bypassWhenTainted` are removed from `set_setting`).
 

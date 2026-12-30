@@ -2824,8 +2824,95 @@ function ModelMenu({ name, children }: { name: string; children: (afterClose: (o
 const MODEL_DETAILS = "grid min-w-0 flex-1 grid-cols-1 items-center gap-0.5 @lg/models:grid-cols-3 @lg/models:gap-3";
 const MODEL_ACTIONS = "flex shrink-0 items-center justify-end gap-2 @lg/models:w-28";
 
+/** Checked means the model stays in pickers. One change writes `providers.hiddenModels`. */
+function showModels(models: readonly string[], hidden: Set<string>, shown: boolean, reload: () => void) {
+	const next = new Set(hidden);
+	for (const model of models) {
+		if (shown) next.delete(model);
+		else next.add(model);
+	}
+	const value = next.size ? [...next].sort().join(", ") : "none";
+	void store.attempt(() => api.setSetting("providers.hiddenModels", value)).then((r) => r && reload());
+}
+
+function ModelShownBox({ model, shown, reload, children }: { model: string; shown: boolean; reload: () => void; children: ReactNode }) {
+	const box = useId();
+	return (
+		<Field orientation="horizontal" className="min-w-0">
+			<Checkbox
+				id={box}
+				checked={shown}
+				data-action={shown ? "hide-model" : "show-model"}
+				onCheckedChange={(on) => void store.attempt(() => api.setModelHidden(model, on !== true)).then((r) => r && reload())}
+			/>
+			<FieldLabel htmlFor={box} className="min-w-0 font-normal">{children}</FieldLabel>
+		</Field>
+	);
+}
+
+/** One checkbox for every model in the section: checked when they are all shown. */
+function ShowAllModels({ models, hidden, reload }: { models: readonly string[]; hidden: Set<string>; reload: () => void }) {
+	if (!models.length) return null;
+	const all = models.every((m) => !hidden.has(m));
+	const box = useId();
+	return (
+		<Field orientation="horizontal" className="px-6 py-1">
+			<Checkbox id={box} checked={all} onCheckedChange={(on) => showModels(models, hidden, on === true, reload)} />
+			<FieldLabel htmlFor={box} className="font-normal">Show all</FieldLabel>
+		</Field>
+	);
+}
+
+/** Models of one provider or program. A check keeps that model in the chat picker. */
+function ModelVisibilityList({ models, hidden, fallback, reload }: { models: string[]; hidden: Set<string>; fallback?: string; reload: () => void }) {
+	const [query, setQuery] = useState("");
+	const q = query.trim().toLowerCase();
+	const listed = q ? models.filter((m) => m.toLowerCase().includes(q)) : models;
+	return (
+		<div className="flex flex-col gap-1 pb-2">
+			{models.length > 8 ? (
+				<div className="px-6 pb-1">
+					<InputGroup>
+						<InputGroupInput aria-label="Search models" placeholder="Search models" value={query} onChange={(e) => setQuery(e.target.value)} />
+						<InputGroupAddon><SearchIcon /></InputGroupAddon>
+					</InputGroup>
+				</div>
+			) : null}
+			<ShowAllModels models={listed} hidden={hidden} reload={reload} />
+			<ItemGroup className={FLUSH_LIST}>
+				{listed.length ? listed.map((ref) => {
+					const id = ref.slice(ref.indexOf("/") + 1);
+					const shown = !hidden.has(ref);
+					return (
+						<Fragment key={ref}>
+							<ItemSeparator className="my-0" />
+							<SettingsItem
+								variant="default"
+								data-model={ref}
+								data-hidden={shown ? undefined : "true"}
+								className="pr-0 pl-6"
+								contentClassName="basis-full @lg/models:basis-0"
+								title={<ModelShownBox model={ref} shown={shown} reload={reload}>
+									<ModelIcon model={ref} className="size-4 shrink-0" />
+									<span className="font-mono wrap-anywhere">{id}</span>
+									{ref === fallback ? <Badge variant="secondary">default</Badge> : null}
+								</ModelShownBox>}
+							/>
+						</Fragment>
+					);
+				}) : (
+					<>
+						<ItemSeparator className="my-0" />
+						<div className="px-4 py-3 text-sm text-muted-foreground">{q ? "No matching models." : "No models."}</div>
+					</>
+				)}
+			</ItemGroup>
+		</div>
+	);
+}
+
 /** One provider: whether you are signed in, whether it is hidden from pickers, and the way in (a sign-in in the browser, or an API key). */
-function ProviderRow({ p, reload }: { p: Provider; reload: () => void }) {
+function ProviderRow({ p, models, hiddenModels, fallback, reload }: { p: Provider; models: string[]; hiddenModels: Set<string>; fallback?: string; reload: () => void }) {
 	const [dialog, setDialog] = useState<"key" | "logout">();
 	const name = providerName(p);
 	const about = !p.signedIn && providerAbout(p);
@@ -2835,14 +2922,29 @@ function ProviderRow({ p, reload }: { p: Provider; reload: () => void }) {
 	const method = p.oauth ? (key ? `${account} or API key` : account) : key ? "API key" : "No sign-in method available.";
 	const visibility = p.hidden ? "Show" : "Hide";
 	const action = p.hidden ? "show-provider" : "hide-provider";
+	const [open, setOpen] = useState(false);
 	const toggleHidden = () =>
 		void store.attempt(() => api.setProviderHidden(p.id, !p.hidden)).then((r) => {
 			if (!r) return;
 			store.flash(p.hidden ? `Showing ${name} in model pickers.` : `Hidden ${name} from model pickers.`, "good", 3000);
 			reload();
 		});
-	return (
-		<div role="listitem" data-provider={p.id} data-hidden={p.hidden ? "true" : undefined} className="flex min-h-13 items-center gap-3 py-2.5 @lg/models:py-1.5">
+	const row = (
+		<div className="flex min-h-13 items-center gap-3 py-2.5 @lg/models:py-1.5">
+			{p.signedIn ? (
+				<CollapsibleTrigger data-action="toggle-provider" data-action-row="" className={cn(MODEL_DETAILS, "group rounded-md py-1 text-left")}>
+					<span className="flex min-w-0 items-center gap-2">
+						<ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground group-data-panel-open:rotate-90" />
+						<ModelIcon provider={p.id} className="size-4 shrink-0" />
+						<span className="flex min-w-0 flex-wrap items-center gap-1.5">
+							<span className="font-medium wrap-anywhere">{name}</span>
+							{p.hidden ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><EyeOffIcon className="size-3.5 shrink-0" />Hidden</span> : null}
+						</span>
+					</span>
+					<span className="text-[13px] text-muted-foreground tabular-nums">{plural(p.models, "model")}</span>
+					<span className="flex items-center gap-1.5 text-[13px] text-add"><CheckIcon className="size-3.5 shrink-0" />Signed in</span>
+				</CollapsibleTrigger>
+			) : (
 			<div className={MODEL_DETAILS}>
 				<div className="flex min-w-0 items-center gap-2">
 					<ModelIcon provider={p.id} className="size-4 shrink-0" />
@@ -2851,9 +2953,9 @@ function ProviderRow({ p, reload }: { p: Provider; reload: () => void }) {
 						{p.hidden ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><EyeOffIcon className="size-3.5 shrink-0" />Hidden</span> : null}
 					</div>
 				</div>
-				<span className="text-[13px] text-muted-foreground tabular-nums">{p.signedIn ? plural(p.models, "model") : method}</span>
-				{p.signedIn ? <span className="flex items-center gap-1.5 text-[13px] text-add"><CheckIcon className="size-3.5 shrink-0" />Signed in</span> : null}
+				<span className="text-[13px] text-muted-foreground tabular-nums">{method}</span>
 			</div>
+			)}
 			<div className={MODEL_ACTIONS}>
 				{connect ? (
 					<Dialog onOpenChange={(open) => open || reload()}>
@@ -2874,9 +2976,18 @@ function ProviderRow({ p, reload }: { p: Provider; reload: () => void }) {
 				<Dialog open={dialog === "key"} onOpenChange={(open) => { if (!open) { setDialog(undefined); reload(); } }}>
 					<DialogContent className="sm:max-w-xl"><SignIn provider={p.id} type="api_key" reload={reload} /></DialogContent>
 				</Dialog>
-				<ConfirmDialog open={dialog === "logout"} onOpenChange={(open) => { if (!open) setDialog(undefined); }} title={`Sign out of ${name}?`} confirmLabel="Sign out" onConfirm={() => store.attempt(() => api.logout(p.id)).then((r) => r && reload())} />
+				<ConfirmDialog open={dialog === "logout"} onOpenChange={(next) => { if (!next) setDialog(undefined); }} title={`Sign out of ${name}?`} confirmLabel="Sign out" onConfirm={() => store.attempt(() => api.logout(p.id)).then((r) => r && reload())} />
 			</div>
 		</div>
+	);
+	if (!p.signedIn) return <div role="listitem" data-provider={p.id} data-hidden={p.hidden ? "true" : undefined}>{row}</div>;
+	return (
+		<Collapsible role="listitem" open={open} onOpenChange={setOpen} data-provider={p.id} data-hidden={p.hidden ? "true" : undefined} data-find={`provider:${p.id}`}>
+			{row}
+			<CollapsibleContent>
+				<ModelVisibilityList models={models} hidden={hiddenModels} fallback={fallback} reload={reload} />
+			</CollapsibleContent>
+		</Collapsible>
 	);
 }
 
@@ -3056,7 +3167,7 @@ const RUNS = [1, 2, 3, 4, 6, 8, 12, 16];
  * who uses it, and for each model how many runs it takes at a time: pine's own limit unless it was given a number.
  * A model on one's own computer serves one or two requests at once, and one server's models are set up differently.
  */
-function ModelServerCard({ server: x, inUse, fallback, hidden, reload }: { server: ModelServer; inUse: string[]; fallback?: string; hidden?: boolean; reload: () => void }) {
+function ModelServerCard({ server: x, inUse, fallback, hidden, hiddenModels, reload }: { server: ModelServer; inUse: string[]; fallback?: string; hidden?: boolean; hiddenModels: Set<string>; reload: () => void }) {
 	const [open, setOpen] = useState(false);
 	const [refreshing, setRefreshing] = useState(false);
 	const [removing, setRemoving] = useState(false);
@@ -3121,30 +3232,34 @@ function ModelServerCard({ server: x, inUse, fallback, hidden, reload }: { serve
 					<code>{x.baseUrl}</code>
 					{inUse.length ? <span>Used by {inUse.join(", ")}.</span> : null}
 				</div>
+				<ShowAllModels models={x.models.map((m) => `${x.name}/${m.id}`)} hidden={hiddenModels} reload={reload} />
 				<ItemGroup className={FLUSH_LIST}>
 					{x.models.length ? (
 						/* (Each model says how many agents may use it at once, pine's own limit unless it was given a number: one server can serve models that are set up differently.) */
 						x.models.map((m) => {
 							const ref = `${x.name}/${m.id}`;
+							const shown = !hiddenModels.has(ref);
 							return (
 								<Fragment key={m.id}>
 									<ItemSeparator className="my-0" />
 									<SettingsItem
 										variant="default"
 										data-model={ref}
+										data-hidden={shown ? undefined : "true"}
 										className="pr-0 pl-6"
 										contentClassName="basis-full @lg/models:basis-0"
-										title={<>
+										title={<ModelShownBox model={ref} shown={shown} reload={reload}>
 												<ModelIcon model={ref} className="size-4 shrink-0" />
 												<span className="font-mono wrap-anywhere">{m.id}</span>
 												{ref === fallback ? <Badge variant="secondary">default</Badge> : null}
-											</>}
+											</ModelShownBox>}
 										description={[m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k context` : "", m.images && m.video ? "sees pictures & video" : m.images ? "sees pictures" : m.video ? "sees video" : "text only", m.reasoning ? "can reason" : ""].filter(Boolean).join(" · ")}
-										actionsClassName="w-full @lg/models:w-48 @lg/models:shrink-0"
+										
 										actionsProps={{ "data-setting": `model-runs:${ref}` }}
 										actions={<>
 											<FieldLabel className="sr-only" htmlFor={`model-runs-${ref}`}>Simultaneous runs for {ref}</FieldLabel>
 											<Choose row id={`model-runs-${ref}`} items={[{ value: "default", label: `Pine default (${runs})` }, ...numbers(m.limit)]} value={m.limit ? String(m.limit) : "default"} onChange={(v) => set(v, m.id)} />
+											
 										</>}
 									/>
 								</Fragment>
@@ -3166,6 +3281,8 @@ function Models() {
 	useModel(LISTS);
 	const providers = useLoad(() => api.providers(), [LISTS.v]);
 	const servers = useLoad(() => api.modelServers(), [LISTS.v]);
+	const catalog = useLoad(() => api.models({ all: true }), [LISTS.v]);
+	const hiddenModels = useLoad(() => api.hiddenModels(), [LISTS.v]);
 	const s = useModel(store);
 	const [tab, setTab] = useSettingsTab("models", "providers", MODEL_TABS.map((t) => t.id));
 	// A provider picked in the search of Settings is shown by the search of this page: without words it lists only a few.
@@ -3181,7 +3298,8 @@ function Models() {
 	const [fallbackSeen, setFallbackSeen] = useState(false);
 	if (!fallbackSeen && !fallback.loading) setFallbackSeen(true);
 	const stuck = s.agents.filter((a) => a.modelProblem);
-	const reload = () => (LISTS.touch(), providers.reload(), servers.reload(), fallback.reload(), void store.refreshAgents());
+	const reload = () => (LISTS.touch(), providers.reload(), servers.reload(), catalog.reload(), hiddenModels.reload(), fallback.reload(), void store.refreshAgents());
+	const hiddenSet = new Set(hiddenModels.data ?? []);
 	const mine = new Set((servers.data ?? []).map((x) => x.name));
 	const hosted = (providers.data ?? []).filter((p) => !mine.has(p.id) && p.id !== "mock");
 	const q = query.trim().toLowerCase();
@@ -3229,7 +3347,7 @@ function Models() {
 								{listed.map((p, i) => (
 									<Fragment key={p.id}>
 										{i > 0 ? <ItemSeparator className="my-0" /> : null}
-										<ProviderRow p={p} reload={reload} />
+										<ProviderRow p={p} models={(catalog.data ?? []).filter((m) => m.startsWith(`${p.id}/`))} hiddenModels={hiddenSet} fallback={fallback.data} reload={reload} />
 									</Fragment>
 								))}
 							</ItemGroup>
@@ -3267,7 +3385,7 @@ function Models() {
 								{servers.data.map((x, i) => (
 									<Fragment key={x.name}>
 										{i > 0 ? <ItemSeparator className="my-0" /> : null}
-										<ModelServerCard server={x} inUse={s.agents.filter((a) => (a.model ?? fallback.data ?? "").startsWith(`${x.name}/`)).map((a) => agentName(a.id))} fallback={fallback.data} hidden={Boolean(providers.data?.find((p) => p.id === x.name)?.hidden)} reload={reload} />
+										<ModelServerCard server={x} inUse={s.agents.filter((a) => (a.model ?? fallback.data ?? "").startsWith(`${x.name}/`)).map((a) => agentName(a.id))} fallback={fallback.data} hidden={Boolean(providers.data?.find((p) => p.id === x.name)?.hidden)} hiddenModels={hiddenSet} reload={reload} />
 									</Fragment>
 								))}
 							</ItemGroup>
@@ -3321,22 +3439,25 @@ function wherePineRuns(s: { remote?: string; local: boolean; platform: string })
 }
 
 /** A program that is installed: its models, whether it is signed in and running, who uses it; asked again, signed in again, or removed when nothing uses it. */
-function AcpProgramRow({ p, acp }: { p: AcpProgram; acp: AcpPrograms }) {
+function AcpProgramRow({ p, acp, hiddenModels, reload }: { p: AcpProgram; acp: AcpPrograms; hiddenModels: Set<string>; reload: () => void }) {
 	const [removing, setRemoving] = useState(false);
+	const [open, setOpen] = useState(false);
 	const answer = acp.answers.get(p.id);
 	const busy = acp.busy?.id === p.id ? acp.busy.step : undefined;
 	const inUse = p.users.length > 0;
 	const signIn = answer?.signIn ?? p.signIn;
 	const signedIn = !signIn;
+	const shownCount = p.models.filter((m) => !hiddenModels.has(m)).length;
 	return (
+		<Collapsible open={open} onOpenChange={setOpen} data-acp={p.id} data-state={p.running ? "running" : "stopped"} data-signed-in={signedIn ? "true" : "false"}>
 		<SettingsItem
 			variant="default"
-			data-acp={p.id}
-			data-state={p.running ? "running" : "stopped"}
-			data-signed-in={signedIn ? "true" : "false"}
 			title={<>
-					<ModelIcon provider={p.id} className="size-4 shrink-0" />
-					{p.name}
+					<CollapsibleTrigger data-action="toggle-acp" data-action-row="" className="group flex min-w-0 items-center gap-2 text-left">
+						<ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground group-data-panel-open:rotate-90" />
+						<ModelIcon provider={p.id} className="size-4 shrink-0" />
+						{p.name}
+					</CollapsibleTrigger>
 					{p.version ? <Badge variant="secondary">{p.version}</Badge> : null}
 					{busy === "refresh" && !signedIn ? (
 						<Badge variant="secondary"><Spinner data-icon="inline-start" />Checking</Badge>
@@ -3348,7 +3469,7 @@ function AcpProgramRow({ p, acp }: { p: AcpProgram; acp: AcpPrograms }) {
 					{p.running ? <Badge>running</Badge> : null}
 				</>}
 			description={[
-				`Models: ${p.models.map((m) => m.slice(`acp-${p.id}/`.length)).join(", ")}`,
+				shownCount === p.models.length ? plural(p.models.length, "model") : `${shownCount} of ${plural(p.models.length, "model")} shown`,
 				...(p.limit ? [limitText(p.limit)] : []),
 				...(inUse ? [`Used by ${p.users.join(", ")}. Switch those agents to another model first if you want to remove this.`] : []),
 			]}
@@ -3384,6 +3505,10 @@ function AcpProgramRow({ p, acp }: { p: AcpProgram; acp: AcpPrograms }) {
 		>
 			{signIn ? <AcpAnswerNote name={p.name} signIn={signIn} /> : null}
 		</SettingsItem>
+		<CollapsibleContent>
+			<ModelVisibilityList models={p.models} hidden={hiddenModels} reload={reload} />
+		</CollapsibleContent>
+		</Collapsible>
 	);
 }
 
@@ -3569,6 +3694,9 @@ function AcpSection() {
 	// Leaving the page stops a sign-in that is not done, as closing its dialog does.
 	useEffect(() => () => void acp.cancelSignIn(), [acp]);
 	const [installing, setInstalling] = useState(false);
+	const hiddenModels = useLoad(() => api.hiddenModels(), [LISTS.v]);
+	const hiddenSet = new Set(hiddenModels.data ?? []);
+	const reloadHidden = () => (hiddenModels.reload(), void store.refreshAgents());
 	const cannot = acp.list?.cannot;
 	return (
 		<>
@@ -3591,7 +3719,7 @@ function AcpSection() {
 					</div>
 				) : null}
 				<Listed load={acp} list={acp.list?.installed} bars={1} empty={cannot ? null : <NoneYet icon={BotIcon} title="No program installed">Install a coding agent here, then sign in with your account to start using its models.</NoneYet>}>
-					{(p) => <AcpProgramRow key={p.id} p={p} acp={acp} />}
+					{(p) => <AcpProgramRow key={p.id} p={p} acp={acp} hiddenModels={hiddenSet} reload={reloadHidden} />}
 				</Listed>
 				{installing ? <AcpInstallDialog acp={acp} close={() => setInstalling(false)} /> : null}
 				<AcpSignInDialog acp={acp} />

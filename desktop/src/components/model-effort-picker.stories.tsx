@@ -133,8 +133,10 @@ export const FlaggedHidden: Story = {
 export const BrowseAllProviders: Story = {
 	args: {
 		open: true,
+		models: MODELS.filter((m) => m !== "anthropic/claude-sonnet-4-6"),
 		allModels: ALL_MODELS,
 		providers: PROVIDERS,
+		hiddenModels: ["anthropic/claude-sonnet-4-6"],
 		onManageProvider: fn(),
 	},
 };

@@ -11,7 +11,7 @@ import { PEER_API } from "./peer-models.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { addRoute, applyAgentChange, replaceRoute, applyModelLimit, applySetting, checkModelLimit, checkRoute, checkSetting, clearBrokenMainModel, dropRoute, type ModelPlan, planModelAdd, planModelChange, planModelRemove, type RouteInput, setProviderHidden, SETTINGS, settleModel } from "./admin.ts";
+import { addRoute, applyAgentChange, replaceRoute, applyModelLimit, applySetting, checkModelLimit, checkRoute, checkSetting, clearBrokenMainModel, dropRoute, type ModelPlan, planModelAdd, planModelChange, planModelRemove, type RouteInput, setModelHidden, setProviderHidden, SETTINGS, settleModel } from "./admin.ts";
 import { AGENT_TOOLS } from "./agent-admin.ts";
 import type { AgentManager } from "./agents.ts";
 import { browserReady } from "./browser-build.ts";
@@ -437,6 +437,7 @@ export class OwnerApi {
 				return [{ id: p.id, name: p.name, signedIn, via, models: models.length, oauth: Boolean(p.auth?.oauth), apiKey: Boolean(p.auth?.apiKey), hidden: hidden.has(p.id) }];
 			}).sort((a, b) => Number(b.signedIn) - Number(a.signedIn) || a.id.localeCompare(b.id));
 		}
+		if (at === "models/hidden") return cfg.providers.hiddenModels;
 		if (at === "mcp/states") return serverStates(cfg);
 		if (at === "search") return searchState(cfg);
 		if (at === "git/github") return await githubState(cfg);
@@ -922,6 +923,20 @@ export class OwnerApi {
 			const providers = setProviderHidden(cfg, provider, body.hidden);
 			manager.settingChanged("providers.hidden");
 			return { provider, hidden: body.hidden, providers };
+		}
+		if (at === "models/hidden") {
+			await manager.ensureModelsFresh();
+			const model = String(body.model ?? "").trim();
+			if (typeof body.hidden !== "boolean") throw new Refusal(400, '"hidden" must be true or false');
+			const slash = model.indexOf("/");
+			const provider = slash > 0 ? model.slice(0, slash) : "";
+			const id = slash > 0 ? model.slice(slash + 1) : "";
+			if (!model || (!manager.models.getModel(provider, id) && !cfg.providers.hiddenModels.includes(model))) {
+				throw new Refusal(400, `unknown model "${model}". GET /models?all=1 lists them`);
+			}
+			const models = setModelHidden(cfg, model, body.hidden);
+			manager.settingChanged("providers.hiddenModels");
+			return { model, hidden: body.hidden, models };
 		}
 
 		if (at === "mcp/login") {

@@ -675,8 +675,8 @@ export interface PineConfig {
 	/** How pine's UIs look: `theme` names a file in <home>/themes (src/themes.ts). Not set: pmndre. `view` names a
 	 *  view in <home>/views for the Pine app's panel (src/views.ts), or "off"; not set: the first view there is. */
 	ui: { theme?: string; view?: string; toolCalls: ToolCalls; phoneAlerts: PhoneAlerts; /** The date and time under every message of a conversation. */ messageTimes: boolean };
-	/** Model provider display preferences: `hidden` lists provider ids kept out of pickers and model lists, even when signed in. */
-	providers: { hidden: string[] };
+	/** Model provider display preferences: `hidden` lists provider ids kept out of pickers and model lists, even when signed in. `hiddenModels` lists individual `provider/model` ids kept out the same way. */
+	providers: { hidden: string[]; hiddenModels: string[] };
 	/** Values that must never leave the daemon in events or messages. */
 	secrets: string[];
 	/** The keys of the web search engines that take one (src/search.ts), from .env, where giving pine a key puts them. */
@@ -1058,6 +1058,11 @@ export const MODEL_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}\/[A-Za-z0-9._:@/+=,()
 /** `limits.models` as it is used: only what is a model's name and a number that can be one. (What is wrong with the rest, `problems` says.) */
 /** Whether a model provider id is hidden from model pickers and listings. */
 export const isProviderHidden = (cfg: Pick<PineConfig, "providers">, provider: string): boolean => cfg.providers.hidden.includes(provider);
+/** Whether a model is hidden from model pickers and listings: its provider is hidden, or the model itself is. */
+export const isModelHidden = (cfg: Pick<PineConfig, "providers">, ref: string): boolean => {
+	const provider = ref.slice(0, Math.max(0, ref.indexOf("/")));
+	return Boolean(provider && cfg.providers.hidden.includes(provider)) || cfg.providers.hiddenModels.includes(ref);
+};
 
 const hiddenProviders = (raw: unknown, problems: string[]): string[] => {
 	if (raw === undefined) return [];
@@ -1069,6 +1074,18 @@ const hiddenProviders = (raw: unknown, problems: string[]): string[] => {
 	if (list === undefined) return [];
 	if (!Array.isArray(list) || list.some((x) => typeof x !== "string" || !SERVER_KEY.test(x))) {
 		problems.push('pine.json: providers.hidden is a list of provider ids, for example ["openrouter"]');
+		return [];
+	}
+	return [...new Set(list)].sort();
+};
+
+const hiddenModels = (raw: unknown, problems: string[]): string[] => {
+	if (raw === undefined) return [];
+	if (typeof raw !== "object" || !raw || Array.isArray(raw)) return [];
+	const list = (raw as Record<string, unknown>).hiddenModels;
+	if (list === undefined) return [];
+	if (!Array.isArray(list) || list.some((x) => typeof x !== "string" || !MODEL_KEY.test(x))) {
+		problems.push('pine.json: providers.hiddenModels is a list of models, for example ["openrouter/openai/gpt-4o-mini"]');
 		return [];
 	}
 	return [...new Set(list)].sort();
@@ -1290,7 +1307,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 			service: resolveMeetService(raw.peers?.service, process.env.PINE_PEER_SERVICE),
 		},
 		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard", phoneAlerts: PHONE_ALERTS.includes(raw.ui?.phoneAlerts) ? raw.ui.phoneAlerts : "all", messageTimes: raw.ui?.messageTimes === true },
-		providers: { hidden: hiddenProviders(raw.providers, problems) },
+		providers: { hidden: hiddenProviders(raw.providers, problems), hiddenModels: hiddenModels(raw.providers, problems) },
 		secrets: Object.values(fileEnv).filter((v) => v.length >= 8),
 		search: { ...(fileEnv.BRAVE_API_KEY ? { brave: fileEnv.BRAVE_API_KEY } : {}), ...(fileEnv.KEENABLE_API_KEY ? { keenable: fileEnv.KEENABLE_API_KEY } : {}) },
 		...(fileEnv.GITHUB_TOKEN ? { githubToken: fileEnv.GITHUB_TOKEN } : {}),
