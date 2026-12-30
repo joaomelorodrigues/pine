@@ -1426,7 +1426,7 @@ const accessOn = () => {
 // The page may hold two sandboxed frame types: view.html (View.tsx) and design.html (Design.tsx).
 const CSP = pageCsp({ frame: ["app://pine/view.html", "app://pine/design.html"] });
 
-const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json", ".map": "application/json" };
+const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json", ".map": "application/json" };
 
 function page(request: Request): Response {
 	const dist = path.join(APP_ROOT, "dist");
@@ -1443,7 +1443,7 @@ function page(request: Request): Response {
 	const view = path.relative(dist, file).toLowerCase() === "view.html";
 	const design = path.relative(dist, file).toLowerCase() === "design.html";
 	// Sandboxed frame documents get their own strict policy; their scripts are read across their opaque origin.
-	return new Response(fs.readFileSync(file), { headers: { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream", "content-security-policy": view ? VIEW_CSP : design ? DESIGN_CSP : CSP, "x-content-type-options": "nosniff", ...(/\.(js|css)$/.test(file) ? { "access-control-allow-origin": "*" } : {}) } });
+	return new Response(fs.readFileSync(file), { headers: { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream", "content-security-policy": view ? VIEW_CSP : design ? DESIGN_CSP : CSP, "x-content-type-options": "nosniff", ...(/\.(m?js|css)$/.test(file) ? { "access-control-allow-origin": "*" } : {}) } });
 }
 
 /** Resolves and validates the calling ManagedWindow for any IPC event (main frame at app origin only). */

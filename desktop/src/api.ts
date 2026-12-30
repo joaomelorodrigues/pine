@@ -1805,10 +1805,22 @@ export const api = {
 	/** pine's home, read-only, for the file browser: a file that holds a secret is marked `secret` and comes without its text. */
 	homeTree: (dir: string) => get<{ entries: Array<{ name: string; dir: boolean; size: number; secret?: true }>; more: boolean }>(`/home/tree?path=${e(dir)}`),
 	homeFile: (file: string) => get<{ text?: string; size: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" }>(`/home/file?path=${e(file)}&max=2000000`),
+	/** Raw bytes of a single file in pine's home (for inline previews like PDFs). */
+	homeFileBytes: async (file: string) => {
+		const res = await post<{ mime?: string; base64?: string }>("/home/download", { path: file });
+		if (typeof res?.base64 !== "string") throw new Error("Could not read file bytes.");
+		return bytesOf(res.base64);
+	},
 	/** Saves a file of pine's home that is the owner's to change by hand; pine refuses the others. */
 	homeWrite: (file: string, text: string) => post<{ size: number }>("/home/write", { path: file, text }),
 	tree: (agent: string, session: string, dir: string, folder?: string) => get<{ entries: Array<{ name: string; dir: boolean; size: number }>; more: boolean }>(`${a(agent)}/view/tree${v(session, folder)}&path=${e(dir)}`),
 	file: (agent: string, session: string, file: string, folder?: string) => get<{ text?: string; size: number; binary: boolean; truncated: boolean }>(`${a(agent)}/view/file${v(session, folder)}&path=${e(file)}&max=2000000`),
+	/** Raw bytes of a single file in a conversation's folder (for inline previews like PDFs). */
+	fileBytes: async (agent: string, session: string, file: string, folder?: string) => {
+		const res = await post<{ mime?: string; base64?: string }>(`${a(agent)}/view/download`, { session, folder, paths: [file] });
+		if (typeof res?.base64 !== "string") throw new Error("Could not read file bytes.");
+		return bytesOf(res.base64);
+	},
 	writeFile: (agent: string, session: string, file: string, text: string, folder?: string) => post<{ size: number }>(`${a(agent)}/view/write`, { session, folder, path: file, text }),
 	find: (agent: string, session: string, q: string, folder?: string) => get<{ files: string[] }>(`${a(agent)}/view/find${v(session, folder)}&q=${e(q)}`),
 	/** Files whose text holds `q`, ignoring case, each with its first line that does. */

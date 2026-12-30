@@ -1944,6 +1944,55 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	transform: translate3d(0, 0, 0);
 }
 
+/* Selectable text overlay for inline PDF previews (PdfViewer.tsx / pdfjs-dist TextLayer). */
+.pine-pdf-text {
+	color-scheme: only light;
+	position: absolute;
+	inset: 0;
+	overflow: clip;
+	opacity: 1;
+	line-height: 1;
+	letter-spacing: normal;
+	word-spacing: normal;
+	text-align: initial;
+	-webkit-text-size-adjust: none;
+	text-size-adjust: none;
+	forced-color-adjust: none;
+	transform-origin: 0 0;
+	z-index: 1;
+	--min-font-size: 1;
+	--text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+	--min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.pine-pdf-text :is(span, br) {
+	color: transparent;
+	position: absolute;
+	white-space: pre;
+	cursor: text;
+	transform-origin: 0% 0%;
+	-webkit-user-select: text;
+	user-select: text;
+}
+.pine-pdf-text > :not(.markedContent),
+.pine-pdf-text .markedContent span:not(.markedContent) {
+	z-index: 1;
+	--font-height: 0;
+	font-size: calc(var(--text-scale-factor) * var(--font-height));
+	--scale-x: 1;
+	--rotate: 0deg;
+	transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.pine-pdf-text .markedContent {
+	display: contents;
+}
+.pine-pdf-text ::selection {
+	background: color-mix(in srgb, var(--selection-mark) 35%, transparent);
+	color: transparent;
+}
+.pine-pdf-text br::selection {
+	background: transparent;
+}
+
 @media (prefers-reduced-motion: reduce) {
 	[data-last-user-anchor],
 	[data-slot="sticky-user-turn-control"],

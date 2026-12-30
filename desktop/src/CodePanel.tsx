@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { DiffBlock } from "@/components/diff-block";
 import { Printed } from "@/components/printed";
@@ -597,6 +597,8 @@ export { isMarkdownFile };
 /** What a file's text comes with when it is read: how large it is, and why it is not shown or not changed where it is not. */
 export type FileRead = { text?: string; size: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" };
 
+const PdfViewer = lazy(() => import("./PdfViewer.tsx"));
+
 /**
  * Where the file of a file view lies, and how it is read and saved: a conversation's folder (the side panel), or
  * pine's home (the Files tab). One view shows both, so that a file reads, changes and saves the same in either.
@@ -605,6 +607,8 @@ export interface FileSource {
 	/** What the file's unsaved text is kept under, with the files of the same place. */
 	edits: Map<string, { draft?: string; base?: string }>;
 	read(file: string): Promise<FileRead>;
+	/** Raw bytes of a single file, for inline previews that need the full file (such as PDFs). */
+	readBytes?(file: string): Promise<Uint8Array>;
 	write(file: string, text: string): Promise<unknown>;
 	/** The address a picture, a video or a sound of that place is shown from. */
 	media(file: string): string;
@@ -639,6 +643,7 @@ const conversationFiles = (tab: Tab): FileSource => {
 	return {
 		edits: treeOf(tab).edits,
 		read: (file) => api.file(tab.agent, session, file, folder),
+		readBytes: (file) => api.fileBytes(tab.agent, session, file, folder),
 		write: (file, text) => api.writeFile(tab.agent, session, file, text, folder),
 		media: (file) => media.workspace(tab.agent, file, session, folder),
 		where: { agent: tab.agent, session, folder, localFiles: tab.kind === "chat" ? true : undefined },
@@ -684,10 +689,20 @@ export function FileView({ source, at, file, close, markdownMode }: {
 	const [mode, setMode] = markdownMode ?? localMode;
 	// By its name a picture, a video or a sound, unless it turned out to be text, missing, or to hold a secret.
 	const kind = disk.error || (disk.data && (disk.data.secret || !disk.data.binary)) ? undefined : mediaKind(file);
+	// PDFs can be either binary or ASCII-only in their first 8 KB (uncompressed streams), so match both.
+	const isPdf = Boolean(
+		!kind &&
+		!disk.error &&
+		disk.data &&
+		!disk.data.secret &&
+		source.readBytes &&
+		/\.pdf$/i.test(file) &&
+		(disk.data.binary || disk.data.text?.slice(0, 1024).includes("%PDF-")),
+	);
 	const text = disk.data?.text;
 	const locked = disk.data?.locked;
 	const dirty = draft !== undefined && draft !== base;
-	const shown = !kind && !disk.error && disk.data && !disk.data.binary && !disk.data.secret;
+	const shown = !kind && !isPdf && !disk.error && disk.data && !disk.data.binary && !disk.data.secret;
 	useEffect(() => () => {
 		const current = edits.get(file);
 		if (current?.draft === undefined || current.draft === current.base) edits.delete(file);
@@ -757,7 +772,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 				</div>
 				{disk.data?.truncated ? <Badge variant="secondary">too large to edit</Badge> : null}
 				{locked && shown ? <HoverTooltip><TooltipTrigger render={<Badge variant="secondary" data-locked={locked} />}>read-only</TooltipTrigger><TooltipContent>{LOCKED[locked]}</TooltipContent></HoverTooltip> : null}
-				{kind && disk.data ? <Badge variant="secondary">{size(disk.data.size)}</Badge> : null}
+				{(kind || isPdf) && disk.data ? <Badge variant="secondary">{size(disk.data.size)}</Badge> : null}
 				{(shown && (markdownFile || !locked)) || canReveal || canDownload || canShare ? (
 					<div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
 						{shown && markdownFile ? (
@@ -784,6 +799,33 @@ export function FileView({ source, at, file, close, markdownMode }: {
 			{/* The editor scrolls itself (CodeMirror draws only the lines in view): around it nothing scrolls. */}
 			{kind && source.fill ? (
 				<MediaFile kind={kind} src={source.media(file)} name={file} fill />
+			) : isPdf && disk.data ? (
+				<Suspense fallback={<LinesSkeleton rows={12} />}>
+					<PdfViewer
+						key={`${at}:${file}:${source.tick}:${store.diskTick}`}
+						load={() => source.readBytes!(file)}
+						size={disk.data.size}
+						name={file}
+						fallbackActions={
+							canDownload || canShare ? (
+								<>
+									{canDownload ? (
+										<Button variant="outline" size="sm" data-action="download-binary" disabled={downloading} onClick={() => void doDownload()}>
+											<DownloadIcon data-icon="inline-start" />
+											Download
+										</Button>
+									) : null}
+									{canShare ? (
+										<Button ref={binaryShareBtnRef} variant="outline" size="sm" data-action="share-binary" disabled={sharing} onClick={() => void doShare(anchorOf(binaryShareBtnRef.current))}>
+											<ShareGlyph data-icon="inline-start" />
+											Share
+										</Button>
+									) : null}
+								</>
+							) : undefined
+						}
+					/>
+				</Suspense>
 			) : previewMarkdown ? (
 				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 					<ScrollContent className="flex min-h-full flex-col">

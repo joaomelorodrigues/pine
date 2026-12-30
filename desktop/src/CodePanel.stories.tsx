@@ -99,3 +99,52 @@ export const ChangesPrStates: Story = {
 		</div>
 	),
 };
+
+/** Builds a minimal valid two-page PDF in memory for Storybook previews. */
+function samplePdfBytes(): Uint8Array {
+	const enc = new TextEncoder();
+	const stream1 = "BT /F1 20 Tf 56 720 Td (Konvivenz 2026) Tj /F1 12 Tf 0 -30 Td (Inline PDF preview in Pine with selectable text, zoom and rotation.) Tj 0 -22 Td (Page 1 of 2.) Tj ET";
+	const stream2 = "BT /F1 18 Tf 56 720 Td (Second Page) Tj /F1 12 Tf 0 -28 Td (Scroll smoothly across pages or jump directly using the toolbar.) Tj 0 -22 Td (Page 2 of 2.) Tj ET";
+	const objs = [
+		"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+		"2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n",
+		"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents 5 0 R >>\nendobj\n",
+		"4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>\nendobj\n",
+		`5 0 obj\n<< /Length ${stream1.length} >>\nstream\n${stream1}\nendstream\nendobj\n`,
+		`6 0 obj\n<< /Length ${stream2.length} >>\nstream\n${stream2}\nendstream\nendobj\n`,
+		"7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+	];
+	let body = "%PDF-1.4\n";
+	const offsets: number[] = [0];
+	for (const obj of objs) {
+		offsets.push(body.length);
+		body += obj;
+	}
+	const xrefAt = body.length;
+	body += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+	for (let i = 1; i <= objs.length; i++) body += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+	body += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`;
+	return enc.encode(body);
+}
+
+/** Inline PDF viewer inside FileView (Code panel, Home > Files, Trash). */
+export const PdfPreview: Story = {
+	render: () => {
+		const bytes = samplePdfBytes();
+		const source: FileSource = {
+			edits: new Map(),
+			tick: 0,
+			fill: true,
+			read: async () => ({ size: bytes.byteLength, binary: true, truncated: false }),
+			readBytes: async () => bytes,
+			write: async () => {},
+			media: () => "",
+			saved: () => {},
+		};
+		return (
+			<div className="flex h-[560px] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-line bg-background text-sm">
+				<FileView file="2-4 February 2026/konvivenz-de.pdf" source={source} at="story" />
+			</div>
+		);
+	},
+};

@@ -151,6 +151,7 @@ export function HomeFiles() {
 	const source: FileSource = {
 		edits: home.edits,
 		read: api.homeFile,
+		readBytes: api.homeFileBytes,
 		write: api.homeWrite,
 		media: media.home,
 		where: { agent: "", home: true },
