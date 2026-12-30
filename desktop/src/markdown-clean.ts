@@ -70,6 +70,7 @@ export function safeLocalFilePath(raw: string, baseDir?: string): string | undef
 	if (URI_SCHEME.test(decoded) || decoded === "~" || decoded.startsWith("~/")) return undefined;
 	const parts: string[] = [];
 	if (baseDir) {
+		if (baseDir.startsWith("/") || baseDir.includes("\\") || URI_SCHEME.test(baseDir)) return undefined;
 		for (const seg of baseDir.split("/")) {
 			if (!seg || seg === ".") continue;
 			if (seg === "..") return undefined;
@@ -103,6 +104,7 @@ export function resolveMarkdownMediaPath(file: string, baseDir?: string): string
 	if (!file || CONTROL_CHARS.test(file)) return undefined;
 	if (!baseDir) return file;
 	if (file.startsWith("/") || file === "~" || file.startsWith("~/") || file.startsWith("\\") || URI_SCHEME.test(file)) return file;
+	if (baseDir.startsWith("/") || baseDir.includes("\\") || URI_SCHEME.test(baseDir)) return undefined;
 	const parts: string[] = [];
 	for (const seg of baseDir.split("/")) {
 		if (!seg || seg === ".") continue;
@@ -119,4 +121,21 @@ export function resolveMarkdownMediaPath(file: string, baseDir?: string): string
 		parts.push(seg);
 	}
 	return parts.length ? parts.join("/") : undefined;
+}
+
+/**
+ * Turns a tool call's file subject (workspace-relative or an absolute path inside the
+ * conversation's open folder/workspace) into a validated POSIX-relative path for `CodePanel`,
+ * or `undefined` if it points outside `rootDir` or is unsafe.
+ */
+export function safeToolFilePath(raw: string, rootDir?: string): string | undefined {
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	if (rootDir) {
+		const win = rootDir.includes("\\");
+		const root = (win ? rootDir.replace(/\\/g, "/") : rootDir).replace(/\/+$/, "");
+		const candidate = win ? trimmed.replace(/\\/g, "/") : trimmed;
+		if (root && candidate.startsWith(`${root}/`)) return safeLocalFilePath(candidate.slice(root.length + 1));
+	}
+	return safeLocalFilePath(trimmed);
 }

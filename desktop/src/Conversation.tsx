@@ -28,7 +28,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Printed } from "@/components/printed";
 import { DiffBlock } from "@/components/diff-block";
 import { dedentDiffHunks } from "@/lib/diff-lines";
-import { safeLocalFilePath } from "./markdown-clean.ts";
+import { safeToolFilePath } from "./markdown-clean.ts";
 import { TurnArtifactsList } from "./ArtifactsView.tsx";
 import { approvalHeadline } from "./approval-view.ts";
 import { ComposerDock } from "./ComposerDock.tsx";
@@ -305,7 +305,7 @@ function Child({ part, peer }: { part: Extract<Part, { p: "child" }>; peer?: str
 	);
 }
 
-function PartLine({ part, live, where, autoPreview }: { part: Part; live: boolean; where?: Where; autoPreview?: boolean }) {
+function PartLine({ part, live, where, rootDir, autoPreview }: { part: Part; live: boolean; where?: Where; rootDir?: string; autoPreview?: boolean }) {
 	if (part.p === "thought") {
 		const running = live && !part.done;
 		const time = running ? `${Math.round((Date.now() - part.startedAt) / 1000)}s` : part.done ? took(part.ms) : "";
@@ -319,7 +319,7 @@ function PartLine({ part, live, where, autoPreview }: { part: Part; live: boolea
 		);
 	const peer = peerOf(where?.agent);
 	if (part.p === "child") return <Child part={part} peer={peer} />;
-	const openable = !peer && where?.localFiles && where.agent && where.session && part.subject ? safeLocalFilePath(part.subject, where.baseDir) : undefined;
+	const openable = !peer && where?.localFiles && where.agent && where.session && part.subject ? safeToolFilePath(part.subject, rootDir) : undefined;
 	return (
 		<Call
 			tool={part.tool}
@@ -364,15 +364,15 @@ type WorkItem = Extract<Item, { t: "work" }>;
 /** Keep spoken updates between the groups of calls they describe. Compact and nested silent runs keep one disclosure. */
 function Work({ item, tab, where: explicitWhere, single }: { item: WorkItem; tab?: Tab; where?: Where; single?: boolean }) {
 	const mode = useSyncExternalStore(store.subscribe, () => store.toolCalls);
+	const rootDir = tab?.kind === "chat" ? (tab.worktree?.path ?? tab.folder ?? tab.workspace ?? store.agent(tab.agent)?.workspace) : undefined;
 	const where: Where = explicitWhere ?? {
 		agent: tab?.agent ?? "",
 		session: tab?.kind === "chat" ? tab.session : tab?.kind === "peer-chat" ? tab.viewSession : undefined,
-		folder: tab?.kind === "chat" ? tab.folder : undefined,
-		baseDir: tab?.kind === "chat" ? (tab.folder ?? store.agent(tab.agent)?.workspace) : undefined,
+		folder: tab?.kind === "chat" ? tab.viewFolder : undefined,
 		localFiles: tab?.kind === "chat" ? true : undefined,
 	};
 	if (single || mode === "compact" || !item.parts.some((part) => part.p === "words" && part.text.trim()))
-		return <WorkGroup item={item} parts={item.parts} done={item.done} mode={mode} where={where} />;
+		return <WorkGroup item={item} parts={item.parts} done={item.done} mode={mode} where={where} rootDir={rootDir} />;
 	const groups = runs(item.parts, 0);
 	return (
 		<div className="flex min-w-0 flex-col gap-3.5">
@@ -380,7 +380,7 @@ function Work({ item, tab, where: explicitWhere, single }: { item: WorkItem; tab
 				run.words ? (
 					<Message key={run.key}>
 						<MessageContent>
-							<PartLine part={run.words} live={false} where={where} />
+							<PartLine part={run.words} live={false} where={where} rootDir={rootDir} />
 						</MessageContent>
 					</Message>
 				) : (
@@ -392,6 +392,7 @@ function Work({ item, tab, where: explicitWhere, single }: { item: WorkItem; tab
 						done={item.done || i < groups.length - 1}
 						mode={mode}
 						where={where}
+						rootDir={rootDir}
 					/>
 				),
 			)}
@@ -400,7 +401,7 @@ function Work({ item, tab, where: explicitWhere, single }: { item: WorkItem; tab
 }
 
 /** Each group folds independently. Only the last one can still be receiving steps. */
-function WorkGroup({ item, parts, done, mode, where, group }: { item: WorkItem; parts: Part[]; done: boolean; mode: ToolCallsMode; where: Where; group?: string }) {
+function WorkGroup({ item, parts, done, mode, where, rootDir, group }: { item: WorkItem; parts: Part[]; done: boolean; mode: ToolCallsMode; where: Where; rootDir?: string; group?: string }) {
 	// The initial group inherits a manual choice made before the first update arrived.
 	const manual = group === undefined ? item.open : item.openGroups?.[group] ?? (group === "s-1" ? item.open : undefined);
 	const [, redraw] = useState(0);
@@ -414,7 +415,7 @@ function WorkGroup({ item, parts, done, mode, where, group }: { item: WorkItem; 
 	if (parts.length === 1 && done)
 		return (
 			<Trace data-item="work">
-				<PartLine part={parts[0]} live={false} where={where} />
+				<PartLine part={parts[0]} live={false} where={where} rootDir={rootDir} />
 			</Trace>
 		);
 	const head = workHead(parts, done) || "working";
@@ -443,11 +444,11 @@ function WorkGroup({ item, parts, done, mode, where, group }: { item: WorkItem; 
 				{/* One Trace per run of steps: what the agent said on the way ends a run (Trace's rule). */}
 				{runs(parts, parts.length - shown.length).map((run) =>
 					run.words ? (
-						<PartLine key={run.key} part={run.words} live={!done} where={where} />
+						<PartLine key={run.key} part={run.words} live={!done} where={where} rootDir={rootDir} />
 					) : (
 						<Trace key={run.key}>
 							{run.steps.map(({ part, at }) => (
-								<PartLine key={at} part={part} live={!done} where={where} autoPreview={autoPreviewAt.has(at)} />
+								<PartLine key={at} part={part} live={!done} where={where} rootDir={rootDir} autoPreview={autoPreviewAt.has(at)} />
 							))}
 						</Trace>
 					),
@@ -549,7 +550,7 @@ function SilentEventGroupRow({ group, tab }: { group: SilentEventGroup; tab: Tab
 					) : (
 						<Trace>
 							{activeParts.slice(-6).map((part, idx) => (
-								<PartLine key={idx} part={part} live where={where} />
+								<PartLine key={idx} part={part} live where={where} rootDir={tab.kind === "chat" ? (tab.worktree?.path ?? tab.folder ?? tab.workspace ?? store.agent(tab.agent)?.workspace) : undefined} />
 							))}
 						</Trace>
 					)}
