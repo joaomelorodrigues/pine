@@ -565,7 +565,7 @@ function DrawerRow({
  * questionnaire across all agents in one universal format (agent, group, folder/branch, session),
  * with type filter tabs and Select All / Deselect All bulk triage for yes/no permissions.
  */
-export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = {}) {
+export function AttentionDrawer({ sheet = store.sheets, hosted = false }: { sheet?: boolean; hosted?: boolean } = {}) {
 	const s = useModel(store);
 	const presence = useAnimatedPresence(s.attentionOpen, 220);
 	const strip = useTabStrip(s.attentionFilter, true);
@@ -629,7 +629,7 @@ export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = 
 		});
 	};
 
-	if (!presence.mounted) return null;
+	if (!hosted && !presence.mounted) return null;
 
 	const selectedIds = [...selected];
 	const selectedSafeCount = visibleSummary.safePermIds.filter((id) => selected.has(id)).length;
@@ -818,7 +818,7 @@ export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = 
 		</SideSheet>
 	);
 
-	if (sheet) return drawer;
+	if (sheet || hosted) return drawer;
 	return (
 		<div
 			data-slot="attention-drawer-shell"

@@ -10,12 +10,12 @@ import { AgentSettingsPage } from "./Settings.tsx";
 import { agentName } from "./agent-names.ts";
 
 /** The agent's own settings, beside the conversation, as Attention is. */
-export function AgentSettingsDrawer({ sheet = store.sheets }: { sheet?: boolean } = {}) {
+export function AgentSettingsDrawer({ sheet = store.sheets, hosted = false }: { sheet?: boolean; hosted?: boolean } = {}) {
 	const s = useModel(store);
 	const presence = useAnimatedPresence(s.agentSettingsOpen, 220);
 	const id = s.agentSettingsId;
 	const agent = id ? s.agent(id) : undefined;
-	if (!presence.mounted || !id || !agent) return null;
+	if ((!hosted && !presence.mounted) || !id || !agent) return null;
 	const title = `${agentName(id)} settings`;
 	const bar = (
 		<>
@@ -53,7 +53,7 @@ export function AgentSettingsDrawer({ sheet = store.sheets }: { sheet?: boolean 
 			<AgentSettingsPage id={id} />
 		</SideSheet>
 	);
-	if (sheet) return drawer;
+	if (sheet || hosted) return drawer;
 	return (
 		<div
 			data-slot="agent-settings-drawer-shell"

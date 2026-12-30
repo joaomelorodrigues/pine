@@ -5546,7 +5546,11 @@ export class Store extends Model {
 		}
 		if (!this.agent(id) || this.holdsAgentSettings(id)) return;
 		this.designFullscreen = false;
-		if (this.attentionOpen) this.closeAttention();
+		// Close Attention in the same touch: a paint with neither drawer open jumps the conversation wide, then narrow.
+		if (this.attentionOpen) {
+			this.attentionOpen = false;
+			this.attentionFocus = undefined;
+		}
 		this.section = "agents";
 		this.settingsAgent = id;
 		this.agentSettingsId = id;
@@ -11014,7 +11018,8 @@ export class Store extends Model {
 
 	openAttention(focus?: string): void {
 		this.designFullscreen = false;
-		if (this.agentSettingsOpen) this.closeAgentSettings();
+		// Close agent settings in the same touch: a paint with neither drawer open jumps the conversation wide, then narrow.
+		if (this.agentSettingsOpen) this.agentSettingsOpen = false;
 		this.attentionOpen = true;
 		if (focus !== undefined) {
 			this.attentionFocus = focus;

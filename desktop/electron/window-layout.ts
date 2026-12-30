@@ -42,6 +42,8 @@ export interface WindowWidths {
 	files?: number;
 	/** The list beside the file in the side panel's Changes and Files. */
 	list?: number;
+	/** Attention and agent settings, which share one docked drawer. */
+	attention?: number;
 }
 
 /** Complete per-window tab and panel layout snapshot. */
@@ -206,6 +208,8 @@ export function cleanWidths(raw: unknown): WindowWidths {
 	if (files !== undefined) out.files = files;
 	const list = cleanWidth(w.list);
 	if (list !== undefined) out.list = list;
+	const attention = cleanWidth(w.attention);
+	if (attention !== undefined) out.attention = attention;
 	return out;
 }
 

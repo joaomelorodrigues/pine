@@ -2016,6 +2016,123 @@ function Edge({ h, next }: { h: dock.Handle; next?: string }) {
 	);
 }
 
+const DRAWER_KEY = "pine.attention.width";
+
+function saveDrawerWidth(px: number) {
+	store.setPanelWidth("attention", px);
+	if (typeof bridge.windowLayout !== "function") localStorage.setItem(DRAWER_KEY, String(px));
+}
+
+/** Docked Attention and agent settings share one column, so a swap never collapses the conversation and back. */
+function DockDrawers({
+	overlay,
+	width,
+	min,
+	max,
+	resizing,
+	onWidth,
+}: {
+	overlay: boolean;
+	width: number;
+	min: number;
+	max: number;
+	resizing: boolean;
+	onWidth: (px: number, done: boolean) => void;
+}) {
+	const s = useModel(store);
+	const open = s.attentionOpen || s.agentSettingsOpen;
+	const presence = useAnimatedPresence(open, 220);
+	const last = useRef<"attention" | "settings">(s.attentionOpen ? "attention" : "settings");
+	if (s.attentionOpen) last.current = "attention";
+	else if (s.agentSettingsOpen) last.current = "settings";
+	const drag = useRef<{ pointer: number; startX: number; startWidth: number; width: number }>(undefined);
+
+	if (overlay) {
+		return (
+			<>
+				<AttentionDrawer sheet />
+				<AgentSettingsDrawer sheet />
+			</>
+		);
+	}
+	if (!presence.mounted) return null;
+
+	const move = (e: React.PointerEvent<HTMLDivElement>) => {
+		const held = drag.current;
+		if (!held || held.pointer !== e.pointerId) return;
+		if (e.type === "pointermove" || e.type === "pointerup") {
+			held.width = Math.min(max, Math.max(min, Math.round(held.startWidth + (held.startX - e.clientX))));
+		}
+		if (e.type === "pointermove") {
+			onWidth(held.width, false);
+			return;
+		}
+		drag.current = undefined;
+		onWidth(held.width, true);
+	};
+
+	return (
+		<>
+			{presence.shown ? (
+				<div
+					data-slot="dock-drawer-resize-handle"
+					data-separator={resizing ? "active" : undefined}
+					role="separator"
+					tabIndex={0}
+					aria-orientation="vertical"
+					aria-label="Resize drawer"
+					aria-valuemin={min}
+					aria-valuemax={max}
+					aria-valuenow={width}
+					title="Drag to resize the drawer"
+					className="relative z-10 -mx-1 w-2 flex-none cursor-col-resize touch-none outline-none before:pointer-events-none before:absolute before:inset-y-2 before:left-1/2 before:w-0.5 before:-translate-x-1/2 before:rounded-full before:transition-colors hover:before:bg-ring/50 focus-visible:before:bg-ring data-[separator=active]:before:bg-ring"
+					onPointerDown={(e) => {
+						if (e.button !== 0 || drag.current) return;
+						e.preventDefault();
+						e.currentTarget.setPointerCapture(e.pointerId);
+						drag.current = { pointer: e.pointerId, startX: e.clientX, startWidth: width, width };
+						onWidth(width, false);
+					}}
+					onPointerMove={move}
+					onPointerUp={move}
+					onPointerCancel={move}
+					onLostPointerCapture={move}
+					onDoubleClick={() => onWidth(Math.min(max, Math.max(min, Math.min(28 * rem(), window.innerWidth * 0.44))), true)}
+					onKeyDown={(e) => {
+						const step = e.shiftKey ? 80 : 20;
+						let next: number | undefined;
+						if (e.key === "ArrowLeft") next = Math.min(max, width + step);
+						else if (e.key === "ArrowRight") next = Math.max(min, width - step);
+						else if (e.key === "Home") next = min;
+						else if (e.key === "End") next = max;
+						if (next === undefined) return;
+						e.preventDefault();
+						onWidth(next, true);
+					}}
+				/>
+			) : null}
+			<div
+				data-slot="dock-drawer-shell"
+				data-state={presence.shown ? "open" : "closed"}
+				data-resizing={resizing || undefined}
+				inert={!open ? true : undefined}
+				onTransitionEnd={presence.onTransitionEnd}
+				style={{ width: presence.shown ? width : 0 }}
+				className="flex min-h-0 flex-none overflow-hidden"
+			>
+				<div
+					data-slot="dock-drawer-inner"
+					data-state={presence.shown ? "open" : "closed"}
+					style={{ width }}
+					className="flex min-h-0 flex-none py-1.5 pr-1.5"
+				>
+					{last.current === "attention" ? <AttentionDrawer hosted /> : <AgentSettingsDrawer hosted />}
+				</div>
+			</div>
+		</>
+	);
+}
+
 /**
  * The window's tabs arranged in groups (dock.ts) in a wide window, or one row of all tabs over the active one with
  * panes as sheets in a narrow one (`s.sheets`). Everything is drawn in one flat layer per kind (bars, bodies,
@@ -2081,10 +2198,22 @@ function DockArea({
 	const unit = rem();
 	const compact = { row: 22 * unit, column: 18 * unit + barHeight(true) };
 	const needed = dock.leastOf(tree, "row", compact, GAP) + gutter;
-	const drawerWidth = Math.min(28 * unit, window.innerWidth * 0.44);
+	const defaultDrawer = Math.min(28 * unit, window.innerWidth * 0.44);
+	const minDrawer = 20 * unit;
+	const savedDrawer = Math.max(minDrawer, s.widthOf("attention") ?? (Number(localStorage.getItem(DRAWER_KEY)) || defaultDrawer));
+	const [preferredDrawer, setPreferredDrawer] = useState(savedDrawer);
+	const prevSavedDrawer = useRef(savedDrawer);
+	if (prevSavedDrawer.current !== savedDrawer) {
+		prevSavedDrawer.current = savedDrawer;
+		setPreferredDrawer(savedDrawer);
+	}
+	const [drawerResizing, setDrawerResizing] = useState(false);
+	const maxDrawer = room ? Math.max(minDrawer, Math.floor(room.width - needed)) : Math.max(minDrawer, defaultDrawer);
+	const drawerWidth = Math.min(maxDrawer, Math.max(minDrawer, preferredDrawer || defaultDrawer));
 	const single = s.sheets || Boolean(room && tree.kind === "split" && (room.width < needed || room.height - GAP < dock.leastOf(tree, "column", compact, GAP)));
-	const overlay = single || !room || room.width - drawerWidth < needed;
+	const overlay = single || !room || room.width - defaultDrawer < needed;
 	const drawer = (s.attentionOpen || s.agentSettingsOpen) && !overlay ? drawerWidth : 0;
+	const liveResize = resizing || drawerResizing;
 	const settledArea = !single && room ? { x: leftInset, y: 0, width: Math.max(0, room.width - gutter - drawer), height: room.height - GAP } : undefined;
 	const settledAt = settledArea ? dock.layout(tree, settledArea, GAP, { row: (PANE_MIN / 16) * unit, column: compact.column }) : undefined;
 	const liveWidth = contentRoom ? contentRoom.width : room ? room.width - drawer : 0;
@@ -2130,7 +2259,7 @@ function DockArea({
 			className={sheets ? "relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative min-h-0 min-w-0 flex-1 overflow-hidden"}
 		>
 			{sheets ? (
-				narrow ? <PhoneBar /> : <TitleBar ref={measureBar} pinnedChrome columnShown={columnShown} leadPadding={leadPadding} resizing={resizing} />
+				narrow ? <PhoneBar /> : <TitleBar ref={measureBar} pinnedChrome columnShown={columnShown} leadPadding={leadPadding} resizing={liveResize} />
 			) : at ? (
 				byId.map((g) => {
 					const r = at.groups.get(g.id)!;
@@ -2139,7 +2268,7 @@ function DockArea({
 					const barStyle = loneGroup ? { left: leftInset, right: GAP, top: 0 } : { left: r.x, top: r.y, width: r.width };
 					return (
 						<div key={g.id} className="absolute flex flex-col" style={barStyle}>
-							<GroupBar g={g} sides={sides} column={columnShown} leadPadding={leadPadding} resizing={resizing} drawer={drawer > 0} ref={sides.top && sides.right && !drawer ? measureBar : undefined} />
+							<GroupBar g={g} sides={sides} column={columnShown} leadPadding={leadPadding} resizing={liveResize} drawer={drawer > 0} ref={sides.top && sides.right && !drawer ? measureBar : undefined} />
 						</div>
 					);
 				})
@@ -2192,8 +2321,18 @@ function DockArea({
 	return (
 		<div ref={measure} className="relative flex min-h-0 min-w-0 flex-1">
 			{content}
-			<AttentionDrawer sheet={overlay} />
-			<AgentSettingsDrawer sheet={overlay} />
+			<DockDrawers
+				overlay={overlay}
+				width={drawerWidth}
+				min={minDrawer}
+				max={maxDrawer}
+				resizing={drawerResizing}
+				onWidth={(px, done) => {
+					setPreferredDrawer(px);
+					setDrawerResizing(!done);
+					if (done) saveDrawerWidth(px);
+				}}
+			/>
 		</div>
 	);
 }

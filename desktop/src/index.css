@@ -1667,7 +1667,8 @@ button.group\/tile:enabled:active > [data-slot="card"],
    inner fixed-width surfaces slide and fade without text reflow. */
 [data-slot="sidebar-shell"],
 [data-slot="sidebar-list-shell"],
-[data-slot="attention-drawer-shell"] {
+[data-slot="attention-drawer-shell"],
+[data-slot="dock-drawer-shell"] {
 	transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 [data-slot="sidebar-list-shell"] {
@@ -1757,7 +1758,8 @@ button.group\/tile:enabled:active > [data-slot="card"],
 	transform: translate3d(0, 0, 0);
 }
 [data-slot="sidebar-shell"][data-resizing],
-[data-slot="sidebar-list-shell"][data-resizing] {
+[data-slot="sidebar-list-shell"][data-resizing],
+[data-slot="dock-drawer-shell"][data-resizing] {
 	transition: none;
 }
 [data-slot="group-bar"][data-lead-animated],
@@ -1791,7 +1793,8 @@ button.group\/tile:enabled:active > [data-slot="card"],
 	overflow: hidden;
 }
 [data-slot="sidebar-list-inner"],
-[data-slot="attention-drawer-inner"] {
+[data-slot="attention-drawer-inner"],
+[data-slot="dock-drawer-inner"] {
 	will-change: transform, opacity;
 	backface-visibility: hidden;
 	transition:
@@ -1822,11 +1825,13 @@ button.group\/tile:enabled:active > [data-slot="card"],
 [data-slot="attention-drawer-shell"][data-state="open"] {
 	width: min(28rem, 44vw);
 }
-[data-slot="attention-drawer-inner"][data-state="closed"] {
+[data-slot="attention-drawer-inner"][data-state="closed"],
+[data-slot="dock-drawer-inner"][data-state="closed"] {
 	opacity: 0;
 	transform: translate3d(16px, 0, 0);
 }
-[data-slot="attention-drawer-inner"][data-state="open"] {
+[data-slot="attention-drawer-inner"][data-state="open"],
+[data-slot="dock-drawer-inner"][data-state="open"] {
 	opacity: 1;
 	transform: translate3d(0, 0, 0);
 }
@@ -1850,6 +1855,8 @@ button.group\/tile:enabled:active > [data-slot="card"],
 	[data-slot="sidebar-header-content"],
 	[data-slot="attention-drawer-shell"],
 	[data-slot="attention-drawer-inner"],
+	[data-slot="dock-drawer-shell"],
+	[data-slot="dock-drawer-inner"],
 	[data-slot="group-bar"][data-lead-animated],
 	[data-slot="title-bar"][data-lead-animated],
 	[data-slot="lead-cluster"] {
