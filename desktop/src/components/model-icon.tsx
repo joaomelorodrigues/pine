@@ -14,27 +14,39 @@ const MODEL_FAMILIES: ReadonlyArray<readonly [RegExp, BrandIconId]> = [
 	[/claude/, "claude"],
 	[/gemini/, "gemini"],
 	[/gemma/, "gemma"],
-	[/(?:^|[-_/.:])(?:gpt|chatgpt|codex|dall-e|whisper|openai|o[134])(?:$|[-_/.:])/, "openai"],
+	[/(?:^|[-_/.:])(?:gpt|chatgpt|codex|dall-e|whisper|openai|o[1345])(?:$|[-_/.:])/, "openai"],
 	[/deepseek/, "deepseek"],
 	[/(?:^|[-_/.:])(?:qwen|qwq|qvq)/, "qwen"],
-	[/(?:^|[-_/.:])(?:meta-)?llama/, "meta"],
+	[/(?:^|[-_/.:])(?:meta(?:[-_.]models)?|meta-llama|llama|muse)(?:$|[-_/.:])/, "meta"],
+	[/(?:^|[-_/.:])(?:thinkingmachines|inkling)(?:$|[-_/.:])/, "thinkingmachines"],
 	[/(?:^|[-_/.:])(?:mistral|ministral|mixtral|devstral|codestral|magistral|pixtral|voxtral)/, "mistral"],
 	[/(?:^|[-_/.:])grok(?:$|[-_/.:])/, "grok"],
-	[/(?:^|[-_/.:])(?:kimi|moonshot)/, "kimi"],
+	[/(?:^|[-_/.:])(?:kimi|moonshot|k[23](?:\.\d+)?)(?:$|[-_/.:])/, "kimi"],
 	[/(?:^|[-_/.:])(?:chat)?glm|cogview|zhipu|z-ai/, "zhipu"],
 	[/minimax|(?:^|[-_/.:])abab/, "minimax"],
+	[/(?:^|[-_/.:])(?:xiaomi(?:mimo)?|mimo)(?:$|[-_/.:])/, "xiaomi"],
+	[/(?:^|[-_/.:])(?:sakana|fugu)(?:$|[-_/.:])/, "sakana"],
+	[/(?:^|[-_/.:])(?:reflection|beam[-_.]\d)/, "reflection"],
+	[/(?:^|[-_/.:])(?:upstage|solar[-_.])/, "upstage"],
+	[/(?:^|[-_/.:])(?:bytedance(?:[-_.]seed)?|doubao|seed[-_.]\d)/, "bytedance"],
+	[/(?:^|[-_/.:])(?:baidu|ernie)(?:$|[-_/.:])/, "baidu"],
+	[/(?:^|[-_/.:])reka(?:ai)?(?:$|[-_/.:])/, "reka"],
+	[/(?:^|[-_/.:])intern(?:lm|vl)/, "internlm"],
+	[/baichuan/, "baichuan"],
+	[/sensenova|sensechat/, "sensenova"],
 	[/(?:^|[-_/.:])(?:command|cohere|c4ai|aya)(?:$|[-_/.:])/, "cohere"],
 	[/nemotron|nvidia/, "nvidia"],
 	[/(?:^|[-_/.:])(?:sonar|perplexity)(?:$|[-_/.:])/, "perplexity"],
 	[/(?:^|[-_/.:])(?:stepfun|step[-_.][1-9])/, "stepfun"],
-	[/hunyuan|tencent/, "hunyuan"],
+	[/hunyuan|tencent|(?:^|[-_/.:])hy\d/, "hunyuan"],
 	[/(?:^|[-_/.:])(?:ant-?ling|inclusionai|(?:ling|ring)[-_.]\d)/, "antgroup"],
 	[/(?:^|[-_/.:])(?:phi[-_.]?[1-5]|mai-|microsoft)/, "microsoft"],
 	[/(?:^|[-_/.:])(?:01-ai|yi[-_.])/, "yi"],
-	[/(?:^|[-_/.:])(?:liquid|lfm)(?:$|[-_/.:])/, "liquid"],
+	[/(?:^|[-_/.:])(?:liquid(?:ai)?|lfm\d*)(?:$|[-_/.:])/, "liquid"],
 	[/(?:^|[-_/.:])(?:jamba|ai21)(?:$|[-_/.:])/, "ai21"],
 	[/(?:^|[-_/.:])(?:granite|ibm)(?:$|[-_/.:])/, "ibm"],
 	[/(?:^|[-_/.:])(?:amazon|nova|titan)(?:$|[-_/.:])/, "bedrock"],
+	[/(?:^|[-_/.:])fireworks(?:$|[-_/.:])/, "fireworks"],
 	[/anthropic/, "claude"],
 	[/(?:^|[-_/.:])google(?:$|[-_/.:])/, "google"],
 	[/(?:^|[-_/.:])x-?ai(?:$|[-_/.:])/, "xai"],
@@ -58,6 +70,8 @@ function providerIconId(raw: string): ModelIconId | undefined {
 	if (id.startsWith("kimi") || id.startsWith("moonshot")) return "kimi";
 	if (id === "zai" || id.startsWith("zai-") || id === "zhipu") return "zhipu";
 	if (id === "minimax" || id.startsWith("minimax-")) return "minimax";
+	if (id === "xiaomi" || id.startsWith("xiaomi-")) return "xiaomi";
+	if (id === "thinkingmachines") return "thinkingmachines";
 	if (id === "ant-ling" || id === "antgroup") return "antgroup";
 	if (id === "amazon-bedrock" || id === "bedrock") return "bedrock";
 	if (id === "azure" || id.startsWith("azure-")) return "azure";
