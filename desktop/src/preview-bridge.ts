@@ -159,6 +159,7 @@ function standIn(): Omit<Bridge, "mediaBase" | AccessCalls | UpdateCalls | Brows
 		termOpen: async () => {
 			throw new Error("The terminal is in the Pine app only.");
 		},
+		termList: async () => [],
 		termWrite: async () => {},
 		termRun: async () => ({ reports: false }),
 		termResize: async () => {},

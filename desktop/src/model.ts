@@ -745,6 +745,12 @@ export class Tab extends Model {
 	browserState?: BrowserState;
 	/** Code blocks the owner ran from an answer, waiting for the terminal to type them (Terminal.tsx). */
 	runs: string[] = [];
+	/** Open terminal tabs for this conversation (Terminal.tsx). */
+	terminalTabs?: Array<{ id: string; num: number; title?: string }>;
+	/** Active terminal tab id for this conversation. */
+	terminalActive?: string;
+	/** Next tab number to assign when opening a new terminal tab. */
+	terminalNext = 1;
 
 	constructor(kind: Tab["kind"], agent: string, session: string) {
 		super();
@@ -2142,8 +2148,8 @@ export class Store extends Model {
 		});
 		// How a block run with a Run button went: the conversation it came from is told, and goes on.
 		bridge.onTermRun((id: string, report: { command: string; state: "running" | "ended"; code?: number; seconds: number; output: string }) => {
-			const at = id.indexOf(":");
-			if (at > 0) void this.attempt(() => api.terminalRun(id.slice(0, at), id.slice(at + 1), report));
+			const parts = id.split(":");
+			if (parts.length >= 2 && parts[0] && parts[1]) void this.attempt(() => api.terminalRun(parts[0], parts[1], report));
 		});
 		bridge.onFocus((f: boolean) => {
 			this.focused = f;

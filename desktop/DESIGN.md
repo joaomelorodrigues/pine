@@ -419,7 +419,7 @@ Measure the pane. Scroll a strip, code or table locally.
 
 ### Revealing tabs
 
-Use `hooks/use-tab-strip` for Code, instruction files, Attention, Browser and the Design
+Use `hooks/use-tab-strip` for Code, instruction files, Attention, Browser, Terminal and the Design
 inspector. The dock has its own drag and sizing logic in `App:TabRow`. The same rules apply:
 
 - On open, resize or a change of selection, show the selected tab even if a shortcut left focus
@@ -462,7 +462,7 @@ inspector. The dock has its own drag and sizing logic in `App:TabRow`. The same 
 | `Editor` / `AgentFiles` | CodeMirror 14/21 mono, content vertical inset 4, gutter divider 1. Keep active line and gutter, cursor, syntax roles and `select` wash. Agent and shared instruction editors 288 and 384 high, r10 border. Match `FilesSkeleton` to the host: four tabs for Agent, three for shared. Leave 24 before the shared `UnsavedBar` (sticky bottom 16, actions 32) so the last line clears it with Find open. |
 | Editor Find / Replace | CodeMirror's own controls, not transcript Find. Panel `secondary`, fields and actions `card`, foreground ink, r8, height 28. Close 24, checks 16, labels 12/16. Fields use the ordinary editing size. Match wash and 1px outline. Wrap related fields and actions together. Escape closes Find and returns focus to the document, not the sheet behind it. Read-only text keeps Find, not Replace. |
 | Diff and Running (`C/diff-block`, `C/printed`, `CodePanel`) | Panel code 14/21 mono, block r10, body 12. Put the 8 inset on the parent in Diff. Running uses compact Items with Stop 24. Add/remove signs, 14% wash and 2px stripe; hunk 11% info wash. Wrap commands and ports before losing Stop or the exit code. |
-| `Terminal` | Sub-bar, path in mono, Restart 24. Live xterm 14 mono, line factor 1.35, host inset 10/8 (sharing the 10px edge of `SUB`). Starting skeleton padding 10/8, gap 8. Starting, failed, running and ended are distinct. Shorten only the path, never the exit status. Offer the full path on tap or keyboard activation. Keep shell keys and Run behaviour. |
+| `Terminal` | Line strip 43 including top 4, bottom 6 and divider, sides 8 (matching `Browser`): tab and sibling Close together, basis 176, min 60, Close shown when more than one tab (visible on focus and without hover), New 24. Sub-bar, path in mono, Restart 24. Live xterm 14 mono, line factor 1.35, host inset 10/8 (sharing the 10px edge of `SUB`). Starting skeleton padding 10/8, gap 8. Starting, failed, running and ended are distinct. Shorten only the path, never the exit status. Offer the full path on tap or keyboard activation. Keep shell keys and Run behaviour. |
 
 ## Conversation and reading
 

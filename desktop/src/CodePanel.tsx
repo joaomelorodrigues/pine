@@ -1320,7 +1320,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 			) : view === "canvas" ? (
 				<CanvasPanel key={panelKey(tab)} tab={tab} />
 			) : view === "terminal" ? (
-				remoteHost ? <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>No terminal here</EmptyTitle><EmptyDescription>The terminal is a shell on this computer, but this conversation works on {remoteHost}. Open a terminal there with ssh.</EmptyDescription></EmptyHeader></Empty> : <TerminalView tab={tab} />
+				remoteHost ? <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>No terminal here</EmptyTitle><EmptyDescription>The terminal is a shell on this computer, but this conversation works on {remoteHost}. Open a terminal there with ssh.</EmptyDescription></EmptyHeader></Empty> : <TerminalView key={tab.key} tab={tab} />
 			) : (
 				<Running tab={tab} />
 			)}
