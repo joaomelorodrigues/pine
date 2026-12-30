@@ -674,6 +674,18 @@ function BoardsAndResourcesRail({
 
 // ---- Presentational AgentsBoard (for live view + Storybook) -----------------------------------
 
+const AGENTS_FILTER_KEY = "pine.views.agents.filter";
+const VALID_AGENT_FILTERS = new Set<AgentsFilter>(["all", "working", "attention", "idle"]);
+
+function loadAgentsFilter(): AgentsFilter {
+	try {
+		const raw = localStorage.getItem(AGENTS_FILTER_KEY) as AgentsFilter | null;
+		return raw && VALID_AGENT_FILTERS.has(raw) ? raw : "all";
+	} catch {
+		return "all";
+	}
+}
+
 export interface AgentsBoardProps {
 	agents: ReadonlyArray<AgentOpCard>;
 	sources: ReadonlyArray<TriggerSourceItem>;
@@ -681,6 +693,8 @@ export interface AgentsBoardProps {
 	boards: ReadonlyArray<BoardOpCard>;
 	resources: ReadonlyArray<FleetResourceItem>;
 	stats: AgentsStats;
+	filter?: AgentsFilter;
+	onFilterChange?: (filter: AgentsFilter) => void;
 	loading?: boolean;
 	now?: number;
 	selectedAgentId?: string;
@@ -700,6 +714,8 @@ export function AgentsBoard({
 	boards,
 	resources,
 	stats,
+	filter: controlledFilter,
+	onFilterChange,
 	loading = false,
 	now = Date.now(),
 	selectedAgentId,
@@ -711,7 +727,12 @@ export function AgentsBoard({
 	onOpenConversation,
 	onApprove,
 }: AgentsBoardProps) {
-	const [filter, setFilter] = useState<AgentsFilter>("all");
+	const [localFilter, setLocalFilter] = useState<AgentsFilter>("all");
+	const filter = controlledFilter ?? localFilter;
+	const setFilter = (next: AgentsFilter) => {
+		if (onFilterChange) onFilterChange(next);
+		else setLocalFilter(next);
+	};
 	const [hover, setHover] = useState<HoverLink>();
 
 	const visibleAgents = useMemo(() => {
@@ -898,7 +919,17 @@ export function AgentsView({
 	onSelectBoard: (boardId: number, taskId?: number) => void;
 }) {
 	const s = useModel(store);
+	const [filter, setFilterState] = useState<AgentsFilter>(loadAgentsFilter);
 	const [todosByKey, setTodosByKey] = useState<Map<string, readonly Todo[]>>(() => new Map());
+
+	const setFilter = (next: AgentsFilter) => {
+		setFilterState(next);
+		try {
+			localStorage.setItem(AGENTS_FILTER_KEY, next);
+		} catch {
+			// Storage may be unavailable in private browsing.
+		}
+	};
 	const [goalsByKey, setGoalsByKey] = useState<Map<string, GoalInfo>>(() => new Map());
 	const [swarmsByKey, setSwarmsByKey] = useState<Map<string, SwarmInfo>>(() => new Map());
 	const [boardDetails, setBoardDetails] = useState<Map<number, BoardView>>(() => new Map());
@@ -998,6 +1029,8 @@ export function AgentsView({
 			boards={model.boards}
 			resources={model.resources}
 			stats={model.stats}
+			filter={filter}
+			onFilterChange={setFilter}
 			loading={!seeded}
 			now={now}
 			selectedAgentId={selectedAgentId}

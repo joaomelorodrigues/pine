@@ -5,7 +5,7 @@
 // the view tells the panel what to show or open. Around it the panel keeps what is the owner's to see
 // in full: what asks them, on top, and below the view what happened and what is chosen, in words.
 // Without a view (none in the folder, or `ui.view` "off") the app shows no button for the panel.
-import { BotIcon, ChevronRightIcon, CircleCheckIcon, CircleXIcon, ClipboardListIcon, ClockIcon, CopyIcon, ExternalLinkIcon, HourglassIcon, LayoutGridIcon, PenLineIcon, RadarIcon, RadioIcon, ShieldIcon, ShieldOffIcon, SparklesIcon, TriangleAlertIcon, UserIcon, WebhookIcon, WrenchIcon, XIcon } from "lucide-react";
+import { BotIcon, ChevronRightIcon, CircleCheckIcon, CircleXIcon, ClipboardListIcon, ClockIcon, CopyIcon, ExternalLinkIcon, HourglassIcon, LayoutGridIcon, PanelsTopLeftIcon, PenLineIcon, RadioIcon, ShieldIcon, ShieldOffIcon, SparklesIcon, TriangleAlertIcon, UserIcon, WebhookIcon, WrenchIcon, XIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -356,13 +356,13 @@ export function ViewAside() {
 	return (
 		<SideSheet
 			slot="view-aside"
-			title="View"
+			title="Views"
 			sheet={false}
 			barClassName="pl-3 text-sm font-medium"
 			onClose={() => store.close("view")}
 			bar={
 				<>
-					{id === "overview" ? <LayoutGridIcon className="size-3.5 shrink-0 text-muted-foreground" /> : id === "agents" ? <BotIcon className="size-3.5 shrink-0 text-muted-foreground" /> : <RadarIcon className="size-3.5 shrink-0 text-muted-foreground" />}
+					{id === "overview" ? <LayoutGridIcon className="size-3.5 shrink-0 text-muted-foreground" /> : id === "agents" ? <BotIcon className="size-3.5 shrink-0 text-muted-foreground" /> : <PanelsTopLeftIcon className="size-3.5 shrink-0 text-muted-foreground" />}
 					{s.views.length > 1 ? <ViewSelect id={id} /> : <span className="truncate font-medium">{id}</span>}
 					<span className="min-w-0 flex-1" />
 				</>
@@ -394,7 +394,7 @@ function ViewSelect({ id }: { id: string }) {
 						<BotIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
 					)
 				) : (
-					<RadarIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+					<PanelsTopLeftIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
 				)}
 				<span className="flex min-w-0 flex-col gap-0.5">
 					<span>{v.id}</span>

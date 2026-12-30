@@ -43,7 +43,7 @@ export function Palette() {
 	const all = useMemo(() => {
 		const chat = s.active?.kind === "chat";
 		const rows: Row[] = [];
-		for (const t of s.tabs) rows.push({ id: `t:${t.id}`, group: "Open tabs", label: t.kind === "chat" ? `${t.agent} · ${s.titleOf(t.agent, t.session)}` : t.kind === "task" ? `${t.agent} task #${t.task}` : t.kind === "settings" ? "Settings" : t.kind === "manual" ? "Manual" : t.kind === "files" ? "Files" : t.kind === "view" ? (s.view ? `View · ${s.view}` : "View") : "Events", run: () => s.activate(t), conv: t.kind === "chat" ? { agent: t.agent, session: t.session } : undefined });
+		for (const t of s.tabs) rows.push({ id: `t:${t.id}`, group: "Open tabs", label: t.kind === "chat" ? `${t.agent} · ${s.titleOf(t.agent, t.session)}` : t.kind === "task" ? `${t.agent} task #${t.task}` : t.kind === "settings" ? "Settings" : t.kind === "manual" ? "Manual" : t.kind === "files" ? "Files" : t.kind === "view" ? (s.view ? `Views · ${s.view}` : "Views") : "Events", run: () => s.activate(t), conv: t.kind === "chat" ? { agent: t.agent, session: t.session } : undefined });
 		const open = new Set(s.tabs.filter((t) => t.kind === "chat").map((t) => t.key));
 		for (const [agent, convs] of s.conversations) for (const c of convs) if (!open.has(`${agent}:${c.session}`)) rows.push({ id: `s:${agent}:${c.session}`, group: "Conversations", label: `${agent} · ${s.titleOf(agent, c.session)}`, time: ago(c.last), about: c.folder, run: () => void s.openTab(agent, c.session, true, true, undefined, false, true), conv: { agent, session: c.session } });
 		for (const p of projects(s.allEntries())) {

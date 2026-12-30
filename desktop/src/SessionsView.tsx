@@ -468,10 +468,35 @@ const SessionCard = memo(function SessionCard({
 	);
 });
 
+const OVERVIEW_FILTER_KEY = "pine.views.overview.filter";
+const OVERVIEW_AGENT_KEY = "pine.views.overview.agent";
+const VALID_FILTERS = new Set<SessionFilter>(["all", "active", "needs", "done"]);
+
+function loadSessionFilter(): SessionFilter {
+	try {
+		const raw = localStorage.getItem(OVERVIEW_FILTER_KEY) as SessionFilter | null;
+		return raw && VALID_FILTERS.has(raw) ? raw : "all";
+	} catch {
+		return "all";
+	}
+}
+
+function loadAgentFilter(): string {
+	try {
+		return localStorage.getItem(OVERVIEW_AGENT_KEY) || "all";
+	} catch {
+		return "all";
+	}
+}
+
 export interface SessionsGridProps {
 	cards: ReadonlyArray<SessionCardData>;
 	stats: SessionsStats;
 	agents: ReadonlyArray<{ id: string; color?: string; initials?: string; main?: boolean }>;
+	filter?: SessionFilter;
+	onFilterChange?: (filter: SessionFilter) => void;
+	agentFilter?: string;
+	onAgentFilterChange?: (agent: string) => void;
 	selectedKey?: string;
 	loading?: boolean;
 	now?: number;
@@ -487,6 +512,10 @@ export function SessionsGrid({
 	cards,
 	stats,
 	agents,
+	filter: controlledFilter,
+	onFilterChange,
+	agentFilter: controlledAgentFilter,
+	onAgentFilterChange,
 	selectedKey,
 	loading = false,
 	now = Date.now(),
@@ -496,8 +525,19 @@ export function SessionsGrid({
 	onOpen,
 	onApprove,
 }: SessionsGridProps) {
-	const [filter, setFilter] = useState<SessionFilter>("all");
-	const [agentFilter, setAgentFilter] = useState<string>("all");
+	const [localFilter, setLocalFilter] = useState<SessionFilter>("all");
+	const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
+	const filter = controlledFilter ?? localFilter;
+	const rawAgentFilter = controlledAgentFilter ?? localAgentFilter;
+	const agentFilter = rawAgentFilter !== "all" && agents.length > 0 && !agents.some((a) => a.id === rawAgentFilter) ? "all" : rawAgentFilter;
+	const setFilter = (next: SessionFilter) => {
+		if (onFilterChange) onFilterChange(next);
+		else setLocalFilter(next);
+	};
+	const setAgentFilter = (next: string) => {
+		if (onAgentFilterChange) onAgentFilterChange(next);
+		else setLocalAgentFilter(next);
+	};
 
 	const visible = useMemo(() => {
 		return cards.filter((c) => {
@@ -719,7 +759,27 @@ export function SessionsView({
 }) {
 	const s = useModel(store);
 	useModel(PREVIEWS);
+	const [filter, setFilterState] = useState<SessionFilter>(loadSessionFilter);
+	const [agentFilter, setAgentFilterState] = useState<string>(loadAgentFilter);
 	const [selectedKey, setSelectedKey] = useState<string>();
+
+	const setFilter = (next: SessionFilter) => {
+		setFilterState(next);
+		try {
+			localStorage.setItem(OVERVIEW_FILTER_KEY, next);
+		} catch {
+			// Storage may be unavailable in private browsing.
+		}
+	};
+	const setAgentFilter = (next: string) => {
+		setAgentFilterState(next);
+		try {
+			if (next === "all") localStorage.removeItem(OVERVIEW_AGENT_KEY);
+			else localStorage.setItem(OVERVIEW_AGENT_KEY, next);
+		} catch {
+			// Storage may be unavailable in private browsing.
+		}
+	};
 	const [todosByKey, setTodosByKey] = useState<Map<string, readonly Todo[]>>(() => new Map());
 	const [goalsByKey, setGoalsByKey] = useState<Map<string, GoalInfo>>(() => new Map());
 	const [swarmsByKey, setSwarmsByKey] = useState<Map<string, SwarmInfo>>(() => new Map());
@@ -945,6 +1005,10 @@ export function SessionsView({
 			cards={cards}
 			stats={stats}
 			agents={agentList}
+			filter={filter}
+			onFilterChange={setFilter}
+			agentFilter={agentFilter}
+			onAgentFilterChange={setAgentFilter}
 			selectedKey={activeSelectedKey}
 			loading={!seeded}
 			now={now}

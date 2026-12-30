@@ -3789,16 +3789,32 @@ export class Store extends Model {
 		const current = this.beginRefresh("views");
 		const got = await api.views().catch(() => undefined);
 		if (!got || !current()) return;
+		const remembered = (() => {
+			try {
+				return localStorage.getItem("pine.views.current");
+			} catch {
+				return null;
+			}
+		})();
 		if (this.viewsHere) {
 			this.views = got.views;
-			this.view = got.view;
+			const fallback = !got.chosen && remembered ? got.views.find((v) => v.id === remembered && !v.problem)?.id : undefined;
+			this.view = got.chosen === "off" ? null : (fallback ?? got.view);
 		} else {
 			// Outside the desktop app, only built-in internal views run (never sandboxed script iframes).
 			const native = got.views.filter((v) => v.native || v.id === "overview" || v.id === "agents");
 			this.views = native;
-			this.view = got.chosen === "off" ? null : (native.find((v) => v.id === got.view)?.id ?? native[0]?.id ?? null);
+			const fallback = !got.chosen && remembered ? native.find((v) => v.id === remembered)?.id : undefined;
+			this.view = got.chosen === "off" ? null : (fallback ?? native.find((v) => v.id === got.view)?.id ?? native[0]?.id ?? null);
 		}
 		this.viewChosen = got.chosen;
+		if (got.chosen && got.chosen !== "off" && this.view) {
+			try {
+				localStorage.setItem("pine.views.current", this.view);
+			} catch {
+				// Private browsing or unavailable storage.
+			}
+		}
 		if (!this.hasView) {
 			const open = this.tabs.find((t) => t.kind === "view");
 			if (open) this.closeTab(open);
@@ -3806,8 +3822,22 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** The owner picks a view, or "off": `ui.view` in pine.json. */
+	/** The owner picks a view, or "off": `ui.view` in pine.json (and cached locally so switching is instant and retained). */
 	async setView(id: string): Promise<void> {
+		try {
+			if (id === "off") localStorage.removeItem("pine.views.current");
+			else localStorage.setItem("pine.views.current", id);
+		} catch {
+			// Private browsing or unavailable storage.
+		}
+		if (id === "off") {
+			this.view = null;
+			this.viewChosen = "off";
+		} else if (this.views.some((v) => v.id === id && !v.problem)) {
+			this.view = id;
+			this.viewChosen = id;
+		}
+		this.touch();
 		const done = await this.attempt(() => api.setSetting("ui.view", id));
 		if (done) await this.refreshViews();
 	}

@@ -2100,7 +2100,7 @@ function buildMenu(): void {
 				item("Terminal", "code-terminal", "Ctrl+`"),
 				item("Toggle Browser", "browser", "CmdOrCtrl+Shift+B"),
 				item("Toggle Design", "design", "CmdOrCtrl+Shift+U"),
-				item("Toggle View", "view", "CmdOrCtrl+Shift+O"),
+				item("Toggle Views", "view", "CmdOrCtrl+Shift+O"),
 				item("Attention", "attention", "CmdOrCtrl+Shift+N"),
 				item("Events", "events", "CmdOrCtrl+Shift+L"),
 				{ type: "separator" },
