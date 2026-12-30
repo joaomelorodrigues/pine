@@ -69,7 +69,8 @@ import { isExplicitBrowserLocalRule, matchPermission, type PermissionRule, type 
 import { APP_LOOK, appInputTools, appTarget, computerSession } from "./computer.ts";
 import { browserInputTools } from "./browser-input.ts";
 import { plainFileTools, sandboxedFileTools, sandboxExec, sandboxStreamOut, sniffImage } from "./sandbox-fs.ts";
-import { ARTIFACT_HARD_BYTES, ARTIFACT_HARD_TOTAL, HAND_FILES, type HandedFile, handedText, placeFiles } from "./handover.ts";
+import { ARTIFACT_HARD_BYTES, ARTIFACT_HARD_TOTAL, HAND_FILES, type HandedFile, handedText, placeFiles, placeStagedFiles } from "./handover.ts";
+import type { A2AWebRTCHost } from "./a2a-webrtc.ts";
 import {
 	type ArtifactStore,
 	type ConversationArtifactMeta,
@@ -873,6 +874,8 @@ export interface SubmitOptions {
 	from?: { agent: string; session: string; label?: string };
 	/** See TaskMeta.peerFrom: remote peer name when delegated from a peer. */
 	peerFrom?: string;
+	/** See TaskMeta.a2aContext: active WebRTC A2A task context for `give_files` artifact emission. */
+	a2aContext?: { taskId: string; grantId: string; filesAllowed: boolean };
 	/** Isolated guest-agent turn started over a `Share agent` live reference (`~u`, zero tools, strict privacy wall). */
 	guestShare?: true;
 	/** Plain owner message in a shared chat room: owning agent may silently NO_REPLY without showing a Working spinner until it speaks. */
@@ -1227,10 +1230,13 @@ export class AgentManager {
 	artifacts?: ArtifactStore;
 	shares?: ShareManager;
 	remoteShares?: RemoteShareManager;
+	a2aHost?: A2AWebRTCHost;
 	/** Active web client service origin for clickable conversation links (`pine.ts`). */
 	accessService?: () => string;
 	/** Per-room bounded agent-to-agent `@mention` chain state (reset on every human message or cancel). */
 	private roomChains = new Map<string, RoomChainState>();
+	/** Deduplication set (`receiverAgent\0roomAgent\0roomSession\0artifactId`) for auto-materialized room inbox copies. */
+	private materializedRoomArtifacts = new Set<string>();
 	/** Ephemeral context images attached to a model turn (cleared on finish/cancel, never persisted in SQLite). */
 	private contextImages = new Map<number, ImageRef[]>();
 	/** Outgoing files collected via `give_files` during an incoming peer delegate task, keyed by task id. */
@@ -2695,6 +2701,7 @@ export class AgentManager {
 				thinking: o.leaf ? o.thinking : undefined,
 				...(o.from ? { from: o.from } : {}),
 				...(o.peerFrom ? { peerFrom: o.peerFrom } : {}),
+				...(o.a2aContext ? { a2aContext: o.a2aContext } : {}),
 				...(o.guestShare ? { guestShare: true as const } : {}),
 				...(o.ambient ? { ambient: true } : {}),
 				...(o.directMention ? { directMention: true } : {}),
@@ -8472,6 +8479,18 @@ export class AgentManager {
 							}
 						}
 					}
+					// Auto-materialize new owner-peer room artifacts into the receiving host agent's workspace (`inbox/`).
+					if (live.trust === "owner" && !task.meta.compact && !task.meta.responder) {
+						const roomRef = this.sharedRoomForTask(agent.id, task);
+						if (roomRef && this.shares?.isOwnerPeerRoom(roomRef.agent, roomRef.session)) {
+							try {
+								const handedNote = await this.materializeRoomArtifactsForAgent(agent.id, roomRef.agent, roomRef.session);
+								if (handedNote) prompt = `${handedNote}\n\n${prompt}`;
+							} catch (err) {
+								this.log.warn(`room artifact materialization for ${agent.id} failed: ${errText(err)}`);
+							}
+						}
+					}
 					this.lookAtSkills();
 					// Who handed this task on, for a task of another agent's: said so that files find their way back.
 					const asker = (task.kind === "delegate" || task.kind === "thread") && task.parent ? this.tasks.get(task.parent)?.agent : undefined;
@@ -10040,6 +10059,267 @@ export class AgentManager {
 		return { records, metas };
 	}
 
+	/** Resolve the active shared room `(agent, session)` for a host task, if any grants are active on it. */
+	sharedRoomForTask(agentId: string, task: Task): { agent: string; session: string } | undefined {
+		if (!this.shares) return undefined;
+		const ct = task.meta.canvasTarget;
+		if (ct && !("kind" in ct)) {
+			if (this.shares.hasActiveGrants(ct.agent, ct.session)) {
+				return { agent: ct.agent, session: ct.session };
+			}
+			return undefined;
+		}
+		if (task.meta.trust === "owner" && !task.parent && this.shares.hasActiveGrants(agentId, task.session)) {
+			return { agent: agentId, session: task.session };
+		}
+		return undefined;
+	}
+
+	/** Prompt the owner for approval when a P2P / shared-room file transfer exceeds the automatic threshold. */
+	async approveLargeArtifactTransfer(opts: {
+		direction: "send" | "receive";
+		peerName: string;
+		agentId?: string;
+		session?: string;
+		taskId?: number;
+		files: { filename: string; bytes: number }[];
+		totalBytes: number;
+		reason: string;
+		signal?: AbortSignal;
+	}): Promise<boolean> {
+		const fmtMb = (b: number) => `${(b / (1024 * 1024)).toFixed(b >= 100 * 1024 * 1024 ? 0 : 1)} MiB`;
+		const list = opts.files
+			.slice(0, 6)
+			.map((f) => `${f.filename} (${fmtMb(f.bytes)})`)
+			.join(", ");
+		const extra = opts.files.length > 6 ? ` (+${opts.files.length - 6} more)` : "";
+		const verb = opts.direction === "send" ? "Send" : "Receive";
+		const prep = opts.direction === "send" ? "to" : "from";
+		const agentId = opts.agentId && this.cfg.agents[opts.agentId] ? opts.agentId : mainAgentId(this.cfg);
+		const decision = await this.approvals.request(
+			{
+				agent: agentId,
+				task: opts.taskId ?? 0,
+				session: opts.session,
+				tool: "give_files",
+				summary: `${verb} ${opts.files.length} file${opts.files.length === 1 ? "" : "s"} (${fmtMb(opts.totalBytes)}) ${prep} ${opts.peerName}: ${list}${extra}`,
+				why: `${opts.reason}. Transfers up to 256 MiB/file (512 MiB/batch) run automatically; larger transfers require your confirmation.`,
+				details: {
+					headline: `${verb} large files ${prep} ${opts.peerName}`,
+					facts: [
+						{ label: "Total size", value: fmtMb(opts.totalBytes) },
+						{ label: "Files", value: `${list}${extra}`, mono: true },
+					],
+				},
+			},
+			opts.signal,
+		);
+		return decision.allow;
+	}
+
+	/** Materialize already-verified staged artifact blobs into a local agent's workspace (`inbox/from-.../`). */
+	async materializeArtifactsForAgent(opts: {
+		agentId: string;
+		fromLabel: string;
+		files: { name: string; path: string; bytes?: number }[];
+		signal?: AbortSignal;
+	}): Promise<{ dir: string; files: string[] }> {
+		const agent = this.cfg.agents[opts.agentId];
+		if (!agent) throw new Error(`unknown agent "${opts.agentId}"`);
+		return await placeStagedFiles(
+			this.cfg,
+			agent,
+			opts.fromLabel,
+			opts.files.map((f) => ({
+				from: f.name,
+				diskPath: f.path,
+				bytes: f.bytes ?? fs.statSync(f.path).size,
+			})),
+			opts.signal,
+		);
+	}
+
+	/** Auto-materialize unmaterialized artifacts from an owner-peer shared room into a local host agent's `inbox/`. */
+	private async materializeRoomArtifactsForAgent(
+		receiverAgentId: string,
+		roomAgent: string,
+		roomSession: string,
+		signal?: AbortSignal,
+	): Promise<string | undefined> {
+		if (!this.shares?.isOwnerPeerRoom(roomAgent, roomSession)) return undefined;
+		const records = this.shares.recentRoomArtifacts(roomAgent, roomSession);
+		if (!records.length) return undefined;
+		const pending = records.filter((rec) => {
+			if (!rec.fromPeer && rec.fromAgent === receiverAgentId) return false;
+			return !this.materializedRoomArtifacts.has(`${receiverAgentId}\0${roomAgent}\0${roomSession}\0${rec.id}`);
+		});
+		if (!pending.length) return undefined;
+		const receiver = this.cfg.agents[receiverAgentId];
+		if (!receiver) return undefined;
+		const bySource = new Map<string, { label: string; display: string; records: ConversationArtifactMeta[] }>();
+		for (const rec of pending) {
+			const blob = this.shares.artifacts.blobPath(rec.id);
+			if (!fs.existsSync(blob)) continue;
+			const label = rec.fromPeer ? `${rec.fromAgent ?? "agent"}-${rec.fromPeer}` : (rec.fromAgent ?? "room");
+			const display = rec.fromPeer ? `${rec.fromAgent ?? "agent"} (${rec.fromPeer})` : (rec.fromAgent ?? "room");
+			let bucket = bySource.get(label);
+			if (!bucket) {
+				bucket = { label, display, records: [] };
+				bySource.set(label, bucket);
+			}
+			bucket.records.push(rec);
+		}
+		const notes: string[] = [];
+		for (const bucket of bySource.values()) {
+			const placed = await placeStagedFiles(
+				this.cfg,
+				receiver,
+				bucket.label,
+				bucket.records.map((rec) => ({
+					from: rec.name,
+					diskPath: this.shares!.artifacts.blobPath(rec.id),
+					bytes: rec.bytes,
+				})),
+				signal,
+			);
+			for (const rec of bucket.records) {
+				this.materializedRoomArtifacts.add(`${receiverAgentId}\0${roomAgent}\0${roomSession}\0${rec.id}`);
+			}
+			if (placed.files.length > 0) {
+				notes.push(`[Files from ${bucket.display} saved to ${placed.dir}/: ${placed.files.join(", ")}]`);
+			}
+		}
+		return notes.length ? notes.join("\n") : undefined;
+	}
+
+	/** Stream files from an agent's workspace into the A2A artifact store and attach them to an active WebRTC A2A task. */
+	async giveFilesToA2ATask(
+		agent: AgentConfig,
+		live: Live,
+		task: Task,
+		files: string[],
+		signal?: AbortSignal,
+	): Promise<StagedArtifactRecord[]> {
+		const ctx = task.meta.a2aContext;
+		if (!ctx || !ctx.filesAllowed) {
+			throw new Error("file handoff is disabled for this A2A task (requires an owner-peer connection with file handoff enabled)");
+		}
+		if (!this.a2aHost) throw new Error("A2A artifact host is not configured");
+		const temps = await this.stageLiveFilesForTransfer(live, this.a2aHost.artifacts, files, signal);
+		const cleanupTemps = () => {
+			for (const t of temps) {
+				try {
+					fs.unlinkSync(t.tempPath);
+				} catch {}
+			}
+		};
+		const check = requiresLargeArtifactApproval(temps.map((t) => ({ bytes: t.bytes })));
+		if (check.exceedsHardCap) {
+			cleanupTemps();
+			throw new Error("file transfer exceeds maximum 2 GiB size limit");
+		}
+		if (check.needsApproval) {
+			const ok = await this.approveLargeArtifactTransfer({
+				direction: "send",
+				peerName: "remote peer",
+				agentId: agent.id,
+				session: task.session,
+				taskId: task.id,
+				files: temps.map((t) => ({ filename: t.filename, bytes: t.bytes })),
+				totalBytes: check.totalBytes,
+				reason: "large A2A file transfer",
+				signal,
+			});
+			if (!ok) {
+				cleanupTemps();
+				throw new Error("large file transfer declined by owner");
+			}
+		}
+		const records: StagedArtifactRecord[] = [];
+		try {
+			for (const t of temps) {
+				const rec = this.a2aHost.artifacts.stageFromTempFile(t.tempPath, {
+					name: t.filename,
+					bytes: t.bytes,
+					sha256: t.sha256,
+					head: t.head,
+					scope: { kind: "a2a", grantId: ctx.grantId, taskId: ctx.taskId },
+				});
+				records.push(rec);
+			}
+		} catch (err) {
+			cleanupTemps();
+			throw err;
+		}
+		this.a2aHost.attachFileArtifacts(ctx.taskId, records);
+		return records;
+	}
+
+	/** Stream files from an agent's workspace into a host shared room so participants can preview/download them and owner-peer agents receive inbox copies. */
+	async giveFilesToSharedRoom(
+		agent: AgentConfig,
+		live: Live,
+		task: Task,
+		room: { agent: string; session: string },
+		files: string[],
+		signal?: AbortSignal,
+	): Promise<ConversationArtifactMeta[]> {
+		if (!this.shares) throw new Error("shared room manager is not configured");
+		const temps = await this.stageLiveFilesForTransfer(live, this.shares.artifacts, files, signal);
+		const cleanupTemps = () => {
+			for (const t of temps) {
+				try {
+					fs.unlinkSync(t.tempPath);
+				} catch {}
+			}
+		};
+		const check = requiresLargeArtifactApproval(temps.map((t) => ({ bytes: t.bytes })));
+		if (check.exceedsHardCap) {
+			cleanupTemps();
+			throw new Error("file transfer exceeds maximum 2 GiB size limit");
+		}
+		if (check.needsApproval) {
+			const roomTitle = this.nameOf(room.agent, room.session) ?? room.session;
+			const ok = await this.approveLargeArtifactTransfer({
+				direction: "send",
+				peerName: `shared room "${roomTitle}"`,
+				agentId: agent.id,
+				session: task.session,
+				taskId: task.id,
+				files: temps.map((t) => ({ filename: t.filename, bytes: t.bytes })),
+				totalBytes: check.totalBytes,
+				reason: "large shared-room file transfer",
+				signal,
+			});
+			if (!ok) {
+				cleanupTemps();
+				throw new Error("large file transfer declined by owner");
+			}
+		}
+		let metas: ConversationArtifactMeta[];
+		try {
+			metas = this.shares.stageRoomArtifacts(
+				room.agent,
+				room.session,
+				temps.map((t) => ({
+					tmpPath: t.tempPath,
+					name: t.filename,
+					bytes: t.bytes,
+					sha256: t.sha256,
+					head: t.head,
+				})),
+				{ fromAgent: agent.id },
+			);
+		} catch (err) {
+			cleanupTemps();
+			throw err;
+		}
+		task.meta.artifacts = [...(task.meta.artifacts ?? []), ...metas];
+		this.tasks.update(task.id, { meta: task.meta });
+		return metas;
+	}
+
+	/** Record a completed room-agent reply (sandboxed host reply or guest-brought remote agent reply) into `(agent, session)`. */
 	postRoomAgentTurn(opts: {
 		agent: string;
 		session: string;
@@ -10047,12 +10327,14 @@ export class AgentManager {
 		responder: ChatParticipantMeta;
 		trust?: "owner" | "untrusted";
 		toolImages?: string[];
+		artifacts?: ConversationArtifactMeta[];
 	}): { taskId: number; ts: number } {
 		const agent = this.cfg.agents[opts.agent];
 		if (!agent) throw new PeerError("bad_request", `unknown agent "${opts.agent}"`);
 		const now = Date.now();
 		const trust = opts.trust ?? "untrusted";
 		const toolImages = opts.toolImages?.filter((id) => typeof id === "string" && this.hasToolImage(id)).slice(0, 4);
+		const artifacts = opts.artifacts?.length ? opts.artifacts : undefined;
 		const task = this.tasks.insert({
 			agent: agent.id,
 			session: opts.session,
@@ -10066,7 +10348,12 @@ export class AgentManager {
 			result: opts.answer,
 			hops: 0,
 			depth: 0,
-			meta: { trust, responder: opts.responder, ...(toolImages?.length ? { toolImages } : {}) },
+			meta: {
+				trust,
+				responder: opts.responder,
+				...(toolImages?.length ? { toolImages } : {}),
+				...(artifacts?.length ? { artifacts } : {}),
+			},
 		});
 		this.bus.publish(
 			`agent/${agent.id}/done`,
@@ -10079,6 +10366,7 @@ export class AgentManager {
 				text: opts.answer,
 				responder: opts.responder,
 				...(toolImages?.length ? { toolImages } : {}),
+				...(artifacts?.length ? { artifacts } : {}),
 				depth: 0,
 			},
 			{ source: "shares", persist: false, trust },
@@ -10275,8 +10563,9 @@ export class AgentManager {
 						try {
 							const res = await this.wait(child.id);
 							const toolImages = this.collectTaskToolImages(child.id, liveToolImgs);
+							const childArtifacts = this.tasks.get(child.id)?.meta?.artifacts;
 							const hasText = res.status === "done" && !silent(res.text) && Boolean(res.text.trim());
-							if (res.status === "done" && (hasText || toolImages.length > 0)) {
+							if (res.status === "done" && (hasText || toolImages.length > 0 || (childArtifacts?.length ?? 0) > 0)) {
 								const answer = hasText ? res.text : "";
 								this.postRoomAgentTurn({
 									agent,
@@ -10292,6 +10581,7 @@ export class AgentManager {
 									},
 									trust: "owner",
 									...(toolImages.length ? { toolImages } : {}),
+									...(childArtifacts?.length ? { artifacts: childArtifacts } : {}),
 								});
 								nextText = answer;
 							}
@@ -10345,12 +10635,13 @@ export class AgentManager {
 						ambient: false,
 						...(ownerPeer ? { async: true } : { signal: AbortSignal.timeout(90_000) }),
 					});
-					if (!res.silent && !silent(res.answer) && res.answer.trim()) {
+					if (!res.silent && ((!silent(res.answer) && res.answer.trim()) || (res.artifacts?.length ?? 0) > 0)) {
 						remoteHostName = res.hostName;
+						const answer = !silent(res.answer) ? res.answer : "";
 						this.postRoomAgentTurn({
 							agent,
 							session,
-							answer: res.answer,
+							answer,
 							responder: {
 								kind: "remote-agent",
 								name: target.id,
@@ -10362,8 +10653,9 @@ export class AgentManager {
 								sandboxed: !ownerPeer,
 							},
 							trust: ownerPeer ? "owner" : "untrusted",
+							...(res.artifacts?.length ? { artifacts: res.artifacts } : {}),
 						});
-						nextText = res.answer;
+						nextText = answer;
 					}
 				} catch (err) {
 					this.log.warn(`room agent hop -> ${target.id} (${target.ownerName}) failed: ${errText(err)}`);
@@ -10742,6 +11034,7 @@ export class AgentManager {
 							...(roomLevel ? { level: roomLevel } : {}),
 							priority: isDirect ? 10 : 5,
 							ambient: !isDirect,
+							canvasTarget: { agent: agentId, session: sessionKey(session) },
 							...(ctxImages.length ? { contextImages: ctxImages } : {}),
 							label: truncate(`Room ${roomTitle}: ${text}`, 80),
 						});
@@ -10758,8 +11051,9 @@ export class AgentManager {
 						try {
 							const res = await this.wait(child.id);
 							const toolImages = this.collectTaskToolImages(child.id, liveToolImgs);
+							const childArtifacts = this.tasks.get(child.id)?.meta?.artifacts;
 							const hasText = res.status === "done" && !silent(res.text) && Boolean(res.text.trim());
-							if (res.status === "done" && (hasText || toolImages.length > 0)) {
+							if (res.status === "done" && (hasText || toolImages.length > 0 || (childArtifacts?.length ?? 0) > 0)) {
 								const answer = hasText ? res.text : "";
 								this.postRoomAgentTurn({
 									agent: agentId,
@@ -10775,6 +11069,7 @@ export class AgentManager {
 									},
 									trust: "owner",
 									...(toolImages.length ? { toolImages } : {}),
+									...(childArtifacts?.length ? { artifacts: childArtifacts } : {}),
 								});
 								postedAnswer = answer;
 							}
@@ -10832,12 +11127,13 @@ export class AgentManager {
 							ambient: !isDirect,
 							...(ownerPeer ? { async: true } : { signal: AbortSignal.timeout(90_000) }),
 						});
-						if (!res.silent && !silent(res.answer) && res.answer.trim()) {
+						if (!res.silent && ((!silent(res.answer) && res.answer.trim()) || (res.artifacts?.length ?? 0) > 0)) {
 							remoteHostName = res.hostName;
+							const answer = !silent(res.answer) ? res.answer : "";
 							this.postRoomAgentTurn({
 								agent: agentId,
 								session,
-								answer: res.answer,
+								answer,
 								responder: {
 									kind: "remote-agent",
 									name: candidate.id,
@@ -10849,8 +11145,9 @@ export class AgentManager {
 									sandboxed: !ownerPeer,
 								},
 								trust: ownerPeer ? "owner" : "untrusted",
+								...(res.artifacts?.length ? { artifacts: res.artifacts } : {}),
 							});
-							postedAnswer = res.answer;
+							postedAnswer = answer;
 						}
 					} catch (err) {
 						if (isDirect) this.log.warn(`room guest agent ${candidate.id} failed: ${errText(err)}`);
@@ -11009,12 +11306,15 @@ export class AgentManager {
 				const finished = Date.now();
 				if (res.status === "done") {
 					const toolImages = this.collectTaskToolImages(child.id, liveToolImgs);
+					const childArtifacts = this.tasks.get(child.id)?.meta?.artifacts;
 					if (toolImages.length) record.meta.toolImages = toolImages;
+					if (childArtifacts?.length) record.meta.artifacts = childArtifacts;
+					const metaChanged = toolImages.length > 0 || (childArtifacts?.length ?? 0) > 0;
 					this.tasks.update(record.id, {
 						status: "done",
 						finished,
 						result: res.text,
-						...(toolImages.length ? { meta: record.meta } : {}),
+						...(metaChanged ? { meta: record.meta } : {}),
 					});
 					this.bus.publish(
 						`agent/${hostAgent.id}/done`,
@@ -11027,6 +11327,7 @@ export class AgentManager {
 							text: res.text,
 							responder,
 							...(toolImages.length ? { toolImages } : {}),
+							...(childArtifacts?.length ? { artifacts: childArtifacts } : {}),
 							depth: 0,
 						},
 						{ source: `agent:${hostAgent.id}`, persist: false, trust: "owner" },
@@ -11137,10 +11438,26 @@ export class AgentManager {
 			})
 			.then((res) => {
 				const finished = Date.now();
-				this.tasks.update(record.id, { status: "done", finished, result: res.answer });
+				if (res.artifacts?.length) record.meta.artifacts = res.artifacts;
+				this.tasks.update(record.id, {
+					status: "done",
+					finished,
+					result: res.answer,
+					...(res.artifacts?.length ? { meta: record.meta } : {}),
+				});
 				this.bus.publish(
 					`agent/${hostAgent.id}/done`,
-					{ task: record.id, agent: hostAgent.id, session, kind: "prompt", status: "done", text: res.answer, responder, depth: 0 },
+					{
+						task: record.id,
+						agent: hostAgent.id,
+						session,
+						kind: "prompt",
+						status: "done",
+						text: res.answer,
+						responder,
+						...(res.artifacts?.length ? { artifacts: res.artifacts } : {}),
+						depth: 0,
+					},
 					{ source: `agent:${hostAgent.id}`, persist: false, trust: "owner" },
 				);
 				this.settleWaiters({ id: record.id, agent: hostAgent.id, status: "done", text: res.answer });

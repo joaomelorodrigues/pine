@@ -152,6 +152,8 @@ export interface TaskMeta {
 	from?: { agent: string; session: string; label?: string };
 	/** Name of the remote peer when this task arrived via Pine-to-Pine `delegate`. */
 	peerFrom?: string;
+	/** Active WebRTC A2A v1.0 task context for `give_files` artifact emission. */
+	a2aContext?: { taskId: string; grantId: string; filesAllowed: boolean };
 	/** Isolated guest-agent turn started over a `Share agent` live reference (`~u`, zero tools, strict privacy wall). */
 	guestShare?: true;
 	/** Sender attribution for a guest room turn (`kind: "guest"` or `kind: "room"`). */

@@ -8125,6 +8125,20 @@ export class Store extends Model {
 	artifactsOf(tab: Tab): ConversationArtifactMeta[] {
 		const out: ConversationArtifactMeta[] = [];
 		const seen = new Set<string>();
+		if (tab.kind === "live-share" && tab.liveShareId) {
+			const turns = this.liveShareSnapshotOf(tab.liveShareId)?.turns ?? [];
+			for (let i = turns.length - 1; i >= 0; i--) {
+				const arts = turns[i]?.artifacts;
+				if (!arts?.length) continue;
+				for (let j = arts.length - 1; j >= 0; j--) {
+					const art = arts[j];
+					if (!art?.id || seen.has(art.id)) continue;
+					seen.add(art.id);
+					out.push(art);
+				}
+			}
+			return out;
+		}
 		for (let i = tab.items.length - 1; i >= 0; i--) {
 			const it = tab.items[i];
 			if (it.t !== "answer" || !it.artifacts?.length) continue;

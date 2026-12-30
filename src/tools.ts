@@ -1243,7 +1243,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			defineTool({
 				name: "give_files",
 				label: "Give files",
-				description: `Deliver files of yours as conversation artifacts or to the agent whose task you are doing: videos, pictures, documents, archives, or data. In a delegated task from another agent (delegate or ask_conversation), the other agent gets copies in its own workspace and is told where they are when your answer arrives. In a direct conversation with your owner, the files are published as previewable/downloadable artifacts on this turn and in the conversation's Artifacts panel (useful for reels, PDFs, archives, or remote/mobile access). Your own files stay as they are. At most ${HAND_FILES} files in one call; to send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`,
+				description: `Deliver files of yours as conversation artifacts, to a shared room / A2A task, or to the agent whose task you are doing: videos, pictures, documents, archives, or data. In a shared room or A2A task, remote participants can preview/download them and owner-peer agents receive copies in inbox/ (up to 256 MiB/file automatically and up to 2 GiB with owner approval). In a delegated task from another local agent (delegate or ask_conversation), the other agent gets copies in its own workspace and is told where they are when your answer arrives. In a direct conversation with your owner, the files are published as previewable/downloadable artifacts on this turn and in the conversation's Artifacts panel. Your own files stay as they are. At most ${HAND_FILES} files in one call; to send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`,
 				parameters: Type.Object({ files: Type.Array(Type.String(), { description: "The files, as paths, each one by itself (not a folder)" }) }),
 				execute: async (_id, p, signal) => {
 					const r = run();
@@ -1253,6 +1253,19 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						const files = await readHandFiles(p.files, signal);
 						manager.collectPeerFiles(r.task.id, files);
 						return ok(`Given to peer ${peer.name}: ${files.length} file${files.length === 1 ? "" : "s"} (${files.map((f) => path.basename(f.from)).join(", ")}). They will be sent back with your answer.`);
+					}
+					if (r.task.meta.a2aContext) {
+						const staged = await manager.giveFilesToA2ATask(agent, live, r.task, p.files, signal);
+						return ok(
+							`Attached ${staged.length} file artifact${staged.length === 1 ? "" : "s"} to the A2A task (${staged.map((f) => `${f.name}, ${(f.bytes / (1024 * 1024)).toFixed(f.bytes >= 1024 * 1024 ? 1 : 2)} MiB`).join("; ")}). Mention each file by name in your answer.`,
+						);
+					}
+					const sharedRoom = manager.sharedRoomForTask(agent.id, r.task);
+					if (sharedRoom) {
+						const metas = await manager.giveFilesToSharedRoom(agent, live, r.task, sharedRoom, p.files, signal);
+						return ok(
+							`Shared ${metas.length} file${metas.length === 1 ? "" : "s"} in this room (${metas.map((f) => `${f.name}, ${(f.bytes / (1024 * 1024)).toFixed(f.bytes >= 1024 * 1024 ? 1 : 2)} MiB`).join("; ")}). Participants can preview/download them and owner-peer agents receive copies in inbox/. Mention each file by name in your answer.`,
+						);
 					}
 					const asker = r.task.kind === "delegate" || r.task.kind === "thread" ? (r.task.meta.chain ?? []).at(-1) : undefined;
 					const to = asker && asker !== agent.id ? cfg.agents[asker] : undefined;

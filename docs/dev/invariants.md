@@ -875,8 +875,13 @@ after outside content the task that asks for files is put to the owner like ever
 Do not give an agent a path into another agent's folders instead, do not open a workspace to
 another agent, and do not add a second road for files. Every word an agent is told about
 another agent's files says how files do cross (`BETWEEN_AGENTS` in `src/security.ts`): keep
-that, the tool descriptions and the manual true to each other. `test/handover.test.ts` fails
-without each of these.
+that, the tool descriptions and the manual true to each other. For conversation artifacts, P2P A2A
+tasks, and shared rooms, `give_files` streams disk-to-disk through the giver's sandbox
+(`sandboxStreamOut`) into the scoped, SHA-256-verified, LRU-bounded staging store
+(`src/artifacts.ts`, `src/a2a-artifacts.ts`) and materializes into a receiving owner-peer agent's
+workspace strictly through `placeStagedFiles` (same restricted sandbox, `copyNames`, and `inbox/`
+symlink check). `test/handover.test.ts`, `test/artifacts-security.test.ts`, and
+`test/a2a-artifacts-security.test.ts` fail without each of these.
 
 ## Rule 16: A conversation goes from one agent to another only by the owner's hand, as a copy and a removal
 
@@ -1027,5 +1032,11 @@ cannot register `give_files` unless `peer.files` is `true`; file transfers alway
 sandboxed `handover.ts` (`inbox/from-.../` with instruction filenames renamed, Rule 15). Outgoing
 `delegate("<agent>@<peer>")` never lets local `delegates: ["*"]` reach remote peers for non-main
 agents, classifies as `send` for `untrusted` peers (`tell` for `owner`), and marks the caller with
-outside content when an `untrusted` peer answers. `test/peers-security.test.ts` fails without each
-of these.
+outside content when an `untrusted` peer answers. In shared rooms, `a2a.artifact_read` scopes
+every chunk read strictly to the caller's grant or conversation, cuts off immediately on grant
+revocation, strips host `localPath` before projection, serves active MIME types (`text/html`,
+`image/svg+xml`, JS) strictly as `Content-Disposition: attachment` + `application/octet-stream` +
+`nosniff`, prompts owner approval above 256 MiB/file (512 MiB/batch) up to the 2 GiB hard cap,
+and never accepts reverse file pushes or auto-materializes into `inbox/` unless both sides verify
+`trust: "owner"` and `peer.files: true`. `test/peers-security.test.ts` and
+`test/a2a-artifacts-security.test.ts` fail without each of these.

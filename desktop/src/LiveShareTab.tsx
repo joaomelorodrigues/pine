@@ -20,6 +20,7 @@ import { Message, MessageContent, MessageFooter, MessageHeader } from "@/compone
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
+import { TurnArtifactsList } from "./ArtifactsView.tsx";
 import { type A2AAgentCard, api, media } from "./api.ts";
 import type { GuestShareEntry, GuestShareTurn } from "./bridge.ts";
 import { formatJoinNotice } from "./event-format.ts";
@@ -597,10 +598,11 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 							const textEntries = turn.entries.filter((e) => e.kind === "text" && e.text).map((e) => e.text!).join("");
 							const answerText = turn.answer || textEntries;
 							const answerImages = turn.answerImages ?? [];
+							const turnArtifacts = turn.artifacts ?? [];
 							const hasToolEntries = turn.entries.some((e) => e.kind === "tool");
 							const segments = s.toolCalls === "compact" ? [] : segmentLiveTurn(turn);
 							const lastTextIndex = segments.reduce((last, seg, idx) => (seg.kind === "text" ? idx : last), -1);
-							const showThinking = turn.status === "running" && !turn.silentStart && !answerText && !hasToolEntries && answerImages.length === 0;
+							const showThinking = turn.status === "running" && !turn.silentStart && !answerText && !hasToolEntries && answerImages.length === 0 && turnArtifacts.length === 0;
 
 							const speakerProfile = profileForSpeaker(turn);
 							return (
@@ -634,7 +636,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 										</Message>
 									) : null}
 
-									{hasToolEntries || answerImages.length > 0 || answerText || showThinking || turn.status === "failed" ? (
+									{hasToolEntries || answerImages.length > 0 || turnArtifacts.length > 0 || answerText || showThinking || turn.status === "failed" ? (
 										<Message align="start">
 											<MessageContent>
 												<MessageHeader className="mb-1 flex items-center gap-2">
@@ -724,6 +726,13 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 															) : null}
 														</>
 													)}
+													{turnArtifacts.length > 0 ? (
+														<TurnArtifactsList
+															artifacts={turnArtifacts}
+															resolveUrl={(id, inline) => media.remoteShareArtifact(share.id, id, inline)}
+															onOpenPanel={() => store.openArtifacts()}
+														/>
+													) : null}
 												</div>
 											</MessageContent>
 										</Message>

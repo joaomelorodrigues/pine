@@ -186,8 +186,8 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const approvals = new Approvals(bus, log.child("approvals"), cfg.security.approvalTimeoutMs);
 	const awake = new AwakeClock();
 	startup.defer(() => awake.stop());
-	const peers = new PeerManager({ cfg, bus, log: log.child("peers") });
 	const artifacts = new ArtifactStore({ dir: path.join(cfg.dataDir, "artifacts") });
+	const peers = new PeerManager({ cfg, bus, log: log.child("peers"), artifacts });
 	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents"), awake });
 	agents.artifacts = artifacts;
 	const push = new PushService({ cfg, bus, approvals, agents, log: log.child("push") });
@@ -232,12 +232,15 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		peerId: peers.identity.peerId,
 		redact: (text) => redactor.text(text),
 		log: log.child("a2a"),
+		artifacts,
 	});
+	agents.a2aHost = a2aHost;
 	startup.defer(() => a2aHost.stop());
 	const shares = new ShareManager({
 		dataDir: cfg.dataDir,
 		bus,
 		log: log.child("shares"),
+		artifacts,
 		provider: {
 			hasAgent: (agentId) => Boolean(cfg.agents[agentId]),
 			agentMeta: (agentId) => {
@@ -352,6 +355,17 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			designSnapshot: (agentId, session) => agents.sharedDesignSnapshot(agentId, session),
 			a2a: a2aHost,
 			peerTrust: (peerId, agentId) => peers.ownerPeerTrust(peerId, agentId),
+			approveLargeArtifact: (o) =>
+				agents.approveLargeArtifactTransfer({
+					direction: "receive",
+					peerName: `${o.remoteAgent}@${o.peerName}`,
+					agentId: o.agent,
+					session: o.session,
+					files: o.files.map((f) => ({ filename: f.name, bytes: f.bytes })),
+					totalBytes: o.totalBytes,
+					reason: "large incoming room file transfer",
+					signal: o.signal,
+				}),
 			sessionLevel: (agentId, session) => {
 				const a = cfg.agents[agentId];
 				return a ? agents.sessionLevel(a, session) : undefined;
@@ -397,6 +411,8 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			onLeft: (shareId) => void agents.cleanupRemoteShareSessions(shareId),
 			a2a: a2aHost,
 			peerTrust: (peerId, agentId) => peers.ownerPeerTrust(peerId, agentId),
+			approveLargeArtifact: (o) => agents.approveLargeArtifactTransfer(o),
+			materializeArtifactsForAgent: (o) => agents.materializeArtifactsForAgent(o),
 		},
 	});
 	startup.defer(() => remoteShares.stop());
@@ -441,8 +457,9 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		if (prunedShares.expiredInvites || prunedShares.orphanGrants) {
 			log.info(`pruned ${prunedShares.expiredInvites} expired share link(s) and ${prunedShares.orphanGrants} orphaned share grant(s)`);
 		}
-		const prunedArtifacts = artifacts.prune({ maxAgeMs: cfg.cleanup.receivedDays * 86_400_000 });
-		if (prunedArtifacts) log.info(`pruned ${prunedArtifacts} expired conversation artifact(s)`);
+		const artifactWindow = Math.max(1, cfg.cleanup.receivedDays) * 86_400_000;
+		const prunedArtifacts = artifacts.prune({ maxAgeMs: artifactWindow }) + remoteShares.artifacts.prune({ maxAgeMs: artifactWindow });
+		if (prunedArtifacts) log.info(`pruned ${prunedArtifacts} expired conversation/room artifact(s)`);
 		const compacted = compact(db);
 		if (compacted) log.info("the database was compacted");
 		const said = [

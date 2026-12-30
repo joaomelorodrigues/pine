@@ -13,6 +13,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
+import { DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE, extractA2AFileParts, pullArtifactFromChannel } from "./a2a-artifacts.ts";
+import {
+	ARTIFACT_ID_RE,
+	ArtifactStore,
+	type ConversationArtifactMeta,
+	requiresLargeArtifactApproval,
+	sanitizeArtifactMetaList,
+	type StagedArtifactRecord,
+} from "./artifacts.ts";
 import {
 	type A2AAgentCard,
 	type A2ABundleResponse,
@@ -170,7 +179,23 @@ export interface RemoteShareProvider {
 	/** Optional opt-in A2A v1.0 over WebRTC PeerChannel handler for guest-brought room agents. */
 	a2a?: ShareA2AProvider;
 	/** Verify whether the Ed25519-authenticated host `peerId` is a locally paired `trust: "owner"`, `approval: "auto"` peer allowed to invoke `agentId`. */
-	peerTrust?(peerId: string, agentId?: string): { owner: boolean; peerName?: string };
+	peerTrust?(peerId: string, agentId?: string): { owner: boolean; peerName?: string; files?: boolean };
+	/** Prompt the owner for approval when a file transfer exceeds the auto threshold (256 MiB/file or 512 MiB/batch). */
+	approveLargeArtifact?(opts: {
+		direction: "send" | "receive";
+		peerName: string;
+		agentId?: string;
+		files: { filename: string; bytes: number }[];
+		totalBytes: number;
+		reason: string;
+	}): Promise<boolean>;
+	/** Materialize verified staged room artifacts into a local agent's workspace (`inbox/from-.../`). */
+	materializeArtifactsForAgent?(opts: {
+		agentId: string;
+		fromLabel: string;
+		files: { name: string; path: string }[];
+		signal?: AbortSignal;
+	}): Promise<{ dir: string; files: string[] }>;
 }
 
 interface RemoteShareStoreFile {
@@ -213,9 +238,13 @@ export class RemoteShareManager {
 	private live = new Map<string, PeerChannel>();
 	private connecting = new Map<string, Promise<PeerChannel>>();
 	private a2aCardCache = new Map<string, { cards: A2AAgentCard[]; refreshedAt: number }>();
+	private a2aArtifactRefs = new Map<string, Map<string, ConversationArtifactMeta>>();
 	private mediaCache = new Map<string, { mime: string; bytes: Buffer }>();
 	private mediaCacheBytes = 0;
 	private mediaInFlight = new Map<string, Promise<{ mime: string; bytes: Buffer }>>();
+	readonly artifacts: ArtifactStore;
+	private artifactInFlight = new Map<string, Promise<StagedArtifactRecord>>();
+	private materializedArtifacts = new Set<string>();
 	private activeBoardRuns = new Map<string, Set<string>>();
 	private guestDisplayName: string;
 
@@ -227,6 +256,7 @@ export class RemoteShareManager {
 		now?: () => number;
 		dial?: RemoteShareDialer;
 		provider?: RemoteShareProvider;
+		artifacts?: ArtifactStore;
 	}) {
 		this.dir = path.join(opts.dataDir, "shares");
 		this.file = path.join(this.dir, "remote.json");
@@ -237,6 +267,7 @@ export class RemoteShareManager {
 		this.dial = opts.dial ?? ((service, peerId, label) => dialWebRtcPeer(service, peerId, label));
 		this.provider = opts.provider;
 		this.rateLimiter = new RateLimiter(this.now);
+		this.artifacts = opts.artifacts ?? new ArtifactStore({ dir: path.join(this.dir, "remote-artifacts"), now: this.now });
 		this.guestDisplayName = defaultGuestName();
 		this.load();
 	}
@@ -418,7 +449,7 @@ export class RemoteShareManager {
 				hostPeerId: parsed.peerId,
 				hostPublicKey: auth.publicKey,
 				hostName: cleanDeviceName(info?.hostName ?? snapshot.hostName),
-				remoteAgent: info?.agent.id ?? snapshot.agent.id,
+				remoteAgent: info?.agent?.id ?? snapshot.agent.id,
 				remoteSession: info?.session ?? snapshot.session,
 				title: info?.title || snapshot.title || snapshot.agent.id,
 				agentMeta: info?.agent ?? snapshot.agent,
@@ -561,6 +592,14 @@ export class RemoteShareManager {
 		return Boolean(this.provider?.peerTrust?.(rec.hostPeerId, agentId)?.owner);
 	}
 
+	/** Whether this remote owner-peer room allows automatic workspace file transfers (`trust: "owner"` + `peer.files: true`). */
+	isOwnerPeerFilesAllowed(shareId: string, agentId?: string): boolean {
+		const rec = this.shares.get(shareId);
+		if (!rec || rec.revoked || rec.role !== "chat" || rec.ownerRoom !== true) return false;
+		const trust = this.provider?.peerTrust?.(rec.hostPeerId, agentId);
+		return Boolean(trust?.owner && trust?.files);
+	}
+
 	private createChannel(idRef: string | { id: string }, stream: Duplex, reader: import("./peer-protocol.ts").FrameReader): PeerChannel {
 		const idOf = () => (typeof idRef === "string" ? idRef : idRef.id);
 		const channelId = crypto.randomUUID();
@@ -620,6 +659,22 @@ export class RemoteShareManager {
 					if (!this.provider?.a2a) throw new PeerError("internal", "a2a is not configured");
 					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
 					return this.provider.a2a.cancel(grantKey, p);
+				}
+
+				if (method === "a2a.artifact_read") {
+					if (!rec || rec.revoked || rec.role !== "chat") {
+						throw new PeerError("forbidden", "this shared room does not allow artifact reads");
+					}
+					if (!this.isOwnerPeerFilesAllowed(id)) {
+						throw new PeerError("forbidden", "artifact transfer requires an owner-peer room with file handoff enabled");
+					}
+					if (!this.provider?.a2a?.readArtifactChunk) throw new PeerError("internal", "a2a artifact read is not configured");
+					const rate = this.rateLimiter.consume(`guest-artifact-read:${id}`, DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE);
+					if (!rate.ok) {
+						throw new PeerError("rate_limited", "artifact read rate limit exceeded; try again later");
+					}
+					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+					return this.provider.a2a.readArtifactChunk(grantKey, p);
 				}
 
 				if (method === "a2a.send") {
@@ -685,9 +740,71 @@ export class RemoteShareManager {
 							? await this.fetchRoomImages(channel, rawMediaRefs)
 							: [];
 					const ownerTrusted = this.isOwnerPeerHost(id, agentId);
-					const effectiveInstruction = ownerTrusted
-						? `${roomInstruction ? `${roomInstruction}\n` : ""}Owner-peer room boards: this room shares 0..N synchronized local boards hosted by ${rec.hostName} (unnamed default @board plus named @board:<name> boards; @board:<name>#<id> or @board#<id> refers to an item). Use boards, board_read, board_post (scope: "local" for new named room boards), board_claim, board_progress, board_done, board_answer, or board_remove.`
-						: roomInstruction;
+					const filesAllowed = this.isOwnerPeerFilesAllowed(id, agentId);
+					let handedNote: string | undefined;
+					if (filesAllowed && this.provider.materializeArtifactsForAgent) {
+						const incomingRefs = sanitizeArtifactMetaList(extObj?.artifactRefs).filter(
+							(a) => !this.materializedArtifacts.has(`${id}\0${agentId}\0${a.id}`),
+						);
+						if (incomingRefs.length > 0) {
+							const check = requiresLargeArtifactApproval(incomingRefs.map((a) => ({ bytes: a.bytes })));
+							let approved = !check.exceedsHardCap;
+							if (approved && check.needsApproval) {
+								approved = Boolean(
+									await this.provider.approveLargeArtifact?.({
+										direction: "receive",
+										peerName: rec.hostName,
+										agentId,
+										files: incomingRefs.map((a) => ({ filename: a.name, bytes: a.bytes })),
+										totalBytes: check.totalBytes,
+										reason: "large room file transfer",
+									}),
+								);
+							}
+							if (approved) {
+								const stagedFiles: { artifactId: string; name: string; path: string }[] = [];
+								for (const ref of incomingRefs) {
+									try {
+										const pulled = await this.pullArtifactFromHostChannel(id, channel, ref, signal);
+										stagedFiles.push({ artifactId: ref.id, name: ref.name, path: this.artifacts.blobPath(pulled.id) });
+									} catch (err) {
+										this.log?.warn("remote-share.artifact-pull", { shareId: id, artifactId: ref.id, error: errText(err) });
+									}
+								}
+								if (stagedFiles.length > 0) {
+									try {
+										const placed = await this.provider.materializeArtifactsForAgent({
+											agentId,
+											fromLabel: `${rec.remoteAgent}-${rec.hostName}`,
+											files: stagedFiles.map((f) => ({ name: f.name, path: f.path })),
+											signal,
+										});
+										for (const f of stagedFiles) {
+											this.materializedArtifacts.add(`${id}\0${agentId}\0${f.artifactId}`);
+										}
+										if (placed.files.length > 0) {
+											handedNote = `[Files from ${rec.hostName} saved to ${placed.dir}/: ${placed.files.join(", ")}]`;
+										}
+									} catch (err) {
+										this.log?.warn("remote-share.artifact-materialize", { shareId: id, agentId, error: errText(err) });
+									}
+								}
+							}
+						}
+					}
+					const ownerInstructions: string[] = [];
+					if (roomInstruction) ownerInstructions.push(roomInstruction);
+					if (ownerTrusted) {
+						ownerInstructions.push(
+							`Owner-peer room boards: this room shares 0..N synchronized local boards hosted by ${rec.hostName} (unnamed default @board plus named @board:<name> boards; @board:<name>#<id> or @board#<id> refers to an item). Use boards, board_read, board_post (scope: "local" for new named room boards), board_claim, board_progress, board_done, board_answer, or board_remove.`,
+						);
+					}
+					if (filesAllowed) {
+						ownerInstructions.push(
+							`Owner-peer room files: use give_files with paths in your workspace to hand files (including large videos/archives) directly back to this shared room.`,
+						);
+					}
+					const effectiveInstruction = ownerInstructions.length ? ownerInstructions.join("\n") : undefined;
 					let markedWorking = false;
 					const setWorking = (active: boolean) => {
 						if (active) {
@@ -708,7 +825,8 @@ export class RemoteShareManager {
 							params: p,
 							trust: ownerTrusted ? "owner" : "untrusted",
 							keepAliveOnChannelClose: ownerTrusted && parsed.returnImmediately,
-							...(extObj || ownerTrusted
+							filesAllowed,
+							...(extObj || ownerTrusted || handedNote
 								? {
 										room: {
 											guestName: from,
@@ -716,6 +834,7 @@ export class RemoteShareManager {
 											...(effectiveInstruction ? { roomInstruction: effectiveInstruction } : {}),
 											...(images.length ? { images } : {}),
 											...(ownerTrusted ? { remoteShareId: id } : {}),
+											...(handedNote ? { handedNote } : {}),
 										},
 									}
 								: {}),
@@ -813,6 +932,9 @@ export class RemoteShareManager {
 					try {
 						this.provider?.a2a?.cancelGrant(`remote-share:${id}`);
 					} catch {}
+					this.artifacts.revokeRemoteShare(id);
+					this.clearMaterializedArtifacts(id);
+					this.a2aArtifactRefs.delete(id);
 					this.save();
 					this.bus?.publish("pine/remote-share-event", { id, kind: "revoked" }, { source: "shares", persist: false });
 					this.emitChanged(id);
@@ -1602,6 +1724,127 @@ export class RemoteShareManager {
 		}
 	}
 
+	private clearMaterializedArtifacts(shareId: string): void {
+		const prefix = `${shareId}\0`;
+		for (const key of [...this.materializedArtifacts]) {
+			if (key.startsWith(prefix)) this.materializedArtifacts.delete(key);
+		}
+	}
+
+	private rememberA2ATaskArtifacts(shareId: string, task: A2ATask | undefined): void {
+		if (!task?.artifacts?.length) return;
+		const parts = extractA2AFileParts(task);
+		if (!parts.length) return;
+		let map = this.a2aArtifactRefs.get(shareId);
+		if (!map) {
+			map = new Map();
+			this.a2aArtifactRefs.set(shareId, map);
+		}
+		for (const p of parts) {
+			if (!p.artifactId || !ARTIFACT_ID_RE.test(p.artifactId)) continue;
+			map.set(p.artifactId, {
+				id: p.artifactId,
+				name: p.name,
+				mediaType: p.mediaType,
+				bytes: p.bytes,
+				sha256: p.sha256,
+			});
+		}
+	}
+
+	private findArtifactMetaInSnapshot(rec: RemoteShareRecord, artifactId: string): ConversationArtifactMeta | undefined {
+		const turns = rec.lastSnapshot?.turns ?? [];
+		for (let i = turns.length - 1; i >= 0; i--) {
+			const list = turns[i]?.artifacts;
+			if (!list?.length) continue;
+			for (const item of list) {
+				if (item.id === artifactId) return item;
+			}
+		}
+		return this.a2aArtifactRefs.get(rec.id)?.get(artifactId);
+	}
+
+	private async pullArtifactFromHostChannel(
+		shareId: string,
+		channel: PeerChannel,
+		meta: ConversationArtifactMeta,
+		signal?: AbortSignal,
+	): Promise<StagedArtifactRecord> {
+		const existing = this.artifacts.get(meta.id);
+		if (
+			existing &&
+			existing.scope.kind === "remote-cache" &&
+			existing.scope.shareId === shareId &&
+			existing.sha256 === meta.sha256 &&
+			fs.existsSync(this.artifacts.blobPath(existing.id))
+		) {
+			return existing;
+		}
+		const key = `${shareId}\0${meta.id}`;
+		const inflight = this.artifactInFlight.get(key);
+		if (inflight) return inflight;
+		const run = pullArtifactFromChannel(
+			this.artifacts,
+			channel,
+			{
+				artifactId: meta.id,
+				name: meta.name,
+				mediaType: meta.mediaType,
+				bytes: meta.bytes,
+				sha256: meta.sha256,
+			},
+			{
+				scope: { kind: "remote-cache", shareId },
+				preserveId: !existing,
+				signal,
+			},
+		);
+		this.artifactInFlight.set(key, run);
+		try {
+			return await run;
+		} finally {
+			if (this.artifactInFlight.get(key) === run) this.artifactInFlight.delete(key);
+		}
+	}
+
+	/** Fetch a room artifact on demand from a connected `"viewer"` or `"chat"` remote share (disk-cached + SHA-256 verified). */
+	async fetchArtifact(id: string, artifactId: string, signal?: AbortSignal): Promise<StagedArtifactRecord> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		if (rec.revoked) throw new PeerError("forbidden", "share_revoked");
+		if (!ARTIFACT_ID_RE.test(artifactId)) throw new PeerError("bad_request", "invalid artifactId");
+		const meta = this.findArtifactMetaInSnapshot(rec, artifactId);
+		if (!meta) throw new PeerError("bad_request", "artifact not found in room");
+		const existing = this.artifacts.get(artifactId);
+		if (
+			existing &&
+			existing.scope.kind === "remote-cache" &&
+			existing.scope.shareId === id &&
+			existing.sha256 === meta.sha256 &&
+			fs.existsSync(this.artifacts.blobPath(existing.id))
+		) {
+			return existing;
+		}
+		const check = requiresLargeArtifactApproval([{ bytes: meta.bytes }]);
+		if (check.exceedsHardCap) {
+			throw new PeerError("bad_request", "artifact exceeds 2 GiB hard size limit");
+		}
+		if (check.needsApproval) {
+			const ok = Boolean(
+				await this.provider?.approveLargeArtifact?.({
+					direction: "receive",
+					peerName: rec.hostName,
+					files: [{ filename: meta.name, bytes: meta.bytes }],
+					totalBytes: check.totalBytes,
+					reason: "large room file download",
+				}),
+			);
+			if (!ok) throw new PeerError("forbidden", "large artifact download declined by owner");
+		}
+		const channel = await this.ensureChannel(rec);
+		return await this.pullArtifactFromHostChannel(id, channel, meta, signal);
+	}
+
 	/** Return cached A2A v1.0 AgentCards last fetched for a shared room, if any. */
 	cachedA2ACards(id: string): { cards: A2AAgentCard[]; refreshedAt: number } | undefined {
 		const hit = this.a2aCardCache.get(id);
@@ -1644,6 +1887,7 @@ export class RemoteShareManager {
 		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
 		const channel = await this.ensureChannel(rec);
 		const res = await channel.call<A2ASendResponse>("a2a.send", req, signal);
+		this.rememberA2ATaskArtifacts(id, res?.task);
 		rec.lastSeenAt = this.now();
 		this.save();
 		return res;
@@ -1661,6 +1905,7 @@ export class RemoteShareManager {
 			{ id: taskId, ...(historyLength !== undefined ? { historyLength } : {}) },
 			signal,
 		);
+		this.rememberA2ATaskArtifacts(id, res);
 		rec.lastSeenAt = this.now();
 		this.save();
 		return res;
@@ -1695,7 +1940,9 @@ export class RemoteShareManager {
 		this.a2aCardCache.delete(id);
 		this.activeBoardRuns.delete(id);
 		this.clearMediaCache(id);
-		this.a2aCardCache.delete(id);
+		this.clearMaterializedArtifacts(id);
+		this.a2aArtifactRefs.delete(id);
+		this.artifacts.revokeRemoteShare(id);
 		const ch = this.live.get(id);
 		if (ch) {
 			this.live.delete(id);

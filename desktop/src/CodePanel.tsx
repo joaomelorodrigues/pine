@@ -1101,7 +1101,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 	const browserAudio = !isPeer && !isLiveShare ? store.browserAudioOf(tab.agent, tab.session) : undefined;
 	const rawView = store.codeView;
 	const view: CodeView = isLiveShare
-		? rawView === "canvas" || rawView === "design" || (rawView === "board" && canLiveShareBoard)
+		? rawView === "canvas" || rawView === "design" || rawView === "artifacts" || (rawView === "board" && canLiveShareBoard)
 			? rawView
 			: "participants"
 		: isPeer && (rawView === "design" || rawView === "canvas" || rawView === "running" || rawView === "board" || rawView === "artifacts")
@@ -1109,7 +1109,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 			: rawView;
 	const liveShareSnap = isLiveShare && tab.liveShareId ? store.liveShareSnapshotOf(tab.liveShareId) : undefined;
 	const canvasCount = isLiveShare ? (liveShareSnap?.canvas?.items.length ?? 0) : tab.canvas.items.length;
-	const artifacts = isLiveShare || isPeer ? [] : store.artifactsOf(tab);
+	const artifacts = isPeer ? [] : store.artifactsOf(tab);
 	const artifactsCount = artifacts.length;
 	const setView = (v: CodeView) => store.setCodeView(v);
 	const range = isLiveShare ? undefined : changesRange(view, tab);
@@ -1156,6 +1156,12 @@ export function CodePanel({ tab }: { tab: Tab }) {
 										Participants
 										{participantsCount ? <Badge variant="secondary">{participantsCount}</Badge> : null}
 									</TabsTrigger>
+									{artifactsCount > 0 || view === "artifacts" ? (
+										<TabsTrigger value="artifacts" data-view="artifacts" data-count={artifactsCount || undefined}>
+											Artifacts
+											{artifactsCount ? <Badge variant="secondary">{artifactsCount}</Badge> : null}
+										</TabsTrigger>
+									) : null}
 									<TabsTrigger value="canvas" data-view="canvas" data-count={canvasCount || undefined}>
 										Canvas
 										{canvasCount ? <Badge variant="secondary">{canvasCount}</Badge> : null}
@@ -1270,7 +1276,12 @@ export function CodePanel({ tab }: { tab: Tab }) {
 			) : view === "files" ? (
 				<Files key={treeKey(tab)} tab={tab} file={openFile} setFile={setFile} />
 			) : view === "artifacts" ? (
-				<ArtifactsPanel artifacts={artifacts} resolveUrl={(id, inline) => media.artifact(id, inline)} />
+				<ArtifactsPanel
+					artifacts={artifacts}
+					resolveUrl={(id, inline) =>
+						isLiveShare && tab.liveShareId ? media.remoteShareArtifact(tab.liveShareId, id, inline) : media.artifact(id, inline)
+					}
+				/>
 			) : view === "board" ? (
 				<BoardTab tab={tab} />
 			) : view === "browser" ? (

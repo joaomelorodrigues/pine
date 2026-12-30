@@ -33,6 +33,15 @@ before(async () => {
 			if (req.url === "/artifacts/art_svg_12345?inline=1") {
 				return void res.writeHead(200, { "content-type": "image/svg+xml" }).end("<svg/>");
 			}
+			if (req.url === "/shares/remote/sh1/artifacts/art_bin_12345") {
+				return void res.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": 'attachment; filename="bundle.gz"' }).end("GZ");
+			}
+			if (req.url === "/shares/remote/sh1/artifacts/art_png_12345?inline=1") {
+				return void res.writeHead(200, { "content-type": "image/png", "content-disposition": 'inline; filename="hero.png"' }).end("PNG");
+			}
+			if (req.url === "/peers/mbp2/artifacts/art_peer_12345") {
+				return void res.writeHead(200, { "content-type": "application/gzip", "content-disposition": 'attachment; filename="reel.gz"' }).end("GZP");
+			}
 			if (req.url === "/agents/main/image?path=clip.mp4&session=s1") {
 				const clip = Buffer.from("0123456789");
 				const range = req.headers.range;
@@ -248,4 +257,23 @@ test("mediaFromDaemon serves conversation artifact previews & safe attachments w
 	// Active HTML/SVG MIME is rejected with 415 even on artifact routes.
 	assert.equal((await mediaFromDaemon(daemon, "GET", "/artifacts/art_html_12345", "")).status, 415);
 	assert.equal((await mediaFromDaemon(daemon, "GET", "/artifacts/art_svg_12345", "?inline=1")).status, 415);
+
+	// Remote shared-room artifact route follows the same safe preview & attachment rules.
+	assert.ok(MEDIA.some((m) => m.test("/shares/remote/sh1/artifacts/art_bin_12345")));
+	const remotePng = await mediaFromDaemon(daemon, "GET", "/shares/remote/sh1/artifacts/art_png_12345", "?inline=1");
+	assert.equal(remotePng.status, 200);
+	assert.equal(remotePng.headers.get("content-type"), "image/png");
+	const remoteBin = await mediaFromDaemon(daemon, "GET", "/shares/remote/sh1/artifacts/art_bin_12345", "");
+	assert.equal(remoteBin.status, 200);
+	assert.match(remoteBin.headers.get("content-disposition") ?? "", /^attachment;/);
+	assert.equal(remoteBin.headers.get("x-content-type-options"), "nosniff");
+	assert.equal(await remoteBin.text(), "GZ");
+
+	// Peer A2A artifact route follows the same safe attachment rules.
+	assert.ok(MEDIA.some((m) => m.test("/peers/mbp2/artifacts/art_peer_12345")));
+	const peerBin = await mediaFromDaemon(daemon, "GET", "/peers/mbp2/artifacts/art_peer_12345", "");
+	assert.equal(peerBin.status, 200);
+	assert.match(peerBin.headers.get("content-disposition") ?? "", /^attachment;/);
+	assert.equal(peerBin.headers.get("x-content-type-options"), "nosniff");
+	assert.equal(await peerBin.text(), "GZP");
 });

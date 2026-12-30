@@ -3,6 +3,15 @@
 // Transports standard A2A v1.0 AgentCard, SendMessage, GetTask, CancelTask, and push
 // status/artifact notifications strictly inside existing authenticated PeerChannel rooms.
 import crypto from "node:crypto";
+import path from "node:path";
+import {
+	type A2AArtifactReadResponse,
+	buildA2AFileArtifact,
+	buildA2AFilePart,
+	readArtifactChunk,
+	readArtifactInlineBytes,
+} from "./a2a-artifacts.ts";
+import { ArtifactStore, type StagedArtifactRecord } from "./artifacts.ts";
 import { exportAgentBundleZipEntries } from "./agent-bundle.ts";
 import type { AgentManager } from "./agents.ts";
 import { type AgentConfig, type Level, type PineConfig, purposeOf } from "./config.ts";
@@ -191,6 +200,8 @@ export interface A2ARoomExecutionContext {
 	images?: ImageRef[];
 	/** Daemon-only remote share id on the guest side when executing inside a locally-verified owner-peer room. */
 	remoteShareId?: string;
+	/** Daemon-generated `[Files from ...]` note for artifacts materialized into the receiver's inbox (Rule 15). */
+	handedNote?: string;
 }
 
 /** Return true when an A2A v1.0 AgentCard advertises unified shared-room chat over `a2a.send`. */
@@ -259,6 +270,8 @@ export interface ShareA2AProvider {
 		level?: Level;
 		/** Allow owner-trusted async (`returnImmediately`) tasks to outlive transient channel drops (still cancelled on revoke/cancel). */
 		keepAliveOnChannelClose?: boolean;
+		/** Whether `give_files` is allowed to emit A2A file artifacts on this task (requires daemon-verified owner trust + `peer.files`). */
+		filesAllowed?: boolean;
 		onStatus: (ev: A2ATaskStatusUpdateEvent) => void;
 		onArtifact: (ev: A2ATaskArtifactUpdateEvent) => void;
 		onSettled?: (task: A2ATask) => void;
@@ -268,6 +281,8 @@ export interface ShareA2AProvider {
 	get(grantId: string, params: Record<string, unknown>): A2ATask;
 	/** Cancel an active task strictly scoped to `grantId`; throws `PeerError("forbidden", ...)` otherwise. */
 	cancel(grantId: string, params: Record<string, unknown>): A2ATask;
+	/** Read a byte chunk of an artifact owned by `grantId` (`a2a.artifact_read`). */
+	readArtifactChunk?(grantId: string, params: Record<string, unknown>): A2AArtifactReadResponse;
 	/** Immediately cancel every active task owned by `grantId` (on grant revocation / stopConversation). */
 	cancelGrant(grantId: string): number;
 	/** Immediately cancel every active task attached to a closed guest channel. */
@@ -525,6 +540,8 @@ interface TrackedP2PTask {
 	agentId: string;
 	pineTaskId: number;
 	artifactId: string;
+	filesAllowed: boolean;
+	fileArtifacts: A2AArtifact[];
 	keepAliveOnChannelClose: boolean;
 	task: A2ATask;
 	onStatus: (ev: A2ATaskStatusUpdateEvent) => void;
@@ -545,6 +562,7 @@ export interface A2AWebRTCHostDeps {
 	bus: Pick<Bus, "subscribe">;
 	tasks: Pick<TaskStore, "get">;
 	peerId: string;
+	artifacts?: ArtifactStore;
 	redact?: (text: string) => string;
 	log: Logger;
 	now?: () => number;
@@ -556,6 +574,7 @@ export interface A2AWebRTCHostDeps {
  * sessions, secret redaction, push status/artifact notifications, and immediate cancellation on revoke/close.
  */
 export class A2AWebRTCHost implements ShareA2AProvider {
+	readonly artifacts: ArtifactStore;
 	private cfg: PineConfig;
 	private manager: Pick<AgentManager, "submit" | "wait" | "cancel">;
 	private tasks: Pick<TaskStore, "get">;
@@ -572,6 +591,7 @@ export class A2AWebRTCHost implements ShareA2AProvider {
 		this.manager = deps.manager;
 		this.tasks = deps.tasks;
 		this.peerId = deps.peerId;
+		this.artifacts = deps.artifacts ?? new ArtifactStore({ dir: path.join(deps.cfg.dataDir, "artifacts"), now: deps.now });
 		this.redactFn = deps.redact;
 		this.log = deps.log;
 		this.now = deps.now ?? (() => Date.now());
@@ -639,6 +659,7 @@ export class A2AWebRTCHost implements ShareA2AProvider {
 		trust?: "owner" | "untrusted";
 		level?: Level;
 		keepAliveOnChannelClose?: boolean;
+		filesAllowed?: boolean;
 		onStatus: (ev: A2ATaskStatusUpdateEvent) => void;
 		onArtifact: (ev: A2ATaskArtifactUpdateEvent) => void;
 		onSettled?: (task: A2ATask) => void;
@@ -688,6 +709,7 @@ export class A2AWebRTCHost implements ShareA2AProvider {
 				);
 			}
 			if (refChunks.length) chunks.push(refChunks.join("\n\n"));
+			if (opts.room.handedNote) chunks.push(opts.room.handedNote);
 			chunks.push(`[${opts.room.guestName} says]:\n${parsed.prompt}`);
 			effectivePrompt = chunks.join("\n\n");
 		} else if (refChunks.length) {
@@ -704,6 +726,8 @@ export class A2AWebRTCHost implements ShareA2AProvider {
 					? `a2a-ctx-${shortContextHash(`${opts.grantId}:${contextId}`)}`
 					: `a2a-${id}`;
 
+		const filesAllowed = Boolean(effectiveTrust === "owner" && opts.filesAllowed);
+
 		const pineTask = this.manager.submit({
 			agent: agent.id,
 			session: sessionBase,
@@ -714,6 +738,7 @@ export class A2AWebRTCHost implements ShareA2AProvider {
 			...(effectiveTrust === "owner" && opts.level ? { level: opts.level } : {}),
 			...(effectiveTrust === "owner" && opts.room?.remoteShareId ? { canvasTarget: { kind: "remote" as const, shareId: opts.room.remoteShareId } } : {}),
 			...(opts.room?.images?.length ? { contextImages: opts.room.images } : {}),
+			a2aContext: { taskId: id, grantId: opts.grantId, filesAllowed },
 			label: `a2a:${id}`,
 		});
 
@@ -744,6 +769,8 @@ export class A2AWebRTCHost implements ShareA2AProvider {
 			agentId: agent.id,
 			pineTaskId: pineTask.id,
 			artifactId,
+			filesAllowed,
+			fileArtifacts: [],
 			keepAliveOnChannelClose: Boolean(effectiveTrust === "owner" && parsed.returnImmediately && opts.keepAliveOnChannelClose),
 			task,
 			onStatus: opts.onStatus,
@@ -825,6 +852,36 @@ export class A2AWebRTCHost implements ShareA2AProvider {
 		return trimA2ATask(entry.task);
 	}
 
+	/** Attach staged file artifacts (from `give_files`) to an active A2A task and push `a2a.artifact`. */
+	attachFileArtifacts(a2aTaskId: string, records: StagedArtifactRecord[]): A2AArtifact {
+		const entry = this.entries.get(a2aTaskId);
+		if (!entry || entry.settled) {
+			throw new PeerError("bad_request", "A2A task is no longer active");
+		}
+		if (!entry.filesAllowed) {
+			throw new PeerError("forbidden", "file artifacts are disabled for this A2A task");
+		}
+		const parts = records.map((rec) => {
+			const inline = readArtifactInlineBytes(this.artifacts, rec.id);
+			return buildA2AFilePart(rec, inline);
+		});
+		const fileArtifact = buildA2AFileArtifact(crypto.randomUUID(), parts, records.length === 1 ? records[0].name : "files");
+		entry.fileArtifacts.push(fileArtifact);
+		entry.task.artifacts = [...(entry.task.artifacts ?? []), fileArtifact];
+		this.emitArtifact(entry, {
+			taskId: entry.task.id,
+			contextId: entry.task.contextId,
+			artifact: fileArtifact,
+			append: false,
+			lastChunk: true,
+		});
+		return fileArtifact;
+	}
+
+	readArtifactChunk(grantId: string, params: Record<string, unknown>): A2AArtifactReadResponse {
+		return readArtifactChunk(this.artifacts, params, { grantId });
+	}
+
 	cancelGrant(grantId: string): number {
 		let count = 0;
 		for (const entry of [...this.entries.values()]) {
@@ -837,6 +894,7 @@ export class A2AWebRTCHost implements ShareA2AProvider {
 				count++;
 			}
 		}
+		this.artifacts.revokeGrant(grantId);
 		return count;
 	}
 
@@ -912,7 +970,7 @@ export class A2AWebRTCHost implements ShareA2AProvider {
 				contextId: entry.task.contextId,
 				taskId: entry.task.id,
 			};
-			entry.task.artifacts = [artifact];
+			entry.task.artifacts = [artifact, ...entry.fileArtifacts];
 			entry.task.history = [...(entry.task.history ?? []), agentMessage];
 			entry.task.status = {
 				state: "TASK_STATE_COMPLETED",

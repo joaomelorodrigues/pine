@@ -63,6 +63,8 @@ const AGENT_PATH = String.raw`${PEER_PREFIX}\/agents\/[^/]+`;
 
 const ARTIFACT_MEDIA = [
 	new RegExp(`^${PEER_PREFIX}\\/artifacts\\/[A-Za-z0-9_-]{8,64}$`),
+	new RegExp(`^${PEER_PREFIX}\\/shares\\/remote\\/[^/]+\\/artifacts\\/[A-Za-z0-9_-]{8,64}$`),
+	new RegExp(`^${PEER_PREFIX}\\/peers\\/[^/]+\\/artifacts\\/[A-Za-z0-9_-]{8,64}$`),
 ];
 
 /** What the page may show straight from the daemon: pictures, videos and sounds (plus safe artifact downloads). Nothing else is served this way. */

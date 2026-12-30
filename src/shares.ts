@@ -14,6 +14,20 @@ import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import {
+	DEFAULT_A2A_ARTIFACT_GUEST_READ_RATE,
+	DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE,
+	extractA2AFileParts,
+	pullArtifactFromChannel,
+	readArtifactChunk,
+} from "./a2a-artifacts.ts";
+import {
+	ArtifactStore,
+	type ConversationArtifactMeta,
+	publicArtifactMeta,
+	requiresLargeArtifactApproval,
+	sanitizeArtifactMetaList,
+} from "./artifacts.ts";
+import {
 	type A2AAgentCard,
 	type A2ACardResponse,
 	type A2ASendResponse,
@@ -330,6 +344,8 @@ export interface GuestTurn {
 	answer?: string;
 	/** Scoped tool-image refs ("tool:<id>") produced by an invited local agent for this turn. */
 	answerImages?: string[];
+	/** P2P/room file artifacts attached to this turn (public metadata only; no host localPath). */
+	artifacts?: ConversationArtifactMeta[];
 	error?: string;
 	participant?: ChatParticipantMeta;
 	responder?: ChatParticipantMeta;
@@ -367,6 +383,7 @@ export interface GuestStreamEvent {
 	result?: string;
 	images?: string[];
 	answerImages?: string[];
+	artifacts?: ConversationArtifactMeta[];
 	error?: string;
 	participant?: ChatParticipantMeta;
 	responder?: ChatParticipantMeta;
@@ -479,6 +496,7 @@ export interface ShareDataProvider {
 		responder: ChatParticipantMeta;
 		trust?: "owner" | "untrusted";
 		toolImages?: string[];
+		artifacts?: ConversationArtifactMeta[];
 	}): { taskId: number; ts: number };
 	/** Called when a new live share invite link is created so the host thread records a share notice (never receives raw secret). */
 	onInviteCreated?(invite: ShareInviteRecord, info?: { firstChat: boolean }): void;
@@ -522,7 +540,17 @@ export interface ShareDataProvider {
 	/** Optional opt-in A2A v1.0 over WebRTC PeerChannel handler (zero open ports). */
 	a2a?: ShareA2AProvider;
 	/** Verify whether an Ed25519 `peerId` belongs to a locally paired `trust: "owner"`, `approval: "auto"` peer. */
-	peerTrust?(peerId: string, agentId?: string): { owner: boolean; peerName?: string };
+	peerTrust?(peerId: string, agentId?: string): { owner: boolean; peerName?: string; files?: boolean };
+	/** Prompt host owner before pulling a large (> 256 MiB/file or > 512 MiB/batch) artifact batch from an owner peer. */
+	approveLargeArtifact?(opts: {
+		agent: string;
+		session: string;
+		peerName: string;
+		remoteAgent: string;
+		files: Array<{ name: string; bytes: number }>;
+		totalBytes: number;
+		signal?: AbortSignal;
+	}): Promise<boolean>;
 	/** Effective mode ceiling for an owner-trusted room conversation. */
 	sessionLevel?(agent: string, session: string): Level | undefined;
 	/** Host's authoritative SQLite Boards store for owner-peer distributed room boards (`share.board_*`). */
@@ -768,6 +796,7 @@ export function sanitizeGuestLiveEvent(
 			: undefined;
 	const rawPrompt = kind === "notice" ? undefined : typeof p.body === "string" && p.body.length > 0 ? p.body : typeof p.prompt === "string" ? p.prompt : undefined;
 	const rawToolResult = typeof p.result === "string" ? p.result : typeof p.preview === "string" ? p.preview : undefined;
+	const rawArtifacts = kind === "done" && Array.isArray(p.artifacts) ? sanitizeArtifactMetaList(p.artifacts) : undefined;
 	const out: GuestStreamEvent = {
 		...(typeof ev.seq === "number" ? { seq: ev.seq } : {}),
 		ts: ev.ts,
@@ -783,6 +812,7 @@ export function sanitizeGuestLiveEvent(
 		...(rawToolResult !== undefined ? { result: redact ? redact(rawToolResult) : rawToolResult } : {}),
 		...(images?.length ? { images } : {}),
 		...(answerImages?.length ? { answerImages } : {}),
+		...(rawArtifacts?.length ? { artifacts: rawArtifacts.map(publicArtifactMeta) } : {}),
 		...(typeof p.error === "string" ? { error: redact ? redact(p.error) : p.error } : {}),
 		...(p.participant && typeof p.participant === "object" ? { participant: p.participant as ChatParticipantMeta } : {}),
 		...(responder ? { responder } : {}),
@@ -918,6 +948,10 @@ export function projectGuestTranscript(opts: {
 		}
 		const error = typeof task.error === "string" && task.error.length > 0 ? (redact ? redact(task.error) : task.error) : undefined;
 
+		const publicArtifacts = Array.isArray(task.meta?.artifacts) && task.meta.artifacts.length
+			? sanitizeArtifactMetaList(task.meta.artifacts).map(publicArtifactMeta)
+			: undefined;
+
 		turns.push({
 			taskId: task.id,
 			...(task.kind !== "prompt" ? { kind: task.kind } : {}),
@@ -928,6 +962,7 @@ export function projectGuestTranscript(opts: {
 			entries,
 			...(answer ? { answer } : {}),
 			...(answerImages.length ? { answerImages } : {}),
+			...(publicArtifacts?.length ? { artifacts: publicArtifacts } : {}),
 			...(error ? { error } : {}),
 			...(task.meta?.participant ? { participant: task.meta.participant } : {}),
 			...(responder ? { responder } : {}),
@@ -1104,6 +1139,7 @@ export function applyGuestStreamEvent(snapshot: GuestSnapshot, ev: GuestStreamEv
 			turn.status = "done";
 			if (ev.text !== undefined) turn.answer = ev.text;
 			if (ev.answerImages?.length) turn.answerImages = [...ev.answerImages];
+			if (ev.artifacts?.length) turn.artifacts = ev.artifacts.map((a) => ({ ...a }));
 			if (ev.responder && !turn.responder) turn.responder = ev.responder;
 			running = turns.some((t) => (t.status === "running" || t.status === "pending") && !t.silentStart);
 			break;
@@ -1153,6 +1189,7 @@ interface PendingGuestA2ATask {
 }
 
 export class ShareManager {
+	readonly artifacts: ArtifactStore;
 	private dir: string;
 	private mediaDir: string;
 	private file: string;
@@ -1180,6 +1217,7 @@ export class ShareManager {
 
 	constructor(opts: {
 		dataDir: string;
+		artifacts?: ArtifactStore;
 		bus?: Bus;
 		log?: Logger;
 		now?: () => number;
@@ -1189,6 +1227,7 @@ export class ShareManager {
 		this.dir = path.join(opts.dataDir, "shares");
 		this.mediaDir = path.join(opts.dataDir, "media", "share");
 		this.file = path.join(this.dir, "shares.json");
+		this.artifacts = opts.artifacts ?? new ArtifactStore({ dir: path.join(this.dir, "artifacts"), now: opts.now });
 		this.bus = opts.bus;
 		this.log = opts.log;
 		this.now = opts.now ?? (() => Date.now());
@@ -1697,6 +1736,14 @@ export class ShareManager {
 		return Boolean(this.provider?.peerTrust?.(g.guestId, agentId)?.owner);
 	}
 
+	/** Whether a chat grant belongs to an owner-trusted peer with `peer.files === true`. */
+	isOwnerPeerFilesAllowed(grantId: string, agentId?: string): boolean {
+		const g = this.grants.get(grantId);
+		if (!g || g.role !== "chat") return false;
+		const t = this.provider?.peerTrust?.(g.guestId, agentId);
+		return Boolean(t?.owner && t?.files);
+	}
+
 	/**
 	 * Whether every active `"chat"` grant in `(agent, session)` belongs to a locally paired
 	 * `trust: "owner"`, `approval: "auto"` peer (zero untrusted guests in the room).
@@ -1709,6 +1756,89 @@ export class ShareManager {
 			if (!this.isOwnerPeerGrant(g.id)) return false;
 		}
 		return chatGrants > 0;
+	}
+
+	/** Stage temp files produced by a host agent inside a shared room so participants can read/pull them. */
+	stageRoomArtifacts(
+		agent: string,
+		session: string,
+		files: Array<{ tmpPath: string; name: string; bytes: number; sha256: string; head?: Buffer; mediaType?: string }>,
+		meta: { fromAgent?: string; fromPeer?: string } = {},
+	): ConversationArtifactMeta[] {
+		const out: ConversationArtifactMeta[] = [];
+		for (const f of files) {
+			const rec = this.artifacts.stageFromTempFile(f.tmpPath, {
+				name: f.name,
+				bytes: f.bytes,
+				sha256: f.sha256,
+				head: f.head,
+				mediaType: f.mediaType,
+				scope: { kind: "conversation", agent, session, fromAgent: meta.fromAgent, fromPeer: meta.fromPeer },
+			});
+			out.push({
+				id: rec.id,
+				name: rec.name,
+				mediaType: rec.mediaType,
+				bytes: rec.bytes,
+				sha256: rec.sha256,
+				...(meta.fromAgent ? { fromAgent: meta.fromAgent } : {}),
+				...(meta.fromPeer ? { fromPeer: meta.fromPeer } : {}),
+			});
+		}
+		return out;
+	}
+
+	/** Promote file artifacts produced by a host-side A2A task into `(agent, session)` so room participants can download them. */
+	promoteA2ATaskArtifactsToRoom(
+		agent: string,
+		session: string,
+		task: A2ATask,
+		meta: { fromAgent?: string; fromPeer?: string } = {},
+	): ConversationArtifactMeta[] {
+		const extracted = extractA2AFileParts(task);
+		const out: ConversationArtifactMeta[] = [];
+		for (const part of extracted) {
+			const rec = this.artifacts.get(part.artifactId);
+			if (!rec) continue;
+			this.artifacts.attachToConversation(rec.id, agent, session);
+			out.push({
+				id: rec.id,
+				name: rec.name,
+				mediaType: rec.mediaType,
+				bytes: rec.bytes,
+				sha256: rec.sha256,
+				taskId: task.id,
+				...(meta.fromAgent ? { fromAgent: meta.fromAgent } : {}),
+				...(meta.fromPeer ? { fromPeer: meta.fromPeer } : {}),
+			});
+		}
+		return out;
+	}
+
+	/** Return up to `limit` most recent public artifact descriptors posted in `(agent, session)`. */
+	recentRoomArtifacts(agent: string, session: string, limit = 10): ConversationArtifactMeta[] {
+		if (!this.provider) return [];
+		const tasks = this.provider.listTasks(agent, session, 40);
+		const out: ConversationArtifactMeta[] = [];
+		const seen = new Set<string>();
+		for (const t of tasks) {
+			if (!Array.isArray(t.meta?.artifacts)) continue;
+			for (const art of [...t.meta.artifacts].reverse()) {
+				if (out.length >= limit) return out.reverse();
+				if (!art?.id || seen.has(art.id) || !this.artifacts.get(art.id)) continue;
+				seen.add(art.id);
+				out.push(publicArtifactMeta(art));
+			}
+		}
+		return out.reverse();
+	}
+
+	/** Whether `(agent, session)` has any active viewer or chat grants (used to allow host `give_files` in shared rooms). */
+	hasActiveGrants(agent: string, session: string): boolean {
+		for (const g of this.grants.values()) {
+			if (g.agent === agent && g.session === session) return true;
+		}
+		return false;
 	}
 
 	private rejectPendingGuestA2ATasks(grantId: string, err: PeerError): void {
@@ -1923,7 +2053,7 @@ export class ShareManager {
 		ambient?: boolean;
 		async?: boolean;
 		signal?: AbortSignal;
-	}): Promise<{ answer: string; silent?: boolean; agent: string; hostName: string; agentMeta?: ShareAgentMeta; a2aTask?: A2ATask }> {
+	}): Promise<{ answer: string; silent?: boolean; agent: string; hostName: string; agentMeta?: ShareAgentMeta; a2aTask?: A2ATask; artifacts?: ConversationArtifactMeta[] }> {
 		const grant = this.grants.get(opts.grantId);
 		if (!grant || grant.agent !== opts.agent || grant.session !== opts.session || grant.role !== "chat") {
 			throw new PeerError("forbidden", "guest agent is no longer in this shared chat");
@@ -1948,6 +2078,8 @@ export class ShareManager {
 			liveConn.allowedMedia.add(ref);
 			cleanMediaRefs.push(ref);
 		}
+		const ownerPeerFiles = this.isOwnerPeerRoom(opts.agent, opts.session) && this.isOwnerPeerFilesAllowed(grant.id);
+		const artifactRefs = ownerPeerFiles ? this.recentRoomArtifacts(opts.agent, opts.session, 10) : [];
 		if (!opts.ambient) {
 			this.setRoomAgentWorking(opts.agent, opts.session, {
 				agentId: opts.remoteAgent,
@@ -1984,6 +2116,7 @@ export class ShareManager {
 									...(opts.roomContext ? { roomContext: opts.roomContext } : {}),
 									...(opts.roomInstruction ? { roomInstruction: opts.roomInstruction } : {}),
 									...(cleanMediaRefs.length ? { mediaRefs: cleanMediaRefs } : {}),
+									...(artifactRefs.length ? { artifactRefs } : {}),
 									...(opts.ambient ? { ambient: true } : {}),
 								},
 							},
@@ -2040,6 +2173,59 @@ export class ShareManager {
 					const isSilent = silent(extracted) || (Boolean(opts.ambient) && !extracted.trim());
 					const rawAnswer = isSilent ? "" : extracted || "(empty answer)";
 					const answer = rawAnswer && this.provider?.redact ? this.provider.redact(rawAnswer) : rawAnswer;
+					let pulledArtifacts: ConversationArtifactMeta[] | undefined;
+					// Only pull file artifacts from verified owner-peer grants with `peer.files === true` in an owner-peer room.
+					const canPullFiles = this.isOwnerPeerRoom(opts.agent, opts.session) && this.isOwnerPeerFilesAllowed(grant.id);
+					if (canPullFiles) {
+						const fileParts = extractA2AFileParts(finalTask);
+						if (fileParts.length > 0) {
+							const check = requiresLargeArtifactApproval(fileParts);
+							if (check.exceedsHardCap) {
+								throw new PeerError("bad_request", "remote agent artifacts exceed maximum transfer limit");
+							}
+							let allowPull = true;
+							if (check.needsApproval) {
+								allowPull = this.provider?.approveLargeArtifact
+									? await this.provider.approveLargeArtifact({
+											agent: opts.agent,
+											session: opts.session,
+											peerName: grant.device,
+											remoteAgent: opts.remoteAgent,
+											files: fileParts.map((f) => ({ name: f.name, bytes: f.bytes })),
+											totalBytes: check.totalBytes,
+											signal: opts.signal,
+										})
+									: false;
+							}
+							if (allowPull) {
+								const pullChannel = liveChannelOf()?.channel ?? liveConn.channel;
+								const pulled: ConversationArtifactMeta[] = [];
+								for (const fp of fileParts) {
+									const staged = await pullArtifactFromChannel(this.artifacts, pullChannel, fp, {
+										scope: {
+											kind: "conversation",
+											agent: opts.agent,
+											session: opts.session,
+											fromAgent: opts.remoteAgent,
+											fromPeer: grant.device,
+										},
+										signal: opts.signal,
+									});
+									pulled.push({
+										id: staged.id,
+										name: staged.name,
+										mediaType: staged.mediaType,
+										bytes: staged.bytes,
+										sha256: staged.sha256,
+										fromAgent: opts.remoteAgent,
+										fromPeer: grant.device,
+										taskId: finalTask.id,
+									});
+								}
+								if (pulled.length > 0) pulledArtifacts = pulled;
+							}
+						}
+					}
 					return {
 						answer,
 						...(isSilent ? { silent: true } : {}),
@@ -2047,6 +2233,7 @@ export class ShareManager {
 						hostName: grant.device,
 						agentMeta: defaultMeta,
 						a2aTask: finalTask,
+						...(pulledArtifacts?.length ? { artifacts: pulledArtifacts } : {}),
 					};
 				} catch (err) {
 					const canFallback =
@@ -2246,6 +2433,7 @@ export class ShareManager {
 		this.save();
 		this.rejectPendingGuestA2ATasks(id, new PeerError("forbidden", "share grant revoked"));
 		this.releaseRemoteBoardGrant(id);
+		this.artifacts.revokeGrant(id);
 		try {
 			this.provider?.a2a?.cancelGrant(id);
 		} catch {}
@@ -2281,6 +2469,7 @@ export class ShareManager {
 			for (const gid of grantIds) {
 				this.rejectPendingGuestA2ATasks(gid, new PeerError("forbidden", "shared conversation stopped"));
 				this.releaseRemoteBoardGrant(gid);
+				this.artifacts.revokeGrant(gid);
 				try {
 					this.provider?.a2a?.cancelGrant(gid);
 				} catch {}
@@ -3030,6 +3219,7 @@ export class ShareManager {
 
 					// Unified A2A v1.0 execution path for opt-in A2A agents; non-A2A room agents keep legacy askGuestAgent.
 					const ownerTrusted = this.isOwnerPeerRoom(current.agent, current.session) && this.isOwnerPeerGrant(current.id, entry.id);
+					const ownerFiles = ownerTrusted && this.isOwnerPeerFilesAllowed(current.id, entry.id);
 					const useA2A = Boolean(this.provider?.a2a?.agentCard(entry.id));
 					if (useA2A && this.provider?.a2a) {
 						const effectiveParams: Record<string, unknown> = ask.a2aParams ?? {
@@ -3047,6 +3237,7 @@ export class ShareManager {
 							agentId: entry.id,
 							params: effectiveParams,
 							trust: ownerTrusted ? "owner" : "untrusted",
+							filesAllowed: ownerFiles,
 							...(ownerTrusted ? { level: this.provider?.sessionLevel?.(current.agent, current.session) } : {}),
 							room: {
 								guestName: current.device,
@@ -3087,6 +3278,12 @@ export class ShareManager {
 
 					const answer = this.provider?.redact ? this.provider.redact(rawAnswer) : rawAnswer;
 					const agentMeta = this.provider?.agentMeta?.(entry.id) ?? { id: entry.id };
+					const turnArtifacts = a2aTask
+						? this.promoteA2ATaskArtifactsToRoom(current.agent, current.session, a2aTask, {
+								fromAgent: entry.id,
+								fromPeer: hostNameOf(),
+							})
+						: [];
 					const posted = this.provider?.postRoomAgentTurn?.({
 						agent: current.agent,
 						session: current.session,
@@ -3101,6 +3298,7 @@ export class ShareManager {
 							sandboxed: !ownerTrusted,
 						},
 						trust: ownerTrusted ? "owner" : "untrusted",
+						...(turnArtifacts.length ? { artifacts: turnArtifacts } : {}),
 					});
 					const speakerKey = `host::${entry.id}`;
 					const chained = this.provider?.onRoomAgentReplied?.({
@@ -3449,6 +3647,7 @@ export class ShareManager {
 					}
 					if (parsed.returnImmediately) {
 						const ownerTrusted = this.isOwnerPeerRoom(current.agent, current.session) && this.isOwnerPeerGrant(current.id, hostEntry.id);
+						const ownerFiles = ownerTrusted && this.isOwnerPeerFilesAllowed(current.id, hostEntry.id);
 						const roomContext = this.provider?.roomContext?.(current.agent, current.session);
 						const rawLower = parsed.prompt.trimStart().toLowerCase();
 						const fullPromptText =
@@ -3493,6 +3692,7 @@ export class ShareManager {
 							agentId: hostEntry.id,
 							params: p,
 							trust: ownerTrusted ? "owner" : "untrusted",
+							filesAllowed: ownerFiles,
 							...(ownerTrusted ? { level: this.provider?.sessionLevel?.(current.agent, current.session) } : {}),
 							keepAliveOnChannelClose: ownerTrusted,
 							room: {
@@ -3510,8 +3710,12 @@ export class ShareManager {
 								});
 								if (settledTask.status.state !== "TASK_STATE_COMPLETED") return;
 								const rawAnswer = extractA2ATaskText(settledTask);
-								if (!rawAnswer || silent(rawAnswer)) return;
-								const answer = this.provider?.redact ? this.provider.redact(rawAnswer) : rawAnswer;
+								const turnArtifacts = this.promoteA2ATaskArtifactsToRoom(current.agent, current.session, settledTask, {
+									fromAgent: hostEntry.id,
+									fromPeer: hostNameOf(),
+								});
+								if ((!rawAnswer || silent(rawAnswer)) && turnArtifacts.length === 0) return;
+								const answer = rawAnswer && !silent(rawAnswer) ? (this.provider?.redact ? this.provider.redact(rawAnswer) : rawAnswer) : "";
 								const agentMeta = this.provider?.agentMeta?.(hostEntry.id) ?? { id: hostEntry.id };
 								this.provider?.postRoomAgentTurn?.({
 									agent: current.agent,
@@ -3527,6 +3731,7 @@ export class ShareManager {
 										sandboxed: !ownerTrusted,
 									},
 									trust: ownerTrusted ? "owner" : "untrusted",
+									...(turnArtifacts.length ? { artifacts: turnArtifacts } : {}),
 								});
 								this.provider?.onRoomAgentReplied?.({
 									agent: current.agent,
@@ -3561,11 +3766,15 @@ export class ShareManager {
 						},
 					};
 				}
+				const ownerTrusted = this.isOwnerPeerRoom(current.agent, current.session) && this.isOwnerPeerGrant(current.id);
+				const ownerFiles = ownerTrusted && this.isOwnerPeerFilesAllowed(current.id, targetAgent);
 				return await this.provider.a2a.send({
 					grantId: current.id,
 					channelId: conn.channelId,
 					agentId: targetAgent,
 					params: p,
+					trust: ownerTrusted ? "owner" : "untrusted",
+					filesAllowed: ownerFiles,
 					onStatus: (ev) => {
 						if (!channel.isClosed) channel.notify("a2a.status", ev);
 					},
@@ -3594,6 +3803,24 @@ export class ShareManager {
 				}
 				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
 				return this.provider.a2a.cancel(current.id, p);
+			}
+			if (method === "a2a.artifact_read") {
+				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+				const ownerTrusted = this.isOwnerPeerRoom(current.agent, current.session) && this.isOwnerPeerGrant(current.id);
+				const limit = ownerTrusted ? DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE : DEFAULT_A2A_ARTIFACT_GUEST_READ_RATE;
+				const rate = this.rateLimiter.consume(`a2a-art:${current.id}`, limit);
+				if (!rate.ok) {
+					throw new PeerError("rate_limited", "artifact download rate limit exceeded; try again later");
+				}
+				const roomAccess = { conversation: { agent: current.agent, session: current.session } };
+				if (this.provider?.a2a?.readArtifactChunk) {
+					try {
+						return this.provider.a2a.readArtifactChunk(current.id, p);
+					} catch (err) {
+						if (!(err instanceof PeerError) || err.code !== "forbidden") throw err;
+					}
+				}
+				return readArtifactChunk(this.artifacts, p, roomAccess);
 			}
 			if (method === "a2a.bundle") {
 				if (!this.provider?.a2a) {
