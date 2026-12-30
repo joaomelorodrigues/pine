@@ -12434,13 +12434,65 @@ export class AgentManager {
 		return out;
 	}
 
-	/** Everything currently tracked as ongoing work across agents: boards, step lists, goals and swarms. */
+	/** Compact per-conversation surface presence across all agents (Design, Canvas, Browser, App control, running programs). */
+	sessionSurfaces(): Record<string, { design?: boolean; designOpen?: boolean; canvas?: number; canvasOpen?: boolean; browser?: boolean; browserOwn?: boolean; computer?: boolean; programs?: number }> {
+		const out: Record<string, { design?: boolean; designOpen?: boolean; canvas?: number; canvasOpen?: boolean; browser?: boolean; browserOwn?: boolean; computer?: boolean; programs?: number }> = {};
+		const ensure = (perm: string) => {
+			const sep = perm.indexOf(":");
+			if (sep <= 0) return undefined;
+			const agent = perm.slice(0, sep);
+			const session = perm.slice(sep + 1);
+			if (!this.cfg.agents[agent] || !session || session.endsWith("~u") || session.startsWith("_t")) return undefined;
+			return (out[perm] ??= {});
+		};
+		for (const key of this.kv.keys("design:")) {
+			const perm = key.slice("design:".length);
+			const sep = perm.indexOf(":");
+			if (sep <= 0) continue;
+			const agent = perm.slice(0, sep);
+			const session = perm.slice(sep + 1);
+			if (!this.cfg.agents[agent] || !session || session.endsWith("~u") || session.startsWith("_t")) continue;
+			const st = this.designOf(agent, session);
+			if (!st.open && !st.workspace && !st.files.length) continue;
+			const entry = ensure(perm);
+			if (!entry) continue;
+			entry.design = true;
+			if (st.open) entry.designOpen = true;
+		}
+		for (const item of this.canvas.listActive()) {
+			const entry = ensure(`${item.agent}:${item.session}`);
+			if (!entry) continue;
+			entry.canvas = item.count;
+			if (item.open) entry.canvasOpen = true;
+		}
+		for (const key of this.kv.keys("visited:")) {
+			const perm = key.slice("visited:".length);
+			if (!this.visitedOf(perm).length) continue;
+			const entry = ensure(perm);
+			if (!entry) continue;
+			entry.browser = true;
+			if (this.inChrome(perm)) entry.browserOwn = true;
+		}
+		for (const [perm, granted] of this.grants) {
+			if (!granted.apps.length) continue;
+			const entry = ensure(perm);
+			if (entry) entry.computer = true;
+		}
+		for (const job of this.programs.active()) {
+			const entry = ensure(job.conversation);
+			if (entry) entry.programs = (entry.programs ?? 0) + 1;
+		}
+		return out;
+	}
+
+	/** Everything currently tracked as ongoing work across agents: boards, step lists, goals, swarms, and active surfaces. */
 	workList() {
 		return {
 			boards: this.boardList(),
 			todos: this.allTodos(),
 			goals: this.goals.list(),
 			swarms: this.swarms.list(),
+			surfaces: this.sessionSurfaces(),
 		};
 	}
 

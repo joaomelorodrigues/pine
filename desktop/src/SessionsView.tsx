@@ -2,7 +2,7 @@
 // previews (browser, app control, Design frames, code diffs, terminal/test output, chat excerpts),
 // plain-language status, elapsed timers, and segmented completion bars. Rendered directly inside
 // Pine's View panel so third-party custom view scripts stay strictly sandboxed and content-free.
-import { AppWindowIcon, ArrowUpRightIcon, CheckIcon, FrameIcon, GitBranchIcon, GlobeIcon, LayersIcon, LayoutGridIcon, LayoutTemplateIcon, MessageSquareTextIcon, RadioIcon, ShieldAlertIcon, TerminalIcon, XIcon } from "lucide-react";
+import { AppWindowIcon, ArrowUpRightIcon, CheckIcon, FrameIcon, GlobeIcon, LayersIcon, LayoutGridIcon, LayoutTemplateIcon, MessageSquareTextIcon, RadioIcon, ShieldAlertIcon, TerminalIcon, XIcon } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { DesignFrameThumbnail } from "@/components/design-chip";
@@ -15,7 +15,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "cn";
-import { api, type GoalInfo, media, type SwarmInfo, type Todo } from "./api.ts";
+import { api, type GoalInfo, media, type SessionSurfaceFacts, type SwarmInfo, type Todo } from "./api.ts";
 import { PREVIEWS, store, useModel } from "./model.ts";
 import {
 	buildSessionCards,
@@ -40,12 +40,14 @@ function BrowserStage({
 	session,
 	frameTick,
 	staticSrc,
+	hasChips,
 }: {
 	preview: Extract<SessionPreview, { kind: "browser" }>;
 	agent: string;
 	session: string;
 	frameTick: number;
 	staticSrc?: string;
+	hasChips?: boolean;
 }) {
 	const [imgError, setImgError] = useState(false);
 	const src = staticSrc ?? (preview.hasFrame ? media.browser(agent, session, frameTick) : undefined);
@@ -60,14 +62,16 @@ function BrowserStage({
 
 	return (
 		<div className="flex size-full flex-col bg-background">
-			<div className="flex h-4.5 shrink-0 items-center gap-1 border-b border-line-soft bg-muted/80 px-2 pe-14">
-				<span className="size-1.5 rounded-full bg-border" />
-				<span className="size-1.5 rounded-full bg-border" />
-				<span className="size-1.5 rounded-full bg-border" />
-				<span className="ms-1 min-w-0 flex-1 truncate font-mono text-[9px] text-faint">{preview.hostLabel || preview.url || "browser"}</span>
-			</div>
-			<div className="flex min-h-0 flex-1 flex-col items-start justify-center gap-1 px-2.5 py-2">
-				<div className="flex items-center gap-1.5 text-muted-foreground">
+			{!hasChips ? (
+				<div className="flex h-4.5 shrink-0 items-center gap-1 border-b border-line-soft bg-muted/80 px-2">
+					<span className="size-1.5 rounded-full bg-border" />
+					<span className="size-1.5 rounded-full bg-border" />
+					<span className="size-1.5 rounded-full bg-border" />
+					<span className="ms-1 min-w-0 flex-1 truncate font-mono text-[9px] text-faint">{preview.hostLabel || preview.url || "browser"}</span>
+				</div>
+			) : null}
+			<div className={cn("flex min-h-0 flex-1 flex-col items-start justify-center gap-1 px-2.5 py-2", hasChips && "pt-7")}>
+				<div className="flex max-w-full items-center gap-1.5 text-muted-foreground">
 					<GlobeIcon className="size-3.5 shrink-0 text-info" />
 					<span className="truncate text-[11px] font-medium text-foreground">{preview.title || preview.hostLabel || "Browser session"}</span>
 				</div>
@@ -123,9 +127,9 @@ function ComputerStage({
 	);
 }
 
-function DiffStage({ preview }: { preview: Extract<SessionPreview, { kind: "diff" }> }) {
+function DiffStage({ preview, hasChips }: { preview: Extract<SessionPreview, { kind: "diff" }>; hasChips?: boolean }) {
 	return (
-		<div className="flex size-full flex-col overflow-hidden bg-muted/70 px-2 py-1.5 font-mono text-[9.5px] leading-[1.45]">
+		<div className={cn("flex size-full flex-col overflow-hidden bg-muted/70 px-2 py-1.5 font-mono text-[9.5px] leading-[1.45]", hasChips && "pt-7")}>
 			<div className="mb-1 flex shrink-0 items-center justify-between gap-2 border-b border-line-soft pb-1 text-[9px] text-faint">
 				<span className="min-w-0 truncate">{preview.file}</span>
 				{preview.added > 0 || preview.removed > 0 ? (
@@ -154,10 +158,10 @@ function DiffStage({ preview }: { preview: Extract<SessionPreview, { kind: "diff
 	);
 }
 
-function TerminalStage({ preview, hasBadge }: { preview: Extract<SessionPreview, { kind: "terminal" }>; hasBadge?: boolean }) {
+function TerminalStage({ preview, hasChips }: { preview: Extract<SessionPreview, { kind: "terminal" }>; hasChips?: boolean }) {
 	return (
-		<div className="flex size-full flex-col gap-0.5 overflow-hidden bg-(--term-bg) px-2.5 py-2 font-mono text-[9.5px] leading-[1.48] text-(--term-fg)">
-			<div className={cn("mb-0.5 truncate text-(--term-15)", hasBadge && "pe-16")}>
+		<div className={cn("flex size-full flex-col gap-0.5 overflow-hidden bg-(--term-bg) px-2.5 py-2 font-mono text-[9.5px] leading-[1.48] text-(--term-fg)", hasChips && "pt-7")}>
+			<div className="mb-0.5 truncate text-(--term-15)">
 				<span className="me-1 text-(--term-8)">$</span>
 				{preview.command}
 			</div>
@@ -179,9 +183,9 @@ function TerminalStage({ preview, hasBadge }: { preview: Extract<SessionPreview,
 	);
 }
 
-function ActivityStage({ preview }: { preview: Extract<SessionPreview, { kind: "activity" }> }) {
+function ActivityStage({ preview, hasChips }: { preview: Extract<SessionPreview, { kind: "activity" }>; hasChips?: boolean }) {
 	return (
-		<div className="flex size-full flex-col justify-center gap-1 overflow-hidden bg-muted/70 px-2.5 py-2 font-mono text-[9.5px] leading-snug">
+		<div className={cn("flex size-full flex-col justify-center gap-1 overflow-hidden bg-muted/70 px-2.5 py-2 font-mono text-[9.5px] leading-snug", hasChips && "pt-7")}>
 			{preview.items.map((item, i) => (
 				<div key={i} className="flex min-w-0 items-center gap-1.5">
 					{item.status === "run" ? (
@@ -201,9 +205,9 @@ function ActivityStage({ preview }: { preview: Extract<SessionPreview, { kind: "
 	);
 }
 
-function ChatStage({ preview }: { preview: Extract<SessionPreview, { kind: "chat" }> }) {
+function ChatStage({ preview, hasChips }: { preview: Extract<SessionPreview, { kind: "chat" }>; hasChips?: boolean }) {
 	return (
-		<div className="flex size-full flex-col justify-between gap-1.5 overflow-hidden bg-muted/65 px-2.5 py-2">
+		<div className={cn("flex size-full flex-col justify-between gap-1.5 overflow-hidden bg-muted/65 px-2.5 py-2", hasChips && "pt-7")}>
 			<p className={cn("line-clamp-4 text-[10.5px] leading-snug", preview.live ? "text-foreground" : "text-muted-foreground")}>{preview.text}</p>
 			{preview.footer ? (
 				<span className={cn("truncate font-mono text-[9px]", preview.live ? "text-info" : "text-faint")}>{preview.footer}</span>
@@ -214,8 +218,8 @@ function ChatStage({ preview }: { preview: Extract<SessionPreview, { kind: "chat
 
 function SurfaceIcon({ s }: { s: SessionSurface }) {
 	const c = cn(
-		"size-3 shrink-0",
-		s.kind === "outside" ? "text-warn-ink" : s.active ? "text-info" : "text-faint",
+		"size-2.5 shrink-0",
+		s.kind === "outside" ? "text-warn-ink" : s.active ? "text-info" : "text-muted-foreground",
 	);
 	switch (s.kind) {
 		case "share":
@@ -230,13 +234,76 @@ function SurfaceIcon({ s }: { s: SessionSurface }) {
 			return <FrameIcon className={c} />;
 		case "computer":
 			return <AppWindowIcon className={c} />;
-		case "worktree":
-			return <GitBranchIcon className={c} />;
 		case "swarm":
 			return <LayersIcon className={c} />;
 		case "outside":
 			return <ShieldAlertIcon className={c} />;
 	}
+}
+
+const MAX_STAGE_CHIPS = 4;
+
+function StageChips({ badge, surfaces }: { badge?: SessionCardData["badge"]; surfaces?: readonly SessionSurface[] }) {
+	const list = surfaces ?? [];
+	const hasBadge = Boolean(badge);
+	if (!hasBadge && !list.length) return null;
+
+	// Always keep a warn/bad badge first (e.g. Approval); show up to MAX_STAGE_CHIPS chips total + overflow pill.
+	const maxSurfaces = Math.max(0, MAX_STAGE_CHIPS - (hasBadge ? 1 : 0));
+	const visibleSurfaces = list.slice(0, maxSurfaces);
+	const hiddenSurfaces = list.slice(maxSurfaces);
+
+	const chipBase =
+		"pointer-events-auto inline-flex h-5 items-center gap-1 rounded-md border border-border/75 bg-popover/90 px-1.5 text-[10px] font-medium leading-none shadow-xs backdrop-blur-xs";
+
+	return (
+		<div className="pointer-events-none absolute top-1.5 right-1.5 z-10 flex max-w-[calc(100%-0.75rem)] flex-wrap justify-end gap-1">
+			{badge ? (
+				<span
+					className={cn(
+						chipBase,
+						badge.tone === "warn" && "text-warn-ink",
+						badge.tone === "bad" && "text-destructive",
+						badge.tone === "good" && "text-add",
+						badge.tone === "info" && "text-info",
+						(!badge.tone || badge.tone === "default") && "text-foreground",
+					)}
+				>
+					{badge.label}
+				</span>
+			) : null}
+			{visibleSurfaces.map((sf) => (
+				<HoverTooltip key={sf.kind}>
+					<TooltipTrigger
+						render={
+							<span
+								className={cn(
+									chipBase,
+									sf.kind === "outside" ? "text-warn-ink" : sf.active ? "text-foreground" : "text-muted-foreground",
+								)}
+							>
+								<SurfaceIcon s={sf} />
+								<span className="tabular-nums">{sf.label}</span>
+							</span>
+						}
+					/>
+					<TooltipContent side="top">{sf.title ?? sf.label}</TooltipContent>
+				</HoverTooltip>
+			))}
+			{hiddenSurfaces.length > 0 ? (
+				<HoverTooltip>
+					<TooltipTrigger
+						render={
+							<span className={cn(chipBase, "text-muted-foreground tabular-nums")}>
+								+{hiddenSurfaces.length}
+							</span>
+						}
+					/>
+					<TooltipContent side="top">{hiddenSurfaces.map((s) => s.title ?? s.label).join(" · ")}</TooltipContent>
+				</HoverTooltip>
+			) : null}
+		</div>
+	);
 }
 
 // ---- Card & Grid ------------------------------------------------------------------------------
@@ -277,7 +344,7 @@ const SessionCard = memo(function SessionCard({
 	onApprove?: () => void;
 }) {
 	const elapsed = card.startedAt !== undefined ? Math.max(0, now - card.startedAt) : card.elapsedMs;
-	const showBadge = card.badge && !(card.preview.kind === "diff" && (card.preview.added > 0 || card.preview.removed > 0));
+	const hasChips = Boolean(card.badge || card.surfaces?.length);
 
 	return (
 		<article
@@ -307,7 +374,7 @@ const SessionCard = memo(function SessionCard({
 			{/* 16:10 live preview stage */}
 			<div className="relative aspect-16/10 w-full overflow-hidden rounded-md border border-line-soft bg-muted/60">
 				{card.preview.kind === "browser" ? (
-					<BrowserStage preview={card.preview} agent={card.agent} session={card.session} frameTick={frameTick} staticSrc={staticPreviewSrc} />
+					<BrowserStage preview={card.preview} agent={card.agent} session={card.session} frameTick={frameTick} staticSrc={staticPreviewSrc} hasChips={hasChips} />
 				) : card.preview.kind === "computer" ? (
 					<ComputerStage preview={card.preview} agent={card.agent} session={card.session} frameTick={frameTick} staticSrc={staticPreviewSrc} />
 				) : card.preview.kind === "design" ? (
@@ -324,29 +391,16 @@ const SessionCard = memo(function SessionCard({
 						fit="smart"
 					/>
 				) : card.preview.kind === "diff" ? (
-					<DiffStage preview={card.preview} />
+					<DiffStage preview={card.preview} hasChips={hasChips} />
 				) : card.preview.kind === "terminal" ? (
-					<TerminalStage preview={card.preview} hasBadge={Boolean(showBadge)} />
+					<TerminalStage preview={card.preview} hasChips={hasChips} />
 				) : card.preview.kind === "activity" ? (
-					<ActivityStage preview={card.preview} />
+					<ActivityStage preview={card.preview} hasChips={hasChips} />
 				) : (
-					<ChatStage preview={card.preview} />
+					<ChatStage preview={card.preview} hasChips={hasChips} />
 				)}
 
-				{showBadge ? (
-					<span
-						className={cn(
-							"pointer-events-none absolute top-1.5 right-1.5 inline-flex h-4.5 items-center rounded border border-border/60 bg-popover/85 px-1.5 text-[10px] font-medium backdrop-blur-xs",
-							card.badge!.tone === "warn" && "text-warn-ink",
-							card.badge!.tone === "bad" && "text-destructive",
-							card.badge!.tone === "good" && "text-add",
-							card.badge!.tone === "info" && "text-info",
-							(!card.badge!.tone || card.badge!.tone === "default") && "text-foreground",
-						)}
-					>
-						{card.badge!.label}
-					</span>
-				) : null}
+				<StageChips badge={card.badge} surfaces={card.surfaces} />
 
 				{/* Quick open button on hover */}
 				<div className="pointer-events-none absolute right-1.5 bottom-1.5 flex items-center gap-1 opacity-0 transition-opacity group-focus-within/session:pointer-events-auto group-focus-within/session:opacity-100 group-hover/session:pointer-events-auto group-hover/session:opacity-100">
@@ -400,26 +454,7 @@ const SessionCard = memo(function SessionCard({
 					<span className={cn("min-w-0 truncate", STATUS_TONE_CLASS[card.statusTone])} title={card.statusText}>
 						{card.statusText}
 					</span>
-					<div className="flex shrink-0 items-center gap-1.5">
-						{card.surfaces?.length ? (
-							<span className="inline-flex items-center gap-1" aria-label={card.surfaces.map((s) => s.label).join(", ")}>
-								{card.surfaces.slice(0, 5).map((sf) => (
-									<HoverTooltip key={sf.kind}>
-										<TooltipTrigger
-											render={
-												<span className="inline-flex items-center gap-0.5">
-													<SurfaceIcon s={sf} />
-													{sf.count ? <span className="text-[9.5px] text-info tabular-nums">{sf.count}</span> : null}
-												</span>
-											}
-										/>
-										<TooltipContent side="top">{sf.label}</TooltipContent>
-									</HoverTooltip>
-								))}
-							</span>
-						) : null}
-						{elapsed !== undefined ? <span className="text-[11px] text-faint tabular-nums">{formatElapsed(elapsed)}</span> : null}
-					</div>
+					{elapsed !== undefined ? <span className="shrink-0 text-[11px] text-faint tabular-nums">{formatElapsed(elapsed)}</span> : null}
 				</div>
 			</div>
 
@@ -688,13 +723,14 @@ export function SessionsView({
 	const [todosByKey, setTodosByKey] = useState<Map<string, readonly Todo[]>>(() => new Map());
 	const [goalsByKey, setGoalsByKey] = useState<Map<string, GoalInfo>>(() => new Map());
 	const [swarmsByKey, setSwarmsByKey] = useState<Map<string, SwarmInfo>>(() => new Map());
+	const [surfacesByKey, setSurfacesByKey] = useState<Map<string, SessionSurfaceFacts>>(() => new Map());
 	const [snapshots, setSnapshots] = useState<Map<string, SessionSnapshot>>(() => new Map());
 	const [now, setNow] = useState(() => Date.now());
 	const [frameTick, setFrameTick] = useState(0);
 	const inFlight = useRef(new Set<string>());
 	const fetchedStamp = useRef(new Map<string, string>());
 
-	// Fetch cross-agent work lists (todos, goals, swarms) on mount and whenever world updates (throttled).
+	// Fetch cross-agent work lists (todos, goals, swarms, surfaces) on mount and whenever world updates (throttled).
 	useEffect(() => {
 		let gone = false;
 		let pending: number | undefined;
@@ -711,9 +747,14 @@ export function SessionsView({
 					for (const g of w.goals) nextGoals.set(`${g.agent}:${g.session}`, g);
 					const nextSwarms = new Map<string, SwarmInfo>();
 					for (const sw of w.swarms) nextSwarms.set(`${sw.agent}:${sw.session}`, sw);
+					const nextSurfaces = new Map<string, SessionSurfaceFacts>();
+					if (w.surfaces) {
+						for (const [k, v] of Object.entries(w.surfaces)) nextSurfaces.set(k, v);
+					}
 					setTodosByKey(nextTodos);
 					setGoalsByKey(nextGoals);
 					setSwarmsByKey(nextSwarms);
+					setSurfacesByKey(nextSurfaces);
 				},
 				() => undefined,
 			);
@@ -760,11 +801,13 @@ export function SessionsView({
 			todosByKey,
 			goalsByKey,
 			swarmsByKey,
+			daemonSurfacesByKey: surfacesByKey,
 			snapshots: mergedSnapshots,
+			isSharedOf: (a, sess) => s.isShared(a, sess),
 			liveShareCountOf: (a, sess) => s.sessionLiveCount(a, sess),
 			backgroundCountOf: (a, sess) => s.backgrounds.get(`${a}:${sess}`)?.length ?? 0,
 		});
-	}, [world, worldVersion, now, s.agents, s.conversations, s.tabs, colorOf, todosByKey, goalsByKey, swarmsByKey, snapshots, PREVIEWS.v]);
+	}, [world, worldVersion, now, s.agents, s.conversations, s.tabs, s.shares, s.backgrounds, colorOf, todosByKey, goalsByKey, swarmsByKey, surfacesByKey, snapshots, PREVIEWS.v]);
 
 	// Tick elapsed timers once per second only while at least one session is actively running.
 	const anyRunning = stats.active > 0;

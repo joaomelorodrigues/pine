@@ -4,7 +4,7 @@
 import type { DesignScope, DesignTouch } from "../../src/design.ts";
 import type { ToolEditDiff } from "../../src/memory-diff.ts";
 import { dedentDiffHunks } from "./lib/diff-lines.ts";
-import type { BrowserState, ComputerState, Conversation, GoalInfo, SwarmInfo, Todo, TranscriptEntry } from "./api.ts";
+import type { BrowserState, ComputerState, Conversation, GoalInfo, SessionSurfaceFacts, SwarmInfo, Todo, TranscriptEntry } from "./api.ts";
 import type { Tab } from "./model.ts";
 import { baseName, oneLine, short, stripMarkdown } from "./text.ts";
 import { type BoardRow, ENDED, type Job, type World } from "./view-world.ts";
@@ -31,8 +31,11 @@ export interface ActivityPreviewItem {
 }
 
 export interface SessionSurface {
-	kind: "share" | "browser" | "terminal" | "design" | "canvas" | "computer" | "worktree" | "swarm" | "outside";
+	kind: "share" | "browser" | "terminal" | "design" | "canvas" | "computer" | "swarm" | "outside";
+	/** Crisp short chip label shown in the preview's top-right overlay. */
 	label: string;
+	/** Detailed tooltip explanation shown on hover. */
+	title?: string;
 	active?: boolean;
 	count?: number;
 }
@@ -344,10 +347,12 @@ function resolvePreview(opts: {
 	snapshot?: SessionSnapshot;
 	fallbackText: string;
 	conv?: Conversation;
+	daemonSurfaces?: SessionSurfaceFacts;
+	isShared: boolean;
 	liveShareCount: number;
 	programCount: number;
 	subagents: number;
-	swarmActive: boolean;
+	swarm?: { status: string; round: number; until: number; checking: boolean };
 	outside: boolean;
 }): {
 	preview: SessionPreview;
@@ -357,7 +362,7 @@ function resolvePreview(opts: {
 	wantsBrowser: boolean;
 	wantsComputer: boolean;
 } {
-	const { job, running, tab, snapshot, fallbackText, conv, liveShareCount, programCount, subagents, swarmActive, outside } = opts;
+	const { job, running, tab, snapshot, fallbackText, conv, daemonSurfaces, isShared, liveShareCount, programCount, subagents, swarm, outside } = opts;
 
 	// Live parts from the CURRENT turn (for open tabs) or entries from the LATEST task (for fetched snapshots).
 	const liveParts = tab?.work?.parts ?? [];
@@ -420,45 +425,126 @@ function resolvePreview(opts: {
 	}
 	const currentTurnDesign = [...currentTaskTouches].filter(isFrameTouch).sort((a, b) => b.at - a.at)[0];
 
-	// Session-wide presence flags (for the compact `surfaces` icon strip — never hijacking the stage).
+	// Session-wide surface presence (merged from live turn + open tab + daemon `/work` surfaces — never hijacking the stage).
 	const hasAnyDesign = Boolean(
 		currentTurnDesign ||
+			daemonSurfaces?.design ||
 			tab?.design?.open ||
 			tab?.design?.workspace ||
 			(tab && tab.designTouchesByTask.size > 0) ||
 			(tab && tab.items.some((it) => it.t === "answer" && Boolean(it.designTouches?.length))),
 	);
-	const hasAnyCanvas = Boolean(usedCanvasThisTurn || (tab?.canvas?.items?.length ?? 0) > 0);
-	const hasAnyBrowser = Boolean(usedBrowserThisTurn || snapshot?.browser?.open);
-	const hasAnyComputer = Boolean(usedComputerThisTurn || tab?.computerPreviewApp || snapshot?.computer?.active || snapshot?.computer?.hasFrame);
+	const designActive = Boolean(DESIGN_TOOL.test(currentTool) || currentTurnDesign || tab?.design?.open || daemonSurfaces?.designOpen);
+
+	const canvasCount = Math.max(tab?.canvas?.items?.length ?? 0, daemonSurfaces?.canvas ?? 0);
+	const hasAnyCanvas = Boolean(usedCanvasThisTurn || canvasCount > 0);
+	const canvasActive = Boolean(CANVAS_TOOL.test(currentTool) || tab?.canvas?.open || daemonSurfaces?.canvasOpen);
+
+	const hasAnyBrowser = Boolean(
+		usedBrowserThisTurn ||
+			snapshot?.browser?.open ||
+			tab?.browserState?.open ||
+			(tab?.browserState?.visited?.length ?? 0) > 0 ||
+			daemonSurfaces?.browser,
+	);
+	const browserOwn = Boolean(snapshot?.browser?.own ?? tab?.browserState?.own ?? daemonSurfaces?.browserOwn);
+	const browserActive = Boolean(BROWSER_TOOL.test(currentTool) || snapshot?.browser?.open || tab?.browserState?.open);
+
+	const hasAnyComputer = Boolean(
+		usedComputerThisTurn ||
+			tab?.computerUse ||
+			tab?.computerPreviewApp ||
+			snapshot?.computer?.active ||
+			snapshot?.computer?.hasFrame ||
+			daemonSurfaces?.computer,
+	);
+	const computerActive = Boolean(COMPUTER_TOOL.test(currentTool) || tab?.computerUse || snapshot?.computer?.active);
+	const computerApp = snapshot?.computer?.app || tab?.computerUse?.app || tab?.computerPreviewApp;
+
+	const swarmActive = swarm?.status === "active";
 
 	const surfaces: SessionSurface[] = [];
-	if (liveShareCount > 0) surfaces.push({ kind: "share", label: `Live share (${liveShareCount})`, active: true, count: liveShareCount });
-	if (hasAnyBrowser) surfaces.push({ kind: "browser", label: snapshot?.browser?.own ? "Browser (Chrome)" : "Browser", active: BROWSER_TOOL.test(currentTool) || Boolean(snapshot?.browser?.open) });
-	if (programCount > 0 || usedBashThisTurn) surfaces.push({ kind: "terminal", label: programCount > 0 ? `Terminal · ${programCount} running` : "Terminal", active: BASH_TOOL.test(currentTool) || programCount > 0, count: programCount > 0 ? programCount : undefined });
-	if (hasAnyDesign) surfaces.push({ kind: "design", label: "Design workspace", active: DESIGN_TOOL.test(currentTool) || Boolean(currentTurnDesign) });
-	if (hasAnyCanvas) surfaces.push({ kind: "canvas", label: "Canvas", active: CANVAS_TOOL.test(currentTool) || Boolean((tab?.canvas?.items?.length ?? 0) > 0) });
-	if (hasAnyComputer) surfaces.push({ kind: "computer", label: `App control${tab?.computerUse?.app ? ` (${tab.computerUse.app})` : ""}`, active: COMPUTER_TOOL.test(currentTool) || Boolean(tab?.computerUse || snapshot?.computer?.active) });
-	if (conv?.worktree?.branch) surfaces.push({ kind: "worktree", label: `Worktree · ${conv.worktree.branch}` });
-	if (swarmActive || subagents > 0) surfaces.push({ kind: "swarm", label: subagents > 0 ? `${subagents} ${subagents === 1 ? "sub-agent" : "sub-agents"}` : "Swarm active", active: true, count: subagents > 0 ? subagents : undefined });
-	if (outside) surfaces.push({ kind: "outside", label: "Read outside content", active: true });
+	if (outside) surfaces.push({ kind: "outside", label: "Outside", title: "Read outside content", active: true });
+	if (liveShareCount > 0) {
+		surfaces.push({
+			kind: "share",
+			label: `Live · ${liveShareCount}`,
+			title: `Live share · ${liveShareCount} ${liveShareCount === 1 ? "guest" : "guests"} online`,
+			active: true,
+			count: liveShareCount,
+		});
+	} else if (isShared) {
+		surfaces.push({ kind: "share", label: "Shared", title: "Session sharing enabled" });
+	}
+	if (swarmActive && swarm) {
+		surfaces.push({ kind: "swarm", label: `Swarm ${swarm.round}/${swarm.until}`, title: `Swarm round ${swarm.round} of ${swarm.until}`, active: true });
+	} else if (subagents > 0) {
+		surfaces.push({
+			kind: "swarm",
+			label: `${subagents} sub`,
+			title: `${subagents} active ${subagents === 1 ? "sub-agent" : "sub-agents"}`,
+			active: true,
+			count: subagents,
+		});
+	}
+	if (hasAnyBrowser) {
+		surfaces.push({
+			kind: "browser",
+			label: browserOwn ? "Chrome" : "Browser",
+			title: browserOwn ? "Connected to your browser (Chrome/Brave)" : browserActive ? "Browser open" : "Browser visited in this session",
+			active: browserActive,
+		});
+	}
+	if (hasAnyDesign) {
+		surfaces.push({
+			kind: "design",
+			label: "Design",
+			title: designActive ? "Design workspace open" : "Has Design workspace",
+			active: designActive,
+		});
+	}
+	if (hasAnyCanvas) {
+		surfaces.push({
+			kind: "canvas",
+			label: canvasCount > 1 ? `Canvas · ${canvasCount}` : "Canvas",
+			title: canvasCount > 1 ? `${canvasCount} Canvas playgrounds` : canvasActive ? "Canvas open" : "Has Canvas playground",
+			active: canvasActive,
+			count: canvasCount > 1 ? canvasCount : undefined,
+		});
+	}
+	if (programCount > 0 || usedBashThisTurn) {
+		surfaces.push({
+			kind: "terminal",
+			label: programCount > 0 ? `Terminal · ${programCount}` : "Terminal",
+			title: programCount > 0 ? `${programCount} background ${programCount === 1 ? "program" : "programs"} running` : "Running terminal commands",
+			active: BASH_TOOL.test(currentTool) || programCount > 0,
+			count: programCount > 0 ? programCount : undefined,
+		});
+	}
+	if (hasAnyComputer) {
+		surfaces.push({
+			kind: "computer",
+			label: "App",
+			title: computerApp ? `App control · ${computerApp}` : "App control",
+			active: computerActive,
+		});
+	}
 
 	const wantsBrowser = usedBrowserThisTurn;
 	const wantsComputer = usedComputerThisTurn;
 
-	const makeBrowser = (): { preview: SessionPreview; badge: SessionCardData["badge"]; statusHint: string } => {
+	const makeBrowser = (): { preview: SessionPreview; statusHint: string } => {
 		const cur = snapshot?.browser?.tabs?.[snapshot.browser.current] ?? snapshot?.browser?.tabs?.[0];
 		const url = cur?.url ?? snapshot?.browser?.visited?.[0] ?? (BROWSER_TOOL.test(currentTool) ? job?.subject : undefined);
 		const own = Boolean(snapshot?.browser?.own);
 		const hostLabel = hostOf(url);
 		return {
 			preview: { kind: "browser", url, title: cur?.title, own, hasFrame: Boolean(snapshot?.browser?.open && !own), hostLabel },
-			badge: { label: own ? "Chrome" : "Browser", tone: "info" },
 			statusHint: own ? "Trying it in Chrome" : hostLabel ? `Browsing ${hostLabel}` : "Trying it in browser",
 		};
 	};
 
-	const makeComputer = (): { preview: SessionPreview; badge: SessionCardData["badge"]; statusHint: string } => {
+	const makeComputer = (): { preview: SessionPreview; statusHint: string } => {
 		const app = snapshot?.computer?.app || tab?.computerUse?.app || tab?.computerPreviewApp || job?.subject || "App";
 		return {
 			preview: {
@@ -468,12 +554,11 @@ function resolvePreview(opts: {
 				hasFrame: Boolean(snapshot?.computer?.hasFrame),
 				pointer: snapshot?.computer?.activity?.pointer,
 			},
-			badge: { label: "App", tone: "info" },
 			statusHint: snapshot?.computer?.activity?.label || `Working in ${app}`,
 		};
 	};
 
-	const makeDesign = (touch: DesignTouch): { preview: SessionPreview; badge: SessionCardData["badge"]; statusHint: string } => {
+	const makeDesign = (touch: DesignTouch): { preview: SessionPreview; statusHint: string } => {
 		const title = baseName(touch.file ?? touch.workspace).replace(/\.html?$/i, "") || touch.workspace;
 		return {
 			preview: {
@@ -485,7 +570,6 @@ function resolvePreview(opts: {
 				frameKind: touch.frameKind,
 				version: touch.at,
 			},
-			badge: { label: "Design", tone: "info" },
 			statusHint: DESIGN_TOOL.test(currentTool) ? `Updating ${title}` : `Design · ${title}`,
 		};
 	};
@@ -711,7 +795,9 @@ export interface BuildSessionsInput {
 	todosByKey: ReadonlyMap<string, readonly Todo[]>;
 	goalsByKey: ReadonlyMap<string, GoalInfo>;
 	swarmsByKey: ReadonlyMap<string, SwarmInfo>;
+	daemonSurfacesByKey?: ReadonlyMap<string, SessionSurfaceFacts>;
 	snapshots: ReadonlyMap<string, SessionSnapshot>;
+	isSharedOf?: (agent: string, session: string) => boolean;
 	liveShareCountOf?: (agent: string, session: string) => number;
 	backgroundCountOf?: (agent: string, session: string) => number;
 	maxDone?: number;
@@ -721,7 +807,7 @@ export interface BuildSessionsInput {
  * Builds the sorted list of session cards and header stats from live world state + conversations + snapshots.
  */
 export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCardData[]; stats: SessionsStats } {
-	const { world, now, agents, colorOf, conversations, titleOf, tabs, todosByKey, goalsByKey, swarmsByKey, snapshots, liveShareCountOf, backgroundCountOf, maxDone = 16 } = input;
+	const { world, now, agents, colorOf, conversations, titleOf, tabs, todosByKey, goalsByKey, swarmsByKey, daemonSurfacesByKey, snapshots, isSharedOf, liveShareCountOf, backgroundCountOf, maxDone = 16 } = input;
 	const agentMap = new Map(agents.map((a) => [a.id, a]));
 	const tabMap = new Map<string, Tab>();
 	for (const t of tabs) if (t.kind === "chat") tabMap.set(`${t.agent}:${t.session}`, t);
@@ -827,8 +913,14 @@ export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCa
 					? short(job.label, 52)
 					: conv?.name || conv?.topic || (session === "main" ? `${agent} · main` : session);
 
+		const daemonSurfaces = daemonSurfacesByKey?.get(key);
 		const liveShareCount = liveShareCountOf ? liveShareCountOf(agent, session) : 0;
-		const programCount = Math.max(tab?.programs.length ?? 0, backgroundCountOf ? backgroundCountOf(agent, session) : 0);
+		const isShared = Boolean(liveShareCount > 0 || (isSharedOf ? isSharedOf(agent, session) : false));
+		const programCount = Math.max(
+			tab?.programs.length ?? 0,
+			backgroundCountOf ? backgroundCountOf(agent, session) : 0,
+			daemonSurfaces?.programs ?? 0,
+		);
 
 		const { preview, badge: previewBadge, statusHint, surfaces, wantsBrowser, wantsComputer } = resolvePreview({
 			job,
@@ -837,10 +929,12 @@ export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCa
 			snapshot: snap,
 			fallbackText: job?.label ?? conv?.topic ?? "",
 			conv,
+			daemonSurfaces,
+			isShared,
 			liveShareCount,
 			programCount,
 			subagents,
-			swarmActive: swarm?.status === "active",
+			swarm,
 			outside: Boolean(room?.outside),
 		});
 
@@ -868,9 +962,8 @@ export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCa
 		});
 
 		let badge = previewBadge;
-		if (!badge && swarm?.status === "active") badge = { label: `Swarm ${swarm.round}/${swarm.until}`, tone: "info" };
-		else if (!badge && checking && running) badge = { label: "Checking", tone: "info" };
-		else if (!badge && !running && job?.doing === "done") badge = { label: "Done", tone: "good" };
+		if (!badge && checking && running && !surfaces.length) badge = { label: "Checking", tone: "info" };
+		else if (!badge && !running && job?.doing === "done" && !surfaces.length) badge = { label: "Done", tone: "good" };
 
 		const startedAt = job ? job.started - world.skew : undefined;
 		const elapsedMs = job

@@ -589,6 +589,23 @@ export class CanvasStore {
 		return { open: idx.open, ...(activeId ? { activeId } : {}), items };
 	}
 
+	/** All conversations that currently hold at least one Canvas document (used by `/work` surface summaries). */
+	listActive(): Array<{ agent: string; session: string; count: number; open: boolean }> {
+		const out: Array<{ agent: string; session: string; count: number; open: boolean }> = [];
+		for (const key of this.kv.keys("canvas:")) {
+			if (!key.endsWith(":index")) continue;
+			const inner = key.slice("canvas:".length, -":index".length);
+			const sep = inner.indexOf(":");
+			if (sep <= 0) continue;
+			const agent = inner.slice(0, sep);
+			const session = inner.slice(sep + 1);
+			if (!session) continue;
+			const idx = this.readIndex(agent, session);
+			if (idx.ids.length > 0) out.push({ agent, session, count: idx.ids.length, open: idx.open });
+		}
+		return out;
+	}
+
 	/** Read one full Canvas document (or a specific historical version's HTML). */
 	get(agent: string, session: string, id: string, version?: number): CanvasDoc | undefined {
 		const loaded = this.readDoc(agent, session, id);

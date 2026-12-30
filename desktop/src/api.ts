@@ -493,12 +493,25 @@ export interface TodoEntry {
 	updated?: number;
 }
 
-/** Ongoing work across every agent: boards, step lists, goals and swarms. */
+/** Lightweight per-conversation surface presence reported by the daemon on `/work`. */
+export interface SessionSurfaceFacts {
+	design?: boolean;
+	designOpen?: boolean;
+	canvas?: number;
+	canvasOpen?: boolean;
+	browser?: boolean;
+	browserOwn?: boolean;
+	computer?: boolean;
+	programs?: number;
+}
+
+/** Ongoing work across every agent: boards, step lists, goals, swarms, and active surfaces. */
 export interface WorkLists {
 	boards: Array<BoardBrief & { runs?: number[] }>;
 	todos: TodoEntry[];
 	goals: GoalInfo[];
 	swarms: SwarmInfo[];
+	surfaces?: Record<string, SessionSurfaceFacts>;
 }
 
 /** A board (docs/references/boards.md): whom it is for, and how many tasks on it are in which state. */
