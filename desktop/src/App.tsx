@@ -1214,6 +1214,20 @@ function PineItems({ button }: { button: RefObject<HTMLButtonElement | null> }) 
 	);
 }
 
+/** Opens the settings of the agent whose conversation is named in the title bar. */
+function AgentSettingsButton({ item, noDrag }: { item: string; noDrag?: boolean }) {
+	const s = useModel(store);
+	const tab = s.tabOf(item);
+	if (!tab || (tab.kind !== "chat" && tab.kind !== "peer-chat") || s.isPeerTarget(tab.agent) || !s.agent(tab.agent)) return null;
+	const label = "Agent settings";
+	return (
+		<HoverTooltip>
+			<TooltipTrigger render={<Button variant="ghost" size="icon-sm" data-slot="agent-settings" aria-label={label} className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]")} onClick={() => s.openSettings("agents", tab.agent)} />}><SettingsIcon /></TooltipTrigger>
+			<TooltipContent side="bottom">{label}</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
 /** Shows and hides the panel, beside the chat menu. It stays while the panel is open, so it is its Close too. */
 function PanelButton() {
 	const s = useModel(store);
@@ -1658,6 +1672,7 @@ function Tabbed({ items, group, front, noDrag }: { items: string[]; group?: stri
 		<>
 			<span className="h-full min-w-0 flex-1" />
 			<ConversationTitle item={shown} front={shown === front} noDrag={noDrag} />
+			<AgentSettingsButton item={shown} noDrag={noDrag} />
 			{others.length ? <TabRow items={others} group={group} front={front} noDrag={noDrag} /> : null}
 		</>
 	);
