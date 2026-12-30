@@ -4,9 +4,9 @@ import type { DesignTouch, SentDesignChip } from "./design.ts";
 import type { ChatParticipantMeta } from "./live-links.ts";
 import type { SentQuote } from "./quotes.ts";
 import type { SentReference } from "./references.ts";
-import type { MemoryUpdate } from "./memory-diff.ts";
+import type { InstructionScope, MemoryUpdate, ToolEditDiff } from "./memory-diff.ts";
 
-export type { MemoryUpdate };
+export type { InstructionScope, MemoryUpdate, ToolEditDiff };
 /** Where a handler's answer should go: an event on `topic` whose payload is `payload` plus `text`. */
 export interface ReplyTarget {
 	topic: string;
@@ -104,8 +104,10 @@ export interface TaskMeta {
 	references?: SentReference[];
 	designChips?: SentDesignChip[];
 	designTouches?: DesignTouch[];
-	/** Persistent diff of `MEMORY.md` modified during this owner turn (never forwarded to guests/peers). */
+	/** Persistent diff of `MEMORY.md` modified during this owner turn (never forwarded to guests/peers; legacy single-file mirror). */
 	memoryUpdate?: MemoryUpdate;
+	/** Persistent diffs of all agent instruction `.md` files modified during this owner turn (never forwarded to guests/peers). */
+	instructionUpdates?: MemoryUpdate[];
 	/** Shared-room conversation whose Canvas this delegated room-agent turn operates on. */
 	canvasTarget?: CanvasTargetRef;
 	/**
@@ -286,6 +288,8 @@ export interface TranscriptEntry {
 	ok?: boolean;
 	/** Pictures the tool returned, by the id the control API serves them under (GET /media/tool/<id>). */
 	images?: string[];
+	/** Compact diff summary derived from `edit` / `write` tool call arguments. */
+	diff?: ToolEditDiff;
 	ms?: number;
 	result?: string;
 }

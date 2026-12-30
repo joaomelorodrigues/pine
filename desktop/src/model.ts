@@ -8,7 +8,7 @@
 import { type ToolCallsMode, transcriptItems } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type MemoryUpdate, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo } from "./api.ts";
+import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type InstructionScope, instructionUpdateKey, type KeptQuestion, type MemoryUpdate, normalizeInstructionUpdates, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type ToolEditDiff, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type BrowserAudioMap, type BrowserRoomAudio, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
@@ -199,7 +199,7 @@ const uid = () => ids++;
 export type Tone = "muted" | "warn" | "bad" | "good" | "accent";
 
 export type Part =
-	| { p: "tool"; key: string; tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; preview?: string; output?: string; images?: string[]; depth: number }
+	| { p: "tool"; key: string; tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; preview?: string; output?: string; images?: string[]; diff?: ToolEditDiff; depth: number }
 	| { p: "thought"; text: string; done: boolean; ms?: number; speed?: string; startedAt: number }
 	| { p: "words"; text: string }
 	| { p: "child"; task: number; agent: string; kind: string; label: string; model?: string; thinking?: string; status: "run" | "done" | "failed" | "cancelled"; how?: string; depth: number; startedAt?: number; tools?: number; failed?: number };
@@ -293,7 +293,7 @@ export const chipMention = (label: string): string => {
 	return clean ? attachmentMention(clean) : "";
 };
 
-export type { Bookmark, DesignTouch, MemoryUpdate, QuoteSource, SentDesignChip, SentQuote, SentReference };
+export type { Bookmark, DesignTouch, InstructionScope, MemoryUpdate, QuoteSource, SentDesignChip, SentQuote, SentReference, ToolEditDiff };
 
 export interface ReferenceCandidate {
 	agent: string;
@@ -707,8 +707,8 @@ export class Tab extends Model {
 	designFocus?: { workspace?: string; scope?: DesignScope; file?: string; kind?: DesignTouch["kind"]; nodeId?: string; selector?: string; lines?: { start: number; end: number }; seq: number };
 	/** Live `DesignTouch[]` recorded per running task before its final answer settles. */
 	designTouchesByTask = new Map<number, DesignTouch[]>();
-	/** Live `MemoryUpdate` recorded per running task before its final answer settles. */
-	memoryUpdatesByTask = new Map<number, MemoryUpdate>();
+	/** Live agent instruction-file updates recorded per running task before its final answer settles. */
+	memoryUpdatesByTask = new Map<number, MemoryUpdate[]>();
 	/** Incremented only when the agent itself updates design state (never on owner selection/pin clicks). */
 	designAgentTick = 0;
 	stashes: Stash[] = [];
@@ -8096,17 +8096,28 @@ export class Store extends Model {
 
 	/** Opens the side panel on the Agent tab focused on `MEMORY.md`. */
 	openAgentMemory(): void {
+		this.openAgentFile("MEMORY.md", "workspace");
+	}
+
+	/** Opens the full editor for an agent instruction file (Agent panel tab for workspace files, Settings › Agents for shared home files). */
+	openAgentFile(file = "MEMORY.md", scope: InstructionScope = "workspace"): void {
+		if (scope === "shared") {
+			this.openSettings("agents");
+			return;
+		}
 		if (!this.codeTab) return;
-		this.agentFileFocus = { key: "memory", seq: (this.agentFileFocus?.seq ?? 0) + 1 };
+		const key: "instructions" | "soul" | "tooling" | "memory" =
+			file === "AGENTS.md" ? "instructions" : file === "SOUL.md" ? "soul" : file === "TOOLS.md" ? "tooling" : "memory";
+		this.agentFileFocus = { key, seq: (this.agentFileFocus?.seq ?? 0) + 1 };
 		this.setCodeView("agent");
 		if (!this.shown("code")) this.open("code");
 		else this.touch();
 	}
 
-	/** Applies an owner edit, undo, or restore on an inline `MEMORY.md` update card. */
+	/** Applies an owner edit, undo, or restore on an inline agent instruction-file update card. */
 	async mutateMemoryUpdate(tab: Tab, item: Of<"memory">, action: "edit" | "revert" | "restore", text?: string): Promise<string | undefined> {
 		try {
-			const res = await api.updateMemory(tab.agent, item.task, action, text);
+			const res = await api.updateMemory(tab.agent, item.task, action, text, item.update.file, item.update.scope);
 			item.update = res.memoryUpdate;
 			item.v++;
 			tab.touch();
@@ -9263,23 +9274,24 @@ export class Store extends Model {
 	}
 
 	private pastOutcome(tab: Tab, t: Task): void {
+		const instructionUpdates = normalizeInstructionUpdates(t.meta);
 		if (t.status === "done") {
 			tab.suggestedReply = typeof t.meta?.suggestedReply === "string" && t.meta.suggestedReply ? t.meta.suggestedReply : undefined;
 			const toolImages = (t.meta?.toolImages ?? []).map((id, i) => ({ name: `generated image ${i + 1}`, url: media.tool(id, tab.peerName) }));
-			// NO_REPLY: the agent had nothing to say, which is shown as nothing (unless it produced tool images or a memory update).
+			// NO_REPLY: the agent had nothing to say, which is shown as nothing (unless it produced tool images or an instruction update).
 			if (silent(t.result) && toolImages.length === 0) {
-				if (t.meta?.memoryUpdate) tab.add({ t: "memory", task: t.id, agent: t.agent, update: t.meta.memoryUpdate });
+				for (const update of instructionUpdates) tab.add({ t: "memory", task: t.id, agent: t.agent, update });
 				return;
 			}
 			if (t.result && !silent(t.result)) tab.lastAnswer = t.result;
 			const answerText = silent(t.result) ? "" : t.result || (toolImages.length ? "" : "(no answer)");
 			tab.add({ t: "answer", task: t.id, agent: t.meta?.responder?.name ?? t.agent, text: answerText, live: false, ...(t.meta?.responder ? { responder: t.meta.responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(t.meta?.designTouches?.length ? { designTouches: t.meta.designTouches } : {}), at: t.finished ?? t.created });
-			if (t.meta?.memoryUpdate) tab.add({ t: "memory", task: t.id, agent: t.agent, update: t.meta.memoryUpdate });
+			for (const update of instructionUpdates) tab.add({ t: "memory", task: t.id, agent: t.agent, update });
 		} else {
 			tab.suggestedReply = undefined;
 			if (t.status === "cancelled") tab.note("Stopped", "muted");
 			else if (t.status === "failed") this.failed(tab, t.error);
-			if (t.meta?.memoryUpdate) tab.add({ t: "memory", task: t.id, agent: t.agent, update: t.meta.memoryUpdate });
+			for (const update of instructionUpdates) tab.add({ t: "memory", task: t.id, agent: t.agent, update });
 		}
 	}
 
@@ -15012,10 +15024,14 @@ export class Store extends Model {
 			if (Number(p.depth ?? 0) > 0) return;
 			const taskId = typeof p.task === "number" ? p.task : Number(p.task);
 			if (!Number.isFinite(taskId)) return;
-			const update = (p.memoryUpdate as MemoryUpdate | null | undefined) ?? null;
+			const updates = Array.isArray(p.instructionUpdates)
+				? (p.instructionUpdates as MemoryUpdate[])
+				: p.memoryUpdate
+					? [p.memoryUpdate as MemoryUpdate]
+					: [];
 			for (const tab of this.tabs) {
 				if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session || !allow(tab)) continue;
-				this.applyMemoryUpdate(tab, taskId, p.agent, update, false);
+				this.applyInstructionUpdates(tab, taskId, p.agent, updates, false);
 			}
 			this.diskTick++;
 			this.dirty.add(this);
@@ -15538,30 +15554,51 @@ export class Store extends Model {
 		if (speed.read || speed.write) tab.speed = speed;
 	}
 
-	/** Syncs a task's `MEMORY.md` update into its inline card (or buffers it until the turn settles). */
-	private applyMemoryUpdate(tab: Tab, task: number, agent: string, update: MemoryUpdate | null | undefined, settle = false): void {
-		const existing = tab.items.findLast((it): it is Of<"memory"> => it.t === "memory" && it.task === task);
-		if (!update) {
+	/** Syncs a task's agent instruction-file updates into inline cards (or buffers them until the turn settles). */
+	private applyInstructionUpdates(tab: Tab, task: number, agent: string, updates: MemoryUpdate[], settle = false): void {
+		const existing = tab.items.filter((it): it is Of<"memory"> => it.t === "memory" && it.task === task);
+		if (!updates.length) {
 			tab.memoryUpdatesByTask.delete(task);
-			if (existing) {
-				tab.remove(existing);
+			if (existing.length) {
+				for (const item of existing) tab.remove(item);
 				this.dirty.add(tab);
 			}
 			return;
 		}
-		if (existing) {
-			existing.update = update;
-			existing.v++;
-			this.dirty.add(tab);
-			return;
+		const byKey = new Map(existing.map((it) => [instructionUpdateKey(it.update), it]));
+		const nextKeys = new Set(updates.map((u) => instructionUpdateKey(u)));
+		let changed = false;
+		for (const item of existing) {
+			if (!nextKeys.has(instructionUpdateKey(item.update))) {
+				tab.remove(item);
+				changed = true;
+			}
 		}
-		if (settle) {
+		const alreadySettled = existing.length > 0 && !tab.running.has(task);
+		if (settle || alreadySettled) {
 			tab.memoryUpdatesByTask.delete(task);
-			tab.add({ t: "memory", task, agent, update });
-			this.dirty.add(tab);
+			for (const update of updates) {
+				const found = byKey.get(instructionUpdateKey(update));
+				if (found) {
+					found.update = update;
+					found.v++;
+				} else {
+					tab.add({ t: "memory", task, agent, update });
+				}
+				changed = true;
+			}
 		} else {
-			tab.memoryUpdatesByTask.set(task, update);
+			for (const update of updates) {
+				const found = byKey.get(instructionUpdateKey(update));
+				if (found) {
+					found.update = update;
+					found.v++;
+					changed = true;
+				}
+			}
+			tab.memoryUpdatesByTask.set(task, updates);
 		}
+		if (changed) this.dirty.add(tab);
 	}
 
 	/** Replay one buffered event from `GET /agents/<id>/live` into a tab catching up mid-turn. */
@@ -15704,7 +15741,12 @@ export class Store extends Model {
 			}
 			case "memory_update": {
 				if (depth > 0) break;
-				this.applyMemoryUpdate(tab, Number(p.task), p.agent ?? tab.agent, (p.memoryUpdate as MemoryUpdate | null | undefined) ?? null, false);
+				const updates = Array.isArray(p.instructionUpdates)
+					? (p.instructionUpdates as MemoryUpdate[])
+					: p.memoryUpdate
+						? [p.memoryUpdate as MemoryUpdate]
+						: [];
+				this.applyInstructionUpdates(tab, Number(p.task), p.agent ?? tab.agent, updates, false);
 				break;
 			}
 			case "delta": {
@@ -15840,6 +15882,7 @@ export class Store extends Model {
 					part.status = p.ok ? "ok" : "fail";
 					part.ms = p.ms;
 					if (!p.ok) part.preview = short(oneLine(String(p.preview ?? "")), 240);
+					if (p.ok && p.diff) part.diff = p.diff as ToolEditDiff;
 					tab.tools.delete(key);
 					this.redraw(part);
 					const images = (p.images ?? []) as string[];
@@ -15965,21 +16008,36 @@ export class Store extends Model {
 						tab.add({ t: "answer", task: p.task, agent: responder?.name ?? p.agent ?? tab.agent, text: hasText ? p.text : "", live: false, ...(responder ? { responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(touches?.length ? { designTouches: touches } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
 						if (!replay && depth === 0 && hasText) this.readAloudHooks?.onDelta(tab, p.task, p.text);
 					}
-					const memoryUpdate = (p.memoryUpdate as MemoryUpdate | undefined) ?? tab.memoryUpdatesByTask.get(p.task);
-					if (memoryUpdate) this.applyMemoryUpdate(tab, p.task, p.agent ?? tab.agent, memoryUpdate, true);
+					const settledUpdates =
+						(Array.isArray(p.instructionUpdates) && p.instructionUpdates.length
+							? (p.instructionUpdates as MemoryUpdate[])
+							: p.memoryUpdate
+								? [p.memoryUpdate as MemoryUpdate]
+								: tab.memoryUpdatesByTask.get(p.task)) ?? [];
+					if (settledUpdates.length) this.applyInstructionUpdates(tab, p.task, p.agent ?? tab.agent, settledUpdates, true);
 					if (!tab.busy) tab.suggestedReply = typeof p.suggestedReply === "string" && p.suggestedReply ? p.suggestedReply : undefined;
 				} else if (p.status === "cancelled") {
 					tab.designTouchesByTask.delete(p.task);
 					if (!tab.busy) tab.suggestedReply = undefined;
 					tab.note("Stopped");
-					const memoryUpdate = (p.memoryUpdate as MemoryUpdate | undefined) ?? tab.memoryUpdatesByTask.get(p.task);
-					if (memoryUpdate) this.applyMemoryUpdate(tab, p.task, p.agent ?? tab.agent, memoryUpdate, true);
+					const settledUpdates =
+						(Array.isArray(p.instructionUpdates) && p.instructionUpdates.length
+							? (p.instructionUpdates as MemoryUpdate[])
+							: p.memoryUpdate
+								? [p.memoryUpdate as MemoryUpdate]
+								: tab.memoryUpdatesByTask.get(p.task)) ?? [];
+					if (settledUpdates.length) this.applyInstructionUpdates(tab, p.task, p.agent ?? tab.agent, settledUpdates, true);
 				} else if (p.status === "failed") {
 					tab.designTouchesByTask.delete(p.task);
 					if (!tab.busy) tab.suggestedReply = undefined;
 					this.failed(tab, p.error);
-					const memoryUpdate = (p.memoryUpdate as MemoryUpdate | undefined) ?? tab.memoryUpdatesByTask.get(p.task);
-					if (memoryUpdate) this.applyMemoryUpdate(tab, p.task, p.agent ?? tab.agent, memoryUpdate, true);
+					const settledUpdates =
+						(Array.isArray(p.instructionUpdates) && p.instructionUpdates.length
+							? (p.instructionUpdates as MemoryUpdate[])
+							: p.memoryUpdate
+								? [p.memoryUpdate as MemoryUpdate]
+								: tab.memoryUpdatesByTask.get(p.task)) ?? [];
+					if (settledUpdates.length) this.applyInstructionUpdates(tab, p.task, p.agent ?? tab.agent, settledUpdates, true);
 				} else {
 					tab.designTouchesByTask.delete(p.task);
 					tab.memoryUpdatesByTask.delete(p.task);

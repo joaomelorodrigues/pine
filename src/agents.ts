@@ -23,7 +23,7 @@ import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { allUnreadSkills, bundledSkillDirsFor, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
 import { AwakeClock, SleepLock } from "./awake.ts";
 import { loadedFor } from "./extensions.ts";
-import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionCanvasesDir, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
+import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionCanvasesDir, sessionDesignsDir, SHARED_FILES, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { buildCompactionPrompt, buildConsolidationPrompt, collectCompactionFiles, extractInitialRequest, formatCompactionFiles, pinOriginalRequest, shouldConsolidateCompaction } from "./compaction.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs, supportsNativeVideo } from "./models.ts";
@@ -40,7 +40,7 @@ import { type CatalogInstallResult, installFromCatalog, type InstallFromCatalogO
 import type { Router } from "./router.ts";
 import { fitQuotes, type SentQuote, shortQuotes, withQuotes } from "./quotes.ts";
 import { conversationLink, formatReferencesNote, isUntrustedSession, readReferences, type SentReference } from "./references.ts";
-import { applyMemoryEdit, buildMemoryUpdate, restoreMemoryUpdate, revertMemoryUpdate } from "./memory-diff.ts";
+import { applyMemoryEdit, buildMemoryUpdate, buildToolEditDiff, type InstructionScope, instructionUpdateKey, normalizeInstructionUpdates, restoreMemoryUpdate, revertMemoryUpdate } from "./memory-diff.ts";
 import { Refusal } from "./owner.ts";
 import {
 	designFrameKind,
@@ -3113,6 +3113,12 @@ export class AgentManager {
 			return { task, entries: this.bus.redact ? this.bus.redact(entries) : entries, ...spec };
 		}
 		let entries: TranscriptEntry[] = [];
+		const instructionPaths = new Set<string>();
+		if (agent) {
+			for (const f of WORKSPACE_FILES) instructionPaths.add(realish(path.join(agent.workspace, f)));
+			if (agent.id === mainAgentId(this.cfg)) for (const f of SHARED_FILES) instructionPaths.add(realish(path.join(this.cfg.home, f)));
+		}
+		const callArgs = new Map<string, { tool: string; args: unknown; isInstruction: boolean }>();
 		const calls = new Map<string, TranscriptEntry>();
 		let start = -1;
 		const needle = task.prompt.slice(0, 200);
@@ -3131,7 +3137,18 @@ export class AgentManager {
 						if (cleaned && !silent(cleaned)) entries.push({ kind: "text", text: truncate(cleaned, 20_000) });
 					}
 					else if (part.type === "toolCall") {
-						const entry: TranscriptEntry = { kind: "tool", tool: String(part.name), subject: toolSubject(String(part.name), part.arguments ?? {}) };
+						const toolName = String(part.name);
+						const args = part.arguments ?? {};
+						const entry: TranscriptEntry = { kind: "tool", tool: toolName, subject: toolSubject(toolName, args) };
+						let isInstruction = false;
+						const base = toolName.replace(/^mcp_pine_/, "");
+						if ((base === "edit" || base === "write") && typeof (args as any)?.path === "string" && agent) {
+							const baseDir = this.folderOf(agent.id, task.session) ?? agent.workspace;
+							const given = tilde(String((args as any).path));
+							const resolved = realish(path.isAbsolute(given) ? given : path.resolve(baseDir, given));
+							isInstruction = instructionPaths.has(resolved);
+						}
+						callArgs.set(String(part.id), { tool: toolName, args, isInstruction });
 						calls.set(String(part.id), entry);
 						entries.push(entry);
 					}
@@ -3146,7 +3163,9 @@ export class AgentManager {
 								return this.hasToolImage(imgId) ? [imgId] : [];
 							})
 						: [];
-					Object.assign(entry, { ok: m.isError !== true, ms: Number(m.durationMs) || undefined, result: truncate(textOf(m.content), full ? 200_000 : 1500), ...(images.length ? { images } : {}) });
+					const meta = callArgs.get(String(m.toolCallId));
+					const diff = m.isError !== true && meta ? buildToolEditDiff(meta.tool, meta.args, { instruction: meta.isInstruction }) : undefined;
+					Object.assign(entry, { ok: m.isError !== true, ms: Number(m.durationMs) || undefined, result: truncate(textOf(m.content), full ? 200_000 : 1500), ...(images.length ? { images } : {}), ...(diff ? { diff } : {}) });
 				}
 			}
 		}
@@ -8033,23 +8052,32 @@ export class AgentManager {
 			const going = new Map<string, unknown>();
 			const designWrites = new Map<string, { target: { workspace: string; rel: string; exists: boolean }; scope: DesignScope; root: string; args: any; tool: string }>();
 			const canvasWrites = new Map<string, { id: string; rel: string; session: string }>();
-			const memoryPath = path.join(agent.workspace, "MEMORY.md");
-			const trackMemory = live.trust === "owner" && !live.leaf && !live.guestShare && !isA2ASession(live.key);
-			const memoryCalls = new Set<string>();
-			let memoryBefore: string | undefined;
-			const targetsMemory = (toolName: string, args: any): boolean => {
-				if (!trackMemory) return false;
+			type InstructionTarget = { key: string; file: string; scope: InstructionScope; fullPath: string };
+			const trackInstructions = live.trust === "owner" && !live.leaf && !live.guestShare && !isA2ASession(live.key);
+			const instructionTargets: InstructionTarget[] = trackInstructions
+				? [
+						...WORKSPACE_FILES.map((file) => ({ key: instructionUpdateKey({ file, scope: "workspace" }), file, scope: "workspace" as const, fullPath: path.join(agent.workspace, file) })),
+						...(agent.id === mainAgentId(this.cfg)
+							? SHARED_FILES.map((file) => ({ key: instructionUpdateKey({ file, scope: "shared" }), file, scope: "shared" as const, fullPath: path.join(this.cfg.home, file) }))
+							: []),
+					]
+				: [];
+			const instructionCalls = new Map<string, InstructionTarget[]>();
+			const instructionBefore = new Map<string, string>();
+			const toolCallArgs = new Map<string, { tool: string; args: unknown; isInstruction: boolean }>();
+			const targetsInstructions = (toolName: string, args: any): InstructionTarget[] => {
+				if (!trackInstructions) return [];
 				const base = toolName.replace(/^mcp_pine_/, "");
 				if ((base === "write" || base === "edit") && typeof args?.path === "string") {
 					const baseDir = live!.folder ?? agent.workspace;
 					const given = tilde(args.path);
 					const resolved = realish(path.isAbsolute(given) ? given : path.resolve(baseDir, given));
-					return resolved === realish(memoryPath);
+					return instructionTargets.filter((t) => resolved === realish(t.fullPath));
 				}
 				if (base === "bash" && typeof args?.command === "string") {
-					return /\bMEMORY\.md\b/i.test(args.command);
+					return instructionTargets.filter((t) => new RegExp(`\\b${t.file.replace(".", "\\.")}\\b`, "i").test(args.command));
 				}
-				return false;
+				return [];
 			};
 			/**
 			 * Semantic progress watchdog for HTTP model streams: undici's bodyTimeout resets on raw
@@ -8249,10 +8277,16 @@ export class AgentManager {
 							canvasWrites.set(String(e.toolCallId), { id: canvasTarget.id, rel: canvasTarget.rel, session: permSess });
 						}
 					}
-					if (targetsMemory(String(e.toolName), e.args)) {
-						if (memoryBefore === undefined) memoryBefore = ownText(this.readInstructionFile(agent, undefined, memoryPath) ?? "");
-						memoryCalls.add(String(e.toolCallId));
+					const matchedInstructions = targetsInstructions(String(e.toolName), e.args);
+					if (matchedInstructions.length) {
+						for (const t of matchedInstructions) {
+							if (!instructionBefore.has(t.key)) {
+								instructionBefore.set(t.key, ownText(this.readInstructionFile(agent, undefined, t.fullPath) ?? ""));
+							}
+						}
+						instructionCalls.set(String(e.toolCallId), matchedInstructions);
 					}
+					toolCallArgs.set(String(e.toolCallId), { tool: String(e.toolName), args: e.args, isInstruction: matchedInstructions.length > 0 });
 					// A question is said when it was asked, not when the model began the call (which may never run: its
 					// arguments cut off, or refused): its start goes out with its end, below, carrying what was asked.
 					if (e.toolName !== "question") this.publishLive(task, `agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "start", tool: e.toolName, subject: truncate(toolSubject(e.toolName, e.args), 300) }, live_);
@@ -8323,19 +8357,39 @@ export class AgentManager {
 							// Best-effort UI enrichment; never fail tool handling.
 						}
 					}
-					const wasMemoryCall = memoryCalls.delete(String(e.toolCallId));
-					if (wasMemoryCall && !e.isError && memoryBefore !== undefined) {
+					const touchedInstructions = instructionCalls.get(String(e.toolCallId));
+					instructionCalls.delete(String(e.toolCallId));
+					if (touchedInstructions?.length && !e.isError) {
 						try {
-							const after = ownText(this.readInstructionFile(agent, undefined, memoryPath) ?? "");
-							const update = buildMemoryUpdate(memoryBefore, after);
-							task.meta.memoryUpdate = update;
-							this.publishLive(task, `agent/${agent.id}/memory_update`, { ...ids, memoryUpdate: update ?? null }, live_);
+							const current = new Map(normalizeInstructionUpdates(task.meta).map((u) => [instructionUpdateKey(u), u]));
+							let changed = false;
+							for (const t of touchedInstructions) {
+								const before = instructionBefore.get(t.key);
+								if (before === undefined) continue;
+								const after = ownText(this.readInstructionFile(agent, undefined, t.fullPath) ?? "");
+								const update = buildMemoryUpdate(before, after, { file: t.file, scope: t.scope });
+								if (update) {
+									current.set(t.key, update);
+									changed = true;
+								} else if (current.delete(t.key)) {
+									changed = true;
+								}
+							}
+							if (changed) {
+								const list = [...current.values()];
+								task.meta.instructionUpdates = list.length ? list : undefined;
+								task.meta.memoryUpdate = current.get(instructionUpdateKey({ file: "MEMORY.md", scope: "workspace" }));
+								this.publishLive(task, `agent/${agent.id}/memory_update`, { ...ids, memoryUpdate: task.meta.memoryUpdate ?? null, instructionUpdates: list }, live_);
+							}
 						} catch {
 							// Best-effort UI enrichment; never fail tool handling.
 						}
 					}
+					const callMeta = toolCallArgs.get(String(e.toolCallId));
+					toolCallArgs.delete(String(e.toolCallId));
+					const editDiff = !e.isError && callMeta ? buildToolEditDiff(callMeta.tool, callMeta.args, { instruction: callMeta.isInstruction }) : undefined;
 					const images = this.keepToolImages(task.id, String(e.toolCallId), e.result?.content);
-					this.publishLive(task, `agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "end", tool: e.toolName, ok: !e.isError, ms: e.durationMs, preview: truncate(out, 400), ...(images.length ? { images } : {}) }, live_);
+					this.publishLive(task, `agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "end", tool: e.toolName, ok: !e.isError, ms: e.durationMs, preview: truncate(out, 400), ...(images.length ? { images } : {}), ...(editDiff ? { diff: editDiff } : {}) }, live_);
 				}
 			});
 			armTaskTimer();
@@ -9002,7 +9056,7 @@ export class AgentManager {
 		}
 		this.log.info(`task #${task.id} ${task.agent}/${task.session} ${status}${error ? `: ${error}` : ""}${stats ? ` (${stats.ms} ms, ${stats.turns} turns, ${stats.tools.length} tool calls, ${stats.input} tokens read${stats.cached ? ` + ${stats.cached} from cache` : ""}${speedText(speedOf(stats.timing)) ? `, ${speedText(speedOf(stats.timing))}` : ""})` : ""}`);
 		this.liveTurns.delete(task.id);
-		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}), ...(task.meta.designTouches?.length ? { designTouches: task.meta.designTouches } : {}), ...(task.meta.memoryUpdate ? { memoryUpdate: task.meta.memoryUpdate } : {}) }, { source, cause, hop: true });
+		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}), ...(task.meta.designTouches?.length ? { designTouches: task.meta.designTouches } : {}), ...(task.meta.memoryUpdate ? { memoryUpdate: task.meta.memoryUpdate } : {}), ...(task.meta.instructionUpdates?.length ? { instructionUpdates: task.meta.instructionUpdates } : {}) }, { source, cause, hop: true });
 		if (task.depth > 0) this.recordLive(task, ev);
 		if (task.reply && status !== "cancelled" && !(status === "done" && silent(text))) {
 			const body = status === "done" ? text || "(no answer)" : `${task.agent} could not finish: ${error ?? status}`;
@@ -11912,17 +11966,25 @@ export class AgentManager {
 		this.publishLive(task, `agent/${task.agent}/design_touch`, { ...ids, touches: next }, { persist: false, source: `agent:${task.agent}` });
 	}
 
-	/** Owner-only inline edit, undo, or restore of a turn's recorded `MEMORY.md` update. */
-	mutateMemoryUpdate(agentId: string, taskId: number, op: { action: "edit" | "revert" | "restore"; text?: string }): { memoryUpdate: NonNullable<Task["meta"]["memoryUpdate"]> } {
+	/** Owner-only inline edit, undo, or restore of a turn's recorded agent instruction-file update. */
+	mutateMemoryUpdate(agentId: string, taskId: number, op: { action: "edit" | "revert" | "restore"; text?: string; file?: string; scope?: InstructionScope }): { memoryUpdate: NonNullable<Task["meta"]["memoryUpdate"]>; instructionUpdates: NonNullable<Task["meta"]["instructionUpdates"]> } {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Refusal(404, `unknown agent "${agentId}"`);
 		const task = this.tasks.get(taskId);
 		if (!task || task.agent !== agentId) throw new Refusal(404, `task #${taskId} was not found for agent "${agentId}"`);
-		const currentUpdate = task.meta.memoryUpdate;
-		if (!currentUpdate) throw new Refusal(404, `task #${taskId} has no recorded memory update`);
 
-		const memoryPath = path.join(agent.workspace, "MEMORY.md");
-		const currentText = ownText(this.readInstructionFile(agent, undefined, memoryPath) ?? "");
+		const scope: InstructionScope = op.scope ?? "workspace";
+		const file = op.file ?? "MEMORY.md";
+		const allowed = scope === "shared" ? agentId === mainAgentId(this.cfg) && SHARED_FILES.includes(file) : WORKSPACE_FILES.includes(file);
+		if (!allowed) throw new Refusal(400, `"${file}" is not an editable ${scope} instruction file for agent "${agentId}"`);
+
+		const targetKey = instructionUpdateKey({ file, scope });
+		const existingList = normalizeInstructionUpdates(task.meta);
+		const currentUpdate = existingList.find((u) => instructionUpdateKey(u) === targetKey);
+		if (!currentUpdate) throw new Refusal(404, `task #${taskId} has no recorded ${file} update`);
+
+		const filePath = scope === "shared" ? path.join(this.cfg.home, file) : path.join(agent.workspace, file);
+		const currentText = ownText(this.readInstructionFile(agent, undefined, filePath) ?? "");
 		const res =
 			op.action === "edit"
 				? applyMemoryEdit(currentText, currentUpdate, op.text ?? "")
@@ -11932,14 +11994,17 @@ export class AgentManager {
 		if (!res.ok) throw new Refusal(409, res.error);
 
 		// Replace atomically without following symlinks (same pattern as applyAgentChange).
-		fs.rmSync(memoryPath, { force: true });
-		fs.writeFileSync(memoryPath, res.nextText, { mode: 0o600, flag: "wx" });
+		fs.rmSync(filePath, { force: true });
+		fs.writeFileSync(filePath, res.nextText, { mode: 0o600, flag: "wx" });
 
-		const nextMeta = { ...task.meta, memoryUpdate: res.nextUpdate };
+		const nextUpdate = { ...res.nextUpdate, file, scope };
+		const nextList = existingList.map((u) => (instructionUpdateKey(u) === targetKey ? nextUpdate : u));
+		const nextMemory = nextList.find((u) => instructionUpdateKey(u) === instructionUpdateKey({ file: "MEMORY.md", scope: "workspace" }));
+		const nextMeta = { ...task.meta, instructionUpdates: nextList, ...(nextMemory ? { memoryUpdate: nextMemory } : {}) };
 		this.tasks.update(task.id, { meta: nextMeta });
 		const ids = { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth };
-		this.bus.publish(`agent/${agent.id}/memory_update`, { ...ids, memoryUpdate: res.nextUpdate }, { persist: false, source: "pine" });
-		return { memoryUpdate: res.nextUpdate };
+		this.bus.publish(`agent/${agent.id}/memory_update`, { ...ids, memoryUpdate: nextMemory ?? null, instructionUpdates: nextList }, { persist: false, source: "pine" });
+		return { memoryUpdate: nextUpdate, instructionUpdates: nextList };
 	}
 
 	/** Updates a conversation's Design pane state and notifies UIs on `pine/design`. */

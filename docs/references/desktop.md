@@ -238,18 +238,23 @@ filters persist per window separately for All agents and each single agent):
   **Branch from here** (or into a worktree), and **Copy**. `↳ … ↗` opens sub-agent/delegated work.
 - **Tool calls and progress updates**: In `standard` and `extended` modes (`ui.toolCalls`), short
   progress updates written mid-turn stay visible between independently collapsible groups of tool
-  calls. Set `ui.toolCalls` to `compact` to fold the whole turn into one summary line.
+  calls. `edit` and `write` rows display `+N −M` line counts. While a turn runs, the latest edits
+  temporarily expand a compact 5-line diff preview directly under their row, then fold away with
+  the rest of the work when the turn ends (click any edit row to expand its colored diff again).
+  Set `ui.toolCalls` to `compact` to fold the whole turn into one summary line.
 - **Inline compaction summaries**: Compaction boundaries show live progress while shortening, then
   collapse to **Conversation summarised** with before/after token counts; click to load and render
   the Markdown summary inline.
 - **Quotes & bookmarks**: Select text in an answer for **Quote** (adds badge above composer; click
   to jump), **Reply** (inline per-quote reply), or **Bookmark** (private saved list; survives
   renames and carries to branches).
-- **Inline memory updates**: Whenever an agent updates its `MEMORY.md` during an owner turn, an
-  inline diff card appears below the turn in the conversation (outside folded work). Use **Edit**
-  to modify the updated snippet inline (`⌘↩`/`Ctrl+↩` to save, `Esc` to cancel, or **Full file** to
-  open `MEMORY.md` in the Agent panel), or **Undo** to revert the change (switching to a compact
-  marker with **Restore**). Memory update cards are owner-only and never shared with guests or peers.
+- **Inline instruction-file updates**: When an agent updates a workspace instruction file
+  (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) during an owner turn, or when `main` updates a
+  shared home file (`AGENTS.md`, `TOOLS.md`, `USER.md`), an inline diff card appears below the turn
+  outside folded work. Click **Edit** to adjust the snippet inline (`⌘↩`/`Ctrl+↩` to save, `Esc` to
+  cancel, or **Full file** to open that tab in the Agent panel or Settings), or **Undo** to revert
+  it into a compact marker with **Restore**. These cards are owner-only and never shared with
+  guests or peers.
 - **Conversation references & deep links**: Attach up to 10 other conversations as chips above the
   composer via sidebar right-click (**Copy Reference**, **Reference Here**, or multi-select
   **Reference N Here**), dragging a sidebar conversation or open chat tab onto the composer,

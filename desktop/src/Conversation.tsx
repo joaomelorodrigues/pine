@@ -25,6 +25,8 @@ import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbP
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Printed } from "@/components/printed";
+import { DiffBlock } from "@/components/diff-block";
+import { safeLocalFilePath } from "./markdown-clean.ts";
 import { approvalHeadline } from "./approval-view.ts";
 import { ComposerDock } from "./ComposerDock.tsx";
 import { ComposerDockShell } from "@/components/composer-dock-shell";
@@ -62,7 +64,7 @@ import { SelectionToolbar, SelectionToolbarButton, useTextSelection } from "@/co
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
-import { type AgentDetail, type AskedQuestion, media, peerOf, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AskedQuestion, media, peerOf, type ToolEditDiff, type TranscriptEntry } from "./api.ts";
 import { bridge, type VoiceModelsState, type WakeWordState } from "./bridge.ts";
 import { Composer, dropFiles, isFileDrag } from "./Composer.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
@@ -154,9 +156,58 @@ function ThoughtText({ text, live }: { text: string; live: boolean }) {
 	);
 }
 
+const LIVE_EDIT_PREVIEW_LINES = 5;
+const EXPANDED_EDIT_PREVIEW_LINES = 16;
+const MAX_AUTO_OPEN_EDITS = 2;
+
+/** Compact inline diff preview rendered inside an `edit` / `write` tool call row. */
+function ToolDiffPreview({ diff, compact, onOpenFile }: { diff: ToolEditDiff; compact: boolean; onOpenFile?: () => void }) {
+	const [expanded, setExpanded] = useState(false);
+	const allLines = useMemo(() => diff.diff.split("\n"), [diff.diff]);
+	const limit = compact ? LIVE_EDIT_PREVIEW_LINES : EXPANDED_EDIT_PREVIEW_LINES;
+	const collapsible = allLines.length > limit;
+	const hiddenCount = Math.max(0, diff.totalLines - (expanded ? allLines.length : Math.min(allLines.length, limit)));
+	const shownDiff = collapsible && !expanded ? allLines.slice(0, limit).join("\n") : diff.diff;
+
+	const footer =
+		collapsible || diff.truncated || onOpenFile ? (
+			<>
+				{collapsible ? (
+					<Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setExpanded((v) => !v)}>
+						{expanded ? (
+							<>
+								<ChevronUpIcon data-icon="inline-start" />
+								Show less
+							</>
+						) : (
+							<>
+								<ChevronDownIcon data-icon="inline-start" />
+								+{hiddenCount} more {hiddenCount === 1 ? "line" : "lines"}
+							</>
+						)}
+					</Button>
+				) : diff.truncated ? (
+					<span className="text-xs text-muted-foreground">+{hiddenCount} more lines</span>
+				) : (
+					<span />
+				)}
+				{onOpenFile ? (
+					<Button variant="ghost" size="xs" className="ms-auto text-muted-foreground" onClick={onOpenFile}>
+						Open in Code
+						<ArrowUpRightIcon data-icon="inline-end" />
+					</Button>
+				) : null}
+			</>
+		) : undefined;
+
+	return <DiffBlock data-slot="tool-edit-diff" size="sm" text={shownDiff} wrap footer={footer} />;
+}
+
 /** One tool call (Tool): a line with what it did, which opens on what it returned or why it failed. */
-const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, error, images, peer }: { tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; depth?: number; output?: string; error?: string; images?: string[]; peer?: string }) {
-	const more = Boolean(output || error || images?.length);
+const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, error, images, diff, autoPreview = false, onOpenFile, peer }: { tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; depth?: number; output?: string; error?: string; images?: string[]; diff?: ToolEditDiff; autoPreview?: boolean; onOpenFile?: () => void; peer?: string }) {
+	const [manualOpen, setManualOpen] = useState<boolean | undefined>(undefined);
+	const hasDiff = Boolean(diff && !error);
+	const more = Boolean(hasDiff || output || error || images?.length);
 	// A call made inside another one is drawn under it, by how deep it is.
 	const root = { "data-part": "tool", style: depth ? { paddingLeft: `calc(var(--spacing) * ${depth * 3.5})` } : undefined };
 	const line = (
@@ -169,16 +220,27 @@ const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, 
 				<span data-tool>{tool}</span>
 				{subject ? ` ${subject}` : null}
 			</TraceTitle>
+			{hasDiff && diff ? (
+				<span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums">
+					{diff.added > 0 ? <span className="text-add">+{diff.added}</span> : null}
+					{diff.removed > 0 ? <span className="text-del">−{diff.removed}</span> : null}
+				</span>
+			) : null}
 			{ms !== undefined ? <TraceDescription className="whitespace-nowrap text-muted-foreground">{took(ms)}</TraceDescription> : null}
 		</TraceLine>
 	);
 	// A line until there is something to open (Trace's rule).
 	if (!more) return line;
+	const isOpen = manualOpen ?? (hasDiff && autoPreview);
 	return (
-		<TraceCollapsible {...root}>
+		<TraceCollapsible {...root} open={isOpen} onOpenChange={(next) => setManualOpen(next)}>
 			<TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
 			<TraceCollapsibleContent className="flex flex-col gap-2">
-				{output || error ? <Printed sm text={(error ?? output)!} failed={Boolean(error)} /> : null}
+				{hasDiff && diff ? (
+					<ToolDiffPreview diff={diff} compact={autoPreview && manualOpen === undefined} onOpenFile={onOpenFile} />
+				) : output || error ? (
+					<Printed sm text={(error ?? output)!} failed={Boolean(error)} />
+				) : null}
 				{(images ?? []).map((id) => (
 					<div className={MEDIA.box.image} key={id}>
 						<ImageLightbox src={media.tool(id, peer)} ariaLabel="Enlarge the picture" />
@@ -240,7 +302,7 @@ function Child({ part, peer }: { part: Extract<Part, { p: "child" }>; peer?: str
 	);
 }
 
-function PartLine({ part, live, where }: { part: Part; live: boolean; where?: Where }) {
+function PartLine({ part, live, where, autoPreview }: { part: Part; live: boolean; where?: Where; autoPreview?: boolean }) {
 	if (part.p === "thought") {
 		const running = live && !part.done;
 		const time = running ? `${Math.round((Date.now() - part.startedAt) / 1000)}s` : part.done ? took(part.ms) : "";
@@ -254,7 +316,23 @@ function PartLine({ part, live, where }: { part: Part; live: boolean; where?: Wh
 		);
 	const peer = peerOf(where?.agent);
 	if (part.p === "child") return <Child part={part} peer={peer} />;
-	return <Call tool={part.tool} subject={part.subject} status={part.status} ms={part.ms} depth={part.depth} output={part.status === "fail" ? undefined : part.output} error={part.status === "fail" ? (part.output ?? part.preview) : undefined} images={part.images} peer={peer} />;
+	const openable = !peer && where?.localFiles && where.agent && where.session && part.subject ? safeLocalFilePath(part.subject, where.baseDir) : undefined;
+	return (
+		<Call
+			tool={part.tool}
+			subject={part.subject}
+			status={part.status}
+			ms={part.ms}
+			depth={part.depth}
+			output={part.status === "fail" ? undefined : part.output}
+			error={part.status === "fail" ? (part.output ?? part.preview) : undefined}
+			images={part.images}
+			diff={part.diff}
+			autoPreview={autoPreview}
+			onOpenFile={openable && where?.agent ? () => store.openCodeFile(where.agent, where.session, openable) : undefined}
+			peer={peer}
+		/>
+	);
 }
 
 /** "12 tool calls · bash ×6 · read ×4 · edit · +1 more · 2 thoughts · 1 failed" */
@@ -286,6 +364,8 @@ function Work({ item, tab, where: explicitWhere, single }: { item: WorkItem; tab
 	const where: Where = explicitWhere ?? {
 		agent: tab?.agent ?? "",
 		session: tab?.kind === "chat" ? tab.session : tab?.kind === "peer-chat" ? tab.viewSession : undefined,
+		folder: tab?.kind === "chat" ? tab.folder : undefined,
+		baseDir: tab?.kind === "chat" ? (tab.folder ?? store.agent(tab.agent)?.workspace) : undefined,
 		localFiles: tab?.kind === "chat" ? true : undefined,
 	};
 	if (single || mode === "compact" || !item.parts.some((part) => part.p === "words" && part.text.trim()))
@@ -337,6 +417,15 @@ function WorkGroup({ item, parts, done, mode, where, group }: { item: WorkItem; 
 	const head = workHead(parts, done) || "working";
 	// Only the entire block has a measured duration, not its individual groups.
 	const description = done ? (group === undefined && item.ms !== undefined ? took(item.ms) : "") : !open && parts.length > shown.length ? "show all" : "";
+	// While a turn runs, temporarily show compact diffs under the latest 2 non-instruction edit/write calls.
+	const autoPreviewAt = new Set<number>();
+	if (!done) {
+		const offset = parts.length - shown.length;
+		for (let i = shown.length - 1; i >= 0 && autoPreviewAt.size < MAX_AUTO_OPEN_EDITS; i--) {
+			const p = shown[i];
+			if (p.p === "tool" && p.status === "ok" && p.diff && !p.diff.instruction) autoPreviewAt.add(offset + i);
+		}
+	}
 	// While the turn runs its last lines show under the head; a click shows all of them, another folds it.
 	return (
 		<TraceCollapsible open={shown.length > 0} onOpenChange={toggle} data-item="work" data-open={open || undefined} data-tools={parts.filter((p) => p.p === "tool").length}>
@@ -355,7 +444,7 @@ function WorkGroup({ item, parts, done, mode, where, group }: { item: WorkItem; 
 					) : (
 						<Trace key={run.key}>
 							{run.steps.map(({ part, at }) => (
-								<PartLine key={at} part={part} live={!done} where={where} />
+								<PartLine key={at} part={part} live={!done} where={where} autoPreview={autoPreviewAt.has(at)} />
 							))}
 						</Trace>
 					),
@@ -1694,7 +1783,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					onEdit={(nextText) => store.mutateMemoryUpdate(tab, item, "edit", nextText)}
 					onRevert={() => store.mutateMemoryUpdate(tab, item, "revert")}
 					onRestore={() => store.mutateMemoryUpdate(tab, item, "restore")}
-					onOpenFull={tab.kind === "chat" ? () => store.openAgentMemory() : undefined}
+					onOpenFull={tab.kind === "chat" ? () => store.openAgentFile(item.update.file, item.update.scope) : undefined}
 				/>
 			);
 		case "divider":

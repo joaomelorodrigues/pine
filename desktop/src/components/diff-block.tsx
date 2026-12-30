@@ -17,6 +17,7 @@ export const DiffBlock = memo(function DiffBlock({
 	title,
 	actions,
 	footer,
+	size = "default",
 	wrap,
 	className,
 	headerClassName,
@@ -29,6 +30,7 @@ export const DiffBlock = memo(function DiffBlock({
 	title?: ReactNode;
 	actions?: ReactNode;
 	footer?: ReactNode;
+	size?: "default" | "sm";
 	wrap?: boolean;
 	className?: string;
 	headerClassName?: string;
@@ -37,7 +39,7 @@ export const DiffBlock = memo(function DiffBlock({
 	const lines = useMemo(() => parseDiffLines(text), [text]);
 	const headed = Boolean(title || actions || file || language);
 	return (
-		<CodeBlock data-diff="" data-language={language || undefined} className={cn("select-text", className)} {...props}>
+		<CodeBlock data-diff="" data-language={language || undefined} size={size} className={cn("select-text", className)} {...props}>
 			{headed ? (
 				<CodeBlockHeader className={headerClassName}>
 					{title ? (

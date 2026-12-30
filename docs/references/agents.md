@@ -38,7 +38,7 @@ The main conversation's welcome text is UI-only and never sent to the model ([de
 
 ## Instruction files
 
-An agent edits its four top-level workspace files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) itself as you guide it. `agents/<id>/AGENTS.md` holds owner-only rules the agent cannot modify. `MEMORY.md` is sent whole, so pine reminds the agent to trim it past 6,000 characters; when updated during an owner turn, the UI surfaces an inline diff card where you can edit or undo/restore the change directly (and you can also edit the full file in the Agent panel or Settings). To edit another agent's files, ask the main agent (`update_agent` with `instructions`, `soul`, or `tooling`). Untrusted `~u` runs cannot write any of these files ([security.md](security.md)).
+An agent edits its four top-level workspace files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) itself as you guide it. `agents/<id>/AGENTS.md` holds owner-only rules the agent cannot modify. `MEMORY.md` is sent whole, so pine reminds the agent to trim it past 6,000 characters. When an agent updates any workspace instruction file during an owner turn (or when `main` updates shared `AGENTS.md`, `TOOLS.md`, or `USER.md`), the UI shows an inline diff card below the reply. You can edit, undo, or restore the change right there, or jump to the full file in the Agent panel or Settings. To edit another agent's files, ask the main agent (`update_agent` with `instructions`, `soul`, or `tooling`). Untrusted `~u` runs cannot write any of these files ([security.md](security.md)).
 
 ### Shared files for all agents
 

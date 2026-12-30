@@ -10,7 +10,7 @@ import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, Des
 import type { CanvasDoc, CanvasHtmlEdit, CanvasSessionState, CanvasStateOp, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
-import type { MemoryUpdate } from "../../src/memory-diff.ts";
+import { type InstructionScope, instructionUpdateKey, type MemoryUpdate, normalizeInstructionUpdates, type ToolEditDiff } from "../../src/memory-diff.ts";
 import type {
 	ReleaseTimeline,
 	TimelineAge,
@@ -21,8 +21,11 @@ import type {
 	TimelineSeries,
 } from "../../src/releases.ts";
 
+export { instructionUpdateKey, normalizeInstructionUpdates };
 export type {
+	InstructionScope,
 	MemoryUpdate,
+	ToolEditDiff,
 	ReleaseTimeline,
 	TimelineAge,
 	TimelineMilestone,
@@ -222,7 +225,7 @@ export interface Task {
 	parent?: number;
 	depth: number;
 	reply?: unknown;
-	meta: { images?: unknown[]; shareMedia?: string[]; toolImages?: string[]; label?: string; noticeMeta?: string[]; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; tainted?: string; answers?: number; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; memoryUpdate?: MemoryUpdate; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
+	meta: { images?: unknown[]; shareMedia?: string[]; toolImages?: string[]; label?: string; noticeMeta?: string[]; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; tainted?: string; answers?: number; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; memoryUpdate?: MemoryUpdate; instructionUpdates?: MemoryUpdate[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
 }
 
 export interface TranscriptEntry {
@@ -232,6 +235,7 @@ export interface TranscriptEntry {
 	subject?: string;
 	ok?: boolean;
 	images?: string[];
+	diff?: ToolEditDiff;
 	ms?: number;
 	result?: string;
 }
@@ -1973,8 +1977,14 @@ export const api = {
 	exportAgent: (agent: string, body: AgentExportOptions & { outDir: string }) =>
 		post<{ agentId: string; outDir: string; skills: string[]; mcpServers: string[]; automations: AgentImportAutomations; requiredEnv: string[] }>(`${a(agent)}/export`, { format: "dir", ...body }),
 	updateAgent: (agent: string, change: Record<string, unknown>) => post<{ lines: string[]; warnings: string[] }>(`${a(agent)}/update`, change),
-	updateMemory: (agent: string, task: number, action: "edit" | "revert" | "restore", text?: string) =>
-		post<{ memoryUpdate: MemoryUpdate }>(`${a(agent)}/memory/update`, text !== undefined ? { task, action, text } : { task, action }),
+	updateMemory: (agent: string, task: number, action: "edit" | "revert" | "restore", text?: string, file?: string, scope?: InstructionScope) =>
+		post<{ memoryUpdate: MemoryUpdate; instructionUpdates?: MemoryUpdate[] }>(`${a(agent)}/memory/update`, {
+			task,
+			action,
+			...(text !== undefined ? { text } : {}),
+			...(file ? { file } : {}),
+			...(scope ? { scope } : {}),
+		}),
 	setSubscriptionsPaused: (agent: string, paused: boolean) => post<{ subscriptions: number; schedules?: number; subscriptionsPaused: boolean }>(`${a(agent)}/subscriptions`, { paused }),
 	// Another id for an agent: its own address, with the agent's name once more ("rename" is a conversation's).
 	renameAgent: (agent: string, to: string) => post<{ id: string; routes: string[]; addresses: string[]; problem?: string }>(`${a(agent)}/id`, { agent, to }),
