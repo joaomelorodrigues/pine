@@ -264,8 +264,7 @@ filters persist per window separately for All agents and each single agent):
   server) that opens directly in Pine Desktop (`pine://conversation/...`), paired Web browsers,
   Android (App Links), or iOS while showing a neutral private notice to non-owners — ideal for
   linking one or more sessions from a PR or issue. Hover a chip for a last-message preview; click
-  the chip to open it, or use its `@` action button in the composer to insert its `@` mention into
-  the prompt. Only the reference is sent (not the transcript), granting scoped read-only
+  to open it. Only the reference is sent (not the transcript), granting scoped read-only
   `read_conversation` access from the referencing conversation; `~u` (incognito) threads cannot be
   referenced.
 
@@ -277,7 +276,7 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 
 | Control / Key | Behavior |
 |---|---|
-| Input bar (`+`, stash, read aloud, mic, Send/Stop) | `+` / drop / paste attaches up to 10 files (20 MB each; dropping a folder opens it locally). Clicking any composer chip with a target (image, conversation, design, quote, or question answer) opens or previews it, and every composer chip exposes an `@` action button to insert its `@` mention into the prompt. Shows `outside content` + **Trust thread** once tainted (clears taint on owner threads without resetting; unavailable on `~u` threads). |
+| Input bar (`+`, stash, read aloud, mic, Send/Stop) | `+` / drop / paste attaches up to 10 files (20 MB each; click chip to insert `@name`; click image thumbnail to preview/annotate; dropping a folder opens it locally). Shows `outside content` + **Trust thread** once tainted (clears taint on owner threads without resetting; unavailable on `~u` threads). |
 | Permanent footer bar (left) | **Folder** (`Agent workspace`, known folders, `Browse…`, `Copy path`, `Show in Finder`/`Explorer`/`Files`, `Open terminal`) and, in a Git repo, checkout mode (`Local` or `Worktree` with `Branch from` before sending; `Copy branch`, `Copy repository path`, worktree actions, or `Move into a worktree` once active). |
 | Permanent footer bar (right) | `ModelEffortPicker` (searchable list of signed-in, non-hidden models with a **Show all providers** toggle, flagged in-use hidden/signed-out models, segmented reasoning effort, **Connect a model**) and **Mode** menu (`auto`, `plan`, `safe`, `manual`, `bypass`; `⇧⇥` cycles when empty; includes **Trust thread** when tainted). |
 | **Drafts & Stash** (`⇧⌘S` / `/stash`) | Unsent messages, quotes, references, and stashed drafts persist per host across tab closes and restarts (file attachments stay in memory for the current session). Drafted conversations show a sky-blue pencil mark and `Draft` pill on their sidebar row, a bottom-left draft badge on tabs, agent headers, Favorites Rail tiles, and offscreen top-bar activity, an unsent-draft block in hover previews, a **Drafts** filter, and **Discard Draft** in the row menu. `⇧⌘S` stashes the current draft above the input (click to restore). |

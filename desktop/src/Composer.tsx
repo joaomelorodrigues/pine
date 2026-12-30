@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ArrowUpRightIcon, AtSignIcon, ClockIcon, EyeIcon, ListEndIcon, MessageCircleQuestionIcon, MessageSquareIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ArrowUpRightIcon, ClockIcon, EyeIcon, ListEndIcon, MessageCircleQuestionIcon, MessageSquareIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -20,7 +20,7 @@ import { DesignChip, sentDesignChipProps } from "@/components/design-chip";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { LightboxDialog, type LightboxSlideEntry } from "@/components/image-lightbox";
-import { opening, QuoteChip, QuoteReply } from "@/components/quote-chip";
+import { QuoteChip, QuoteReply } from "@/components/quote-chip";
 import { ReadAloudComposerButton } from "@/components/read-aloud-control";
 import { RoomPresenceBar, useTypingRelay } from "@/components/room-presence-bar";
 import { ScrollContent } from "@/components/scroll-content";
@@ -37,7 +37,7 @@ import { bridge } from "./bridge.ts";
 import { COMMANDS, findSlash, runSlash } from "./commands.ts";
 import { findAtMention, replaceAtMention } from "./composer-mentions.ts";
 import { copyPngBlob } from "./image-copy.ts";
-import { type Attachment, attachmentMention, chipMention, pinToDesignChip, PREVIEWS, selectionToDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
+import { type Attachment, attachmentMention, pinToDesignChip, PREVIEWS, selectionToDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
 import type { DesignWorkspaceInfo } from "../../src/design.ts";
 import { questionLabel } from "./questions.ts";
 import { heldDrag, isFolderDrag, takeDrag } from "./sidebar/drag.ts";
@@ -111,22 +111,18 @@ function SharedRoomPresenceBar({ tab, draft }: { tab: Tab; draft: string }) {
 }
 
 /** Narrow wrapper so loading a referenced conversation's preview only re-renders this chip, not the whole composer. */
-function ComposerReferenceChip({ reference, onCallout, onOpen, onRemove }: { reference: SentReference; onCallout: (token: string) => void; onOpen: () => void; onRemove: () => void }) {
+function ComposerReferenceChip({ reference, onOpen, onRemove }: { reference: SentReference; onOpen: () => void; onRemove: () => void }) {
 	useModel(PREVIEWS);
 	const liveConv = store.conversations.get(reference.agent)?.find((c) => c.session === reference.session);
-	const title = liveConv ? store.titleOf(reference.agent, reference.session) : reference.title;
-	const token = chipMention(title?.trim() || reference.session);
 	return (
 		<ConversationChip
 			reference={reference}
-			title={title}
+			title={liveConv ? store.titleOf(reference.agent, reference.session) : reference.title}
 			last={liveConv?.last ?? reference.last}
 			preview={store.conversationPreview(reference.agent, reference.session)}
 			attention={store.previewAttention(reference.agent, reference.session)}
 			metadata={store.previewMetadata(reference.agent, reference.session, { hideContextLabel: true })}
 			onPreview={() => void store.loadConversationPreview(reference.agent, reference.session)}
-			calloutToken={token}
-			onCallout={() => onCallout(token)}
 			onOpen={onOpen}
 			onRemove={onRemove}
 		/>
@@ -739,19 +735,16 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 
 	const focusAt = (el: HTMLTextAreaElement, whole: string, pos: number) => focusTextareaAt(el, whole, pos, setAtEnd);
 
-	const calloutToken = (token: string) => {
-		if (!token) return;
+	const callout = (name: string) => {
 		if (voice !== "off") endVoice(true);
 		recall.current = -1;
 		close();
 		const el = area.current;
 		const start = el ? (el.selectionStart ?? tab.draft.length) : tab.draft.length;
 		const end = el ? (el.selectionEnd ?? start) : start;
-		const pos = tab.insertMention(token, start, end);
+		const pos = tab.mentionAttachment(name, start, end);
 		if (el) focusAt(el, tab.draft, pos);
 	};
-
-	const callout = (name: string) => calloutToken(attachmentMention(name));
 
 	const take = (s: Suggestion, forcedKind?: "slash" | "skill" | "file") => {
 		if (s.disabled) return;
@@ -1302,7 +1295,6 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 							>
 							{questionChips.map((chip) => {
 								const label = chip.several ? questionLabel(chip.num) : chip.header || "question";
-								const token = chipMention(chip.several ? questionLabel(chip.num) : chip.header || questionLabel(chip.num));
 								return (
 									<Chip size="sm" key={`q:${chip.task}:${chip.index}`} data-slot="question-answer-chip" data-question={chip.num}>
 										<HoverTooltip>
@@ -1316,33 +1308,15 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 												}
 											/>
 											<TooltipContent>
-												{chip.several ? `${questionLabel(chip.num)} · ` : ""}
-												{chip.question}
+												{chip.several ? `${questionLabel(chip.num)} · ` : ""}{chip.question} — click to edit
 											</TooltipContent>
 										</HoverTooltip>
-										<AttachmentMedia>
-											<MessageCircleQuestionIcon />
-										</AttachmentMedia>
+										<AttachmentMedia><MessageCircleQuestionIcon /></AttachmentMedia>
 										<AttachmentContent>
 											<AttachmentTitle>{chip.title}</AttachmentTitle>
 											<AttachmentDescription>{chip.answer}</AttachmentDescription>
 										</AttachmentContent>
 										<AttachmentActions>
-											<HoverTooltip>
-												<TooltipTrigger
-													render={
-														<AttachmentAction
-															onMouseDown={(e) => e.preventDefault()}
-															onClick={() => calloutToken(token)}
-															data-action="callout"
-															aria-label={`Mention ${token} in the message`}
-														/>
-													}
-												>
-													<AtSignIcon />
-												</TooltipTrigger>
-												<TooltipContent>Insert {token} into the message</TooltipContent>
-											</HoverTooltip>
 											<HoverTooltip>
 												<TooltipTrigger
 													render={
@@ -1360,83 +1334,60 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 									</Chip>
 								);
 							})}
-							{tab.design.open && tab.design.selection ? (() => {
-								const sel = tab.design.selection;
-								const chipProps = sentDesignChipProps(selectionToDesignChip(sel, tab.design.workspace, tab.design.scope));
-								const token = chipMention(chipProps.title);
-								return (
-									<DesignChip
-										agent={tab.agent}
-										session={tab.session}
-										data-chip="design-selection-chip"
-										{...chipProps}
-										calloutToken={token}
-										onCallout={() => calloutToken(token)}
-										onOpen={() => {
-											store.focusDesignTarget(tab, { workspace: tab.design.workspace, scope: tab.design.scope, file: sel.file, nodeId: sel.nodeId, selector: sel.selector, lines: sel.lines, source: sel.source });
-										}}
-										onRemove={() => void store.updateDesign(tab, { selection: null })}
-									/>
-								);
-							})() : null}
-							{tab.design.pins.map((pin, idx) => {
-								const token = `@pin#${idx + 1}`;
-								return (
-									<DesignChip
-										key={`pin:${pin.id}`}
-										agent={tab.agent}
-										session={tab.session}
-										data-chip="design-pin-chip"
-										{...sentDesignChipProps(pinToDesignChip(pin, tab.design.workspace, tab.design.scope), { index: idx })}
-										calloutToken={token}
-										onCallout={() => calloutToken(token)}
-										onOpen={() => store.focusDesignTarget(tab, { workspace: tab.design.workspace, scope: tab.design.scope, file: pin.file, nodeId: pin.nodeId, selector: pin.selector, lines: pin.lines, source: pin.source })}
-										onRemove={() => void store.removeDesignPin(tab, pin.id)}
-									/>
-								);
-							})}
-							{tab.designRefs.map((ref) => {
-								const chipProps = sentDesignChipProps(ref);
-								const token = chipMention(chipProps.title);
-								return (
-									<DesignChip
-										key={`design-ref:${ref.scope ?? "agent"}:${ref.workspace ?? ""}:${ref.file}`}
-										agent={tab.agent}
-										session={tab.session}
-										data-chip="design-ref-chip"
-										{...chipProps}
-										calloutToken={token}
-										onCallout={() => calloutToken(token)}
-										onOpen={() => store.focusDesignTarget(tab, { workspace: ref.workspace, scope: ref.scope, file: ref.file || undefined })}
-										onRemove={() => tab.removeDesignRef(ref.workspace, ref.file, ref.scope)}
-									/>
-								);
-							})}
-							{tab.quotes.map((q, i) => {
-								const token = chipMention(opening(q.text, 32));
-								return (
-									<QuoteChip
-										key={`quote:${q.id}`}
-										text={q.text}
-										reply={q.reply}
-										replying={q.id === tab.replying}
-										calloutToken={token}
-										onCallout={() => calloutToken(token)}
-										onOpen={q.source ? store.showQuote.bind(store, q.tab, q.source) : undefined}
-										onReply={() => openReply(q.id)}
-										onRemove={() => {
-											tab.quotes.splice(i, 1);
-											if (tab.replying === q.id) tab.replying = undefined;
-											tab.touchDraft();
-										}}
-									/>
-								);
-							})}
+							{tab.design.open && tab.design.selection ? (
+								<DesignChip
+									agent={tab.agent}
+									session={tab.session}
+									data-chip="design-selection-chip"
+									{...sentDesignChipProps(selectionToDesignChip(tab.design.selection, tab.design.workspace, tab.design.scope))}
+									onOpen={() => {
+										const sel = tab.design.selection!;
+										store.focusDesignTarget(tab, { workspace: tab.design.workspace, scope: tab.design.scope, file: sel.file, nodeId: sel.nodeId, selector: sel.selector, lines: sel.lines, source: sel.source });
+									}}
+									onRemove={() => void store.updateDesign(tab, { selection: null })}
+								/>
+							) : null}
+							{tab.design.pins.map((pin, idx) => (
+								<DesignChip
+									key={`pin:${pin.id}`}
+									agent={tab.agent}
+									session={tab.session}
+									data-chip="design-pin-chip"
+									{...sentDesignChipProps(pinToDesignChip(pin, tab.design.workspace, tab.design.scope), { index: idx })}
+									onOpen={() => store.focusDesignTarget(tab, { workspace: tab.design.workspace, scope: tab.design.scope, file: pin.file, nodeId: pin.nodeId, selector: pin.selector, lines: pin.lines, source: pin.source })}
+									onRemove={() => void store.removeDesignPin(tab, pin.id)}
+								/>
+							))}
+							{tab.designRefs.map((ref) => (
+								<DesignChip
+									key={`design-ref:${ref.scope ?? "agent"}:${ref.workspace ?? ""}:${ref.file}`}
+									agent={tab.agent}
+									session={tab.session}
+									data-chip="design-ref-chip"
+									{...sentDesignChipProps(ref)}
+									onOpen={() => store.focusDesignTarget(tab, { workspace: ref.workspace, scope: ref.scope, file: ref.file || undefined })}
+									onRemove={() => tab.removeDesignRef(ref.workspace, ref.file, ref.scope)}
+								/>
+							))}
+							{tab.quotes.map((q, i) => (
+								<QuoteChip
+									key={`quote:${q.id}`}
+									text={q.text}
+									reply={q.reply}
+									replying={q.id === tab.replying}
+									onOpen={q.source ? store.showQuote.bind(store, q.tab, q.source) : undefined}
+									onReply={() => openReply(q.id)}
+									onRemove={() => {
+										tab.quotes.splice(i, 1);
+										if (tab.replying === q.id) tab.replying = undefined;
+										tab.touchDraft();
+									}}
+								/>
+							))}
 							{tab.references.map((ref) => (
 								<ComposerReferenceChip
 									key={`ref:${ref.agent}:${ref.session}`}
 									reference={ref}
-									onCallout={calloutToken}
 									onOpen={() => void store.openTab(ref.agent, ref.session, true, true, undefined, false, true)}
 									onRemove={() => tab.removeReference(ref.agent, ref.session)}
 								/>
@@ -1449,24 +1400,31 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 									const slideIndex = f.preview ? imageIdx++ : -1;
 									return (
 										<Chip size="sm" key={`${f.name}:${i}`}>
+											<HoverTooltip>
+												<TooltipTrigger render={<AttachmentTrigger onMouseDown={(e) => e.preventDefault()} onClick={() => callout(f.name)} data-action="callout" aria-label={`Mention ${token} in the message`} />} />
+												<TooltipContent>Insert {token} into the message</TooltipContent>
+											</HoverTooltip>
 											{f.preview ? (
-												<HoverTooltip>
-													<TooltipTrigger
-														render={
-															<AttachmentTrigger
-																onClick={() => setLightbox({ tabKey: tab.key, index: slideIndex })}
-																data-action="preview"
-																className="cursor-zoom-in"
-																aria-label={`Preview ${f.name}`}
-															/>
-														}
-													/>
-													<TooltipContent>Preview {f.name}</TooltipContent>
-												</HoverTooltip>
-											) : null}
-											{f.preview ? (
-												<AttachmentMedia variant="image">
-													<img src={f.preview} alt="" draggable={false} className="size-full object-cover" />
+												<AttachmentMedia variant="image" className="z-20">
+													<HoverTooltip>
+														<TooltipTrigger
+															render={
+																<button
+																	type="button"
+																	data-action="preview"
+																	aria-label={`Preview ${f.name}`}
+																	className="block size-full cursor-zoom-in rounded-[inherit] outline-none transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+																	onClick={(e) => {
+																		e.stopPropagation();
+																		setLightbox({ tabKey: tab.key, index: slideIndex });
+																	}}
+																/>
+															}
+														>
+															<img src={f.preview} alt="" draggable={false} className="size-full object-cover" />
+														</TooltipTrigger>
+														<TooltipContent>Preview {f.name}</TooltipContent>
+													</HoverTooltip>
 												</AttachmentMedia>
 											) : (
 												<AttachmentMedia variant="icon"><Kind /></AttachmentMedia>
@@ -1476,21 +1434,6 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 												<AttachmentDescription>{size(f.size)}</AttachmentDescription>
 											</AttachmentContent>
 											<AttachmentActions>
-												<HoverTooltip>
-													<TooltipTrigger
-														render={
-															<AttachmentAction
-																onMouseDown={(e) => e.preventDefault()}
-																onClick={() => callout(f.name)}
-																data-action="callout"
-																aria-label={`Mention ${token} in the message`}
-															/>
-														}
-													>
-														<AtSignIcon />
-													</TooltipTrigger>
-													<TooltipContent>Insert {token} into the message</TooltipContent>
-												</HoverTooltip>
 												<HoverTooltip>
 													<TooltipTrigger render={<AttachmentAction onClick={() => {
 														const [removed] = tab.attachments.splice(i, 1);

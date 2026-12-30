@@ -287,12 +287,6 @@ function revokeAttachments(list: Attachment[]): void {
 /** How an attached file is named as a callout in a message: `@foo.png`, or quoted when the name holds whitespace. */
 export const attachmentMention = (name: string): string => (/\s/.test(name) ? `@"${name}"` : `@${name}`);
 
-/** How any composer chip (conversation, design, quote, question) is named as a callout in a message. */
-export const chipMention = (label: string): string => {
-	const clean = label.replace(/\s+/g, " ").trim().replace(/"/g, "'");
-	return clean ? attachmentMention(clean) : "";
-};
-
 export type { Bookmark, DesignTouch, InstructionScope, MemoryUpdate, QuoteSource, SentDesignChip, SentQuote, SentReference, ToolEditDiff };
 
 export interface ReferenceCandidate {
