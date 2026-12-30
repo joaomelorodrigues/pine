@@ -378,6 +378,12 @@ test("safeLocalFilePath allows workspace-relative file links and rejects URLs, t
 	assert.match(mdSrc, /store\.openCodeFile\(where\.agent, where\.session, file\)/);
 	assert.doesNotMatch(mdSrc, /openPath/);
 
+	// Rule 8: link clicks (including modifier-click when default is "browser") never bypass localAddress via "inPine".
+	const linkHandlersMatch = mdSrc.match(/function linkHandlers\([\s\S]*?\n\}/);
+	assert.ok(linkHandlersMatch, "linkHandlers exists in markdown.tsx");
+	assert.match(linkHandlersMatch[0], /store\.openLink\(agent,\s*where\.session,\s*url,\s*"click"\)/);
+	assert.doesNotMatch(linkHandlersMatch[0], /"inPine"/);
+
 	const liveShareSrc = fs.readFileSync(path.join(root, "src/LiveShareTab.tsx"), "utf8");
 	assert.doesNotMatch(liveShareSrc, /localFiles/);
 	const guestSrc = fs.readFileSync(path.join(root, "src/GuestConversation.tsx"), "utf8");

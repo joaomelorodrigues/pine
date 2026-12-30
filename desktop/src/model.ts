@@ -10,7 +10,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationArtifactMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type InstructionScope, instructionUpdateKey, type KeptQuestion, type MemoryUpdate, normalizeInstructionUpdates, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type ToolEditDiff, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
-import { bridge, orderShareAgents, type AppState, type BrowserAudioMap, type BrowserRoomAudio, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { bridge, orderShareAgents, type AppState, type BrowserAudioMap, type BrowserRoomAudio, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type OpenLinks, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
 import {
 	parseLiveShareLink,
@@ -1147,7 +1147,7 @@ export class Store extends Model {
 	/** Conversations still to be read, behind the one in front (`readRest`). */
 	private toRead = new Map<Tab, () => Promise<unknown>>();
 	private readingRest = false;
-	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true };
+	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true, openLinks: "pine" };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
 	themes: ThemeEntry[] = [];
 	/** Whether `refreshThemes` has answered once, read or not: Settings draws skeletons until then. */
@@ -13034,6 +13034,20 @@ export class Store extends Model {
 		this.prefs = { ...this.prefs, hoverPreviews };
 		this.touch();
 		this.prefs = await bridge.prefs({ hoverPreviews }).catch(() => this.prefs);
+		this.touch();
+	}
+
+	/** Where clicked web links in conversations open by default (Settings > General, default "pine"). */
+	get openLinks(): OpenLinks {
+		return this.prefs.openLinks === "browser" ? "browser" : "pine";
+	}
+
+	/** Change where clicked web links in conversations open by default. */
+	async setOpenLinks(openLinks: OpenLinks): Promise<void> {
+		if (this.openLinks === openLinks) return;
+		this.prefs = { ...this.prefs, openLinks };
+		this.touch();
+		this.prefs = await bridge.prefs({ openLinks }).catch(() => this.prefs);
 		this.touch();
 	}
 

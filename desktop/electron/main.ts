@@ -112,6 +112,8 @@ interface Prefs {
 	voiceLanguage?: string;
 	/** Whether hovering a conversation in the sidebar opens a preview card (Settings > Appearance). */
 	hoverPreviews: boolean;
+	/** Where clicked web links in conversations open by default (Settings > General). */
+	openLinks: "pine" | "browser";
 	/** Whether GitHub is asked for a newer app when this one starts. */
 	updates: boolean;
 	/** Whether a newer app is downloaded and installed when the app restarts or quits; off: the owner gets the link to its page. */
@@ -137,7 +139,7 @@ interface Prefs {
 }
 
 const prefsFile = () => path.join(app.getPath("userData"), "prefs.json");
-let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true, updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
+let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true, openLinks: "pine", updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
 
 /** Preferences shape exposed to renderer pages (omits main-process window geometry and snapshots). */
 const publicPrefs = () => ({ ...prefs, bounds: undefined, layout: undefined, envSidebars: undefined, windows: undefined });
@@ -179,6 +181,7 @@ function loadPrefs(): void {
 			sidebarLayout: raw.sidebarLayout === "tree" || raw.sidebarLayout === "flush" ? raw.sidebarLayout : "curved",
 			voiceLanguage: cleanSpeechLanguage(raw.voiceLanguage),
 			hoverPreviews: raw.hoverPreviews !== false,
+			openLinks: raw.openLinks === "browser" ? "browser" : "pine",
 			updates: raw.updates !== false,
 			autoUpdate: raw.autoUpdate !== false,
 			commandTried: raw.commandTried === true,
@@ -2463,6 +2466,10 @@ function wire(): void {
 		}
 		if (typeof change.hoverPreviews === "boolean") {
 			prefs.hoverPreviews = change.hoverPreviews;
+			globalChanged = true;
+		}
+		if (change.openLinks === "pine" || change.openLinks === "browser") {
+			prefs.openLinks = change.openLinks;
 			globalChanged = true;
 		}
 		if ("voiceLanguage" in change) {

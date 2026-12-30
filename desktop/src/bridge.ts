@@ -54,6 +54,9 @@ export type ServiceState = {
 /** How the sidebar indents rows under folders and agents: flush-left for wider titles, or along a subtle tree rail. */
 export type SidebarLayout = "curved" | "tree" | "flush";
 
+/** Where clicked web links in conversations open by default: Pine's conversation browser or the owner's own browser. */
+export type OpenLinks = "pine" | "browser";
+
 export interface Prefs {
 	home?: string;
 	keepRunning: boolean;
@@ -74,6 +77,8 @@ export interface Prefs {
 	sidebarLayout?: SidebarLayout;
 	/** Whether hovering a conversation in the sidebar opens a preview card. Absent: on. */
 	hoverPreviews?: boolean;
+	/** Where clicked web links in conversations open by default ("pine" for Pine's browser, or "browser" for your browser). Absent: "pine". */
+	openLinks?: OpenLinks;
 	/** Optional BCP-47 speech language override for dictation and Read Aloud (unset = OS default / Android 14+ auto-switch). */
 	voiceLanguage?: string;
 	/** Whether the app downloads a newer release and installs it on a restart or a quit (the desktop app's own; the others leave it out). */

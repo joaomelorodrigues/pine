@@ -539,6 +539,31 @@ function General() {
 					{toolCalls ? <SettingRow s={toolCalls} reload={settings.reload} /> : null}
 					{replySuggestions ? <SettingRow s={replySuggestions} reload={settings.reload} hint="Press Tab to accept a suggestion." /> : null}
 					{chatTitles ? <SettingRow s={chatTitles} reload={settings.reload} /> : null}
+					<Field orientation="responsive" data-find="open-links">
+						<FieldContent className="min-w-0 flex-row items-center gap-1.5">
+							<FieldLabel htmlFor={`${field}-open-links`}>Open links in</FieldLabel>
+							<AboutPopover
+								label="Open links in"
+								text={
+									s.platform === "android" || s.platform === "ios"
+										? "Where tapped web links in conversations open by default. Local addresses still open in your browser unless you pick Pine's browser from the link menu."
+										: `Where clicked web links in conversations open by default. Hold ${s.platform === "darwin" ? "⌘ or ⌥" : "Ctrl or Alt"} while clicking to use the other browser. Local addresses still open in your browser unless you pick Pine's browser from the link menu.`
+								}
+							/>
+						</FieldContent>
+						<Control>
+							<Choose
+								id={`${field}-open-links`}
+								row
+								value={s.openLinks}
+								items={[
+									{ value: "pine", label: "Pine's browser" },
+									{ value: "browser", label: "Your browser" },
+								]}
+								onChange={(openLinks) => void setPref({ openLinks })}
+							/>
+						</Control>
+					</Field>
 					{supportsSpeech(s.platform) ? (
 						<Field orientation="responsive" data-find="voice-language">
 							<FieldContent>

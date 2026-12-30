@@ -218,7 +218,7 @@ function cleanVoiceModelsState(raw: unknown): VoiceModelsState | undefined {
 	return { active, totalBytes, maxBytes, models };
 }
 
-const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, worktreeByDefault: true, sidebarLayout: "curved" };
+const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, worktreeByDefault: true, sidebarLayout: "curved", openLinks: "pine" };
 
 /** pmndre's page color (index.css), which the page draws with no theme: the system bars' until one is known. */
 const PMNDRE_BG = "#1b1e28";
@@ -441,12 +441,14 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		prefs: inOrder(async (change: Record<string, unknown>) => {
 			const flag = (key: "notify" | "updates" | "keepRunning" | "worktreeByDefault") => (typeof change[key] === "boolean" ? change[key] : (prefs[key] ?? DEFAULTS[key]));
 			const sidebarLayout = change.sidebarLayout === "curved" || change.sidebarLayout === "tree" || change.sidebarLayout === "flush" ? change.sidebarLayout : (prefs.sidebarLayout ?? DEFAULTS.sidebarLayout);
+			const openLinks = change.openLinks === "pine" || change.openLinks === "browser" ? change.openLinks : (prefs.openLinks ?? DEFAULTS.openLinks);
 			const next: PagePrefs = {
 				notify: flag("notify"),
 				updates: flag("updates"),
 				keepRunning: flag("keepRunning"),
 				worktreeByDefault: flag("worktreeByDefault"),
 				sidebarLayout,
+				openLinks,
 			};
 			const hoverPreviews = typeof change.hoverPreviews === "boolean" ? change.hoverPreviews : prefs.hoverPreviews;
 			if (typeof hoverPreviews === "boolean") next.hoverPreviews = hoverPreviews;
