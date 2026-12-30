@@ -200,7 +200,7 @@ export interface TaskMeta {
 	/** The superseded steered task id that this requeued turn replaced. */
 	requeuedFrom?: number;
 	/** Set when a running task was cut off by a daemon stop/crash so startup can auto-continue it once. */
-	interrupted?: { resume?: boolean; inSession?: boolean; mode?: Mode; resumed?: number };
+	interrupted?: { resume?: boolean; inSession?: boolean; mode?: Mode; needsMode?: "bypass" | "plan"; resumed?: number };
 	/** The interrupted task id that this restart-continuation turn replaced. */
 	resumedFrom?: number;
 	/** A scheduled task already retried once after OS sleep interrupted it before any tools ran. */

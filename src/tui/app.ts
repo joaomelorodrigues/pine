@@ -2720,6 +2720,9 @@ export class PineTui {
 		else if (t.status === "failed" && t.meta?.interrupted?.resumed !== undefined) {
 			// Auto-continued right below as "↻ continued after restart".
 		}
+		else if (t.status === "failed" && t.meta?.interrupted?.needsMode) {
+			this.say(tab, c.yellow(`↻ interrupted by restart — /mode ${t.meta.interrupted.needsMode} to continue`));
+		}
 		else if (t.status === "failed" || t.status === "cancelled") this.say(tab, c.red(`✗ ${t.status}${t.error ? `: ${t.error}` : ""}`));
 		else this.say(tab, c.gray(`… ${t.status}`));
 	}

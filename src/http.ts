@@ -1766,7 +1766,7 @@ export class HttpServer {
 				if (typeof body.session === "string" && body.session) {
 					const mode = overrideVal(body.mode);
 					if (mode === undefined) throw new HttpError(400, "mode required");
-					return send(200, this.manager.setSessionMode(parts[1], body.session, mode as any, body.anyway === true));
+					return send(200, this.manager.setSessionMode(parts[1], body.session, mode as any, body.anyway === true, body.resume !== false));
 				}
 				this.manager.setMode(parts[1], body.mode);
 				return send(200, { mode: body.mode });

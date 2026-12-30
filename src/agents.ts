@@ -1943,12 +1943,13 @@ export class AgentManager {
 		this.introducedBefore();
 	}
 
-	/** Whether an interrupted conversation cannot safely auto-continue after a restart (plan mode or protected folder needing bypass). */
-	cannotAutoResume(agentId: string, session: string, wasMode?: Mode): string | undefined {
-		if (wasMode === "plan") return "conversation was in plan mode";
+	/** Whether an interrupted conversation cannot safely auto-continue right now (plan mode or protected folder needing bypass). */
+	cannotAutoResume(agentId: string, session: string, wasMode?: Mode): { reason: string; needsMode: "bypass" | "plan" } | undefined {
 		const key = sessionKey(session);
+		const current = this.sessionModeInfo(agentId, key);
+		if (wasMode === "plan" && current.mode !== "plan") return { reason: "conversation was in plan mode", needsMode: "plan" };
 		const savedFolder = this.kv.get<string>(`folder:${agentId}:${key}`) ?? undefined;
-		if (this.folderNeedsBypass(agentId, savedFolder)) return "re-enable bypass mode to continue";
+		if (current.level !== "bypass" && this.folderNeedsBypass(agentId, savedFolder)) return { reason: "re-enable bypass mode to continue", needsMode: "bypass" };
 		return undefined;
 	}
 
@@ -2015,44 +2016,105 @@ export class AgentManager {
 			}
 			const blocked = this.cannotAutoResume(t.agent, parsed.session, t.meta.interrupted?.mode);
 			if (blocked) {
-				const err = `${INTERRUPTED} (${blocked})`;
-				clearFlag(undefined, err);
+				const err = `${INTERRUPTED} (${blocked.reason})`;
+				clearFlag({ needsMode: blocked.needsMode }, err);
 				if (t.reply) {
 					this.bus.publish(t.reply.topic, { ...(t.reply.payload ?? {}), text: `${t.agent} could not finish: ${err}`, agent: t.agent, task: t.id, failed: true }, { source: `agent:${t.agent}`, cause: this.causeOf(t), hop: true });
 				}
 				continue;
 			}
-			const inSession = t.meta.interrupted?.inSession === true;
-			const prompt = inSession
-				? RESTART_CONTINUE_PROMPT
-				: t.prompt.startsWith("[pine: pine restarted")
-					? t.prompt
-					: `${RESTART_RERUN_PREFIX}\n\n${t.prompt}`;
-			try {
-				const next = this.submit({
-					agent: t.agent,
-					session: parsed.session,
-					level: parsed.level ?? t.meta.level,
-					kind: "notify",
-					trust: "owner",
-					priority: 10,
-					label: RESTART_CONTINUE_LABEL,
-					shown: "",
-					prompt,
-					...(!inSession && t.meta.images?.length ? { images: t.meta.images } : {}),
-					reply: t.reply,
-					via: t.meta.via,
-					...(t.meta.ambient ? { ambient: true } : {}),
-					...(t.event ? { event: { id: t.event, hops: t.hops, trust: "owner" } as PineEvent } : {}),
-					resumedFrom: t.id,
-				});
-				clearFlag({ resumed: next.id });
-				this.log.info(`task #${t.id} ${t.agent}/${t.session}: continuing after restart as task #${next.id} (${inSession ? "mid-turn" : "before-start"})`);
-			} catch (e) {
-				clearFlag();
-				this.log.warn(`could not continue interrupted task #${t.id} for ${t.agent}/${t.session}`, errText(e));
+			const next = this.continueInterruptedTask(t);
+			if (next) clearFlag({ needsMode: undefined, resumed: next.id });
+			else clearFlag();
+		}
+	}
+
+	private continueInterruptedTask(t: Task): Task | undefined {
+		const parsed = parseSessionKey(t.session);
+		const inSession = t.meta.interrupted?.inSession === true;
+		const prompt = inSession
+			? RESTART_CONTINUE_PROMPT
+			: t.prompt.startsWith("[pine: pine restarted")
+				? t.prompt
+				: `${RESTART_RERUN_PREFIX}\n\n${t.prompt}`;
+		try {
+			const next = this.submit({
+				agent: t.agent,
+				session: parsed.session,
+				level: parsed.level ?? t.meta.level,
+				kind: "notify",
+				trust: "owner",
+				priority: 10,
+				label: RESTART_CONTINUE_LABEL,
+				shown: "",
+				prompt,
+				...(!inSession && t.meta.images?.length ? { images: t.meta.images } : {}),
+				reply: t.reply,
+				via: t.meta.via,
+				...(t.meta.ambient ? { ambient: true } : {}),
+				...(t.event ? { event: { id: t.event, hops: t.hops, trust: "owner" } as PineEvent } : {}),
+				resumedFrom: t.id,
+			});
+			this.log.info(`task #${t.id} ${t.agent}/${t.session}: continuing after restart as task #${next.id} (${inSession ? "mid-turn" : "before-start"})`);
+			return next;
+		} catch (e) {
+			this.log.warn(`could not continue interrupted task #${t.id} for ${t.agent}/${t.session}`, errText(e));
+			return undefined;
+		}
+	}
+
+	/** Clear any pending post-restart mode wait on a conversation (e.g. owner sent a new message instead). */
+	private clearWaitingForMode(agentId: string, session: string): void {
+		const key = sessionKey(session);
+		this.goals.clearNeedsMode(agentId, key);
+		this.swarms.clearNeedsMode(agentId, key);
+		for (const t of this.tasks.waitingForMode(agentId, key)) {
+			const { needsMode: _, ...rest } = t.meta.interrupted ?? {};
+			this.tasks.update(t.id, { meta: { ...t.meta, interrupted: rest } });
+		}
+	}
+
+	/** Auto-continue work that paused on restart waiting for bypass or plan mode once the owner re-enables that mode. */
+	private resumeWaitingForMode(agentId: string, session: string, mode: "bypass" | "plan"): number | undefined {
+		const key = sessionKey(session);
+		const goalTask = this.goals.resumeForMode(agentId, key, mode);
+		if (goalTask !== undefined) {
+			for (const t of this.tasks.waitingForMode(agentId, key)) {
+				const { needsMode: _, ...rest } = t.meta.interrupted ?? {};
+				this.tasks.update(t.id, { meta: { ...t.meta, interrupted: { ...rest, resumed: goalTask } } });
+			}
+			return goalTask;
+		}
+		const swarmTask = this.swarms.resumeForMode(agentId, key, mode);
+		if (swarmTask !== undefined) {
+			for (const t of this.tasks.waitingForMode(agentId, key)) {
+				const { needsMode: _, ...rest } = t.meta.interrupted ?? {};
+				this.tasks.update(t.id, { meta: { ...t.meta, interrupted: { ...rest, resumed: swarmTask } } });
+			}
+			return swarmTask;
+		}
+		const waiting = this.tasks.waitingForMode(agentId, key);
+		if (!waiting.length) return undefined;
+		const latest = waiting.at(-1)!;
+		for (const t of waiting) {
+			if (t.id !== latest.id) {
+				const { needsMode: _, ...rest } = t.meta.interrupted ?? {};
+				this.tasks.update(t.id, { meta: { ...t.meta, interrupted: rest } });
 			}
 		}
+		if (latest.meta.interrupted?.needsMode !== mode) return undefined;
+		const hasNewerOwnerPrompt = this.tasks
+			.list({ agent: agentId, session: key, limit: 20 })
+			.some((x) => x.id > latest.id && x.kind === "prompt" && x.meta.trust === "owner");
+		if (hasNewerOwnerPrompt || this.cannotAutoResume(agentId, key, latest.meta.interrupted?.mode)) {
+			const { needsMode: _, ...rest } = latest.meta.interrupted ?? {};
+			this.tasks.update(latest.id, { meta: { ...latest.meta, interrupted: rest } });
+			return undefined;
+		}
+		const next = this.continueInterruptedTask(latest);
+		const { needsMode: _, ...rest } = latest.meta.interrupted ?? {};
+		this.tasks.update(latest.id, { meta: { ...latest.meta, interrupted: { ...rest, ...(next ? { resumed: next.id } : {}) } } });
+		return next?.id;
 	}
 
 	private static readonly MODEL_FILES = ["models.json", "auth.json", ".env"] as const;
@@ -2556,7 +2618,11 @@ export class AgentManager {
 		const written = quotes ? withQuotes(quotes, o.prompt) : o.prompt;
 		// A message of the owner's own in a conversation that works on a goal: the goal waits for their word (src/goals.ts).
 		// Never let tainted events (e.g. untrusted source deliveries with `reply`) pause a goal or inject into a swarm.
-		if (trust === "owner" && !o.tainted && !ephemeral && !o.parent) this.goals.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply));
+		if (trust === "owner" && !o.tainted && !ephemeral && !o.parent) {
+			const incomingKind = o.kind ?? (o.event ? "event" : "prompt");
+			if (incomingKind === "prompt" || Boolean(o.reply)) this.clearWaitingForMode(agent.id, session);
+			this.goals.incoming(agent.id, session, incomingKind, Boolean(o.reply));
+		}
 		// And one in a conversation whose swarm waits for their answer: the swarm goes on with it (src/swarm.ts).
 		if (trust === "owner" && !o.tainted && !ephemeral && !o.parent) this.swarms.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply), o.event ? "" : String(o.shown ?? written ?? ""));
 		let prompt = truncate(written, limit);
@@ -12487,7 +12553,7 @@ export class AgentManager {
 	 * "bypass" and "plan" hold until the daemon restarts. `anyway` keeps bypass active in this
 	 * conversation even though it has read outside content.
 	 */
-	setSessionMode(agentId: string, session: string, mode: Mode | null, anyway = false): { mode: Mode; override?: Mode } {
+	setSessionMode(agentId: string, session: string, mode: Mode | null, anyway = false, resume = true): { mode: Mode; override?: Mode; resumed?: number } {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		if (mode !== null && !MODES.includes(mode)) throw new Error(`mode must be one of ${MODES.join(", ")}`);
@@ -12520,7 +12586,8 @@ export class AgentManager {
 		const override = this.sessionModeOverride(agentId, key);
 		const effective = override ?? agent.mode;
 		this.log.info(override ? `conversation ${key} of ${agentId} is now in ${effective} mode${effective === "bypass" && anyway ? " (also while tainted, by the owner's choice)" : ""}` : `conversation ${key} of ${agentId} uses ${agentId}'s default mode (${agent.mode}) again`);
-		return { mode: effective, ...(override ? { override } : {}) };
+		const resumed = resume && (effective === "bypass" || effective === "plan") ? this.resumeWaitingForMode(agentId, key, effective) : undefined;
+		return { mode: effective, ...(override ? { override } : {}), ...(resumed !== undefined ? { resumed } : {}) };
 	}
 
 	/** Switch an unsandboxed conversation (`auto` or `bypass`) to `safe` when live `chat` sharing starts; the owner can still switch back manually. */

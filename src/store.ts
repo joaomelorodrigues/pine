@@ -1127,6 +1127,12 @@ export class TaskStore {
 		return this.db.prepare(sql).all().map((r) => this.fromRow(r));
 	}
 
+	/** Interrupted tasks in a conversation waiting for the owner to re-enable bypass or plan mode. */
+	waitingForMode(agent: string, session: string): Task[] {
+		const sql = `SELECT * FROM tasks WHERE agent = ? AND session = ? AND status = 'failed' AND instr(meta, '"interrupted":') > 0 AND instr(meta, '"needsMode":') > 0 ORDER BY id`;
+		return this.db.prepare(sql).all(agent, session).map((r) => this.fromRow(r));
+	}
+
 	byStatus(status: TaskStatus): Task[] {
 		return this.byStatusStmt.all(status).map((r) => this.fromRow(r));
 	}

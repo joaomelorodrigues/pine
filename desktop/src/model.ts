@@ -9477,14 +9477,16 @@ export class Store extends Model {
 		// For a finished turn that read steered messages, its final outcome belongs below its last read steered message
 		// (pre-steer replies are restored from each steered message's `meta.before`).
 		const lastReadSteer = new Map<number, number>();
+		let lastTopId: number | undefined;
 		for (const t of history) {
 			const into = t.meta?.steered;
 			if (into !== undefined && t.meta?.read !== undefined && byId.has(into) && !tab.running.has(into)) lastReadSteer.set(into, t.id);
+			if (into === undefined && t.kind !== "join" && t.kind !== "notice") lastTopId = t.id;
 		}
-		for (const t of history) this.past(tab, t, { byId, lastReadSteer, replayedReads });
+		for (const t of history) this.past(tab, t, { byId, lastReadSteer, replayedReads, lastTopId });
 	}
 
-	private pastOutcome(tab: Tab, t: Task): void {
+	private pastOutcome(tab: Tab, t: Task, lastTopId?: number): void {
 		const instructionUpdates = normalizeInstructionUpdates(t.meta);
 		if (t.status === "done") {
 			tab.suggestedReply = typeof t.meta?.suggestedReply === "string" && t.meta.suggestedReply ? t.meta.suggestedReply : undefined;
@@ -9505,6 +9507,19 @@ export class Store extends Model {
 			else if (t.status === "failed") {
 				if (t.meta?.interrupted?.resumed !== undefined) {
 					// Auto-continued right below as a "Continued after restart" note; avoid a redundant red failure line.
+				} else if (t.meta?.interrupted?.needsMode && lastTopId === t.id && this.modeOf(tab) !== t.meta.interrupted.needsMode) {
+					const need = t.meta.interrupted.needsMode;
+					const label = need === "bypass" ? "Switch to bypass & continue" : "Switch to plan & continue";
+					const text = need === "bypass" ? "Interrupted by restart — needs bypass mode" : "Interrupted by restart — was in plan mode";
+					const note = tab.note(text, "warn", {
+						kind: "restart-mode",
+						action: {
+							label,
+							aria: label,
+							run: () => void this.enableModeAndContinue(tab, need, note),
+						},
+					});
+					if (tab !== this.active) tab.unread = true;
 				} else if (t.meta?.interrupted) {
 					tab.note(t.error ? t.error.replace(/^interrupted by a daemon restart/i, "Interrupted by restart") : "Interrupted by restart", "muted");
 				} else {
@@ -9515,7 +9530,21 @@ export class Store extends Model {
 		}
 	}
 
-	private past(tab: Tab, t: Task, ctx?: { byId: Map<number, Task>; lastReadSteer: Map<number, number>; replayedReads?: Set<number> }): void {
+	private async enableModeAndContinue(tab: Tab, mode: "bypass" | "plan", note: Of<"note">): Promise<void> {
+		if (!note.action) return;
+		const saved = note.action;
+		note.action = undefined;
+		note.v++;
+		tab.touch();
+		await this.setMode(tab, mode, { quiet: true });
+		if (this.modeOf(tab) !== mode) {
+			note.action = saved;
+			note.v++;
+			tab.touch();
+		}
+	}
+
+	private past(tab: Tab, t: Task, ctx?: { byId: Map<number, Task>; lastReadSteer: Map<number, number>; replayedReads?: Set<number>; lastTopId?: number }): void {
 		const steeredInto = t.meta?.steered;
 		const isUserSteer = steeredInto !== undefined && t.kind !== "event" && t.kind !== "notify" && !isGoalRound(t.kind, t.meta?.label);
 		const replayedRead = isUserSteer && ctx?.replayedReads?.has(t.id) === true;
@@ -9600,12 +9629,12 @@ export class Store extends Model {
 		if (steeredInto !== undefined) {
 			if (ctx?.lastReadSteer.get(steeredInto) === t.id) {
 				const parent = ctx.byId.get(steeredInto);
-				if (parent) this.pastOutcome(tab, parent);
+				if (parent) this.pastOutcome(tab, parent, ctx.lastTopId);
 			}
 			return;
 		}
 		if (t.meta?.asked?.length) tab.add({ t: "questions", task: t.id, agent: t.agent, asked: [...t.meta.asked] });
-		if (!ctx?.lastReadSteer.has(t.id)) this.pastOutcome(tab, t);
+		if (!ctx?.lastReadSteer.has(t.id)) this.pastOutcome(tab, t, ctx?.lastTopId);
 	}
 
 	/** A tab on one task, typically a sub-agent: what it was given, thought and wrote, and every tool call. */
@@ -11800,7 +11829,7 @@ export class Store extends Model {
 			try {
 				const ok = await this.askBypassForFolder(tab.agent, tab.folder, tab.folderNeedsBypass);
 				if (!ok) return;
-				await this.setMode(tab, "bypass");
+				await this.setMode(tab, "bypass", { resume: false });
 				if (this.modeOf(tab) !== "bypass") return;
 			} finally {
 				tab.starting = false;
@@ -12321,7 +12350,7 @@ export class Store extends Model {
 		if (mode) await this.setMode(tab, mode === "default" ? null : mode);
 	}
 
-	async setMode(t: Tab, mode: string | null): Promise<void> {
+	async setMode(t: Tab, mode: string | null, opts?: { quiet?: boolean; resume?: boolean }): Promise<void> {
 		const info = this.sidebarAgent(t.agent);
 		if (!info) return;
 		this.keepTab(t);
@@ -12339,7 +12368,7 @@ export class Store extends Model {
 		const targetSession = t.kind === "peer-chat" ? t.peerRemoteSession! : t.session;
 		const gen = this.propState("mode", t.agent, t.session);
 		const write = ++gen.write;
-		const res = await this.attempt(() => api.setMode(t.agent, nextMode, targetSession, false));
+		const res = await this.attempt(() => api.setMode(t.agent, nextMode, targetSession, false, opts?.resume !== false));
 		if (!res) return;
 		if (gen.write === write) {
 			gen.follow++;
@@ -12347,20 +12376,30 @@ export class Store extends Model {
 			t.pauseNoted = false;
 		}
 		const effective = res.mode;
-		const more: Record<string, string> = {
-			bypass: "The agent no longer asks for approval, and the shell and file tools can reach your whole account and the network.",
-			plan: "The agent looks, reads and asks, but changes nothing. Ask for what you want, read the plan, then switch the mode back to have the agent carry it out.",
-			auto: "The agent's shell and file tools work without a sandbox and can reach your whole account and the network. The agent still asks before critical actions.",
-			safe: "The agent's shell and file tools work inside a sandbox, limited to the agent's own folders and anything you allow.",
-			manual: "Each command, edit and message waits for your go-ahead.",
-		};
-		t.note(
-			res.override
-				? `This conversation is now in ${effective} mode${effective === "bypass" || effective === "plan" ? " (until pine restarts)" : ", saved across restarts"}. Other conversations of ${t.agent} keep their own modes.`
-				: `This conversation uses ${t.agent}'s default mode (${effective}) again.`,
-			effective === "bypass" ? "warn" : "muted",
-			{ lines: [{ text: more[effective] ?? "" }] },
-		);
+		if (effective === "bypass" || effective === "plan") {
+			for (const it of t.items) {
+				if (it.t === "note" && it.kind === "restart-mode" && it.action) {
+					it.action = undefined;
+					it.v++;
+				}
+			}
+		}
+		if (!opts?.quiet) {
+			const more: Record<string, string> = {
+				bypass: "The agent no longer asks for approval, and the shell and file tools can reach your whole account and the network.",
+				plan: "The agent looks, reads and asks, but changes nothing. Ask for what you want, read the plan, then switch the mode back to have the agent carry it out.",
+				auto: "The agent's shell and file tools work without a sandbox and can reach your whole account and the network. The agent still asks before critical actions.",
+				safe: "The agent's shell and file tools work inside a sandbox, limited to the agent's own folders and anything you allow.",
+				manual: "Each command, edit and message waits for your go-ahead.",
+			};
+			t.note(
+				res.override
+					? `This conversation is now in ${effective} mode${effective === "bypass" || effective === "plan" ? " (until pine restarts)" : ", saved across restarts"}. Other conversations of ${t.agent} keep their own modes.`
+					: `This conversation uses ${t.agent}'s default mode (${effective}) again.`,
+				effective === "bypass" ? "warn" : "muted",
+				{ lines: [{ text: more[effective] ?? "" }] },
+			);
+		}
 		t.touch();
 		await this.refreshTaints();
 	}
