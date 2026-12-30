@@ -212,7 +212,7 @@ export function MemoryUpdateCard({ update, defaultEditing = false, defaultOpen =
 				text={update.diff}
 				wrap
 				wrapContent={(content) => <CollapsibleContent>{content}</CollapsibleContent>}
-				headerClassName={cn("flex-wrap gap-y-1.5 px-1.5", !open && !error && "pb-1.5", open && "pt-2")}
+				headerClassName="flex-wrap gap-y-1.5 py-2 pl-1.5"
 				title={
 					<CollapsibleTrigger
 						render={
