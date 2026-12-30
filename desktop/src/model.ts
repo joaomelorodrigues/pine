@@ -8172,7 +8172,7 @@ export class Store extends Model {
 		if (!this.shown("code")) this.open("code");
 	}
 
-	/** Opens the side panel directly on the Artifacts tab. */
+	/** Opens the side panel directly on Files > Shared data. */
 	openArtifacts(): void {
 		if (!this.codeTab) return;
 		this.setCodeView("artifacts");
@@ -16133,7 +16133,10 @@ export class Store extends Model {
 						: tab.designTouchesByTask.get(p.task);
 					tab.designTouchesByTask.delete(p.task);
 					if (p.text && !silent(p.text)) tab.lastAnswer = p.text;
-					const targetAnswer = item ?? (tab.said?.task === p.task ? tab.said?.item : undefined);
+					const targetAnswer =
+						item ??
+						(tab.said?.task === p.task ? tab.said?.item : undefined) ??
+						tab.items.findLast((it): it is Of<"answer"> => it.t === "answer" && it.task === p.task);
 					const responder = p.responder && typeof p.responder === "object" ? (p.responder as ChatParticipantMeta) : undefined;
 					const toolImages = Array.isArray(p.toolImages)
 						? (p.toolImages as unknown[])
@@ -16149,10 +16152,13 @@ export class Store extends Model {
 							targetAnswer.responder = responder;
 							targetAnswer.agent = responder.name;
 						}
-						if (touches?.length || responder || toolImages.length || artifacts.length) targetAnswer.v++;
+						if (touches?.length || responder || toolImages.length || artifacts.length) {
+							targetAnswer.v++;
+							this.dirty.add(tab);
+						}
 					}
 					const hasText = Boolean(p.text && !silent(p.text));
-					if (!item && !tab.streamed.has(p.task) && (hasText || toolImages.length > 0 || artifacts.length > 0)) {
+					if (!targetAnswer && !tab.streamed.has(p.task) && (hasText || toolImages.length > 0 || artifacts.length > 0)) {
 						tab.add({ t: "answer", task: p.task, agent: responder?.name ?? p.agent ?? tab.agent, text: hasText ? p.text : "", live: false, ...(responder ? { responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(artifacts.length ? { artifacts } : {}), ...(touches?.length ? { designTouches: touches } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
 						if (!replay && depth === 0 && hasText) this.readAloudHooks?.onDelta(tab, p.task, p.text);
 					}

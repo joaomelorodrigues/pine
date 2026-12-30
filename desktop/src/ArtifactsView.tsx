@@ -1,4 +1,4 @@
-// Safe rendering for conversation file artifacts (inline under turns and in CodePanel > Artifacts).
+// Safe rendering for conversation shared files (inline under turns and in CodePanel > Files > Shared data).
 // - Inline preview is strictly limited to magic-byte-verified raster images, video, and audio.
 // - HTML, SVG, JS, and arbitrary binaries NEVER render inline (download-only with forced attachment).
 import { DownloadIcon, FileIcon, FilmIcon, ImageIcon, MusicIcon, PackageIcon, PlayIcon, SquareIcon, XIcon } from "lucide-react";
@@ -119,7 +119,7 @@ export function TurnArtifactsList({
 										onClick={onOpenPanel}
 										className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
 									>
-										Artifacts
+										Shared data
 									</Button>
 								) : null}
 								<a
@@ -141,15 +141,17 @@ export function TurnArtifactsList({
 	);
 }
 
-/** Dedicated side-panel view (`CodePanel > Artifacts`) listing all artifacts in the conversation. */
+/** Side-panel view (`CodePanel > Files > Shared data`) listing shared files in the conversation. */
 export function ArtifactsPanel({
 	artifacts,
 	resolveUrl,
 	emptyDescription,
+	showHeader = true,
 }: {
 	artifacts: ConversationArtifactMeta[];
 	resolveUrl: (artifactId: string, inline: boolean) => string;
 	emptyDescription?: string;
+	showHeader?: boolean;
 }) {
 	if (!artifacts.length) {
 		return (
@@ -158,9 +160,9 @@ export function ArtifactsPanel({
 					<EmptyMedia variant="icon">
 						<PackageIcon />
 					</EmptyMedia>
-					<EmptyTitle>No artifacts yet</EmptyTitle>
+					<EmptyTitle>No shared data yet</EmptyTitle>
 					<EmptyDescription>
-						{emptyDescription ?? "Files delivered by agents in this conversation appear here for preview and download."}
+						{emptyDescription ?? "Files shared by agents in this conversation appear here for preview and download."}
 					</EmptyDescription>
 				</EmptyHeader>
 			</Empty>
@@ -169,12 +171,14 @@ export function ArtifactsPanel({
 	const totalBytes = artifacts.reduce((sum, a) => sum + a.bytes, 0);
 	return (
 		<div className="flex min-h-0 flex-1 flex-col" data-artifacts-panel="true">
-			<div className="flex items-center justify-between border-b border-border/70 px-3 py-2 text-xs text-muted-foreground">
-				<span>
-					{artifacts.length} artifact{artifacts.length === 1 ? "" : "s"}
-				</span>
-				<span>{formatArtifactBytes(totalBytes)}</span>
-			</div>
+			{showHeader ? (
+				<div className="flex items-center justify-between border-b border-border/70 px-3 py-2 text-xs text-muted-foreground">
+					<span>
+						{artifacts.length} file{artifacts.length === 1 ? "" : "s"}
+					</span>
+					<span className="tabular-nums">{formatArtifactBytes(totalBytes)}</span>
+				</div>
+			) : null}
 			<ScrollArea className="min-h-0 flex-1">
 				<div className="flex flex-col gap-3 p-3">
 					{artifacts.map((art) => {
@@ -194,7 +198,7 @@ export function ArtifactsPanel({
 											src={inlineHref}
 											alt={art.name}
 											loading="lazy"
-											className="max-h-64 w-full rounded object-contain"
+											className="mx-auto max-h-64 max-w-full rounded object-contain"
 										/>
 									</div>
 								) : preview === "video" && inlineHref ? (
@@ -487,7 +491,7 @@ export function BoardItemArtifacts({
 									onClick={onOpenPanel}
 									className="h-5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
 								>
-									Artifacts
+									Shared data
 								</Button>
 							) : null}
 							<a

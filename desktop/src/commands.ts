@@ -90,8 +90,8 @@ export const COMMANDS: Command[] = [
 			const word = args.trim().toLowerCase();
 			if (!word) return store.command("code");
 			if (word === "off") return void (store.close("code"), store.touch());
-			if (!["agent", "changes", "base", "turn", "files", "artifacts", "running", "board", "terminal", "browser", "design", "canvas"].includes(word)) return store.flash("The panel shows: agent, files, artifacts, changes, base, turn, running, board, terminal, browser, design, canvas.");
-			return store.command(`code-${word}`);
+			if (!["agent", "changes", "base", "turn", "files", "shared", "artifacts", "running", "board", "terminal", "browser", "design", "canvas"].includes(word)) return store.flash("The panel shows: agent, files, shared, changes, base, turn, running, board, terminal, browser, design, canvas.");
+			return store.command(`code-${word === "shared" ? "artifacts" : word}`);
 		},
 	},
 	{

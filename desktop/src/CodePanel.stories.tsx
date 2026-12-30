@@ -1,8 +1,12 @@
+import { useState } from "react";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { Tree, TreeItem } from "@ui-sdk/react/tree";
-import { ChangeRow, ChangesGitDetail, DirRow, type FileSource, FileView } from "./CodePanel.tsx";
-import type { Conversation, GitBrief } from "./api.ts";
+import { Badge } from "@/components/ui/badge";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { ArtifactsPanel, formatArtifactBytes } from "./ArtifactsView.tsx";
+import { ChangeRow, ChangesGitDetail, DirRow, type FileSource, FileView, SUB } from "./CodePanel.tsx";
+import type { Conversation, ConversationArtifactMeta, GitBrief } from "./api.ts";
 import { LISTBOX, TREE_ITEM } from "./lists.tsx";
 import { store } from "./model.ts";
 
@@ -144,6 +148,65 @@ export const PdfPreview: Story = {
 		return (
 			<div className="flex h-[560px] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-line bg-background text-sm">
 				<FileView file="2-4 February 2026/konvivenz-de.pdf" source={source} at="story" />
+			</div>
+		);
+	},
+};
+
+const SAMPLE_SHARED_FILES: ConversationArtifactMeta[] = [
+	{
+		id: "art_preview_01",
+		name: "pine-artifact-demo.png",
+		mediaType: "image/png",
+		bytes: 6351,
+		sha256: "a6c44616c983451781792990eb68647b14b3d87f2c738758add918d465d66500",
+		fromAgent: "dev",
+	},
+	{
+		id: "art_summary_02",
+		name: "release-notes.md",
+		mediaType: "text/markdown; charset=utf-8",
+		bytes: 2420,
+		sha256: "4a3e4615986e945139a95357c411a6206cb39aa6ecda2007088383fb766806f6",
+		fromAgent: "dev",
+		fromPeer: "studio",
+	},
+];
+
+const SAMPLE_PNG_DATA_URL =
+	"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAPElEQVQoU2NkYGD4z0AEYGRgYGBgZGBkYGBg+M/AwMDAwMjAwMDAwMjAyMDAwMDAwMjAyMDAwMDAgAMAAKk4BAU6r05xAAAAAElFTkSuQmCC";
+
+/** Files tab split into Workspace and Shared data. */
+export const FilesWorkspaceAndShared: Story = {
+	render: () => {
+		const [view, setView] = useState<"files" | "artifacts">("artifacts");
+		const totalBytes = SAMPLE_SHARED_FILES.reduce((sum, a) => sum + a.bytes, 0);
+		return (
+			<div className="flex h-[480px] w-[360px] max-w-full flex-col overflow-hidden rounded-lg border border-line bg-background text-sm">
+				<div className={SUB}>
+					<ToggleGroup aria-label="Files view" variant="outline" size="sm" className="flex-wrap" value={[view]} onValueChange={(v) => v[0] && setView(v[0] as "files" | "artifacts")}>
+						<ToggleGroupItem value="files" data-files-view="workspace">Workspace</ToggleGroupItem>
+						<ToggleGroupItem value="artifacts" data-files-view="shared">
+							Shared data
+							<Badge variant="secondary">{SAMPLE_SHARED_FILES.length}</Badge>
+						</ToggleGroupItem>
+					</ToggleGroup>
+					{view === "artifacts" ? (
+						<span className="ms-auto text-xs text-muted-foreground tabular-nums">{formatArtifactBytes(totalBytes)}</span>
+					) : null}
+				</div>
+				{view === "artifacts" ? (
+					<ArtifactsPanel
+						artifacts={SAMPLE_SHARED_FILES}
+						resolveUrl={(id, inline) => (inline && id === "art_preview_01" ? SAMPLE_PNG_DATA_URL : `#${id}`)}
+						showHeader={false}
+					/>
+				) : (
+					<Tree aria-label="Files" className="outline-none">
+						<TreeItem value="src" label="src" branch className={TREE_ITEM}><DirRow name="src" dir size={0} depth={0} open /></TreeItem>
+						<TreeItem value="src/main.ts" label="main.ts" className={TREE_ITEM}><DirRow name="main.ts" dir={false} size={2048} depth={1} /></TreeItem>
+					</Tree>
+				)}
 			</div>
 		);
 	},
