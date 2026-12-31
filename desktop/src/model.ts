@@ -10925,7 +10925,8 @@ export class Store extends Model {
 
 	async askRename(tab: Tab): Promise<void> {
 		if (tab.kind !== "chat") return;
-		const to = await this.pick({ title: `Rename ${this.titleOf(tab.agent, tab.session)}`, items: [], free: true, placeholder: "New name" });
+		const name = this.titleOf(tab.agent, tab.session);
+		const to = await this.pick({ title: `Rename ${name}`, items: [], free: true, placeholder: "New name", initial: name, selected: name.length });
 		if (to?.trim()) await this.rename(tab.agent, tab.session, to.trim());
 	}
 

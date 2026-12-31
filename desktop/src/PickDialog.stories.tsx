@@ -33,7 +33,7 @@ export const PickDialogLong: Story = {
 };
 
 /** A name of the owner's own, taken with Enter: no list under the title. */
-export const PickDialogFree: Story = { args: { p: { title: "Rename the conversation", placeholder: "New name", free: true, items: [], done: () => {} } } };
+export const PickDialogFree: Story = { args: { p: { title: "Rename the conversation", placeholder: "New name", free: true, items: [], initial: "Rename the conversation", selected: "Rename the conversation".length, done: () => {} } } };
 
 /** A choice that cannot be taken back makes it an alert dialog, drawn like the others. */
 export const PickDialogRemoving: Story = {
