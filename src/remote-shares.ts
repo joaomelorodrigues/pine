@@ -13,7 +13,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
-import { DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE, extractA2AFileParts, pullArtifactFromChannel } from "./a2a-artifacts.ts";
+import {
+	DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE,
+	extractA2AFileParts,
+	MAX_SHARED_BOARD_ARTIFACT_BYTES,
+	pullArtifactFromChannel,
+	pushArtifactToChannel,
+} from "./a2a-artifacts.ts";
 import {
 	ARTIFACT_ID_RE,
 	ArtifactStore,
@@ -1907,7 +1913,26 @@ export class RemoteShareManager {
 				if (item.id === artifactId) return item;
 			}
 		}
-		return this.a2aArtifactRefs.get(rec.id)?.get(artifactId);
+		const remembered = this.a2aArtifactRefs.get(rec.id)?.get(artifactId);
+		if (remembered) return remembered;
+		for (const cached of this.loadBoardCache(rec.id).values()) {
+			for (const it of cached.items) {
+				for (const art of normalizeBoardArtifacts(it.artifacts) ?? []) {
+					if (art.id === artifactId && !art.expired) {
+						return {
+							id: art.id,
+							name: art.name,
+							mediaType: art.mediaType,
+							bytes: art.bytes,
+							sha256: art.sha256,
+							...(art.fromAgent ? { fromAgent: art.fromAgent } : {}),
+							...(art.fromPeer ? { fromPeer: art.fromPeer } : {}),
+						};
+					}
+				}
+			}
+		}
+		return undefined;
 	}
 
 	private async pullArtifactFromHostChannel(
@@ -2349,6 +2374,38 @@ export class RemoteShareManager {
 				cachedAt: cached.cachedAt,
 			};
 		}
+	}
+
+	/** Stream a local file disk-to-disk to the host's ArtifactStore for a shared room or exposed board. */
+	async uploadBoardFile(
+		shareId: string,
+		filePath: string,
+		opts: { agentId?: string; board?: string; scope?: "local" | "agent"; name?: string; mediaType?: string; signal?: AbortSignal } = {},
+	): Promise<{ id: string; name: string; mediaType: string; bytes: number; sha256: string; fromAgent?: string; fromPeer?: string }> {
+		const { channel } = await this.requireBoardChannel(shareId, opts.agentId);
+		const art = await pushArtifactToChannel(channel, filePath, {
+			name: opts.name,
+			mediaType: opts.mediaType,
+			board: opts.board,
+			scope: opts.scope,
+			maxBytes: MAX_SHARED_BOARD_ARTIFACT_BYTES,
+			signal: opts.signal,
+		});
+		let map = this.a2aArtifactRefs.get(shareId);
+		if (!map) {
+			map = new Map();
+			this.a2aArtifactRefs.set(shareId, map);
+		}
+		map.set(art.id, {
+			id: art.id,
+			name: art.name,
+			mediaType: art.mediaType,
+			bytes: art.bytes,
+			sha256: art.sha256,
+			...(art.fromAgent ? { fromAgent: art.fromAgent } : {}),
+			...(art.fromPeer ? { fromPeer: art.fromPeer } : {}),
+		});
+		return art;
 	}
 
 	/** Post a task or note to one of the host's synchronized room or exposed boards (`share.board_mutate` op `"post"`). */

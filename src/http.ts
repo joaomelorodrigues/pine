@@ -2729,17 +2729,51 @@ export class HttpServer {
 						const kind = body.kind === "note" ? "note" : "task";
 						res.setTimeout(0);
 						try {
+							const artifactIds = Array.isArray(body.artifactIds)
+								? body.artifactIds.filter((x: unknown): x is string => typeof x === "string" && x.trim().length > 0)
+								: undefined;
 							return send(
 								200,
 								await this.remoteShares.boardPost(body.shareId, {
 									...(typeof body.board === "string" ? { board: body.board } : {}),
 									...(body.scope === "local" || body.scope === "agent" ? { scope: body.scope } : {}),
 									...(body.create === true ? { create: true } : {}),
+									...(artifactIds?.length ? { artifactIds } : {}),
 									kind,
 									text: body.text,
 								}),
 							);
 						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
+					if (url.pathname === "/shares/remote/boards/upload") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.shareId !== "string" || !body.shareId || typeof body.path !== "string" || !body.path.trim()) {
+							throw new HttpError(400, "shareId and path required");
+						}
+						const scope = body.scope === "local" || body.scope === "agent" ? body.scope : undefined;
+						res.setTimeout(0);
+						const gone = new AbortController();
+						const onClose = () => {
+							if (!res.writableEnded) gone.abort();
+						};
+						res.once("close", onClose);
+						try {
+							const artifact = await this.remoteShares.uploadBoardFile(body.shareId, body.path.trim(), {
+								...(typeof body.board === "string" ? { board: body.board } : {}),
+								...(scope ? { scope } : {}),
+								...(typeof body.name === "string" && body.name.trim() ? { name: body.name.trim() } : {}),
+								signal: gone.signal,
+							});
+							res.off("close", onClose);
+							return send(200, { artifact });
+						} catch (err) {
+							res.off("close", onClose);
 							if (err instanceof PeerError) {
 								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
 								throw new HttpError(status, err.message);

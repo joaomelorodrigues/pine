@@ -14,14 +14,19 @@ import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import {
+	ArtifactUploadManager,
+	DEFAULT_A2A_ARTIFACT_COLLABORATOR_READ_RATE,
+	DEFAULT_A2A_ARTIFACT_COLLABORATOR_WRITE_RATE,
 	DEFAULT_A2A_ARTIFACT_GUEST_READ_RATE,
 	DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE,
 	extractA2AFileParts,
+	MAX_SHARED_BOARD_ARTIFACT_BYTES,
 	pullArtifactFromChannel,
 	readArtifactChunk,
 } from "./a2a-artifacts.ts";
 import {
 	ARTIFACT_ID_RE,
+	type ArtifactScope,
 	ArtifactStore,
 	type ConversationArtifactMeta,
 	publicArtifactMeta,
@@ -1265,6 +1270,7 @@ export class ShareManager {
 	private remoteBoardDisconnectTimers = new Map<string, () => void>();
 	private scheduleGrace: (fn: () => void, ms: number) => () => void;
 	private rateLimiter: RateLimiter;
+	private artifactUploads: ArtifactUploadManager;
 
 	constructor(opts: {
 		dataDir: string;
@@ -1291,6 +1297,7 @@ export class ShareManager {
 				return () => clearTimeout(timer);
 			});
 		this.rateLimiter = new RateLimiter(this.now);
+		this.artifactUploads = new ArtifactUploadManager(this.artifacts, this.now);
 		this.load();
 	}
 
@@ -2674,9 +2681,10 @@ export class ShareManager {
 			g.broughtAgents = undefined;
 		}
 		this.save();
-		// Immediately release board leases when demoting out of collaborator access.
+		// Immediately release board leases and in-flight uploads when demoting out of collaborator access.
 		if (this.boardAccessOf(g.id) === "none") {
 			this.releaseRemoteBoardGrant(g.id);
+			this.artifactUploads.abortGrant(g.id);
 		}
 		// Demoting to viewer stops active chat/A2A work while keeping the WebRTC channel open in read-only mode.
 		if (wasChat && !nowChat) {
@@ -2723,6 +2731,7 @@ export class ShareManager {
 		this.save();
 		this.rejectPendingGuestA2ATasks(id, new PeerError("forbidden", "share grant revoked"));
 		this.releaseRemoteBoardGrant(id);
+		this.artifactUploads.abortGrant(id);
 		this.artifacts.revokeGrant(id);
 		try {
 			this.provider?.a2a?.cancelGrant(id);
@@ -2760,6 +2769,7 @@ export class ShareManager {
 			for (const gid of grantIds) {
 				this.rejectPendingGuestA2ATasks(gid, new PeerError("forbidden", "shared conversation stopped"));
 				this.releaseRemoteBoardGrant(gid);
+				this.artifactUploads.abortGrant(gid);
 				this.artifacts.revokeGrant(gid);
 				try {
 					this.provider?.a2a?.cancelGrant(gid);
@@ -4102,13 +4112,25 @@ export class ShareManager {
 			}
 			if (method === "a2a.artifact_read") {
 				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
-				const ownerTrusted = this.isOwnerPeerRoom(current.agent, current.session) && this.isOwnerPeerGrant(current.id);
-				const limit = ownerTrusted ? DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE : DEFAULT_A2A_ARTIFACT_GUEST_READ_RATE;
+				const boardAccess = this.boardAccessOf(current.id);
+				const ownerTrusted = boardAccess === "owner";
+				const limit = ownerTrusted
+					? DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE
+					: boardAccess === "collaborator"
+						? DEFAULT_A2A_ARTIFACT_COLLABORATOR_READ_RATE
+						: DEFAULT_A2A_ARTIFACT_GUEST_READ_RATE;
 				const rate = this.rateLimiter.consume(`a2a-art:${current.id}`, limit);
 				if (!rate.ok) {
 					throw new PeerError("rate_limited", "artifact download rate limit exceeded; try again later");
 				}
-				const roomAccess = { conversation: { agent: current.agent, session: current.session } };
+				const exposedAgentBoards =
+					boardAccess !== "none"
+						? this.exposedBoardsOf(current.agent, current.session).map((board) => ({ agent: current.agent, board }))
+						: undefined;
+				const roomAccess = {
+					conversation: { agent: current.agent, session: current.session },
+					...(exposedAgentBoards?.length ? { agentBoards: exposedAgentBoards } : {}),
+				};
 				if (this.provider?.a2a?.readArtifactChunk) {
 					try {
 						return this.provider.a2a.readArtifactChunk(current.id, p);
@@ -4117,6 +4139,79 @@ export class ShareManager {
 					}
 				}
 				return readArtifactChunk(this.artifacts, p, roomAccess);
+			}
+			if (
+				method === "a2a.artifact_upload_begin" ||
+				method === "a2a.artifact_upload_chunk" ||
+				method === "a2a.artifact_upload_commit"
+			) {
+				const boardAccess = this.boardAccessOf(current.id);
+				if (boardAccess === "none") {
+					throw new PeerError("forbidden", "chunked board artifact uploads require collaborator access or owner-peer trust");
+				}
+				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+				if (method === "a2a.artifact_upload_begin") {
+					const boards = this.provider?.boards;
+					if (!boards) throw new PeerError("internal", "room board is unavailable on host");
+					const exposedSet = new Set(this.exposedBoardsOf(current.agent, current.session));
+					const rawBoard = p.board !== undefined && p.board !== null && String(p.board).trim() !== "" ? String(p.board).trim() : "";
+					let wantedName = "";
+					if (rawBoard) {
+						try {
+							wantedName = boardName(rawBoard);
+						} catch (e) {
+							throw new PeerError("bad_request", e instanceof Error ? e.message : "invalid board name");
+						}
+					}
+					const scopeHint: "local" | "agent" | undefined =
+						p.scope === "local" || p.scope === "agent" ? p.scope : undefined;
+					let targetScope: ArtifactScope;
+					const localBoard =
+						scopeHint !== "agent" ? boards.find("local", current.agent, current.session, wantedName) : undefined;
+					if (localBoard || (!wantedName && scopeHint !== "agent")) {
+						targetScope = {
+							kind: "conversation",
+							agent: current.agent,
+							session: current.session,
+							fromPeer: current.device,
+						};
+					} else if (wantedName && exposedSet.has(wantedName) && boards.find("agent", current.agent, "", wantedName)) {
+						targetScope = {
+							kind: "agent-board",
+							agent: current.agent,
+							board: wantedName,
+							fromPeer: current.device,
+						};
+					} else if (boardAccess === "owner" && scopeHint !== "agent") {
+						targetScope = {
+							kind: "conversation",
+							agent: current.agent,
+							session: current.session,
+							fromPeer: current.device,
+						};
+					} else {
+						throw new PeerError(
+							"forbidden",
+							wantedName ? `board "${wantedName}" is not exposed to collaborators` : "target board is not available",
+						);
+					}
+					return this.artifactUploads.begin(current.id, p, {
+						scope: targetScope,
+						maxBytes: MAX_SHARED_BOARD_ARTIFACT_BYTES,
+					});
+				}
+				if (method === "a2a.artifact_upload_chunk") {
+					const limit =
+						boardAccess === "owner"
+							? DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE
+							: DEFAULT_A2A_ARTIFACT_COLLABORATOR_WRITE_RATE;
+					const rate = this.rateLimiter.consume(`a2a-art-write:${current.id}`, limit);
+					if (!rate.ok) {
+						throw new PeerError("rate_limited", "artifact upload rate limit exceeded; try again later");
+					}
+					return this.artifactUploads.chunk(current.id, p);
+				}
+				return this.artifactUploads.commit(current.id, p);
 			}
 			if (method === "a2a.bundle") {
 				if (!this.provider?.a2a) {
@@ -4163,15 +4258,22 @@ export class ShareManager {
 				const redact = this.provider?.redact;
 				const scrub = (s: string) => (redact ? redact(s) : s);
 				const roomConv = { agent: current.agent, session: current.session };
-				const hasRoomArtifact = (aid: string) => this.artifacts.canRead(aid, { conversation: roomConv });
+				const exposedNames = this.exposedBoardsOf(current.agent, current.session);
+				const exposedAgentBoards = exposedNames.map((board) => ({ agent: current.agent, board }));
+				const hasRoomArtifact = (aid: string) =>
+					this.artifacts.canRead(aid, { conversation: roomConv, agentBoards: exposedAgentBoards });
 				const cleanItem = (it: BoardItem) => sanitizeRoomBoardItem(it, scrub, hasRoomArtifact);
-				const resolveRoomArtifactIds = (raw: unknown): BoardArtifactRef[] | undefined => {
+				const resolveRoomArtifactIds = (raw: unknown, targetBoard?: Board): BoardArtifactRef[] | undefined => {
 					if (raw === undefined || raw === null) return undefined;
 					if (!Array.isArray(raw)) throw new PeerError("bad_request", "artifactIds must be an array of artifact IDs");
 					if (!raw.length) return undefined;
 					if (raw.length > MAX_BOARD_ITEM_ARTIFACTS) {
 						throw new PeerError("bad_request", `at most ${MAX_BOARD_ITEM_ARTIFACTS} artifacts per board item`);
 					}
+					const allowedBoards =
+						targetBoard?.scope === "agent"
+							? [{ agent: current.agent, board: targetBoard.name }]
+							: undefined;
 					const refs: BoardArtifactRef[] = [];
 					const seen = new Set<string>();
 					for (const entry of raw) {
@@ -4179,20 +4281,33 @@ export class ShareManager {
 						const aid = entry.trim();
 						if (!ARTIFACT_ID_RE.test(aid)) throw new PeerError("bad_request", `invalid artifact id "${aid}"`);
 						if (seen.has(aid)) continue;
-						if (!this.artifacts.canRead(aid, { conversation: roomConv })) {
+						if (
+							!this.artifacts.canRead(aid, {
+								conversation: roomConv,
+								...(allowedBoards ? { agentBoards: allowedBoards } : {}),
+							})
+						) {
 							throw new PeerError("forbidden", `artifact "${aid}" is not available in this shared room`);
 						}
 						const rec = this.artifacts.get(aid);
 						if (!rec) throw new PeerError("forbidden", `artifact "${aid}" is not available in this shared room`);
 						seen.add(aid);
+						const fromAgent =
+							(rec.scope.kind === "conversation" || rec.scope.kind === "agent-board") && rec.scope.fromAgent
+								? rec.scope.fromAgent
+								: undefined;
+						const fromPeer =
+							(rec.scope.kind === "conversation" || rec.scope.kind === "agent-board") && rec.scope.fromPeer
+								? rec.scope.fromPeer
+								: undefined;
 						refs.push({
 							id: rec.id,
 							name: rec.name,
 							mediaType: rec.mediaType,
 							bytes: rec.bytes,
 							sha256: rec.sha256,
-							...(rec.scope.kind === "conversation" && rec.scope.fromAgent ? { fromAgent: rec.scope.fromAgent } : {}),
-							...(rec.scope.kind === "conversation" && rec.scope.fromPeer ? { fromPeer: rec.scope.fromPeer } : {}),
+							...(fromAgent ? { fromAgent } : {}),
+							...(fromPeer ? { fromPeer } : {}),
 						});
 					}
 					return normalizeBoardArtifacts(refs);
@@ -4328,7 +4443,7 @@ export class ShareManager {
 					const after = Array.isArray(p.after) ? p.after.map(Number).filter((n) => Number.isInteger(n) && n > 0) : undefined;
 					if (after?.length) for (const dep of after) requireRoomBoardItem(dep, roomBoard.id);
 					const about = p.about !== undefined ? requireRoomBoardItem(p.about, roomBoard.id).item.id : undefined;
-					const artifacts = resolveRoomArtifactIds(p.artifactIds);
+					const artifacts = resolveRoomArtifactIds(p.artifactIds, roomBoard);
 					try {
 						const item = boards.post(roomBoard, {
 							kind,
@@ -4383,7 +4498,7 @@ export class ShareManager {
 				if (op === "done") {
 					resolveActor();
 					const runNum = this.remoteBoardRunOf(current, p.runKey);
-					const { item } = requireRoomBoardItem(p.id);
+					const { roomBoard, item } = requireRoomBoardItem(p.id);
 					const outcome = p.outcome === "done" || p.outcome === "failed" || p.outcome === "blocked" || p.outcome === "open" ? p.outcome : "done";
 					try {
 						if (outcome === "open") {
@@ -4394,7 +4509,7 @@ export class ShareManager {
 						}
 						const resultText = typeof p.result === "string" ? p.result.trim() : "";
 						if (!resultText) throw new PeerError("bad_request", "result required");
-						const artifacts = resolveRoomArtifactIds(p.artifactIds);
+						const artifacts = resolveRoomArtifactIds(p.artifactIds, roomBoard);
 						const settled = boards.settle(item.id, outcome, scrub(resultText), {
 							run: runNum,
 							artifacts,
@@ -4652,6 +4767,7 @@ export class ShareManager {
 	}
 
 	stop(): void {
+		this.artifactUploads.stop();
 		for (const grantId of new Set([...this.pendingGuestA2ATasks.values()].map((p) => p.grantId))) {
 			this.rejectPendingGuestA2ATasks(grantId, new PeerError("offline", "share manager stopped"));
 		}

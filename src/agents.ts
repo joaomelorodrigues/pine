@@ -71,6 +71,7 @@ import { APP_LOOK, appInputTools, appTarget, computerSession } from "./computer.
 import { browserInputTools } from "./browser-input.ts";
 import { plainFileTools, sandboxedFileTools, sandboxExec, sandboxStreamOut, sniffImage } from "./sandbox-fs.ts";
 import { ARTIFACT_HARD_BYTES, ARTIFACT_HARD_TOTAL, HAND_FILES, type HandedFile, handedText, placeFiles, placeStagedFiles } from "./handover.ts";
+import { MAX_SHARED_BOARD_ARTIFACT_BYTES } from "./a2a-artifacts.ts";
 import type { A2AWebRTCHost } from "./a2a-webrtc.ts";
 import {
 	ARTIFACT_ID_RE,
@@ -9906,9 +9907,16 @@ export class AgentManager {
 		const byId = new Map(items.map((x) => [x.id, x]));
 		const all = items.map((x) => {
 			const artifacts =
-				board.scope === "local" && x.artifacts?.length
+				(board.scope === "local" || board.scope === "agent") && x.artifacts?.length
 					? projectBoardArtifacts(x.artifacts, (aid) =>
-							Boolean(this.artifacts?.canRead(aid, { conversation: { agent: board.agent, session: board.session } })),
+							Boolean(
+								this.artifacts?.canRead(
+									aid,
+									board.scope === "agent"
+										? { agentBoards: [{ agent: board.agent, board: board.name }] }
+										: { conversation: { agent: board.agent, session: board.session } },
+								),
+							),
 						)
 					: undefined;
 			return {
@@ -10049,8 +10057,12 @@ export class AgentManager {
 	 * its tasks is stopped after the board is gone, as in `boardAct`: its tasks are not given out again on the way.
 	 */
 	boardRemove(id: number): { removed: boolean } {
+		const board = this.boards.get(id);
 		const workers = this.boards.items(id, { kind: "task" }).map((item) => this.poolWorker(item)).filter((w): w is Task => !!w);
 		const removed = this.boards.remove(id);
+		if (removed && board?.scope === "agent" && board.name) {
+			this.artifacts?.removeAgentBoard(board.agent, board.name);
+		}
 		for (const worker of workers) this.cancel(worker.id);
 		return { removed };
 	}
@@ -10640,9 +10652,9 @@ export class AgentManager {
 	}
 
 	/**
-	 * Stage file paths and/or verify existing conversation artifact IDs for attachment to a local/room board item.
-	 * Enforces conversation scoping via `ArtifactStore.canRead` and mirrors sub-agent staged artifacts onto the
-	 * root conversation task so they also surface in `CodePanel > Artifacts`.
+	 * Stage file paths and/or verify existing conversation or agent-board artifact IDs for attachment to a board item.
+	 * Enforces conversation or agent-board scoping via `ArtifactStore.canRead` and mirrors sub-agent staged artifacts onto
+	 * the root conversation task (for local boards) so they also surface in `CodePanel > Artifacts`.
 	 */
 	async resolveBoardArtifacts(
 		agent: AgentConfig,
@@ -10654,17 +10666,67 @@ export class AgentManager {
 		const files = opts.files?.filter((f) => typeof f === "string" && f.trim()) ?? [];
 		const artifactIds = opts.artifactIds?.filter((id) => typeof id === "string" && id.trim()) ?? [];
 		if (!files.length && !artifactIds.length) return undefined;
-		if (board.scope !== "local") {
-			throw new Error('artifacts can only be attached to conversation or shared-room boards (scope "local")');
+		if (board.scope !== "local" && board.scope !== "agent") {
+			throw new Error('artifacts can only be attached to conversation, agent, or shared-room boards (scope "local" or "agent")');
 		}
 		if (!this.artifacts) throw new Error("conversation artifact store is not configured");
+		const isAgentBoard = board.scope === "agent";
 		const target = { agent: board.agent, session: board.session };
+		const agentBoardScope = isAgentBoard ? [{ agent: board.agent, board: board.name }] : undefined;
 		const refs: BoardArtifactRef[] = [];
 		const seen = new Set<string>();
 		for (const rawId of artifactIds) {
 			const id = rawId.trim();
 			if (!ARTIFACT_ID_RE.test(id)) throw new Error(`invalid artifact id "${id}"`);
 			if (seen.has(id)) continue;
+			if (isAgentBoard) {
+				if (this.artifacts.canRead(id, { agentBoards: agentBoardScope })) {
+					const rec = this.artifacts.get(id);
+					if (!rec) throw new Error(`artifact "${id}" is not available on board "${board.name}"`);
+					seen.add(rec.id);
+					refs.push({
+						id: rec.id,
+						name: rec.name,
+						mediaType: rec.mediaType,
+						bytes: rec.bytes,
+						sha256: rec.sha256,
+						...(rec.scope.kind === "agent-board" && rec.scope.fromAgent ? { fromAgent: rec.scope.fromAgent } : {}),
+						...(rec.scope.kind === "agent-board" && rec.scope.fromPeer ? { fromPeer: rec.scope.fromPeer } : {}),
+					});
+					continue;
+				}
+				// Promote an artifact from the caller's own conversation into an isolated copy scoped to this agent board
+				// so exposing the board never grants guests access to private conversation artifacts.
+				if (!this.artifacts.canRead(id, { conversation: { agent: board.agent, session: task.session } })) {
+					throw new Error(`artifact "${id}" is not available on board "${board.name}"`);
+				}
+				const src = this.artifacts.get(id);
+				if (!src) throw new Error(`artifact "${id}" is not available on board "${board.name}"`);
+				const tmp = this.artifacts.allocTempPath();
+				fs.copyFileSync(this.artifacts.blobPath(src.id), tmp);
+				const rec = this.artifacts.stageFromTempFile(tmp, {
+					name: src.name,
+					mediaType: src.mediaType,
+					bytes: src.bytes,
+					sha256: src.sha256,
+					scope: {
+						kind: "agent-board",
+						agent: board.agent,
+						board: board.name,
+						fromAgent: agent.id,
+					},
+				});
+				seen.add(rec.id);
+				refs.push({
+					id: rec.id,
+					name: rec.name,
+					mediaType: rec.mediaType,
+					bytes: rec.bytes,
+					sha256: rec.sha256,
+					fromAgent: agent.id,
+				});
+				continue;
+			}
 			if (!this.artifacts.canRead(id, { conversation: target })) {
 				throw new Error(`artifact "${id}" is not available in this conversation`);
 			}
@@ -10683,44 +10745,128 @@ export class AgentManager {
 		}
 		if (files.length) {
 			if (live.trust !== "owner") {
-				throw new Error("this run cannot attach workspace files as conversation artifacts");
+				throw new Error("this run cannot attach workspace files as board artifacts");
 			}
-			const isSharedRoom = Boolean(this.shares?.hasActiveGrants(board.agent, board.session));
-			const metas = isSharedRoom
-				? await this.giveFilesToSharedRoom(agent, live, task, target, files, opts.signal)
-				: (
-						await this.publishConversationArtifacts(agent, live, task, files, {
-							targetAgent: board.agent,
-							targetSession: board.session,
-							signal: opts.signal,
-						})
-					).metas;
-			if (task.meta.root && task.meta.root !== task.id) {
-				const root = this.tasks.get(task.meta.root);
-				if (root && root.agent === board.agent && root.session === board.session) {
-					const existing = new Set((root.meta.artifacts ?? []).map((a) => a.id));
-					const added = metas.filter((m) => !existing.has(m.id));
-					if (added.length) {
-						root.meta.artifacts = [...(root.meta.artifacts ?? []), ...added];
-						this.tasks.update(root.id, { meta: root.meta });
+			if (isAgentBoard) {
+				const temps = await this.stageLiveFilesForTransfer(live, this.artifacts, files, opts.signal);
+				const check = requiresLargeArtifactApproval(temps.map((t) => ({ bytes: t.bytes })));
+				if (check.exceedsHardCap) {
+					for (const t of temps) {
+						try {
+							fs.unlinkSync(t.tempPath);
+						} catch {}
+					}
+					throw new Error(check.reason ?? "file transfer exceeds maximum size limit");
+				}
+				for (const t of temps) {
+					const rec = this.artifacts.stageFromTempFile(t.tempPath, {
+						name: t.filename,
+						head: t.head,
+						bytes: t.bytes,
+						sha256: t.sha256,
+						scope: {
+							kind: "agent-board",
+							agent: board.agent,
+							board: board.name,
+							fromAgent: agent.id,
+						},
+					});
+					if (seen.has(rec.id)) continue;
+					seen.add(rec.id);
+					refs.push({
+						id: rec.id,
+						name: rec.name,
+						mediaType: rec.mediaType,
+						bytes: rec.bytes,
+						sha256: rec.sha256,
+						fromAgent: agent.id,
+					});
+				}
+			} else {
+				const isSharedRoom = Boolean(this.shares?.hasActiveGrants(board.agent, board.session));
+				const metas = isSharedRoom
+					? await this.giveFilesToSharedRoom(agent, live, task, target, files, opts.signal)
+					: (
+							await this.publishConversationArtifacts(agent, live, task, files, {
+								targetAgent: board.agent,
+								targetSession: board.session,
+								signal: opts.signal,
+							})
+						).metas;
+				if (task.meta.root && task.meta.root !== task.id) {
+					const root = this.tasks.get(task.meta.root);
+					if (root && root.agent === board.agent && root.session === board.session) {
+						const existing = new Set((root.meta.artifacts ?? []).map((a) => a.id));
+						const added = metas.filter((m) => !existing.has(m.id));
+						if (added.length) {
+							root.meta.artifacts = [...(root.meta.artifacts ?? []), ...added];
+							this.tasks.update(root.id, { meta: root.meta });
+						}
 					}
 				}
-			}
-			for (const m of metas) {
-				if (seen.has(m.id) || !m.sha256) continue;
-				seen.add(m.id);
-				refs.push({
-					id: m.id,
-					name: m.name,
-					mediaType: m.mediaType,
-					bytes: m.bytes,
-					sha256: m.sha256,
-					...(m.fromAgent ? { fromAgent: m.fromAgent } : {}),
-					...(m.fromPeer ? { fromPeer: m.fromPeer } : {}),
-				});
+				for (const m of metas) {
+					if (seen.has(m.id) || !m.sha256) continue;
+					seen.add(m.id);
+					refs.push({
+						id: m.id,
+						name: m.name,
+						mediaType: m.mediaType,
+						bytes: m.bytes,
+						sha256: m.sha256,
+						...(m.fromAgent ? { fromAgent: m.fromAgent } : {}),
+						...(m.fromPeer ? { fromPeer: m.fromPeer } : {}),
+					});
+				}
 			}
 		}
 		return normalizeBoardArtifacts(refs);
+	}
+
+	/**
+	 * Stream workspace files from a local worker sandbox disk-to-disk to a remote shared room or exposed board
+	 * via chunked `a2a.artifact_upload_*` RPCs, returning the host-staged artifact IDs.
+	 */
+	async uploadRemoteBoardFiles(
+		agent: AgentConfig,
+		live: Live,
+		shareId: string,
+		files: string[],
+		opts: { board?: string; scope?: "local" | "agent"; signal?: AbortSignal } = {},
+	): Promise<string[]> {
+		if (!this.remoteShares) throw new Error("remote shares are not configured");
+		if (live.trust !== "owner") {
+			throw new Error("this run cannot upload workspace files to a remote shared board");
+		}
+		const clean = files.filter((f) => typeof f === "string" && f.trim());
+		if (!clean.length) return [];
+		const temps = await this.stageLiveFilesForTransfer(live, this.remoteShares.artifacts, clean, opts.signal);
+		try {
+			for (const t of temps) {
+				if (t.bytes > MAX_SHARED_BOARD_ARTIFACT_BYTES) {
+					throw new Error(
+						`file "${t.filename}" (${Math.round(t.bytes / (1024 * 1024))} MiB) exceeds ${Math.round(MAX_SHARED_BOARD_ARTIFACT_BYTES / (1024 * 1024))} MiB shared-board limit`,
+					);
+				}
+			}
+			const ids: string[] = [];
+			for (const t of temps) {
+				const uploaded = await this.remoteShares.uploadBoardFile(shareId, t.tempPath, {
+					agentId: agent.id,
+					name: t.filename,
+					board: opts.board,
+					scope: opts.scope,
+					signal: opts.signal,
+				});
+				ids.push(uploaded.id);
+			}
+			return ids;
+		} finally {
+			for (const t of temps) {
+				try {
+					fs.unlinkSync(t.tempPath);
+				} catch {}
+			}
+		}
 	}
 
 	/** Resolve the active shared room `(agent, session)` for a host task, if any grants are active on it. */

@@ -4832,9 +4832,14 @@ ${found.description}`,
 							useRemote = remoteBoards.some((b) => b.name === wanted);
 						}
 						if (useRemote) {
-							if (p.files?.length) {
-								throw new Error('attaching local file paths directly to a remote shared-room board item is not supported; deliver files with give_files or attach existing room artifact IDs via "artifacts"');
-							}
+							const uploadedIds = p.files?.length
+								? await manager.uploadRemoteBoardFiles(agent, live, remoteSid, p.files, {
+										board: wanted,
+										scope: asked === "agent" ? "agent" : asked === "local" ? "local" : undefined,
+										signal,
+									})
+								: [];
+							const mergedArtifacts = [...(p.artifacts ?? []), ...uploadedIds];
 							const kind: "task" | "note" = p.type;
 							const { item, boardName: postedBoard, created } = await manager.remoteShares!.boardPost(remoteSid, {
 								agentId: agent.id,
@@ -4844,7 +4849,7 @@ ${found.description}`,
 								text: String(p.text ?? ""),
 								after: p.after,
 								about: p.on,
-								artifactIds: p.artifacts,
+								...(mergedArtifacts.length ? { artifactIds: mergedArtifacts } : {}),
 								tainted: live.tainted,
 							});
 							const label = remoteBoardLabel(remoteSid, postedBoard);
@@ -5019,21 +5024,40 @@ ${found.description}`,
 							});
 							return ok(`Task #${item.id} is open again for somebody else.`);
 						}
-						if (p.files?.length) {
-							throw new Error('attaching local file paths directly to a remote shared-room board item is not supported; deliver files with give_files or attach existing room artifact IDs via "artifacts"');
-						}
 						const text = String(p.result ?? "").trim();
 						if (!text) throw new Error(outcome === "blocked" ? 'give the question in "result"' : outcome === "failed" ? 'say in "result" why it failed' : 'give the result in "result"');
+						let uploadedIds: string[] = [];
+						if (p.files?.length) {
+							let targetBoard = explicit?.boardName;
+							let targetScope: "local" | "agent" | undefined;
+							if (targetBoard === undefined) {
+								try {
+									const read = await manager.remoteShares!.boardRead(remoteSid, {
+										agentId: agent.id,
+										id: Number(p.id),
+									});
+									targetBoard = read.boardName;
+									targetScope = read.boardScope;
+								} catch {}
+							}
+							uploadedIds = await manager.uploadRemoteBoardFiles(agent, live, remoteSid, p.files, {
+								board: targetBoard,
+								scope: targetScope,
+								signal,
+							});
+						}
+						const mergedArtifacts = [...(p.artifacts ?? []), ...uploadedIds];
 						const { item } = await manager.remoteShares!.boardDone(remoteSid, {
 							agentId: agent.id,
 							runKey: String(r.task.id),
 							id: Number(p.id),
 							outcome,
 							result: text,
-							artifactIds: p.artifacts,
+							...(mergedArtifacts.length ? { artifactIds: mergedArtifacts } : {}),
 							tainted: live.tainted,
 						});
-						const attachedNote = item.artifacts?.length && p.artifacts?.length ? ` Attached ${p.artifacts.length} artifact${p.artifacts.length === 1 ? "" : "s"}.` : "";
+						const attachedCount = mergedArtifacts.length;
+						const attachedNote = item.artifacts?.length && attachedCount ? ` Attached ${attachedCount} artifact${attachedCount === 1 ? "" : "s"}.` : "";
 						return ok(`Task #${item.id} is ${outcome}${outcome === "blocked" ? ": it waits for an answer, and is given out again when one comes. Stop working on it now" : ""}.${attachedNote}`);
 					}
 					const { item, board } = itemOf(p.id);

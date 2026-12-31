@@ -107,6 +107,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `cleanup.worktreeDays` | Days before abandoned git worktrees are folded (`0` = manual only) |
 | `cleanup.eventDays` | Days of event log, tool media, and reset backups to keep |
 | `cleanup.logMb` | Max pine log size in MB |
+| `cleanup.artifactsMb` | Max staged artifacts disk quota in MB (default `4096`) |
 | `security.askAccess` | Boolean; prompt automatically when a sandboxed agent hits a blocked path or network |
 | `security.approvalTimeout` | Approval timeout (e.g. `5m`) before auto-denying *(restart)* |
 | `ui.theme` | Pine app theme name from `themes/` |

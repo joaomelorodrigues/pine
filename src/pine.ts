@@ -188,7 +188,8 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const approvals = new Approvals(bus, log.child("approvals"), cfg.security.approvalTimeoutMs);
 	const awake = new AwakeClock();
 	startup.defer(() => awake.stop());
-	const artifacts = new ArtifactStore({ dir: path.join(cfg.dataDir, "artifacts") });
+	const artifactQuota = () => cfg.cleanup.artifactsMb * 1024 * 1024;
+	const artifacts = new ArtifactStore({ dir: path.join(cfg.dataDir, "artifacts"), quotaBytes: artifactQuota });
 	const peers = new PeerManager({ cfg, bus, log: log.child("peers"), artifacts });
 	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents"), awake });
 	agents.artifacts = artifacts;
@@ -380,6 +381,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		identity: peers.identity,
 		bus,
 		log: log.child("remote-shares"),
+		artifacts: new ArtifactStore({ dir: path.join(cfg.dataDir, "shares", "remote-artifacts"), quotaBytes: artifactQuota }),
 		provider: {
 			hasAgent: (agentId) => Boolean(cfg.agents[agentId]),
 			canSee: (agentId) => agents.agentCanSee(agentId),

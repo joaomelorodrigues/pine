@@ -411,7 +411,7 @@ export const TIDY: Tidy[] = ["auto", "ask", "off"];
 export const CLEANUP_KEYS = ["conversationDays", "archiveDays", "ephemeralDays", "runDays", "scratchDays", "cacheMb", "trashDays", "idleDays", "receivedDays", "designDays"] as const;
 export const CLEANUP_DEFAULTS: Cleanup = { conversationDays: 7, archiveDays: 7, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 1024, trashDays: 7, tidy: "auto", idleDays: 14, receivedDays: 7, designDays: 30 };
 /** What is pine's own to say, for all agents at once. */
-const CLEANUP_OWN = ["eventDays", "logMb", "worktreeDays", "reviewDays"] as const;
+const CLEANUP_OWN = ["eventDays", "logMb", "artifactsMb", "worktreeDays", "reviewDays"] as const;
 /** The folder in pine's home where tidied workspace files wait (`Cleanup.trashDays`), under `<agent>/...`. */
 export const TRASH_DIR = "trash";
 export const trashDir = (home: string, agentId?: string) => (agentId ? path.join(home, TRASH_DIR, agentId) : path.join(home, TRASH_DIR));
@@ -621,13 +621,14 @@ export interface PineConfig {
 	 * What pine removes by itself (src/cleanup.ts): what holds for every agent that says nothing else,
 	 * and what is pine's own. `eventDays`: how far back the event log reaches, and with it the kept tool
 	 * pictures and the copies of reset conversations. `logMb`: the most megabytes of data/pine.log; the
-	 * oldest lines go. `worktreeDays`: a worktree no conversation works in any more and whose work is not
+	 * oldest lines go. `artifactsMb`: the most megabytes of staged conversation, board, and remote-share
+	 * artifacts on disk; least-recently-used blobs go first. `worktreeDays`: a worktree no conversation works in any more and whose work is not
 	 * merged is folded after this many days (what is open is committed on its branch, the folder goes,
 	 * the branch stays); 0: it stays until the owner removes it. `reviewDays`: every so many days pine has
 	 * the main agent go through the agents' workspaces with them (`AgentManager.startReview`); 0: never
 	 * by itself.
 	 */
-	cleanup: Cleanup & { eventDays: number; logMb: number; worktreeDays: number; reviewDays: number };
+	cleanup: Cleanup & { eventDays: number; logMb: number; artifactsMb: number; worktreeDays: number; reviewDays: number };
 	security: {
 		approvalTimeoutMs: number;
 		/** How long a session stays tainted after it saw outside content. */
@@ -1181,6 +1182,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 	if (c.eventDays !== undefined && positiveAmount(c.eventDays) === undefined) problems.push("pine.json: cleanup.eventDays is a whole number above 0: the event log reaches back some time");
 	if (c.eventDays === undefined && l.eventRetentionDays !== undefined && positiveAmount(l.eventRetentionDays) === undefined) problems.push("pine.json: limits.eventRetentionDays is a whole number above 0: the event log reaches back some time");
 	if (c.logMb !== undefined && positiveAmount(c.logMb) === undefined) problems.push("pine.json: cleanup.logMb is a whole number above 0: the log keeps its latest lines");
+	if (c.artifactsMb !== undefined && positiveAmount(c.artifactsMb) === undefined) problems.push("pine.json: cleanup.artifactsMb is a whole number above 0: staged artifacts stay within this limit");
 	const cfg: PineConfig = {
 		home,
 		dataDir: resolvePath(raw.dataDir ?? "data", home),
@@ -1232,6 +1234,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 			// (limits.eventRetentionDays and limits.conversationDays are these two under their old names, still read.)
 			eventDays: positiveAmount(c.eventDays) ?? positiveAmount(l.eventRetentionDays) ?? 30,
 			logMb: positiveAmount(c.logMb) ?? 10,
+			artifactsMb: positiveAmount(c.artifactsMb) ?? 4096,
 			worktreeDays: amount(c.worktreeDays) ?? 7,
 			reviewDays: amount(c.reviewDays) ?? 7,
 		},
