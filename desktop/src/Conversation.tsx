@@ -1491,7 +1491,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 				avatar: { id: item.name, neutral: true },
 				online: matchingGrant?.online,
 				roleLabel: matchingGrant
-					? `Guest · ${matchingGrant.role === "chat" ? "Can chat" : "View only"}`
+					? `Guest · ${matchingGrant.role === "collaborator" ? "Collaborator" : matchingGrant.role === "chat" ? "Can chat" : "View only"}`
 					: "Guest",
 			};
 			return (

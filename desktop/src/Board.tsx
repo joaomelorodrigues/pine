@@ -3,7 +3,7 @@
 // has which task and what was found, adds a task, takes one back, answers one that waits for them.
 // Everything is read and changed through the control API. What is on a board was written by agents
 // (and can repeat outside content): it is drawn as plain text, never as markup.
-import { ChevronDownIcon, ChevronRightIcon, CircleCheckIcon, CircleHelpIcon, CircleIcon, CircleXIcon, ClipboardListIcon, EllipsisIcon, HourglassIcon, PlusIcon, SendIcon, StickyNoteIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, CircleCheckIcon, CircleHelpIcon, CircleIcon, CircleXIcon, ClipboardListIcon, CloudOffIcon, EllipsisIcon, GitForkIcon, HourglassIcon, PlusIcon, SendIcon, StickyNoteIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { ConfirmButton } from "@/components/confirm-dialog";
@@ -25,14 +25,21 @@ import { boardMentionToken } from "../../src/board-mentions.ts";
 import { api, type BoardBrief, type BoardItem, type BoardProgress, type BoardView, media } from "./api.ts";
 import { BoardItemArtifacts } from "./ArtifactsView.tsx";
 import { store, type Tab, useModel } from "./model.ts";
-import { plural } from "./text.ts";
+import { ago, plural } from "./text.ts";
 import { useLoad } from "./use-load.ts";
 
 const SUB = "flex min-h-9 flex-none flex-col justify-center gap-2 border-b border-line-soft px-2.5 py-1.5 text-sm text-muted-foreground";
 const PROGRESS_STYLE = "**:data-[slot=progress-track]:bg-foreground/15 **:data-[slot=progress-indicator]:rounded-full";
 
 /** A board as the owner calls it. */
-export const boardLabel = (b: BoardBrief) => (b.scope === "global" ? `${b.name} · all agents` : b.scope === "agent" ? `${b.name} · all of ${b.agent}'s conversations` : b.name || "This conversation");
+export const boardLabel = (b: BoardBrief) =>
+	b.scope === "global"
+		? `${b.name} · all agents`
+		: b.scope === "agent"
+			? b.agent
+				? `${b.name} · all of ${b.agent}'s conversations`
+				: `${b.name} · exposed`
+			: b.name || "This conversation";
 
 /** Where a task stands, in a few words. */
 export function taskLine(t: BoardItem): string {
@@ -202,12 +209,25 @@ export interface BoardActions {
 }
 
 /** What is on a board: its tasks, each with where it stands and what the owner can do with it, then the notes. */
-export function BoardList({ view, actions }: { view: BoardView; actions: BoardActions }) {
+export function BoardList({
+	view,
+	actions,
+	readOnlyAdmin = false,
+	offline = false,
+}: {
+	view: BoardView;
+	actions: BoardActions;
+	/** True for collaborator grants (cannot reopen/done/remove tasks or notes, can still mention & answer blocked tasks). */
+	readOnlyAdmin?: boolean;
+	/** True when displaying a cached offline snapshot (disables inline answer & mutating menu actions). */
+	offline?: boolean;
+}) {
 	const [open, setOpen] = useState<Set<number>>(new Set());
 	const toggle = (id: number) => setOpen((was) => new Set(was.has(id) ? [...was].filter((x) => x !== id) : [...was, id]));
 	const tasks = sortBoardTasks(view.tasks);
 	const notesOf = (task: number) => view.notes.filter((n) => n.about === task);
 	const loose = view.notes.filter((n) => n.about === undefined || !view.tasks.some((t) => t.id === n.about));
+	const allowAdmin = !readOnlyAdmin && !offline;
 	return (
 		<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 			<ScrollContent className="flex min-h-full flex-col gap-3 p-2 wrap-anywhere">
@@ -218,6 +238,7 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 							const about = notesOf(t.id);
 							const result = t.result ? <p className="whitespace-pre-wrap text-muted-foreground select-text">{t.result}</p> : null;
 							const details = Boolean(about.length || (t.result && t.state !== "failed") || Object.keys(t.data ?? {}).length || (t.artifacts?.length ?? 0) > 2);
+							const hasMenu = Boolean((actions.mention && !offline) || allowAdmin);
 							return (
 								<Item size="sm" key={t.id} data-task={t.id} data-state={t.state} data-by={t.by} className="flex-nowrap items-start">
 									<ItemMedia variant="icon" className="size-4">
@@ -249,29 +270,35 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 											{about.map((n) => <Note note={n} key={n.id} resolveArtifactUrl={actions.resolveArtifactUrl} openArtifacts={actions.openArtifacts} />)}
 										</CollapsibleContent>
 										{t.state === "failed" ? result : null}
-										{t.state === "blocked" ? <Entry entry="answer" label={`Answer task ${t.id}`} placeholder="Your answer" icon={SendIcon} send={(text) => actions.act(t.id, "answer", text)} /> : null}
+										{t.state === "blocked" && !offline ? <Entry entry="answer" label={`Answer task ${t.id}`} placeholder="Your answer" icon={SendIcon} send={(text) => actions.act(t.id, "answer", text)} /> : null}
 									</Collapsible>
-									<ItemActions>
-										<DropdownMenu>
-											<DropdownMenuTrigger render={<Button variant="ghost" size="icon-xs" data-action="task-menu" aria-label={`Actions for task ${t.id}`} />}>
-												<EllipsisIcon />
-											</DropdownMenuTrigger>
-											<DropdownMenuContent align="end">
-												<DropdownMenuGroup>
-													{actions.mention ? <DropdownMenuItem onClick={() => actions.mention!(boardMentionToken(view.board.name, t.id))}>Mention in chat</DropdownMenuItem> : null}
-													{t.state === "taken" ? <DropdownMenuItem onClick={() => void actions.act(t.id, "reopen")}>Take it back</DropdownMenuItem> : null}
-													{t.state === "done" || t.state === "failed" || t.state === "blocked" ? <DropdownMenuItem onClick={() => void actions.act(t.id, "reopen")}>Reopen</DropdownMenuItem> : null}
-													{t.state !== "done" ? <DropdownMenuItem onClick={() => void actions.act(t.id, "done")}>Mark as done</DropdownMenuItem> : null}
-												</DropdownMenuGroup>
-												<DropdownMenuSeparator />
-												<DropdownMenuGroup>
-													<DropdownMenuItem variant="destructive" data-action="remove" onClick={() => void actions.act(t.id, "remove")}>
-														Remove
-													</DropdownMenuItem>
-												</DropdownMenuGroup>
-											</DropdownMenuContent>
-										</DropdownMenu>
-									</ItemActions>
+									{hasMenu ? (
+										<ItemActions>
+											<DropdownMenu>
+												<DropdownMenuTrigger render={<Button variant="ghost" size="icon-xs" data-action="task-menu" aria-label={`Actions for task ${t.id}`} />}>
+													<EllipsisIcon />
+												</DropdownMenuTrigger>
+												<DropdownMenuContent align="end">
+													<DropdownMenuGroup>
+														{actions.mention && !offline ? <DropdownMenuItem onClick={() => actions.mention!(boardMentionToken(view.board.name, t.id))}>Mention in chat</DropdownMenuItem> : null}
+														{allowAdmin && t.state === "taken" ? <DropdownMenuItem onClick={() => void actions.act(t.id, "reopen")}>Take it back</DropdownMenuItem> : null}
+														{allowAdmin && (t.state === "done" || t.state === "failed" || t.state === "blocked") ? <DropdownMenuItem onClick={() => void actions.act(t.id, "reopen")}>Reopen</DropdownMenuItem> : null}
+														{allowAdmin && t.state !== "done" ? <DropdownMenuItem onClick={() => void actions.act(t.id, "done")}>Mark as done</DropdownMenuItem> : null}
+													</DropdownMenuGroup>
+													{allowAdmin ? (
+														<>
+															<DropdownMenuSeparator />
+															<DropdownMenuGroup>
+																<DropdownMenuItem variant="destructive" data-action="remove" onClick={() => void actions.act(t.id, "remove")}>
+																	Remove
+																</DropdownMenuItem>
+															</DropdownMenuGroup>
+														</>
+													) : null}
+												</DropdownMenuContent>
+											</DropdownMenu>
+										</ItemActions>
+									) : null}
 								</Item>
 							);
 						})}
@@ -284,7 +311,13 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 							{plural(loose.length, "note")}
 						</span>
 						{loose.map((n) => (
-							<Note note={n} key={n.id} remove={() => void actions.act(n.id, "remove")} resolveArtifactUrl={actions.resolveArtifactUrl} openArtifacts={actions.openArtifacts} />
+							<Note
+								note={n}
+								key={n.id}
+								remove={allowAdmin ? () => void actions.act(n.id, "remove") : undefined}
+								resolveArtifactUrl={actions.resolveArtifactUrl}
+								openArtifacts={actions.openArtifacts}
+							/>
 						))}
 					</div>
 				) : null}
@@ -346,20 +379,27 @@ export function BoardTab({ tab }: { tab: Tab }) {
 	const isLiveShare = tab.kind === "live-share";
 	const liveShareId = isLiveShare ? (tab.liveShareId ?? tab.session) : undefined;
 	const liveShare = liveShareId ? store.remoteShareOf(liveShareId) : undefined;
+	const canBoard = isLiveShare ? store.canLiveShareBoard(liveShare) : true;
+	const boardAccess = isLiveShare ? store.liveShareBoardAccessOf(liveShare) : "owner";
+	const isCollaboratorOnly = isLiveShare && boardAccess === "collaborator";
 	const boards = isLiveShare && liveShareId ? store.liveShareBoardsOf(liveShareId) : tab.boards;
 	const boardTick = isLiveShare && liveShareId ? store.liveShareBoardTickOf(liveShareId) : tab.boardTick;
 	const [picked, setPicked] = useState<number | undefined>(tab.boardPicked);
+	const [takingOver, setTakingOver] = useState(false);
 	useEffect(() => setPicked(tab.boardPicked), [tab.key, tab.boardPicked]);
 	useEffect(() => {
-		if (isLiveShare && liveShareId && liveShare?.ownerRoom && liveShare.online && !liveShare.revoked && !store.hasLiveShareBoards(liveShareId)) {
+		if (isLiveShare && liveShareId && canBoard && !store.hasLiveShareBoards(liveShareId)) {
 			void store.refreshLiveShareBoards(liveShareId);
 		}
-	}, [isLiveShare, liveShareId, liveShare?.ownerRoom, liveShare?.online, liveShare?.revoked]);
+	}, [isLiveShare, liveShareId, canBoard, liveShare?.online]);
 	const board = boards.find((b) => b.id === picked) ?? boards[0];
-	const view = useLoad(async (): Promise<BoardView | undefined> => {
+	const view = useLoad(async (): Promise<(BoardView & { cached?: boolean; cachedAt?: number }) | undefined> => {
 		if (!board) return undefined;
 		if (isLiveShare && liveShareId) {
-			const res = await api.remoteShareBoardRead(liveShareId, { board: board.name });
+			const res = await api.remoteShareBoardRead(liveShareId, {
+				board: board.name,
+				...(board.scope === "agent" ? { scope: "agent" as const } : {}),
+			});
 			const rawItems = Array.isArray(res?.items) ? res.items : [];
 			const doneIds = new Set(rawItems.filter((i) => i.kind === "task" && i.state === "done").map((i) => i.id));
 			const toBoardItem = (it: (typeof rawItems)[number]): BoardItem => {
@@ -390,7 +430,7 @@ export function BoardTab({ tab }: { tab: Tab }) {
 			return {
 				board: {
 					id: res.boardId ?? board.id,
-					scope: "local",
+					scope: res.boardScope === "agent" ? "agent" : "local",
 					agent: "",
 					session: "",
 					name: res.boardName ?? board.name,
@@ -398,17 +438,38 @@ export function BoardTab({ tab }: { tab: Tab }) {
 				},
 				tasks: mapped.filter((i) => i.kind === "task"),
 				notes: mapped.filter((i) => i.kind === "note"),
+				...(res.cached ? { cached: true, cachedAt: res.cachedAt } : {}),
 			};
 		}
 		return await api.board(board.id);
-	}, [tab.key, isLiveShare, liveShareId, board?.id, board?.name, boardTick]);
+	}, [tab.key, isLiveShare, liveShareId, board?.id, board?.name, board?.scope, boardTick, liveShare?.online]);
 	const current = view.data?.board.id === board?.id ? view.data : undefined;
+	const isOfflineCached = Boolean(isLiveShare && current?.cached);
+	const takeOver = async () => {
+		if (!isLiveShare || !liveShareId || !board || takingOver) return;
+		setTakingOver(true);
+		try {
+			await store.takeOverRemoteBoard(liveShareId, {
+				board: board.name,
+				scope: board.scope === "agent" ? "agent" : "local",
+			});
+		} finally {
+			setTakingOver(false);
+		}
+	};
 	const done = () => (isLiveShare && liveShareId ? store.refreshLiveShareBoards(liveShareId) : store.refreshBoards(tab));
 	const actions: BoardActions = isLiveShare && liveShareId
 		? {
 				post: (text) =>
 					store
-						.attempt(() => api.remoteShareBoardPost(liveShareId, { ...(board ? { board: board.name } : {}), kind: "task", text }))
+						.attempt(() =>
+							api.remoteShareBoardPost(liveShareId, {
+								...(board ? { board: board.name } : {}),
+								...(board?.scope === "agent" ? { scope: "agent" as const } : {}),
+								kind: "task",
+								text,
+							}),
+						)
 						.then(done),
 				act: (item, action, text) =>
 					store.attempt(() => api.remoteShareBoardAct(liveShareId, { id: item, action, ...(text !== undefined ? { text } : {}) })).then(done),
@@ -423,7 +484,7 @@ export function BoardTab({ tab }: { tab: Tab }) {
 				resolveArtifactUrl: (artifactId, inline) => media.artifact(artifactId, inline),
 				openArtifacts: () => store.openArtifacts(),
 			};
-	const add = (
+	const add = isOfflineCached ? null : (
 		<div className="flex-none border-t border-line-soft p-2">
 			<Entry entry="add" label="Add a task" placeholder="Add a task for whoever takes it next" icon={PlusIcon} send={actions.post} />
 		</div>
@@ -471,25 +532,59 @@ export function BoardTab({ tab }: { tab: Tab }) {
 						)}
 						<span className="min-w-0 truncate" title={countsLine(board)}>{countsLine(board)}</span>
 					</div>
-					<ConfirmButton
-						key={board.id}
-						disabled={!current}
-						label="Clear"
-						size="xs"
-						action="clear"
-						title={`Remove the board “${boardLabel(board)}”?`}
-						description="This also deletes the board's tasks, results and notes. A sub-agent still working on one of the tasks finishes without the board."
-						confirmLabel="Remove"
-						onConfirm={() =>
-							store
-								.attempt(() => (isLiveShare && liveShareId ? api.remoteShareBoardRemove(liveShareId, { board: board.name }) : api.boardRemove(board.id)))
-								.then(done)
-						}
-					/>
+					{!isCollaboratorOnly && !isOfflineCached ? (
+						<ConfirmButton
+							key={board.id}
+							disabled={!current}
+							label="Clear"
+							size="xs"
+							action="clear"
+							title={`Remove the board “${boardLabel(board)}”?`}
+							description="This also deletes the board's tasks, results and notes. A sub-agent still working on one of the tasks finishes without the board."
+							confirmLabel="Remove"
+							onConfirm={() =>
+								store
+									.attempt(() => (isLiveShare && liveShareId ? api.remoteShareBoardRemove(liveShareId, { board: board.name }) : api.boardRemove(board.id)))
+									.then(done)
+							}
+						/>
+					) : null}
+					{isLiveShare && liveShareId && !isOfflineCached ? (
+						<DropdownMenu>
+							<DropdownMenuTrigger
+								render={<Button variant="ghost" size="icon-xs" aria-label="Shared board actions" disabled={!current || takingOver} />}
+							>
+								<EllipsisIcon />
+							</DropdownMenuTrigger>
+							<DropdownMenuContent align="end">
+								<DropdownMenuGroup>
+									<DropdownMenuItem disabled={takingOver} onClick={() => void takeOver()}>
+										<GitForkIcon className="size-3.5" />
+										Take over as host
+									</DropdownMenuItem>
+								</DropdownMenuGroup>
+							</DropdownMenuContent>
+						</DropdownMenu>
+					) : null}
 				</div>
 				{current ? <BoardProgressBar tasks={current.tasks} /> : null}
 			</div>
-			{current ? <BoardList key={board.id} view={current} actions={actions} /> : view.error && !view.loading ? (
+			{isOfflineCached ? (
+				<div
+					data-slot="board-offline-banner"
+					className="flex flex-none flex-wrap items-center gap-2 border-b border-line-soft bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground"
+				>
+					<CloudOffIcon className="size-3.5 shrink-0" />
+					<span className="min-w-0 flex-1">
+						Host offline{current?.cachedAt ? ` · cached ${ago(current.cachedAt)}` : " · cached"}
+					</span>
+					<Button size="xs" variant="secondary" disabled={takingOver} onClick={() => void takeOver()}>
+						<GitForkIcon data-icon="inline-start" />
+						{takingOver ? "Taking over…" : "Take over as host"}
+					</Button>
+				</div>
+			) : null}
+			{current ? <BoardList key={board.id} view={current} actions={actions} readOnlyAdmin={isCollaboratorOnly} offline={isOfflineCached} /> : view.error && !view.loading ? (
 				<Empty><EmptyHeader><EmptyMedia variant="icon"><ClipboardListIcon /></EmptyMedia><EmptyTitle>Could not load the board</EmptyTitle><EmptyDescription>{view.error}</EmptyDescription></EmptyHeader></Empty>
 			) : (
 				<ItemGroup aria-busy="true" aria-label="Loading the board" className="min-h-0 flex-1 overflow-hidden p-2 has-data-[size=sm]:gap-3">

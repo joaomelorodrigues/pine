@@ -152,11 +152,11 @@ describe("Distributed room boards security invariants (Tier 1)", () => {
 		assert.deepEqual((await worker.pine.remoteShares.boardList(joined.id, { agentId: "social" })).boards, []);
 		assert.deepEqual((await worker.pine.remoteShares.boardRead(joined.id, { agentId: "social", board: "renders" })).items, []);
 
-		// 2. Non-brought agent and paired viewer grant are both forbidden; viewer snapshot omits boards.
-		await assert.rejects(
-			() => worker.pine.remoteShares.boardPost(joined.id, { agentId: "unbrought", kind: "task", text: "nope" }),
-			(e: unknown) => e instanceof PeerError && e.code === "forbidden",
-		);
+		// 2. Direct local worker without share.agent_join works (Q4); paired viewer grant is forbidden and omits snapshot.boards.
+		const directPost = await worker.pine.remoteShares.boardPost(joined.id, { agentId: "unbrought", kind: "task", text: "direct worker task" });
+		assert.equal(directPost.item.by, "unbrought:mm");
+		await worker.pine.remoteShares.boardRemove(joined.id, { agentId: "social", id: directPost.item.id });
+
 		const viewer = await connectGuest(host, "social", "board-sec-room", "viewer", "mm-viewer", worker.pine.peers.identity);
 		try {
 			const viewerSnap = await viewer.channel.call<{ boards?: unknown }>("share.snapshot", {});
@@ -264,11 +264,16 @@ describe("Distributed room boards security invariants (Tier 1)", () => {
 		assert.ok(host.pine.agents.boards.item(globalTask.id));
 		assert.ok(host.pine.agents.boards.item(otherSessionTask.id));
 
-		// 7. Untrusted guest join immediately reopens held leases, omits snapshot.boards, and locks down RPC + Control API.
+		// 7. Untrusted chat guest is strictly locked out of boards, while owner-peer grant retains per-grant board access (Q2)
+		// until its own grant is revoked (which immediately reopens held leases and locks down RPC + Control API).
 		const outsider = await connectGuest(host, "social", "board-sec-room", "chat", "outsider");
 		try {
-			assert.equal(host.pine.agents.boards.item(qPost.item.id)?.state, "open");
-			assert.equal(host.pine.agents.boards.item(qPost.item.id)?.holder, undefined);
+			// Room-wide ownerRoom flips false (for reverse A2A), while mm's per-grant board lease remains active.
+			assert.equal(host.pine.shares.isOwnerPeerRoom("social", "board-sec-room"), false);
+			assert.equal(host.pine.agents.boards.item(qPost.item.id)?.state, "taken");
+			assert.equal(host.pine.agents.boards.item(qPost.item.id)?.holder, "social:mm");
+
+			// Outsider plain chat grant never sees snapshot.boards and cannot call any board RPC.
 			assert.equal((await outsider.channel.call<{ boards?: unknown }>("share.snapshot", {})).boards, undefined);
 			await assert.rejects(
 				() => outsider.channel.call("share.board_list", { agentId: "social" }),
@@ -278,6 +283,16 @@ describe("Distributed room boards security invariants (Tier 1)", () => {
 				() => outsider.channel.call("share.board_mutate", { op: "claim", agentId: "social", runKey: "evil" }),
 				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
 			);
+
+			// Owner-peer grant can still list/read the room board.
+			const mmList = await worker.pine.remoteShares.boardList(joined.id, { agentId: "social" });
+			assert.ok(mmList.boards.some((b) => b.name === "qa"));
+
+			// Revoking mm's grant immediately reopens its held lease and locks down RPC + Control API.
+			host.pine.shares.revokeGrant(joined.grantId);
+			assert.equal(host.pine.agents.boards.item(qPost.item.id)?.state, "open");
+			assert.equal(host.pine.agents.boards.item(qPost.item.id)?.holder, undefined);
+
 			await assert.rejects(
 				() => worker.pine.remoteShares.boardList(joined.id, { agentId: "social" }),
 				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
@@ -371,5 +386,137 @@ describe("Distributed room boards security invariants (Tier 1)", () => {
 		fireGrace();
 		assert.equal(graceBoards.item(posted.item.id)?.state, "open", "expired grace callback must reopen unreturned lease");
 		assert.equal(graceBoards.item(posted.item.id)?.holder, undefined);
+	});
+
+	it("enforces collaborator permission matrix, untrusted taint, exposed agent-board isolation, and live role demotion", async (t) => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-board-collab-sec-"));
+		t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+		const db = openDb(path.join(dir, "pine.db"));
+		t.after(() => db.close());
+		const boards = new Boards(db);
+		const hostId = generatePeerIdentity();
+		const collabId = generatePeerIdentity();
+		const ownerPeerId = generatePeerIdentity();
+
+		const agentBoard = boards.ensure("agent", "social", "", "pr-reels");
+		const otherAgentBoard = boards.ensure("agent", "other", "", "secret-board");
+		const globalBoard = boards.ensure("global", "", "", "global-ops");
+		boards.post(agentBoard, { kind: "task", text: "render reel", by: "owner", trust: "owner" });
+		boards.post(otherAgentBoard, { kind: "task", text: "other agent secret", by: "owner", trust: "owner" });
+		boards.post(globalBoard, { kind: "task", text: "global secret", by: "owner", trust: "owner" });
+
+		const shares = new ShareManager({
+			dataDir: dir,
+			provider: {
+				hasAgent: (id) => id === "social" || id === "other",
+				conversationInfo: (a, s) => (a === "social" && s === "main" ? { session: "main" } : undefined),
+				listTasks: () => [],
+				transcript: () => undefined,
+				liveEvents: () => ({ events: [], running: [] }),
+				taskImage: () => undefined,
+				toolImage: () => undefined,
+				boards,
+				peerTrust: (pid) => ({ owner: pid === ownerPeerId.peerId }),
+			},
+		});
+		t.after(() => shares.stop());
+
+		// Room exposure must reject other-agent and global boards, and allow only host agent's scope: "agent" boards
+		assert.throws(
+			() => shares.setRoomExposedBoards("social", "main", ["secret-board"]),
+			(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+		);
+		assert.throws(
+			() => shares.setRoomExposedBoards("social", "main", ["global-ops"]),
+			(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+		);
+		assert.deepEqual(shares.setRoomExposedBoards("social", "main", ["pr-reels"]), ["pr-reels"]);
+
+		const connectRole = async (role: "collaborator" | "chat", id: ReturnType<typeof generatePeerIdentity>, device: string) => {
+			const inv = shares.createInvite("social", "main", { service: "https://pine.example", peerId: hostId.peerId, role });
+			const secret = parseLiveShareLink(inv.link)!.secret;
+			const [c, s] = duplexPair();
+			let grantId = "";
+			const server = (async () => {
+				const auth = await authenticateChannel(s, hostId, (ri) => shares.prepareGuestAuth(ri));
+				const grant = shares.commitGuestAuth(auth.meta);
+				grantId = grant.id;
+				shares.attachGuestChannel(grant, s, auth.reader);
+			})();
+			const auth = await authenticateChannel(
+				c,
+				id,
+				() => ({ accept: true, peerId: hostId.peerId, publicKey: hostId.publicKey }),
+				{ purpose: "share", shareSecret: secret, device },
+			);
+			await server;
+			return { channel: new PeerChannel(c, auth.reader, async () => undefined), grantId };
+		};
+
+		const collab = await connectRole("collaborator", collabId, "studio-guest");
+		const ownerPeer = await connectRole("chat", ownerPeerId, "owner-mm");
+		t.after(() => {
+			collab.channel.close();
+			ownerPeer.channel.close();
+		});
+
+		// Collaborator can read & mutate exposed pr-reels with server-enforced untrusted trust
+		const posted = await collab.channel.call<{ item: { id: number; trust: string } }>("share.board_mutate", {
+			op: "post",
+			board: "pr-reels",
+			scope: "agent",
+			kind: "task",
+			text: "collab task",
+		});
+		assert.equal(posted.item.trust, "untrusted");
+		await collab.channel.call("share.board_mutate", { op: "claim", agentId: "worker", board: "pr-reels", scope: "agent", id: posted.item.id, runKey: "r-collab" });
+		await collab.channel.call("share.board_mutate", { op: "progress", agentId: "worker", board: "pr-reels", scope: "agent", id: posted.item.id, runKey: "r-collab", progress: { current: 1, total: 2 } });
+		await collab.channel.call("share.board_mutate", { op: "done", agentId: "worker", board: "pr-reels", scope: "agent", id: posted.item.id, runKey: "r-collab", outcome: "done", result: "ok" });
+
+		// Collaborator is strictly denied admin ops (create, remove, reopen, answer) and unexposed boards
+		for (const badPayload of [
+			{ op: "post", board: "new-board", create: true, kind: "task", text: "nope" },
+			{ op: "remove", board: "pr-reels", scope: "agent", id: posted.item.id },
+			{ op: "reopen", board: "pr-reels", scope: "agent", id: posted.item.id },
+			{ op: "answer", board: "pr-reels", scope: "agent", id: posted.item.id, text: "nope" },
+			{ op: "post", board: "secret-board", scope: "agent", kind: "task", text: "cross-agent" },
+			{ op: "post", board: "global-ops", kind: "task", text: "global" },
+		]) {
+			await assert.rejects(
+				() => collab.channel.call("share.board_mutate", badPayload),
+				(err: unknown) => err instanceof PeerError && (err.code === "forbidden" || err.code === "bad_request"),
+			);
+		}
+
+		// Unexposing pr-reels immediately hides the board and revokes item read & write
+		assert.deepEqual(shares.setRoomExposedBoards("social", "main", []), []);
+		const afterUnexpose = await collab.channel.call<{ boardId?: number; boardName?: string; items: unknown[] }>("share.board_read", {
+			board: "pr-reels",
+			scope: "agent",
+		});
+		assert.equal(afterUnexpose.boardId, undefined);
+		assert.deepEqual(afterUnexpose.items, []);
+		await assert.rejects(
+			() => collab.channel.call("share.board_read", { id: posted.item.id }),
+			(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+		);
+		await assert.rejects(
+			() => collab.channel.call("share.board_mutate", { op: "post", board: "pr-reels", scope: "agent", kind: "task", text: "blocked" }),
+			(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+		);
+		assert.deepEqual(shares.setRoomExposedBoards("social", "main", ["pr-reels"]), ["pr-reels"]);
+
+		// Live role demotion cuts collaborator board access immediately while owner-peer retains owner access
+		shares.updateGrantRole(collab.grantId, "chat");
+		await assert.rejects(
+			() => collab.channel.call("share.board_read", { board: "pr-reels", scope: "agent" }),
+			(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+		);
+		const ownerRead = await ownerPeer.channel.call<{ boardName?: string; items: unknown[] }>("share.board_read", {
+			board: "pr-reels",
+			scope: "agent",
+		});
+		assert.equal(ownerRead.boardName, "pr-reels", "owner-peer grant must retain board access alongside demoted collaborator");
+		assert.ok(ownerRead.items.length >= 1);
 	});
 });

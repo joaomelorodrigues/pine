@@ -1707,7 +1707,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 	const isPeer = tab.kind === "peer-chat";
 	const isLiveShare = tab.kind === "live-share";
 	const liveShare = isLiveShare && tab.liveShareId ? store.remoteShareOf(tab.liveShareId) : undefined;
-	const canLiveShareBoard = Boolean(isLiveShare && liveShare?.ownerRoom && liveShare.role === "chat" && !liveShare.revoked);
+	const canLiveShareBoard = Boolean(isLiveShare && store.canLiveShareBoard(liveShare));
 	const browserAudio = !isPeer && !isLiveShare ? store.browserAudioOf(tab.agent, tab.session) : undefined;
 	const rawView = store.codeView;
 	const view: CodeView = isLiveShare
@@ -1732,7 +1732,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 	const liveUnsettled = liveShareBoards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
 	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
 	useEffect(() => {
-		if (!canLiveShareBoard || !tab.liveShareId || !liveShare?.online) return;
+		if (!canLiveShareBoard || !tab.liveShareId) return;
 		if (!store.hasLiveShareBoards(tab.liveShareId)) {
 			void store.refreshLiveShareBoards(tab.liveShareId);
 		}

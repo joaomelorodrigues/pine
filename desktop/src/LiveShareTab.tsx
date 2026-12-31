@@ -20,6 +20,7 @@ import { Message, MessageContent, MessageFooter, MessageHeader } from "@/compone
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
+import { shareRoleCanChat } from "../../src/live-links.ts";
 import { TurnArtifactsList } from "./ArtifactsView.tsx";
 import { type A2AAgentCard, api, media } from "./api.ts";
 import type { GuestShareEntry, GuestShareTurn } from "./bridge.ts";
@@ -185,7 +186,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 
 	// Send read receipt when viewing the latest turns while online in a chat room.
 	useEffect(() => {
-		if (!share || !isActiveTab || !share.online || share.revoked || share.role !== "chat" || latestTaskId <= 0) return;
+		if (!share || !isActiveTab || !share.online || share.revoked || !shareRoleCanChat(share.role) || latestTaskId <= 0) return;
 		store.sendLiveShareSeen(share.id, latestTaskId);
 	}, [share?.id, share?.online, share?.revoked, share?.role, isActiveTab, latestTaskId]);
 
@@ -245,7 +246,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 		initials: share.agentMeta?.initials,
 	};
 	const role = snapshot?.role ?? share.role;
-	const canChat = role === "chat" && !share.revoked;
+	const canChat = shareRoleCanChat(role) && !share.revoked;
 	const online = share.online && !share.revoked;
 	const displayName = s.guestDisplayName || "Guest";
 

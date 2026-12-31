@@ -2744,7 +2744,7 @@ export class PineTui {
 			const label = p.kind === "remote-agent" ? "share: agent joined" : "share: peer joined";
 			const body = p.kind === "remote-agent"
 				? `${p.name}${p.hostName ? ` (${p.hostName}'s agent)` : ""} · sandboxed`
-				: `${p.name} · ${p.role === "viewer" ? "view only" : "can chat"}`;
+				: `${p.name} · ${p.role === "viewer" ? "view only" : p.role === "collaborator" ? "collaborator" : "can chat"}`;
 			this.pineLine(tab, label, body);
 			return;
 		}

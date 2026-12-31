@@ -22,6 +22,7 @@ import {
 	type ImportAgentResult,
 } from "./agent-bundle.ts";
 import type { PineConfig } from "./config.ts";
+import { shareRoleCanChat } from "./live-links.ts";
 import { PeerError } from "./peer-protocol.ts";
 import type { PeerManager } from "./peers.ts";
 import type { RemoteShareManager } from "./remote-shares.ts";
@@ -143,7 +144,7 @@ export function listP2PCatalogs(peers?: PeerManager, remoteShares?: RemoteShareM
 				hostName: share.hostName,
 				peerId: share.hostPeerId,
 				online: share.online,
-				canInvoke: share.role === "chat",
+				canInvoke: shareRoleCanChat(share.role),
 				...(cached ? { refreshedAt: cached.refreshedAt } : {}),
 			};
 			const sourceEntries = buildEntries(base, cached?.cards ?? []);

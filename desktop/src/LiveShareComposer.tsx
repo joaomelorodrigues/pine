@@ -170,12 +170,12 @@ export function LiveShareComposer({
 		return () => window.removeEventListener("pine:room-mention", onRoomMention);
 	}, [share.id, canChat, tab, dictation.voice]);
 
-	// Synchronized 0..N room boards for owner-peer shared rooms (`@board` / `@board:<name>#<id>` autocomplete),
+	// Synchronized 0..N room & exposed boards for collaborator / owner-peer shared rooms (`@board` / `@board:<name>#<id>` autocomplete),
 	// kept live via `share.board` pushes.
-	const ownerRoomBoardsAvailable = Boolean(online && canChat && share.ownerRoom);
+	const ownerRoomBoardsAvailable = Boolean(online && canChat && s.canLiveShareBoard(share));
 	const remoteBoardTick = s.liveShareBoardTickOf(share.id);
 	const remoteBoards: BoardMentionBoard[] = ownerRoomBoardsAvailable
-		? s.liveShareBoardsOf(share.id).map((b) => ({ id: b.id, name: b.name, scope: "local" as const, counts: b.counts }))
+		? s.liveShareBoardsOf(share.id).map((b) => ({ id: b.id, name: b.name, scope: b.scope ?? ("local" as const), counts: b.counts }))
 		: [];
 
 	useEffect(() => {
@@ -243,7 +243,7 @@ export function LiveShareComposer({
 		void Promise.all(
 			targetBoards.map((b) =>
 				api
-					.remoteShareBoardRead(share.id, { board: b.name })
+					.remoteShareBoardRead(share.id, { board: b.name, scope: b.scope === "agent" ? "agent" : "local" })
 					.then((res) => ({ board: b, res }))
 					.catch(() => undefined),
 			),

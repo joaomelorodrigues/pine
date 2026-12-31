@@ -39,7 +39,7 @@ import {
 	PINE_A2A_ROOM_CHAT_EXTENSION_URI,
 	type ShareA2AProvider,
 } from "./a2a-webrtc.ts";
-import { type BoardItem, type BoardProgress, normalizeBoardArtifacts } from "./boards.ts";
+import { type BoardItem, type BoardProgress, type Counts, normalizeBoardArtifacts } from "./boards.ts";
 import {
 	extractMentionedHandles,
 	formatHotRoomInstruction,
@@ -49,6 +49,8 @@ import {
 	SHARE_MEDIA_PREFIX,
 	type SharePresenceEvent,
 	type ShareRole,
+	shareRoleCanBoard,
+	shareRoleCanChat,
 } from "./live-links.ts";
 import type {
 	CanvasDoc,
@@ -112,6 +114,10 @@ export interface RemoteShareRecord {
 	broughtAgents?: string[];
 	/** Host-declared flag indicating every chat grant in this room belongs to a paired `trust: "owner"` peer (verified locally too). */
 	ownerRoom?: boolean;
+	/** Host-declared flag indicating THIS grant belongs to a paired `trust: "owner"` peer (verified locally too). */
+	ownerPeer?: boolean;
+	/** Host-declared list of `scope: "agent"` boards explicitly exposed in this shared room. */
+	exposedBoards?: string[];
 	addedAt: number;
 	lastSeenAt: number;
 	revoked?: boolean;
@@ -131,11 +137,39 @@ export interface RemoteShareSummary {
 	broughtAgents?: string[];
 	/** True only when both host and local peer-trust verify every room chat grant is a paired `trust: "owner"` peer. */
 	ownerRoom?: boolean;
+	/** True when both host and local peer-trust verify THIS grant is a paired `trust: "owner"` peer. */
+	ownerPeer?: boolean;
+	/** Effective board access level for this remote share. */
+	boardAccess?: "owner" | "collaborator" | "none";
+	/** `scope: "agent"` boards exposed in this room by the host. */
+	exposedBoards?: string[];
 	addedAt: number;
 	lastSeenAt: number;
 	online: boolean;
 	revoked?: boolean;
 	snapshot?: GuestSnapshot;
+}
+
+export interface CachedRemoteBoard {
+	boardId: number;
+	boardName: string;
+	boardScope: "local" | "agent";
+	counts: Counts;
+	items: BoardItem[];
+	cachedAt: number;
+}
+
+export interface TakeOverBoardResult {
+	agent: string;
+	session: string;
+	boardId: number;
+	boardName: string;
+	inviteLink: string;
+	copiedTasks: number;
+	copiedNotes: number;
+	copiedArtifacts: number;
+	missingArtifacts: number;
+	offline: boolean;
 }
 
 export interface RemoteShareProvider {
@@ -196,6 +230,16 @@ export interface RemoteShareProvider {
 		files: { name: string; path: string }[];
 		signal?: AbortSignal;
 	}): Promise<{ dir: string; files: string[] }>;
+	/** Fork a remote board snapshot (online handoff or offline cache) into a new local host conversation + collaborator share link. */
+	createTakeOverHost?(opts: {
+		sourceTitle: string;
+		sourceHostName: string;
+		boardName: string;
+		agent?: string;
+		items: BoardItem[];
+		artifactFiles: Map<string, { path: string; name: string; mediaType: string; bytes: number; sha256: string }>;
+		offline: boolean;
+	}): Promise<TakeOverBoardResult>;
 }
 
 interface RemoteShareStoreFile {
@@ -246,6 +290,10 @@ export class RemoteShareManager {
 	private artifactInFlight = new Map<string, Promise<StagedArtifactRecord>>();
 	private materializedArtifacts = new Set<string>();
 	private activeBoardRuns = new Map<string, Set<string>>();
+	private claimedItemShares = new Map<string, Map<number, string>>();
+	private boardCacheDir: string;
+	private boardCache = new Map<string, Map<string, CachedRemoteBoard>>();
+	private boardCacheRefresh = new Map<string, ReturnType<typeof setTimeout>>();
 	private guestDisplayName: string;
 
 	constructor(opts: {
@@ -260,6 +308,7 @@ export class RemoteShareManager {
 	}) {
 		this.dir = path.join(opts.dataDir, "shares");
 		this.file = path.join(this.dir, "remote.json");
+		this.boardCacheDir = path.join(this.dir, "board-cache");
 		this.identity = opts.identity;
 		this.bus = opts.bus;
 		this.log = opts.log;
@@ -348,6 +397,7 @@ export class RemoteShareManager {
 	}
 
 	private toSummary(rec: RemoteShareRecord, includeSnapshot = false): RemoteShareSummary {
+		const boardAccess = this.boardAccessOf(rec.id);
 		return {
 			id: rec.id,
 			role: rec.role,
@@ -360,6 +410,9 @@ export class RemoteShareManager {
 			...(rec.agentMeta ? { agentMeta: rec.agentMeta } : {}),
 			...(rec.broughtAgents?.length ? { broughtAgents: rec.broughtAgents } : {}),
 			...(this.isOwnerPeerHost(rec.id) ? { ownerRoom: true } : {}),
+			...(this.isOwnerPeerBoardHost(rec.id) ? { ownerPeer: true } : {}),
+			...(boardAccess !== "none" ? { boardAccess } : {}),
+			...(rec.exposedBoards?.length ? { exposedBoards: rec.exposedBoards } : {}),
 			addedAt: rec.addedAt,
 			lastSeenAt: rec.lastSeenAt,
 			online: this.isOnline(rec.id),
@@ -455,6 +508,10 @@ export class RemoteShareManager {
 				agentMeta: info?.agent ?? snapshot.agent,
 				...(existing?.broughtAgents?.length ? { broughtAgents: existing.broughtAgents } : {}),
 				...(typeof info?.ownerRoom === "boolean" ? { ownerRoom: info.ownerRoom } : {}),
+				...(typeof info?.ownerPeer === "boolean" ? { ownerPeer: info.ownerPeer } : {}),
+				...(Array.isArray(info?.exposedBoards) && info.exposedBoards.length
+					? { exposedBoards: info.exposedBoards.filter((b): b is string => typeof b === "string" && b.length > 0) }
+					: {}),
 				addedAt: existing ? existing.addedAt : t,
 				lastSeenAt: t,
 				lastSnapshot: snapshot,
@@ -463,7 +520,7 @@ export class RemoteShareManager {
 			this.live.set(id, channel);
 			this.save();
 			this.emitChanged(id);
-			if (existing && rec.role === "chat" && rec.broughtAgents?.length) {
+			if (existing && shareRoleCanChat(rec.role) && rec.broughtAgents?.length) {
 				for (const agentId of rec.broughtAgents) {
 					if (this.provider && !this.provider.hasAgent(agentId)) continue;
 					const meta = this.provider?.agentMeta?.(agentId);
@@ -512,10 +569,21 @@ export class RemoteShareManager {
 
 		const channel = await this.ensureChannel(rec);
 		try {
+			try {
+				const info = await channel.call<GuestShareInfo>("share.info");
+				if (isShareRole(info?.role)) rec.role = info.role;
+				if (typeof info?.ownerRoom === "boolean") rec.ownerRoom = info.ownerRoom;
+				if (typeof info?.ownerPeer === "boolean") rec.ownerPeer = info.ownerPeer;
+				rec.exposedBoards =
+					Array.isArray(info?.exposedBoards) && info.exposedBoards.length
+						? info.exposedBoards.filter((b): b is string => typeof b === "string" && b.length > 0)
+						: undefined;
+			} catch {}
 			const snapshot = await channel.call<GuestSnapshot>("share.snapshot");
 			rec.lastSnapshot = snapshot;
 			rec.lastSeenAt = this.now();
 			if (snapshot.title) rec.title = snapshot.title;
+			if (isShareRole(snapshot.role)) rec.role = snapshot.role;
 			this.save();
 		} catch {}
 		this.emitChanged(id);
@@ -553,7 +621,7 @@ export class RemoteShareManager {
 				this.save();
 				this.emitChanged(rec.id);
 				// Re-announce any local agents already introduced to this room so the host refreshes metadata/online state.
-				if (rec.role === "chat" && rec.broughtAgents?.length) {
+				if (shareRoleCanChat(rec.role) && rec.broughtAgents?.length) {
 					for (const agentId of rec.broughtAgents) {
 						if (this.provider && !this.provider.hasAgent(agentId)) continue;
 						const meta = this.provider?.agentMeta?.(agentId);
@@ -588,14 +656,36 @@ export class RemoteShareManager {
 	/** Whether the remote room is verified owner-peer-only both by the host daemon and our local Ed25519 peer config. */
 	isOwnerPeerHost(shareId: string, agentId?: string): boolean {
 		const rec = this.shares.get(shareId);
-		if (!rec || rec.revoked || rec.role !== "chat" || rec.ownerRoom !== true) return false;
+		if (!rec || rec.revoked || !shareRoleCanChat(rec.role) || rec.ownerRoom !== true) return false;
 		return Boolean(this.provider?.peerTrust?.(rec.hostPeerId, agentId)?.owner);
+	}
+
+	/** Whether this specific grant is verified as an owner-peer grant (per-grant board trust, survives collaborator presence). */
+	isOwnerPeerBoardHost(shareId: string, agentId?: string): boolean {
+		const rec = this.shares.get(shareId);
+		if (!rec || rec.revoked || !shareRoleCanChat(rec.role)) return false;
+		if (rec.ownerPeer !== true && rec.ownerRoom !== true) return false;
+		return Boolean(this.provider?.peerTrust?.(rec.hostPeerId, agentId)?.owner);
+	}
+
+	/** Effective board access level for this remote share: owner peer, collaborator, or none. */
+	boardAccessOf(shareId: string, agentId?: string): "owner" | "collaborator" | "none" {
+		const rec = this.shares.get(shareId);
+		if (!rec || rec.revoked) return "none";
+		if (this.isOwnerPeerBoardHost(shareId, agentId)) return "owner";
+		if (shareRoleCanBoard(rec.role)) return "collaborator";
+		return "none";
+	}
+
+	/** Whether this remote share permits distributed board access (owner peer OR collaborator). */
+	canCollaborateBoard(shareId: string, agentId?: string): boolean {
+		return this.boardAccessOf(shareId, agentId) !== "none";
 	}
 
 	/** Whether this remote owner-peer room allows automatic workspace file transfers (`trust: "owner"` + `peer.files: true`). */
 	isOwnerPeerFilesAllowed(shareId: string, agentId?: string): boolean {
 		const rec = this.shares.get(shareId);
-		if (!rec || rec.revoked || rec.role !== "chat" || rec.ownerRoom !== true) return false;
+		if (!rec || rec.revoked || !shareRoleCanChat(rec.role) || rec.ownerRoom !== true) return false;
 		const trust = this.provider?.peerTrust?.(rec.hostPeerId, agentId);
 		return Boolean(trust?.owner && trust?.files);
 	}
@@ -617,7 +707,7 @@ export class RemoteShareManager {
 				const grantKey = `remote-share:${id}`;
 
 				if (method === "a2a.card") {
-					if (!rec || rec.revoked || rec.role !== "chat") {
+					if (!rec || rec.revoked || !shareRoleCanChat(rec.role)) {
 						throw new PeerError("forbidden", "this shared room does not accept agent questions");
 					}
 					const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
@@ -644,7 +734,7 @@ export class RemoteShareManager {
 				}
 
 				if (method === "a2a.get") {
-					if (!rec || rec.revoked || rec.role !== "chat") {
+					if (!rec || rec.revoked || !shareRoleCanChat(rec.role)) {
 						throw new PeerError("forbidden", "this shared room does not accept agent questions");
 					}
 					if (!this.provider?.a2a) throw new PeerError("internal", "a2a is not configured");
@@ -653,7 +743,7 @@ export class RemoteShareManager {
 				}
 
 				if (method === "a2a.cancel") {
-					if (!rec || rec.revoked || rec.role !== "chat") {
+					if (!rec || rec.revoked || !shareRoleCanChat(rec.role)) {
 						throw new PeerError("forbidden", "this shared room does not accept agent questions");
 					}
 					if (!this.provider?.a2a) throw new PeerError("internal", "a2a is not configured");
@@ -662,7 +752,7 @@ export class RemoteShareManager {
 				}
 
 				if (method === "a2a.artifact_read") {
-					if (!rec || rec.revoked || rec.role !== "chat") {
+					if (!rec || rec.revoked || !shareRoleCanChat(rec.role)) {
 						throw new PeerError("forbidden", "this shared room does not allow artifact reads");
 					}
 					if (!this.isOwnerPeerFilesAllowed(id)) {
@@ -678,7 +768,7 @@ export class RemoteShareManager {
 				}
 
 				if (method === "a2a.send") {
-					if (!rec || rec.revoked || rec.role !== "chat") {
+					if (!rec || rec.revoked || !shareRoleCanChat(rec.role)) {
 						throw new PeerError("forbidden", "this shared room does not accept agent questions");
 					}
 					if (!this.provider?.a2a) throw new PeerError("internal", "a2a is not configured");
@@ -852,7 +942,7 @@ export class RemoteShareManager {
 				if (method !== "guest.ask") {
 					throw new PeerError("forbidden", `method "${method}" is not allowed on a guest room channel`);
 				}
-				if (!rec || rec.revoked || rec.role !== "chat") {
+				if (!rec || rec.revoked || !shareRoleCanChat(rec.role)) {
 					throw new PeerError("forbidden", "this shared room does not accept agent questions");
 				}
 				if (!this.provider?.askLocalAgentSandboxed) {
@@ -929,12 +1019,15 @@ export class RemoteShareManager {
 				if (method === "share.revoked") {
 					rec.revoked = true;
 					rec.ownerRoom = false;
+					rec.ownerPeer = false;
 					try {
 						this.provider?.a2a?.cancelGrant(`remote-share:${id}`);
 					} catch {}
 					this.artifacts.revokeRemoteShare(id);
 					this.clearMaterializedArtifacts(id);
 					this.a2aArtifactRefs.delete(id);
+					this.activeBoardRuns.delete(id);
+					this.deleteBoardCache(id);
 					this.save();
 					this.bus?.publish("pine/remote-share-event", { id, kind: "revoked" }, { source: "shares", persist: false });
 					this.emitChanged(id);
@@ -945,24 +1038,47 @@ export class RemoteShareManager {
 					const m = params as Record<string, unknown>;
 					const title = typeof m.title === "string" && m.title ? m.title : undefined;
 					const agents = Array.isArray(m.agents) ? (m.agents as RoomAgentInfo[]) : undefined;
+					const role = isShareRole(m.role) ? m.role : undefined;
+					const exposedBoards = Array.isArray(m.exposedBoards)
+						? m.exposedBoards.filter((b): b is string => typeof b === "string" && b.length > 0)
+						: undefined;
 					if (title) rec.title = title;
 					if (typeof m.agent === "string" && m.agent) rec.remoteAgent = m.agent;
 					if (typeof m.session === "string") rec.remoteSession = m.session;
+					if (role) rec.role = role;
 					if (typeof m.ownerRoom === "boolean") rec.ownerRoom = m.ownerRoom;
-					// If the host removed one of our brought agents from the room, keep local broughtAgents in sync.
-					if (agents && rec.broughtAgents?.length) {
+					if (typeof m.ownerPeer === "boolean") rec.ownerPeer = m.ownerPeer;
+					if (exposedBoards !== undefined) {
+						rec.exposedBoards = exposedBoards.length ? exposedBoards : undefined;
+					}
+					if (!shareRoleCanChat(rec.role)) {
+						rec.broughtAgents = undefined;
+					} else if (agents && rec.broughtAgents?.length) {
+						// If the host removed one of our brought agents from the room, keep local broughtAgents in sync.
 						const stillPresent = new Set(
 							agents.filter((a) => a.owner === "guest" && a.grantId === rec.grantId).map((a) => a.id),
 						);
 						const filtered = rec.broughtAgents.filter((a) => stillPresent.has(a));
 						rec.broughtAgents = filtered.length ? filtered : undefined;
 					}
+					const canBoard = this.boardAccessOf(id) !== "none";
+					if (!canBoard) {
+						this.activeBoardRuns.delete(id);
+					}
 					if (rec.lastSnapshot) {
+						const boardsPatch = !canBoard
+							? { boards: undefined }
+							: Array.isArray(m.boards)
+								? { boards: m.boards as NonNullable<GuestSnapshot["boards"]> }
+								: m.boards === null
+									? { boards: undefined }
+									: {};
 						rec.lastSnapshot = {
 							...rec.lastSnapshot,
 							...(title ? { title } : {}),
+							...(role ? { role } : {}),
 							...(agents ? { agents } : {}),
-							...(m.ownerRoom === false ? { boards: undefined } : {}),
+							...boardsPatch,
 						};
 					}
 					this.save();
@@ -972,8 +1088,12 @@ export class RemoteShareManager {
 							id,
 							kind: "meta",
 							...(title ? { title } : {}),
+							...(role ? { role } : {}),
 							...(agents ? { agents } : {}),
 							...(typeof m.ownerRoom === "boolean" ? { ownerRoom: m.ownerRoom } : {}),
+							...(typeof m.ownerPeer === "boolean" ? { ownerPeer: m.ownerPeer } : {}),
+							...(exposedBoards !== undefined ? { exposedBoards } : {}),
+							...(Array.isArray(m.boards) ? { boards: m.boards } : m.boards === null || !canBoard ? { boards: null } : {}),
 						},
 						{ source: "shares", persist: false },
 					);
@@ -1006,12 +1126,38 @@ export class RemoteShareManager {
 					return;
 				}
 				if (method === "share.board" && params && typeof params === "object") {
-					if (rec.ownerRoom !== true) return;
+					if (this.boardAccessOf(id) === "none") return;
 					const board = params as RoomBoardUpdateEvent;
 					if (rec.lastSnapshot && Array.isArray(board.boards)) {
 						rec.lastSnapshot = { ...rec.lastSnapshot, boards: board.boards };
 					}
 					this.bus?.publish("pine/remote-share-event", { id, kind: "board", board }, { source: "shares", persist: false });
+					const scope: "local" | "agent" = board.boardScope === "agent" ? "agent" : "local";
+					const safeBoard = (board.boardName || "_default").replace(/[^A-Za-z0-9._-]/g, "_");
+					const safeWhat = (board.what || "update").replace(/[^A-Za-z0-9._-]/g, "_");
+					const briefCounts = Array.isArray(board.boards)
+						? board.boards.find((b) => b.id === board.boardId)?.counts
+						: undefined;
+					this.bus?.publish(
+						`remote-board/${id}/${safeBoard}/${safeWhat}`,
+						{
+							shareId: id,
+							boardId: board.boardId,
+							boardName: board.boardName,
+							boardScope: scope,
+							what: board.what,
+							...(board.itemId !== undefined ? { itemId: board.itemId } : {}),
+							...(board.by ? { by: board.by } : {}),
+							...(board.tainted ? { tainted: board.tainted } : {}),
+							...(briefCounts ? { counts: briefCounts } : {}),
+						},
+						{ source: "shares", trust: "untrusted" },
+					);
+					if (board.what === "removed" && board.itemId === undefined) {
+						this.removeCachedBoard(id, board.boardName, scope);
+					} else {
+						this.scheduleBoardCacheRefresh(id, board.boardName, scope);
+					}
 					return;
 				}
 				if (method === "share.event" && params && typeof params === "object") {
@@ -1153,7 +1299,7 @@ export class RemoteShareManager {
 			...(typeof opts.y === "number" ? { y: opts.y } : {}),
 			...(typeof opts.visible === "boolean" ? { visible: opts.visible } : {}),
 			...(typeof opts.label === "string" ? { label: opts.label } : {}),
-			...("data" in opts && rec.role === "chat" ? { data: opts.data } : {}),
+			...("data" in opts && shareRoleCanChat(rec.role) ? { data: opts.data } : {}),
 			...(typeof opts.agent === "string" ? { agent: opts.agent } : {}),
 		});
 	}
@@ -1192,7 +1338,7 @@ export class RemoteShareManager {
 	): Promise<CanvasDoc> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
-		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		if (!shareRoleCanChat(rec.role)) throw new PeerError("forbidden", "this live reference is read-only");
 		const channel = await this.ensureChannel(rec);
 		const res = await channel.call<{ doc: CanvasDoc }>("share.canvas_write", { ...opts, name: this.guestDisplayName });
 		return res.doc;
@@ -1201,7 +1347,7 @@ export class RemoteShareManager {
 	async canvasPatch(id: string, canvasId: string, ops: CanvasStateOp[]): Promise<{ id: string; rev: number; state: Record<string, unknown> }> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
-		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		if (!shareRoleCanChat(rec.role)) throw new PeerError("forbidden", "this live reference is read-only");
 		const channel = await this.ensureChannel(rec);
 		return channel.call<{ id: string; rev: number; state: Record<string, unknown> }>("share.canvas_patch", {
 			id: canvasId,
@@ -1212,7 +1358,7 @@ export class RemoteShareManager {
 
 	async canvasErrors(id: string, canvasId: string, version: number, errors: Array<{ kind: "console" | "uncaught" | "blocked"; text: string }>): Promise<void> {
 		const rec = this.shares.get(id);
-		if (!rec || rec.role !== "chat" || rec.revoked) return;
+		if (!rec || !shareRoleCanChat(rec.role) || rec.revoked) return;
 		const ch = this.live.get(id);
 		if (!ch || ch.isClosed) return;
 		await ch.call("share.canvas_errors", { id: canvasId, version, errors, name: this.guestDisplayName }).catch(() => {});
@@ -1221,7 +1367,7 @@ export class RemoteShareManager {
 	async canvasSend(id: string, opts: { id: string; text?: string; data?: unknown; target?: string }): Promise<{ ok: boolean; taskId: number; ts: number }> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
-		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		if (!shareRoleCanChat(rec.role)) throw new PeerError("forbidden", "this live reference is read-only");
 		const channel = await this.ensureChannel(rec);
 		return channel.call<{ ok: boolean; taskId: number; ts: number }>("share.canvas_send", { ...opts, name: this.guestDisplayName });
 	}
@@ -1236,7 +1382,7 @@ export class RemoteShareManager {
 	/** Send ephemeral typing status to a connected `"chat"` remote share. */
 	sendTyping(id: string, active: boolean): void {
 		const rec = this.shares.get(id);
-		if (!rec || rec.role !== "chat" || rec.revoked) return;
+		if (!rec || !shareRoleCanChat(rec.role) || rec.revoked) return;
 		const ch = this.live.get(id);
 		if (!ch || ch.isClosed) return;
 		ch.notify("share.typing", { active, name: this.guestDisplayName });
@@ -1245,7 +1391,7 @@ export class RemoteShareManager {
 	/** Send ephemeral read receipt (`taskId`) to a connected `"chat"` remote share. */
 	sendSeen(id: string, taskId: number): void {
 		const rec = this.shares.get(id);
-		if (!rec || rec.role !== "chat" || rec.revoked || !Number.isFinite(taskId) || taskId <= 0) return;
+		if (!rec || !shareRoleCanChat(rec.role) || rec.revoked || !Number.isFinite(taskId) || taskId <= 0) return;
 		const ch = this.live.get(id);
 		if (!ch || ch.isClosed) return;
 		ch.notify("share.seen", { taskId: Math.floor(taskId), name: this.guestDisplayName });
@@ -1255,7 +1401,7 @@ export class RemoteShareManager {
 	async uploadMedia(id: string, bytes: Buffer): Promise<{ file: string; ref: string; urlToken: string; mime: string }> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
-		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		if (!shareRoleCanChat(rec.role)) throw new PeerError("forbidden", "this live reference is read-only");
 		if (!bytes.length || bytes.length > MAX_SHARE_MEDIA_BYTES) {
 			throw new PeerError("bad_request", `media exceeds ${MAX_SHARE_MEDIA_BYTES} byte limit`);
 		}
@@ -1338,7 +1484,7 @@ export class RemoteShareManager {
 	async post(id: string, text: string, media?: string[]): Promise<{ ok: boolean; taskId: number; ts: number }> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
-		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		if (!shareRoleCanChat(rec.role)) throw new PeerError("forbidden", "this live reference is read-only");
 		const channel = await this.ensureChannel(rec);
 		const cleanMedia = media?.filter((m) => typeof m === "string" && m.startsWith("share:")).slice(0, 4);
 		const res = await channel.call<{ ok: boolean; taskId: number; ts: number }>("share.post", {
@@ -1460,7 +1606,7 @@ export class RemoteShareManager {
 	}> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
-		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		if (!shareRoleCanChat(rec.role)) throw new PeerError("forbidden", "this live reference is read-only");
 		const channel = await this.ensureChannel(rec);
 
 		// Unified A2A v1.0 room-chat path for host agents advertising `room-chat/v1` on their AgentCard.
@@ -1570,7 +1716,7 @@ export class RemoteShareManager {
 	): Promise<{ rec: RemoteShareRecord; channel: PeerChannel }> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
-		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		if (!shareRoleCanChat(rec.role)) throw new PeerError("forbidden", "this live reference is read-only");
 		if (!this.provider?.hasAgent(localAgent) || !this.provider.runLocalAgentInRoom) {
 			throw new PeerError("bad_request", `unknown local agent "${localAgent}"`);
 		}
@@ -1880,12 +2026,12 @@ export class RemoteShareManager {
 		return res;
 	}
 
-	/** Send an A2A v1.0 task (`a2a.send`) to an opt-in host agent over WebRTC PeerChannel (`"chat"` grant only). */
+	/** Send an A2A v1.0 task (`a2a.send`) to an opt-in host agent over WebRTC PeerChannel (`"chat"` / `"collaborator"` grant only). */
 	async a2aSend(id: string, req: A2ASendRequest, signal?: AbortSignal): Promise<A2ASendResponse> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
 		if (rec.revoked) throw new PeerError("forbidden", "share_revoked");
-		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		if (!shareRoleCanChat(rec.role)) throw new PeerError("forbidden", "this live reference is read-only");
 		const channel = await this.ensureChannel(rec);
 		const res = await channel.call<A2ASendResponse>("a2a.send", req, signal);
 		this.rememberA2ATaskArtifacts(id, res?.task);
@@ -1899,7 +2045,7 @@ export class RemoteShareManager {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
 		if (rec.revoked) throw new PeerError("forbidden", "share_revoked");
-		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		if (!shareRoleCanChat(rec.role)) throw new PeerError("forbidden", "this live reference is read-only");
 		const channel = await this.ensureChannel(rec);
 		const res = await channel.call<A2ATask>(
 			"a2a.get",
@@ -1917,7 +2063,7 @@ export class RemoteShareManager {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
 		if (rec.revoked) throw new PeerError("forbidden", "share_revoked");
-		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		if (!shareRoleCanChat(rec.role)) throw new PeerError("forbidden", "this live reference is read-only");
 		const channel = await this.ensureChannel(rec);
 		const res = await channel.call<A2ATask>("a2a.cancel", { id: taskId }, signal);
 		rec.lastSeenAt = this.now();
@@ -1940,6 +2086,7 @@ export class RemoteShareManager {
 		this.shares.delete(id);
 		this.a2aCardCache.delete(id);
 		this.activeBoardRuns.delete(id);
+		this.deleteBoardCache(id);
 		this.clearMediaCache(id);
 		this.clearMaterializedArtifacts(id);
 		this.a2aArtifactRefs.delete(id);
@@ -1957,38 +2104,163 @@ export class RemoteShareManager {
 		return true;
 	}
 
-	/** Display label for a remote owner-peer room's shared board (default or named). */
+	/** Display label for a remote shared room's board (default or named). */
 	roomBoardLabel(shareId: string, name?: string): string | undefined {
 		const rec = this.shares.get(shareId);
 		if (!rec) return undefined;
 		return name ? `room board "${name}" in "${rec.title}" on ${rec.hostName}` : `room board "${rec.title}" on ${rec.hostName}`;
 	}
 
-	private async requireOwnerBoardChannel(shareId: string, agentId?: string): Promise<{ rec: RemoteShareRecord; channel: PeerChannel }> {
-		const rec = this.shares.get(shareId);
-		if (!rec || rec.revoked || rec.role !== "chat") {
-			throw new PeerError("forbidden", "shared room is not available for distributed boards");
+	private boardCacheFile(shareId: string): string {
+		const safe = shareId.replace(/[^A-Za-z0-9_-]/g, "_");
+		return path.join(this.boardCacheDir, `${safe}.json`);
+	}
+
+	private boardCacheKey(boardName: string, boardScope: "local" | "agent" = "local"): string {
+		return `${boardScope}:${boardName}`;
+	}
+
+	private loadBoardCache(shareId: string): Map<string, CachedRemoteBoard> {
+		const existing = this.boardCache.get(shareId);
+		if (existing) return existing;
+		const map = new Map<string, CachedRemoteBoard>();
+		const file = this.boardCacheFile(shareId);
+		if (fs.existsSync(file)) {
+			try {
+				const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as { version?: number; boards?: CachedRemoteBoard[] };
+				if (parsed.version === 1 && Array.isArray(parsed.boards)) {
+					for (const b of parsed.boards) {
+						if (b && typeof b.boardId === "number" && typeof b.boardName === "string" && Array.isArray(b.items)) {
+							const scope: "local" | "agent" = b.boardScope === "agent" ? "agent" : "local";
+							map.set(this.boardCacheKey(b.boardName, scope), { ...b, boardScope: scope });
+						}
+					}
+				}
+			} catch {}
 		}
-		if (!this.isOwnerPeerHost(shareId, agentId)) {
-			throw new PeerError("forbidden", "distributed room boards require an owner-peer-only shared room");
+		this.boardCache.set(shareId, map);
+		return map;
+	}
+
+	private saveBoardCache(shareId: string, map: Map<string, CachedRemoteBoard>): void {
+		const file = this.boardCacheFile(shareId);
+		if (map.size === 0) {
+			try {
+				if (fs.existsSync(file)) fs.unlinkSync(file);
+			} catch {}
+			return;
+		}
+		try {
+			atomicWrite(file, `${JSON.stringify({ version: 1, boards: [...map.values()] }, null, 2)}\n`, 0o600);
+		} catch {}
+	}
+
+	private deleteBoardCache(shareId: string): void {
+		this.boardCache.delete(shareId);
+		for (const [k, t] of [...this.boardCacheRefresh]) {
+			if (k.startsWith(`${shareId}\0`)) {
+				clearTimeout(t);
+				this.boardCacheRefresh.delete(k);
+			}
+		}
+		const file = this.boardCacheFile(shareId);
+		try {
+			if (fs.existsSync(file)) fs.unlinkSync(file);
+		} catch {}
+	}
+
+	private putCachedBoard(shareId: string, res: RoomBoardReadResponse): void {
+		if (typeof res.boardId !== "number" || !Array.isArray(res.items)) return;
+		const map = this.loadBoardCache(shareId);
+		const scope: "local" | "agent" = res.boardScope === "agent" ? "agent" : "local";
+		const boardName = res.boardName ?? "";
+		map.set(this.boardCacheKey(boardName, scope), {
+			boardId: res.boardId,
+			boardName,
+			boardScope: scope,
+			counts: res.counts,
+			items: res.items,
+			cachedAt: this.now(),
+		});
+		this.saveBoardCache(shareId, map);
+	}
+
+	private removeCachedBoard(shareId: string, boardName: string, boardScope: "local" | "agent"): void {
+		const map = this.loadBoardCache(shareId);
+		if (map.delete(this.boardCacheKey(boardName, boardScope))) {
+			this.saveBoardCache(shareId, map);
+		}
+	}
+
+	private findCachedBoard(shareId: string, boardName?: string, boardScope?: "local" | "agent"): CachedRemoteBoard | undefined {
+		const map = this.loadBoardCache(shareId);
+		const name = (boardName ?? "").trim();
+		if (boardScope) {
+			return map.get(this.boardCacheKey(name, boardScope));
+		}
+		if (name) {
+			return map.get(this.boardCacheKey(name, "local")) ?? map.get(this.boardCacheKey(name, "agent"));
+		}
+		return map.get(this.boardCacheKey("", "local")) ?? map.values().next().value;
+	}
+
+	private scheduleBoardCacheRefresh(shareId: string, boardName: string, boardScope: "local" | "agent"): void {
+		const key = `${shareId}\0${boardScope}:${boardName}`;
+		const prev = this.boardCacheRefresh.get(key);
+		if (prev) clearTimeout(prev);
+		const timer = setTimeout(() => {
+			this.boardCacheRefresh.delete(key);
+			if (!this.isOnline(shareId) || this.boardAccessOf(shareId) === "none") return;
+			void this.boardRead(shareId, { board: boardName, scope: boardScope, allowOffline: false }).catch(() => {});
+		}, 150);
+		timer.unref?.();
+		this.boardCacheRefresh.set(key, timer);
+	}
+
+	private async requireBoardChannel(shareId: string, agentId?: string): Promise<{ rec: RemoteShareRecord; channel: PeerChannel }> {
+		const rec = this.shares.get(shareId);
+		if (!rec || rec.revoked || this.boardAccessOf(shareId, agentId) === "none") {
+			throw new PeerError("forbidden", "shared room is not available for distributed boards");
 		}
 		const channel = await this.ensureChannel(rec);
 		return { rec, channel };
 	}
 
 	private async boardMutate<T>(shareId: string, op: string, params: Record<string, unknown>, agentId?: string): Promise<T> {
-		const { channel } = await this.requireOwnerBoardChannel(shareId, agentId);
+		const { channel } = await this.requireBoardChannel(shareId, agentId);
 		return await channel.call<T>("share.board_mutate", { op, ...(agentId ? { agentId } : {}), ...params });
 	}
 
-	/** List all 0..N synchronized local boards in an owner-peer shared room (`share.board_list`). */
-	async boardList(shareId: string, opts?: { agentId?: string }): Promise<RoomBoardListResponse> {
-		const { rec, channel } = await this.requireOwnerBoardChannel(shareId, opts?.agentId);
-		const res = await channel.call<RoomBoardListResponse>("share.board_list", opts?.agentId ? { agentId: opts.agentId } : {});
-		if (rec.lastSnapshot && Array.isArray(res?.boards)) {
-			rec.lastSnapshot = { ...rec.lastSnapshot, boards: res.boards };
+	/** List all 0..N synchronized boards (room local + exposed agent) in a shared room (`share.board_list`), falling back to local cache if offline. */
+	async boardList(shareId: string, opts?: { agentId?: string; allowOffline?: boolean }): Promise<RoomBoardListResponse> {
+		const rec = this.shares.get(shareId);
+		if (!rec || rec.revoked || this.boardAccessOf(shareId, opts?.agentId) === "none") {
+			throw new PeerError("forbidden", "shared room is not available for distributed boards");
 		}
-		return res;
+		try {
+			const channel = await this.ensureChannel(rec);
+			const res = await channel.call<RoomBoardListResponse>("share.board_list", opts?.agentId ? { agentId: opts.agentId } : {});
+			if (rec.lastSnapshot && Array.isArray(res?.boards)) {
+				rec.lastSnapshot = { ...rec.lastSnapshot, boards: res.boards };
+			}
+			return res;
+		} catch (err) {
+			if (rec.revoked || this.boardAccessOf(shareId, opts?.agentId) === "none") {
+				throw err instanceof PeerError && err.code === "forbidden" ? err : new PeerError("forbidden", "share_revoked");
+			}
+			if (opts?.allowOffline === false || (err instanceof PeerError && (err.code === "forbidden" || err.code === "bad_request"))) {
+				throw err;
+			}
+			const cached = [...this.loadBoardCache(shareId).values()].map((b) => ({
+				id: b.boardId,
+				name: b.boardName,
+				scope: b.boardScope,
+				counts: b.counts,
+			}));
+			if (cached.length > 0) return { boards: cached };
+			if (rec.lastSnapshot?.boards) return { boards: rec.lastSnapshot.boards };
+			throw err;
+		}
 	}
 
 	private rememberBoardItemArtifacts(shareId: string, items: ReadonlyArray<BoardItem | undefined>): void {
@@ -2019,28 +2291,77 @@ export class RemoteShareManager {
 		}
 	}
 
-	/** Read one of the host's synchronized room boards (`share.board_read`). */
-	async boardRead(shareId: string, opts?: { agentId?: string; board?: string; id?: number }): Promise<RoomBoardReadResponse> {
-		const { channel } = await this.requireOwnerBoardChannel(shareId, opts?.agentId);
-		const res = await channel.call<RoomBoardReadResponse>("share.board_read", {
-			...(opts?.agentId ? { agentId: opts.agentId } : {}),
-			...(opts?.board !== undefined ? { board: opts.board } : {}),
-			...(opts?.id !== undefined ? { id: opts.id } : {}),
-		});
-		this.rememberBoardItemArtifacts(shareId, [...(res.items ?? []), res.item, ...(res.about ?? [])]);
-		return res;
+	/** Read one of the host's synchronized room or exposed agent boards (`share.board_read`), falling back to persisted local cache if offline. */
+	async boardRead(
+		shareId: string,
+		opts?: { agentId?: string; board?: string; scope?: "local" | "agent"; id?: number; allowOffline?: boolean },
+	): Promise<RoomBoardReadResponse> {
+		const rec = this.shares.get(shareId);
+		if (!rec || rec.revoked || this.boardAccessOf(shareId, opts?.agentId) === "none") {
+			throw new PeerError("forbidden", "shared room is not available for distributed boards");
+		}
+		try {
+			const channel = await this.ensureChannel(rec);
+			const res = await channel.call<RoomBoardReadResponse>("share.board_read", {
+				...(opts?.agentId ? { agentId: opts.agentId } : {}),
+				...(opts?.board !== undefined ? { board: opts.board } : {}),
+				...(opts?.scope ? { scope: opts.scope } : {}),
+				...(opts?.id !== undefined ? { id: opts.id } : {}),
+			});
+			this.rememberBoardItemArtifacts(shareId, [...(res.items ?? []), res.item, ...(res.about ?? [])]);
+			if (opts?.id === undefined) {
+				this.putCachedBoard(shareId, res);
+			}
+			return res;
+		} catch (err) {
+			if (rec.revoked || this.boardAccessOf(shareId, opts?.agentId) === "none") {
+				throw err instanceof PeerError && err.code === "forbidden" ? err : new PeerError("forbidden", "share_revoked");
+			}
+			if (opts?.allowOffline === false || (err instanceof PeerError && (err.code === "forbidden" || err.code === "bad_request"))) {
+				throw err;
+			}
+			const cached = this.findCachedBoard(shareId, opts?.board, opts?.scope);
+			if (!cached) throw err;
+			this.rememberBoardItemArtifacts(shareId, cached.items);
+			if (opts?.id !== undefined) {
+				const item = cached.items.find((x) => x.id === opts.id);
+				if (!item) throw new PeerError("bad_request", `item #${opts.id} is not in cached board`);
+				const about = item.kind === "task" ? cached.items.filter((x) => x.kind === "note" && x.about === item.id) : [];
+				return {
+					boardId: cached.boardId,
+					boardName: cached.boardName,
+					boardScope: cached.boardScope,
+					counts: cached.counts,
+					items: [],
+					item,
+					about,
+					cached: true,
+					cachedAt: cached.cachedAt,
+				};
+			}
+			return {
+				boardId: cached.boardId,
+				boardName: cached.boardName,
+				boardScope: cached.boardScope,
+				counts: cached.counts,
+				items: cached.items,
+				cached: true,
+				cachedAt: cached.cachedAt,
+			};
+		}
 	}
 
-	/** Post a task or note to one of the host's synchronized room boards (`share.board_mutate` op `"post"`). */
+	/** Post a task or note to one of the host's synchronized room or exposed boards (`share.board_mutate` op `"post"`). */
 	async boardPost(
 		shareId: string,
-		opts: { agentId?: string; board?: string; create?: boolean; kind: "task" | "note"; text: string; after?: number[]; about?: number; artifactIds?: string[]; tainted?: string },
+		opts: { agentId?: string; board?: string; scope?: "local" | "agent"; create?: boolean; kind: "task" | "note"; text: string; after?: number[]; about?: number; artifactIds?: string[]; tainted?: string },
 	): Promise<RoomBoardPostResponse> {
 		const res = await this.boardMutate<RoomBoardPostResponse>(
 			shareId,
 			"post",
 			{
 				...(opts.board !== undefined ? { board: opts.board } : {}),
+				...(opts.scope ? { scope: opts.scope } : {}),
 				...(opts.create ? { create: true } : {}),
 				kind: opts.kind,
 				text: opts.text,
@@ -2071,6 +2392,12 @@ export class RemoteShareManager {
 				this.activeBoardRuns.set(shareId, set);
 			}
 			set.add(opts.runKey);
+			let claimed = this.claimedItemShares.get(opts.runKey);
+			if (!claimed) {
+				claimed = new Map();
+				this.claimedItemShares.set(opts.runKey, claimed);
+			}
+			claimed.set(res.item.id, shareId);
 		}
 		return res;
 	}
@@ -2104,6 +2431,11 @@ export class RemoteShareManager {
 			opts.agentId,
 		);
 		this.rememberBoardItemArtifacts(shareId, [res.item]);
+		const claimed = this.claimedItemShares.get(opts.runKey);
+		if (claimed) {
+			claimed.delete(opts.id);
+			if (claimed.size === 0) this.claimedItemShares.delete(opts.runKey);
+		}
 		return res;
 	}
 
@@ -2137,12 +2469,24 @@ export class RemoteShareManager {
 		return this.activeBoardRuns.get(shareId)?.has(runKey) ?? false;
 	}
 
+	/** Return the remote shareId for an item previously claimed by `runKey`, if any. */
+	shareIdForClaimedItem(runKey: string, itemId: number): string | undefined {
+		return this.claimedItemShares.get(runKey)?.get(itemId);
+	}
+
 	/** Release any still-held room board claims when a local run ends without calling `board_done`. */
 	async releaseBoardRun(shareId: string, runKey: string): Promise<void> {
 		const set = this.activeBoardRuns.get(shareId);
 		if (!set?.has(runKey)) return;
 		set.delete(runKey);
 		if (set.size === 0) this.activeBoardRuns.delete(shareId);
+		const claimed = this.claimedItemShares.get(runKey);
+		if (claimed) {
+			for (const [itemId, sid] of [...claimed]) {
+				if (sid === shareId) claimed.delete(itemId);
+			}
+			if (claimed.size === 0) this.claimedItemShares.delete(runKey);
+		}
 		const rec = this.shares.get(shareId);
 		if (!rec || rec.revoked) return;
 		const ch = this.live.get(shareId);
@@ -2151,6 +2495,122 @@ export class RemoteShareManager {
 				await ch.call("share.board_release", { runKey });
 			} catch {}
 		}
+	}
+
+	/** Release any still-held room board claims across all remote shares when a local run ends. */
+	async releaseAllBoardRuns(runKey: string): Promise<void> {
+		const shares = [...this.activeBoardRuns.entries()].filter(([, set]) => set.has(runKey)).map(([shareId]) => shareId);
+		for (const shareId of shares) {
+			await this.releaseBoardRun(shareId, runKey);
+		}
+	}
+
+	/**
+	 * Take over a remote board as a new local host conversation + collaborator share link.
+	 * - Online host (clean handoff): pulls a fresh board read and all missing non-expired artifacts of active tasks & notes first.
+	 * - Offline host (outage recovery): forks from the local persisted board cache + already-cached artifacts, reporting non-cached files.
+	 */
+	async takeOverAsHost(
+		shareId: string,
+		opts: { board?: string; scope?: "local" | "agent"; agent?: string } = {},
+	): Promise<TakeOverBoardResult> {
+		const rec = this.shares.get(shareId);
+		if (!rec || rec.revoked || this.boardAccessOf(shareId) === "none") {
+			throw new PeerError("forbidden", "shared room is not available for board takeover");
+		}
+		if (!this.provider?.createTakeOverHost) {
+			throw new PeerError("internal", "board takeover is not configured");
+		}
+
+		let offline = false;
+		let boardName = (opts.board ?? "").trim();
+		let items: BoardItem[] = [];
+		let liveChannel: PeerChannel | undefined;
+
+		try {
+			liveChannel = await this.ensureChannel(rec);
+			const res = await this.boardRead(shareId, { board: opts.board, scope: opts.scope, allowOffline: false });
+			boardName = res.boardName ?? "";
+			items = res.items ?? [];
+		} catch (err) {
+			if (err instanceof PeerError && (err.code === "forbidden" || err.code === "bad_request")) {
+				throw err;
+			}
+			const cached = this.findCachedBoard(shareId, opts.board, opts.scope);
+			if (!cached) {
+				throw new PeerError("bad_request", "host is offline and no local board cache is available to take over");
+			}
+			offline = true;
+			boardName = cached.boardName;
+			items = cached.items;
+		}
+
+		const activeItems = items.filter((item) => item.kind === "note" || (item.state !== "done" && item.state !== "failed"));
+		const artifactFiles = new Map<string, { path: string; name: string; mediaType: string; bytes: number; sha256: string }>();
+		const seenArtifacts = new Map<string, ConversationArtifactMeta>();
+		for (const item of activeItems) {
+			for (const art of normalizeBoardArtifacts(item.artifacts) ?? []) {
+				if (art.expired || !ARTIFACT_ID_RE.test(art.id) || seenArtifacts.has(art.id)) continue;
+				seenArtifacts.set(art.id, {
+					id: art.id,
+					name: art.name,
+					mediaType: art.mediaType,
+					bytes: art.bytes,
+					sha256: art.sha256,
+					...(art.fromAgent ? { fromAgent: art.fromAgent } : {}),
+					...(art.fromPeer ? { fromPeer: art.fromPeer } : {}),
+				});
+			}
+		}
+
+		for (const [artId, meta] of seenArtifacts) {
+			const existing = this.artifacts.get(artId);
+			if (
+				existing &&
+				existing.scope.kind === "remote-cache" &&
+				existing.scope.shareId === shareId &&
+				existing.sha256 === meta.sha256 &&
+				fs.existsSync(this.artifacts.blobPath(existing.id))
+			) {
+				artifactFiles.set(artId, {
+					path: this.artifacts.blobPath(existing.id),
+					name: meta.name,
+					mediaType: meta.mediaType,
+					bytes: meta.bytes,
+					sha256: meta.sha256,
+				});
+				continue;
+			}
+			if (!offline && liveChannel && !liveChannel.isClosed) {
+				const check = requiresLargeArtifactApproval([{ bytes: meta.bytes }]);
+				if (check.exceedsHardCap) continue;
+				try {
+					const staged = await this.pullArtifactFromHostChannel(shareId, liveChannel, meta);
+					const blobPath = this.artifacts.blobPath(staged.id);
+					if (fs.existsSync(blobPath)) {
+						artifactFiles.set(artId, {
+							path: blobPath,
+							name: staged.name,
+							mediaType: staged.mediaType,
+							bytes: staged.bytes,
+							sha256: staged.sha256,
+						});
+					}
+				} catch {
+					// If an individual artifact disappeared on host, continue handoff and report it as missing.
+				}
+			}
+		}
+
+		return await this.provider.createTakeOverHost({
+			sourceTitle: rec.title,
+			sourceHostName: rec.hostName,
+			boardName,
+			agent: opts.agent,
+			items: activeItems,
+			artifactFiles,
+			offline,
+		});
 	}
 
 	/** Lifecycle: drop a deleted local agent from any rooms it had joined. */
@@ -2186,6 +2646,9 @@ export class RemoteShareManager {
 		this.clearMediaCache();
 		this.mediaInFlight.clear();
 		this.activeBoardRuns.clear();
+		this.claimedItemShares.clear();
+		for (const t of this.boardCacheRefresh.values()) clearTimeout(t);
+		this.boardCacheRefresh.clear();
 		for (const ch of this.live.values()) ch.close();
 		this.live.clear();
 		this.connecting.clear();

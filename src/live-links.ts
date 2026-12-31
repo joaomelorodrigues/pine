@@ -1,7 +1,7 @@
 // Pure live-reference link parsing, participant attribution types, and `@` agent-mention helpers.
 // Zero Node imports so both the daemon (`src/`) and renderers (`desktop/src/`, `web/`, `mobile/`) share it.
 
-export type ShareRole = "viewer" | "chat";
+export type ShareRole = "viewer" | "chat" | "collaborator";
 
 export interface ParsedLiveShareLink {
 	service: string;
@@ -36,7 +36,7 @@ export interface RoomAgentInfo {
 export interface ChatParticipantMeta {
 	kind: "host" | "guest" | "local-agent" | "remote-agent";
 	name: string;
-	/** Access role granted to a guest participant (`"viewer"` or `"chat"`). */
+	/** Access role granted to a guest participant (`"viewer"`, `"chat"`, or `"collaborator"`). */
 	role?: ShareRole;
 	/** Agent id for local/remote agents. */
 	agentId?: string;
@@ -360,5 +360,50 @@ export function matchMentionedRoomAgents(
 
 /** Check whether a value is a valid `ShareRole`. */
 export function isShareRole(value: unknown): value is ShareRole {
-	return value === "viewer" || value === "chat";
+	return value === "viewer" || value === "chat" || value === "collaborator";
+}
+
+/** Whether a share role permits chatting, uploading media, and bringing agents into the room. */
+export function shareRoleCanChat(role: ShareRole | undefined): boolean {
+	return role === "chat" || role === "collaborator";
+}
+
+/** Whether a share role grants collaborator board access on its own (independent of owner-peer trust). */
+export function shareRoleCanBoard(role: ShareRole | undefined): boolean {
+	return role === "collaborator";
+}
+
+export interface RemoteBoardAddress {
+	shareId: string;
+	boardName: string;
+}
+
+const REMOTE_SHARE_ID_RE = /^[A-Za-z0-9_-]{3,80}$/;
+const REMOTE_BOARD_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
+/**
+ * Parse an explicit remote board address of the form `"share:<shareId>"` (default room board)
+ * or `"share:<shareId>/<boardName>"` (named room board or exposed agent-scoped board).
+ * Returns `undefined` when `raw` does not start with `"share:"`; throws on malformed `"share:..."` syntax.
+ */
+export function parseRemoteBoardRef(raw: unknown): RemoteBoardAddress | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed.startsWith("share:")) return undefined;
+	const rest = trimmed.slice("share:".length);
+	const slash = rest.indexOf("/");
+	const shareId = (slash === -1 ? rest : rest.slice(0, slash)).trim();
+	const rawName = slash === -1 ? "" : rest.slice(slash + 1).trim();
+	if (!REMOTE_SHARE_ID_RE.test(shareId)) {
+		throw new Error(`invalid remote board share id in "${trimmed}"`);
+	}
+	if (!rawName) return { shareId, boardName: "" };
+	if (rawName.includes("/")) {
+		throw new Error(`invalid remote board name "${rawName}" in "${trimmed}"`);
+	}
+	const norm = rawName.toLowerCase();
+	if (!REMOTE_BOARD_NAME_RE.test(norm)) {
+		throw new Error(`invalid remote board name "${rawName}": use lowercase letters, digits, hyphens, or underscores`);
+	}
+	return { shareId, boardName: norm };
 }

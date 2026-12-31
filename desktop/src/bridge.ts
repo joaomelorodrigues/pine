@@ -198,6 +198,7 @@ export interface GuestShareSnapshot {
 	boards?: Array<{
 		id: number;
 		name: string;
+		scope?: "local" | "agent";
 		counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
 	}>;
 	cursors?: SurfaceCursor[];
@@ -213,7 +214,7 @@ export type GuestShareState =
 export type GuestShareUpdate =
 	| { kind: "state"; state: GuestShareState }
 	| { kind: "event"; event: GuestShareStreamEvent }
-	| { kind: "meta"; title?: string; agent?: string; session?: string; agents?: RoomAgentInfo[] }
+	| { kind: "meta"; title?: string; agent?: string; session?: string; role?: ShareRole; agents?: RoomAgentInfo[] }
 	| { kind: "presence"; presence: SharePresenceEvent }
 	| { kind: "canvas"; canvas: CanvasUpdateEvent }
 	| { kind: "design"; snapshot: SharedDesignSnapshot | null };

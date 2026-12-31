@@ -9665,10 +9665,9 @@ export class AgentManager {
 	 * stays taken because an agent did not say what became of it.
 	 */
 	private boardsAfter(task: Task): void {
-		// Release any remote room-board claims still held by this run on the host peer so crashed/forgetting runs never leak claims.
-		const target = task.meta.canvasTarget;
-		if (target?.kind === "remote" && this.remoteShares?.hasBoardClaimsForRun(target.shareId, String(task.id))) {
-			void this.remoteShares.releaseBoardRun(target.shareId, String(task.id));
+		// Release any remote room-board claims still held by this run on any host peer (room-bound or explicit share:<id>/<board>) so crashed/forgetting runs never leak claims.
+		if (this.remoteShares) {
+			void this.remoteShares.releaseAllBoardRuns(String(task.id));
 		}
 		// A conversation that is stopped takes its pool's sub-agents with it, also the ones an earlier turn started.
 		if (task.status === "cancelled" && task.kind !== "subagent" && !task.session.startsWith("_t")) this.stopPool(task.agent, task.session);
@@ -9802,7 +9801,14 @@ export class AgentManager {
 				what,
 				boardId: board.id,
 				boardName: board.name,
-				...(item ? { itemId: item.id } : {}),
+				boardScope: "local",
+				...(item ? { itemId: item.id, by: item.by, ...(item.tainted || item.trust === "untrusted" ? { tainted: true } : {}) } : {}),
+			});
+		} else if (board.scope === "agent" && board.agent && board.name) {
+			this.shares?.notifyAgentBoardChanged(board.agent, board.name, {
+				what,
+				boardId: board.id,
+				...(item ? { itemId: item.id, by: item.by, ...(item.tainted || item.trust === "untrusted" ? { tainted: true } : {}) } : {}),
 			});
 		}
 		if (board.scope === "local" || !board.name || !item || what === "removed" || what === "taken" || what === "progress") return;
@@ -13255,14 +13261,14 @@ export class AgentManager {
 	}
 
 	/**
-	 * Resolve the remote owner-peer shared room id whose boards an agent turn operates on,
+	 * Resolve the remote shared room id whose boards an agent turn operates on,
 	 * reusing the same `canvasTarget` room binding (only for non-leaf owner-trusted turns).
 	 */
 	remoteBoardShareOf(agentId: string, session: string, task?: Task): string | undefined {
 		if (!task || task.meta.trust !== "owner" || task.meta.leaf) return undefined;
 		const target = this.canvasTargetOf(agentId, session, task);
 		if (target.kind !== "remote") return undefined;
-		return this.remoteShares?.isOwnerPeerHost(target.shareId, agentId) ? target.shareId : undefined;
+		return this.remoteShares?.canCollaborateBoard(target.shareId, agentId) ? target.shareId : undefined;
 	}
 
 	/** Submit a structured interaction sent from a Canvas (`window.pine.send(...)`) into the conversation. */

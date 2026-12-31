@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
+import { shareRoleCanChat, type ShareRole } from "../../src/live-links.ts";
 import type { RemoteShareSummary } from "./api.ts";
 import type { GuestShareSnapshot } from "./bridge.ts";
 import { LiveShareComposer } from "./LiveShareComposer.tsx";
@@ -15,7 +16,7 @@ function Box({
 	editingNameInitial = false,
 }: {
 	draft?: string;
-	role?: "chat" | "viewer";
+	role?: ShareRole;
 	online?: boolean;
 	connecting?: boolean;
 	revoked?: boolean;
@@ -83,7 +84,7 @@ function Box({
 				snapshot={snapshot}
 				hostName="mm"
 				agentInfo={{ id: "dev", color: "#38bdf8", initials: "DE" }}
-				canChat={role === "chat" && !revoked}
+				canChat={shareRoleCanChat(role) && !revoked}
 				online={online && !revoked}
 				connecting={connecting}
 				displayName="Antoine"

@@ -926,6 +926,8 @@ export class HttpServer {
 					if (parts.length === 5 && parts[3] === "boards" && parts[4] === "read") {
 						res.setTimeout(0);
 						const boardParam = q.get("board");
+						const scopeParam = q.get("scope");
+						const boardScope = scopeParam === "local" || scopeParam === "agent" ? scopeParam : undefined;
 						const idParam = q.get("id");
 						const parsedId = idParam !== null && idParam.trim() !== "" ? Number(idParam) : undefined;
 						if (parsedId !== undefined && (!Number.isInteger(parsedId) || parsedId <= 0)) {
@@ -936,6 +938,7 @@ export class HttpServer {
 								200,
 								await this.remoteShares.boardRead(parts[2], {
 									...(boardParam !== null ? { board: boardParam } : {}),
+									...(boardScope ? { scope: boardScope } : {}),
 									...(parsedId !== undefined ? { id: parsedId } : {}),
 								}),
 							);
@@ -2514,13 +2517,28 @@ export class HttpServer {
 				try {
 					if (url.pathname === "/shares/invite") {
 						const role = body.role === undefined ? "viewer" : isShareRole(body.role) ? body.role : undefined;
-						if (!role) throw new HttpError(400, 'role must be "viewer" or "chat"');
+						if (!role) throw new HttpError(400, 'role must be "viewer", "chat", or "collaborator"');
 						if (typeof body.agent !== "string" || !body.agent) throw new HttpError(400, "agent required");
 						const session = typeof body.session === "string" ? body.session : "";
 						if (!session) throw new HttpError(400, "session required");
 						const host = this.peers.ensureMeetHostForShares();
 						const invite = this.shares.createInvite(body.agent, session, { ...host, role, create: true });
 						return send(200, invite);
+					}
+					if (url.pathname === "/shares/grant/update") {
+						if (typeof body.id !== "string" || !body.id) throw new HttpError(400, "id required");
+						const role = isShareRole(body.role) ? body.role : undefined;
+						if (!role) throw new HttpError(400, 'role must be "viewer", "chat", or "collaborator"');
+						return send(200, { ok: true, grant: this.shares.updateGrantRole(body.id, role) });
+					}
+					if (url.pathname === "/shares/room/boards") {
+						if (typeof body.agent !== "string" || !body.agent || typeof body.session !== "string" || !body.session) {
+							throw new HttpError(400, "agent and session required");
+						}
+						if (!Array.isArray(body.boards)) throw new HttpError(400, "boards array required");
+						const boardNames = body.boards.filter((b: unknown): b is string => typeof b === "string");
+						const exposedBoards = this.shares.setRoomExposedBoards(body.agent, body.session, boardNames);
+						return send(200, { ok: true, exposedBoards });
 					}
 					if (url.pathname === "/shares/agent/remove") {
 						if (typeof body.agent !== "string" || typeof body.session !== "string" || typeof body.targetAgent !== "string") {
@@ -2715,6 +2733,7 @@ export class HttpServer {
 								200,
 								await this.remoteShares.boardPost(body.shareId, {
 									...(typeof body.board === "string" ? { board: body.board } : {}),
+									...(body.scope === "local" || body.scope === "agent" ? { scope: body.scope } : {}),
 									...(body.create === true ? { create: true } : {}),
 									kind,
 									text: body.text,
@@ -2743,6 +2762,28 @@ export class HttpServer {
 									id: itemId,
 									action,
 									...(typeof body.text === "string" ? { text: body.text } : {}),
+								}),
+							);
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
+					if (url.pathname === "/shares/remote/boards/takeover") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.shareId !== "string" || !body.shareId) throw new HttpError(400, "shareId required");
+						const scope = body.scope === "local" || body.scope === "agent" ? body.scope : undefined;
+						res.setTimeout(0);
+						try {
+							return send(
+								200,
+								await this.remoteShares.takeOverAsHost(body.shareId, {
+									...(typeof body.board === "string" ? { board: body.board } : {}),
+									...(scope ? { scope } : {}),
+									...(typeof body.agent === "string" && body.agent.trim() ? { agent: body.agent.trim() } : {}),
 								}),
 							);
 						} catch (err) {

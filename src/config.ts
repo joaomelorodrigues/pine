@@ -80,7 +80,7 @@ export const SOURCE_TYPES = ["folder", "mqtt", "webhook", "ftp", "telegram", "ht
 export const EVERYDAY_TYPES = ["folder", "mqtt", "webhook", "ftp", "telegram", "http", "command"];
 
 /** Topics only the daemon itself publishes on: the publish_event tool and route definitions refuse them. */
-export const RESERVED_TOPICS = ["approval/#", "agent/#", "pine/#", "state/#", "timer/#", "board/#", "question/#", "access/#"];
+export const RESERVED_TOPICS = ["approval/#", "agent/#", "pine/#", "state/#", "timer/#", "board/#", "remote-board/#", "question/#", "access/#"];
 
 /**
  * What is wrong with an entry of an agent's `listen` list, if anything. The list is for events that are
@@ -92,7 +92,7 @@ export function listenProblem(topic: string): string | undefined {
 	if (!t || /\s/.test(t)) return `"${topic}" is not a topic: parts separated by /, without spaces, for example house/door`;
 	const first = t.split("/")[0];
 	if (first === "#" || first === "+") return `"${t}" would be every topic. Name what is meant, for example house/#`;
-	if (["approval", "agent", "pine", "state", "timer", "board", "question", "source", "out"].includes(first)) return `"${t}" is a topic of pine's own, which a list does not open. What an agent's own routes hear of those is fixed: its own events, schedules and sources, the state it may read, its boards, and pine's start`;
+	if (["approval", "agent", "pine", "state", "timer", "board", "remote-board", "question", "source", "out"].includes(first)) return `"${t}" is a topic of pine's own, which a list does not open. What an agent's own routes hear of those is fixed: its own events, schedules and sources, the state it may read, its boards, and pine's start`;
 	return undefined;
 }
 
@@ -165,6 +165,7 @@ export function ownListens(cfg: PineConfig, own: string, topic: string): "source
 	if (parts[0] === "timer") return parts.length === 2 && plain(parts[1]) && parts[1].endsWith(`@${own}`) ? "timer" : undefined;
 	if (topic === "pine/started") return "start";
 	if (parts[0] === "board") return parts.length === 3 && plain(parts[1]) ? "board" : undefined;
+	if (parts[0] === "remote-board") return parts.length === 4 && plain(parts[1]) && plain(parts[2]) ? "board" : undefined;
 	return !listenProblem(topic) && agent.listen.some((p) => patternWithin(topic, p)) ? "listed" : undefined;
 }
 
