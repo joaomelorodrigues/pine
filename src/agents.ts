@@ -26,6 +26,7 @@ import { AwakeClock, SleepLock } from "./awake.ts";
 import { loadedFor } from "./extensions.ts";
 import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionCanvasesDir, sessionDesignsDir, SHARED_FILES, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
+import { ToolLoopGuard } from "./loop-guard.ts";
 import { buildCompactionPrompt, buildConsolidationPrompt, collectCompactionFiles, extractInitialRequest, formatCompactionFiles, pinOriginalRequest, shouldConsolidateCompaction } from "./compaction.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs, supportsNativeVideo } from "./models.ts";
 import { createPatchExtensions } from "./patches/index.ts";
@@ -1054,6 +1055,8 @@ export interface RunContext {
 	/** Set when the daemon itself stopped this running task during shutdown (distinguished from an owner Stop). */
 	shutdown?: boolean;
 	timedOut?: boolean;
+	/** Set when ToolLoopGuard aborts a run stuck in a repeating tool-call loop. */
+	loopStopped?: string;
 	/** Set when an assistant turn ends with stopReason === "error" so background events stop steering into a failing run. */
 	errored?: boolean;
 	/** Number of background events steered into and read by this run (bounded so one run cannot hog a slot indefinitely). */
@@ -9053,7 +9056,7 @@ export class AgentManager {
 					const MAX_CONSEC_CONTINUATIONS = 3;
 					const MAX_TOTAL_CONTINUATIONS = 12;
 					let consecCont = 0;
-					for (let totalCont = 0; totalCont < MAX_TOTAL_CONTINUATIONS && consecCont < MAX_CONSEC_CONTINUATIONS && !ctx.cancelled && !ctx.timedOut && !ctx.interrupted && !streamStalled && !compacted; totalCont++) {
+					for (let totalCont = 0; totalCont < MAX_TOTAL_CONTINUATIONS && consecCont < MAX_CONSEC_CONTINUATIONS && !ctx.cancelled && !ctx.timedOut && !ctx.loopStopped && !ctx.interrupted && !streamStalled && !compacted; totalCont++) {
 						const lastMsg = live.session.messages.findLast((m: any) => m.role === "assistant");
 						const note = continuationPrompt(lastMsg);
 						if (!note) break;
@@ -9073,6 +9076,7 @@ export class AgentManager {
 			if (ctx.shutdown) (status = "failed"), (error = INTERRUPTED);
 			else if (ctx.cancelled) (status = "cancelled"), (error = "cancelled");
 			else if (ctx.timedOut) (status = "failed"), (error = timeoutError());
+			else if (ctx.loopStopped) (status = "failed"), (error = ctx.loopStopped);
 			else if (streamStalled) (status = "failed"), (error = streamStalled);
 			else if (compacted) text = compacted;
 			else if (!last) (status = "failed"), (error = "the model returned nothing");
@@ -13561,12 +13565,12 @@ export class AgentManager {
 		fs.rmSync(this.localFile(perm), { force: true });
 	}
 
-	/** Whether an unattended background event run should fail fast on approvals instead of blocking for the approval timeout. */
+	/** Whether an unattended run (background event or headless/unattended task) should fail fast on approvals instead of blocking for the approval timeout. */
 	unattendedApprovalBlocked(agent: AgentConfig, task: Task | undefined): boolean {
 		if (!task) return false;
 		const root = task.meta.root && task.meta.root !== task.id ? this.tasks.get(task.meta.root) : task;
 		const t = root ?? task;
-		if (!isBgEvent(t.kind, t.reply, t.meta.answers)) return false;
+		if (!t.meta.unattended && !isBgEvent(t.kind, t.reply, t.meta.answers)) return false;
 		return (agent.unattendedApproval ?? this.cfg.security.unattendedApproval) === "deny";
 	}
 
@@ -14482,6 +14486,13 @@ export class AgentManager {
 
 			// How many tool calls ago the conversation last sent its list of steps (stepsReminder).
 			let sinceSteps = 0;
+			const loopGuard = new ToolLoopGuard();
+			pi.on("agent_start", () => {
+				loopGuard.reset();
+			});
+			pi.on("agent_end", () => {
+				loopGuard.reset();
+			});
 			pi.on("tool_result", async (event: any) => {
 				const tool = String(event.toolName);
 				// A list of steps is sent at the start and then forgotten over the work: nothing in a run of
@@ -14497,6 +14508,8 @@ export class AgentManager {
 						remind = stepsReminder(list);
 					}
 				}
+				const loopNudge = loopGuard.afterResult(typeof event.toolCallId === "string" ? event.toolCallId : undefined, tool, event.input, Boolean(event.isError), event.content);
+				if (loopNudge) remind = remind ? `${loopNudge}\n${remind}` : loopNudge;
 				// What came of a page a program of the sandbox asked to open: the program may say it opened when it did not, or nothing at all.
 				const opened = live.opened?.splice(0) ?? [];
 				if (opened.length) remind = [...opened, ...(remind ? [remind] : [])].join("\n");
@@ -14547,6 +14560,15 @@ export class AgentManager {
 				const input = event.input ?? {};
 				const run = live.current;
 				if (!run) return { block: true, reason: "no task is running in this session" };
+				const loopHit = loopGuard.beforeCall(typeof event.toolCallId === "string" ? event.toolCallId : undefined, tool, input);
+				if (loopHit) {
+					if (loopHit.abort) {
+						run.loopStopped = loopHit.reason;
+						ctx?.abort?.();
+						void live.session?.abort?.().catch(() => {});
+					}
+					return { block: true, reason: loopHit.reason };
+				}
 				sourceFiles();
 				// The mode may have changed since the last call, and with it whether its own files are open.
 				roots.ownOpen = ownOpenNow();

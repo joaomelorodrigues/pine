@@ -52,12 +52,23 @@ export async function runHeadless(opts: HeadlessRunOptions): Promise<HeadlessRun
 	// never pollute an opened project directory; open `cwd` as the session's folder below instead.
 	const agentCfg = {
 		...origAgent,
-		...(opts.mode ? { mode: opts.mode } : {}),
+		// Match AgentManager.setMode: "plan" preserves the underlying level; any other mode sets both level and modeSet.
+		...(opts.mode
+			? opts.mode === "plan"
+				? { mode: opts.mode }
+				: { mode: opts.mode, level: opts.mode, modeSet: true }
+			: {}),
 		...(opts.model ? { model: opts.model } : {}),
 		...(opts.thinking ? { thinking: opts.thinking } : {}),
+		// Headless runs have no interactive UI (http: false), so any unapproved gate must fail fast instead of hanging.
+		unattendedApproval: "deny" as const,
 	};
 	const cfg: PineConfig = {
 		...base,
+		security: {
+			...base.security,
+			unattendedApproval: "deny",
+		},
 		defaults: {
 			...base.defaults,
 			introduce: false,
