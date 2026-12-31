@@ -1,0 +1,43 @@
+name: Stale pull requests
+
+on:
+  schedule:
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+    inputs:
+      debug-only:
+        description: "Dry-run without modifying any pull requests"
+        type: boolean
+        default: false
+
+permissions:
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: stale-prs
+  cancel-in-progress: false
+
+jobs:
+  stale:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          days-before-issue-stale: -1
+          days-before-issue-close: -1
+          days-before-pr-stale: 7
+          days-before-pr-close: 3
+          ignore-pr-updates: true
+          remove-pr-stale-when-updated: false
+          stale-pr-label: stale
+          exempt-pr-labels: in-review,pinned
+          operations-per-run: 100
+          debug-only: ${{ github.event_name == 'workflow_dispatch' && inputs.debug-only || false }}
+          stale-pr-message: >-
+            This pull request has been automatically marked as stale because it has been open for 7 days without being picked up for review.
+            It will be closed in 3 days unless a maintainer adds the `in-review` or `pinned` label.
+            To help keep review sustainable on a small team, please open an issue to align before working on larger changes.
+          close-pr-message: >-
+            Closing automatically due to review backlog.
+            Feel free to open an issue to discuss the change first, and we can reopen if we align on it.
