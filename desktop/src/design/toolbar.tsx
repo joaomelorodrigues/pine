@@ -25,7 +25,7 @@ import {
 	ZoomInIcon,
 	ZoomOutIcon,
 } from "lucide-react";
-import { memo, type ReactNode, type RefObject, useMemo, useState } from "react";
+import { memo, type RefObject, useMemo, useState } from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { matchesAllWords } from "../search.ts";
 import { Badge } from "@/components/ui/badge";
@@ -69,7 +69,6 @@ export interface DesignToolbarProps {
 	saving: boolean;
 	exporting?: string;
 	pinCount: number;
-	shareControl?: ReactNode;
 	zoomReadoutRef: RefObject<HTMLSpanElement | null>;
 	onPickerOpen: () => void;
 	onOpenWorkspace: (slug: string, scope: DesignScope, firstFile?: string) => void;
@@ -116,7 +115,6 @@ export const DesignToolbar = memo(function DesignToolbar({
 	saving,
 	exporting,
 	pinCount,
-	shareControl,
 	zoomReadoutRef,
 	onPickerOpen,
 	onOpenWorkspace,
@@ -549,7 +547,6 @@ export const DesignToolbar = memo(function DesignToolbar({
 						</DropdownMenu>
 					) : null}
 
-					{shareControl}
 					{activeFrame ? <HoverTooltip>
 						<TooltipTrigger
 							render={

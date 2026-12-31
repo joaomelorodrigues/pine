@@ -52,14 +52,11 @@ import {
 	isShareRole,
 	parseLiveShareLink,
 	type RoomAgentInfo,
-	sanitizeShareTarget,
 	SHARE_MEDIA_PREFIX,
 	type SharePresenceEvent,
 	type ShareRole,
 	shareRoleCanBoard,
 	shareRoleCanChat,
-	shareRoleCanInteract,
-	type ShareTarget,
 } from "./live-links.ts";
 import type {
 	CanvasDoc,
@@ -67,7 +64,6 @@ import type {
 	CanvasSessionState,
 	CanvasStateOp,
 	CanvasUpdateEvent,
-	SharedDesignPin,
 	SharedDesignSnapshot,
 	SurfaceCursor,
 } from "./canvas.ts";
@@ -111,8 +107,6 @@ const REMOTE_MEDIA_CACHE_MAX_BYTES = 60 * 1024 * 1024;
 export interface RemoteShareRecord {
 	id: string;
 	role: ShareRole;
-	/** Optional standalone surface target (undefined = full conversation share). */
-	target?: ShareTarget;
 	grantId: string;
 	service: string;
 	hostPeerId: string;
@@ -139,7 +133,6 @@ export interface RemoteShareRecord {
 export interface RemoteShareSummary {
 	id: string;
 	role: ShareRole;
-	target?: ShareTarget;
 	grantId: string;
 	hostPeerId: string;
 	hostName: string;
@@ -153,7 +146,7 @@ export interface RemoteShareSummary {
 	/** True when both host and local peer-trust verify THIS grant is a paired `trust: "owner"` peer. */
 	ownerPeer?: boolean;
 	/** Effective board access level for this remote share. */
-	boardAccess?: "owner" | "collaborator" | "viewer" | "none";
+	boardAccess?: "owner" | "collaborator" | "none";
 	/** `scope: "agent"` boards exposed in this room by the host. */
 	exposedBoards?: string[];
 	addedAt: number;
@@ -364,11 +357,9 @@ export class RemoteShareManager {
 					const broughtAgents = Array.isArray(s.broughtAgents)
 						? s.broughtAgents.filter((a): a is string => typeof a === "string" && a.length > 0)
 						: undefined;
-					const target = sanitizeShareTarget(s.target);
 					this.shares.set(s.id, {
 						...s,
 						role: s.role,
-						...(target ? { target } : { target: undefined }),
 						hostName: cleanDeviceName(s.hostName),
 						remoteSession: typeof s.remoteSession === "string" ? s.remoteSession : "",
 						title: typeof s.title === "string" && s.title ? s.title : s.remoteAgent,
@@ -416,7 +407,6 @@ export class RemoteShareManager {
 		return {
 			id: rec.id,
 			role: rec.role,
-			...(rec.target ? { target: rec.target } : {}),
 			grantId: rec.grantId,
 			hostPeerId: rec.hostPeerId,
 			hostName: rec.hostName,
@@ -510,11 +500,9 @@ export class RemoteShareManager {
 				if (prev && prev !== channel) prev.close();
 			}
 			const id = existing ? existing.id : idRef.id;
-			const target = sanitizeShareTarget(info?.target ?? snapshot.target);
 			const rec: RemoteShareRecord = {
 				id,
 				role,
-				...(target ? { target } : {}),
 				grantId,
 				service: parsed.service,
 				hostPeerId: parsed.peerId,
@@ -590,8 +578,6 @@ export class RemoteShareManager {
 			try {
 				const info = await channel.call<GuestShareInfo>("share.info");
 				if (isShareRole(info?.role)) rec.role = info.role;
-				const nextTarget = sanitizeShareTarget(info?.target);
-				if (nextTarget) rec.target = nextTarget;
 				if (typeof info?.ownerRoom === "boolean") rec.ownerRoom = info.ownerRoom;
 				if (typeof info?.ownerPeer === "boolean") rec.ownerPeer = info.ownerPeer;
 				rec.exposedBoards =
@@ -604,8 +590,6 @@ export class RemoteShareManager {
 			rec.lastSeenAt = this.now();
 			if (snapshot.title) rec.title = snapshot.title;
 			if (isShareRole(snapshot.role)) rec.role = snapshot.role;
-			const snapTarget = sanitizeShareTarget(snapshot.target);
-			if (snapTarget) rec.target = snapTarget;
 			this.save();
 		} catch {}
 		this.emitChanged(id);
@@ -678,35 +662,30 @@ export class RemoteShareManager {
 	/** Whether the remote room is verified owner-peer-only both by the host daemon and our local Ed25519 peer config. */
 	isOwnerPeerHost(shareId: string, agentId?: string): boolean {
 		const rec = this.shares.get(shareId);
-		if (!rec || rec.revoked || rec.target || !shareRoleCanChat(rec.role) || rec.ownerRoom !== true) return false;
+		if (!rec || rec.revoked || !shareRoleCanChat(rec.role) || rec.ownerRoom !== true) return false;
 		return Boolean(this.provider?.peerTrust?.(rec.hostPeerId, agentId)?.owner);
 	}
 
 	/** Whether this specific grant is verified as an owner-peer grant (per-grant board trust, survives collaborator presence). */
 	isOwnerPeerBoardHost(shareId: string, agentId?: string): boolean {
 		const rec = this.shares.get(shareId);
-		if (!rec || rec.revoked || rec.target || !shareRoleCanChat(rec.role)) return false;
+		if (!rec || rec.revoked || !shareRoleCanChat(rec.role)) return false;
 		if (rec.ownerPeer !== true && rec.ownerRoom !== true) return false;
 		return Boolean(this.provider?.peerTrust?.(rec.hostPeerId, agentId)?.owner);
 	}
 
-	/** Effective board access level for this remote share: owner peer, collaborator, viewer (standalone board), or none. */
-	boardAccessOf(shareId: string, agentId?: string): "owner" | "collaborator" | "viewer" | "none" {
+	/** Effective board access level for this remote share: owner peer, collaborator, or none. */
+	boardAccessOf(shareId: string, agentId?: string): "owner" | "collaborator" | "none" {
 		const rec = this.shares.get(shareId);
 		if (!rec || rec.revoked) return "none";
-		if (rec.target) {
-			if (rec.target.kind !== "board") return "none";
-			return rec.role === "collaborator" ? "collaborator" : "viewer";
-		}
 		if (this.isOwnerPeerBoardHost(shareId, agentId)) return "owner";
 		if (shareRoleCanBoard(rec.role)) return "collaborator";
 		return "none";
 	}
 
-	/** Whether this remote share permits distributed board writes (owner peer OR collaborator). */
+	/** Whether this remote share permits distributed board access (owner peer OR collaborator). */
 	canCollaborateBoard(shareId: string, agentId?: string): boolean {
-		const access = this.boardAccessOf(shareId, agentId);
-		return access === "owner" || access === "collaborator";
+		return this.boardAccessOf(shareId, agentId) !== "none";
 	}
 
 	/** Whether this remote owner-peer room allows automatic workspace file transfers (`trust: "owner"` + `peer.files: true`). */
@@ -1374,7 +1353,7 @@ export class RemoteShareManager {
 	async canvasPatch(id: string, canvasId: string, ops: CanvasStateOp[]): Promise<{ id: string; rev: number; state: Record<string, unknown> }> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
-		if (!shareRoleCanInteract(rec.role)) throw new PeerError("forbidden", "this live reference is read-only");
+		if (!shareRoleCanChat(rec.role)) throw new PeerError("forbidden", "this live reference is read-only");
 		const channel = await this.ensureChannel(rec);
 		return channel.call<{ id: string; rev: number; state: Record<string, unknown> }>("share.canvas_patch", {
 			id: canvasId,
@@ -1385,7 +1364,7 @@ export class RemoteShareManager {
 
 	async canvasErrors(id: string, canvasId: string, version: number, errors: Array<{ kind: "console" | "uncaught" | "blocked"; text: string }>): Promise<void> {
 		const rec = this.shares.get(id);
-		if (!rec || !shareRoleCanInteract(rec.role) || rec.revoked) return;
+		if (!rec || !shareRoleCanChat(rec.role) || rec.revoked) return;
 		const ch = this.live.get(id);
 		if (!ch || ch.isClosed) return;
 		await ch.call("share.canvas_errors", { id: canvasId, version, errors, name: this.guestDisplayName }).catch(() => {});
@@ -1404,20 +1383,6 @@ export class RemoteShareManager {
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
 		const channel = await this.ensureChannel(rec);
 		return channel.call<{ snapshot: SharedDesignSnapshot | null; cursors: SurfaceCursor[] }>("share.design_get", {});
-	}
-
-	async designPin(id: string, opts: { file: string; x: number; y: number; note: string }): Promise<{ pin: SharedDesignPin }> {
-		const rec = this.shares.get(id);
-		if (!rec) throw new PeerError("bad_request", "live reference not found");
-		if (!shareRoleCanInteract(rec.role)) throw new PeerError("forbidden", "this shared design is read-only");
-		const channel = await this.ensureChannel(rec);
-		return channel.call<{ pin: SharedDesignPin }>("share.design_pin", {
-			file: opts.file,
-			x: opts.x,
-			y: opts.y,
-			note: opts.note,
-			name: this.guestDisplayName,
-		});
 	}
 
 	/** Send ephemeral typing status to a connected `"chat"` remote share. */
@@ -2279,8 +2244,8 @@ export class RemoteShareManager {
 
 	private async requireBoardChannel(shareId: string, agentId?: string): Promise<{ rec: RemoteShareRecord; channel: PeerChannel }> {
 		const rec = this.shares.get(shareId);
-		if (!rec || rec.revoked || !this.canCollaborateBoard(shareId, agentId)) {
-			throw new PeerError("forbidden", "this shared board is read-only or unavailable");
+		if (!rec || rec.revoked || this.boardAccessOf(shareId, agentId) === "none") {
+			throw new PeerError("forbidden", "shared room is not available for distributed boards");
 		}
 		const channel = await this.ensureChannel(rec);
 		return { rec, channel };
