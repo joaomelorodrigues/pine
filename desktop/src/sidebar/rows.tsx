@@ -88,7 +88,8 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 	}
 	if (picked === "pin") await s.pin({ agent, session: c.session }, !c.pinned);
 	if (picked === "rename") {
-		const to = await s.pick({ title: `Rename ${s.titleOf(agent, c.session)}`, items: [], free: true, placeholder: "New name" });
+		const name = s.titleOf(agent, c.session);
+		const to = await s.pick({ title: `Rename ${name}`, items: [], free: true, placeholder: "New name", initial: name, selected: name.length });
 		if (to?.trim()) await s.rename(agent, c.session, to.trim());
 	}
 	if (picked === "archive") await s.archiveMany([{ agent, session: c.session }], !s.isArchived(agent, c.session));
