@@ -595,6 +595,11 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "ter
 	 */
 	openApp?: () => Promise<void>;
 	/**
+	 * Android-only: open the local offline review workspace when the Play review link is submitted in
+	 * the existing pairing link field. Absent on desktop, web, and iOS.
+	 */
+	tryDemo?: (text: string) => boolean;
+	/**
 	 * The first `AppState` when the bridge read it before the page mounted (the web client's
 	 * `page-install.ts` and the mobile app's `install.ts`, which read `state()` up front): hydrated
 	 * synchronously on frame 1 so the page never flashes an unpaired skeleton, and consumed once by

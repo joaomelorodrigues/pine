@@ -2802,6 +2802,7 @@ export class Store extends Model {
 	askToPair(text: string): string | undefined {
 		if (!this.canPasteLink) return undefined;
 		const trimmed = text.trim();
+		if (bridge.tryDemo?.(trimmed) === true) return undefined;
 		if (/^pine:\/\/peer#/i.test(trimmed) || /#peer=/i.test(trimmed)) {
 			return "That's a computer-to-computer invite link. For a phone or browser, open Pine on your computer and choose Pine > Add a device.";
 		}
