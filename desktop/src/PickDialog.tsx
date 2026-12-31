@@ -2,8 +2,9 @@ import { useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "cn";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useNamedLine } from "./lists.tsx";
 import type { Picker } from "./model.ts";
 import { narrow } from "./text.ts";
@@ -19,8 +20,14 @@ export function PickDialog({ p }: { p: Picker }) {
 	const shown = useMemo(() => (p.free ? p.items : narrow(query, p.items)), [query, p]);
 	// In a removal picker both the action and its consequences have to be readable in full.
 	const removal = p.items.some((i) => i.tone === "bad");
+	// A name of the owner's own, with no list under it: Save and Cancel, so a phone does not need Enter.
+	const named = Boolean(p.free && !p.loading && p.items.length === 0);
 	const line = useNamedLine(query, p.current, !p.loading);
-	const description = p.free ? "Type a name and press Enter." : "Type to narrow the list, or choose with the arrows and Enter.";
+	const description = named ? "Type a name, then Save." : p.free ? "Type a name and press Enter." : "Type to narrow the list, or choose with the arrows and Enter.";
+	const save = () => {
+		const name = query.trim();
+		if (name) p.done(name);
+	};
 	const list = (
 		<Command
 			{...line}
@@ -90,8 +97,16 @@ export function PickDialog({ p }: { p: Picker }) {
 				<DialogTitle>{p.title}</DialogTitle>
 				<DialogDescription>{description}</DialogDescription>
 			</DialogHeader>
-			<DialogContent ref={popup} initialFocus={initialFocus} showCloseButton={false} className="command-dialog-fit translate-y-0 grid-cols-1 overflow-hidden p-0 sm:max-w-xl">
+			<DialogContent ref={popup} initialFocus={initialFocus} showCloseButton={false} className={cn("translate-y-0 grid-cols-1 overflow-hidden p-0 sm:max-w-xl", named ? "gap-0" : "command-dialog-fit")}>
 				{list}
+				{named ? (
+					<DialogFooter className="mx-0 mb-0">
+						<DialogClose render={<Button variant="ghost" />}>Cancel</DialogClose>
+						<Button disabled={!query.trim()} onClick={save}>
+							Save
+						</Button>
+					</DialogFooter>
+				) : null}
 			</DialogContent>
 		</Dialog>
 	);
