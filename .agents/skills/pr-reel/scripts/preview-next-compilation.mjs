@@ -217,6 +217,99 @@ export function resolveCompilationTarget({
 	};
 }
 
+/**
+ * Checks whether `ancestorRef` is an ancestor of (or identical to) `descendantRef`.
+ * @param {string} repoDir
+ * @param {string} ancestorRef
+ * @param {string} descendantRef
+ */
+export function isCommitAncestor(repoDir, ancestorRef, descendantRef) {
+	if (!ancestorRef || !descendantRef) return false;
+	try {
+		execFileSync("git", ["merge-base", "--is-ancestor", ancestorRef, descendantRef], {
+			cwd: repoDir,
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Resolves anti-starvation priority for the oldest queued stable release in
+ * `socialState.pendingReleases` so pending-release max upgrades and publication
+ * always run ahead of post-release `origin/next` PRs.
+ *
+ * Returns `action`:
+ * - `"none"`: no tagged release is waiting in `pendingReleases`
+ * - `"drain-release-prs"`: `state.lastSha` has not reached the oldest pending tag yet
+ * - `"upgrade-max"`: `state.lastSha` covers the oldest pending tag and `preview` reels remain
+ * - `"publish-release"`: `state.lastSha` covers the oldest pending tag and all done reels are `max`
+ *
+ * @param {{
+ *   repoDir: string;
+ *   tags?: string[];
+ *   socialState?: { pendingReleases?: string[] } | null;
+ *   state?: any;
+ *   perfDb?: any;
+ * }} opts
+ */
+export function resolvePendingReleasePriority({
+	repoDir,
+	tags = [],
+	socialState = null,
+	state = {},
+	perfDb = null,
+}) {
+	const pendingTargets = resolvePendingReleaseTargets(tags, socialState);
+	if (pendingTargets.length === 0) {
+		return {
+			action: /** @type {const} */ ("none"),
+			tag: null,
+			lastShaCoversTag: false,
+			pendingMaxUpgradePrs: [],
+			nextPr: null,
+		};
+	}
+
+	const oldest = pendingTargets[0];
+	const lastSha = String(state?.lastSha || "").trim() || null;
+	const lastShaCoversTag = Boolean(lastSha && isCommitAncestor(repoDir, oldest.tag, lastSha));
+	const { commits } = listUnreleasedPrCommits(repoDir, oldest.prevStableTag, oldest.tag);
+	const collected = collectUnreleasedReels({ state, commits, perfDb });
+	// Chronological PR order (oldest merged PR first) matching board queue order.
+	const chronologicalPending = [...collected.pendingMaxUpgradePrs].reverse();
+
+	if (!lastShaCoversTag) {
+		return {
+			action: /** @type {const} */ ("drain-release-prs"),
+			tag: oldest.tag,
+			lastShaCoversTag: false,
+			pendingMaxUpgradePrs: chronologicalPending,
+			nextPr: null,
+		};
+	}
+
+	if (chronologicalPending.length > 0) {
+		return {
+			action: /** @type {const} */ ("upgrade-max"),
+			tag: oldest.tag,
+			lastShaCoversTag: true,
+			pendingMaxUpgradePrs: chronologicalPending,
+			nextPr: chronologicalPending[0],
+		};
+	}
+
+	return {
+		action: /** @type {const} */ ("publish-release"),
+		tag: oldest.tag,
+		lastShaCoversTag: true,
+		pendingMaxUpgradePrs: [],
+		nextPr: null,
+	};
+}
+
 const PRESERVE_UPPER_PREFIX_RE = /^(?:iOS|iPadOS|macOS|Android|Linux|Windows|TUI|MCP|API|CLI|SSH|PR|UI|UX|AI|TTS|PDF|PNG|GIF|MP4|JSON|HTTP|URL|USB|NFC|BLE|GPS|SMS|OTP|2FA|3D|4K|W3C|DTCG|OAuth|GitHub|Pine|YouTube|LinkedIn)\b/;
 
 /**
@@ -1237,6 +1330,13 @@ async function main() {
 		});
 		const { tag, targetKind, latestStableTag, refSha, collected, pendingReleaseTags } = target;
 		const status = evaluatePreviewCompilationStatus(meta, { tag, collected, brandDir });
+		const pendingReleasePriority = resolvePendingReleasePriority({
+			repoDir,
+			tags,
+			socialState,
+			state,
+			perfDb,
+		});
 		const pending = collected.clips
 			.filter((c) => c.quality === "preview")
 			.map((c) => ({
@@ -1252,6 +1352,7 @@ async function main() {
 					tag,
 					targetKind,
 					pendingReleaseTags,
+					pendingReleasePriority,
 					latestStableTag,
 					refSha,
 					clipsCount: collected.clips.length,
