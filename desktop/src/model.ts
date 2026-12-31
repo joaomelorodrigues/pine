@@ -25,7 +25,7 @@ import {
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatLateScheduleNotification, formatQuestionNotification, lateSchedule } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, cleanFavorites, cleanSessionDetails, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeTabName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
-import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, isRestartContinue, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
+import { addPrinted, aggregateSpeed, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, isRestartContinue, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { matchesAllWords, snippetAround } from "./search.ts";
 import { runnable } from "./runnable.ts";
 import { attachedFiles } from "../../src/attached.ts";
@@ -228,7 +228,7 @@ export type Item = Base &
 		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer; /** Owner message sent only to guests in a shared room without waking the local agent. */ roomOnly?: boolean }
 		| { t: "guest"; task: number; text: string; name: string; grantId?: string; at?: number; images?: Array<{ name: string; url: string }> }
 		| { t: "join"; task: number; participant: ChatParticipantMeta; at?: number }
-		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** Participant metadata when an invited local or remote agent answered in this thread. */ responder?: ChatParticipantMeta; /** Tool-returned images forwarded from an invited local agent turn. */ images?: Array<{ name: string; url: string }>; /** File artifacts published or delivered during this turn. */ artifacts?: ConversationArtifactMeta[]; /** Design artboards/zones/exports touched by this turn. */ designTouches?: DesignTouch[]; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
+		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** Participant metadata when an invited local or remote agent answered in this thread. */ responder?: ChatParticipantMeta; /** Tool-returned images forwarded from an invited local agent turn. */ images?: Array<{ name: string; url: string }>; /** File artifacts published or delivered during this turn. */ artifacts?: ConversationArtifactMeta[]; /** Design artboards/zones/exports touched by this turn. */ designTouches?: DesignTouch[]; /** Turn duration, token usage, and timing once settled. */ stats?: Stats; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; openGroups?: Record<string, boolean>; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
 		| { t: "compact"; task: number; status: "running" | "done" | "failed" | "cancelled"; text: string; summary?: string; tokensBefore?: number; tokensAfter?: number; /** True when a summary can be expanded (inline or fetched lazily via `/tasks/:id/transcript` for older compactions). */ hasSummary?: boolean; /** Set when a lazy fetch found no stored summary on disk. */ missing?: boolean; error?: string }
@@ -619,7 +619,7 @@ export class Tab extends Model {
 	tools = new Map<string, Extract<Part, { p: "tool" }>>();
 	thoughts = new Map<number, Extract<Part, { p: "thought" }>>();
 	lastThought?: { task: number; part: Extract<Part, { p: "thought" }> };
-	children = new Map<number, { agent: string; kind: string; label: string; running: boolean; part?: Extract<Part, { p: "child" }>; calls: Set<string> }>();
+	children = new Map<number, { agent: string; kind: string; label: string; running: boolean; parent?: number; speed?: Speed; part?: Extract<Part, { p: "child" }>; calls: Set<string> }>();
 	approvals = new Map<string, Of<"approval">>();
 	steps?: Of<"steps">;
 	/** The turn whose questions' card the owner folded away (the chevron in the card's corner, `FoldButton`). The page's alone, not kept. */
@@ -649,6 +649,14 @@ export class Tab extends Model {
 	quota?: Quota;
 	cacheShare?: number;
 	speed?: Speed;
+	/** Live throughput for the status line: sums active leaf sub-tasks while running, otherwise this tab's own speed. */
+	get liveSpeed(): Speed | undefined {
+		if (!this.children.size) return this.speed;
+		return aggregateSpeed(
+			this.busy ? this.speed : undefined,
+			[...this.children.entries()].map(([task, c]) => ({ task, parent: c.parent, running: c.running, speed: c.speed })),
+		);
+	}
 	lastAnswer?: string;
 	/** Pre-drafted follow-up reply suggested for the latest completed turn (shown as ghost text in the composer). */
 	suggestedReply?: string;
@@ -9747,7 +9755,7 @@ export class Store extends Model {
 			}
 			if (t.result && !silent(t.result)) tab.lastAnswer = t.result;
 			const answerText = silent(t.result) ? "" : t.result || (toolImages.length || artifacts.length ? "" : "(no answer)");
-			tab.add({ t: "answer", task: t.id, agent: t.meta?.responder?.name ?? t.agent, text: answerText, live: false, ...(t.meta?.responder ? { responder: t.meta.responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(artifacts.length ? { artifacts } : {}), ...(t.meta?.designTouches?.length ? { designTouches: t.meta.designTouches } : {}), at: t.finished ?? t.created });
+			tab.add({ t: "answer", task: t.id, agent: t.meta?.responder?.name ?? t.agent, text: answerText, live: false, ...(t.meta?.responder ? { responder: t.meta.responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(artifacts.length ? { artifacts } : {}), ...(t.meta?.designTouches?.length ? { designTouches: t.meta.designTouches } : {}), ...(t.meta?.stats ? { stats: t.meta.stats } : {}), at: t.finished ?? t.created });
 			for (const update of instructionUpdates) tab.add({ t: "memory", task: t.id, agent: t.agent, update });
 		} else {
 			tab.suggestedReply = undefined;
@@ -9967,10 +9975,12 @@ export class Store extends Model {
 					tab.said = { task: id, item: lastAnswer };
 					tab.streamed.add(id);
 				}
+			} else if (lastAnswer && task.meta.stats) {
+				lastAnswer.stats = task.meta.stats;
 			}
 		} else {
 			tab.add({ t: "user", text: task.prompt, from: "task" });
-			if (task.result && !silent(task.result)) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false, at: task.finished ?? task.created });
+			if (task.result && !silent(task.result)) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false, ...(task.meta.stats ? { stats: task.meta.stats } : {}), at: task.finished ?? task.created });
 		}
 		if (live) {
 			tab.running.add(id);
@@ -16258,7 +16268,16 @@ export class Store extends Model {
 	/** One live event of a task in a tab. `depth` is counted from what the tab shows: 0 is its own task. */
 	private live(tab: Tab, kind: string, p: any, depth: number, opts?: { replay?: boolean; ts?: number }): void {
 		// Child prose is visible only in its own tab. Don't invalidate the parent on every token.
-		if (depth > 0 && (kind === "delta" || kind === "thinking" || kind === "message" || kind === "todos")) return;
+		if (depth > 0 && (kind === "delta" || kind === "thinking" || kind === "todos")) return;
+		if (depth > 0 && kind === "message") {
+			const child = tab.children.get(p.task);
+			if (child && p.speed && (p.speed.read || p.speed.write)) {
+				child.speed = p.speed;
+				this.dirty.add(tab);
+				this.dirty.add(this);
+			}
+			return;
+		}
 		const replay = opts?.replay === true;
 		const at = opts?.ts ?? Date.now();
 		// Fast path: steady-state streaming text deltas only touch `tab.streamModel` (frame-coalesced) so only the single active row re-renders.
@@ -16321,7 +16340,7 @@ export class Store extends Model {
 					tools: 0,
 					failed: 0,
 				};
-				tab.children.set(p.task, { agent: p.agent, kind: p.kind, label: short(oneLine(String(p.label ?? p.prompt ?? "")), 60), running: true, part, calls: new Set() });
+				tab.children.set(p.task, { agent: p.agent, kind: p.kind, label: short(oneLine(String(p.label ?? p.prompt ?? "")), 60), running: true, parent: typeof p.parent === "number" ? p.parent : undefined, part, calls: new Set() });
 				if (tab.steps) tab.steps.v++;
 				this.did(tab, part, at);
 				break;
@@ -16522,7 +16541,9 @@ export class Store extends Model {
 					const child = tab.children.get(p.task);
 					if (child) {
 						child.running = false;
+						child.speed = undefined;
 						child.calls.clear();
+						this.dirty.add(this);
 						// AgentView shows the last eight. Older completed rows already live in the transcript.
 						let older = tab.children.size - 8;
 						for (const [id, entry] of tab.children) {
@@ -16624,18 +16645,19 @@ export class Store extends Model {
 						if (touches?.length) targetAnswer.designTouches = touches;
 						if (toolImages.length) targetAnswer.images = toolImages;
 						if (artifacts.length) targetAnswer.artifacts = artifacts;
+						if (p.stats) targetAnswer.stats = p.stats;
 						if (responder) {
 							targetAnswer.responder = responder;
 							targetAnswer.agent = responder.name;
 						}
-						if (touches?.length || responder || toolImages.length || artifacts.length) {
+						if (touches?.length || responder || toolImages.length || artifacts.length || p.stats) {
 							targetAnswer.v++;
 							this.dirty.add(tab);
 						}
 					}
 					const hasText = Boolean(p.text && !silent(p.text));
 					if (!targetAnswer && !tab.streamed.has(p.task) && (hasText || toolImages.length > 0 || artifacts.length > 0)) {
-						tab.add({ t: "answer", task: p.task, agent: responder?.name ?? p.agent ?? tab.agent, text: hasText ? p.text : "", live: false, ...(responder ? { responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(artifacts.length ? { artifacts } : {}), ...(touches?.length ? { designTouches: touches } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
+						tab.add({ t: "answer", task: p.task, agent: responder?.name ?? p.agent ?? tab.agent, text: hasText ? p.text : "", live: false, ...(responder ? { responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(artifacts.length ? { artifacts } : {}), ...(touches?.length ? { designTouches: touches } : {}), ...(p.stats ? { stats: p.stats } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
 						if (!replay && depth === 0 && hasText) this.readAloudHooks?.onDelta(tab, p.task, p.text);
 					}
 					const settledUpdates =

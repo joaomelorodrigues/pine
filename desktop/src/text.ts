@@ -188,10 +188,43 @@ export function speedOf(t: Stats["timing"]): Speed {
 	return { ...(t.readMs ? { read: (t.readTokens * 1000) / t.readMs } : {}), ...(t.writeMs ? { write: (t.writeTokens * 1000) / t.writeMs } : {}) };
 }
 
+/**
+ * Combined live throughput across currently running leaf sub-tasks, falling back to `own` when no
+ * running sub-task has reported a call yet (or when none are running). Intermediate parents waiting
+ * on their own running children are excluded so nested trees are not double-counted.
+ */
+export function aggregateSpeed(
+	own: Speed | undefined,
+	children: Iterable<{ task?: number; parent?: number; running: boolean; speed?: Speed }>,
+): Speed | undefined {
+	const running: Array<{ task?: number; parent?: number; speed?: Speed }> = [];
+	for (const c of children) if (c.running) running.push(c);
+	if (!running.length) return own;
+	const waiting = new Set<number>();
+	for (const c of running) if (c.parent !== undefined) waiting.add(c.parent);
+	let read = 0;
+	let write = 0;
+	for (const c of running) {
+		if (c.task !== undefined && waiting.has(c.task)) continue;
+		if (c.speed?.read && c.speed.read > 0) read += c.speed.read;
+		if (c.speed?.write && c.speed.write > 0) write += c.speed.write;
+	}
+	if (read || write) return { ...(read ? { read } : {}), ...(write ? { write } : {}) };
+	return own;
+}
+
 const rate = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : n >= 20 ? String(Math.round(n)) : n.toFixed(1));
 
 /** "↑ 1.4k t/s ↓ 42 t/s": up is what the model read, down what it wrote. Empty when neither is known. */
 export const speedText = (s: Speed | undefined) => (s ? [s.read ? `↑ ${rate(s.read)} t/s` : "", s.write ? `↓ ${rate(s.write)} t/s` : ""].filter(Boolean).join(" ") : "");
+
+/** Compact time spent, token counts, and speed for a settled assistant answer footer. */
+export function answerStatsText(stats: Stats | undefined): string {
+	if (!stats) return "";
+	const totalIn = stats.input + (stats.cached ?? 0);
+	const tokens = [totalIn > 0 ? `${count(totalIn)}↑` : "", stats.output > 0 ? `${count(stats.output)}↓` : ""].filter(Boolean).join(" ");
+	return [stats.ms > 0 ? took(stats.ms) : "", tokens, speedText(speedOf(stats.timing))].filter(Boolean).join(" · ");
+}
 
 /** Short money text for a reported model or ACP session cost: "$0.042", "$1.25", "€0.12", "JPY 12". */
 export function formatCost(amount: number, currency = "USD"): string {

@@ -4047,7 +4047,7 @@ export class AgentManager {
 		if (task.parent !== undefined && task.parent !== task.id && task.parent !== root && this.liveTurns.has(task.parent)) buckets.add(task.parent);
 		for (const bucketId of buckets) {
 			const own = bucketId === task.id;
-			if (!own && (kind === "delta" || kind === "thinking" || kind === "message")) continue;
+			if (!own && (kind === "delta" || kind === "thinking")) continue;
 			this.appendLive(bucketId, event);
 		}
 	}
@@ -4057,6 +4057,16 @@ export class AgentManager {
 		if (!buf) return;
 		const p = event.payload && typeof event.payload === "object" ? (event.payload as Record<string, unknown>) : undefined;
 		const kind = event.topic.split("/")[2];
+		// Keep only the latest message event per child task in a parent's replay buffer so a freshly
+		// opened parent tab recovers live sub-task speeds without crowding out tool events.
+		if (kind === "message" && p && typeof p.task === "number" && p.task !== bucketId) {
+			const copy: PineEvent = { ...event, payload: { ...p } };
+			const idx = buf.findLastIndex((e) => e.topic.split("/")[2] === "message" && (e.payload as Record<string, unknown> | undefined)?.task === p.task);
+			if (idx >= 0) buf.splice(idx, 1);
+			buf.push(copy);
+			if (buf.length > 500) buf.shift();
+			return;
+		}
 		const prev = buf.at(-1);
 		const prevP = prev?.payload && typeof prev.payload === "object" ? (prev.payload as Record<string, unknown>) : undefined;
 		const coalescable = p && ((kind === "delta" && typeof p.text === "string") || (kind === "thinking" && typeof p.text === "string" && p.phase === undefined));
