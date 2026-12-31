@@ -53,6 +53,7 @@ export type GuestShareBridgeDeps = {
 	version: string;
 	open?(url: string): void;
 	save?(name: string, text: string): void;
+	saveBytes?(name: string, bytes: Uint8Array<ArrayBuffer>, type: string): void;
 	hidden?: () => boolean;
 	wait?(ms: number): Promise<void>;
 };
@@ -549,6 +550,14 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 						emit("guestShare", { kind: "design", snapshot: d.snapshot ?? null } satisfies GuestShareUpdate);
 						return;
 					}
+					if (method === "share.board" && params && typeof params === "object") {
+						const b = params as { what: string; boardId: number; boardName: string; boardScope?: "local" | "agent"; itemId?: number; boards?: GuestShareSnapshot["boards"] };
+						if (snapshot && Array.isArray(b.boards)) {
+							snapshot = { ...snapshot, boards: b.boards };
+						}
+						emit("guestShare", { kind: "board", board: b } satisfies GuestShareUpdate);
+						return;
+					}
 					if (method === "share.event" && snapshot && params && typeof params === "object") {
 						const ev = params as GuestShareStreamEvent;
 						snapshot = applyGuestShareEvent(snapshot, ev);
@@ -556,23 +565,34 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 						return;
 					}
 					if (method === "share.meta" && snapshot && params && typeof params === "object") {
-						const p = params as { title?: unknown; agent?: unknown; session?: unknown; agents?: unknown };
+						const p = params as { title?: unknown; agent?: unknown; session?: unknown; role?: unknown; target?: unknown; agents?: unknown; boards?: unknown };
 						const title = typeof p.title === "string" ? p.title : undefined;
 						const agent = typeof p.agent === "string" ? p.agent : undefined;
 						const session = typeof p.session === "string" ? p.session : undefined;
+						const role =
+							p.role === "viewer" || p.role === "interact" || p.role === "chat" || p.role === "collaborator"
+								? p.role
+								: undefined;
 						const agents = Array.isArray(p.agents) ? (p.agents as GuestShareSnapshot["agents"]) : undefined;
+						const boards = Array.isArray(p.boards)
+							? (p.boards as GuestShareSnapshot["boards"])
+							: p.boards === null
+								? null
+								: undefined;
 						snapshot = {
 							...snapshot,
 							...(title !== undefined ? { title } : {}),
 							...(agent !== undefined ? { agent: { id: agent } } : {}),
 							...(session !== undefined ? { session } : {}),
+							...(role !== undefined ? { role } : {}),
 							...(agents !== undefined ? { agents } : {}),
+							...(boards !== undefined ? { boards: boards ?? undefined } : {}),
 						};
 						if (activeGrant && title) {
 							activeGrant = { ...activeGrant, title };
 							void deps.store.set(grantStoreKey(activeGrant.shareId), activeGrant).catch(() => {});
 						}
-						emit("guestShare", { kind: "meta", title, agent, session, agents } satisfies GuestShareUpdate);
+						emit("guestShare", { kind: "meta", title, agent, session, role, agents, boards } satisfies GuestShareUpdate);
 					}
 				});
 
@@ -743,7 +763,7 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			if (!channel || channel.isClosed || state.status !== "live" || !snapshot) {
 				throw new Error("Shared conversation is offline.");
 			}
-			if (snapshot.role !== "chat") {
+			if (snapshot.role !== "chat" && snapshot.role !== "collaborator") {
 				throw new Error("This shared conversation is read-only.");
 			}
 			if (!dataBase64) throw new Error("Media payload is required.");
@@ -753,7 +773,7 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			if (!channel || channel.isClosed || state.status !== "live" || !snapshot) {
 				throw new Error("Shared conversation is offline.");
 			}
-			if (snapshot.role !== "chat") {
+			if (snapshot.role !== "chat" && snapshot.role !== "collaborator") {
 				throw new Error("This shared conversation is read-only.");
 			}
 			const trimmed = text.trim();
@@ -775,7 +795,7 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			if (!channel || channel.isClosed || state.status !== "live" || !snapshot) {
 				throw new Error("Shared conversation is offline.");
 			}
-			if (snapshot.role !== "chat") {
+			if (snapshot.role !== "chat" && snapshot.role !== "collaborator") {
 				throw new Error("This shared conversation is read-only.");
 			}
 			const cleanAgent = agent.trim();
@@ -791,49 +811,124 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			});
 		},
 		async guestShareTyping(active: boolean, name?: string): Promise<void> {
-			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") return;
+			if (!channel || channel.isClosed || state.status !== "live" || (snapshot?.role !== "chat" && snapshot?.role !== "collaborator")) return;
 			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
 			await channel.call("share.typing", { active: Boolean(active), ...(cleanName ? { name: cleanName } : {}) }).catch(() => {});
 		},
 		async guestShareSeen(taskId: number, name?: string): Promise<void> {
-			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") return;
+			if (!channel || channel.isClosed || state.status !== "live" || (snapshot?.role !== "chat" && snapshot?.role !== "collaborator")) return;
 			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
 			await channel.call("share.seen", { taskId: Math.floor(taskId), ...(cleanName ? { name: cleanName } : {}) }).catch(() => {});
 		},
 		async guestShareCanvasList(): Promise<{ state: any; cursors: any[] }> {
-			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared conversation is offline.");
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared surface is offline.");
 			return channel.call("share.canvas_list", {});
 		},
 		async guestShareCanvasGet(id: string): Promise<{ doc: any; cursors: any[] }> {
-			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared conversation is offline.");
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared surface is offline.");
 			return channel.call("share.canvas_get", { id });
 		},
 		async guestShareCanvasAsset(id: string, file: string): Promise<{ path: string; mime: string; hash: string; data: string }> {
-			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared conversation is offline.");
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared surface is offline.");
 			const res = await channel.call<{ path: string; mime: string; hash: string; dataBase64: string }>("share.canvas_asset", { id, file });
 			return { path: res.path, mime: res.mime, hash: res.hash, data: res.dataBase64 };
 		},
 		async guestShareCanvasPatch(id: string, ops: unknown[], name?: string): Promise<{ id: string; rev: number; state: Record<string, unknown> }> {
-			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") throw new Error("This shared conversation is read-only.");
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared surface is offline.");
+			if (snapshot?.role !== "interact" && snapshot?.role !== "chat" && snapshot?.role !== "collaborator") {
+				throw new Error("This shared canvas is read-only.");
+			}
 			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
 			return channel.call("share.canvas_patch", { id, ops, ...(cleanName ? { name: cleanName } : {}) });
 		},
 		async guestShareCanvasWrite(payload: Record<string, unknown>): Promise<{ doc: any }> {
-			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") throw new Error("This shared conversation is read-only.");
+			if (!channel || channel.isClosed || state.status !== "live" || (snapshot?.role !== "chat" && snapshot?.role !== "collaborator")) {
+				throw new Error("This shared conversation is read-only.");
+			}
 			return channel.call("share.canvas_write", payload);
 		},
 		async guestShareCanvasSend(payload: Record<string, unknown>): Promise<{ ok: boolean; taskId: number; ts: number }> {
-			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") throw new Error("This shared conversation is read-only.");
+			if (!channel || channel.isClosed || state.status !== "live" || (snapshot?.role !== "chat" && snapshot?.role !== "collaborator")) {
+				throw new Error("This shared conversation is read-only.");
+			}
 			return channel.call("share.canvas_send", payload);
 		},
 		async guestShareCanvasErrors(id: string, version: number, errors: unknown[], name?: string): Promise<void> {
-			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") return;
+			if (!channel || channel.isClosed || state.status !== "live") return;
+			if (snapshot?.role !== "interact" && snapshot?.role !== "chat" && snapshot?.role !== "collaborator") return;
 			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
 			await channel.call("share.canvas_errors", { id, version, errors, ...(cleanName ? { name: cleanName } : {}) }).catch(() => {});
 		},
 		async guestShareDesignGet(): Promise<{ snapshot: any; cursors: any[] }> {
-			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared conversation is offline.");
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared surface is offline.");
 			return channel.call("share.design_get", {});
+		},
+		async guestShareDesignPin(payload: { file: string; x: number; y: number; note: string; name?: string }): Promise<{ pin: any }> {
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared design is offline.");
+			if (snapshot?.role !== "interact" && snapshot?.role !== "chat" && snapshot?.role !== "collaborator") {
+				throw new Error("This shared design is read-only.");
+			}
+			return channel.call("share.design_pin", payload);
+		},
+		async guestShareBoardRead(opts?: { board?: string; scope?: "local" | "agent" }): Promise<any> {
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared board is offline.");
+			return channel.call("share.board_read", opts ?? {});
+		},
+		async guestShareBoardPost(opts: { board?: string; scope?: "local" | "agent"; kind: "task" | "note"; text: string; about?: number }): Promise<{ item: unknown }> {
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared board is offline.");
+			if (snapshot?.role !== "collaborator") throw new Error("This shared board is read-only.");
+			return channel.call("share.board_mutate", { op: "post", ...opts });
+		},
+		async guestShareBoardAnswer(id: number, text: string, all?: boolean): Promise<{ item: unknown }> {
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared board is offline.");
+			if (snapshot?.role !== "collaborator") throw new Error("This shared board is read-only.");
+			return channel.call("share.board_mutate", { op: "answer", id, text, ...(all ? { all: true } : {}) });
+		},
+		async guestShareBoardArtifact(artifactId: string, download?: boolean): Promise<{ name: string; mediaType: string; bytes: Uint8Array<ArrayBuffer> }> {
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared board is offline.");
+			const MAX_BROWSER_ARTIFACT_BYTES = 64 * 1024 * 1024;
+			const CHUNK = 256 * 1024;
+			let offset = 0;
+			let name = artifactId;
+			let mediaType = "application/octet-stream";
+			const parts: Uint8Array<ArrayBuffer>[] = [];
+			let total = 0;
+			while (true) {
+				const res = await channel.call<{
+					name?: string;
+					mediaType?: string;
+					totalBytes?: number;
+					dataBase64: string;
+					nextOffset?: number;
+					eof?: boolean;
+				}>("a2a.artifact_read", { artifactId, offset, length: CHUNK });
+				if (res.name) name = res.name;
+				if (res.mediaType) mediaType = res.mediaType;
+				if (typeof res.totalBytes === "number" && res.totalBytes > MAX_BROWSER_ARTIFACT_BYTES) {
+					throw new Error("Artifact exceeds browser preview size limit (64 MB).");
+				}
+				const chunk = res.dataBase64 ? fromBase64(res.dataBase64) : new Uint8Array(0);
+				if (chunk.length) {
+					total += chunk.length;
+					if (total > MAX_BROWSER_ARTIFACT_BYTES) {
+						throw new Error("Artifact exceeds browser preview size limit (64 MB).");
+					}
+					parts.push(chunk);
+				}
+				if (res.eof || chunk.length === 0) break;
+				offset = typeof res.nextOffset === "number" && res.nextOffset > offset ? res.nextOffset : offset + chunk.length;
+			}
+			const out = new Uint8Array(total);
+			let pos = 0;
+			for (const p of parts) {
+				out.set(p, pos);
+				pos += p.length;
+			}
+			if (download && deps.saveBytes) {
+				const safeName = name.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_") || "artifact";
+				deps.saveBytes(safeName, out, "application/octet-stream");
+			}
+			return { name, mediaType, bytes: out };
 		},
 		async guestShareCursor(payload: Record<string, unknown>): Promise<void> {
 			if (!channel || channel.isClosed || state.status !== "live") return;

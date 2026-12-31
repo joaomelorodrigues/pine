@@ -207,8 +207,8 @@ export function ParticipantsBody({
 	const [busyId, setBusyId] = useState<string | undefined>();
 	const [stopping, setStopping] = useState(false);
 
-	const grants = share?.grants ?? [];
-	const invites = share?.invites ?? [];
+	const grants = (share?.grants ?? []).filter((g) => !g.target);
+	const invites = (share?.invites ?? []).filter((inv) => !inv.target);
 	const hostAgentMeta = s.agent(agent);
 	const hostAgentInfo = hostAgentMeta ?? { id: agent };
 	const roomAgents = share?.roomAgents ?? [];

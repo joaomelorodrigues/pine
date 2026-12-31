@@ -7,6 +7,7 @@ import { ChevronDownIcon, ChevronRightIcon, CircleCheckIcon, CircleHelpIcon, Cir
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { ConfirmButton } from "@/components/confirm-dialog";
+import { SurfaceShareControl } from "@/components/surface-share-popover";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -381,7 +382,8 @@ export function BoardTab({ tab }: { tab: Tab }) {
 	const liveShare = liveShareId ? store.remoteShareOf(liveShareId) : undefined;
 	const canBoard = isLiveShare ? store.canLiveShareBoard(liveShare) : true;
 	const boardAccess = isLiveShare ? store.liveShareBoardAccessOf(liveShare) : "owner";
-	const isCollaboratorOnly = isLiveShare && boardAccess === "collaborator";
+	const isViewerOnly = isLiveShare && boardAccess === "viewer";
+	const isCollaboratorOnly = isLiveShare && (boardAccess === "collaborator" || boardAccess === "viewer");
 	const boards = isLiveShare && liveShareId ? store.liveShareBoardsOf(liveShareId) : tab.boards;
 	const boardTick = isLiveShare && liveShareId ? store.liveShareBoardTickOf(liveShareId) : tab.boardTick;
 	const [picked, setPicked] = useState<number | undefined>(tab.boardPicked);
@@ -484,7 +486,7 @@ export function BoardTab({ tab }: { tab: Tab }) {
 				resolveArtifactUrl: (artifactId, inline) => media.artifact(artifactId, inline),
 				openArtifacts: () => store.openArtifacts(),
 			};
-	const add = isOfflineCached ? null : (
+	const add = isOfflineCached || isViewerOnly ? null : (
 		<div className="flex-none border-t border-line-soft p-2">
 			<Entry entry="add" label="Add a task" placeholder="Add a task for whoever takes it next" icon={PlusIcon} send={actions.post} />
 		</div>
@@ -532,6 +534,15 @@ export function BoardTab({ tab }: { tab: Tab }) {
 						)}
 						<span className="min-w-0 truncate" title={countsLine(board)}>{countsLine(board)}</span>
 					</div>
+					{!isLiveShare && board.scope !== "global" ? (
+						<SurfaceShareControl
+							agent={tab.agent}
+							session={tab.session}
+							target={{ kind: "board", board: board.name, scope: board.scope === "agent" ? "agent" : "local" }}
+							label={boardLabel(board)}
+							compact
+						/>
+					) : null}
 					{!isCollaboratorOnly && !isOfflineCached ? (
 						<ConfirmButton
 							key={board.id}
@@ -584,7 +595,7 @@ export function BoardTab({ tab }: { tab: Tab }) {
 					</Button>
 				</div>
 			) : null}
-			{current ? <BoardList key={board.id} view={current} actions={actions} readOnlyAdmin={isCollaboratorOnly} offline={isOfflineCached} /> : view.error && !view.loading ? (
+			{current ? <BoardList key={board.id} view={current} actions={actions} readOnlyAdmin={isCollaboratorOnly} offline={isOfflineCached || isViewerOnly} /> : view.error && !view.loading ? (
 				<Empty><EmptyHeader><EmptyMedia variant="icon"><ClipboardListIcon /></EmptyMedia><EmptyTitle>Could not load the board</EmptyTitle><EmptyDescription>{view.error}</EmptyDescription></EmptyHeader></Empty>
 			) : (
 				<ItemGroup aria-busy="true" aria-label="Loading the board" className="min-h-0 flex-1 overflow-hidden p-2 has-data-[size=sm]:gap-3">

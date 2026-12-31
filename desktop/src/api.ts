@@ -5,10 +5,10 @@ import { MEDIA_THUMB_WIDTHS, mediaSrcSet as buildMediaSrcSet, mediaVariant as bu
 import type { ThemeEntry } from "./theme.ts";
 import type { SentQuote } from "../../src/quotes.ts";
 import type { SentReference } from "../../src/references.ts";
-import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInfo, ShareRole } from "../../src/live-links.ts";
+import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInfo, ShareRole, ShareTarget } from "../../src/live-links.ts";
 import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
-import type { CanvasDoc, CanvasHtmlEdit, CanvasSessionState, CanvasStateOp, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
+import type { CanvasDoc, CanvasHtmlEdit, CanvasSessionState, CanvasStateOp, SharedDesignPin, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
 import { type InstructionScope, instructionUpdateKey, type MemoryUpdate, normalizeInstructionUpdates, type ToolEditDiff } from "../../src/memory-diff.ts";
@@ -2131,7 +2131,14 @@ export const api = {
 	peersCancelChat: (peer: string, agent: string, session: string) => post<{ cancelled: boolean }>("/peers/chat/cancel", { peer, agent, session }),
 	peersDeleteChat: (peer: string, agent: string, session: string) => post<{ deleted: boolean }>("/peers/chat/delete", { peer, agent, session }),
 	shares: () => get<SharesResponse>("/shares"),
-	shareInvite: (agent: string, session: string, role: ShareRole = "viewer") => post<CreatedShareInvite>("/shares/invite", { agent, session, role }),
+	shareInvite: (agent: string, session: string, role: ShareRole = "viewer", opts?: { target?: ShareTarget; permanent?: boolean }) =>
+		post<CreatedShareInvite>("/shares/invite", {
+			agent,
+			session,
+			role,
+			...(opts?.target ? { target: opts.target } : {}),
+			...(opts?.permanent !== undefined ? { permanent: opts.permanent } : {}),
+		}),
 	shareUpdateGrant: (id: string, role: ShareRole) => post<{ ok: boolean; grant: ShareGrantSummary }>("/shares/grant/update", { id, role }),
 	shareSetRoomBoards: (agent: string, session: string, boards: string[]) => post<{ ok: boolean; exposedBoards: string[] }>("/shares/room/boards", { agent, session, boards }),
 	shareRevokeInvite: (id: string) => post<{ ok: boolean }>("/shares/invite/revoke", { id }),
@@ -2181,6 +2188,8 @@ export const api = {
 	remoteShareCanvasSend: (shareId: string, body: { id: string; text?: string; data?: unknown; target?: string }) =>
 		post<{ ok: boolean; taskId: number; ts: number }>("/shares/remote/canvas/send", { shareId, ...body }),
 	remoteShareDesign: (id: string) => get<{ snapshot: SharedDesignSnapshot | null; cursors: SurfaceCursor[] }>(`/shares/remote/${e(id)}/design`),
+	remoteShareDesignPin: (shareId: string, body: { file: string; x: number; y: number; note: string }) =>
+		post<{ pin: SharedDesignPin }>("/shares/remote/design/pin", { shareId, ...body }),
 	remoteShareBoards: (id: string) =>
 		get<{
 			boards: Array<{
@@ -2389,6 +2398,7 @@ export interface ShareInviteSummary {
 	agent: string;
 	session: string;
 	role: ShareRole;
+	target?: ShareTarget;
 	createdAt: number;
 	expiresAt: number;
 	uses?: number;
@@ -2399,6 +2409,7 @@ export interface ShareGrantSummary {
 	agent: string;
 	session: string;
 	role: ShareRole;
+	target?: ShareTarget;
 	guestId: string;
 	device: string;
 	createdAt: number;
@@ -2432,6 +2443,7 @@ export interface ConversationShareSummary {
 export interface RemoteShareSummary {
 	id: string;
 	role: ShareRole;
+	target?: ShareTarget;
 	grantId: string;
 	hostPeerId: string;
 	hostName: string;
@@ -2449,7 +2461,7 @@ export interface RemoteShareSummary {
 	/** True when this specific grant is verified as a paired owner peer. */
 	ownerPeer?: boolean;
 	/** Effective board access level for this remote share. */
-	boardAccess?: "owner" | "collaborator" | "none";
+	boardAccess?: "owner" | "collaborator" | "viewer" | "none";
 	/** `scope: "agent"` boards exposed in this room by the host. */
 	exposedBoards?: string[];
 	snapshot?: GuestShareSnapshot;
@@ -2468,6 +2480,7 @@ export interface CreatedShareInvite {
 	agent: string;
 	session: string;
 	role: ShareRole;
+	target?: ShareTarget;
 	link: string;
 	createdAt: number;
 	expiresAt: number;

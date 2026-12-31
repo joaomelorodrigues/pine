@@ -9,7 +9,7 @@ import { type ToolCallsMode, transcriptItems } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationArtifactMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type InstructionScope, instructionUpdateKey, type KeptQuestion, type MemoryUpdate, normalizeInstructionUpdates, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type ToolEditDiff, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo } from "./api.ts";
-import { isShareRole, shareRoleCanBoard, shareRoleCanChat } from "../../src/live-links.ts";
+import { isShareRole, shareRoleCanBoard, shareRoleCanChat, shareTargetsEqual, type ShareTarget as LiveShareTarget } from "../../src/live-links.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type BrowserAudioMap, type BrowserRoomAudio, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type OpenLinks, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
@@ -4269,39 +4269,45 @@ export class Store extends Model {
 		}
 	}
 
+	/** Conversation-level share summary (excludes standalone Canvas/Design/Board surface invites and grants). */
 	shareOf(agent: string, session: string): ConversationShareSummary | undefined {
-		return this.shares.get(`${agent}:${session}`);
+		const raw = this.shares.get(`${agent}:${session}`);
+		if (!raw) return undefined;
+		const invites = raw.invites.filter((inv) => !inv.target);
+		const grants = raw.grants.filter((g) => !g.target);
+		const onlineCount = grants.filter((g) => g.online).length;
+		return { ...raw, invites, grants, onlineCount };
 	}
 
 	isShared(agent: string, session: string): boolean {
-		const s = this.shares.get(`${agent}:${session}`);
+		const s = this.shareOf(agent, session);
 		return Boolean(s && (s.grants.length > 0 || s.invites.length > 0));
 	}
 
-	/** Live participants currently connected to `(agent, session)`. */
+	/** Live participants currently connected to `(agent, session)` as conversation guests. */
 	sessionLiveCount(agent: string, session: string): number {
-		return this.shares.get(`${agent}:${session}`)?.onlineCount ?? 0;
+		return this.shareOf(agent, session)?.onlineCount ?? 0;
 	}
 
-	/** Whether `(agent, session)` has any active share or pending invite. */
+	/** Whether `(agent, session)` has any active conversation share or pending invite. */
 	sessionHasShared(agent: string, session: string): boolean {
 		return this.isShared(agent, session);
 	}
 
-	/** Live participants across an agent's sessions (optionally scoped to `sessions`). */
+	/** Live conversation participants across an agent's sessions (optionally scoped to `sessions`). */
 	agentLiveCount(agent: string, sessions?: string[]): number {
 		const allowed = sessions ? new Set(sessions) : undefined;
 		let total = 0;
 		for (const share of this.shares.values()) {
 			if (share.agent !== agent || !share.session) continue;
 			if (allowed && !allowed.has(share.session)) continue;
-			total += share.onlineCount;
+			total += share.grants.filter((g) => !g.target && g.online).length;
 		}
 		return total;
 	}
 
 	hasChatGuests(agent: string, session: string): boolean {
-		const s = this.shares.get(`${agent}:${session}`);
+		const s = this.shareOf(agent, session);
 		if (!s) return false;
 		return s.grants.some((g) => shareRoleCanChat(g.role));
 	}
@@ -4320,9 +4326,26 @@ export class Store extends Model {
 		return this.remoteShares.find((r) => r.id === id);
 	}
 
-	liveShareBoardAccessOf(share: RemoteShareSummary | undefined): "owner" | "collaborator" | "none" {
+	/** Standalone surface invites & grants matching `(agent, session, target)`. */
+	sharesForTarget(agent: string, session: string, target: LiveShareTarget): {
+		invites: import("./api.ts").ShareInviteSummary[];
+		grants: import("./api.ts").ShareGrantSummary[];
+		onlineCount: number;
+	} {
+		const isAgentScoped = (target.kind === "design" || target.kind === "board") && target.scope === "agent";
+		const key = `${agent}:${isAgentScoped ? "" : session}`;
+		const summary = this.shares.get(key);
+		if (!summary) return { invites: [], grants: [], onlineCount: 0 };
+		const invites = summary.invites.filter((inv) => shareTargetsEqual(inv.target, target));
+		const grants = summary.grants.filter((g) => shareTargetsEqual(g.target, target));
+		const onlineCount = grants.filter((g) => g.online).length;
+		return { invites, grants, onlineCount };
+	}
+
+	liveShareBoardAccessOf(share: RemoteShareSummary | undefined): "owner" | "collaborator" | "viewer" | "none" {
 		if (!share || share.revoked) return "none";
 		if (share.boardAccess) return share.boardAccess;
+		if (share.target?.kind === "board") return share.role === "collaborator" ? "collaborator" : "viewer";
 		if ((share.ownerPeer || share.ownerRoom) && shareRoleCanChat(share.role)) return "owner";
 		if (shareRoleCanBoard(share.role)) return "collaborator";
 		return "none";
@@ -4629,6 +4652,73 @@ export class Store extends Model {
 			this.flash(`Removed @${targetAgent} from this chat.`);
 		} catch (err) {
 			this.flash(errText(err), "warn");
+		}
+	}
+
+	async createAndCopySurfaceShareLink(
+		agent: string,
+		session: string,
+		target: LiveShareTarget,
+		role: ShareRole,
+		label?: string,
+	): Promise<CreatedShareInvite | undefined> {
+		try {
+			const isAgentScoped = (target.kind === "design" || target.kind === "board") && target.scope === "agent";
+			const invite = await api.shareInvite(agent, isAgentScoped ? "" : session, role, { target, permanent: true });
+			this.lastCreatedInviteLinks.set(invite.id, invite.link);
+			const copied = await navigator.clipboard.writeText(invite.link).then(
+				() => true,
+				() => false,
+			);
+			void this.refreshShares();
+			const kindLabel = target.kind === "canvas" ? "Canvas" : target.kind === "design" ? "Design" : "Board";
+			const title = label || kindLabel;
+			const roleDesc =
+				role === "collaborator"
+					? "Permanent revocable link · collaborator access · no chat access"
+					: role === "interact"
+						? target.kind === "design"
+							? "Permanent revocable link · view + review pins · no chat access"
+							: "Permanent revocable link · live interactive state · no chat access"
+						: "Permanent revocable link · read-only · no chat access";
+			const canShare = Boolean(this.shareSupport && typeof bridge.share === "function");
+			toast.add({
+				title: copied ? `${kindLabel} link copied` : `${kindLabel} link created`,
+				description: roleDesc,
+				type: "success",
+				timeout: 6000,
+				...(canShare
+					? {
+							actionProps: {
+								children: "Share…",
+								onClick: () => {
+									void bridge.share?.({ title, url: invite.link }).catch(() => {});
+								},
+							},
+						}
+					: {}),
+			});
+			return invite;
+		} catch (err) {
+			const msg = errText(err);
+			const needsPeers = /enable peer|peers\.enabled/i.test(msg);
+			toast.add({
+				title: "Could not create share link",
+				description: needsPeers ? "Turn on Allow remote connections in Settings > Pair > Advanced to share live surfaces." : msg,
+				type: "warning",
+				timeout: 6500,
+				...(needsPeers
+					? {
+							actionProps: {
+								children: "Pair settings…",
+								onClick: () => {
+									this.openSettings("pair");
+								},
+							},
+						}
+					: {}),
+			});
+			return undefined;
 		}
 	}
 
@@ -8934,9 +9024,19 @@ export class Store extends Model {
 
 	/** The conversation the side panel shows: the one last in front, else one that is in front of a group, else any. */
 	get codeTab(): Tab | undefined {
-		if (this.chatLast && this.tabs.includes(this.chatLast)) return this.chatLast;
-		const fronts = dock.groupsOf(this.dock).map((g) => this.tabOf(g.front)).filter((t) => t?.kind === "chat" || t?.kind === "peer-chat" || t?.kind === "live-share");
-		return fronts[0] ?? this.tabs.find((t) => t.kind === "chat" || t.kind === "peer-chat" || t.kind === "live-share");
+		const isCodeTab = (t: Tab | undefined): t is Tab => {
+			if (!t) return false;
+			if (t.kind === "chat" || t.kind === "peer-chat") return true;
+			if (t.kind === "live-share") {
+				const share = this.remoteShareOf(t.liveShareId ?? t.session);
+				const snap = this.liveShareSnapshots.get(t.liveShareId ?? t.session) ?? share?.snapshot;
+				return !(share?.target ?? snap?.target);
+			}
+			return false;
+		};
+		if (this.chatLast && this.tabs.includes(this.chatLast) && isCodeTab(this.chatLast)) return this.chatLast;
+		const fronts = dock.groupsOf(this.dock).map((g) => this.tabOf(g.front)).filter(isCodeTab);
+		return fronts[0] ?? this.tabs.find(isCodeTab);
 	}
 
 	private hasPane(which: Beside): boolean {

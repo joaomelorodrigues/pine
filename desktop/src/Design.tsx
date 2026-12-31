@@ -56,6 +56,7 @@ import { FrameHeader, FrameMenu } from "./design/frame-header.tsx";
 import { DesignInspector } from "./design/inspector.tsx";
 import { PendingPinPopover } from "./design/pending-pin.tsx";
 import { DesignToolbar } from "./design/toolbar.tsx";
+import { SurfaceShareControl } from "@/components/surface-share-popover";
 import {
 	analyzeBundle,
 	arrayBufferToBase64,
@@ -3065,6 +3066,17 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				saving={saving}
 				exporting={exporting}
 				pinCount={workspacePins.length}
+				shareControl={
+					workspace ? (
+						<SurfaceShareControl
+							agent={agent}
+							session={session}
+							target={{ kind: "design", workspace: workspace.slug, scope: workspace.scope ?? activeScope }}
+							label={workspace.name}
+							compact
+						/>
+					) : null
+				}
 				zoomReadoutRef={zoomReadoutRef}
 				onPickerOpen={refreshWorkspaces}
 				onOpenWorkspace={onOpenWorkspace}
@@ -3344,7 +3356,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 										key={pin.id}
 										type="button"
 										data-pin-id={pin.id}
-										title={`${pin.file}: ${pin.note}`}
+										title={`${pin.author ? `${pin.author} · ` : ""}${pin.file}: ${pin.note}`}
 										ref={(el) => {
 											if (el) pinElsRef.current.set(pin.id, el);
 											else pinElsRef.current.delete(pin.id);
@@ -3354,7 +3366,11 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 											setInspectorOpen(true);
 											setInspectorTab("notes");
 										}}
-										className="pointer-events-auto absolute top-0 left-0 hidden h-[22px] min-w-[22px] cursor-pointer items-center justify-center rounded-full border-2 border-white bg-amber-500 px-1 text-[11px] font-bold text-zinc-950 shadow-md transition-colors hover:bg-blue-600 hover:text-white"
+										style={pin.authorColor ? { backgroundColor: pin.authorColor } : undefined}
+										className={cn(
+											"pointer-events-auto absolute top-0 left-0 hidden h-[22px] min-w-[22px] cursor-pointer items-center justify-center rounded-full border-2 border-white px-1 text-[11px] font-bold shadow-md transition-colors hover:bg-blue-600 hover:text-white",
+											pin.authorColor ? "text-white" : "bg-amber-500 text-zinc-950",
+										)}
 									>
 										{idx + 1}
 									</button>

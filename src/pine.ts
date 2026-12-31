@@ -355,7 +355,8 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			canvasErrors: (agentId, session, opts) => agents.canvas.reportErrors(agentId, session, opts),
 			canvasUpdateCursor: (agentId, session, input, excludeGrantId) => agents.canvas.updateCursor(agentId, session, input, excludeGrantId),
 			canvasListCursors: (agentId, session) => agents.canvas.listCursors(agentId, session),
-			designSnapshot: (agentId, session) => agents.sharedDesignSnapshot(agentId, session),
+			designSnapshot: (agentId, session, target) => agents.sharedDesignSnapshot(agentId, session, target),
+			designAddGuestPin: (agentId, session, opts) => agents.addGuestDesignPin(agentId, session, opts),
 			a2a: a2aHost,
 			peerTrust: (peerId, agentId) => peers.ownerPeerTrust(peerId, agentId),
 			approveLargeArtifact: (o) =>

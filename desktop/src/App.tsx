@@ -22,7 +22,7 @@ import { InlineSoundBars } from "@/components/inline-meter";
 import { Conversation, ConversationSkeleton } from "./Conversation.tsx";
 import { ReadAloudInlineBars } from "@/components/read-aloud-control";
 import { readAloud, type ReadAloudSnapshot } from "./read-aloud.ts";
-import { GuestConversation } from "./GuestConversation.tsx";
+import { GuestShareEntry } from "./GuestSurfaceView.tsx";
 import { LiveShareTab } from "./LiveShareTab.tsx";
 import { Events } from "./Events.tsx";
 import { type Beside, BROWSER_AUDIO, PANE, paneOf, ROOM, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
@@ -2741,7 +2741,7 @@ function ShareTargetHost() {
 
 export function App() {
 	const guestShare = bridge.initialState?.guestShare;
-	if (guestShare) return <GuestConversation initial={guestShare} />;
+	if (guestShare) return <GuestShareEntry initial={guestShare} />;
 	return <OwnerApp />;
 }
 

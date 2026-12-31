@@ -47,6 +47,7 @@ import {
 	designFrameKind,
 	type DesignScope,
 	type DesignState,
+	type DesignPin,
 	type DesignTouch,
 	EMPTY_DESIGN,
 	findEditedHtmlZone,
@@ -58,7 +59,7 @@ import {
 	type SentDesignChip,
 } from "./design.ts";
 import { bundleWorkspaceFrame, copyDesignWorkspace, listDesignWorkspaces, pruneOldDesigns, readDesignWorkspace, readWorkspaceAsset, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
-import { actorColorFor, type CanvasActor, formatCanvasNote, MAX_CANVAS_SEND_BYTES, type SharedDesignFrame, type SharedDesignSnapshot } from "./canvas.ts";
+import { actorColorFor, type CanvasActor, formatCanvasNote, MAX_CANVAS_SEND_BYTES, type SharedDesignFrame, type SharedDesignPin, type SharedDesignSnapshot } from "./canvas.ts";
 import { CanvasStore, resolveCanvasFileTarget } from "./canvas-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
@@ -13243,7 +13244,22 @@ export class AgentManager {
 		if (!this.cfg.agents[agentId]) return EMPTY_DESIGN;
 		const key = sessionKey(session);
 		const kept = this.kv.get<DesignState>(`design:${agentId}:${key}`);
-		return kept ? sanitizeDesignState(kept, EMPTY_DESIGN) : { ...EMPTY_DESIGN, files: [], pins: [] };
+		const state = kept ? sanitizeDesignState(kept, EMPTY_DESIGN) : { ...EMPTY_DESIGN, files: [], pins: [] };
+		if (state.workspace && state.scope === "agent") {
+			const guestPins = this.kv.get<DesignPin[]>(`design-guest-pins:${agentId}:${state.workspace}`);
+			if (Array.isArray(guestPins) && guestPins.length) {
+				const have = new Set(state.pins.map((p) => p.id));
+				const merged = [...state.pins];
+				for (const gp of guestPins) {
+					if (gp && typeof gp.id === "string" && !have.has(gp.id)) {
+						have.add(gp.id);
+						merged.push(gp);
+					}
+				}
+				state.pins = merged.slice(-50);
+			}
+		}
+		return state;
 	}
 
 	/** Returns the designs folder for an agent (shared) or a specific conversation (session-scoped). */
@@ -13319,19 +13335,38 @@ export class AgentManager {
 		const cur = this.designOf(agentId, key);
 		const next = sanitizeDesignState(patch, cur);
 		this.kv.set(`design:${perm}`, next);
+		// Keep agent-scoped guest pins in sync if the host removes/clears pins on an agent-scoped workspace.
+		if (next.workspace && next.scope === "agent" && patch && typeof patch === "object" && "pins" in (patch as Record<string, unknown>)) {
+			const kvKey = `design-guest-pins:${agentId}:${next.workspace}`;
+			const existing = this.kv.get<DesignPin[]>(kvKey);
+			if (Array.isArray(existing) && existing.length) {
+				const keptIds = new Set(next.pins.map((p) => p.id));
+				const pruned = existing.filter((p) => p && keptIds.has(p.id));
+				this.kv.set(kvKey, pruned.length ? pruned : null);
+			}
+		}
 		this.bus.publish("pine/design", { agent: agentId, session: key, source, state: next }, { persist: false, source: source === "agent" ? `agent:${agentId}` : "pine" });
-		this.shares?.notifyDesignChanged(agentId, key);
+		this.shares?.notifyDesignChanged(
+			agentId,
+			key,
+			next.workspace ? { workspace: next.workspace, scope: next.scope === "session" ? "session" : "agent" } : undefined,
+		);
 		return next;
 	}
 
-	/** Read-only Design snapshot projected to shared-room guests for a conversation. */
-	sharedDesignSnapshot(agentId: string, session: string): SharedDesignSnapshot | undefined {
-		const state = this.designOf(agentId, session);
-		if (!state.workspace) return undefined;
-		const scope: DesignScope = state.scope === "session" ? "session" : "agent";
-		const root = this.designsDir(agentId, session, scope);
+	/** Read-only Design snapshot projected to shared-room or standalone Design guests. */
+	sharedDesignSnapshot(
+		agentId: string,
+		session: string,
+		target?: { workspace: string; scope: "session" | "agent" },
+	): SharedDesignSnapshot | undefined {
+		const state = session ? this.designOf(agentId, session) : undefined;
+		const workspaceSlug = target ? target.workspace : state?.workspace;
+		if (!workspaceSlug) return undefined;
+		const scope: DesignScope = target ? target.scope : state?.scope === "session" ? "session" : "agent";
+		const root = this.designsDir(agentId, session || undefined, scope);
 		if (!root) return undefined;
-		const ws = readDesignWorkspace(root, state.workspace);
+		const ws = readDesignWorkspace(root, workspaceSlug);
 		if (!ws || !ws.frames.length) return undefined;
 		const frames: SharedDesignFrame[] = [];
 		let totalBytes = 0;
@@ -13371,13 +13406,105 @@ export class AgentManager {
 			}
 		}
 		if (!frames.length) return undefined;
+		const frameByFile = new Map(frames.map((f) => [f.file, f]));
+		const rawPins: DesignPin[] = [];
+		const seenPins = new Set<string>();
+		const pushPins = (list: DesignPin[] | undefined) => {
+			if (!Array.isArray(list)) return;
+			for (const p of list) {
+				if (!p || !p.id || seenPins.has(p.id) || !frameByFile.has(p.file)) continue;
+				seenPins.add(p.id);
+				rawPins.push(p);
+			}
+		};
+		if (state && state.workspace === ws.slug && (state.scope ?? "agent") === scope) {
+			pushPins(state.pins);
+		}
+		if (scope === "agent") {
+			pushPins(this.kv.get<DesignPin[]>(`design-guest-pins:${agentId}:${ws.slug}`) ?? undefined);
+		}
+		const hostName = this.shares?.hostDisplayName() || "Host";
+		const pins: SharedDesignPin[] = rawPins.map((p) => {
+			const fr = frameByFile.get(p.file)!;
+			return {
+				id: p.id,
+				file: p.file,
+				x: fr.width > 0 ? Math.min(1, Math.max(0, p.x / fr.width)) : 0.5,
+				y: fr.height > 0 ? Math.min(1, Math.max(0, p.y / fr.height)) : 0.5,
+				note: p.note,
+				author: p.author || hostName,
+				...(p.authorColor ? { authorColor: p.authorColor } : {}),
+				at: p.at,
+			};
+		});
+		const activeFile = state && state.workspace === ws.slug && state.activeFile && frameByFile.has(state.activeFile) ? state.activeFile : frames[0]?.file;
 		return {
 			workspace: ws.slug,
 			name: ws.name,
 			scope,
-			...(state.activeFile ? { activeFile: state.activeFile } : {}),
+			...(activeFile ? { activeFile } : {}),
 			frames,
+			...(pins.length ? { pins } : {}),
 			updatedAt: Date.now(),
+		};
+	}
+
+	/** Add a review pin dropped by an interactive P2P Design guest (normalized 0..1 coords converted to frame px). */
+	addGuestDesignPin(
+		agentId: string,
+		session: string,
+		opts: { workspace: string; scope: "session" | "agent"; file: string; x: number; y: number; note: string; author: string; authorColor?: string },
+	): SharedDesignPin {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		const root = this.designsDir(agentId, session || undefined, opts.scope);
+		if (!root) throw new Error(`designs unavailable for agent "${agentId}"`);
+		const ws = readDesignWorkspace(root, opts.workspace);
+		const frame = ws?.frames.find((f) => f.file === opts.file);
+		if (!ws || !frame) throw new Error(`frame "${opts.file}" not found in design workspace "${opts.workspace}"`);
+		const normX = Math.min(1, Math.max(0, opts.x));
+		const normY = Math.min(1, Math.max(0, opts.y));
+		const pin: DesignPin = {
+			id: randomBytes(8).toString("base64url"),
+			file: frame.file,
+			tag: "guest-pin",
+			selector: frame.file,
+			note: opts.note.trim().slice(0, 500),
+			x: Math.round(normX * frame.width),
+			y: Math.round(normY * frame.height),
+			source: "canvas",
+			author: opts.author.trim().slice(0, 60) || "Guest",
+			...(opts.authorColor ? { authorColor: opts.authorColor } : {}),
+			at: Date.now(),
+		};
+		if (opts.scope === "agent") {
+			const kvKey = `design-guest-pins:${agentId}:${ws.slug}`;
+			const prev = this.kv.get<DesignPin[]>(kvKey);
+			const next = [...(Array.isArray(prev) ? prev : []), pin].slice(-50);
+			this.kv.set(kvKey, next);
+		}
+		if (session) {
+			const cur = this.designOf(agentId, session);
+			if (cur.workspace === ws.slug && (cur.scope ?? "agent") === opts.scope) {
+				const have = cur.pins.some((p) => p.id === pin.id);
+				const nextPins = have ? cur.pins : [...cur.pins, pin].slice(-50);
+				this.setDesign(agentId, session, { pins: nextPins }, "owner");
+			} else if (opts.scope === "session") {
+				this.setDesign(agentId, session, { workspace: ws.slug, scope: "session", pins: [...cur.pins, pin].slice(-50) }, "owner");
+			} else {
+				this.shares?.notifyDesignChanged(agentId, session, { workspace: ws.slug, scope: opts.scope });
+			}
+		} else {
+			this.shares?.notifyDesignChanged(agentId, "", { workspace: ws.slug, scope: opts.scope });
+		}
+		return {
+			id: pin.id,
+			file: pin.file,
+			x: normX,
+			y: normY,
+			note: pin.note,
+			author: pin.author!,
+			...(pin.authorColor ? { authorColor: pin.authorColor } : {}),
+			at: pin.at,
 		};
 	}
 

@@ -923,6 +923,21 @@ export function webBridge(deps: WebBridgeDeps) {
 		},
 		guestShareCanvasErrors: async () => undefined,
 		guestShareDesignGet: async () => ({ snapshot: null, cursors: [] }),
+		guestShareDesignPin: async () => {
+			throw new Error("Design pins are only available in a shared design.");
+		},
+		guestShareBoardRead: async () => {
+			throw new Error("Shared boards are only available in a shared link.");
+		},
+		guestShareBoardPost: async () => {
+			throw new Error("Shared boards are only available in a shared link.");
+		},
+		guestShareBoardAnswer: async () => {
+			throw new Error("Shared boards are only available in a shared link.");
+		},
+		guestShareBoardArtifact: async () => {
+			throw new Error("Shared board artifacts are only available in a shared link.");
+		},
 		guestShareCursor: async () => undefined,
 		/**
 		 * The network is back, the window regained focus, or visibility changed:

@@ -65,19 +65,25 @@ import {
 } from "./boards.ts";
 import type { Level } from "./config.ts";
 import {
+	allowedRolesForTarget,
 	buildRoomAgents,
 	type ChatParticipantMeta,
+	defaultRoleForTarget,
 	formatHotRoomInstruction,
 	type GuestBroughtAgent,
+	isRoleValidForTarget,
 	isShareRole,
 	type RoomAgentInfo,
+	sanitizeShareTarget,
 	SHARE_MEDIA_PREFIX,
 	type ShareAgentWorkingState,
 	type SharePresenceEvent,
 	type ShareRole,
 	shareRoleCanBoard,
 	shareRoleCanChat,
+	shareRoleCanInteract,
 	type ShareSeenState,
+	type ShareTarget,
 	type ShareTypingState,
 } from "./live-links.ts";
 import {
@@ -89,6 +95,7 @@ import {
 	type CanvasStateOp,
 	type CanvasUpdateEvent,
 	MAX_CANVAS_SEND_BYTES,
+	type SharedDesignPin,
 	type SharedDesignSnapshot,
 	type SurfaceCursor,
 } from "./canvas.ts";
@@ -101,7 +108,47 @@ import type { Bus } from "./store.ts";
 import type { PineEvent, Task, TranscriptEntry } from "./types.ts";
 import type { Logger } from "./util.ts";
 
-export type { ShareRole };
+export type { ShareRole, ShareTarget };
+
+function isInviteExpired(inv: { expiresAt: number }, now: number): boolean {
+	return inv.expiresAt > 0 && inv.expiresAt <= now;
+}
+
+function isAgentScopedTarget(target: ShareTarget | undefined): boolean {
+	return Boolean(target && (target.kind === "design" || target.kind === "board") && target.scope === "agent");
+}
+
+function allowedMethodsForTarget(target: ShareTarget): ReadonlySet<string> {
+	if (target.kind === "canvas") {
+		return new Set([
+			"ping",
+			"share.info",
+			"share.snapshot",
+			"share.canvas_list",
+			"share.canvas_get",
+			"share.canvas_asset",
+			"share.canvas_patch",
+			"share.canvas_errors",
+			"share.cursor",
+		]);
+	}
+	if (target.kind === "design") {
+		return new Set(["ping", "share.info", "share.snapshot", "share.design_get", "share.design_pin", "share.cursor"]);
+	}
+	return new Set([
+		"ping",
+		"share.info",
+		"share.snapshot",
+		"share.board_list",
+		"share.board_read",
+		"share.board_mutate",
+		"share.board_release",
+		"a2a.artifact_read",
+		"a2a.artifact_upload_begin",
+		"a2a.artifact_upload_chunk",
+		"a2a.artifact_upload_commit",
+	]);
+}
 
 export const SHARE_INVITE_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_INVITES_PER_CONV = 10;
@@ -257,8 +304,11 @@ export interface ShareInviteRecord {
 	agent: string;
 	session: string;
 	role: ShareRole;
+	/** Optional standalone surface target (undefined = full conversation share). */
+	target?: ShareTarget;
 	secretHash: string;
 	createdAt: number;
+	/** Expiry timestamp in ms, or `0` for permanent revocable surface links. */
 	expiresAt: number;
 	/** Number of distinct guest grants minted from this reusable link. */
 	uses?: number;
@@ -271,6 +321,8 @@ export interface ShareGrantRecord {
 	agent: string;
 	session: string;
 	role: ShareRole;
+	/** Optional standalone surface target (undefined = full conversation share). */
+	target?: ShareTarget;
 	/** Raw 32-byte Ed25519 public key encoded as base64url. */
 	publicKey: string;
 	/** SHA-256 base64url of ssh-ed25519 blob (matches PeerIdentity.peerId). */
@@ -303,6 +355,7 @@ export interface CreatedShareInvite {
 	agent: string;
 	session: string;
 	role: ShareRole;
+	target?: ShareTarget;
 	link: string;
 	createdAt: number;
 	expiresAt: number;
@@ -313,6 +366,7 @@ export interface ShareInviteSummary {
 	agent: string;
 	session: string;
 	role: ShareRole;
+	target?: ShareTarget;
 	createdAt: number;
 	expiresAt: number;
 	uses?: number;
@@ -323,6 +377,7 @@ export interface ShareGrantSummary {
 	agent: string;
 	session: string;
 	role: ShareRole;
+	target?: ShareTarget;
 	guestId: string;
 	device: string;
 	createdAt: number;
@@ -428,6 +483,7 @@ export interface GuestStreamEvent {
 export interface GuestShareInfo {
 	shareId: string;
 	role: ShareRole;
+	target?: ShareTarget;
 	title: string;
 	hostName: string;
 	agent: ShareAgentMeta;
@@ -442,6 +498,7 @@ export interface GuestShareInfo {
 export interface GuestSnapshot {
 	shareId: string;
 	role?: ShareRole;
+	target?: ShareTarget;
 	title: string;
 	hostName: string;
 	agent: ShareAgentMeta;
@@ -573,7 +630,12 @@ export interface ShareDataProvider {
 		excludeGrantId?: string,
 	): SurfaceCursor;
 	canvasListCursors?(agent: string, session: string): SurfaceCursor[];
-	designSnapshot?(agent: string, session: string): SharedDesignSnapshot | undefined;
+	designSnapshot?(agent: string, session: string, target?: { workspace: string; scope: "session" | "agent" }): SharedDesignSnapshot | undefined;
+	designAddGuestPin?(
+		agent: string,
+		session: string,
+		opts: { workspace: string; scope: "session" | "agent"; file: string; x: number; y: number; note: string; author: string; authorColor?: string },
+	): SharedDesignPin;
 	/** Optional opt-in A2A v1.0 over WebRTC PeerChannel handler (zero open ports). */
 	a2a?: ShareA2AProvider;
 	/** Verify whether an Ed25519 `peerId` belongs to a locally paired `trust: "owner"`, `approval: "auto"` peer. */
@@ -1219,7 +1281,7 @@ export function applyGuestStreamEvent(snapshot: GuestSnapshot, ev: GuestStreamEv
 }
 
 export type PendingGuestAuth =
-	| { kind: "invite"; inviteId: string; role: ShareRole; agent: string; session: string; publicKey: string; guestId: string; device: string }
+	| { kind: "invite"; inviteId: string; role: ShareRole; target?: ShareTarget; agent: string; session: string; publicKey: string; guestId: string; device: string }
 	| { kind: "grant"; grantId: string; publicKey: string; device?: string };
 
 interface ActiveGuestConnection {
@@ -1312,16 +1374,18 @@ export class ShareManager {
 			if (parsed.version !== 1) return;
 			const t = this.now();
 			for (const inv of parsed.invites ?? []) {
+				const target = sanitizeShareTarget(inv?.target);
 				if (
 					inv &&
 					typeof inv.id === "string" &&
 					typeof inv.agent === "string" &&
 					typeof inv.session === "string" &&
-					inv.session.length > 0 &&
+					(inv.session.length > 0 || isAgentScopedTarget(target)) &&
 					isShareRole(inv.role) &&
+					isRoleValidForTarget(inv.role, target) &&
 					typeof inv.secretHash === "string" &&
 					typeof inv.expiresAt === "number" &&
-					inv.expiresAt > t
+					!isInviteExpired(inv, t)
 				) {
 					const uses = typeof inv.uses === "number" && Number.isFinite(inv.uses) && inv.uses > 0 ? Math.floor(inv.uses) : undefined;
 					const revokedKeys = Array.isArray(inv.revokedKeys)
@@ -1330,23 +1394,26 @@ export class ShareManager {
 					this.invites.set(inv.id, {
 						...inv,
 						role: inv.role,
+						...(target ? { target } : { target: undefined }),
 						...(uses ? { uses } : {}),
 						...(revokedKeys?.length ? { revokedKeys } : {}),
 					});
 				}
 			}
 			for (const g of parsed.grants ?? []) {
+				const target = sanitizeShareTarget(g?.target);
 				if (
 					g &&
 					typeof g.id === "string" &&
 					typeof g.agent === "string" &&
 					typeof g.session === "string" &&
-					g.session.length > 0 &&
+					(g.session.length > 0 || isAgentScopedTarget(target)) &&
 					isShareRole(g.role) &&
+					isRoleValidForTarget(g.role, target) &&
 					typeof g.publicKey === "string" &&
 					typeof g.guestId === "string"
 				) {
-					const broughtAgents = Array.isArray(g.broughtAgents)
+					const broughtAgents = !target && Array.isArray(g.broughtAgents)
 						? g.broughtAgents
 								.filter((a): a is GuestBroughtAgent => Boolean(a && typeof a.id === "string" && GUEST_AGENT_ID_RE.test(a.id)))
 								.slice(0, MAX_GUEST_AGENTS_PER_GRANT)
@@ -1355,6 +1422,7 @@ export class ShareManager {
 					this.grants.set(g.id, {
 						...g,
 						role: g.role,
+						...(target ? { target } : { target: undefined }),
 						device: cleanDeviceName(g.device),
 						...(inviteSecretHash ? { inviteSecretHash } : {}),
 						...(broughtAgents?.length ? { broughtAgents } : {}),
@@ -1404,7 +1472,7 @@ export class ShareManager {
 		const t = this.now();
 		let removed = false;
 		for (const [id, inv] of this.invites) {
-			if (inv.expiresAt <= t) {
+			if (isInviteExpired(inv, t)) {
 				this.invites.delete(id);
 				removed = true;
 			}
@@ -1563,40 +1631,81 @@ export class ShareManager {
 		}
 	}
 
-	/** Broadcast a live Canvas change to all connected guests in `(agent, session)`. */
+	/** Broadcast a live Canvas change to all connected guests in `(agent, session)` (strictly filtered for standalone canvas grants). */
 	notifyCanvasChanged(agent: string, session: string, ev: CanvasUpdateEvent): void {
 		// Never expose the host's local filesystem path (`doc.dir`) to shared-room guests.
 		const wireEv: CanvasUpdateEvent =
 			ev.kind === "doc" && ev.doc.dir !== undefined ? { ...ev, doc: { ...ev.doc, dir: undefined } } : ev;
 		for (const g of this.grants.values()) {
 			if (g.agent !== agent || g.session !== session) continue;
+			let payload: CanvasUpdateEvent | undefined = wireEv;
+			if (g.target) {
+				if (g.target.kind !== "canvas") continue;
+				const cid = g.target.canvasId;
+				const filterState = (st: CanvasSessionState): CanvasSessionState => {
+					const only = st.items.filter((i) => i.id === cid);
+					return { open: only.length > 0, activeId: only[0]?.id, items: only };
+				};
+				if (wireEv.kind === "list") {
+					payload = { kind: "list", state: filterState(wireEv.state) };
+				} else if (wireEv.kind === "doc") {
+					if (wireEv.doc.id !== cid) continue;
+					payload = wireEv.sessionState ? { ...wireEv, sessionState: filterState(wireEv.sessionState) } : wireEv;
+				} else if (wireEv.kind === "delete") {
+					if (wireEv.id !== cid) continue;
+					payload = { kind: "delete", id: cid, state: filterState(wireEv.state) };
+				} else if (wireEv.id !== cid) {
+					continue;
+				}
+			}
 			const set = this.liveByGrant.get(g.id);
 			if (!set) continue;
 			for (const conn of set) {
 				if (!conn.channel.isClosed) {
 					try {
-						conn.channel.notify("share.canvas", wireEv);
+						conn.channel.notify("share.canvas", payload);
 					} catch {}
 				}
 			}
 		}
 	}
 
-	/** Notify all connected guests in `(agent, session)` that the Design pane changed. */
-	notifyDesignChanged(agent: string, session: string): void {
-		let hasLive = false;
+	/** Notify connected guests that a Design workspace changed (conversation rooms + matching standalone Design grants). */
+	notifyDesignChanged(agent: string, session: string, target?: { workspace: string; scope: "session" | "agent" }): void {
+		let roomSnap: SharedDesignSnapshot | undefined;
+		let roomSnapLoaded = false;
+		const targetSnapCache = new Map<string, SharedDesignSnapshot | undefined>();
 		for (const g of this.grants.values()) {
-			if (g.agent === agent && g.session === session && (this.liveByGrant.get(g.id)?.size ?? 0) > 0) {
-				hasLive = true;
-				break;
-			}
-		}
-		if (!hasLive) return;
-		const snap = this.provider?.designSnapshot?.(agent, session);
-		for (const g of this.grants.values()) {
-			if (g.agent !== agent || g.session !== session) continue;
+			if (g.agent !== agent) continue;
 			const set = this.liveByGrant.get(g.id);
-			if (!set) continue;
+			if (!set || set.size === 0) continue;
+			let snap: SharedDesignSnapshot | undefined;
+			if (!g.target) {
+				if (!session || g.session !== session) continue;
+				if (!roomSnapLoaded) {
+					roomSnap = this.provider?.designSnapshot?.(agent, session);
+					roomSnapLoaded = true;
+				}
+				snap = roomSnap;
+			} else if (g.target.kind === "design") {
+				if (g.target.scope === "session") {
+					if (!session || g.session !== session) continue;
+					if (target && (target.scope !== "session" || target.workspace !== g.target.workspace)) continue;
+				} else {
+					if (target && (target.scope !== "agent" || target.workspace !== g.target.workspace)) continue;
+					if (!target && session && g.session && g.session !== session) continue;
+				}
+				const key = `${g.session}\0${g.target.scope}\0${g.target.workspace}`;
+				if (!targetSnapCache.has(key)) {
+					targetSnapCache.set(
+						key,
+						this.provider?.designSnapshot?.(agent, g.session, { workspace: g.target.workspace, scope: g.target.scope }),
+					);
+				}
+				snap = targetSnapCache.get(key);
+			} else {
+				continue;
+			}
 			for (const conn of set) {
 				if (!conn.channel.isClosed) {
 					try {
@@ -1702,7 +1811,15 @@ export class ShareManager {
 		return [...local, ...exposed];
 	}
 
-	/** Notify connected board-capable grants (`collaborator` and `owner-peer`) in `(agent, session)` that a board changed. */
+	private listTargetBoardBriefs(agent: string, session: string, target: Extract<ShareTarget, { kind: "board" }>): RoomBoardBrief[] {
+		const boards = this.provider?.boards;
+		if (!boards) return [];
+		const found = boards.find(target.scope, agent, target.scope === "local" ? session : "", target.board);
+		if (!found) return [];
+		return [{ id: found.id, name: found.name, scope: target.scope, counts: boards.counts(found.id) }];
+	}
+
+	/** Notify connected board-capable grants (`collaborator`, `owner-peer`, and standalone board grants) that a board changed. */
 	notifyBoardChanged(
 		agent: string,
 		session: string,
@@ -1717,43 +1834,84 @@ export class ShareManager {
 		},
 	): void {
 		if (!this.provider?.boards) return;
-		const targets: PeerChannel[] = [];
+		const evScope = ev.boardScope ?? "local";
+		const roomTargets: PeerChannel[] = [];
+		const standaloneTargets: Array<{ channel: PeerChannel; target: Extract<ShareTarget, { kind: "board" }>; session: string }> = [];
 		for (const g of this.grants.values()) {
-			if (g.agent !== agent || g.session !== session || this.boardAccessOf(g.id) === "none") continue;
+			if (g.agent !== agent) continue;
 			const set = this.liveByGrant.get(g.id);
-			if (!set) continue;
-			for (const conn of set) {
-				if (!conn.channel.isClosed) targets.push(conn.channel);
+			if (!set || set.size === 0) continue;
+			if (!g.target) {
+				if (g.session !== session || this.boardAccessOf(g.id) === "none") continue;
+				for (const conn of set) {
+					if (!conn.channel.isClosed) roomTargets.push(conn.channel);
+				}
+			} else if (g.target.kind === "board") {
+				if (g.target.scope !== evScope || g.target.board !== ev.boardName) continue;
+				if (evScope === "local" && g.session !== session) continue;
+				for (const conn of set) {
+					if (!conn.channel.isClosed) standaloneTargets.push({ channel: conn.channel, target: g.target, session: g.session });
+				}
 			}
 		}
-		if (!targets.length) return;
-		const payload: RoomBoardUpdateEvent = {
-			what: ev.what,
-			boardId: ev.boardId,
-			boardName: ev.boardName,
-			...(ev.boardScope ? { boardScope: ev.boardScope } : {}),
-			...(ev.itemId !== undefined ? { itemId: ev.itemId } : {}),
-			...(ev.by ? { by: ev.by } : {}),
-			...(ev.tainted !== undefined ? { tainted: ev.tainted } : {}),
-			boards: this.listRoomBoardBriefs(agent, session),
-		};
-		for (const ch of targets) {
+		if (roomTargets.length) {
+			const payload: RoomBoardUpdateEvent = {
+				what: ev.what,
+				boardId: ev.boardId,
+				boardName: ev.boardName,
+				...(ev.boardScope ? { boardScope: ev.boardScope } : {}),
+				...(ev.itemId !== undefined ? { itemId: ev.itemId } : {}),
+				...(ev.by ? { by: ev.by } : {}),
+				...(ev.tainted !== undefined ? { tainted: ev.tainted } : {}),
+				boards: this.listRoomBoardBriefs(agent, session),
+			};
+			for (const ch of roomTargets) {
+				try {
+					ch.notify("share.board", payload);
+				} catch {}
+			}
+		}
+		for (const entry of standaloneTargets) {
+			const payload: RoomBoardUpdateEvent = {
+				what: ev.what,
+				boardId: ev.boardId,
+				boardName: ev.boardName,
+				boardScope: evScope,
+				...(ev.itemId !== undefined ? { itemId: ev.itemId } : {}),
+				...(ev.by ? { by: ev.by } : {}),
+				...(ev.tainted !== undefined ? { tainted: ev.tainted } : {}),
+				boards: this.listTargetBoardBriefs(agent, entry.session, entry.target),
+			};
 			try {
-				ch.notify("share.board", payload);
+				entry.channel.notify("share.board", payload);
 			} catch {}
 		}
 	}
 
-	/** Notify every shared room on `agent` that exposes agent-scoped board `boardName`. */
+	/** Notify every shared room on `agent` exposing agent-scoped board `boardName`, plus standalone agent-board grants. */
 	notifyAgentBoardChanged(
 		agent: string,
 		boardName: string,
 		ev: { what: RoomBoardUpdateEvent["what"]; boardId: number; itemId?: number; by?: string; tainted?: boolean },
 	): void {
 		if (!this.provider?.boards || !boardName) return;
+		const notifiedStandalone = new Set<string>();
 		for (const room of this.roomSettings.values()) {
 			if (room.agent !== agent || !room.exposedBoards?.includes(boardName)) continue;
 			this.notifyBoardChanged(room.agent, room.session, {
+				what: ev.what,
+				boardId: ev.boardId,
+				boardName,
+				boardScope: "agent",
+				...(ev.itemId !== undefined ? { itemId: ev.itemId } : {}),
+				...(ev.by ? { by: ev.by } : {}),
+				...(ev.tainted !== undefined ? { tainted: ev.tainted } : {}),
+			});
+			notifiedStandalone.add(boardName);
+		}
+		// Standalone agent-board grants work even when no conversation room exposes this board.
+		if (!notifiedStandalone.has(boardName)) {
+			this.notifyBoardChanged(agent, "", {
 				what: ev.what,
 				boardId: ev.boardId,
 				boardName,
@@ -1778,8 +1936,22 @@ export class ShareManager {
 
 	private broadcastPresence(agent: string, session: string, ev: SharePresenceEvent, excludeGrantId?: string): void {
 		for (const g of this.grants.values()) {
-			if (g.agent !== agent || g.session !== session) continue;
+			if (g.agent !== agent) continue;
 			if (excludeGrantId && g.id === excludeGrantId) continue;
+			if (!g.target) {
+				if (g.session !== session) continue;
+			} else {
+				// Standalone surface grants receive ONLY cursor presence strictly matching their target surface.
+				if (ev.kind !== "cursor") continue;
+				if (g.target.kind === "canvas") {
+					if (g.session !== session || ev.surface !== "canvas" || ev.targetId !== g.target.canvasId) continue;
+				} else if (g.target.kind === "design") {
+					if (ev.surface !== "design" || ev.targetId !== g.target.workspace) continue;
+					if (g.target.scope === "session" && g.session !== session) continue;
+				} else {
+					continue;
+				}
+			}
 			const set = this.liveByGrant.get(g.id);
 			if (!set) continue;
 			for (const conn of set) {
@@ -1932,34 +2104,39 @@ export class ShareManager {
 	/** Whether a chat/collaborator grant belongs to a locally paired `trust: "owner"`, `approval: "auto"` peer (Ed25519 verified). */
 	isOwnerPeerGrant(grantId: string, agentId?: string): boolean {
 		const g = this.grants.get(grantId);
-		if (!g || !shareRoleCanChat(g.role)) return false;
+		if (!g || g.target || !shareRoleCanChat(g.role)) return false;
 		return Boolean(this.provider?.peerTrust?.(g.guestId, agentId)?.owner);
 	}
 
 	/** Whether a grant belongs to a locally paired `trust: "owner"`, `approval: "auto"` peer regardless of role (for UI badge & role lock). */
 	isPairedOwnerPeerGrant(grantId: string): boolean {
 		const g = this.grants.get(grantId);
-		if (!g) return false;
+		if (!g || g.target) return false;
 		return Boolean(this.provider?.peerTrust?.(g.guestId)?.owner);
 	}
 
 	/** Whether a chat/collaborator grant belongs to an owner-trusted peer with `peer.files === true`. */
 	isOwnerPeerFilesAllowed(grantId: string, agentId?: string): boolean {
 		const g = this.grants.get(grantId);
-		if (!g || !shareRoleCanChat(g.role)) return false;
+		if (!g || g.target || !shareRoleCanChat(g.role)) return false;
 		const t = this.provider?.peerTrust?.(g.guestId, agentId);
 		return Boolean(t?.owner && t?.files);
 	}
 
 	/**
 	 * Per-grant board capability:
-	 * - `"owner"`: locally paired `trust: "owner"`, `approval: "auto"` peer (stays active even when collaborators join).
+	 * - `"owner"`: locally paired `trust: "owner"`, `approval: "auto"` peer on a conversation share.
 	 * - `"collaborator"`: explicit `role: "collaborator"` grant (scoped board mutations, forced untrusted/tainted).
-	 * - `"none"`: `"viewer"` or plain `"chat"` non-owner guest.
+	 * - `"viewer"`: read-only standalone board share (`target.kind === "board"`, `role: "viewer"`).
+	 * - `"none"`: `"viewer"` / `"chat"` conversation guest, or non-board surface share.
 	 */
-	boardAccessOf(grantId: string): "owner" | "collaborator" | "none" {
+	boardAccessOf(grantId: string): "owner" | "collaborator" | "viewer" | "none" {
 		const g = this.grants.get(grantId);
 		if (!g) return "none";
+		if (g.target) {
+			if (g.target.kind !== "board") return "none";
+			return g.role === "collaborator" ? "collaborator" : "viewer";
+		}
 		if (this.isOwnerPeerGrant(g.id)) return "owner";
 		if (shareRoleCanBoard(g.role)) return "collaborator";
 		return "none";
@@ -1972,7 +2149,7 @@ export class ShareManager {
 	isOwnerPeerRoom(agent: string, session: string): boolean {
 		let chatGrants = 0;
 		for (const g of this.grants.values()) {
-			if (g.agent !== agent || g.session !== session || !shareRoleCanChat(g.role)) continue;
+			if (g.target || g.agent !== agent || g.session !== session || !shareRoleCanChat(g.role)) continue;
 			chatGrants++;
 			if (!this.isOwnerPeerGrant(g.id)) return false;
 		}
@@ -2238,18 +2415,31 @@ export class ShareManager {
 
 	/** Notify all live guests in `(agent, session)` and the host UI that the room's roster, roles, boards, or trust changed. */
 	notifyAgentsChanged(agent: string, session: string): void {
-		const agents = this.roomAgents(agent, session);
-		const ownerRoom = this.isOwnerPeerRoom(agent, session);
-		const exposedBoards = this.exposedBoardsOf(agent, session);
-		const boards = this.listRoomBoardBriefs(agent, session);
+		const agents = session ? this.roomAgents(agent, session) : [];
+		const ownerRoom = session ? this.isOwnerPeerRoom(agent, session) : false;
+		const exposedBoards = session ? this.exposedBoardsOf(agent, session) : [];
+		const boards = session ? this.listRoomBoardBriefs(agent, session) : [];
 		for (const g of this.grants.values()) {
 			if (g.agent !== agent || g.session !== session) continue;
 			const access = this.boardAccessOf(g.id);
-			if (access === "none") {
+			if (access !== "owner" && access !== "collaborator") {
 				this.releaseRemoteBoardGrant(g.id);
 			}
 			const set = this.liveByGrant.get(g.id);
 			if (!set) continue;
+			if (g.target) {
+				const targetBoards = g.target.kind === "board" ? this.listTargetBoardBriefs(agent, session, g.target) : undefined;
+				for (const conn of set) {
+					if (!conn.channel.isClosed) {
+						conn.channel.notify("share.meta", {
+							role: g.role,
+							target: g.target,
+							...(targetBoards ? { boards: targetBoards } : {}),
+						});
+					}
+				}
+				continue;
+			}
 			const ownerPeer = this.isOwnerPeerGrant(g.id);
 			for (const conn of set) {
 				if (!conn.channel.isClosed) {
@@ -2524,12 +2714,13 @@ export class ShareManager {
 		};
 		for (const inv of this.invites.values()) {
 			if (filter?.agent && inv.agent !== filter.agent) continue;
-			if (filter?.session && inv.session !== filter.session) continue;
+			if (filter?.session !== undefined && inv.session !== filter.session) continue;
 			get(inv.agent, inv.session).invites.push({
 				id: inv.id,
 				agent: inv.agent,
 				session: inv.session,
 				role: inv.role,
+				...(inv.target ? { target: inv.target } : {}),
 				createdAt: inv.createdAt,
 				expiresAt: inv.expiresAt,
 				...(inv.uses ? { uses: inv.uses } : {}),
@@ -2537,7 +2728,7 @@ export class ShareManager {
 		}
 		for (const g of this.grants.values()) {
 			if (filter?.agent && g.agent !== filter.agent) continue;
-			if (filter?.session && g.session !== filter.session) continue;
+			if (filter?.session !== undefined && g.session !== filter.session) continue;
 			const online = this.isGrantOnline(g.id);
 			const conv = get(g.agent, g.session);
 			if (online) conv.onlineCount++;
@@ -2546,6 +2737,7 @@ export class ShareManager {
 				agent: g.agent,
 				session: g.session,
 				role: g.role,
+				...(g.target ? { target: g.target } : {}),
 				guestId: g.guestId,
 				device: g.device,
 				createdAt: g.createdAt,
@@ -2558,75 +2750,123 @@ export class ShareManager {
 		for (const c of byConv.values()) {
 			c.invites.sort((a, b) => b.createdAt - a.createdAt);
 			c.grants.sort((a, b) => (a.online === b.online ? b.lastSeenAt - a.lastSeenAt : a.online ? -1 : 1));
-			c.roomAgents = this.roomAgents(c.agent, c.session);
-			const exposedBoards = this.exposedBoardsOf(c.agent, c.session);
-			if (exposedBoards.length) c.exposedBoards = exposedBoards;
+			if (c.session) {
+				c.roomAgents = this.roomAgents(c.agent, c.session);
+				const exposedBoards = this.exposedBoardsOf(c.agent, c.session);
+				if (exposedBoards.length) c.exposedBoards = exposedBoards;
+			}
 			const available = this.availableAgentBoards(c.agent);
 			if (available.length) c.availableAgentBoards = available;
 		}
 		return [...byConv.values()];
 	}
 
-	/** Owner-only: create a reusable 24 h live-reference share invite link (`viewer` or `chat`). */
+	/** Owner-only: create a live-reference share invite link for a conversation or standalone surface (`canvas`, `design`, `board`). */
 	createInvite(
 		agent: string,
 		session: string,
-		opts: { service: string; peerId: string; role?: ShareRole; create?: boolean },
+		opts: { service: string; peerId: string; role?: ShareRole; create?: boolean; target?: ShareTarget; permanent?: boolean },
 	): CreatedShareInvite {
 		if (!this.provider) throw new PeerError("internal", "share provider is not configured");
 		if (!this.provider.hasAgent(agent)) throw new PeerError("bad_request", `unknown agent "${agent}"`);
-		const role: ShareRole = opts.role && isShareRole(opts.role) ? opts.role : "viewer";
 
-		const info = this.provider.conversationInfo(agent, session);
-		const ineligible = shareIneligibilityReason(session, info);
-		if (ineligible) throw new PeerError("bad_request", ineligible);
-		if (!info) {
-			const tasks = this.provider.listTasks(agent, session, 1);
-			if (!tasks.length) {
-				if (opts.create && this.provider.ensureConversation) {
-					this.provider.ensureConversation(agent, session);
-				} else {
-					throw new PeerError("bad_request", `conversation "${session}" does not exist`);
+		let target: ShareTarget | undefined;
+		if (opts.target !== undefined) {
+			target = sanitizeShareTarget(opts.target);
+			if (!target) throw new PeerError("bad_request", "invalid share target");
+		}
+
+		const role: ShareRole = opts.role !== undefined ? opts.role : defaultRoleForTarget(target);
+		if (!isShareRole(role) || !isRoleValidForTarget(role, target)) {
+			throw new PeerError(
+				"bad_request",
+				`role "${String(role)}" is not allowed for ${target ? target.kind : "conversation"} share (allowed: ${allowedRolesForTarget(target).join(", ")})`,
+			);
+		}
+
+		const effectiveSession = isAgentScopedTarget(target) ? "" : session;
+		if (!isAgentScopedTarget(target)) {
+			const info = this.provider.conversationInfo(agent, effectiveSession);
+			const ineligible = shareIneligibilityReason(effectiveSession, info);
+			if (ineligible) throw new PeerError("bad_request", ineligible);
+			if (!info) {
+				const tasks = this.provider.listTasks(agent, effectiveSession, 1);
+				if (!tasks.length) {
+					if (!target && opts.create && this.provider.ensureConversation) {
+						this.provider.ensureConversation(agent, effectiveSession);
+					} else {
+						throw new PeerError("bad_request", `conversation "${effectiveSession}" does not exist`);
+					}
+				}
+			}
+		}
+
+		// Verify standalone target actually exists before minting a link.
+		if (target) {
+			if (target.kind === "canvas") {
+				if (!this.provider.canvasGet?.(agent, effectiveSession, target.canvasId)) {
+					throw new PeerError("bad_request", `canvas "${target.canvasId}" does not exist`);
+				}
+			} else if (target.kind === "design") {
+				if (!this.provider.designSnapshot?.(agent, effectiveSession, { workspace: target.workspace, scope: target.scope })) {
+					throw new PeerError("bad_request", `design workspace "${target.workspace}" does not exist`);
+				}
+			} else if (target.kind === "board") {
+				const found = this.provider.boards?.find(
+					target.scope,
+					agent,
+					target.scope === "local" ? effectiveSession : "",
+					target.board,
+				);
+				if (!found) {
+					throw new PeerError("bad_request", `board "${target.board || "default"}" does not exist`);
 				}
 			}
 		}
 
 		this.pruneExpiredInvites();
-		const activeForConv = [...this.invites.values()].filter((i) => i.agent === agent && i.session === session).length;
-		if (activeForConv >= MAX_INVITES_PER_CONV) {
+		const activeForScope = [...this.invites.values()].filter((i) => i.agent === agent && i.session === effectiveSession).length;
+		if (activeForScope >= MAX_INVITES_PER_CONV) {
 			throw new PeerError("bad_request", `at most ${MAX_INVITES_PER_CONV} pending share links per conversation`);
 		}
 
 		const hadChatShare =
+			!target &&
 			shareRoleCanChat(role) &&
-			([...this.invites.values()].some((i) => i.agent === agent && i.session === session && shareRoleCanChat(i.role)) ||
-				[...this.grants.values()].some((g) => g.agent === agent && g.session === session && shareRoleCanChat(g.role)));
+			([...this.invites.values()].some((i) => !i.target && i.agent === agent && i.session === effectiveSession && shareRoleCanChat(i.role)) ||
+				[...this.grants.values()].some((g) => !g.target && g.agent === agent && g.session === effectiveSession && shareRoleCanChat(g.role)));
 		const id = crypto.randomBytes(12).toString("base64url");
 		const secret = crypto.randomBytes(16).toString("base64url");
 		const createdAt = this.now();
-		const expiresAt = createdAt + SHARE_INVITE_TTL_MS;
+		// Standalone surfaces default to permanent revocable links (`expiresAt: 0`) unless explicitly requested with `permanent: false`.
+		const isPermanent = Boolean(target && opts.permanent !== false);
+		const expiresAt = isPermanent ? 0 : createdAt + SHARE_INVITE_TTL_MS;
 		const rec: ShareInviteRecord = {
 			id,
 			agent,
-			session,
+			session: effectiveSession,
 			role,
+			...(target ? { target } : {}),
 			secretHash: hashShareSecret(secret),
 			createdAt,
 			expiresAt,
 		};
 		this.invites.set(id, rec);
 		this.save();
-		try {
-			this.provider?.onInviteCreated?.(rec, { firstChat: shareRoleCanChat(role) && !hadChatShare });
-		} catch {}
-		this.emitChanged(agent, session);
+		if (!target) {
+			try {
+				this.provider?.onInviteCreated?.(rec, { firstChat: shareRoleCanChat(role) && !hadChatShare });
+			} catch {}
+		}
+		this.emitChanged(agent, effectiveSession);
 
 		const service = normalizeMeetService(opts.service);
 		return {
 			id,
 			agent,
-			session,
+			session: effectiveSession,
 			role,
+			...(target ? { target } : {}),
 			link: `${service}/#share=${opts.peerId}.${secret}`,
 			createdAt,
 			expiresAt,
@@ -2648,11 +2888,16 @@ export class ShareManager {
 		return this.grants.has(id);
 	}
 
-	/** Owner-only: promote or demote an active guest grant live (`"viewer" | "chat" | "collaborator"`). */
+	/** Owner-only: promote or demote an active guest grant live. */
 	updateGrantRole(id: string, role: ShareRole): ShareGrantSummary {
-		if (!isShareRole(role)) throw new PeerError("bad_request", 'role must be "viewer", "chat", or "collaborator"');
 		const g = this.grants.get(id);
 		if (!g) throw new PeerError("bad_request", `unknown share grant "${id}"`);
+		if (!isShareRole(role) || !isRoleValidForTarget(role, g.target)) {
+			throw new PeerError(
+				"bad_request",
+				`role must be one of: ${allowedRolesForTarget(g.target).join(", ")}`,
+			);
+		}
 		if (this.isPairedOwnerPeerGrant(g.id)) {
 			throw new PeerError("bad_request", "paired owner peers are managed in Settings > Peers");
 		}
@@ -2663,6 +2908,7 @@ export class ShareManager {
 				agent: g.agent,
 				session: g.session,
 				role: g.role,
+				...(g.target ? { target: g.target } : {}),
 				guestId: g.guestId,
 				device: g.device,
 				createdAt: g.createdAt,
@@ -2681,8 +2927,9 @@ export class ShareManager {
 			g.broughtAgents = undefined;
 		}
 		this.save();
-		// Immediately release board leases and in-flight uploads when demoting out of collaborator access.
-		if (this.boardAccessOf(g.id) === "none") {
+		// Immediately release board leases and in-flight uploads when demoting out of collaborator/owner write access.
+		const nextBoardAccess = this.boardAccessOf(g.id);
+		if (nextBoardAccess !== "owner" && nextBoardAccess !== "collaborator") {
 			this.releaseRemoteBoardGrant(g.id);
 			this.artifactUploads.abortGrant(g.id);
 		}
@@ -2701,6 +2948,7 @@ export class ShareManager {
 			agent: g.agent,
 			session: g.session,
 			role: g.role,
+			...(g.target ? { target: g.target } : {}),
 			guestId: g.guestId,
 			device: g.device,
 			createdAt: g.createdAt,
@@ -2810,11 +3058,12 @@ export class ShareManager {
 		const info = this.provider?.conversationInfo(agent, to);
 		const title = info?.name || to;
 		for (const gid of affectedGrants) {
+			const g = this.grants.get(gid);
 			const set = this.liveByGrant.get(gid);
 			if (!set) continue;
 			for (const conn of set) {
 				conn.session = to;
-				conn.channel.notify("share.meta", { session: to, title });
+				if (!g?.target) conn.channel.notify("share.meta", { session: to, title });
 			}
 		}
 		if (changed) {
@@ -2883,16 +3132,17 @@ export class ShareManager {
 		const t = this.now();
 		let expiredInvites = 0;
 		let orphanGrants = 0;
-		const alive = (agent: string, session: string) => exists(agent, session);
+		const alive = (agent: string, session: string, target?: ShareTarget) =>
+			isAgentScopedTarget(target) ? Boolean(this.provider?.hasAgent(agent)) : exists(agent, session);
 		for (const [id, inv] of [...this.invites]) {
-			if (inv.expiresAt <= t || !alive(inv.agent, inv.session)) {
+			if (isInviteExpired(inv, t) || !alive(inv.agent, inv.session, inv.target)) {
 				this.invites.delete(id);
 				expiredInvites++;
 			}
 		}
 		const orphanGrantIds: string[] = [];
 		for (const [id, g] of [...this.grants]) {
-			if (!alive(g.agent, g.session)) {
+			if (!alive(g.agent, g.session, g.target)) {
 				this.grants.delete(id);
 				orphanGrantIds.push(id);
 				orphanGrants++;
@@ -2970,6 +3220,7 @@ export class ShareManager {
 					kind: "invite",
 					inviteId: matched.id,
 					role: matched.role,
+					...(matched.target ? { target: matched.target } : {}),
 					agent: matched.agent,
 					session: matched.session,
 					publicKey: remote.publicKey,
@@ -3006,7 +3257,7 @@ export class ShareManager {
 	commitGuestAuth(pending: PendingGuestAuth): ShareGrantRecord {
 		if (pending.kind === "invite") {
 			const inv = this.invites.get(pending.inviteId);
-			if (!inv || inv.expiresAt <= this.now()) {
+			if (!inv || isInviteExpired(inv, this.now())) {
 				if (inv) {
 					this.invites.delete(inv.id);
 					this.save();
@@ -3042,6 +3293,7 @@ export class ShareManager {
 				agent: inv.agent,
 				session: inv.session,
 				role: inv.role,
+				...(inv.target ? { target: inv.target } : {}),
 				publicKey: pending.publicKey,
 				guestId: pending.guestId,
 				device: pending.device,
@@ -3051,9 +3303,11 @@ export class ShareManager {
 			};
 			this.grants.set(grant.id, grant);
 			this.save();
-			try {
-				this.provider?.onGuestJoined?.(grant);
-			} catch {}
+			if (!grant.target) {
+				try {
+					this.provider?.onGuestJoined?.(grant);
+				} catch {}
+			}
 			this.notifyAgentsChanged(grant.agent, grant.session);
 			return grant;
 		}
@@ -3097,22 +3351,56 @@ export class ShareManager {
 						}
 					: undefined;
 
+		const surfaceTitleOf = (current: ShareGrantRecord): string => {
+			if (!current.target) {
+				const info = this.provider?.conversationInfo(current.agent, current.session);
+				return info?.name || current.session;
+			}
+			if (current.target.kind === "canvas") {
+				return this.provider?.canvasGet?.(current.agent, current.session, current.target.canvasId)?.title || current.target.canvasId;
+			}
+			if (current.target.kind === "design") {
+				return (
+					this.provider?.designSnapshot?.(current.agent, current.session, {
+						workspace: current.target.workspace,
+						scope: current.target.scope,
+					})?.name || current.target.workspace
+				);
+			}
+			return current.target.board || "Board";
+		};
+
 		const handlePresence = (current: ShareGrantRecord, method: string, params: unknown) => {
 			const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
 			if (method === "share.cursor") {
+				if (current.target?.kind === "board") return;
 				const rate = this.rateLimiter.consume(`cursor:${current.id}`, 1200);
 				if (!rate.ok) return;
-				const surface = p.surface === "design" ? "design" : "canvas";
-				const targetId = typeof p.targetId === "string" ? p.targetId.slice(0, 160) : "";
+				const surface: "canvas" | "design" =
+					current.target?.kind === "canvas"
+						? "canvas"
+						: current.target?.kind === "design"
+							? "design"
+							: p.surface === "design"
+								? "design"
+								: "canvas";
+				const targetId =
+					current.target?.kind === "canvas"
+						? current.target.canvasId
+						: current.target?.kind === "design"
+							? current.target.workspace
+							: typeof p.targetId === "string"
+								? p.targetId.slice(0, 160)
+								: "";
 				const guestName = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
-				const reqAgent = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : undefined;
+				const reqAgent = !current.target && typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : undefined;
 				const brought = reqAgent ? current.broughtAgents?.find((a) => a.id === reqAgent) : undefined;
 				const actorKind = brought ? ("agent" as const) : ("guest" as const);
 				const actorId = brought ? `guest-agent:${current.id}:${brought.id}` : `guest:${current.id}`;
 				const name = brought ? `${brought.id} (${guestName})` : guestName;
 				const color = brought?.color ?? actorColorFor(actorId);
 				// Viewers may broadcast ephemeral pointer position only (never presence `data` payloads).
-				const data = shareRoleCanChat(current.role) && "data" in p ? p.data : undefined;
+				const data = shareRoleCanInteract(current.role) && "data" in p ? p.data : undefined;
 				try {
 					this.provider?.canvasUpdateCursor?.(
 						current.agent,
@@ -3135,7 +3423,7 @@ export class ShareManager {
 				} catch {}
 				return;
 			}
-			if (!shareRoleCanChat(current.role)) return;
+			if (current.target || !shareRoleCanChat(current.role)) return;
 			const rk = this.roomKey(current.agent, current.session);
 			if (method === "share.typing") {
 				const active = Boolean(p.active);
@@ -3188,11 +3476,35 @@ export class ShareManager {
 				throw new PeerError("forbidden", "share_revoked");
 			}
 			if (method === "ping") {
-				return { ok: true, shareId: current.id, role: current.role, agent: current.agent, session: current.session, ts: this.now() };
+				return {
+					ok: true,
+					shareId: current.id,
+					role: current.role,
+					...(current.target ? { target: current.target } : {}),
+					agent: current.agent,
+					session: current.session,
+					ts: this.now(),
+				};
+			}
+			// Strict surface isolation gate: standalone surface links can call ONLY methods in their target allowlist.
+			if (current.target && !allowedMethodsForTarget(current.target).has(method)) {
+				throw new PeerError("forbidden", `method "${method}" is not allowed on a shared ${current.target.kind}`);
 			}
 			if (method === "share.info") {
 				if (!this.provider) throw new PeerError("internal", "share provider is not configured");
 				const agentMeta = this.provider.agentMeta?.(current.agent) ?? { id: current.agent };
+				if (current.target) {
+					const out: GuestShareInfo = {
+						shareId: current.id,
+						role: current.role,
+						target: current.target,
+						title: surfaceTitleOf(current),
+						hostName: hostNameOf(),
+						agent: agentMeta,
+						session: current.session,
+					};
+					return out;
+				}
 				const info = this.provider.conversationInfo(current.agent, current.session);
 				const exposedBoards = this.exposedBoardsOf(current.agent, current.session);
 				const out: GuestShareInfo = {
@@ -3211,6 +3523,45 @@ export class ShareManager {
 			}
 			if (method === "share.snapshot") {
 				if (!this.provider) throw new PeerError("internal", "share provider is not configured");
+				if (current.target) {
+					const agentMeta = this.provider.agentMeta?.(current.agent) ?? { id: current.agent };
+					const snapshot: GuestSnapshot = {
+						shareId: current.id,
+						role: current.role,
+						target: current.target,
+						title: surfaceTitleOf(current),
+						hostName: hostNameOf(),
+						agent: agentMeta,
+						session: current.session,
+						running: false,
+						turns: [],
+						liveEvents: [],
+					};
+					if (current.target.kind === "canvas") {
+						const rawState = this.provider.canvasState?.(current.agent, current.session);
+						const canvasId = current.target.canvasId;
+						const items = rawState ? rawState.items.filter((i) => i.id === canvasId) : [];
+						snapshot.canvas = { open: items.length > 0, activeId: items[0]?.id, items };
+						const cursors = (this.provider.canvasListCursors?.(current.agent, current.session) ?? []).filter(
+							(c) => c.surface === "canvas" && c.targetId === canvasId,
+						);
+						if (cursors.length) snapshot.cursors = cursors;
+					} else if (current.target.kind === "design") {
+						const ws = current.target.workspace;
+						snapshot.hasDesign = Boolean(
+							this.provider.designSnapshot?.(current.agent, current.session, { workspace: ws, scope: current.target.scope }),
+						);
+						const cursors = (this.provider.canvasListCursors?.(current.agent, current.session) ?? []).filter(
+							(c) => c.surface === "design" && c.targetId === ws,
+						);
+						if (cursors.length) snapshot.cursors = cursors;
+					} else if (current.target.kind === "board") {
+						snapshot.boards = this.listTargetBoardBriefs(current.agent, current.session, current.target);
+					}
+					conn.allowedMedia = new Set();
+					conn.wsMedia = new Map();
+					return snapshot;
+				}
 				const { snapshot, allowedMedia, wsMedia } = projectGuestTranscript({
 					shareId: current.id,
 					role: current.role,
@@ -3237,14 +3588,25 @@ export class ShareManager {
 				return snapshot;
 			}
 			if (method === "share.canvas_list") {
-				const state = this.provider?.canvasState?.(current.agent, current.session) ?? { open: false, items: [] };
-				const cursors = this.provider?.canvasListCursors?.(current.agent, current.session) ?? [];
-				return { state, cursors };
+				const rawState = this.provider?.canvasState?.(current.agent, current.session) ?? { open: false, items: [] };
+				const rawCursors = this.provider?.canvasListCursors?.(current.agent, current.session) ?? [];
+				if (current.target?.kind === "canvas") {
+					const cid = current.target.canvasId;
+					const items = rawState.items.filter((i) => i.id === cid);
+					return {
+						state: { open: items.length > 0, activeId: items[0]?.id, items },
+						cursors: rawCursors.filter((c) => c.surface === "canvas" && c.targetId === cid),
+					};
+				}
+				return { state: rawState, cursors: rawCursors };
 			}
 			if (method === "share.canvas_get") {
 				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
 				const cid = typeof p.id === "string" ? p.id.trim() : "";
 				if (!cid) throw new PeerError("bad_request", "canvas id is required");
+				if (current.target?.kind === "canvas" && cid !== current.target.canvasId) {
+					throw new PeerError("forbidden", `canvas "${cid}" is not part of this share`);
+				}
 				const rawDoc = this.provider?.canvasGet?.(current.agent, current.session, cid);
 				if (!rawDoc) throw new PeerError("bad_request", `no such canvas "${cid}"`);
 				const doc = rawDoc.dir !== undefined ? { ...rawDoc, dir: undefined } : rawDoc;
@@ -3261,27 +3623,77 @@ export class ShareManager {
 				const cid = typeof p.id === "string" ? p.id.trim() : "";
 				const file = typeof p.file === "string" ? p.file.trim() : "";
 				if (!cid || !file) throw new PeerError("bad_request", "canvas id and file are required");
+				if (current.target?.kind === "canvas" && cid !== current.target.canvasId) {
+					throw new PeerError("forbidden", `canvas "${cid}" is not part of this share`);
+				}
 				const asset = this.provider.canvasAsset(current.agent, current.session, cid, file);
 				if (!asset) throw new PeerError("forbidden", "canvas asset not found");
 				return { path: asset.path, mime: asset.mime, hash: asset.hash, dataBase64: asset.bytes.toString("base64") };
 			}
 			if (method === "share.design_get") {
-				const snapshot = this.provider?.designSnapshot?.(current.agent, current.session) ?? null;
-				const cursors = (this.provider?.canvasListCursors?.(current.agent, current.session) ?? []).filter((c) => c.surface === "design");
+				const targetDesign = current.target?.kind === "design" ? { workspace: current.target.workspace, scope: current.target.scope } : undefined;
+				const snapshot = this.provider?.designSnapshot?.(current.agent, current.session, targetDesign) ?? null;
+				const cursors = (this.provider?.canvasListCursors?.(current.agent, current.session) ?? []).filter(
+					(c) => c.surface === "design" && (!targetDesign || c.targetId === targetDesign.workspace),
+				);
 				return { snapshot, cursors };
+			}
+			if (method === "share.design_pin") {
+				if (!shareRoleCanInteract(current.role)) throw new PeerError("forbidden", "this shared design is read-only");
+				if (!this.provider?.designAddGuestPin) throw new PeerError("internal", "design pins are not configured");
+				const rate = this.rateLimiter.consume(`design-pin:${current.id}`, 30);
+				if (!rate.ok) throw new PeerError("rate_limited", "design pin rate limit exceeded; try again later");
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const file = typeof p.file === "string" ? p.file.trim().slice(0, 200) : "";
+				const note = typeof p.note === "string" ? p.note.trim().slice(0, 500) : "";
+				const x = typeof p.x === "number" && Number.isFinite(p.x) ? Math.min(1, Math.max(0, p.x)) : Number.NaN;
+				const y = typeof p.y === "number" && Number.isFinite(p.y) ? Math.min(1, Math.max(0, p.y)) : Number.NaN;
+				if (!file || !note || Number.isNaN(x) || Number.isNaN(y)) {
+					throw new PeerError("bad_request", "file, note, x, and y are required");
+				}
+				const targetDesign =
+					current.target?.kind === "design"
+						? { workspace: current.target.workspace, scope: current.target.scope }
+						: (() => {
+								const cur = this.provider?.designSnapshot?.(current.agent, current.session);
+								return cur ? { workspace: cur.workspace, scope: cur.scope } : undefined;
+							})();
+				if (!targetDesign) throw new PeerError("bad_request", "no active design workspace");
+				const author = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
+				const authorColor = actorColorFor(`guest:${current.id}`);
+				const redact = this.provider.redact;
+				const safeNote = redact ? redact(note) : note;
+				try {
+					const pin = this.provider.designAddGuestPin(current.agent, current.session, {
+						workspace: targetDesign.workspace,
+						scope: targetDesign.scope,
+						file,
+						x,
+						y,
+						note: safeNote,
+						author,
+						authorColor,
+					});
+					return { pin };
+				} catch (e) {
+					throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));
+				}
 			}
 			if (method === "share.cursor") {
 				handlePresence(current, "share.cursor", params);
 				return { ok: true };
 			}
 			if (method === "share.canvas_patch") {
-				if (!shareRoleCanChat(current.role)) throw new PeerError("forbidden", "this shared conversation is read-only");
+				if (!shareRoleCanInteract(current.role)) throw new PeerError("forbidden", "this shared canvas is read-only");
 				if (!this.provider?.canvasPatch) throw new PeerError("internal", "canvas is not configured");
 				const rate = this.rateLimiter.consume(`canvas:${current.id}`, 240);
 				if (!rate.ok) throw new PeerError("rate_limited", "canvas update rate limit exceeded");
 				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
 				const cid = typeof p.id === "string" ? p.id.trim() : "";
 				if (!cid || !Array.isArray(p.ops)) throw new PeerError("bad_request", "id and ops required");
+				if (current.target?.kind === "canvas" && cid !== current.target.canvasId) {
+					throw new PeerError("forbidden", `canvas "${cid}" is not part of this share`);
+				}
 				const guestName = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
 				const actor: CanvasActor = { id: `guest:${current.id}`, name: guestName, kind: "guest", color: actorColorFor(`guest:${current.id}`) };
 				try {
@@ -3319,9 +3731,10 @@ export class ShareManager {
 				}
 			}
 			if (method === "share.canvas_errors") {
-				if (!shareRoleCanChat(current.role)) return { ok: true };
+				if (!shareRoleCanInteract(current.role)) return { ok: true };
 				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
 				if (typeof p.id !== "string" || typeof p.version !== "number" || !Array.isArray(p.errors)) return { ok: false };
+				if (current.target?.kind === "canvas" && p.id !== current.target.canvasId) return { ok: false };
 				const guestName = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
 				const actor: CanvasActor = { id: `guest:${current.id}`, name: guestName, kind: "guest", color: actorColorFor(`guest:${current.id}`) };
 				this.provider?.canvasErrors?.(current.agent, current.session, {
@@ -4123,6 +4536,31 @@ export class ShareManager {
 				if (!rate.ok) {
 					throw new PeerError("rate_limited", "artifact download rate limit exceeded; try again later");
 				}
+				if (current.target?.kind === "board") {
+					const boards = this.provider?.boards;
+					if (!boards) throw new PeerError("internal", "room board is unavailable on host");
+					const targetBoard = boards.find(
+						current.target.scope,
+						current.agent,
+						current.target.scope === "local" ? current.session : "",
+						current.target.board,
+					);
+					if (!targetBoard) throw new PeerError("forbidden", "target board is unavailable");
+					const artifactId = typeof p.artifactId === "string" ? p.artifactId.trim() : "";
+					if (!artifactId) throw new PeerError("bad_request", "artifactId is required");
+					// Strictly confine standalone board artifact reads to artifacts actually attached on the target board.
+					const boardHasArtifact = boards
+						.items(targetBoard.id)
+						.some((it) => Array.isArray(it.artifacts) && it.artifacts.some((a) => a.id === artifactId));
+					if (!boardHasArtifact) {
+						throw new PeerError("forbidden", `artifact "${artifactId}" is not attached to this shared board`);
+					}
+					const targetAccess =
+						current.target.scope === "agent"
+							? { agentBoards: [{ agent: current.agent, board: current.target.board }] }
+							: { conversation: { agent: current.agent, session: current.session } };
+					return readArtifactChunk(this.artifacts, p, targetAccess);
+				}
 				const exposedAgentBoards =
 					boardAccess !== "none"
 						? this.exposedBoardsOf(current.agent, current.session).map((board) => ({ agent: current.agent, board }))
@@ -4146,14 +4584,13 @@ export class ShareManager {
 				method === "a2a.artifact_upload_commit"
 			) {
 				const boardAccess = this.boardAccessOf(current.id);
-				if (boardAccess === "none") {
+				if (boardAccess !== "owner" && boardAccess !== "collaborator") {
 					throw new PeerError("forbidden", "chunked board artifact uploads require collaborator access or owner-peer trust");
 				}
 				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
 				if (method === "a2a.artifact_upload_begin") {
 					const boards = this.provider?.boards;
 					if (!boards) throw new PeerError("internal", "room board is unavailable on host");
-					const exposedSet = new Set(this.exposedBoardsOf(current.agent, current.session));
 					const rawBoard = p.board !== undefined && p.board !== null && String(p.board).trim() !== "" ? String(p.board).trim() : "";
 					let wantedName = "";
 					if (rawBoard) {
@@ -4166,34 +4603,55 @@ export class ShareManager {
 					const scopeHint: "local" | "agent" | undefined =
 						p.scope === "local" || p.scope === "agent" ? p.scope : undefined;
 					let targetScope: ArtifactScope;
-					const localBoard =
-						scopeHint !== "agent" ? boards.find("local", current.agent, current.session, wantedName) : undefined;
-					if (localBoard || (!wantedName && scopeHint !== "agent")) {
-						targetScope = {
-							kind: "conversation",
-							agent: current.agent,
-							session: current.session,
-							fromPeer: current.device,
-						};
-					} else if (wantedName && exposedSet.has(wantedName) && boards.find("agent", current.agent, "", wantedName)) {
-						targetScope = {
-							kind: "agent-board",
-							agent: current.agent,
-							board: wantedName,
-							fromPeer: current.device,
-						};
-					} else if (boardAccess === "owner" && scopeHint !== "agent") {
-						targetScope = {
-							kind: "conversation",
-							agent: current.agent,
-							session: current.session,
-							fromPeer: current.device,
-						};
-					} else {
-						throw new PeerError(
-							"forbidden",
-							wantedName ? `board "${wantedName}" is not exposed to collaborators` : "target board is not available",
+					if (current.target?.kind === "board") {
+						if (wantedName && wantedName !== current.target.board) {
+							throw new PeerError("forbidden", `board "${wantedName}" is not part of this share`);
+						}
+						if (scopeHint && scopeHint !== current.target.scope) {
+							throw new PeerError("forbidden", `board scope "${scopeHint}" is not part of this share`);
+						}
+						const found = boards.find(
+							current.target.scope,
+							current.agent,
+							current.target.scope === "local" ? current.session : "",
+							current.target.board,
 						);
+						if (!found) throw new PeerError("forbidden", "target board is not available");
+						targetScope =
+							current.target.scope === "agent"
+								? { kind: "agent-board", agent: current.agent, board: current.target.board, fromPeer: current.device }
+								: { kind: "conversation", agent: current.agent, session: current.session, fromPeer: current.device };
+					} else {
+						const exposedSet = new Set(this.exposedBoardsOf(current.agent, current.session));
+						const localBoard =
+							scopeHint !== "agent" ? boards.find("local", current.agent, current.session, wantedName) : undefined;
+						if (localBoard || (!wantedName && scopeHint !== "agent")) {
+							targetScope = {
+								kind: "conversation",
+								agent: current.agent,
+								session: current.session,
+								fromPeer: current.device,
+							};
+						} else if (wantedName && exposedSet.has(wantedName) && boards.find("agent", current.agent, "", wantedName)) {
+							targetScope = {
+								kind: "agent-board",
+								agent: current.agent,
+								board: wantedName,
+								fromPeer: current.device,
+							};
+						} else if (boardAccess === "owner" && scopeHint !== "agent") {
+							targetScope = {
+								kind: "conversation",
+								agent: current.agent,
+								session: current.session,
+								fromPeer: current.device,
+							};
+						} else {
+							throw new PeerError(
+								"forbidden",
+								wantedName ? `board "${wantedName}" is not exposed to collaborators` : "target board is not available",
+							);
+						}
 					}
 					return this.artifactUploads.begin(current.id, p, {
 						scope: targetScope,
@@ -4240,7 +4698,11 @@ export class ShareManager {
 				if (boardAccess === "none") {
 					throw new PeerError("forbidden", "distributed room boards require collaborator access or owner-peer trust");
 				}
+				if ((method === "share.board_mutate" || method === "share.board_release") && boardAccess === "viewer") {
+					throw new PeerError("forbidden", "this shared board is read-only");
+				}
 				const isOwnerBoard = boardAccess === "owner";
+				const targetBoardSpec = current.target?.kind === "board" ? current.target : undefined;
 				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
 				let payloadBytes = 0;
 				try {
@@ -4258,10 +4720,16 @@ export class ShareManager {
 				const redact = this.provider?.redact;
 				const scrub = (s: string) => (redact ? redact(s) : s);
 				const roomConv = { agent: current.agent, session: current.session };
-				const exposedNames = this.exposedBoardsOf(current.agent, current.session);
+				const exposedNames = targetBoardSpec
+					? targetBoardSpec.scope === "agent"
+						? [targetBoardSpec.board]
+						: []
+					: this.exposedBoardsOf(current.agent, current.session);
 				const exposedAgentBoards = exposedNames.map((board) => ({ agent: current.agent, board }));
 				const hasRoomArtifact = (aid: string) =>
-					this.artifacts.canRead(aid, { conversation: roomConv, agentBoards: exposedAgentBoards });
+					targetBoardSpec?.scope === "agent"
+						? this.artifacts.canRead(aid, { agentBoards: exposedAgentBoards })
+						: this.artifacts.canRead(aid, { conversation: roomConv, agentBoards: exposedAgentBoards });
 				const cleanItem = (it: BoardItem) => sanitizeRoomBoardItem(it, scrub, hasRoomArtifact);
 				const resolveRoomArtifactIds = (raw: unknown, targetBoard?: Board): BoardArtifactRef[] | undefined => {
 					if (raw === undefined || raw === null) return undefined;
@@ -4281,12 +4749,14 @@ export class ShareManager {
 						const aid = entry.trim();
 						if (!ARTIFACT_ID_RE.test(aid)) throw new PeerError("bad_request", `invalid artifact id "${aid}"`);
 						if (seen.has(aid)) continue;
-						if (
-							!this.artifacts.canRead(aid, {
-								conversation: roomConv,
-								...(allowedBoards ? { agentBoards: allowedBoards } : {}),
-							})
-						) {
+						const canReadArtifact =
+							targetBoardSpec?.scope === "agent"
+								? this.artifacts.canRead(aid, { agentBoards: allowedBoards })
+								: this.artifacts.canRead(aid, {
+										conversation: roomConv,
+										...(allowedBoards ? { agentBoards: allowedBoards } : {}),
+									});
+						if (!canReadArtifact) {
 							throw new PeerError("forbidden", `artifact "${aid}" is not available in this shared room`);
 						}
 						const rec = this.artifacts.get(aid);
@@ -4324,7 +4794,7 @@ export class ShareManager {
 				const hasBoardParam = p.board !== undefined && p.board !== null && String(p.board).trim() !== "";
 				const scopeHint: "local" | "agent" | undefined =
 					p.scope === "local" || p.scope === "agent" ? p.scope : undefined;
-				const exposedSet = new Set(this.exposedBoardsOf(current.agent, current.session));
+				const exposedSet = new Set(exposedNames);
 				const parseRoomBoardName = (raw: unknown): string => {
 					if (raw === undefined || raw === null || String(raw).trim() === "") return "";
 					try {
@@ -4333,13 +4803,31 @@ export class ShareManager {
 						throw new PeerError("bad_request", e instanceof Error ? e.message : "invalid board name");
 					}
 				};
-				const isRoomBoard = (b: Board | undefined): b is Board =>
-					Boolean(
-						b &&
-							((b.scope === "local" && b.agent === current.agent && b.session === current.session) ||
-								(b.scope === "agent" && b.agent === current.agent && b.name.length > 0 && exposedSet.has(b.name))),
+				const isRoomBoard = (b: Board | undefined): b is Board => {
+					if (!b || b.agent !== current.agent) return false;
+					if (targetBoardSpec) {
+						return (
+							b.scope === targetBoardSpec.scope &&
+							b.name === targetBoardSpec.board &&
+							(targetBoardSpec.scope === "agent" || b.session === current.session)
+						);
+					}
+					return Boolean(
+						(b.scope === "local" && b.session === current.session) ||
+							(b.scope === "agent" && b.name.length > 0 && exposedSet.has(b.name)),
 					);
+				};
 				const findAccessibleBoard = (wantedName: string, scope?: "local" | "agent"): Board | undefined => {
+					if (targetBoardSpec) {
+						if (hasBoardParam && wantedName !== targetBoardSpec.board) return undefined;
+						if (scope && scope !== targetBoardSpec.scope) return undefined;
+						return boards.find(
+							targetBoardSpec.scope,
+							current.agent,
+							targetBoardSpec.scope === "local" ? current.session : "",
+							targetBoardSpec.board,
+						);
+					}
 					if (scope === "agent") {
 						return wantedName && exposedSet.has(wantedName) ? boards.find("agent", current.agent, "", wantedName) : undefined;
 					}
@@ -4372,7 +4860,11 @@ export class ShareManager {
 
 				if (method === "share.board_list") {
 					if (typeof p.agentId === "string" && p.agentId.trim()) resolveActor();
-					return { boards: this.listRoomBoardBriefs(current.agent, current.session) } satisfies RoomBoardListResponse;
+					return {
+						boards: targetBoardSpec
+							? this.listTargetBoardBriefs(current.agent, current.session, targetBoardSpec)
+							: this.listRoomBoardBriefs(current.agent, current.session),
+					} satisfies RoomBoardListResponse;
 				}
 
 				if (method === "share.board_read") {
@@ -4390,6 +4882,11 @@ export class ShareManager {
 							item: cleanItem(item),
 							about,
 						} satisfies RoomBoardReadResponse;
+					}
+					if (targetBoardSpec) {
+						if ((hasBoardParam && wantedName !== targetBoardSpec.board) || (scopeHint && scopeHint !== targetBoardSpec.scope)) {
+							throw new PeerError("forbidden", `this share is scoped strictly to board "${targetBoardSpec.board}"`);
+						}
 					}
 					const roomBoard = findAccessibleBoard(wantedName, scopeHint);
 					if (!roomBoard) {
@@ -4644,8 +5141,8 @@ export class ShareManager {
 		this.clearRemoteBoardDisconnectTimer(grant.id);
 		this.recoverPendingGuestA2ATasks(grant.id, channel);
 
-		// Stream live events strictly filtered to `(conn.agent, conn.session)`.
-		if (this.bus) {
+		// Stream live conversation events ONLY for full conversation shares (never for standalone surface shares).
+		if (this.bus && !grant.target) {
 			conn.unsubBus = this.bus.subscribe("agent/#", (ev) => {
 				if (channel.isClosed) return;
 				const projected = sanitizeGuestLiveEvent(ev, { agent: conn.agent, session: conn.session }, this.provider?.redact, {
@@ -4693,7 +5190,8 @@ export class ShareManager {
 			}
 			const g = this.grants.get(grant.id);
 			if (!this.liveByGrant.has(grant.id) && this.hasRemoteBoardLeasesForGrant(grant.id)) {
-				if (!g || this.boardAccessOf(g.id) === "none") {
+				const access = g ? this.boardAccessOf(g.id) : "none";
+				if (!g || (access !== "owner" && access !== "collaborator")) {
 					this.releaseRemoteBoardGrant(grant.id);
 				} else if (!this.remoteBoardDisconnectTimers.has(grant.id)) {
 					const cancel = this.scheduleGrace(() => {
@@ -4708,9 +5206,11 @@ export class ShareManager {
 			if (g) {
 				g.lastSeenAt = this.now();
 				this.save();
-				handlePresence(g, "share.typing", { active: false, name: g.device });
-				for (const ba of g.broughtAgents ?? []) {
-					this.setRoomAgentWorking(g.agent, g.session, { agentId: ba.id, ownerName: g.device, grantId: g.id, active: false });
+				if (!g.target) {
+					handlePresence(g, "share.typing", { active: false, name: g.device });
+					for (const ba of g.broughtAgents ?? []) {
+						this.setRoomAgentWorking(g.agent, g.session, { agentId: ba.id, ownerName: g.device, grantId: g.id, active: false });
+					}
 				}
 				if (g.broughtAgents?.length) this.notifyAgentsChanged(g.agent, g.session);
 				else this.emitChanged(g.agent, g.session);

@@ -59,7 +59,7 @@ import { webrtcAvailable } from "./peer-transport.ts";
 import { ARTIFACT_ID_RE, artifactHttpHeaders, type ArtifactStore, type ConversationArtifactMeta, type LocalArtifactRecord, safeLocalArtifactEntryPath, sniffArtifactMime, type StagedArtifactRecord } from "./artifacts.ts";
 import type { ShareManager } from "./shares.ts";
 import type { RemoteShareManager } from "./remote-shares.ts";
-import { extractMentionedHandles, isShareRole, matchRoomAgent, parseAddressedMention, type PromptTarget } from "./live-links.ts";
+import { extractMentionedHandles, isShareRole, matchRoomAgent, parseAddressedMention, type PromptTarget, sanitizeShareTarget } from "./live-links.ts";
 import { PeerError } from "./peer-protocol.ts";
 import type { PushService } from "./push.ts";
 import { pineVersion } from "./service.ts";
@@ -2516,19 +2516,28 @@ export class HttpServer {
 				if (!this.shares || !this.peers) throw new HttpError(404, "shares unavailable");
 				try {
 					if (url.pathname === "/shares/invite") {
-						const role = body.role === undefined ? "viewer" : isShareRole(body.role) ? body.role : undefined;
-						if (!role) throw new HttpError(400, 'role must be "viewer", "chat", or "collaborator"');
+						const target = body.target !== undefined ? sanitizeShareTarget(body.target) : undefined;
+						if (body.target !== undefined && !target) throw new HttpError(400, "invalid share target");
+						const role = body.role === undefined ? undefined : isShareRole(body.role) ? body.role : null;
+						if (role === null) throw new HttpError(400, 'role must be "viewer", "interact", "chat", or "collaborator"');
 						if (typeof body.agent !== "string" || !body.agent) throw new HttpError(400, "agent required");
 						const session = typeof body.session === "string" ? body.session : "";
-						if (!session) throw new HttpError(400, "session required");
+						const agentScoped = Boolean(target && (target.kind === "design" || target.kind === "board") && target.scope === "agent");
+						if (!session && !agentScoped) throw new HttpError(400, "session required");
 						const host = this.peers.ensureMeetHostForShares();
-						const invite = this.shares.createInvite(body.agent, session, { ...host, role, create: true });
+						const invite = this.shares.createInvite(body.agent, session, {
+							...host,
+							...(role !== undefined ? { role } : {}),
+							...(target ? { target } : {}),
+							...(typeof body.permanent === "boolean" ? { permanent: body.permanent } : {}),
+							create: !target,
+						});
 						return send(200, invite);
 					}
 					if (url.pathname === "/shares/grant/update") {
 						if (typeof body.id !== "string" || !body.id) throw new HttpError(400, "id required");
 						const role = isShareRole(body.role) ? body.role : undefined;
-						if (!role) throw new HttpError(400, 'role must be "viewer", "chat", or "collaborator"');
+						if (!role) throw new HttpError(400, 'role must be "viewer", "interact", "chat", or "collaborator"');
 						return send(200, { ok: true, grant: this.shares.updateGrantRole(body.id, role) });
 					}
 					if (url.pathname === "/shares/room/boards") {
@@ -2718,6 +2727,28 @@ export class HttpServer {
 								text: typeof body.text === "string" ? body.text : undefined,
 								data: body.data,
 								target: typeof body.target === "string" ? body.target : undefined,
+							}),
+						);
+					}
+					if (url.pathname === "/shares/remote/design/pin") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (
+							typeof body.shareId !== "string" ||
+							typeof body.file !== "string" ||
+							typeof body.note !== "string" ||
+							typeof body.x !== "number" ||
+							typeof body.y !== "number"
+						) {
+							throw new HttpError(400, "shareId, file, note, x, and y required");
+						}
+						res.setTimeout(0);
+						return send(
+							200,
+							await this.remoteShares.designPin(body.shareId, {
+								file: body.file,
+								x: body.x,
+								y: body.y,
+								note: body.note,
 							}),
 						);
 					}

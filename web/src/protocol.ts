@@ -147,6 +147,23 @@ export const METHODS = {
 		Array.isArray(args[2]) &&
 		(args[3] === undefined || typeof args[3] === "string"),
 	guestShareDesignGet: (args: unknown[]) => args.length === 0,
+	guestShareDesignPin: (args: unknown[]) => args.length === 1 && Boolean(args[0]) && typeof args[0] === "object" && !Array.isArray(args[0]),
+	guestShareBoardRead: (args: unknown[]) =>
+		args.length <= 1 && (args[0] === undefined || (Boolean(args[0]) && typeof args[0] === "object" && !Array.isArray(args[0]))),
+	guestShareBoardPost: (args: unknown[]) => args.length === 1 && Boolean(args[0]) && typeof args[0] === "object" && !Array.isArray(args[0]),
+	guestShareBoardAnswer: (args: unknown[]) =>
+		args.length >= 2 &&
+		args.length <= 3 &&
+		typeof args[0] === "number" &&
+		typeof args[1] === "string" &&
+		(args[2] === undefined || typeof args[2] === "boolean"),
+	guestShareBoardArtifact: (args: unknown[]) =>
+		args.length >= 1 &&
+		args.length <= 2 &&
+		typeof args[0] === "string" &&
+		args[0].length > 0 &&
+		args[0].length <= 128 &&
+		(args[1] === undefined || typeof args[1] === "boolean"),
 	guestShareCursor: (args: unknown[]) => args.length === 1 && Boolean(args[0]) && typeof args[0] === "object" && !Array.isArray(args[0]),
 } satisfies Record<string, (args: unknown[]) => boolean>;
 

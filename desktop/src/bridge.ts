@@ -1,7 +1,7 @@
 // What the page has of the world outside itself: the bridge the preload script exposes.
 import type { ConversationArtifactMeta } from "./api.ts";
-import type { ChatParticipantMeta, RoomAgentInfo, ShareAgentWorkingState, SharePresenceEvent, ShareRole, ShareSeenState } from "../../src/live-links.ts";
-import type { CanvasDoc, CanvasSessionState, CanvasStateOp, CanvasUpdateEvent, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
+import type { ChatParticipantMeta, RoomAgentInfo, ShareAgentWorkingState, SharePresenceEvent, ShareRole, ShareSeenState, ShareTarget as LiveShareTarget } from "../../src/live-links.ts";
+import type { CanvasDoc, CanvasSessionState, CanvasStateOp, CanvasUpdateEvent, SharedDesignPin, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import type { Bridge } from "../electron/preload.ts";
 import type { NearbyFound } from "./machines.ts";
 import type { Look } from "./theme.ts";
@@ -178,9 +178,55 @@ export interface GuestShareStreamEvent {
 	silentStart?: boolean;
 }
 
+export interface GuestShareBoardBrief {
+	id: number;
+	name: string;
+	scope?: "local" | "agent";
+	counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+}
+
+export interface GuestShareBoardReadResult {
+	boardId?: number;
+	boardName?: string;
+	boardScope?: "local" | "agent";
+	counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+	items: Array<{
+		id: number;
+		board: number;
+		kind: "task" | "note";
+		text: string;
+		state?: "open" | "taken" | "done" | "failed" | "blocked";
+		after?: number[];
+		about?: number;
+		by?: string;
+		holder?: string;
+		run?: number;
+		data?: Record<string, unknown>;
+		result?: string;
+		progress?: { current: number; total?: number; unit?: string; label?: string; etaSec?: number; updatedAt?: number };
+		artifacts?: Array<{
+			id: string;
+			name: string;
+			mediaType: string;
+			bytes: number;
+			sha256: string;
+			fromAgent?: string;
+			fromPeer?: string;
+			expired?: boolean;
+		}>;
+		trust?: string;
+		tainted?: string;
+		created?: number;
+		updated?: number;
+		at?: number;
+		updatedAt?: number;
+	}>;
+}
+
 export interface GuestShareSnapshot {
 	shareId: string;
 	role?: ShareRole;
+	target?: LiveShareTarget;
 	title: string;
 	hostName: string;
 	agent: { id: string; color?: string; initials?: string; description?: string };
@@ -195,12 +241,7 @@ export interface GuestShareSnapshot {
 	workingAgents?: ShareAgentWorkingState[];
 	canvas?: CanvasSessionState;
 	hasDesign?: boolean;
-	boards?: Array<{
-		id: number;
-		name: string;
-		scope?: "local" | "agent";
-		counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
-	}>;
+	boards?: GuestShareBoardBrief[];
 	cursors?: SurfaceCursor[];
 }
 
@@ -214,10 +255,11 @@ export type GuestShareState =
 export type GuestShareUpdate =
 	| { kind: "state"; state: GuestShareState }
 	| { kind: "event"; event: GuestShareStreamEvent }
-	| { kind: "meta"; title?: string; agent?: string; session?: string; role?: ShareRole; agents?: RoomAgentInfo[] }
+	| { kind: "meta"; title?: string; agent?: string; session?: string; role?: ShareRole; target?: ShareTarget; agents?: RoomAgentInfo[]; boards?: GuestShareBoardBrief[] | null }
 	| { kind: "presence"; presence: SharePresenceEvent }
 	| { kind: "canvas"; canvas: CanvasUpdateEvent }
-	| { kind: "design"; snapshot: SharedDesignSnapshot | null };
+	| { kind: "design"; snapshot: SharedDesignSnapshot | null }
+	| { kind: "board"; board: { what: string; boardId: number; boardName: string; boardScope?: "local" | "agent"; itemId?: number; boards?: GuestShareBoardBrief[] } };
 
 /** What the bridge's `state()` answers when the page starts. */
 export interface AppState {
@@ -495,6 +537,11 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "ter
 	guestShareCanvasSend?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; taskId: number; ts: number }>;
 	guestShareCanvasErrors?: (id: string, version: number, errors: unknown[], name?: string) => void;
 	guestShareDesignGet?: () => Promise<{ snapshot: SharedDesignSnapshot | null; cursors: SurfaceCursor[] }>;
+	guestShareDesignPin?: (payload: { file: string; x: number; y: number; note: string; name?: string }) => Promise<{ pin: SharedDesignPin }>;
+	guestShareBoardRead?: (opts?: { board?: string; scope?: "local" | "agent" }) => Promise<GuestShareBoardReadResult>;
+	guestShareBoardPost?: (opts: { board?: string; scope?: "local" | "agent"; kind: "task" | "note"; text: string; about?: number }) => Promise<{ item: unknown }>;
+	guestShareBoardAnswer?: (id: number, text: string, all?: boolean) => Promise<{ item: unknown }>;
+	guestShareBoardArtifact?: (artifactId: string, download?: boolean) => Promise<{ name: string; mediaType: string; bytes: Uint8Array<ArrayBuffer> }>;
 	guestShareCursor?: (payload: Record<string, unknown>) => void;
 	/** Other running local pine daemons on this computer, discovered via `pine list --json`. The desktop app's only. */
 	localDaemons?: Bridge["localDaemons"];

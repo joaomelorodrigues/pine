@@ -25,6 +25,7 @@ import { TurnArtifactsList } from "./ArtifactsView.tsx";
 import { type A2AAgentCard, api, media } from "./api.ts";
 import type { GuestShareEntry, GuestShareTurn } from "./bridge.ts";
 import { formatJoinNotice } from "./event-format.ts";
+import { GuestSurfaceView } from "./GuestSurfaceView.tsx";
 import { LiveShareComposer } from "./LiveShareComposer.tsx";
 import { LinkedText, Markdown, SharedMedia } from "./markdown.tsx";
 import { mediaKind, store, type Tab, useModel } from "./model.ts";
@@ -144,6 +145,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	const shareId = tab.liveShareId ?? tab.session;
 	const share = s.remoteShareOf(shareId);
 	const snapshot = s.liveShareSnapshots.get(shareId) ?? share?.snapshot;
+	const standaloneTarget = share?.target ?? snapshot?.target;
 	const connecting = s.liveShareConnecting.has(shareId);
 	const connectError = s.liveShareErrors.get(shareId);
 
@@ -154,7 +156,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 
 	// Quietly discover opt-in A2A v1.0 AgentCards exposed by host agents in this shared room.
 	useEffect(() => {
-		if (!share || !share.online || share.revoked) {
+		if (!share || !share.online || share.revoked || standaloneTarget) {
 			setA2ACards([]);
 			return;
 		}
@@ -186,9 +188,13 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 
 	// Send read receipt when viewing the latest turns while online in a chat room.
 	useEffect(() => {
-		if (!share || !isActiveTab || !share.online || share.revoked || !shareRoleCanChat(share.role) || latestTaskId <= 0) return;
+		if (!share || standaloneTarget || !isActiveTab || !share.online || share.revoked || !shareRoleCanChat(share.role) || latestTaskId <= 0) return;
 		store.sendLiveShareSeen(share.id, latestTaskId);
-	}, [share?.id, share?.online, share?.revoked, share?.role, isActiveTab, latestTaskId]);
+	}, [share?.id, share?.online, share?.revoked, share?.role, standaloneTarget, isActiveTab, latestTaskId]);
+
+	if (share && standaloneTarget) {
+		return <GuestSurfaceView mode="desktop" tab={tab} share={share} />;
+	}
 
 	if (!share) {
 		if (s.liveShareJoining.has(shareId)) {

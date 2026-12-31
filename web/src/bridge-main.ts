@@ -92,6 +92,7 @@ async function main() {
 				open: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
 				hidden: () => document.visibilityState === "hidden",
 				save: (name, text) => save(name, new Blob([text], { type: "text/plain;charset=utf-8" })),
+				saveBytes: (name, data, type) => save(name, new Blob([data], { type })),
 			})
 		: webBridge({
 		connect,

@@ -71,6 +71,10 @@ export interface DesignPin {
 	y: number;
 	rect?: DesignRect;
 	source?: "canvas" | "browser";
+	/** Optional external guest author label when dropped via P2P Design share. */
+	author?: string;
+	/** Optional hex badge color for a guest pin author. */
+	authorColor?: string;
 	at: number;
 }
 
@@ -376,8 +380,28 @@ export function sanitizePin(raw: unknown): DesignPin | undefined {
 	const x = cleanNum(r.x, -10_000, 50_000) ?? 0;
 	const y = cleanNum(r.y, -10_000, 50_000) ?? 0;
 	const rect = cleanRect(r.rect);
+	const author = cleanLine(r.author, 80) || undefined;
+	const authorColor = typeof r.authorColor === "string" && /^#[0-9a-fA-F]{6}$/.test(r.authorColor) ? r.authorColor : undefined;
 	const at = typeof r.at === "number" && Number.isFinite(r.at) && r.at > 0 ? Math.round(r.at) : Date.now();
-	return { id, file, ...(nodeId ? { nodeId } : {}), tag, selector, ...(lines ? { lines } : {}), ...(text ? { text } : {}), ...(html ? { html } : {}), ...(styles ? { styles } : {}), note, x, y, ...(rect ? { rect } : {}), source, at };
+	return {
+		id,
+		file,
+		...(nodeId ? { nodeId } : {}),
+		tag,
+		selector,
+		...(lines ? { lines } : {}),
+		...(text ? { text } : {}),
+		...(html ? { html } : {}),
+		...(styles ? { styles } : {}),
+		note,
+		x,
+		y,
+		...(rect ? { rect } : {}),
+		source,
+		...(author ? { author } : {}),
+		...(authorColor ? { authorColor } : {}),
+		at,
+	};
 }
 
 /** Validates a workspace folder slug under `agents/<agent>/designs/`. No slashes, dots-only, or leading dot. */

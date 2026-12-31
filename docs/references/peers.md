@@ -39,9 +39,18 @@ for your own machines.
 
 | Mode (`role`) | What the recipient gets |
 |---|---|
-| `viewer` | Live read-only view of this conversation (`share.snapshot`, `share.media`, `share.event`). Opens as a guest tab under **Live · Shared with you** in Pine, or in any browser. |
+| `viewer` | Live read-only view of this conversation (`share.snapshot`, `share.media`, `share.event`) — or, on a standalone surface share, read-only access to only that Canvas, Design workspace, or Board (plus artifacts attached to items on that board). Opens in Pine under **Live · Shared with you**, or in any browser. |
+| `interact` | Standalone Canvas and Design shares only (zero chat access). On Canvas: live `pine.state` patches, `pine.presence`, and runtime error reporting (no `pine.send` or HTML writes). On Design: live review pins (`share.design_pin`, `POST /shares/remote/design/pin`) with guest author attribution. |
 | `chat` | Live shared chat room (`share.post`, `share.ask`, `share.agent_join`, `share.post_agent`, `share.upload_media`, `share.typing`, `share.seen`). Guests can chat directly, `@` any agent participating in the room (sandboxed and read-only, 30 direct requests/hour), and in Pine `@` their own local agents into the room so everyone can talk to them too. |
-| `collaborator` | Everything in `chat`, plus read/write access to the room's boards, host-exposed `scope: "agent"` boards (`exposedBoards`), and room artifacts — without granting `trust: "owner"` or unsandboxed host tool execution. Collaborator writes are stamped server-side as `trust: "untrusted"` with a taint mark (`from collaborator (<device>)`); admin actions (creating boards, removing boards/items, mutating other participants' tasks) stay refused. |
+| `collaborator` | On a conversation share: everything in `chat`, plus read/write access to the room's boards, host-exposed `scope: "agent"` boards (`exposedBoards`), and room artifacts — without granting `trust: "owner"` or unsandboxed host tool execution. On a standalone Board share: read/write access to only that board (and its attached artifacts) with zero chat access. Collaborator writes are stamped server-side as `trust: "untrusted"` with a taint mark (`from collaborator (<device>)`); admin actions (creating boards, removing boards/items, mutating other participants' tasks) stay refused. |
+
+### Standalone P2P surface sharing (`target`)
+
+Share a single **Canvas**, **Design** workspace (`session` or `agent` scope), or **Board** (`local` or `agent` scope) from its toolbar **Share** button (or `POST /shares/invite` with `target` and `permanent: true`) without sharing the underlying conversation:
+
+- **Zero conversation exposure**: `share.snapshot` omits `messages`, `agents`, `title`, and unrelated surfaces; `share.event` and chat/agent RPCs (`share.post`, `share.ask`, `share.media`, `share.agent_join`, `a2a.send`, etc.) are refused on the host (`forbidden`) and the host does not subscribe the guest channel to conversation bus events.
+- **Permanent revocable links**: Standalone surface invites default to `permanent: true` (`expiresAt: 0`) and stay valid until explicitly revoked. Grants stay scoped strictly to their `target` (a standalone Board grant never escalates to `boardAccess: "owner"`, even for a paired owner peer, and `a2a.artifact_read` only serves artifacts referenced by items on that target board).
+- **Full-screen guest UI**: Opening a standalone surface link in a browser or Pine Desktop renders that surface full-screen with no chat pane or conversation chrome. Change roles (`viewer` ↔ `interact` / `collaborator`) or revoke links/guests live from the surface's **Share** popover.
 
 Every agent stays scoped to the room:
 - Your session's agent is in the room automatically. Mentioning another local agent (like `@cad`) adds it to the room roster for guests as well. Uninvited agents on your machine stay closed (`forbidden`).

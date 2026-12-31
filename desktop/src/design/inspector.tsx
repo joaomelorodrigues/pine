@@ -1477,6 +1477,15 @@ export const DesignInspector = memo(function DesignInspector({
 													onClick={() => onFocusPin(pin.file, pin.nodeId)}
 												>
 													<Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px]">#{idx + 1}</Badge>
+													{pin.author ? (
+														<Badge
+															variant="outline"
+															className="shrink-0 px-1.5 py-0 text-[10px]"
+															style={pin.authorColor ? { borderColor: pin.authorColor, color: pin.authorColor } : undefined}
+														>
+															{pin.author}
+														</Badge>
+													) : null}
 													<span className="truncate font-mono text-xs">&lt;{pin.tag}&gt; {pin.selector}</span>
 												</button>
 												<Button

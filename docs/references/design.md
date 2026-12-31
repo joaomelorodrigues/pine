@@ -169,6 +169,13 @@ All endpoints require owner auth and accept `session` and `scope` (`"session"` o
 | `POST /agents/<id>/design/import-folder` | Import folder with root `index.html` (`session?`, `scope?`, `sourceDir`, `name?`). |
 | `POST /agents/<id>/design/export` | Render HTML frame offline and return binary PDF/PNG (`session?`, `scope?`, `workspace`, `file`, `format`, `width?`, `height?`, `scale?`). |
 
+## Standalone P2P sharing and guest review pins
+
+Share any `session`-scoped or `agent`-scoped Design workspace directly from the **Share** button in the Design toolbar (or `POST /shares/invite` with `target: { kind: "design", scope, workspace }` and `permanent: true`) with zero conversation or chat access. Links are permanent by default until revoked and open full-screen in any browser or Pine:
+
+- **`viewer`**: Read-only artboards, frame switcher, and live multi-user cursors.
+- **`interact`**: Everything in `viewer`, plus **Drop pin** review annotations (`share.design_pin` / `POST /shares/remote/design/pin`). Guest pins carry normalized coordinates (`0..1`), author name and color, and appear live on the host's artboards and Notes inspector (stored in session Design state for `scope: "session"` or agent KV for `scope: "agent"`).
+
 ## Storage and cleanup
 
 | Setting / Command | Details |

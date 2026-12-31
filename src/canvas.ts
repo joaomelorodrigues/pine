@@ -143,12 +143,26 @@ export interface SharedDesignFrame {
 	imageDataUrl?: string;
 }
 
+/** Review pin projected to shared Design guests (and created by `interact` guests). */
+export interface SharedDesignPin {
+	id: string;
+	file: string;
+	/** Normalized 0..1 coordinates inside the frame. */
+	x: number;
+	y: number;
+	note: string;
+	author?: string;
+	authorColor?: string;
+	at: number;
+}
+
 export interface SharedDesignSnapshot {
 	workspace: string;
 	name: string;
 	scope: "session" | "agent";
 	activeFile?: string;
 	frames: SharedDesignFrame[];
+	pins?: SharedDesignPin[];
 	updatedAt: number;
 }
 

@@ -117,6 +117,16 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 		guestShareCanvasErrors: (id: string, version: number, errors: unknown[], name?: string) =>
 			void ask("guestShareCanvasErrors", id, version, errors, name).catch(() => undefined),
 		guestShareDesignGet: () => ask<{ snapshot: any; cursors: any[] }>("guestShareDesignGet"),
+		guestShareDesignPin: (payload: { file: string; x: number; y: number; note: string; name?: string }) =>
+			ask<{ pin: any }>("guestShareDesignPin", payload),
+		guestShareBoardRead: (opts?: { board?: string; scope?: "local" | "agent" }) =>
+			ask<any>("guestShareBoardRead", opts),
+		guestShareBoardPost: (opts: { board?: string; scope?: "local" | "agent"; kind: "task" | "note"; text: string; about?: number }) =>
+			ask<{ item: unknown }>("guestShareBoardPost", opts),
+		guestShareBoardAnswer: (id: number, text: string, all?: boolean) =>
+			ask<{ item: unknown }>("guestShareBoardAnswer", id, text, all),
+		guestShareBoardArtifact: (artifactId: string, download?: boolean) =>
+			ask<{ name: string; mediaType: string; bytes: Uint8Array<ArrayBuffer> }>("guestShareBoardArtifact", artifactId, download),
 		guestShareCursor: (payload: Record<string, unknown>) => void ask("guestShareCursor", payload).catch(() => undefined),
 		// What only the desktop app has, refused or done nothing.
 		reveal: async () => {},

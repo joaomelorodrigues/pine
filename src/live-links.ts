@@ -1,7 +1,17 @@
 // Pure live-reference link parsing, participant attribution types, and `@` agent-mention helpers.
 // Zero Node imports so both the daemon (`src/`) and renderers (`desktop/src/`, `web/`, `mobile/`) share it.
 
-export type ShareRole = "viewer" | "chat" | "collaborator";
+export type ShareRole = "viewer" | "interact" | "chat" | "collaborator";
+
+/**
+ * Optional standalone surface scope for a P2P share invite/grant.
+ * When omitted (`undefined`), the share exposes the full conversation (chat + active panels).
+ * When set, the daemon strictly confines the guest to that single surface with zero conversation leakage.
+ */
+export type ShareTarget =
+	| { kind: "canvas"; canvasId: string }
+	| { kind: "design"; workspace: string; scope: "session" | "agent" }
+	| { kind: "board"; board: string; scope: "local" | "agent" };
 
 export interface ParsedLiveShareLink {
 	service: string;
@@ -360,7 +370,7 @@ export function matchMentionedRoomAgents(
 
 /** Check whether a value is a valid `ShareRole`. */
 export function isShareRole(value: unknown): value is ShareRole {
-	return value === "viewer" || value === "chat" || value === "collaborator";
+	return value === "viewer" || value === "interact" || value === "chat" || value === "collaborator";
 }
 
 /** Whether a share role permits chatting, uploading media, and bringing agents into the room. */
@@ -368,9 +378,78 @@ export function shareRoleCanChat(role: ShareRole | undefined): boolean {
 	return role === "chat" || role === "collaborator";
 }
 
+/** Whether a share role permits interactive surface mutations (`pine.state` patches or Design review pins). */
+export function shareRoleCanInteract(role: ShareRole | undefined): boolean {
+	return role === "interact" || role === "chat" || role === "collaborator";
+}
+
 /** Whether a share role grants collaborator board access on its own (independent of owner-peer trust). */
 export function shareRoleCanBoard(role: ShareRole | undefined): boolean {
 	return role === "collaborator";
+}
+
+const TARGET_CANVAS_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const TARGET_BOARD_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
+/** Validate and normalize an untrusted `ShareTarget` payload, or return `undefined` when omitted/invalid. */
+export function sanitizeShareTarget(raw: unknown): ShareTarget | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const r = raw as Record<string, unknown>;
+	if (r.kind === "canvas") {
+		const id = typeof r.canvasId === "string" ? r.canvasId.trim().toLowerCase() : "";
+		if (!TARGET_CANVAS_ID_RE.test(id)) return undefined;
+		return { kind: "canvas", canvasId: id };
+	}
+	if (r.kind === "design") {
+		const ws = typeof r.workspace === "string" ? r.workspace.trim() : "";
+		if (!ws || ws.length > 80 || ws.startsWith(".") || ws.includes("/") || ws.includes("\\") || ws.includes("..") || /[\u0000-\u001f\u007f]/.test(ws)) {
+			return undefined;
+		}
+		const scope = r.scope === "session" ? "session" : r.scope === "agent" ? "agent" : undefined;
+		if (!scope) return undefined;
+		return { kind: "design", workspace: ws, scope };
+	}
+	if (r.kind === "board") {
+		const scope = r.scope === "agent" ? "agent" : r.scope === "local" ? "local" : undefined;
+		if (!scope) return undefined;
+		const rawBoard = typeof r.board === "string" ? r.board.trim().toLowerCase() : "";
+		if (scope === "agent") {
+			if (!TARGET_BOARD_NAME_RE.test(rawBoard)) return undefined;
+			return { kind: "board", board: rawBoard, scope: "agent" };
+		}
+		if (rawBoard && !TARGET_BOARD_NAME_RE.test(rawBoard)) return undefined;
+		return { kind: "board", board: rawBoard, scope: "local" };
+	}
+	return undefined;
+}
+
+/** Stable comparison key for a `ShareTarget` (or `"conversation"` when omitted). */
+export function shareTargetKey(target: ShareTarget | undefined): string {
+	if (!target) return "conversation";
+	if (target.kind === "canvas") return `canvas:${target.canvasId}`;
+	if (target.kind === "design") return `design:${target.scope}:${target.workspace}`;
+	return `board:${target.scope}:${target.board}`;
+}
+
+export function shareTargetsEqual(a: ShareTarget | undefined, b: ShareTarget | undefined): boolean {
+	return shareTargetKey(a) === shareTargetKey(b);
+}
+
+/** Allowed `ShareRole` values for a given `ShareTarget` (strict least-privilege per surface). */
+export function allowedRolesForTarget(target: ShareTarget | undefined): readonly ShareRole[] {
+	if (!target) return ["viewer", "chat", "collaborator"];
+	if (target.kind === "canvas" || target.kind === "design") return ["viewer", "interact"];
+	return ["viewer", "collaborator"];
+}
+
+export function isRoleValidForTarget(role: ShareRole, target: ShareTarget | undefined): boolean {
+	return allowedRolesForTarget(target).includes(role);
+}
+
+export function defaultRoleForTarget(target: ShareTarget | undefined): ShareRole {
+	if (!target) return "viewer";
+	if (target.kind === "canvas" || target.kind === "design") return "interact";
+	return "collaborator";
 }
 
 export interface RemoteBoardAddress {
