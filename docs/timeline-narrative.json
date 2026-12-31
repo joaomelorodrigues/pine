@@ -1,6 +1,6 @@
 {
 	"v": 1,
-	"lastSha": "da0d237",
+	"lastSha": "7b8eb201",
 	"ages": [
 		{
 			"id": "I",
@@ -74,11 +74,23 @@
 			"label": "HTML Canvas",
 			"pr": 841,
 			"author": "Paul Henschel"
+		},
+		{
+			"date": "2026-12-30",
+			"label": "File Artifacts",
+			"pr": 870,
+			"author": "Antoine Bernier"
+		},
+		{
+			"date": "2026-12-30",
+			"label": "Built-in Views",
+			"pr": 882,
+			"author": "Paul Henschel"
 		}
 	],
 	"focus": {
-		"Paul Henschel": "Local OS, Security, CUA, Swarms, Live Share, Canvas",
-		"Antoine Bernier": "WebRTC Pairing, Mobile/Web, Share, Voice, A2A/ARD",
+		"Paul Henschel": "Local OS, Security, CUA, Swarms, Live Share, Canvas, Views",
+		"Antoine Bernier": "WebRTC Pairing, Mobile/Web, Share, Voice, A2A/ARD, Artifacts",
 		"Community": "Tests, local ACP, targeted fixes"
 	},
 	"aliases": {
