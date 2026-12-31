@@ -4415,10 +4415,26 @@ export class PineTui {
 				block.md.setText(block.text, true);
 				break;
 			}
+			case "speed": {
+				const s = p.speed as Speed | undefined;
+				if (!s || (!s.read && !s.write)) break;
+				if (depth > 0) {
+					const child = tab.children.get(p.task);
+					if (child) child.speed = { ...child.speed, ...(s.read ? { read: s.read } : {}), ...(s.write ? { write: s.write } : {}) };
+				} else {
+					tab.speed = { ...tab.speed, ...(s.read ? { read: s.read } : {}), ...(s.write ? { write: s.write } : {}) };
+				}
+				break;
+			}
 			case "message":
 				if (depth > 0) {
 					const child = tab.children.get(p.task);
-					if (child && p.speed && (p.speed.read || p.speed.write)) child.speed = p.speed;
+					if (child && p.speed && (p.speed.read || p.speed.write)) {
+						child.speed = {
+							...(p.speed.read ? { read: p.speed.read } : child.speed?.read ? { read: child.speed.read } : {}),
+							...(p.speed.write ? { write: p.speed.write } : child.speed?.write ? { write: child.speed.write } : {}),
+						};
+					}
 					break;
 				}
 				this.endThought(tab, p.task);

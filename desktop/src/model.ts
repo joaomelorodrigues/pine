@@ -16269,10 +16269,30 @@ export class Store extends Model {
 	private live(tab: Tab, kind: string, p: any, depth: number, opts?: { replay?: boolean; ts?: number }): void {
 		// Child prose is visible only in its own tab. Don't invalidate the parent on every token.
 		if (depth > 0 && (kind === "delta" || kind === "thinking" || kind === "todos")) return;
+		if (kind === "speed") {
+			const s = p.speed as Speed | undefined;
+			if (!s || (!s.read && !s.write)) return;
+			if (depth > 0) {
+				const child = tab.children.get(p.task);
+				if (child) {
+					child.speed = { ...child.speed, ...(s.read ? { read: s.read } : {}), ...(s.write ? { write: s.write } : {}) };
+					this.dirty.add(tab);
+					this.dirty.add(this);
+				}
+			} else {
+				tab.speed = { ...tab.speed, ...(s.read ? { read: s.read } : {}), ...(s.write ? { write: s.write } : {}) };
+				this.dirty.add(tab);
+				this.dirty.add(this);
+			}
+			return;
+		}
 		if (depth > 0 && kind === "message") {
 			const child = tab.children.get(p.task);
 			if (child && p.speed && (p.speed.read || p.speed.write)) {
-				child.speed = p.speed;
+				child.speed = {
+					...(p.speed.read ? { read: p.speed.read } : child.speed?.read ? { read: child.speed.read } : {}),
+					...(p.speed.write ? { write: p.speed.write } : child.speed?.write ? { write: child.speed.write } : {}),
+				};
 				this.dirty.add(tab);
 				this.dirty.add(this);
 			}

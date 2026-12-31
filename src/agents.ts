@@ -1340,6 +1340,8 @@ export class AgentManager {
 	private running = new Map<number, RunContext & { live?: Live }>();
 	/** Buffered live events of currently running conversation turns, keyed by root/thread task id. Cleared on finish. */
 	private liveTurns = new Map<number, PineEvent[]>();
+	/** Learned characters-per-token ratio per model ("provider/id") for accurate live mid-stream decode rates. */
+	private charsPerToken = new Map<string, number>();
 	private waiters = new Map<number, PromiseWithResolvers<TaskResult> & { agent: string }>();
 	private taints = new Map<number, string>();
 	private readonly shutdown = new AbortController();
@@ -4057,11 +4059,11 @@ export class AgentManager {
 		if (!buf) return;
 		const p = event.payload && typeof event.payload === "object" ? (event.payload as Record<string, unknown>) : undefined;
 		const kind = event.topic.split("/")[2];
-		// Keep only the latest message event per child task in a parent's replay buffer so a freshly
-		// opened parent tab recovers live sub-task speeds without crowding out tool events.
-		if (kind === "message" && p && typeof p.task === "number" && p.task !== bucketId) {
+		// Keep only the latest message or live speed event per task in the replay buffer so freshly
+		// opened tabs recover live throughput without crowding out tool events.
+		if (p && typeof p.task === "number" && (kind === "speed" || (kind === "message" && p.task !== bucketId))) {
 			const copy: PineEvent = { ...event, payload: { ...p } };
-			const idx = buf.findLastIndex((e) => e.topic.split("/")[2] === "message" && (e.payload as Record<string, unknown> | undefined)?.task === p.task);
+			const idx = buf.findLastIndex((e) => e.topic.split("/")[2] === kind && (e.payload as Record<string, unknown> | undefined)?.task === p.task);
 			if (idx >= 0) buf.splice(idx, 1);
 			buf.push(copy);
 			if (buf.length > 500) buf.shift();
@@ -8501,6 +8503,11 @@ export class AgentManager {
 			// A model call, split at its first token: before it the server reads the prompt, after it it writes.
 			let callAt = 0;
 			let firstAt = 0;
+			// Live mid-stream decode tracking: rolling 4 s window calibrated by each completed call's exact chars/token.
+			let streamChars = 0;
+			let streamSamples: Array<{ at: number; chars: number }> = [];
+			let lastSpeedEmit = 0;
+			let taskCharsPerToken: number | undefined;
 			let flushTimer: NodeJS.Timeout | undefined;
 			/** `ended`: the model has finished this message, so what is held back is either said or, as NO_REPLY, dropped. */
 			const flush = (ended = false) => {
@@ -8642,13 +8649,40 @@ export class AgentManager {
 				if (e.type === "turn_start") {
 					callAt = Date.now();
 					firstAt = 0;
+					streamChars = 0;
+					streamSamples = [];
+					lastSpeedEmit = 0;
 				} else if (e.type === "message_start" && e.message?.role === "assistant") {
 					gotDelta = false;
+					streamChars = 0;
+					streamSamples = [];
+					lastSpeedEmit = 0;
 					armStreamWatch(this.cfg.limits.modelHeadersTimeoutMs, "headers");
 				} else if (e.type === "message_update") {
 					const isDelta = String(e.assistantMessageEvent?.type).endsWith("_delta");
 					if (isDelta) {
-						if (!firstAt) firstAt = Date.now();
+						const now = Date.now();
+						if (!firstAt) {
+							firstAt = now;
+							streamSamples = [{ at: now, chars: 0 }];
+						}
+						const delta = typeof e.assistantMessageEvent?.delta === "string" ? e.assistantMessageEvent.delta : "";
+						if (delta.length) streamChars += delta.length;
+						if (!this.isAcp(live!) && streamChars >= 40 && now - firstAt >= 1000 && now - lastSpeedEmit >= 1000) {
+							streamSamples.push({ at: now, chars: streamChars });
+							const cutoff = now - 4000;
+							while (streamSamples.length > 2 && streamSamples[1].at <= cutoff) streamSamples.shift();
+							const base = streamSamples[0];
+							const dtMs = now - base.at;
+							const dChars = streamChars - base.chars;
+							if (dtMs >= 800 && dChars >= 24) {
+								const modelKey = live!.session?.model ? `${live!.session.model.provider}/${live!.session.model.id}` : "";
+								const cpt = taskCharsPerToken ?? (modelKey ? this.charsPerToken.get(modelKey) : undefined) ?? 3.6;
+								const write = (dChars / cpt) * (1000 / dtMs);
+								lastSpeedEmit = now;
+								this.publishLive(task, `agent/${agent.id}/speed`, { ...ids, speed: { write } }, live_);
+							}
+						}
 						gotDelta = true;
 					}
 					if (gotDelta) armStreamWatch(this.cfg.limits.modelStreamIdleMs, "stream");
@@ -8717,9 +8751,22 @@ export class AgentManager {
 					// How fast this call went, and with it the task as a whole.
 					// On multi-step ACP turns, PromptResponse.usage holds whole-turn totals while callAt/firstAt only
 					// span the final step after the last tool result, so skip per-step speed rather than skewing it.
+					const stepOutput = e.message.usage?.output ?? 0;
+					if (!this.isAcp(live!) && streamChars >= 80 && stepOutput >= 20) {
+						const measured = Math.min(5.5, Math.max(2.0, streamChars / stepOutput));
+						const modelKey = live!.session?.model ? `${live!.session.model.provider}/${live!.session.model.id}` : "";
+						if (modelKey) {
+							const prev = this.charsPerToken.get(modelKey);
+							this.charsPerToken.set(modelKey, prev ? prev * 0.65 + measured * 0.35 : measured);
+						}
+						if (stepOutput >= 40) taskCharsPerToken = taskCharsPerToken ? taskCharsPerToken * 0.5 + measured * 0.5 : measured;
+					}
+					streamChars = 0;
+					streamSamples = [];
+					lastSpeedEmit = 0;
 					const took = this.isAcp(live!) && (stats.tools.length > 0 || stats.turns > 0)
 						? { readTokens: 0, readMs: 0, writeTokens: 0, writeMs: 0 }
-						: callTiming(stepInput, e.message.usage?.output ?? 0, callAt, firstAt, Date.now());
+						: callTiming(stepInput, stepOutput, callAt, firstAt, Date.now());
 					callAt = 0;
 					const sum = (stats.timing ??= { readTokens: 0, readMs: 0, writeTokens: 0, writeMs: 0 });
 					for (const k of ["readTokens", "readMs", "writeTokens", "writeMs"] as const) sum[k] += took[k];
