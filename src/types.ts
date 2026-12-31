@@ -99,12 +99,17 @@ export interface TaskArtifactMeta {
 	name: string;
 	mediaType: string;
 	bytes: number;
-	sha256: string;
+	sha256?: string;
 	fromAgent?: string;
 	fromPeer?: string;
 	taskId?: string;
-	/** Host-only local path inside a receiving workspace inbox (NEVER sent to remote guests). */
+	/** Host-only local path inside a receiving workspace inbox or local deliverable (NEVER sent to remote guests). */
 	localPath?: string;
+	kind?: "file" | "folder";
+	storage?: "staged" | "local";
+	fileCount?: number;
+	entries?: Array<{ name: string; bytes: number; mediaType?: string }>;
+	missing?: boolean;
 }
 
 export interface TaskMeta {

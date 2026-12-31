@@ -213,16 +213,27 @@ export interface CompactionMeta {
 	tokensAfter?: number;
 }
 
+export interface ArtifactFolderEntry {
+	name: string;
+	bytes: number;
+	mediaType?: string;
+}
+
 export interface ConversationArtifactMeta {
 	id: string;
 	name: string;
 	mediaType: string;
 	bytes: number;
-	sha256: string;
+	sha256?: string;
 	fromAgent?: string;
 	fromPeer?: string;
 	taskId?: string;
 	localPath?: string;
+	kind?: "file" | "folder";
+	storage?: "staged" | "local";
+	fileCount?: number;
+	entries?: ArtifactFolderEntry[];
+	missing?: boolean;
 }
 
 export interface Task {
@@ -1656,7 +1667,8 @@ export const api = {
 	/** The browser of a conversation, for the panel beside it: where it is, what the owner does in it, an address the owner opens. */
 	browser: (agent: string, session: string) => get<BrowserState>(`${a(agent)}/browser${s(session)}`),
 	browserInput: (agent: string, session: string, ops: unknown[]) => post<BrowserState>(`${a(agent)}/browser/input`, { session, ops }),
-	browserOpen: (agent: string, session: string, url: string) => post<BrowserState>(`${a(agent)}/browser/open`, { session, url }),
+	browserOpen: (agent: string, session: string, url: string, draft?: boolean) => post<BrowserState>(`${a(agent)}/browser/open`, draft ? { session, url, draft: true } : { session, url }),
+	browserClose: (agent: string, session: string) => post<{ closed: boolean }>(`${a(agent)}/browser/close`, { session }),
 	browserInspect: (agent: string, session: string, x: number, y: number) => post<{ element: (Omit<DesignSelection, "file"> & { url: string }) | null }>(`${a(agent)}/browser/inspect`, { session, x, y }),
 	/** Live app-control preview state and owner-only window focus for a conversation. */
 	computer: (agent: string, session: string) => get<ComputerState>(`${a(agent)}/computer${s(session)}`),
@@ -2501,6 +2513,8 @@ export interface BrowserState {
 	error?: string;
 	/** The addresses the agent opened in this conversation, newest first. */
 	visited?: string[];
+	/** False when the agent does not have the built-in browser tool configured (omitted when available). */
+	available?: boolean;
 }
 
 /** What the owner chose behind an agent's conversations: nothing in it for none, `dim` alone to keep the background. */

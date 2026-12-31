@@ -145,9 +145,10 @@ test("files between agents: give_files is for a task another agent handed on, in
 	const mine = h.mock.state.requests.at(-1);
 	assert.ok(offered(mine).includes("give_files") && filesOf(mine));
 	assert.deepEqual(inbox("books"), []);
-	const published = h.pine.artifacts.listConversation("main", "main");
+	const published = h.pine.artifacts.listLocalConversation("main", "main");
 	assert.equal(published.length, 1);
 	assert.equal(published[0].name, "note.txt");
+	assert.equal(h.pine.artifacts.listConversation("main", "main").length, 0);
 
 	// A sub-agent is a copy of its conversation, not the one the task was handed to: it gives no files.
 	h.mock.state.scripts.sub = [{ tools: [call("give_files", { files: ["note.txt"] })] }, { text: "done" }];

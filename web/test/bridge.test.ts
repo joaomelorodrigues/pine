@@ -243,6 +243,10 @@ test("prefs: the page's own, checked; the machines change by their own methods o
 	assert.equal(p.worktreeByDefault, true, "worktree by default is on unless turned off");
 	assert.equal((await c.page.prefs({ worktreeByDefault: false })).worktreeByDefault, false);
 	assert.equal((await c.page.prefs({ worktreeByDefault: "no" })).worktreeByDefault, false, "only a boolean changes it");
+	assert.equal(p.openLinks, "pine", "openLinks defaults to pine");
+	assert.equal((await c.page.prefs({ openLinks: "browser" })).openLinks, "browser");
+	assert.equal((await c.page.prefs({ openLinks: "invalid" })).openLinks, "browser", "only pine or browser changes it");
+	assert.equal((await c.page.prefs({ openLinks: "pine" })).openLinks, "pine");
 	assert.equal("agentAccent" in p, false, "the agent's color in front is no preference any more");
 	assert.deepEqual(p.hosts, []);
 	assert.equal(p.use, undefined);

@@ -70,6 +70,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { type AgentDetail, type AskedQuestion, media, peerOf, type ToolEditDiff, type TranscriptEntry } from "./api.ts";
 import { bridge, type VoiceModelsState, type WakeWordState } from "./bridge.ts";
+import { SHOW_IN } from "./FileActions.tsx";
 import { Composer, type DropKind, dropFiles, isFileDrag, takeRow } from "./Composer.tsx";
 import { carried } from "./sidebar/reorder.ts";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
@@ -1750,8 +1751,10 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					{item.artifacts?.length ? (
 						<TurnArtifactsList
 							artifacts={item.artifacts}
-							resolveUrl={(id, inline) => media.artifact(id, inline)}
+							resolveUrl={(id, inline, entry) => media.artifact(id, inline, entry)}
 							onOpenPanel={() => store.openArtifacts()}
+							onReveal={store.local && !store.remote && tab.kind === "chat" && typeof bridge.reveal === "function" ? (p) => void bridge.reveal(p) : undefined}
+							revealLabel={SHOW_IN[store.platform] ?? SHOW_IN.darwin}
 						/>
 					) : null}
 				</>

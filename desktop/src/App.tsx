@@ -15,7 +15,7 @@ import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMe
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox";
 import { api, bytesOf, type Notice } from "./api.ts";
 import { bridge } from "./bridge.ts";
-import { CodePanel, CodeTabs } from "./CodePanel.tsx";
+import { CodePanel, CodeSplitMenu, CodeTabs } from "./CodePanel.tsx";
 import { COMMANDS } from "./commands.ts";
 import { TabMenu, type TabMenuAction } from "@/components/tab-menu";
 import { InlineSoundBars } from "@/components/inline-meter";
@@ -1704,7 +1704,7 @@ function Tabbed({ items, group, front, noDrag }: { items: string[]; group?: stri
 /** Whether a row holds the code panel and nothing else, beside the list of agents: its tabs are then the row's own, not a second row under one tab. */
 const codeAlone = (items: string[]): boolean => {
 	const shown = items.filter((i) => paneOf(i) !== "view" || store.hasView);
-	return store.codeTab !== undefined && shown.length === 1 && paneOf(shown[0]) === "code";
+	return store.codeTab !== undefined && shown.length === 1 && paneOf(shown[0]) === "code" && dock.groupsOf(store.codeDock).length <= 1;
 };
 
 /** The panel's tabs as a row's own. What they show is of the conversation in front. Over a sheet, which covers the button that closes it (`PanelButton`), with a Close. */
@@ -1715,6 +1715,7 @@ function CodeBar({ group, noDrag }: { group?: string; noDrag?: boolean }) {
 	return (
 		<div data-slot="code-bar" className={cn("flex min-w-0 items-center gap-1", noDrag && "[-webkit-app-region:no-drag]")} onPointerDownCapture={() => group && s.focus !== group && s.focusGroup(group)}>
 			<CodeTabs tab={s.codeTab} bar />
+			{group ? <span className="shrink-0"><CodeSplitMenu /></span> : null}
 			{group ? null : (
 				<HoverTooltip>
 					<TooltipTrigger render={<Button variant="ghost" size="icon-sm" className={SHEET_CLOSE} aria-label="Close the panel" onClick={close} />}><XIcon /></TooltipTrigger>

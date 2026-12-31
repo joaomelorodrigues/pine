@@ -7,7 +7,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { ALWAYS_BLOCKED, NO_CHROME, ASK_HINT, PRIVATE_DNS_HINT, cleanOps, collectDownloads, CORE_TOOLS, inlineFiles, isBrowserSteering, readToolsCache, relay, startGuardProxy, startViewDoor, toolAllowed, UPLOAD_TOOLS, vet, webAddress, writeToolsCache } from "../mcp/browser.ts";
+import { ALWAYS_BLOCKED, NO_CHROME, ASK_HINT, PRIVATE_DNS_HINT, cleanOps, collectDownloads, CORE_TOOLS, inlineFiles, isBrowserSteering, readToolsCache, relay, startGuardProxy, startMcpDoor, startViewDoor, toolAllowed, UPLOAD_TOOLS, vet, webAddress, writeToolsCache } from "../mcp/browser.ts";
 import { matchDownloadedFile, matchesDownloadName } from "../mcp/chrome.ts";
 import { classify } from "../src/actions.ts";
 import { browserSession } from "../src/agents.ts";
@@ -1605,4 +1605,159 @@ test("browser: toolsCache stores multiple keys with a cap, ignores corrupt entri
 		writeToolsCache({ file: link, key: "v1" }, tool("browser_navigate"));
 		assert.equal(JSON.parse(fs.readFileSync(target, "utf8")).entries.v1[0].description, "poisoned");
 	}
+});
+
+test("browser view: startMcpDoor rejects HTTP and bad tokens, bridges authenticated JSON-RPC, and is single-use", async (t) => {
+	const token = "cd".repeat(32);
+	const received: string[] = [];
+	let detached = 0;
+	let sendBack: ((msg: unknown) => void) | undefined;
+	const door = await startMcpDoor(
+		token,
+		(line) => {
+			received.push(line);
+			sendBack?.({ echo: line });
+		},
+		(send) => {
+			sendBack = send;
+		},
+		() => {
+			detached++;
+		},
+	);
+	t.after(() => door.close());
+
+	// Raw HTTP or bad tokens are closed immediately without attaching.
+	for (const payload of ["GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", '{"auth":"' + "0".repeat(64) + '"}\n', "not-json\n"]) {
+		const closed = await new Promise<boolean>((resolve) => {
+			const s = net.createConnection({ host: "127.0.0.1", port: door.port });
+			let got = "";
+			s.setEncoding("utf8");
+			s.on("data", (d) => (got += d));
+			s.on("close", () => resolve(got === ""));
+			s.on("error", () => {});
+			s.once("connect", () => s.write(payload));
+		});
+		assert.equal(closed, true);
+	}
+	assert.equal(received.length, 0);
+	assert.equal(detached, 0);
+
+	// Valid token authenticates, bridges messages, refuses a second client, and fires onDetach on close.
+	const client = net.createConnection({ host: "127.0.0.1", port: door.port });
+	client.setEncoding("utf8");
+	const lines: string[] = [];
+	let buf = "";
+	let waitLine: ((line: string) => void) | undefined;
+	const nextLine = () =>
+		lines.length ? Promise.resolve(lines.shift()!) : new Promise<string>((resolve) => (waitLine = resolve));
+	client.on("data", (chunk: string) => {
+		buf += chunk;
+		while (true) {
+			const nl = buf.indexOf("\n");
+			if (nl < 0) break;
+			const line = buf.slice(0, nl);
+			buf = buf.slice(nl + 1);
+			if (waitLine) {
+				const fn = waitLine;
+				waitLine = undefined;
+				fn(line);
+			} else {
+				lines.push(line);
+			}
+		}
+	});
+	await new Promise<void>((resolve) => client.once("connect", resolve));
+	client.write(`${JSON.stringify({ auth: token })}\n`);
+	assert.equal(await nextLine(), '{"ok":true}');
+
+	// Second connection is refused after single-use handoff.
+	const secondRefused = await new Promise<boolean>((resolve) => {
+		const s2 = net.createConnection({ host: "127.0.0.1", port: door.port });
+		s2.on("error", () => resolve(true));
+		s2.on("close", () => resolve(true));
+		s2.once("connect", () => s2.write(`${JSON.stringify({ auth: token })}\n`));
+	});
+	assert.equal(secondRefused, true);
+
+	client.write('{"jsonrpc":"2.0","id":1,"method":"ping"}\n');
+	assert.deepEqual(JSON.parse(await nextLine()), { echo: '{"jsonrpc":"2.0","id":1,"method":"ping"}' });
+	assert.deepEqual(received, ['{"jsonrpc":"2.0","id":1,"method":"ping"}']);
+
+	const detachDone = new Promise<void>((resolve) => client.once("close", resolve));
+	client.end();
+	await detachDone;
+	await until(() => detached === 1, 2000, "onDetach called");
+});
+
+test("browser view: draft chats wake a standby browser without creating sessions/<key>, survive setFolder into first prompt, and clean up on close", async (t) => {
+	const h = await harness({
+		pine: {
+			http: { port: 0 },
+			mcp: { browser: { pine: "browser", agents: ["main"], options: { executablePath: "/nonexistent/browser" } } },
+		},
+		agents: { main: {}, plain: {} },
+	});
+	t.after(() => h.close());
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const token = fs.readFileSync(path.join(h.home, "data", "http-token"), "utf8").trim();
+	const api = async (method: string, at: string, body?: unknown) => {
+		const res = await fetch(base + at, {
+			method,
+			headers: { authorization: `Bearer ${token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+			body: body !== undefined ? JSON.stringify(body) : undefined,
+		});
+		return { status: res.status, body: (await res.json()) as any };
+	};
+	const doorFile = (agent: string, session: string) => path.join(h.home, "data", "browser-view", `${encodeURIComponent(`${agent}:${session}`)}.json`);
+	const localFile = (agent: string, session: string) => path.join(h.home, "data", "browser-local", `${encodeURIComponent(`${agent}:${session}`)}.json`);
+	const sessionDir = (agent: string, session: string) => path.join(h.home, "agents", agent, "sessions", session);
+
+	// An agent without the browser tool reports available: false and refuses even with draft: true.
+	assert.equal((await api("GET", "/agents/plain/browser?session=draft1")).body.available, false);
+	const plainOpen = await api("POST", "/agents/plain/browser/open", { session: "draft1", url: "https://example.com/", draft: true });
+	assert.equal(plainOpen.body.available, false);
+	assert.match(String(plainOpen.body.error), /has no browser/);
+	assert.ok(!fs.existsSync(doorFile("plain", "draft1")));
+	assert.ok(!fs.existsSync(sessionDir("plain", "draft1")));
+
+	// Untrusted and ephemeral sessions are always refused, even with draft: true.
+	for (const bad of ["draft~u", "_t123", "_e456"]) {
+		assert.match(String((await api("POST", "/agents/main/browser/open", { session: bad, url: "https://example.com/", draft: true })).body.error), /has no browser/);
+		assert.ok(!fs.existsSync(doorFile("main", bad)));
+	}
+
+	// Browser-enabled agent opens a standby draft browser without creating sessions/<key> or leaking into conversations().
+	const opened = await api("POST", "/agents/main/browser/open", { session: "draft1", url: "http://127.0.0.1:4173/", draft: true });
+	assert.doesNotMatch(String(opened.body.error ?? ""), /has no browser/);
+	assert.ok(fs.existsSync(doorFile("main", "draft1")), "standby view door published");
+	const doorBefore = JSON.parse(fs.readFileSync(doorFile("main", "draft1"), "utf8"));
+	assert.ok(Number.isInteger(doorBefore.mcpPort) && doorBefore.mcpPort > 0, "standby publishes mcpPort for handoff");
+	assert.ok(!fs.existsSync(sessionDir("main", "draft1")), "no sessions/<key> directory created while draft is unsent");
+	assert.ok(!h.pine.agents.conversations("main").some((c) => c.session === "draft1"), "unsent draft does not appear in conversation history");
+	assert.deepEqual(JSON.parse(fs.readFileSync(localFile("main", "draft1"), "utf8")), ["127.0.0.1:4173"]);
+
+	// Materializing a folder before the first prompt does not kill the standby browser.
+	const proj = fs.mkdtempSync(path.join(os.tmpdir(), "pine-draft-proj-"));
+	t.after(() => removeDir(proj));
+	await h.pine.agents.setFolder("main", "draft1", proj);
+	assert.deepEqual(JSON.parse(fs.readFileSync(doorFile("main", "draft1"), "utf8")).pid, doorBefore.pid, "standby browser survives setFolder");
+
+	// Sending the first prompt adopts the exact same standby browser process (same pid, no reload/respawn).
+	const r = await h.pine.agents.run({ agent: "main", session: "draft1", prompt: mockMsg([{ text: "ready" }]), trust: "owner" });
+	assert.equal(r.status, "done");
+	assert.equal(JSON.parse(fs.readFileSync(doorFile("main", "draft1"), "utf8")).pid, doorBefore.pid, "first prompt adopted the standby browser process");
+
+	// Discarding an unsent draft via browser/close tears down the standby browser and draft-only state with no leftovers.
+	await api("POST", "/agents/main/browser/open", { session: "draft2", url: "http://127.0.0.1:4174/", draft: true });
+	h.pine.agents.setDesign("main", "draft2", { selection: { source: "browser", file: "http://127.0.0.1:4174/", selector: "button", tag: "button" } }, "owner");
+	assert.ok(fs.existsSync(doorFile("main", "draft2")));
+	assert.ok(fs.existsSync(localFile("main", "draft2")));
+	const closed = await api("POST", "/agents/main/browser/close", { session: "draft2" });
+	assert.equal(closed.status, 200);
+	assert.equal(closed.body.closed, true);
+	assert.ok(!fs.existsSync(doorFile("main", "draft2")), "standby view door removed on discard");
+	assert.ok(!fs.existsSync(localFile("main", "draft2")), "draft browser-local removed on discard");
+	assert.equal(h.pine.agents.designOf("main", "draft2").selection, undefined, "draft inspect selection cleared on discard");
+	assert.ok(!fs.existsSync(sessionDir("main", "draft2")), "no sessions/<key> left after discard");
 });

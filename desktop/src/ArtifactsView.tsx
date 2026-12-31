@@ -1,14 +1,31 @@
 // Safe rendering for conversation shared files (inline under turns and in CodePanel > Files > Shared data).
 // - Inline preview is strictly limited to magic-byte-verified raster images, video, and audio.
 // - HTML, SVG, JS, and arbitrary binaries NEVER render inline (download-only with forced attachment).
-import { DownloadIcon, FileIcon, FilmIcon, ImageIcon, MusicIcon, PackageIcon, PlayIcon, SquareIcon, XIcon } from "lucide-react";
+import {
+	AlertCircleIcon,
+	CheckIcon,
+	ChevronDownIcon,
+	CopyIcon,
+	DownloadIcon,
+	FileIcon,
+	FilmIcon,
+	FolderCheckIcon,
+	FolderOpenIcon,
+	HardDriveIcon,
+	ImageIcon,
+	MusicIcon,
+	PackageIcon,
+	PlayIcon,
+	SquareIcon,
+	XIcon,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import { LightboxDialog } from "@/components/image-lightbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import type { BoardArtifactRef, ConversationArtifactMeta } from "./api.ts";
+import type { ArtifactFolderEntry, BoardArtifactRef, ConversationArtifactMeta } from "./api.ts";
 
 export type ArtifactPreviewKind = "image" | "video" | "audio";
 
@@ -54,20 +71,352 @@ function ArtifactKindIcon({ kind }: { kind?: ArtifactPreviewKind }) {
 	return <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />;
 }
 
+function formatLocalDisplayPath(localPath: string): string {
+	return localPath.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
+}
+
+function compactRevealLabel(label: string): string {
+	if (/Finder/i.test(label)) return "Finder";
+	if (/Explorer/i.test(label)) return "Explorer";
+	return "Files";
+}
+
+function LocalArtifactCard({
+	artifact,
+	resolveUrl,
+	onOpenPanel,
+	onReveal,
+	revealLabel = "Show in Finder",
+	compact = false,
+	panelItem = false,
+}: {
+	artifact: ConversationArtifactMeta;
+	resolveUrl: (artifactId: string, inline: boolean, entry?: string) => string;
+	onOpenPanel?: () => void;
+	onReveal?: (localPath: string) => void;
+	revealLabel?: string;
+	compact?: boolean;
+	panelItem?: boolean;
+}) {
+	const isFolder = artifact.kind === "folder";
+	const entries = artifact.entries ?? [];
+	const [expanded, setExpanded] = useState(!compact && isFolder && entries.length > 0);
+	const [copied, setCopied] = useState(false);
+	const [previewEntry, setPreviewEntry] = useState<ArtifactFolderEntry | null>(null);
+	const [lightboxSlide, setLightboxSlide] = useState<{ src: string; alt: string } | null>(null);
+
+	const dataAttr = panelItem ? { "data-panel-artifact-id": artifact.id } : { "data-artifact-id": artifact.id };
+	const displayPath = artifact.localPath ? formatLocalDisplayPath(artifact.localPath) : undefined;
+
+	if (artifact.missing) {
+		return (
+			<div
+				className="rounded-lg border border-dashed border-border/70 bg-muted/15 px-3 py-2.5 text-xs text-muted-foreground"
+				data-artifact-storage="local"
+				data-artifact-missing="true"
+				{...dataAttr}
+			>
+				<div className="flex items-center gap-2">
+					<AlertCircleIcon className="size-3.5 shrink-0 text-muted-foreground" />
+					<span className="min-w-0 flex-1 truncate font-medium line-through" title={artifact.name}>
+						{artifact.name}
+					</span>
+					<Badge variant="outline" className="h-4 shrink-0 px-1.5 font-normal text-[10px] text-muted-foreground">
+						Missing on disk
+					</Badge>
+				</div>
+				<div className="mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground/80">
+					{displayPath ? (
+						<span className="min-w-0 truncate font-mono" title={artifact.localPath}>
+							{displayPath}
+						</span>
+					) : null}
+					<span className="shrink-0 tabular-nums">· {formatArtifactBytes(artifact.bytes)}</span>
+				</div>
+			</div>
+		);
+	}
+
+	const filePreview = !isFolder ? safeArtifactPreviewKind(artifact.mediaType) : undefined;
+	const fileInlineHref = filePreview ? resolveUrl(artifact.id, true) : undefined;
+	const fileDownloadHref = !isFolder ? resolveUrl(artifact.id, false) : undefined;
+	const totalFiles = typeof artifact.fileCount === "number" ? artifact.fileCount : entries.length;
+	const remainingCount = Math.max(0, totalFiles - entries.length);
+	const previewKind = previewEntry ? safeArtifactPreviewKind(previewEntry.mediaType) : undefined;
+	const previewUrl = previewEntry && previewKind ? resolveUrl(artifact.id, true, previewEntry.name) : undefined;
+
+	const copyPath = () => {
+		if (!artifact.localPath) return;
+		void navigator.clipboard?.writeText(artifact.localPath).then(
+			() => {
+				setCopied(true);
+				setTimeout(() => setCopied(false), 1800);
+			},
+			() => {},
+		);
+	};
+
+	return (
+		<div
+			className="overflow-hidden rounded-lg border border-border/80 bg-card/70 text-xs"
+			data-artifact-storage="local"
+			data-artifact-kind={artifact.kind ?? "file"}
+			{...dataAttr}
+		>
+			{filePreview === "image" && fileInlineHref ? (
+				<div className="bg-background/60 p-1.5">
+					<img
+						src={fileInlineHref}
+						alt={artifact.name}
+						loading="lazy"
+						className={compact ? "mx-auto max-h-64 max-w-full rounded object-contain" : "max-h-72 max-w-full rounded object-contain"}
+					/>
+				</div>
+			) : filePreview === "video" && fileInlineHref ? (
+				<div className="bg-black/90">
+					<video
+						src={fileInlineHref}
+						controls
+						playsInline
+						preload="metadata"
+						className={compact ? "max-h-72 w-full object-contain" : "max-h-80 w-full object-contain"}
+					/>
+				</div>
+			) : filePreview === "audio" && fileInlineHref ? (
+				<div className="bg-background/60 px-2.5 pt-2">
+					<audio src={fileInlineHref} controls preload="metadata" className="h-8 w-full" />
+				</div>
+			) : null}
+
+			<div className="flex items-start gap-2.5 px-3 py-2.5">
+				<div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-primary/30 bg-primary/10 text-primary">
+					{isFolder ? <FolderCheckIcon className="size-4" /> : <ArtifactKindIcon kind={filePreview} />}
+				</div>
+				<div className="min-w-0 flex-1">
+					<div className="flex flex-wrap items-center gap-1.5">
+						<span className="truncate font-medium text-foreground" title={artifact.name}>
+							{artifact.name}
+						</span>
+						<Badge variant="secondary" className="h-4 gap-1 px-1.5 font-normal text-[10px] text-muted-foreground">
+							<HardDriveIcon className="size-2.5" />
+							<span>Local</span>
+						</Badge>
+					</div>
+					<div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground">
+						<span className="font-medium text-foreground/85 tabular-nums">{formatArtifactBytes(artifact.bytes)}</span>
+						{isFolder ? (
+							<span>
+								· {totalFiles} file{totalFiles === 1 ? "" : "s"}
+							</span>
+						) : (
+							<span>· {artifact.mediaType.split(";")[0]}</span>
+						)}
+						{artifact.fromAgent ? <span>· {artifact.fromAgent}</span> : null}
+					</div>
+					{displayPath ? (
+						<div className="mt-1 truncate font-mono text-[11px] text-muted-foreground/85" title={artifact.localPath}>
+							{displayPath}
+						</div>
+					) : null}
+				</div>
+			</div>
+
+			{isFolder && entries.length > 0 ? (
+				<div className="border-t border-border/60 bg-muted/20">
+					<button
+						type="button"
+						aria-expanded={expanded}
+						onClick={() => setExpanded((v) => !v)}
+						className="flex w-full items-center justify-between px-3 py-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+					>
+						<span>
+							Folder contents ({totalFiles} file{totalFiles === 1 ? "" : "s"})
+						</span>
+						<ChevronDownIcon className={`size-3.5 transition-transform ${expanded ? "rotate-180" : ""}`} />
+					</button>
+					{expanded ? (
+						<div className="divide-y divide-border/40 border-t border-border/50">
+							{entries.map((entry) => {
+								const kind = safeArtifactPreviewKind(entry.mediaType);
+								const isPreviewing = previewEntry?.name === entry.name;
+								const entryDownloadHref = resolveUrl(artifact.id, false, entry.name);
+								const entryBase = entry.name.split("/").pop() || entry.name;
+								return (
+									<div key={entry.name} className="flex items-center gap-2 px-3 py-1.5 text-[11px] hover:bg-muted/35">
+										<ArtifactKindIcon kind={kind} />
+										<span className="min-w-0 flex-1 truncate font-mono text-foreground/90" title={entry.name}>
+											{entry.name}
+										</span>
+										<span className="shrink-0 text-muted-foreground tabular-nums">{formatArtifactBytes(entry.bytes)}</span>
+										{kind ? (
+											<Button
+												variant="ghost"
+												size="icon-xs"
+												className="size-5 text-muted-foreground hover:text-foreground"
+												aria-label={isPreviewing ? `Close preview of ${entryBase}` : `Preview ${entryBase}`}
+												onClick={() => {
+													if (kind === "image") {
+														setLightboxSlide({ src: resolveUrl(artifact.id, true, entry.name), alt: entryBase });
+													} else {
+														setPreviewEntry((cur) => (cur?.name === entry.name ? null : entry));
+													}
+												}}
+											>
+												{isPreviewing ? <SquareIcon className="size-2.5" /> : <PlayIcon className="size-3" />}
+											</Button>
+										) : null}
+										<a
+											href={entryDownloadHref}
+											download={entryBase}
+											rel="noopener noreferrer"
+											aria-label={`Download ${entryBase}`}
+											className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+										>
+											<DownloadIcon className="size-3" />
+										</a>
+									</div>
+								);
+							})}
+							{remainingCount > 0 ? (
+								<div className="px-3 py-1.5 text-[11px] text-muted-foreground">
+									+ {remainingCount} more file{remainingCount === 1 ? "" : "s"}
+								</div>
+							) : null}
+						</div>
+					) : null}
+				</div>
+			) : null}
+
+			{previewEntry && previewUrl && (previewKind === "video" || previewKind === "audio") ? (
+				<div className="border-t border-border/60 bg-background/80">
+					{previewKind === "video" ? (
+						<div className="bg-black/90">
+							<video src={previewUrl} controls playsInline preload="metadata" className="max-h-72 w-full object-contain" />
+						</div>
+					) : (
+						<div className="px-2.5 pt-2">
+							<audio src={previewUrl} controls preload="metadata" className="h-8 w-full" />
+						</div>
+					)}
+					<div className="flex items-center gap-2 px-3 py-1.5 text-[11px] text-muted-foreground">
+						<span className="min-w-0 flex-1 truncate font-mono text-foreground">{previewEntry.name}</span>
+						<Button
+							variant="ghost"
+							size="icon-xs"
+							className="size-5"
+							aria-label="Close preview"
+							onClick={() => setPreviewEntry(null)}
+						>
+							<XIcon className="size-3" />
+						</Button>
+					</div>
+				</div>
+			) : null}
+
+			<div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 bg-background/40 px-2.5 py-2">
+				{onReveal && artifact.localPath ? (
+					<Button
+						variant="secondary"
+						size="xs"
+						className="h-6 gap-1.5 px-2 text-xs"
+						onClick={() => onReveal(artifact.localPath!)}
+						data-artifact-reveal={artifact.id}
+					>
+						<FolderOpenIcon className="size-3" />
+						{compact ? (
+							<span>{compactRevealLabel(revealLabel)}</span>
+						) : (
+							<>
+								<span className="hidden sm:inline">{revealLabel}</span>
+								<span className="sm:hidden">{compactRevealLabel(revealLabel)}</span>
+							</>
+						)}
+					</Button>
+				) : null}
+				{fileDownloadHref ? (
+					<a
+						href={fileDownloadHref}
+						download={artifact.name}
+						rel="noopener noreferrer"
+						className="inline-flex h-6 items-center gap-1 rounded-md border border-border/80 bg-background px-2 font-medium text-foreground hover:bg-muted"
+						data-artifact-download={panelItem ? undefined : artifact.id}
+						data-panel-artifact-download={panelItem ? artifact.id : undefined}
+					>
+						<DownloadIcon className="size-3" />
+						<span>Download</span>
+					</a>
+				) : null}
+				<div className="ms-auto flex items-center gap-1">
+					{artifact.localPath ? (
+						<Button
+							variant="ghost"
+							size="icon-xs"
+							className="size-6 text-muted-foreground hover:text-foreground"
+							onClick={copyPath}
+							aria-label={copied ? "Path copied" : "Copy path"}
+							title={copied ? "Copied" : "Copy path"}
+						>
+							{copied ? <CheckIcon className="size-3 text-primary" /> : <CopyIcon className="size-3" />}
+						</Button>
+					) : null}
+					{onOpenPanel && !compact ? (
+						<Button
+							variant="ghost"
+							size="xs"
+							onClick={onOpenPanel}
+							className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+						>
+							<PackageIcon className="size-3" />
+							<span>Shared data</span>
+						</Button>
+					) : null}
+				</div>
+			</div>
+
+			{lightboxSlide ? (
+				<LightboxDialog
+					open
+					onOpenChange={(isOpen) => {
+						if (!isOpen) setLightboxSlide(null);
+					}}
+					slides={[lightboxSlide]}
+					initialIndex={0}
+				/>
+			) : null}
+		</div>
+	);
+}
+
 /** Compact artifact cards rendered directly under a conversation turn. */
 export function TurnArtifactsList({
 	artifacts,
 	resolveUrl,
 	onOpenPanel,
+	onReveal,
+	revealLabel,
 }: {
 	artifacts: ConversationArtifactMeta[];
-	resolveUrl: (artifactId: string, inline: boolean) => string;
+	resolveUrl: (artifactId: string, inline: boolean, entry?: string) => string;
 	onOpenPanel?: () => void;
+	onReveal?: (localPath: string) => void;
+	revealLabel?: string;
 }) {
 	if (!artifacts.length) return null;
 	return (
 		<div className="mt-2 flex flex-col gap-2" data-conversation-artifacts="true">
 			{artifacts.map((art) => {
+				if (art.storage === "local") {
+					return (
+						<LocalArtifactCard
+							key={art.id}
+							artifact={art}
+							resolveUrl={resolveUrl}
+							onOpenPanel={onOpenPanel}
+							onReveal={onReveal}
+							revealLabel={revealLabel}
+						/>
+					);
+				}
 				const preview = safeArtifactPreviewKind(art.mediaType);
 				const downloadHref = resolveUrl(art.id, false);
 				const inlineHref = preview ? resolveUrl(art.id, true) : undefined;
@@ -141,17 +490,21 @@ export function TurnArtifactsList({
 	);
 }
 
-/** Side-panel view (`CodePanel > Files > Shared data`) listing shared files in the conversation. */
+/** Side-panel view (`CodePanel > Files > Shared data`) listing shared files and local deliverables in the conversation. */
 export function ArtifactsPanel({
 	artifacts,
 	resolveUrl,
 	emptyDescription,
 	showHeader = true,
+	onReveal,
+	revealLabel,
 }: {
 	artifacts: ConversationArtifactMeta[];
-	resolveUrl: (artifactId: string, inline: boolean) => string;
+	resolveUrl: (artifactId: string, inline: boolean, entry?: string) => string;
 	emptyDescription?: string;
 	showHeader?: boolean;
+	onReveal?: (localPath: string) => void;
+	revealLabel?: string;
 }) {
 	if (!artifacts.length) {
 		return (
@@ -162,7 +515,7 @@ export function ArtifactsPanel({
 					</EmptyMedia>
 					<EmptyTitle>No shared data yet</EmptyTitle>
 					<EmptyDescription>
-						{emptyDescription ?? "Files shared by agents in this conversation appear here for preview and download."}
+						{emptyDescription ?? "Files and folders delivered by agents in this conversation appear here."}
 					</EmptyDescription>
 				</EmptyHeader>
 			</Empty>
@@ -174,7 +527,7 @@ export function ArtifactsPanel({
 			{showHeader ? (
 				<div className="flex items-center justify-between border-b border-border/70 px-3 py-2 text-xs text-muted-foreground">
 					<span>
-						{artifacts.length} file{artifacts.length === 1 ? "" : "s"}
+						{artifacts.length} item{artifacts.length === 1 ? "" : "s"}
 					</span>
 					<span className="tabular-nums">{formatArtifactBytes(totalBytes)}</span>
 				</div>
@@ -182,6 +535,19 @@ export function ArtifactsPanel({
 			<ScrollArea className="min-h-0 flex-1">
 				<div className="flex flex-col gap-3 p-3">
 					{artifacts.map((art) => {
+						if (art.storage === "local") {
+							return (
+								<LocalArtifactCard
+									key={art.id}
+									artifact={art}
+									resolveUrl={resolveUrl}
+									onReveal={onReveal}
+									revealLabel={revealLabel}
+									compact
+									panelItem
+								/>
+							);
+						}
 						const preview = safeArtifactPreviewKind(art.mediaType);
 						const downloadHref = resolveUrl(art.id, false);
 						const inlineHref = preview ? resolveUrl(art.id, true) : undefined;
@@ -239,9 +605,11 @@ export function ArtifactsPanel({
 										</Badge>
 										<span>{formatArtifactBytes(art.bytes)}</span>
 										{sourceLabel ? <span>· {sourceLabel}</span> : null}
-										<span className="font-mono opacity-75" title={`SHA-256: ${art.sha256}`}>
-											· {art.sha256.slice(0, 8)}
-										</span>
+										{art.sha256 ? (
+											<span className="font-mono opacity-75" title={`SHA-256: ${art.sha256}`}>
+												· {art.sha256.slice(0, 8)}
+											</span>
+										) : null}
 									</div>
 								</div>
 							</div>

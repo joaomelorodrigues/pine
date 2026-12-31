@@ -6,12 +6,13 @@
 import { ArrowDownIcon, ArrowUpIcon, AtSignIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, Columns2Icon, DownloadIcon, EllipsisIcon, ExternalLinkIcon, FileIcon, FolderIcon, GitBranchIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon, GitPullRequestIcon, ListIcon, ListTreeIcon, LockIcon, PencilIcon, PlayIcon, RotateCwIcon, Rows2Icon, SaveIcon, SearchIcon, SquareTerminalIcon, TextSearchIcon, Undo2Icon, Volume2Icon, VolumeXIcon, XIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
+import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Toggle } from "@/components/ui/toggle";
-import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
@@ -32,7 +33,10 @@ import { Markdown, Video, type Where } from "./markdown.tsx";
 import { isMarkdownFile, parentDirOf } from "./markdown-clean.ts";
 import { BoardTab } from "./Board.tsx";
 import { CanvasPanel, LiveShareDesignPanel } from "./Canvas.tsx";
-import { bridge } from "./bridge.ts";
+import { bridge, type BrowserRoomAudio, type ShareAnchor } from "./bridge.ts";
+import { codeTabOf, resolveCodeDock } from "./code-dock.ts";
+import * as dock from "./dock.ts";
+import { isCodeTab, type CodeTabName } from "../electron/window-layout.ts";
 import { onMediaContextMenu } from "./media-menu.ts";
 import { BROWSER_AUDIO, changeRanges, changesRange, type ChangesRange, type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
 import { ciDotTone, ciLabel, ciTextTone, prTone, safeGitHubPrUrl } from "./sidebar/git.tsx";
@@ -51,7 +55,6 @@ import { DesignPanel } from "./Design.tsx";
 import { Pulse } from "@/components/pulse";
 import { FileIcon as FileKind } from "@/components/file-icon";
 import { downloadFromView, SHOW_IN, useFileActions } from "./FileActions.tsx";
-import type { ShareAnchor } from "./bridge.ts";
 import { anchorOf, canShareFiles, shareIcon, shareWorkspacePaths } from "./share.ts";
 import { Skeleton } from "@/components/ui/skeleton";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -1564,7 +1567,7 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 	// The tasks of its boards that are not settled yet: what the tab's number says.
 	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
 	return (
-		<ScrollArea className={cn("flex min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x", bar && "[-webkit-app-region:initial]")}>
+		<ScrollArea className={cn("flex min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x", bar ? "flex-1 [-webkit-app-region:initial]" : "flex-initial")}>
 		<ScrollContent className={cn("min-w-fit", !bar && "pb-1.5 max-md:pb-0")}>
 		{/* Since base and Last turn are ranges of Changes, and Workspace / Shared data live under Files: one tab for each. */}
 		<Tabs value={activeTab} onValueChange={(v) => store.setCodeView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
@@ -1647,12 +1650,659 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 	);
 }
 
+/** Split of the lone panel, whose tabs sit in the window bar. Sheets have no split. */
+export function CodeSplitMenu() {
+	useModel(store);
+	const groups = dock.groupsOf(store.codeDock);
+	if (groups.length !== 1) return null;
+	const g = groups[0]!;
+	const items = g.items.filter(isCodeTab);
+	if (items.length <= 1) return null;
+	const front = (isCodeTab(g.front) ? g.front : items[0]) as CodeTabName;
+	return (
+		<DropdownMenu>
+			<HoverTooltip>
+				<TooltipTrigger
+					render={
+						<DropdownMenuTrigger
+							render={<Button variant="ghost" size="icon-xs" data-action="code-split" aria-label="Split pane" />}
+						/>
+					}
+				>
+					<Columns2Icon />
+				</TooltipTrigger>
+				<TooltipContent side="bottom">Split pane</TooltipContent>
+			</HoverTooltip>
+			<DropdownMenuContent align="end" className="min-w-44">
+				<DropdownMenuGroup>
+					<DropdownMenuItem data-action="split-right" onClick={() => store.splitCodeGroup(front, g.id, "right")}>
+						<Columns2Icon />
+						Split Right
+					</DropdownMenuItem>
+					<DropdownMenuItem data-action="split-down" onClick={() => store.splitCodeGroup(front, g.id, "bottom")}>
+						<Rows2Icon />
+						Split Down
+					</DropdownMenuItem>
+				</DropdownMenuGroup>
+			</DropdownMenuContent>
+		</DropdownMenu>
+	);
+}
+
 /** `tabsAbove`: the tabs stand in the group's bar over the panel, so it has none of its own. */
+const CODE_TAB_LABELS: Record<CodeTabName, string> = {
+	changes: "Changes",
+	files: "Files",
+	terminal: "Terminal",
+	browser: "Browser",
+	design: "Design",
+	canvas: "Canvas",
+	agent: "Agent",
+	pinned: "Pinned",
+	participants: "Participants",
+	running: "Running",
+	board: "Board",
+};
+
+/** Header bar height for each Code pane split group (h-10 = 2.5rem, matching SideSheet's 40px bar at 16px root). */
+const codeBarHeight = () => 2.5 * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
+/** Hit strip width between split panes inside CodePanel (1px hairline centered inside a 5px seam outside HostedPage bounds). */
+const CODE_GAP = 5;
+/** Minimum dimensions per split group inside the Code pane. */
+const CODE_MIN: dock.Least = { row: 160, column: 140 };
+/** Band along the outer edges of a split Code pane for full-span edge splits. */
+const CODE_OUTER_BAND = 28;
+
+const CODE_DRAG_NONCE = Math.random().toString(36).slice(2);
+const codeDragType = () => `application/x-pine-code-tab-${(store.windowId || CODE_DRAG_NONCE).toLowerCase()}`;
+const isCodeDrag = (e: React.DragEvent) => e.dataTransfer.types.includes(codeDragType());
+const tabHalfOf = (e: React.DragEvent): "before" | "after" => {
+	const r = e.currentTarget.getBoundingClientRect();
+	return e.clientX < r.left + r.width / 2 ? "before" : "after";
+};
+
+interface CodeTabMeta {
+	tab: Tab;
+	isLiveShare: boolean;
+	isPeer: boolean;
+	browserAudio?: BrowserRoomAudio;
+	counts: Partial<Record<CodeTabName, number>>;
+	explicitCount: Partial<Record<CodeTabName, number>>;
+}
+
+function CodeTabItem({
+	item,
+	row,
+	index,
+	groupId,
+	groupCount,
+	end,
+	meta,
+	draggable,
+	onDragStart,
+	onDragEnd,
+	onSplit,
+}: {
+	item: CodeTabName;
+	row: CodeTabName[];
+	index: number;
+	groupId?: string;
+	groupCount: number;
+	end?: boolean;
+	meta: CodeTabMeta;
+	draggable: boolean;
+	onDragStart?: (item: CodeTabName) => void;
+	onDragEnd?: () => void;
+	onSplit?: (item: CodeTabName, groupId: string, edge: dock.Edge) => void;
+}) {
+	const [over, setOver] = useState<"before" | "after" | false>(false);
+	const drop = over || (end ? "after" : false);
+	const count = meta.counts[item];
+	const dataCount = item in meta.explicitCount ? meta.explicitCount[item] : count || undefined;
+	const canSplit = Boolean(draggable && groupId && row.length > 1);
+	const isSplit = Boolean(draggable && groupId && groupCount > 1);
+
+	const trigger = (
+		<TabsTrigger
+			value={item}
+			data-view={item}
+			data-count={dataCount}
+			data-drop={drop || undefined}
+			draggable={draggable}
+			className={cn(
+				over && !end && "before:absolute before:inset-y-1 before:w-0.5 before:rounded-full before:bg-primary",
+				over && (over === "after" ? (index === row.length - 1 ? "before:right-0" : "before:-right-1") : index === 0 ? "before:left-0" : "before:-left-1"),
+			)}
+			onClick={() => {
+				if (groupId) store.focusCodeGroup(groupId, item);
+			}}
+			onDragStart={
+				draggable
+					? (e) => {
+						e.stopPropagation();
+						e.dataTransfer.setData(codeDragType(), item);
+						e.dataTransfer.effectAllowed = "move";
+						onDragStart?.(item);
+					}
+					: undefined
+			}
+			onDragEnd={
+				draggable
+					? (e) => {
+						e.stopPropagation();
+						onDragEnd?.();
+					}
+					: undefined
+			}
+			onDragOver={
+				draggable && groupId
+					? (e) => {
+						if (!isCodeDrag(e)) return;
+						e.preventDefault();
+						e.stopPropagation();
+						e.dataTransfer.dropEffect = "move";
+						setOver(tabHalfOf(e));
+					}
+					: undefined
+			}
+			onDragLeave={draggable ? () => setOver(false) : undefined}
+			onDrop={
+				draggable && groupId
+					? (e) => {
+						const after = tabHalfOf(e) === "after";
+						setOver(false);
+						if (!isCodeDrag(e)) return;
+						e.preventDefault();
+						e.stopPropagation();
+						const dragged = e.dataTransfer.getData(codeDragType());
+						onDragEnd?.();
+						if (isCodeTab(dragged)) store.putCodeTab(dragged, groupId, after ? row[index + 1] : item);
+					}
+					: undefined
+			}
+		>
+			{CODE_TAB_LABELS[item]}
+			{count ? <Badge variant="secondary">{count}</Badge> : null}
+		</TabsTrigger>
+	);
+
+	const wrappedTrigger =
+		canSplit || isSplit ? (
+			<ContextMenu>
+				<ContextMenuTrigger render={trigger} />
+				<ContextMenuContent aria-label={`${CODE_TAB_LABELS[item]} tab`} className="min-w-44">
+					{canSplit && groupId && onSplit ? (
+						<ContextMenuGroup>
+							<ContextMenuItem data-action="split-right" onClick={() => onSplit(item, groupId, "right")}>
+								<Columns2Icon />
+								Split Right
+							</ContextMenuItem>
+							<ContextMenuItem data-action="split-down" onClick={() => onSplit(item, groupId, "bottom")}>
+								<Rows2Icon />
+								Split Down
+							</ContextMenuItem>
+						</ContextMenuGroup>
+					) : null}
+					{canSplit && isSplit ? <ContextMenuSeparator /> : null}
+					{isSplit && groupId ? (
+						<ContextMenuGroup>
+							<ContextMenuItem data-action="close-split" onClick={() => store.mergeCodeGroup(groupId)}>
+								Close Split
+							</ContextMenuItem>
+							{groupCount > 2 ? (
+								<ContextMenuItem data-action="reset-splits" onClick={() => store.unsplitCode()}>
+									Reset Splits
+								</ContextMenuItem>
+							) : null}
+						</ContextMenuGroup>
+					) : null}
+				</ContextMenuContent>
+			</ContextMenu>
+		) : (
+			trigger
+		);
+
+	if (item === "browser" && !meta.isLiveShare) {
+		return (
+			<div className="flex h-full items-center">
+				{wrappedTrigger}
+				{meta.browserAudio ? (
+					<HoverTooltip>
+						<TooltipTrigger
+							render={
+								<Button
+									variant="ghost"
+									size="icon-xs"
+									draggable={false}
+									data-action="mute-browser"
+									data-muted={!meta.browserAudio.audible || undefined}
+									aria-label={meta.browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}
+									aria-pressed={!meta.browserAudio.audible}
+									className={cn(meta.browserAudio.audible ? "text-info hover:text-info" : "text-muted-foreground")}
+									onPointerDown={(e) => e.stopPropagation()}
+									onDragStart={(e) => (e.preventDefault(), e.stopPropagation())}
+									onClick={() => store.toggleConversationBrowserMute(meta.tab.agent, meta.tab.session)}
+								/>
+							}
+						>
+							{meta.browserAudio.audible ? <Volume2Icon /> : <VolumeXIcon />}
+						</TooltipTrigger>
+						<TooltipContent>{meta.browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}</TooltipContent>
+					</HoverTooltip>
+				) : null}
+			</div>
+		);
+	}
+	return wrappedTrigger;
+}
+
+function CodeGroupBar({
+	groupId,
+	items,
+	front,
+	groupCount,
+	focused,
+	dragging,
+	meta,
+	onDragStart,
+	onDragEnd,
+	onSplit,
+}: {
+	groupId: string;
+	items: CodeTabName[];
+	front: CodeTabName;
+	groupCount: number;
+	focused: boolean;
+	dragging: boolean;
+	meta: CodeTabMeta;
+	onDragStart: (item: CodeTabName) => void;
+	onDragEnd: () => void;
+	onSplit: (item: CodeTabName, groupId: string, edge: dock.Edge) => void;
+}) {
+	const strip = useFileTabStrip(front, true);
+	const [end, setEnd] = useState(false);
+	const isSplit = groupCount > 1;
+	const canSplit = items.length > 1;
+	return (
+		<div
+			data-slot="code-group-bar"
+			data-group={groupId}
+			data-focus={focused || undefined}
+			className="flex h-10 flex-none items-center gap-1.5 border-b border-line-soft bg-background px-2"
+			onPointerDownCapture={() => {
+				if (store.codeFocus !== groupId || codeTabOf(store.codeView) !== front) {
+					store.focusCodeGroup(groupId, front);
+				}
+			}}
+		>
+			<ScrollArea className="flex min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
+				<ScrollContent className="min-w-fit pb-1.5">
+					<Tabs value={front} onValueChange={(v) => v && store.setCodeView(store.codeViewForTab(v as CodeTabName))}>
+						<TabsList ref={strip} variant="line" activateOnFocus>
+							{items.map((item, i) => (
+								<CodeTabItem
+									key={item}
+									item={item}
+									row={items}
+									index={i}
+									groupId={groupId}
+									groupCount={groupCount}
+									end={end && i === items.length - 1}
+									meta={meta}
+									draggable
+									onDragStart={onDragStart}
+									onDragEnd={onDragEnd}
+									onSplit={onSplit}
+								/>
+							))}
+						</TabsList>
+					</Tabs>
+				</ScrollContent>
+			</ScrollArea>
+			{dragging ? (
+				<span
+					data-slot="code-row-end"
+					className={cn("relative h-8 min-w-6 flex-1", end && "before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-primary")}
+					onDragOver={(e) => {
+						if (!isCodeDrag(e)) return;
+						e.preventDefault();
+						e.stopPropagation();
+						e.dataTransfer.dropEffect = "move";
+						setEnd(true);
+					}}
+					onDragLeave={() => setEnd(false)}
+					onDrop={(e) => {
+						setEnd(false);
+						if (!isCodeDrag(e)) return;
+						e.preventDefault();
+						e.stopPropagation();
+						const dragged = e.dataTransfer.getData(codeDragType());
+						onDragEnd();
+						if (isCodeTab(dragged)) store.putCodeTab(dragged, groupId);
+					}}
+				/>
+			) : (
+				<span className="min-w-0 flex-1" />
+			)}
+			{canSplit || isSplit ? (
+				<div className="flex shrink-0 items-center gap-0.5">
+					{canSplit ? (
+						<DropdownMenu>
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<DropdownMenuTrigger
+											render={<Button variant="ghost" size="icon-xs" data-action="code-split" aria-label="Split pane" />}
+										/>
+									}
+								>
+									<Columns2Icon />
+								</TooltipTrigger>
+								<TooltipContent side="bottom">Split pane</TooltipContent>
+							</HoverTooltip>
+							<DropdownMenuContent align="end" className="min-w-44">
+								<DropdownMenuGroup>
+									<DropdownMenuItem data-action="split-right" onClick={() => onSplit(front, groupId, "right")}>
+										<Columns2Icon />
+										Split Right
+									</DropdownMenuItem>
+									<DropdownMenuItem data-action="split-down" onClick={() => onSplit(front, groupId, "bottom")}>
+										<Rows2Icon />
+										Split Down
+									</DropdownMenuItem>
+								</DropdownMenuGroup>
+								{isSplit ? (
+									<>
+										<DropdownMenuSeparator />
+										<DropdownMenuGroup>
+											<DropdownMenuItem data-action="reset-splits" onClick={() => store.unsplitCode()}>
+												Reset Splits
+											</DropdownMenuItem>
+										</DropdownMenuGroup>
+									</>
+								) : null}
+							</DropdownMenuContent>
+						</DropdownMenu>
+					) : null}
+					{isSplit ? (
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<Button
+										variant="ghost"
+										size="icon-xs"
+										data-action="close-split"
+										aria-label="Close split"
+										onPointerDown={(e) => e.stopPropagation()}
+										onClick={() => store.mergeCodeGroup(groupId)}
+									/>
+								}
+							>
+								<XIcon />
+							</TooltipTrigger>
+							<TooltipContent side="bottom">Close split</TooltipContent>
+						</HoverTooltip>
+					) : null}
+				</div>
+			) : null}
+		</div>
+	);
+}
+
+/** Resize divider between two Code pane split groups: 1px hairline at rest inside a 5px hit strip, 2px on hover/drag. */
+function CodeEdge({ h, childIds }: { h: dock.Handle; childIds: string[] }) {
+	const row = h.dir === "row";
+	const by = (px: number) => store.resizeCodeSplit(h.split, childIds, dock.dragEdge(h.sizes, h.index, px, h.length, h.least), true);
+	const drag = useRef<{ pointer: number; start: number; edge: dock.Handle; sizes: number[] }>(undefined);
+	const resize = (e: React.PointerEvent<HTMLDivElement>) => {
+		const held = drag.current;
+		if (!held || held.pointer !== e.pointerId) return;
+		const { edge } = held;
+		if (e.type === "pointermove" || e.type === "pointerup") {
+			const pos = edge.dir === "row" ? e.clientX : e.clientY;
+			held.sizes = dock.dragEdge(edge.sizes, edge.index, pos - held.start, edge.length, edge.least);
+		}
+		const done = e.type !== "pointermove";
+		if (done) drag.current = undefined;
+		store.resizeCodeSplit(edge.split, childIds, held.sizes, done);
+	};
+	return (
+		<div
+			data-slot="code-dock-edge"
+			data-split={h.split}
+			role="separator"
+			tabIndex={0}
+			aria-label="Resize code pane split"
+			aria-orientation={row ? "vertical" : "horizontal"}
+			aria-valuenow={Math.round(100 * h.sizes.slice(0, h.index + 1).reduce((sum, s) => sum + s, 0))}
+			onKeyDown={(e) => {
+				const step = e.shiftKey ? 80 : 16;
+				const keys: Record<string, number> = row ? { ArrowLeft: -step, ArrowRight: step } : { ArrowUp: -step, ArrowDown: step };
+				if (!(e.key in keys)) return;
+				e.preventDefault();
+				by(keys[e.key]);
+			}}
+			title="Drag to resize split"
+			className={cn(
+				"absolute z-10 touch-none bg-background after:absolute after:bg-line-soft after:transition-colors hover:after:bg-ring/50 active:after:bg-ring focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden",
+				row
+					? "cursor-col-resize after:inset-y-0 after:left-1/2 after:w-px after:-translate-x-1/2 hover:after:w-0.5 active:after:w-0.5"
+					: "cursor-row-resize after:inset-x-0 after:top-1/2 after:h-px after:-translate-y-1/2 hover:after:h-0.5 active:after:h-0.5",
+			)}
+			style={{ left: h.rect.x, top: h.rect.y, width: h.rect.width, height: h.rect.height }}
+			onPointerDown={(e) => {
+				if (e.button !== 0 || drag.current) return;
+				e.preventDefault();
+				e.currentTarget.setPointerCapture(e.pointerId);
+				drag.current = { pointer: e.pointerId, start: row ? e.clientX : e.clientY, edge: h, sizes: h.sizes };
+			}}
+			onPointerMove={resize}
+			onPointerUp={resize}
+			onPointerCancel={resize}
+			onLostPointerCapture={resize}
+			onDoubleClick={() => store.resizeCodeSplit(h.split, childIds, childIds.map(() => 1), true)}
+		/>
+	);
+}
+
+/** Drag-to-split target overlay drawn over each group's body while a Code pane tab is dragged. */
+function CodeDropZones({
+	group,
+	rect,
+	sides,
+	area,
+	outerSplit,
+	soleItem,
+	draggedItem,
+	onDropTab,
+}: {
+	group: string;
+	rect: dock.Rect;
+	sides: dock.Sides;
+	area: dock.Rect;
+	outerSplit: boolean;
+	soleItem: boolean;
+	draggedItem?: CodeTabName;
+	onDropTab: (item: CodeTabName, to: { group: string; edge?: dock.Edge; outer?: boolean }) => void;
+}) {
+	const [zone, setZone] = useState<{ zone: dock.Zone; outer: boolean }>();
+	const at = (e: React.DragEvent): { zone: dock.Zone; outer: boolean } => {
+		const r = e.currentTarget.getBoundingClientRect();
+		const x = rect.x + e.clientX - r.left;
+		const y = rect.y + e.clientY - r.top;
+		if (outerSplit) {
+			const edge = dock.windowEdgeOf(sides, rect, area, x, y, CODE_OUTER_BAND);
+			if (edge) return { zone: edge, outer: true };
+		}
+		if (soleItem) return { zone: "center", outer: false };
+		return { zone: dock.zoneOf(rect, x, y), outer: false };
+	};
+	const whole = zone ? (zone.outer ? dock.windowRect(area, zone.zone as dock.Edge) : dock.zoneRect(rect, zone.zone)) : undefined;
+	const mark = whole ? { x: whole.x - rect.x, y: whole.y - rect.y, width: whole.width, height: whole.height } : undefined;
+	const tag = zone ? `${zone.outer ? "outer-" : ""}${zone.zone}` : undefined;
+	return (
+		<div
+			data-slot="code-drop-zones"
+			data-group={group}
+			data-zone={tag}
+			className="absolute z-20"
+			style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
+			onDragOver={(e) => {
+				if (!isCodeDrag(e)) return;
+				e.preventDefault();
+				e.stopPropagation();
+				e.dataTransfer.dropEffect = "move";
+				const z = at(e);
+				if (z.zone !== zone?.zone || z.outer !== zone?.outer) setZone(z);
+			}}
+			onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setZone(undefined)}
+			onDrop={(e) => {
+				const z = at(e);
+				setZone(undefined);
+				if (!isCodeDrag(e)) return;
+				e.preventDefault();
+				e.stopPropagation();
+				const raw = e.dataTransfer.getData(codeDragType()) || draggedItem;
+				if (!isCodeTab(raw)) return;
+				onDropTab(raw, z.zone === "center" ? { group } : { group, edge: z.zone, outer: z.outer });
+			}}
+		>
+			{mark ? <div className="pointer-events-none absolute rounded-lg bg-primary/15 ring-2 ring-primary/60 ring-inset transition-all duration-100" style={{ left: mark.x, top: mark.y, width: mark.width, height: mark.height }} /> : null}
+		</div>
+	);
+}
+
+/** Body of one Code pane tool tab, rendered at most once in the Code pane split tree. */
+function CodeToolBody({
+	item,
+	tab,
+	isLiveShare,
+	isPeer,
+	remoteHost,
+	artifacts,
+	artifactsCount,
+	artifactsBytes,
+	openFile,
+	setFile,
+	setView,
+}: {
+	item: CodeTabName;
+	tab: Tab;
+	isLiveShare: boolean;
+	isPeer: boolean;
+	remoteHost?: string;
+	artifacts: ReturnType<typeof store.artifactsOf>;
+	artifactsCount: number;
+	artifactsBytes: number;
+	openFile?: string;
+	setFile: (file?: string) => void;
+	setView: (v: CodeView) => void;
+}) {
+	if (item === "agent") return <AgentView tab={tab} />;
+	if (item === "pinned") return <Pinned key={tab.agent} agent={tab.agent} />;
+	if (item === "participants") return <ParticipantsPanel tab={tab} />;
+	if (item === "changes") {
+		const range = changesRange(store.lastChangesRange, tab) ?? "changes";
+		return (
+			<>
+				{/* Which changes: all the worktree's branch did since its base, uncommitted work since HEAD, or what the owner's last message changed. */}
+				<div className={SUB}>
+					<ToggleGroup aria-label="Which changes" variant="outline" size="sm" className="flex-wrap" value={[range]} onValueChange={(v) => v[0] && setView(v[0] as CodeView)}>
+						{changeRanges(tab).map((r) => <ToggleGroupItem key={r} value={r} data-range={r}>{RANGE_LABELS[r]}</ToggleGroupItem>)}
+					</ToggleGroup>
+				</div>
+				{/* Keyed by range: a switch starts from the skeleton, never from the last range's rows. */}
+				<Changes key={range} tab={tab} range={range} setRange={setView} openFile={(f) => (setFile(f), setView("files"))} />
+			</>
+		);
+	}
+	if (item === "files") {
+		const filesView = store.filesView;
+		if (isLiveShare) {
+			return (
+				<ArtifactsPanel
+					artifacts={artifacts}
+					resolveUrl={(id, inline) =>
+						tab.liveShareId ? media.remoteShareArtifact(tab.liveShareId, id, inline) : media.artifact(id, inline)
+					}
+				/>
+			);
+		}
+		if (isPeer || (filesView === "files" && openFile && !artifactsCount)) {
+			return <Files key={treeKey(tab)} tab={tab} file={openFile} setFile={setFile} />;
+		}
+		return (
+			<>
+				<div className={SUB}>
+					<ToggleGroup
+						aria-label="Files view"
+						variant="outline"
+						size="sm"
+						className="flex-wrap"
+						value={[filesView]}
+						onValueChange={(v) => v[0] && setView(v[0] as CodeView)}
+					>
+						<ToggleGroupItem value="files" data-files-view="workspace">Workspace</ToggleGroupItem>
+						<ToggleGroupItem value="artifacts" data-files-view="shared">
+							Shared data
+							{artifactsCount ? <Badge variant="secondary">{artifactsCount}</Badge> : null}
+						</ToggleGroupItem>
+					</ToggleGroup>
+					{filesView === "artifacts" && artifactsCount > 0 ? (
+						<span className="ms-auto text-xs text-muted-foreground tabular-nums">{formatArtifactBytes(artifactsBytes)}</span>
+					) : null}
+				</div>
+				{filesView === "artifacts" ? (
+					<ArtifactsPanel
+						artifacts={artifacts}
+						resolveUrl={(id, inline, entry) => media.artifact(id, inline, entry)}
+						onReveal={store.local && !remoteHost && typeof bridge.reveal === "function" ? (p) => void bridge.reveal(p) : undefined}
+						revealLabel={SHOW_IN[store.platform] ?? SHOW_IN.darwin}
+						showHeader={false}
+					/>
+				) : (
+					<Files key={treeKey(tab)} tab={tab} file={openFile} setFile={setFile} />
+				)}
+			</>
+		);
+	}
+	if (item === "board") return <BoardTab tab={tab} />;
+	if (item === "browser") return <BrowserView key={panelKey(tab)} tab={tab} />;
+	if (item === "design") return isLiveShare ? <LiveShareDesignPanel key={panelKey(tab)} tab={tab} /> : <DesignPanel key={panelKey(tab)} tab={tab} />;
+	if (item === "canvas") return <CanvasPanel key={panelKey(tab)} tab={tab} />;
+	if (item === "terminal") {
+		return remoteHost ? (
+			<Empty>
+				<EmptyHeader>
+					<EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia>
+					<EmptyTitle>No terminal here</EmptyTitle>
+					<EmptyDescription>The terminal is a shell on this computer, but this conversation works on {remoteHost}. Open a terminal there with ssh.</EmptyDescription>
+				</EmptyHeader>
+			</Empty>
+		) : (
+			<TerminalView key={tab.key} tab={tab} />
+		);
+	}
+	return <Running tab={tab} />;
+}
+
 export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean }) {
 	useModel(tab);
 	useModel(store);
 	useModel(BROWSER_AUDIO);
 	const [, redraw] = useState(0);
+	const [dragging, setDragging] = useState<CodeTabName>();
+	const [room, setRoom] = useState<{ width: number; height: number }>();
+	const measure = useCallback((el: HTMLDivElement | null) => {
+		if (!el) return;
+		const update = (width: number, height: number) => setRoom((was) => (was && was.width === width && was.height === height ? was : { width, height }));
+		const rect = el.getBoundingClientRect();
+		if (rect.width || rect.height) update(rect.width, rect.height);
+		const observer = new ResizeObserver(([entry]) => update(entry.contentRect.width, entry.contentRect.height));
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, []);
+
 	const isPeer = tab.kind === "peer-chat";
 	const isLiveShare = tab.kind === "live-share";
 	const liveShare = isLiveShare && tab.liveShareId ? store.remoteShareOf(tab.liveShareId) : undefined;
@@ -1670,7 +2320,8 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 	const artifactsCount = artifacts.length;
 	const artifactsBytes = useMemo(() => artifacts.reduce((sum, a) => sum + a.bytes, 0), [artifacts]);
 	const setView = (v: CodeView) => store.setCodeView(v);
-	const range = isLiveShare ? undefined : changesRange(view, tab);
+	const activeTab = codeTabOf(view);
+	const sheetStrip = useFileTabStrip(activeTab, true);
 	const openFile = store.codeFile(tab.key);
 	const setFile = (file?: string) => (store.setCodeFile(tab.key, file), redraw((n) => n + 1));
 	// The tasks of its boards that are not settled yet: what the tab's number says.
@@ -1704,84 +2355,236 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 		window.addEventListener("keydown", keys);
 		return () => window.removeEventListener("keydown", keys);
 	}, []);
-	return (
-		<SideSheet
-			slot="code-panel"
-			title="Panel"
-			sheet={sheet}
-			onClose={() => (store.designFullscreen ? store.setDesignFullscreen(false) : store.close("code"))}
-			bar={tabsAbove ? undefined : (
-				<>
-					<CodeTabs tab={tab} />
-					<span className="min-w-0 flex-1" />
-					{/* In a group the panel's own tab closes it; a sheet has no tab. */}
-					{sheet ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-sm" className={SHEET_CLOSE} onClick={() => store.close("code")} aria-label="Close the panel"><XIcon /></Button>} /><TooltipContent>Close the panel</TooltipContent></HoverTooltip> : null}
-				</>
-			)}
-		>
-			{view === "agent" ? (
-				<AgentView tab={tab} />
-			) : view === "pinned" ? (
-				<Pinned key={tab.agent} agent={tab.agent} />
-			) : view === "participants" ? (
-				<ParticipantsPanel tab={tab} />
-			) : range ? (
-				<Changes tab={tab} range={range} setRange={setView} openFile={(f) => (setFile(f), setView("files"))} />
-			) : view === "files" || view === "artifacts" ? (
-				isLiveShare ? (
-					<ArtifactsPanel
-						artifacts={artifacts}
-						resolveUrl={(id, inline) =>
-							tab.liveShareId ? media.remoteShareArtifact(tab.liveShareId, id, inline) : media.artifact(id, inline)
-						}
-					/>
-				) : isPeer || (view === "files" && openFile && !artifactsCount) ? (
-					<Files key={treeKey(tab)} tab={tab} file={openFile} setFile={setFile} />
-				) : (
+	const available = useMemo<CodeTabName[]>(() => {
+		if (isLiveShare) {
+			const list: CodeTabName[] = ["participants"];
+			if (artifactsCount > 0 || activeTab === "files") list.push("files");
+			list.push("canvas", "design");
+			if (canLiveShareBoard) list.push("board");
+			return list;
+		}
+		const list: CodeTabName[] = ["changes", "files"];
+		if (!remoteHost) list.push("terminal");
+		list.push("browser");
+		if (!isPeer) list.push("design", "canvas");
+		if (!store.agentOnItsPage(tab)) list.push("agent");
+		if (!isPeer) list.push("pinned");
+		if (!isPeer && (hasParticipants || activeTab === "participants")) list.push("participants");
+		if (!isPeer && (tab.programs.length > 0 || activeTab === "running")) list.push("running");
+		if (!isPeer && (tab.boards.length > 0 || activeTab === "board")) list.push("board");
+		return list;
+	}, [isLiveShare, isPeer, remoteHost, artifactsCount, canLiveShareBoard, hasParticipants, tab, tab.programs.length, tab.boards.length, activeTab]);
+
+	const meta: CodeTabMeta = {
+		tab,
+		isLiveShare,
+		isPeer,
+		browserAudio,
+		counts: {
+			participants: participantsCount || undefined,
+			files: isLiveShare ? artifactsCount || undefined : undefined,
+			design: !isLiveShare && !isPeer ? tab.design.pins.length || undefined : undefined,
+			pinned: !isPeer ? store.pinsOf(tab.agent).length || undefined : undefined,
+			canvas: canvasCount || undefined,
+			running: tab.programs.length || undefined,
+			board: (isLiveShare ? liveUnsettled : unsettled) || undefined,
+		},
+		explicitCount: !isLiveShare && !isPeer ? { running: tab.programs.length, board: unsettled } : {},
+	};
+
+	const onSplit = useCallback(
+		(item: CodeTabName, groupId: string, edge: dock.Edge) => {
+			store.splitCodeGroup(item, groupId, edge, available);
+		},
+		[available],
+	);
+
+	const onDropTab = useCallback(
+		(item: CodeTabName, to: { group: string; edge?: dock.Edge; outer?: boolean }) => {
+			setDragging(undefined);
+			if (to.edge && to.outer) store.splitCodeOuter(item, to.edge);
+			else if (to.edge) store.splitCodeGroup(item, to.group, to.edge, available);
+			else store.putCodeTab(item, to.group);
+		},
+		[available],
+	);
+
+	if (sheet) {
+		return (
+			<SideSheet
+				slot="code-panel"
+				title="Panel"
+				sheet
+				onClose={() => (store.designFullscreen ? store.setDesignFullscreen(false) : store.close("code"))}
+				bar={tabsAbove ? undefined : (
 					<>
-						<div className={SUB}>
-							<ToggleGroup
-								aria-label="Files view"
-								variant="outline"
-								size="sm"
-								className="flex-wrap"
-								value={[view]}
-								onValueChange={(v) => v[0] && setView(v[0] as CodeView)}
-							>
-								<ToggleGroupItem value="files" data-files-view="workspace">Workspace</ToggleGroupItem>
-								<ToggleGroupItem value="artifacts" data-files-view="shared">
-									Shared data
-									{artifactsCount ? <Badge variant="secondary">{artifactsCount}</Badge> : null}
-								</ToggleGroupItem>
-							</ToggleGroup>
-							{view === "artifacts" && artifactsCount > 0 ? (
-								<span className="ms-auto text-xs text-muted-foreground tabular-nums">{formatArtifactBytes(artifactsBytes)}</span>
-							) : null}
-						</div>
-						{view === "artifacts" ? (
-							<ArtifactsPanel
-								artifacts={artifacts}
-								resolveUrl={(id, inline) => media.artifact(id, inline)}
-								showHeader={false}
-							/>
-						) : (
-							<Files key={treeKey(tab)} tab={tab} file={openFile} setFile={setFile} />
-						)}
+						<ScrollArea className="flex min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
+							<ScrollContent className="min-w-fit pb-1.5">
+								<Tabs value={activeTab} onValueChange={(v) => v && setView(store.codeViewForTab(v as CodeTabName))}>
+									<TabsList ref={sheetStrip} variant="line" activateOnFocus>
+										{available.map((item, i) => (
+											<CodeTabItem
+												key={item}
+												item={item}
+												row={available}
+												index={i}
+												groupCount={1}
+												meta={meta}
+												draggable={false}
+											/>
+										))}
+									</TabsList>
+								</Tabs>
+							</ScrollContent>
+						</ScrollArea>
+						<span className="min-w-0 flex-1" />
+						<HoverTooltip>
+							<TooltipTrigger render={<Button variant="ghost" size="icon-sm" className={SHEET_CLOSE} onClick={() => store.close("code")} aria-label="Close the panel"><XIcon /></Button>} />
+							<TooltipContent>Close the panel</TooltipContent>
+						</HoverTooltip>
 					</>
-				)
-			) : view === "board" ? (
-				<BoardTab tab={tab} />
-			) : view === "browser" ? (
-				<BrowserView key={panelKey(tab)} tab={tab} />
-			) : view === "design" ? (
-				isLiveShare ? <LiveShareDesignPanel key={panelKey(tab)} tab={tab} /> : <DesignPanel key={panelKey(tab)} tab={tab} />
-			) : view === "canvas" ? (
-				<CanvasPanel key={panelKey(tab)} tab={tab} />
-			) : view === "terminal" ? (
-				remoteHost ? <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>No terminal here</EmptyTitle><EmptyDescription>The terminal is a shell on this computer, but this conversation works on {remoteHost}. Open a terminal there with ssh.</EmptyDescription></EmptyHeader></Empty> : <TerminalView key={tab.key} tab={tab} />
-			) : (
-				<Running tab={tab} />
-			)}
-		</SideSheet>
+				)}
+			>
+				<CodeToolBody
+					item={activeTab}
+					tab={tab}
+					isLiveShare={isLiveShare}
+					isPeer={isPeer}
+					remoteHost={remoteHost}
+					artifacts={artifacts}
+					artifactsCount={artifactsCount}
+					artifactsBytes={artifactsBytes}
+					openFile={openFile}
+					setFile={setFile}
+					setView={setView}
+				/>
+			</SideSheet>
+		);
+	}
+
+	const resolved = resolveCodeDock(store.codeDock, available, activeTab);
+	const groups = dock.groupsOf(resolved);
+	const isSplit = groups.length > 1;
+	const loneGroup = groups.length === 1;
+	const hideBar = Boolean(tabsAbove && loneGroup);
+	const barH = hideBar ? 0 : codeBarHeight();
+	const area: dock.Rect | undefined = room ? { x: 0, y: 0, width: room.width, height: room.height } : undefined;
+	const at = area ? dock.layout(resolved, area, CODE_GAP, CODE_MIN) : undefined;
+	const focusedGroupId = (store.codeFocus && groups.some((g) => g.id === store.codeFocus) ? store.codeFocus : undefined) ?? dock.groupHolding(resolved, activeTab)?.id ?? groups[0]?.id;
+	const byId = [...groups].sort((a, b) => a.id.localeCompare(b.id));
+	// Each split group's active tool, sorted by tool name and keyed by tool name so moving/splitting never remounts
+	// BrowserView (HostedPage), TerminalView (TerminalPane), DesignPanel, or Editor.
+	const bodies = groups
+		.map((g) => {
+			const item = g.front as CodeTabName | undefined;
+			const r = at?.groups.get(g.id);
+			const rect = r ? { x: r.x, y: r.y + barH, width: r.width, height: Math.max(0, r.height - barH) } : undefined;
+			return item ? { g, item, rect } : undefined;
+		})
+		.filter((entry): entry is { g: dock.Group; item: CodeTabName; rect: dock.Rect | undefined } => Boolean(entry))
+		.sort((a, b) => a.item.localeCompare(b.item));
+
+	return (
+		<div
+			data-slot="code-panel"
+			className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm"
+		>
+			<div
+				ref={measure}
+				data-slot="code-dock"
+				data-split={isSplit || undefined}
+				data-dropping={Boolean(dragging) || undefined}
+				className="relative min-h-0 min-w-0 flex-1 overflow-hidden"
+			>
+				{hideBar ? null : byId.map((g) => {
+					const r = at?.groups.get(g.id);
+					if (!loneGroup && !r) return null;
+					const barStyle = loneGroup ? { left: 0, right: 0, top: 0, height: barH } : { left: r!.x, top: r!.y, width: r!.width, height: barH };
+					const items = g.items as CodeTabName[];
+					const front = (g.front as CodeTabName) ?? items[0];
+					if (!front) return null;
+					return (
+						<div key={g.id} className="absolute flex flex-col" style={barStyle}>
+							<CodeGroupBar
+								groupId={g.id}
+								items={items}
+								front={front}
+								groupCount={groups.length}
+								focused={focusedGroupId === g.id}
+								dragging={Boolean(dragging)}
+								meta={meta}
+								onDragStart={(item) => setDragging(item)}
+								onDragEnd={() => setDragging(undefined)}
+								onSplit={onSplit}
+							/>
+						</div>
+					);
+				})}
+				{bodies.map((b) => {
+					if (!loneGroup && !b.rect) return null;
+					const bodyStyle = loneGroup
+						? { left: 0, right: 0, top: barH, bottom: 0 }
+						: { left: b.rect!.x, top: b.rect!.y, width: b.rect!.width, height: b.rect!.height };
+					return (
+						<div
+							key={b.item}
+							data-slot="code-group-body"
+							data-group={b.g.id}
+							data-view={b.item}
+							data-focus={(focusedGroupId === b.g.id) || undefined}
+							className="absolute flex flex-col overflow-hidden bg-background"
+							style={bodyStyle}
+							onPointerDownCapture={() => {
+								if (store.codeFocus !== b.g.id || codeTabOf(store.codeView) !== b.item) {
+									store.focusCodeGroup(b.g.id, b.item);
+								}
+							}}
+						>
+							<CodeToolBody
+								item={b.item}
+								tab={tab}
+								isLiveShare={isLiveShare}
+								isPeer={isPeer}
+								remoteHost={remoteHost}
+								artifacts={artifacts}
+								artifactsCount={artifactsCount}
+								artifactsBytes={artifactsBytes}
+								openFile={openFile}
+								setFile={setFile}
+								setView={setView}
+							/>
+						</div>
+					);
+				})}
+				{at && isSplit
+					? at.handles.map((h) => {
+						const splitNode = dock.findNode(resolved, h.split);
+						const childIds = splitNode?.kind === "split" ? splitNode.children.map((c) => c.id) : [];
+						return <CodeEdge key={`${h.split}:${h.index}`} h={h} childIds={childIds} />;
+					})
+					: null}
+				{dragging && at && area
+					? byId.map((g) => {
+						const r = at.groups.get(g.id);
+						const sides = at.sides.get(g.id);
+						if (!r || !sides) return null;
+						const bodyRect: dock.Rect = { x: r.x, y: r.y + barH, width: r.width, height: Math.max(0, r.height - barH) };
+						return (
+							<CodeDropZones
+								key={g.id}
+								group={g.id}
+								rect={bodyRect}
+								sides={sides}
+								area={area}
+								outerSplit={isSplit}
+								soleItem={g.items.length === 1 && g.items[0] === dragging}
+								draggedItem={dragging}
+								onDropTab={onDropTab}
+							/>
+						);
+					})
+					: null}
+			</div>
+		</div>
 	);
 }

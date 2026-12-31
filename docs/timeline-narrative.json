@@ -1,6 +1,6 @@
 {
 	"v": 1,
-	"lastSha": "3ff664c",
+	"lastSha": "da0d237",
 	"ages": [
 		{
 			"id": "I",
@@ -68,10 +68,16 @@
 			"label": "A2A & ARD",
 			"pr": 780,
 			"author": "Antoine Bernier"
+		},
+		{
+			"date": "2026-12-29",
+			"label": "HTML Canvas",
+			"pr": 841,
+			"author": "Paul Henschel"
 		}
 	],
 	"focus": {
-		"Paul Henschel": "Local OS, Security, CUA, Swarms, Live Share",
+		"Paul Henschel": "Local OS, Security, CUA, Swarms, Live Share, Canvas",
 		"Antoine Bernier": "WebRTC Pairing, Mobile/Web, Share, Voice, A2A/ARD",
 		"Community": "Tests, local ACP, targeted fixes"
 	},

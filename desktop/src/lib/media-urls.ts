@@ -36,8 +36,13 @@ export function createMediaUrls(mediaBase: string) {
 			`${mediaBase}${agentBasePath(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}${v ? `&v=${v}` : ""}`,
 		/** An allowlisted image fetched over P2P from a remote live share. */
 		remoteShare: (id: string, ref: string) => `${mediaBase}/shares/remote/${e(id)}/media?ref=${e(ref)}`,
-		/** A staged conversation file artifact (`GET /artifacts/:id`). */
-		artifact: (id: string, inline = false) => `${mediaBase}/artifacts/${e(id)}${inline ? "?inline=1" : ""}`,
+		/** A staged or host-local conversation artifact (`GET /artifacts/:id`, optional `?entry=` for folder entries). */
+		artifact: (id: string, inline = false, entry?: string) => {
+			const params: string[] = [];
+			if (inline) params.push("inline=1");
+			if (entry) params.push(`entry=${e(entry)}`);
+			return `${mediaBase}/artifacts/${e(id)}${params.length ? `?${params.join("&")}` : ""}`;
+		},
 		/** A room file artifact pulled over P2P from a remote live share (`GET /shares/remote/:id/artifacts/:artifactId`). */
 		remoteShareArtifact: (shareId: string, artifactId: string, inline = false) =>
 			`${mediaBase}/shares/remote/${e(shareId)}/artifacts/${e(artifactId)}${inline ? "?inline=1" : ""}`,

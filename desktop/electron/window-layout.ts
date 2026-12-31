@@ -58,6 +58,8 @@ export interface WindowLayout {
 	code: boolean;
 	/** Which view of the side panel is open ("files", "changes", "terminal", "browser", ...). */
 	codeView?: CodeViewName;
+	/** How the Code pane's own tabs are split and arranged (desktop/src/dock.ts). */
+	codeDock?: Saved<CodeTabName>;
 	/** Last selected range of the Changes view ("base", "changes", "turn"), restored when returning to Changes. */
 	changesRange?: ChangesRangeName;
 	/** Open file path in the Files view, per conversation key ("agent:session") or "home" for the Files tab. */
@@ -86,7 +88,7 @@ export type SidebarFavorite =
 	| { id: string; kind: "ask"; label?: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string }
 	| { id: string; kind: "agent"; agent: string; label?: string }
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
-	| { id: string; kind: "view"; label: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string; lens: Lens; scope?: string[]; folder?: string; group?: string[]; filters?: string[] }
+	| { id: string; kind: "view"; label: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string; lens: Lens; scope?: string[]; folder?: string; group?: string[]; sort?: string; filters?: string[] }
 	| { id: string; kind: "tab"; tab: NonChatTab; label?: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string }
 	| { id: string; kind: "divider" };
 
@@ -110,6 +112,43 @@ export const CODE_VIEWS = ["agent", "pinned", "participants", "files", "artifact
 export type CodeViewName = (typeof CODE_VIEWS)[number];
 
 export const isCodeView = (value: unknown): value is CodeViewName => typeof value === "string" && (CODE_VIEWS as readonly string[]).includes(value);
+
+/** Top-level tool tabs inside the Code pane, in their canonical order. */
+export const CODE_TABS = ["changes", "files", "terminal", "browser", "design", "canvas", "agent", "pinned", "participants", "running", "board"] as const;
+
+export type CodeTabName = (typeof CODE_TABS)[number];
+
+export const isCodeTab = (value: unknown): value is CodeTabName => typeof value === "string" && (CODE_TABS as readonly string[]).includes(value);
+
+/** Sanitizes a saved Code pane split tree, guaranteeing each tool tab appears at most once across all groups. */
+export function cleanCodeDock(raw: unknown): Saved<CodeTabName> | undefined {
+	const seen = new Set<CodeTabName>();
+	const cleaned = cleanSaved(raw, (x) => {
+		if (!isCodeTab(x) || seen.has(x)) return undefined;
+		seen.add(x);
+		return x;
+	});
+	if (!cleaned) return undefined;
+	const pruneSaved = (node: Saved<CodeTabName>): Saved<CodeTabName> | undefined => {
+		if (node.kind === "group") {
+			if (!node.items.length) return undefined;
+			const front = node.front !== undefined && node.front >= 0 && node.front < node.items.length ? node.front : undefined;
+			return { kind: "group", items: node.items, ...(front !== undefined ? { front } : {}) };
+		}
+		const children: Saved<CodeTabName>[] = [];
+		const sizes: number[] = [];
+		node.children.forEach((c, i) => {
+			const kept = pruneSaved(c);
+			if (kept) (children.push(kept), sizes.push(node.sizes[i] ?? 0));
+		});
+		if (!children.length) return undefined;
+		if (children.length === 1) return children[0];
+		const sum = sizes.reduce((a, b) => a + b, 0);
+		const norm = sum > 0 ? sizes.map((s) => s / sum) : sizes.map(() => 1 / sizes.length);
+		return { kind: "split", dir: node.dir, children, sizes: norm };
+	};
+	return pruneSaved(cleaned);
+}
 
 /** Ranges of the Changes view in the side panel, from broadest to narrowest. */
 export const CHANGES_RANGES = ["base", "changes", "turn"] as const;
@@ -145,7 +184,7 @@ export function cleanDockItem(raw: unknown): DockItem | undefined {
 }
 
 /** Chrome-only layout preserved as the fallback when reopening after all windows are closed. */
-export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "favorites">;
+export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "codeView" | "codeDock" | "changesRange" | "order" | "widths" | "folded" | "favorites">;
 
 /** Per-environment sidebar configuration kept separately for each pine environment (`host ?? ""`). */
 export type EnvSidebar = Pick<WindowLayout, "folded" | "favorites">;
@@ -354,6 +393,7 @@ export function cleanFavorites(raw: unknown): SidebarFavorite[] | undefined {
 			const group = Array.isArray(r.group)
 				? [...new Set(r.group.filter((x): x is string => typeof x === "string" && FAV_GROUPS.has(x)))].slice(0, 4)
 				: undefined;
+			const sort = typeof r.sort === "string" && /^[a-z]{1,20}(,[a-z]{1,20}){0,3}(:[a-z]{1,10})?$/.test(r.sort) ? r.sort : undefined;
 			const filters = Array.isArray(r.filters)
 				? [...new Set(r.filters.filter((x): x is string => typeof x === "string" && FAV_FILTERS.has(x)))].slice(0, 8)
 				: undefined;
@@ -369,6 +409,7 @@ export function cleanFavorites(raw: unknown): SidebarFavorite[] | undefined {
 				...(scope?.length ? { scope } : {}),
 				...(folder ? { folder } : {}),
 				...(group?.length ? { group } : {}),
+				...(sort ? { sort } : {}),
 				...(filters?.length ? { filters } : {}),
 			});
 		} else if (r.kind === "tab") {
@@ -416,6 +457,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 	const order = cleanOrder(r.order);
 	const dock = cleanSaved(r.dock, cleanDockItem);
 	const codeView = isCodeView(r.codeView) ? r.codeView : undefined;
+	const codeDock = cleanCodeDock(r.codeDock);
 	const changesRange = isChangesRange(r.changesRange) ? r.changesRange : undefined;
 	const codeFiles = cleanCodeFiles(r.codeFiles);
 	const settings = cleanSettings(r.settings);
@@ -430,6 +472,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		sidebar: r.sidebar !== false,
 		code: r.code === true,
 		...(codeView ? { codeView } : {}),
+		...(codeDock ? { codeDock } : {}),
 		...(changesRange ? { changesRange } : {}),
 		...(codeFiles ? { codeFiles } : {}),
 		...(settings ? { settings } : {}),
@@ -450,6 +493,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 	const r = raw as Record<string, unknown>;
 	const order = cleanOrder(r.order);
 	const codeView = isCodeView(r.codeView) ? r.codeView : undefined;
+	const codeDock = cleanCodeDock(r.codeDock);
 	const changesRange = isChangesRange(r.changesRange) ? r.changesRange : undefined;
 	const favorites = cleanFavorites(r.favorites);
 	return {
@@ -457,6 +501,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 		aside: r.aside === true,
 		view: r.view === true,
 		...(codeView ? { codeView } : {}),
+		...(codeDock ? { codeDock } : {}),
 		...(changesRange ? { changesRange } : {}),
 		...(order ? { order } : {}),
 		widths: cleanWidths(r.widths),
@@ -472,6 +517,7 @@ export function chromeOf(layout: WindowLayout): ChromeLayout {
 		aside: layout.aside,
 		view: layout.view,
 		...(layout.codeView ? { codeView: layout.codeView } : {}),
+		...(layout.codeDock ? { codeDock: layout.codeDock } : {}),
 		...(layout.changesRange ? { changesRange: layout.changesRange } : {}),
 		...(layout.order ? { order: [...layout.order] } : {}),
 		widths: { ...layout.widths },
@@ -495,6 +541,7 @@ export function withEnvSidebar(chrome: ChromeLayout, sidebar?: EnvSidebar): Chro
 		aside: chrome.aside,
 		view: chrome.view,
 		...(chrome.codeView ? { codeView: chrome.codeView } : {}),
+		...(chrome.codeDock ? { codeDock: chrome.codeDock } : {}),
 		...(chrome.changesRange ? { changesRange: chrome.changesRange } : {}),
 		...(chrome.order ? { order: [...chrome.order] } : {}),
 		widths: { ...chrome.widths },

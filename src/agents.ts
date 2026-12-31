@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import dns from "node:dns";
 import fs from "node:fs";
@@ -75,9 +76,13 @@ import { ARTIFACT_HARD_BYTES, ARTIFACT_HARD_TOTAL, HAND_FILES, type HandedFile, 
 import type { A2AWebRTCHost } from "./a2a-webrtc.ts";
 import {
 	ARTIFACT_ID_RE,
+	type ArtifactFolderEntry,
 	type ArtifactStore,
 	type ConversationArtifactMeta,
+	type LocalArtifactRecord,
 	requiresLargeArtifactApproval,
+	safeArtifactFilename,
+	sniffArtifactMime,
 	type StagedArtifactRecord,
 } from "./artifacts.ts";
 import type { IncomingDelegateCall, IncomingDelegateResult, PeerManager } from "./peers.ts";
@@ -114,7 +119,7 @@ import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat
 import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolveGitHubToken } from "./github.ts";
 import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllowed, redoMessage, restoreAttachments, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
 import { maybeSilent, silent } from "./silent.ts";
-import { createReplyStreamFilter, fallbackReplySuggestion, splitReplySuggestion } from "./reply-suggest.ts";
+import { createReplyStreamFilter, fallbackReplySuggestion, normalizeReplySuggestion, splitReplySuggestion } from "./reply-suggest.ts";
 import { attachedFiles } from "./attached.ts";
 import { peerLabel } from "./peer-name.ts";
 import { answerToPeer, type CheckedModelCall, eventToPeer, lendable, type LentEvent, type LentModel, lentSession, messagesFromPeer, PEER_API, PEER_PREFIX, peerProvider, readLentModels } from "./peer-models.ts";
@@ -143,9 +148,9 @@ export const NO_MODEL = "No model yet: sign in to a provider (Settings > Models 
  * say. Only an owner's conversation has local addresses the owner allowed, and only there may the
  * browser be put on the owner's screen.
  */
-export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean, cacheDir?: string, downloadDir?: string, keepTabs?: boolean, loginDir?: string, controlPort?: number): Record<string, unknown> =>
+export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean, cacheDir?: string, downloadDir?: string, keepTabs?: boolean, loginDir?: string, controlPort?: number, handoff?: { standby?: boolean; attachFile?: string }): Record<string, unknown> =>
 	owner
-		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome), keepTabs: keepTabs === true, cacheDir: cacheDir ?? null, downloadDir: downloadDir ?? null, loginDir: viewFile && loginDir ? loginDir : null, controlPort: controlPort ?? null }
+		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome), keepTabs: keepTabs === true, cacheDir: cacheDir ?? null, downloadDir: downloadDir ?? null, loginDir: viewFile && loginDir ? loginDir : null, controlPort: controlPort ?? null, ...(handoff?.standby ? { standby: true } : {}), ...(handoff?.attachFile ? { attachFile: handoff.attachFile } : {}) }
 		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, keepTabs: false, cacheDir: cacheDir ?? null, downloadDir: null, loginDir: null, controlPort: controlPort ?? null };
 
 export const subtaskReport = (res: TaskResult[], left: string[] = []): string => res.map((x, i) => `## Sub-task ${i + 1}: ${x.status}\n${x.status === "done" ? x.text : (x.error ?? "")}${left[i] ? `\n\n${left[i]}` : ""}`).join("\n\n");
@@ -293,7 +298,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
   - TOOLS.md: your own tool defaults and setup notes (overrides shared TOOLS.md).
   - MEMORY.md: lasting owner preferences/facts only — never task logs/summaries; skip when unattended; prune as it grows.
 - ${ownerFiles}
-- Save long plans/specs/reports as .md in the current folder${ownerTurn ? " (open_file)" : ""} and send a brief summary + path. Show standalone local media once with ![caption](path) (no extra link; never play audio via shell; safe/manual renders workspace/designs/open folder only; download remote media first; do not re-embed images already returned by a tool). Fold snippets in <details><summary>label</summary>...</details>.
+- Save long plans/specs/reports as .md in the current folder${ownerTurn ? " (open_file)" : ""} and send a brief summary + path.${ownerTurn ? " Deliver finished downloads, archives, or output folders to your owner as cards with give_files." : ""} Show standalone local media once with ![caption](path) (no extra link; never play audio via shell; safe/manual renders workspace/designs/open folder only; download remote media first; do not re-embed images already returned by a tool). Fold snippets in <details><summary>label</summary>...</details>.
 </working>
 
 <limits>
@@ -376,7 +381,7 @@ export type UiSidebarFavorite =
 	| { id: string; kind: "ask"; label?: string; icon?: string; initials?: string; color?: string }
 	| { id: string; kind: "agent"; agent: string; label?: string }
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
-	| { id: string; kind: "view"; label: string; icon?: string; initials?: string; color?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; filters?: string[] }
+	| { id: string; kind: "view"; label: string; icon?: string; initials?: string; color?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; sort?: string; filters?: string[] }
 	| { id: string; kind: "tab"; tab: "settings" | "files" | "events" | "manual" | "view"; label?: string; icon?: string; initials?: string; color?: string }
 	| { id: string; kind: "divider" };
 
@@ -487,6 +492,7 @@ function cleanUiFavorites(raw: unknown): UiSidebarFavorite[] | undefined {
 			const group = Array.isArray(r.group)
 				? [...new Set(r.group.filter((x): x is string => typeof x === "string" && UI_FAV_GROUPS.has(x)))].slice(0, 4)
 				: undefined;
+			const sort = typeof r.sort === "string" && UI_VIEW_VALUE.test(r.sort) ? r.sort : undefined;
 			const filters = Array.isArray(r.filters)
 				? [...new Set(r.filters.filter((x): x is string => typeof x === "string" && UI_FAV_FILTERS.has(x)))].slice(0, 8)
 				: undefined;
@@ -502,6 +508,7 @@ function cleanUiFavorites(raw: unknown): UiSidebarFavorite[] | undefined {
 				...(scope?.length ? { scope } : {}),
 				...(folder ? { folder } : {}),
 				...(group?.length ? { group } : {}),
+				...(sort ? { sort } : {}),
 				...(filters?.length ? { filters } : {}),
 			});
 		} else if (r.kind === "tab") {
@@ -536,8 +543,21 @@ function isUiViewKey(key: string): boolean {
 	if (UI_LENSES.has(key)) return true;
 	const colon = key.indexOf(":");
 	if (colon <= 0 || key.includes("\0")) return false;
-	const agent = key.slice(colon + 1);
-	return UI_LENSES.has(key.slice(0, colon)) && agent.length > 0 && agent.length <= 60;
+	const lens = key.slice(0, colon);
+	if (!UI_LENSES.has(lens)) return false;
+	const rest = key.slice(colon + 1);
+	if (!rest) return false;
+	if (rest.startsWith("folder:")) {
+		const folder = rest.slice("folder:".length);
+		return lens === "all" && folder.length > 0 && folder.length <= 400;
+	}
+	const folderIdx = rest.indexOf(":folder:");
+	if (folderIdx >= 0) {
+		const agent = rest.slice(0, folderIdx);
+		const folder = rest.slice(folderIdx + ":folder:".length);
+		return lens === "all" && agent.length > 0 && agent.length <= 60 && folder.length > 0 && folder.length <= 400;
+	}
+	return rest.length <= 60;
 }
 
 function cleanUiViewMap(raw: unknown): Record<string, string> | undefined {
@@ -1148,6 +1168,8 @@ export interface Live {
 	readFile(given: string, max: number, signal?: AbortSignal): Promise<Buffer>;
 	/** Stream a readable file disk-to-disk through the session sandbox into a daemon-owned staging temp file. */
 	stageFileForTransfer?(given: string, destPath: string, maxBytes: number, signal?: AbortSignal): Promise<{ bytes: number; sha256: string; head: Buffer }>;
+	/** Inspect a readable local file or folder through the session sandbox without copying bytes (for owner-only zero-copy deliverable cards). */
+	inspectLocalArtifact?(given: string, signal?: AbortSignal): Promise<{ kind: "file" | "folder"; localPath: string; name: string; bytes: number; head?: Buffer; fileCount?: number; entries?: Array<{ name: string; bytes: number; head?: Buffer }> }>;
 	/** Bounded read (up to `max` bytes, returning `{ bytes, truncated }` instead of throwing on overflow) under the same sandbox/access rules as `readFile`. */
 	readFileSlice?(given: string, max: number, signal?: AbortSignal): Promise<{ bytes: Buffer; truncated: boolean } | undefined>;
 	/** The folder the owner opened for this conversation, if any: where its tools start, and readable and writable for it. */
@@ -1335,6 +1357,8 @@ export class AgentManager {
 	/** The skill files pine could not read when it last looked: a change is said, once. */
 	private unreadSeen = "";
 	private readonly views: BrowserViews;
+	/** Standby pre-prompt browsers for unsent draft conversations, keyed by `"agent:session"`. */
+	private draftBrowsers = new Map<string, { proc: ChildProcess; timer?: NodeJS.Timeout; adopted: boolean; ready: Promise<boolean> }>();
 	private readonly computerViews: ComputerViews;
 	/** How much of a subscription's usage windows is used (Claude, ChatGPT sign-ins), from the model's answers (src/quota.ts). */
 	readonly quotas = new Quotas();
@@ -1567,7 +1591,22 @@ export class AgentManager {
 
 	async browserState(agentId: string, session: string): Promise<BrowserState> {
 		const perm = this.browserOf(agentId, session);
-		return this.withVisited(perm, await this.views.state(perm));
+		const state = this.withVisited(perm, await this.views.state(perm));
+		if (!state.open && !this.hasBrowser(agentId, session)) return { ...state, available: false };
+		return state;
+	}
+
+	/** Whether an owner conversation on `agentId` has an enabled built-in browser MCP server. */
+	private browserServerOf(agent: AgentConfig, rawSession: string): McpServerConfig | undefined {
+		if (!rawSession || rawSession.includes("~") || rawSession.startsWith("_t") || rawSession.startsWith("_e") || rawSession.startsWith("peer:")) return undefined;
+		const key = sessionKey(rawSession);
+		return Object.values(effectiveMcp(this.cfg, agent, key)).find((server) => server.pine === "browser");
+	}
+
+	private hasBrowser(agentId: string, session: string): boolean {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) return false;
+		return this.browserServerOf(agent, session) !== undefined;
 	}
 
 	/**
@@ -1600,21 +1639,155 @@ export class AgentManager {
 	private stir(perm: string): void {
 		const live = this.lives.get(perm);
 		if (live && !live.current) this.armIdle(live);
+		const draft = this.draftBrowsers.get(perm);
+		if (draft && !draft.adopted) {
+			const agentId = perm.slice(0, perm.indexOf(":"));
+			const idleMs = this.cfg.agents[agentId]?.idleMs ?? 15 * 60_000;
+			this.armDraftBrowserIdle(perm, draft, idleMs);
+		}
+	}
+
+	private armDraftBrowserIdle(perm: string, entry: { proc: ChildProcess; timer?: NodeJS.Timeout; adopted: boolean }, idleMs: number): void {
+		clearTimeout(entry.timer);
+		entry.timer = setTimeout(() => {
+			if (this.draftBrowsers.get(perm) === entry && !entry.adopted) {
+				void this.stopDraftBrowser(perm, { force: false, cleanDraft: true });
+			}
+		}, idleMs);
+		entry.timer.unref?.();
+	}
+
+	private async stopDraftBrowser(perm: string, opts?: { force?: boolean; cleanDraft?: boolean }): Promise<boolean> {
+		const entry = this.draftBrowsers.get(perm);
+		let stopped = false;
+		if (entry && (opts?.force || !entry.adopted)) {
+			clearTimeout(entry.timer);
+			entry.timer = undefined;
+			this.draftBrowsers.delete(perm);
+			stopped = true;
+			const proc = entry.proc;
+			if (proc.exitCode === null && proc.signalCode === null) {
+				const exited = new Promise<void>((resolve) => {
+					proc.once("exit", () => resolve());
+					setTimeout(() => resolve(), 2500).unref?.();
+				});
+				try {
+					proc.stdin?.end();
+					proc.kill("SIGTERM");
+				} catch {}
+				await exited;
+				if (proc.exitCode === null && proc.signalCode === null) {
+					try {
+						proc.kill("SIGKILL");
+					} catch {}
+				}
+			}
+			// Remove stale view door file if the killed child didn't clean it up.
+			const doorFile = this.views.file(perm);
+			try {
+				const said = JSON.parse(fs.readFileSync(doorFile, "utf8"));
+				if (said?.pid === proc.pid) fs.rmSync(doorFile, { force: true });
+			} catch {}
+		}
+		if (opts?.cleanDraft) {
+			const sep = perm.indexOf(":");
+			const agentId = sep > 0 ? perm.slice(0, sep) : "";
+			const key = sep > 0 ? perm.slice(sep + 1) : "";
+			const agent = this.cfg.agents[agentId];
+			if (agent && key && key !== "main" && !this.lives.has(perm) && !fs.existsSync(path.join(agent.dir, "sessions", key)) && !this.tasks.sessions(agentId).some((s) => s.session === key)) {
+				const local = this.localFile(perm);
+				if (fs.existsSync(local)) {
+					fs.rmSync(local, { force: true });
+					stopped = true;
+				}
+				if (this.kv.get(`design:${perm}`) !== undefined) {
+					this.kv.set(`design:${perm}`, null);
+					stopped = true;
+				}
+			}
+		}
+		return stopped;
+	}
+
+	/**
+	 * Spawn a lightweight standby `mcp/browser` for an unsent draft conversation without creating
+	 * a `Live` session or `sessions/<key>` directory on disk. When the owner sends their first prompt,
+	 * `createLive()` attaches directly to this running browser so the open tab, route, DOM/form state,
+	 * and cookies survive folder/worktree/model/mode materialization with zero reload.
+	 */
+	private startDraftBrowser(agent: AgentConfig, key: string): Promise<boolean> {
+		if (this.stopping) return Promise.resolve(false);
+		const perm = `${agent.id}:${key}`;
+		const existing = this.draftBrowsers.get(perm);
+		if (existing && existing.proc.exitCode === null && existing.proc.signalCode === null) return existing.ready;
+		const server = this.browserServerOf(agent, key);
+		if (!server) return Promise.resolve(false);
+		const extra = browserSession(
+			true,
+			this.localFile(perm),
+			this.views.file(perm),
+			this.views.hostFile,
+			perm,
+			chromeFile(this.cfg.dataDir),
+			this.inChrome(perm),
+			path.join(this.cfg.dataDir, "cache", "browser"),
+			browserDownloadsDir(this.cfg.dataDir, agent.id),
+			!this.cfg.defaults.closeBrowserTabs,
+			this.vault?.connected ? this.loginDir(perm) : undefined,
+			this.cfg.http?.port,
+			{ standby: true },
+		);
+		const spec = toPiMcp("browser", server, extra) as { command: string; args: string[]; env?: Record<string, string> };
+		const proc = spawn(spec.command, spec.args, {
+			cwd: agent.workspace,
+			env: { ...process.env, ...(spec.env ?? {}) },
+			stdio: ["pipe", "ignore", "inherit"],
+		});
+		proc.stdin?.on("error", () => {});
+		let resolveReady!: (ok: boolean) => void;
+		const ready = new Promise<boolean>((resolve) => {
+			resolveReady = resolve;
+		});
+		const entry = { proc, timer: undefined as NodeJS.Timeout | undefined, adopted: false, ready };
+		this.draftBrowsers.set(perm, entry);
+		this.armDraftBrowserIdle(perm, entry, agent.idleMs);
+		proc.once("exit", () => {
+			clearTimeout(entry.timer);
+			if (this.draftBrowsers.get(perm) === entry) this.draftBrowsers.delete(perm);
+		});
+		proc.on("error", (e) => {
+			this.log.warn(`the draft browser of ${perm} could not be started`, errText(e));
+			clearTimeout(entry.timer);
+			if (this.draftBrowsers.get(perm) === entry) this.draftBrowsers.delete(perm);
+		});
+		void (async () => {
+			for (let i = 0; i < 320 && !this.stopping && !this.views.has(perm) && proc.exitCode === null && proc.signalCode === null; i++) {
+				await sleep(25);
+			}
+			const ok = !this.stopping && this.views.has(perm) && proc.exitCode === null && proc.signalCode === null;
+			if (!ok && this.draftBrowsers.get(perm) === entry) await this.stopDraftBrowser(perm, { force: true });
+			resolveReady(ok);
+		})();
+		return ready;
 	}
 
 	/**
 	 * The owner opens an address and the conversation's browser is not up: its session never began
-	 * in this run of pine, or was closed after its idle time. Bring the session up as a message of
-	 * the owner's would, without a turn, and wait for the browser's door. Only for a conversation
-	 * there is: this makes none. The control API alone comes here.
+	 * in this run of pine, was closed after its idle time, or is an unsent draft (`opts.draft`).
+	 * For an existing conversation, bring the session up without a turn; for an unsent draft, start
+	 * a standby browser without creating `sessions/<key>` on disk. The control API alone comes here.
 	 */
-	private async wakeBrowser(agentId: string, session: string): Promise<boolean> {
+	private async wakeBrowser(agentId: string, session: string, opts?: { draft?: boolean }): Promise<boolean> {
 		const agent = this.cfg.agents[agentId];
 		const key = sessionKey(session);
 		const perm = `${agentId}:${key}`;
-		if (key !== "main" && !fs.existsSync(path.join(agent.dir, "sessions", key))) return false;
-		// An agent without the bundled browser has none to start, and its session is not started to find that out.
-		if (!Object.values(effectiveMcp(this.cfg, agent, key)).some((server) => server.pine === "browser")) return false;
+		// An agent without the bundled browser (or an untrusted/ephemeral/peer session) has none to start.
+		if (!this.browserServerOf(agent, session)) return false;
+		const hasDir = fs.existsSync(path.join(agent.dir, "sessions", key));
+		if (!opts?.draft && key !== "main" && !hasDir) return false;
+		if (opts?.draft && key !== "main" && !hasDir && !this.lives.has(perm)) {
+			return this.startDraftBrowser(agent, key);
+		}
 		// If an idle session is still cached after its browser MCP server exited, recycle it so the browser restarts.
 		const existing = this.lives.get(perm);
 		if (existing && !existing.current && !this.views.has(perm)) await this.dispose(existing);
@@ -1662,7 +1835,7 @@ export class AgentManager {
 	 * the owner typed it into their own window, which is the yes an agent's call would have to ask
 	 * for. Cloud metadata, loopback-via-non-loopback DNS, and pine's control port stay closed.
 	 */
-	async browserOpen(agentId: string, session: string, url: string): Promise<BrowserState> {
+	async browserOpen(agentId: string, session: string, url: string, draft = false): Promise<BrowserState> {
 		const perm = this.browserOf(agentId, session);
 		const target = httpTarget(url);
 		if (target?.metadata) return this.withVisited(perm, { ...(await this.views.state(perm)), error: `${target.key} is a link-local / cloud metadata address. It stays closed to the browser.` });
@@ -1685,10 +1858,25 @@ export class AgentManager {
 				allowPrivateHost = true;
 			}
 		}
-		if (!this.views.has(perm) && !(await this.wakeBrowser(agentId, session))) return this.withVisited(perm, { open: false, tabs: [], current: 0, window: false, scale: 1, error: "This conversation has no browser. The agent has to have the browser of the web tools, and the conversation a first message." });
+		if (!this.views.has(perm) && !(await this.wakeBrowser(agentId, session, { draft }))) {
+			const available = this.hasBrowser(agentId, session);
+			const error = available
+				? "This conversation has no browser. The agent has to have the browser of the web tools, and the conversation a first message."
+				: "This agent has no browser. Add the browser tool to this agent in Settings to browse pages here.";
+			return this.withVisited(perm, { open: false, tabs: [], current: 0, window: false, scale: 1, ...(available ? {} : { available: false }), error });
+		}
 		if (target && allowPrivateHost) this.allowLocal(perm, target.key);
 		this.stir(perm);
 		return this.withVisited(perm, await this.views.open(perm, url));
+	}
+
+	/** Tear down an unused standby draft browser and any draft-only browser/inspect state on discard or agent switch. */
+	async browserClose(agentId: string, session: string): Promise<boolean> {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		if (!session || session.includes("~") || session.startsWith("_t") || session.startsWith("_e") || session.startsWith("peer:")) return false;
+		const key = sessionKey(session);
+		if (!key || key === "main") return false;
+		return this.stopDraftBrowser(`${agentId}:${key}`, { force: false, cleanDraft: true });
 	}
 
 	/** Owner-only element inspection at (x, y) in the conversation's live browser tab. */
@@ -1697,6 +1885,7 @@ export class AgentManager {
 		const nx = typeof x === "number" && Number.isFinite(x) ? x : undefined;
 		const ny = typeof y === "number" && Number.isFinite(y) ? y : undefined;
 		if (nx === undefined || ny === undefined) return undefined;
+		this.stir(perm);
 		return this.views.inspect(perm, nx, ny);
 	}
 
@@ -4018,6 +4207,7 @@ export class AgentManager {
 			const id = `${agentId}:${key}`;
 			const live = this.lives.get(id);
 			await (live ? this.dispose(live, "end") : this.closing.get(id));
+			await this.stopDraftBrowser(id, { force: true });
 			const dir = path.join(agent.dir, "sessions", key);
 			if (fs.existsSync(dir)) {
 				fs.renameSync(dir, `${dir}.reset-${Date.now()}`);
@@ -6221,6 +6411,7 @@ export class AgentManager {
 			const id = `${agentId}:${key}`;
 			const live = this.lives.get(id);
 			await (live ? this.dispose(live, "end") : this.closing.get(id));
+			if (await this.stopDraftBrowser(id, { force: true })) removed = true;
 			// The conversation itself and the copies kept of it when it was reset.
 			for (const name of fs.existsSync(root) ? fs.readdirSync(root) : []) {
 				if (name !== key && !(name.startsWith(`${key}.reset-`) && /^\d+$/.test(name.slice(key.length + 7)))) continue;
@@ -6419,6 +6610,7 @@ export class AgentManager {
 		for (const sub of [...agent.subscribe]) await this.sources?.unsubscribe(agentId, sub.source);
 		for (const s of (this.schedules?.available(agentId) ?? []).filter((x) => x.scope === agentId)) this.schedules!.remove(agentId, s.name);
 		for (const live of [...this.lives.values()]) if (live.agent.id === agentId) await this.dispose(live, "end");
+		for (const perm of [...this.draftBrowsers.keys()]) if (perm.startsWith(`${agentId}:`)) await this.stopDraftBrowser(perm, { force: true });
 		for (const key of ["main", "main~u"]) {
 			this.releaseBgClaims(`${agentId}:${key}`);
 			this.programs.stopAll(`${agentId}:${key}`);
@@ -6484,6 +6676,7 @@ export class AgentManager {
 		const keys = [...new Set(["main", ...this.conversations(from).map((c) => this.keysOf(from, c.session)[0])])].flatMap((k) => [`${from}:${k}`, `${from}:${k}~u`]);
 		if (keys.some((k) => this.programs.list(k).length || this.programs.running(k).length)) throw new Error(`${from} left programs running in a conversation; stop them first (they are listed beside it), then rename it`);
 		for (const live of [...this.lives.values()]) if (live.agent.id === from) await this.dispose(live);
+		for (const perm of [...this.draftBrowsers.keys()]) if (perm.startsWith(`${from}:`)) await this.stopDraftBrowser(perm, { force: true });
 		await this.sources?.detach(from);
 		this.forgetAgentCaches(from);
 		const done = renameAgent(this.cfg, { kv: this.kv, tasks: this.tasks, boards: this.boards }, from, to);
@@ -8217,6 +8410,7 @@ export class AgentManager {
 		await Promise.race([Promise.allSettled([...this.lanes.values(), ...this.creating.values(), ...this.closing.values(), ...this.clearing.values(), this.tidying, ...this.settling]), new Promise((r) => (grace = setTimeout(r, 5000)))]);
 		clearTimeout(grace);
 		await Promise.allSettled([...this.lives.values()].map((l) => this.dispose(l)));
+		await Promise.allSettled([...this.draftBrowsers.keys()].map((perm) => this.stopDraftBrowser(perm, { force: true })));
 		for (const [id, w] of this.waiters) this.settleWaiters({ id, agent: w.agent, status: "cancelled", text: "", error: INTERRUPTED });
 		this.openWords.clear();
 		await this.acp.stop();
@@ -8948,7 +9142,11 @@ export class AgentManager {
 				extractedSuggestion = undefined;
 			}
 			if (status === "done" && !compacted && this.cfg.defaults.replySuggestions && task.kind === "prompt" && live.trust === "owner" && !live.leaf && !live.ephemeral && !task.meta.unattended) {
-				const nextReply = (!silent(text) ? extractedSuggestion : undefined) ?? fallbackReplySuggestion({ asked: task.meta.asked });
+				const ownPrompt = stripPromptSuffixes(typeof task.meta.body === "string" && (!task.meta.quotes?.length || task.meta.body.trim()) ? task.meta.body : task.prompt);
+				const steeredPrompt = live.steering.findLast((x) => x.read && x.kind === "prompt")?.text;
+				const candidate = !silent(text) ? normalizeReplySuggestion(extractedSuggestion, ownPrompt) : undefined;
+				const filtered = steeredPrompt ? normalizeReplySuggestion(candidate, stripPromptSuffixes(steeredPrompt)) : candidate;
+				const nextReply = filtered ?? fallbackReplySuggestion({ asked: task.meta.asked });
 				if (nextReply) task.meta.suggestedReply = nextReply;
 			}
 		} catch (e) {
@@ -10445,6 +10643,70 @@ export class AgentManager {
 	}
 
 	/**
+	 * Register host-only zero-copy local file or folder deliverables in `this.artifacts` (`localRefs`)
+	 * and record them on `task.meta.artifacts`. Never copies file bytes and never exposes paths to guests.
+	 */
+	async publishLocalConversationArtifacts(
+		agent: AgentConfig,
+		live: Live,
+		task: Task,
+		files: string[],
+		opts: { targetAgent?: string; targetSession?: string; signal?: AbortSignal } = {},
+	): Promise<{ records: LocalArtifactRecord[]; metas: ConversationArtifactMeta[] }> {
+		if (!this.artifacts) throw new Error("conversation artifact store is not configured");
+		if (!live.inspectLocalArtifact) throw new Error("local artifact inspection is not available in this session");
+		const list = files.filter((f) => typeof f === "string" && f.trim()).slice(0, HAND_FILES);
+		if (!list.length) throw new Error("give at least one file or folder path");
+		const targetAgent = opts.targetAgent ?? agent.id;
+		const targetSession = opts.targetSession ?? task.session;
+		const records: LocalArtifactRecord[] = [];
+		const metas: ConversationArtifactMeta[] = [];
+		for (const given of list) {
+			const info = await live.inspectLocalArtifact(given, opts.signal);
+			const mediaType =
+				info.kind === "folder"
+					? "inode/directory"
+					: sniffArtifactMime(info.head ?? Buffer.alloc(0), info.name);
+			const entries: ArtifactFolderEntry[] | undefined = info.entries?.length
+				? info.entries.slice(0, 12).map((e) => ({
+						name: e.name,
+						bytes: Math.max(0, Math.floor(e.bytes)),
+						mediaType: sniffArtifactMime(e.head ?? Buffer.alloc(0), path.basename(e.name)),
+					}))
+				: undefined;
+			const rec = this.artifacts.registerLocal({
+				name: safeArtifactFilename(info.name),
+				kind: info.kind,
+				localPath: info.localPath,
+				mediaType,
+				bytes: info.bytes,
+				...(typeof info.fileCount === "number" ? { fileCount: info.fileCount } : {}),
+				...(entries ? { entries } : {}),
+				agent: targetAgent,
+				session: targetSession,
+				fromAgent: agent.id,
+				turnTaskId: task.id,
+			});
+			records.push(rec);
+			metas.push({
+				id: rec.id,
+				name: rec.name,
+				mediaType: rec.mediaType,
+				bytes: rec.bytes,
+				fromAgent: agent.id,
+				localPath: rec.localPath,
+				kind: rec.kind,
+				storage: "local",
+				...(typeof rec.fileCount === "number" ? { fileCount: rec.fileCount } : {}),
+				...(rec.entries?.length ? { entries: rec.entries } : {}),
+			});
+		}
+		task.meta.artifacts = [...(task.meta.artifacts ?? []), ...metas];
+		this.tasks.update(task.id, { meta: task.meta });
+		return { records, metas };
+	}
+
+	/**
 	 * Stage file paths and/or verify existing conversation artifact IDs for attachment to a local/room board item.
 	 * Enforces conversation scoping via `ArtifactStore.canRead` and mirrors sub-agent staged artifacts onto the
 	 * root conversation task so they also surface in `CodePanel > Artifacts`.
@@ -10512,7 +10774,7 @@ export class AgentManager {
 				}
 			}
 			for (const m of metas) {
-				if (seen.has(m.id)) continue;
+				if (seen.has(m.id) || !m.sha256) continue;
 				seen.add(m.id);
 				refs.push({
 					id: m.id,
@@ -13300,6 +13562,157 @@ export class AgentManager {
 			}
 			return { bytes: r.bytes, sha256: r.sha256, head: r.head };
 		};
+		live.inspectLocalArtifact = async (given, signal) => {
+			const why = checkPath(roots, "read", given, roots.cwd, live.variant());
+			if (why) throw new Error(why);
+			const target = tilde(given);
+			const absTarget = path.isAbsolute(target) ? target : path.join(roots.cwd, target);
+			const sfs = {
+				cwd: roots.cwd,
+				prefix: () => (jail ? jail() : []),
+				env: () => shellEnv(agent, roots, {}, live.wide()),
+			};
+			const statFmt = process.platform === "darwin" ? ["-f", "%z"] : ["-c", "%s"];
+			// Resolve symlinks and classify file vs folder inside the OS sandbox using standard system binaries.
+			const probe = await sandboxExec(
+				sfs,
+				[
+					"/bin/sh",
+					"-c",
+					'if [ ! -e "$1" ]; then echo "ENOENT" >&2; exit 3; fi; r=$(realpath -- "$1" 2>/dev/null) || r="$1"; if [ -d "$r" ]; then printf "d\\n%s\\n" "$r"; elif [ -f "$r" ]; then printf "f\\n%s\\n" "$r"; else echo "ENOTSUP" >&2; exit 4; fi',
+					"sh",
+					absTarget,
+				],
+				{ maxBytes: 16 * 1024, signal },
+			);
+			if (probe.code !== 0) {
+				if (probe.code === 3 || /ENOENT|No such file/i.test(probe.stderr)) {
+					throw new Error(`${given} does not exist. Give the path of a file or folder that is there`);
+				}
+				if (probe.code === 4 || /ENOTSUP/i.test(probe.stderr)) {
+					throw new Error(`${given} is not a regular file or folder`);
+				}
+				const err = probe.stderr.trim().split("\n")[0] || "could not inspect path";
+				throw new Error(`${given} cannot be read (${err})`);
+			}
+			const [kindChar, resolvedRaw] = probe.stdout.toString("utf8").split("\n");
+			const real = (resolvedRaw ?? "").trim();
+			if (!real || (kindChar !== "f" && kindChar !== "d")) {
+				throw new Error(`${given} could not be inspected`);
+			}
+			// Re-verify resolved realpath against pine's own closed paths (symlink escape protection).
+			const resolvedWhy = checkPath(roots, "read", real, roots.cwd, live.variant());
+			if (resolvedWhy) throw new Error(resolvedWhy);
+			if (kindChar === "f") {
+				// Reading the first 64 bytes enforces OS file-read* inside the sandbox and yields magic bytes for MIME sniffing.
+				const [headRes, statRes] = await Promise.all([
+					sandboxExec(sfs, ["/usr/bin/head", "-c", "64", "--", real], { maxBytes: 128, signal }),
+					sandboxExec(sfs, ["/usr/bin/stat", ...statFmt, "--", real], { maxBytes: 1024, signal }),
+				]);
+				if (headRes.code !== 0) {
+					const err = headRes.stderr.trim().split("\n")[0] || "the read failed";
+					throw new Error(`${given} cannot be read (${err})`);
+				}
+				const bytes = statRes.code === 0 ? Math.max(0, Number.parseInt(statRes.stdout.toString("utf8").trim(), 10) || 0) : headRes.stdout.length;
+				return {
+					kind: "file",
+					localPath: real,
+					name: path.basename(real),
+					bytes,
+					head: headRes.stdout.subarray(0, 64),
+				};
+			}
+			// Folder deliverable: enumerate regular files (never following symlinks, bounded depth 4 / 2000 files).
+			const MAX_SCAN = 2000;
+			const MAX_ENTRIES = 12;
+			const findRes = await sandboxExec(
+				sfs,
+				[
+					"/usr/bin/find",
+					real,
+					"-mindepth",
+					"1",
+					"-maxdepth",
+					"4",
+					"(",
+					"-type",
+					"d",
+					"-name",
+					".*",
+					"-prune",
+					")",
+					"-o",
+					"(",
+					"-type",
+					"f",
+					"-not",
+					"-name",
+					".DS_Store",
+					"-not",
+					"-name",
+					"Thumbs.db",
+					"-not",
+					"-name",
+					"desktop.ini",
+					"-not",
+					"-name",
+					"._*",
+					"-print0",
+					")",
+				],
+				{ maxBytes: 2 * 1024 * 1024, signal },
+			);
+			const foundAbs = findRes.stdout
+				.toString("utf8")
+				.split("\0")
+				.filter(Boolean);
+			if (findRes.code !== 0 && foundAbs.length === 0) {
+				const err = findRes.stderr.trim().split("\n")[0] || "the folder could not be read";
+				throw new Error(`${given} cannot be read (${err})`);
+			}
+			const relPrefix = real.endsWith(path.sep) ? real : `${real}${path.sep}`;
+			const items = foundAbs
+				.map((full) => ({
+					full,
+					rel: (full.startsWith(relPrefix) ? full.slice(relPrefix.length) : path.relative(real, full)).replace(/\\/g, "/"),
+				}))
+				.filter((it) => it.rel && !it.rel.startsWith(".."))
+				.sort((a, b) => a.rel.localeCompare(b.rel, undefined, { numeric: true, sensitivity: "base" }))
+				.slice(0, MAX_SCAN);
+			const sizeByFull = new Map<string, number>();
+			let totalBytes = 0;
+			const BATCH = 400;
+			for (let i = 0; i < items.length; i += BATCH) {
+				const slice = items.slice(i, i + BATCH);
+				const sr = await sandboxExec(sfs, ["/usr/bin/stat", ...statFmt, "--", ...slice.map((s) => s.full)], { maxBytes: 512 * 1024, signal });
+				if (sr.code === 0) {
+					const lines = sr.stdout.toString("utf8").trim().split("\n");
+					for (let j = 0; j < slice.length && j < lines.length; j++) {
+						const sz = Math.max(0, Number.parseInt(lines[j]!.trim(), 10) || 0);
+						sizeByFull.set(slice[j]!.full, sz);
+						totalBytes += sz;
+					}
+				}
+			}
+			const sample = items.filter((it) => !path.posix.basename(it.rel).startsWith(".")).slice(0, MAX_ENTRIES);
+			const entries: Array<{ name: string; bytes: number; head?: Buffer }> = [];
+			for (const it of sample) {
+				const hr = await sandboxExec(sfs, ["/usr/bin/head", "-c", "64", "--", it.full], { maxBytes: 128, signal });
+				entries.push({
+					name: it.rel,
+					bytes: sizeByFull.get(it.full) ?? 0,
+					...(hr.code === 0 && hr.stdout.length ? { head: hr.stdout.subarray(0, 64) } : {}),
+				});
+			}
+			return {
+				kind: "folder",
+				localPath: real,
+				name: path.basename(real),
+				bytes: totalBytes,
+				fileCount: items.length,
+				...(entries.length ? { entries } : {}),
+			};
+		};
 		live.readFileSlice = async (given, max, signal) => {
 			const why = checkPath(roots, "read", given, roots.cwd, live.variant());
 			if (why) return undefined;
@@ -13651,7 +14064,17 @@ export class AgentManager {
 				// The browser of an owner's conversation learns which local addresses the owner allowed there,
 				// and may be put on the owner's screen. A run started from outside gets neither, whatever the options say.
 				// App control: the profile holds this server only where the session may have it; here it learns where its helper is kept.
-				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id), !this.cfg.defaults.closeBrowserTabs, this.vault?.connected ? this.loginDir(live.perm) : undefined, this.cfg.http?.port) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
+				let browserHandoff: { attachFile?: string } | undefined;
+				if (server.pine === "browser" && live.trust === "owner" && !profile.leaf) {
+					const draft = this.draftBrowsers.get(live.perm);
+					if (draft && !draft.adopted && draft.proc.exitCode === null && draft.proc.signalCode === null && this.views.has(live.perm)) {
+						draft.adopted = true;
+						clearTimeout(draft.timer);
+						draft.timer = undefined;
+						browserHandoff = { attachFile: this.views.file(live.perm) };
+					}
+				}
+				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id), !this.cfg.defaults.closeBrowserTabs, this.vault?.connected ? this.loginDir(live.perm) : undefined, this.cfg.http?.port, browserHandoff) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
 				pi.registerMcpServer(name, toPiMcp(name, server, extra, { acp }));
 			}
 
@@ -13822,7 +14245,9 @@ export class AgentManager {
 									? canAsk
 										? `\nTo ask your owner to pick or confirm using this file, attach ${p.path} to question (media or options[].media) instead of Markdown. Otherwise, to show it in your answer, write ![short caption](${p.path}) (with "!" in front: a plain link [..](..) shows nothing).`
 										: `\nTo show it to your owner, write ![short caption](${p.path}) in your answer. With the "!" in front: a plain link [..](..) shows nothing.`
-									: "";
+									: canAsk
+										? `\nIf this is a finished deliverable for your owner (not a scratch file), call give_files with ${p.path} to show it as a card.`
+										: "";
 							return { content: [{ type: "text" as const, text: `saved ${p.path}: ${got.bytes} bytes, sha256 ${got.sha256}${got.type ? `, ${got.type}` : ""}${how}` }], details: {} };
 						},
 					}),
