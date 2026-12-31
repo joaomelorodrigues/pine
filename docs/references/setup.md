@@ -229,7 +229,7 @@ Built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) are selec
 | `set_conversation` | Main | `name`, [`agent`], [`pinned`], [`tab`], [`rename`]. Pins, opens/closes tab (new name + `tab: true` opens an empty tab for the owner), or renames |
 | `remove_conversation` | Main | `name`, [`agent`]. Deletes a conversation and its `local` setup |
 | `delegate` | Any with `delegates` | `agent`, `task`, [`wait`], [`thread`], [`worktree`], [`files`]. Hands a task and optional file copies to another agent ([agents.md](agents.md)) |
-| `give_files` | Any (delegated/thread) | `files`. Copies files (≤20 files, ≤20 MB each, ≤60 MB total) back to the requesting agent ([agents.md](agents.md)) |
+| `give_files` | Any (owner chat, shared room, or delegated/thread) | `files`. In a direct owner chat, registers local files or folders zero-copy as deliverable cards (Show in Finder, folder contents, preview/download); in shared rooms/A2A stages file artifacts; in delegated tasks copies files back to the requesting agent ([agents.md](agents.md)) |
 | `subagent` | Any | `tasks` / `stages` / `ids`, [`pool`], [`note`], [`check`], [`verify`], [`model`], [`thinking`], [`worktree`], [`wait`]. Runs parallel sub-agents or board pools ([agents.md](agents.md), [boards.md](boards.md)) |
 | `boards` | Any | Lists accessible boards and task/note counts ([boards.md](boards.md)) |
 | `board_read` | Any | [`board`], [`id`]. Reads a board or one item in full |

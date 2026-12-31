@@ -211,16 +211,27 @@ export interface CompactionMeta {
 	tokensAfter?: number;
 }
 
+export interface ArtifactFolderEntry {
+	name: string;
+	bytes: number;
+	mediaType?: string;
+}
+
 export interface ConversationArtifactMeta {
 	id: string;
 	name: string;
 	mediaType: string;
 	bytes: number;
-	sha256: string;
+	sha256?: string;
 	fromAgent?: string;
 	fromPeer?: string;
 	taskId?: string;
 	localPath?: string;
+	kind?: "file" | "folder";
+	storage?: "staged" | "local";
+	fileCount?: number;
+	entries?: ArtifactFolderEntry[];
+	missing?: boolean;
 }
 
 export interface Task {

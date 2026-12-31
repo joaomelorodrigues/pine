@@ -74,17 +74,70 @@ export function safeArtifactFilename(raw: string | undefined, fallback = "artifa
 	return cleaned || fallback;
 }
 
+/** Single file entry sampled from a local folder deliverable. */
+export interface ArtifactFolderEntry {
+	/** Relative POSIX path inside the folder (e.g. `"clip-01.mp4"` or `"sub/clip.mp4"`). */
+	name: string;
+	bytes: number;
+	mediaType?: string;
+}
+
 export interface ConversationArtifactMeta {
 	id: string;
 	name: string;
 	mediaType: string;
 	bytes: number;
-	sha256: string;
+	/** SHA-256 hex for immutable staged blobs; omitted for zero-copy local disk references. */
+	sha256?: string;
 	fromAgent?: string;
 	fromPeer?: string;
 	taskId?: string;
-	/** Host-only local path inside an agent's workspace inbox (NEVER sent to remote guests). */
+	/** Host-only local path (NEVER sent to remote guests; stripped by `publicArtifactMeta`). */
 	localPath?: string;
+	/** `"folder"` for directory deliverables; omitted / `"file"` for regular files. */
+	kind?: "file" | "folder";
+	/** `"local"` for zero-copy local references on disk; omitted / `"staged"` for copied blobs in `<dataDir>/artifacts`. */
+	storage?: "staged" | "local";
+	/** Total number of regular files inside a folder deliverable. */
+	fileCount?: number;
+	/** Top sample entries (up to 12 files) for a folder deliverable. */
+	entries?: ArtifactFolderEntry[];
+	/** True when a local deliverable path no longer exists on disk at load time. */
+	missing?: boolean;
+}
+
+export interface LocalArtifactRecord {
+	id: string;
+	name: string;
+	kind: "file" | "folder";
+	localPath: string;
+	mediaType: string;
+	bytes: number;
+	fileCount?: number;
+	entries?: ArtifactFolderEntry[];
+	createdAt: number;
+	lastAccessAt: number;
+	agent: string;
+	session: string;
+	fromAgent?: string;
+	turnTaskId?: number;
+}
+
+/** Max local reference metadata records kept in `index.json` (zero blob storage on disk). */
+const MAX_LOCAL_REFS = 2000;
+
+/**
+ * Validate a relative POSIX entry path inside a local folder artifact (`?entry=...`).
+ * Rejects absolute paths, backslashes, NUL bytes, empty segments, and `.` / `..` traversal.
+ */
+export function safeLocalArtifactEntryPath(raw: string | undefined): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed || trimmed.length > 512) return undefined;
+	if (trimmed.startsWith("/") || trimmed.includes("\\") || trimmed.includes("\0")) return undefined;
+	const segments = trimmed.split("/");
+	if (segments.some((s) => !s || s === "." || s === "..")) return undefined;
+	return segments.join("/");
 }
 
 export type ArtifactScope =
@@ -260,14 +313,14 @@ export function publicArtifactMeta(meta: ConversationArtifactMeta): Conversation
 		name: safeArtifactFilename(meta.name),
 		mediaType: meta.mediaType,
 		bytes: meta.bytes,
-		sha256: meta.sha256,
+		...(meta.sha256 ? { sha256: meta.sha256 } : {}),
 		...(meta.fromAgent ? { fromAgent: meta.fromAgent } : {}),
 		...(meta.fromPeer ? { fromPeer: meta.fromPeer } : {}),
 		...(meta.taskId ? { taskId: meta.taskId } : {}),
 	};
 }
 
-/** Validate and sanitize an untrusted array of artifact metadata entries. */
+/** Validate and sanitize an untrusted array of staged artifact metadata entries (excludes host-local refs). */
 export function sanitizeArtifactMetaList(raw: unknown): ConversationArtifactMeta[] {
 	if (!Array.isArray(raw)) return [];
 	const out: ConversationArtifactMeta[] = [];
@@ -275,6 +328,7 @@ export function sanitizeArtifactMetaList(raw: unknown): ConversationArtifactMeta
 	for (const entry of raw) {
 		if (!entry || typeof entry !== "object") continue;
 		const e = entry as Record<string, unknown>;
+		if (e.storage === "local") continue;
 		if (typeof e.id !== "string" || !ARTIFACT_ID_RE.test(e.id) || seen.has(e.id)) continue;
 		if (typeof e.bytes !== "number" || !Number.isFinite(e.bytes) || e.bytes < 0 || e.bytes > ARTIFACT_HARD_BYTES) continue;
 		if (typeof e.sha256 !== "string" || !SHA256_HEX_RE.test(e.sha256.toLowerCase())) continue;
@@ -352,6 +406,7 @@ function formatMiB(bytes: number): string {
 interface PersistedArtifactIndex {
 	version: 1;
 	records: StagedArtifactRecord[];
+	localRefs?: LocalArtifactRecord[];
 }
 
 export interface ArtifactStoreOptions {
@@ -363,6 +418,8 @@ export interface ArtifactStoreOptions {
 /**
  * Disk-backed staged artifact store (`<dir>/<id>.bin` mode 0600 + `<dir>/index.json`).
  * Enforces strict ownership scoping, bounded LRU quota, TTL pruning, and immediate cleanup.
+ * Also keeps a separate index of host-only zero-copy local deliverables (`localRefs`) that
+ * are NEVER returned by `get()` / `canRead()` (so P2P shares and guests can never reach them).
  */
 export class ArtifactStore {
 	readonly dir: string;
@@ -370,6 +427,7 @@ export class ArtifactStore {
 	private readonly now: () => number;
 	private readonly indexFile: string;
 	private readonly records = new Map<string, StagedArtifactRecord>();
+	private readonly localRefs = new Map<string, LocalArtifactRecord>();
 
 	constructor(opts: ArtifactStoreOptions) {
 		this.dir = opts.dir;
@@ -409,13 +467,32 @@ export class ArtifactStore {
 					this.records.set(rec.id, rec);
 				} catch {}
 			}
+			if (Array.isArray(parsed.localRefs)) {
+				for (const ref of parsed.localRefs) {
+					if (
+						!ref ||
+						typeof ref.id !== "string" ||
+						!ARTIFACT_ID_RE.test(ref.id) ||
+						typeof ref.localPath !== "string" ||
+						!path.isAbsolute(ref.localPath) ||
+						(ref.kind !== "file" && ref.kind !== "folder")
+					) {
+						continue;
+					}
+					this.localRefs.set(ref.id, ref);
+				}
+			}
 		} catch {}
 	}
 
 	private save(): void {
 		try {
 			this.ensureDir();
-			const payload: PersistedArtifactIndex = { version: 1, records: [...this.records.values()] };
+			const payload: PersistedArtifactIndex = {
+				version: 1,
+				records: [...this.records.values()],
+				...(this.localRefs.size ? { localRefs: [...this.localRefs.values()] } : {}),
+			};
 			const tmp = path.join(this.dir, `.index-${crypto.randomBytes(6).toString("hex")}.tmp`);
 			fs.writeFileSync(tmp, JSON.stringify(payload), { mode: 0o600 });
 			fs.renameSync(tmp, this.indexFile);
@@ -441,6 +518,80 @@ export class ArtifactStore {
 			this.save();
 			return undefined;
 		}
+	}
+
+	/** Register a host-only zero-copy local file or folder deliverable (never exposed to `get()` or `canRead()`). */
+	registerLocal(opts: {
+		id?: string;
+		name: string;
+		kind: "file" | "folder";
+		localPath: string;
+		mediaType: string;
+		bytes: number;
+		fileCount?: number;
+		entries?: ArtifactFolderEntry[];
+		agent: string;
+		session: string;
+		fromAgent?: string;
+		turnTaskId?: number;
+	}): LocalArtifactRecord {
+		if (!path.isAbsolute(opts.localPath)) {
+			throw new Error("local artifact path must be absolute");
+		}
+		const id = opts.id && ARTIFACT_ID_RE.test(opts.id) ? opts.id : crypto.randomBytes(12).toString("base64url");
+		const t = this.now();
+		const mediaType =
+			opts.kind === "folder"
+				? "inode/directory"
+				: opts.mediaType && !/html|svg|javascript|ecmascript/i.test(opts.mediaType)
+					? opts.mediaType
+					: "application/octet-stream";
+		const rec: LocalArtifactRecord = {
+			id,
+			name: safeArtifactFilename(opts.name),
+			kind: opts.kind,
+			localPath: opts.localPath,
+			mediaType,
+			bytes: Math.max(0, Math.floor(opts.bytes)),
+			...(typeof opts.fileCount === "number" ? { fileCount: Math.max(0, Math.floor(opts.fileCount)) } : {}),
+			...(opts.entries?.length ? { entries: opts.entries.slice(0, 12) } : {}),
+			createdAt: t,
+			lastAccessAt: t,
+			agent: opts.agent,
+			session: opts.session,
+			...(opts.fromAgent ? { fromAgent: opts.fromAgent } : {}),
+			...(typeof opts.turnTaskId === "number" ? { turnTaskId: opts.turnTaskId } : {}),
+		};
+		this.localRefs.set(id, rec);
+		if (this.localRefs.size > MAX_LOCAL_REFS) {
+			const oldest = [...this.localRefs.values()].sort((a, b) => a.lastAccessAt - b.lastAccessAt || a.createdAt - b.createdAt);
+			for (const drop of oldest.slice(0, this.localRefs.size - MAX_LOCAL_REFS)) {
+				if (drop.id !== id) this.localRefs.delete(drop.id);
+			}
+		}
+		this.save();
+		return rec;
+	}
+
+	/** Look up a host-only local deliverable record by id (for authenticated owner Control API only). */
+	getLocal(id: string): LocalArtifactRecord | undefined {
+		if (!ARTIFACT_ID_RE.test(id)) return undefined;
+		return this.localRefs.get(id);
+	}
+
+	/** Update lastAccessAt on a local deliverable record. */
+	touchLocal(id: string): void {
+		const rec = this.localRefs.get(id);
+		if (rec) rec.lastAccessAt = this.now();
+	}
+
+	/** List host-only local deliverable records belonging to `(agent, session)`. */
+	listLocalConversation(agent: string, session: string): LocalArtifactRecord[] {
+		const out: LocalArtifactRecord[] = [];
+		for (const rec of this.localRefs.values()) {
+			if (rec.agent === agent && rec.session === session) out.push(rec);
+		}
+		return out.sort((a, b) => a.createdAt - b.createdAt);
 	}
 
 	/** Update lastAccessAt for LRU accounting when an artifact is read. */
@@ -623,6 +774,14 @@ export class ArtifactStore {
 				dirty = true;
 			}
 		}
+		for (const [id, ref] of [...this.localRefs]) {
+			if (ref.agent === agent && ref.session === session) {
+				// Never delete the owner's local file on disk — only drop the metadata reference.
+				this.localRefs.delete(id);
+				removed++;
+				dirty = true;
+			}
+		}
 		if (dirty) this.save();
 		return removed;
 	}
@@ -649,6 +808,13 @@ export class ArtifactStore {
 			for (const [id, rec] of [...this.records]) {
 				if (rec.lastAccessAt < cutoff && rec.createdAt < cutoff) {
 					this.deleteRecord(id);
+					removed++;
+				}
+			}
+			for (const [id, ref] of [...this.localRefs]) {
+				if (ref.lastAccessAt < cutoff && ref.createdAt < cutoff) {
+					// Never unlink the owner's local file on disk — only prune the metadata entry.
+					this.localRefs.delete(id);
 					removed++;
 				}
 			}

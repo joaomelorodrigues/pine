@@ -249,7 +249,7 @@ Workspaces are mutually isolated; pine copies files across boundaries on demand:
 | Tool | Direction and destination |
 |---|---|
 | `delegate` / `start_conversation` / `ask_conversation` (`files`) | Caller -> receiver: copies land in receiver's `inbox/from-<caller>-<stamp>/`. Omit `files` when calling another conversation of the same agent. |
-| `give_files` (`files`) | Receiver -> caller (only during a delegated or cross-agent `start_conversation` / `ask_conversation` task): copies land in caller's `inbox/from-<agent>-<stamp>/` and are listed in the answer (or the follow-up message if `wait: false`). |
+| `give_files` (`files`) | In a direct owner conversation, registers local files **or folders** zero-copy on disk as deliverable cards under the turn and in **Files → Shared data** (no size cap, no duplicate copy). During a delegated or cross-agent `start_conversation` / `ask_conversation` task, copies land in caller's `inbox/from-<agent>-<stamp>/`. In shared rooms / A2A tasks, stages immutable file artifacts for remote participants. |
 
 Limits: max **20 files** per call, **20 MB** per file, **60 MB** total; files only (no directories). Filenames matching instruction files (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `SYSTEM.md`, `SKILL.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`, `USER.md`) are renamed `copy-of-<name>`. Copies are independent of originals. Untrusted runs and sub-agents cannot send or return files.
 

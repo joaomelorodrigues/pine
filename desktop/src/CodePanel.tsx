@@ -1656,7 +1656,9 @@ function CodeToolBody({
 				{filesView === "artifacts" ? (
 					<ArtifactsPanel
 						artifacts={artifacts}
-						resolveUrl={(id, inline) => media.artifact(id, inline)}
+						resolveUrl={(id, inline, entry) => media.artifact(id, inline, entry)}
+						onReveal={store.local && !remoteHost && typeof bridge.reveal === "function" ? (p) => void bridge.reveal(p) : undefined}
+						revealLabel={SHOW_IN[store.platform] ?? SHOW_IN.darwin}
 						showHeader={false}
 					/>
 				) : (

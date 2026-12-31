@@ -1249,8 +1249,8 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			defineTool({
 				name: "give_files",
 				label: "Give files",
-				description: `Deliver files of yours as conversation artifacts, to a shared room / A2A task, or to the agent whose task you are doing: videos, pictures, documents, archives, or data. In a shared room or A2A task, remote participants can preview/download them and owner-peer agents receive copies in inbox/ (up to 256 MiB/file automatically and up to 2 GiB with owner approval). In a delegated task from another local agent (delegate or ask_conversation), the other agent gets copies in its own workspace and is told where they are when your answer arrives. In a direct conversation with your owner, the files are published as previewable/downloadable artifacts on this turn and in the conversation's Artifacts panel. Your own files stay as they are. At most ${HAND_FILES} files in one call; to send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`,
-				parameters: Type.Object({ files: Type.Array(Type.String(), { description: "The files, as paths, each one by itself (not a folder)" }) }),
+				description: `Deliver finished files or folders to your owner as deliverable cards, to a shared room / A2A task, or to the agent whose task you are doing: downloads, videos, pictures, documents, archives, or output folders. In a direct conversation with your owner, both files and folders are registered zero-copy on disk (no size limit, no duplicate copy) and shown as cards on this turn and in Files > Shared data (with Show in Finder, folder contents, and preview/download). In a shared room or A2A task, files are staged for remote participants (up to 256 MiB/file automatically and up to 2 GiB with owner approval; folders must be named file by file). In a delegated task from another local agent (delegate or ask_conversation), the other agent gets copies in its own workspace. Your own files stay as they are. At most ${HAND_FILES} paths in one call; to send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`,
+				parameters: Type.Object({ files: Type.Array(Type.String(), { description: "Paths to deliver: files or folders in a direct owner conversation; individual files (not folders) for shared rooms, A2A, or another agent" }) }),
 				execute: async (_id, p, signal) => {
 					const r = run();
 					if (r.task.meta.peerFrom) {
@@ -1289,8 +1289,16 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					if (r.task.meta.leaf || live.trust !== "owner" || !manager.artifacts) {
 						throw new Error(`there is nobody to give files to: this run cannot publish conversation artifacts. To send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`);
 					}
-					const { metas } = await manager.publishConversationArtifacts(agent, live, r.task, p.files, { signal });
-					return ok(`Published ${metas.length} file${metas.length === 1 ? "" : "s"} as conversation artifact${metas.length === 1 ? "" : "s"} (${metas.map((m) => m.name).join(", ")}). Artifact IDs: ${metas.map((m) => `${m.name}=${m.id}`).join(", ")}. Your owner can preview and download them in this turn and in the Artifacts panel.`);
+					const { metas } = await manager.publishLocalConversationArtifacts(agent, live, r.task, p.files, { signal });
+					const allFolders = metas.every((m) => m.kind === "folder");
+					const allFiles = metas.every((m) => m.kind !== "folder");
+					const unit = allFolders ? "folder" : allFiles ? "file" : "item";
+					const desc = metas
+						.map((m) => (m.kind === "folder" ? `${m.name} (${m.fileCount ?? 0} file${m.fileCount === 1 ? "" : "s"})` : m.name))
+						.join(", ");
+					return ok(
+						`Published ${metas.length} ${unit}${metas.length === 1 ? "" : "s"} as conversation artifact${metas.length === 1 ? "" : "s"} (${desc}). Artifact IDs: ${metas.map((m) => `${m.name}=${m.id}`).join(", ")}. Your owner can reveal, inspect, or preview them in this turn and in Shared data.`,
+					);
 				},
 			}),
 		);

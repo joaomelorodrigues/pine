@@ -74,9 +74,13 @@ import { ARTIFACT_HARD_BYTES, ARTIFACT_HARD_TOTAL, HAND_FILES, type HandedFile, 
 import type { A2AWebRTCHost } from "./a2a-webrtc.ts";
 import {
 	ARTIFACT_ID_RE,
+	type ArtifactFolderEntry,
 	type ArtifactStore,
 	type ConversationArtifactMeta,
+	type LocalArtifactRecord,
 	requiresLargeArtifactApproval,
+	safeArtifactFilename,
+	sniffArtifactMime,
 	type StagedArtifactRecord,
 } from "./artifacts.ts";
 import type { IncomingDelegateCall, PeerManager } from "./peers.ts";
@@ -311,7 +315,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
   - TOOLS.md: your own tool defaults and setup notes (overrides shared TOOLS.md).
   - MEMORY.md: lasting owner preferences/facts only — never task logs/summaries; skip when unattended; prune as it grows.
 - ${ownerFiles}
-- Save long plans/specs/reports as .md in the current folder${ownerTurn ? " (open_file)" : ""} and send a brief summary + path. Show standalone local media once with ![caption](path) (no extra link; never play audio via shell; safe/manual renders workspace/designs/open folder only; download remote media first; do not re-embed images already returned by a tool). Fold snippets in <details><summary>label</summary>...</details>.
+- Save long plans/specs/reports as .md in the current folder${ownerTurn ? " (open_file)" : ""} and send a brief summary + path.${ownerTurn ? " Deliver finished downloads, archives, or output folders to your owner as cards with give_files." : ""} Show standalone local media once with ![caption](path) (no extra link; never play audio via shell; safe/manual renders workspace/designs/open folder only; download remote media first; do not re-embed images already returned by a tool). Fold snippets in <details><summary>label</summary>...</details>.
 </working>
 
 <limits>
@@ -1171,6 +1175,8 @@ export interface Live {
 	readFile(given: string, max: number, signal?: AbortSignal): Promise<Buffer>;
 	/** Stream a readable file disk-to-disk through the session sandbox into a daemon-owned staging temp file. */
 	stageFileForTransfer?(given: string, destPath: string, maxBytes: number, signal?: AbortSignal): Promise<{ bytes: number; sha256: string; head: Buffer }>;
+	/** Inspect a readable local file or folder through the session sandbox without copying bytes (for owner-only zero-copy deliverable cards). */
+	inspectLocalArtifact?(given: string, signal?: AbortSignal): Promise<{ kind: "file" | "folder"; localPath: string; name: string; bytes: number; head?: Buffer; fileCount?: number; entries?: Array<{ name: string; bytes: number; head?: Buffer }> }>;
 	/** Bounded read (up to `max` bytes, returning `{ bytes, truncated }` instead of throwing on overflow) under the same sandbox/access rules as `readFile`. */
 	readFileSlice?(given: string, max: number, signal?: AbortSignal): Promise<{ bytes: Buffer; truncated: boolean } | undefined>;
 	/** The folder the owner opened for this conversation, if any: where its tools start, and readable and writable for it. */
@@ -10564,6 +10570,70 @@ export class AgentManager {
 	}
 
 	/**
+	 * Register host-only zero-copy local file or folder deliverables in `this.artifacts` (`localRefs`)
+	 * and record them on `task.meta.artifacts`. Never copies file bytes and never exposes paths to guests.
+	 */
+	async publishLocalConversationArtifacts(
+		agent: AgentConfig,
+		live: Live,
+		task: Task,
+		files: string[],
+		opts: { targetAgent?: string; targetSession?: string; signal?: AbortSignal } = {},
+	): Promise<{ records: LocalArtifactRecord[]; metas: ConversationArtifactMeta[] }> {
+		if (!this.artifacts) throw new Error("conversation artifact store is not configured");
+		if (!live.inspectLocalArtifact) throw new Error("local artifact inspection is not available in this session");
+		const list = files.filter((f) => typeof f === "string" && f.trim()).slice(0, HAND_FILES);
+		if (!list.length) throw new Error("give at least one file or folder path");
+		const targetAgent = opts.targetAgent ?? agent.id;
+		const targetSession = opts.targetSession ?? task.session;
+		const records: LocalArtifactRecord[] = [];
+		const metas: ConversationArtifactMeta[] = [];
+		for (const given of list) {
+			const info = await live.inspectLocalArtifact(given, opts.signal);
+			const mediaType =
+				info.kind === "folder"
+					? "inode/directory"
+					: sniffArtifactMime(info.head ?? Buffer.alloc(0), info.name);
+			const entries: ArtifactFolderEntry[] | undefined = info.entries?.length
+				? info.entries.slice(0, 12).map((e) => ({
+						name: e.name,
+						bytes: Math.max(0, Math.floor(e.bytes)),
+						mediaType: sniffArtifactMime(e.head ?? Buffer.alloc(0), path.basename(e.name)),
+					}))
+				: undefined;
+			const rec = this.artifacts.registerLocal({
+				name: safeArtifactFilename(info.name),
+				kind: info.kind,
+				localPath: info.localPath,
+				mediaType,
+				bytes: info.bytes,
+				...(typeof info.fileCount === "number" ? { fileCount: info.fileCount } : {}),
+				...(entries ? { entries } : {}),
+				agent: targetAgent,
+				session: targetSession,
+				fromAgent: agent.id,
+				turnTaskId: task.id,
+			});
+			records.push(rec);
+			metas.push({
+				id: rec.id,
+				name: rec.name,
+				mediaType: rec.mediaType,
+				bytes: rec.bytes,
+				fromAgent: agent.id,
+				localPath: rec.localPath,
+				kind: rec.kind,
+				storage: "local",
+				...(typeof rec.fileCount === "number" ? { fileCount: rec.fileCount } : {}),
+				...(rec.entries?.length ? { entries: rec.entries } : {}),
+			});
+		}
+		task.meta.artifacts = [...(task.meta.artifacts ?? []), ...metas];
+		this.tasks.update(task.id, { meta: task.meta });
+		return { records, metas };
+	}
+
+	/**
 	 * Stage file paths and/or verify existing conversation artifact IDs for attachment to a local/room board item.
 	 * Enforces conversation scoping via `ArtifactStore.canRead` and mirrors sub-agent staged artifacts onto the
 	 * root conversation task so they also surface in `CodePanel > Artifacts`.
@@ -10631,7 +10701,7 @@ export class AgentManager {
 				}
 			}
 			for (const m of metas) {
-				if (seen.has(m.id)) continue;
+				if (seen.has(m.id) || !m.sha256) continue;
 				seen.add(m.id);
 				refs.push({
 					id: m.id,
@@ -13410,6 +13480,157 @@ export class AgentManager {
 			}
 			return { bytes: r.bytes, sha256: r.sha256, head: r.head };
 		};
+		live.inspectLocalArtifact = async (given, signal) => {
+			const why = checkPath(roots, "read", given, roots.cwd, live.variant());
+			if (why) throw new Error(why);
+			const target = tilde(given);
+			const absTarget = path.isAbsolute(target) ? target : path.join(roots.cwd, target);
+			const sfs = {
+				cwd: roots.cwd,
+				prefix: () => (jail ? jail() : []),
+				env: () => shellEnv(agent, roots, {}, live.wide()),
+			};
+			const statFmt = process.platform === "darwin" ? ["-f", "%z"] : ["-c", "%s"];
+			// Resolve symlinks and classify file vs folder inside the OS sandbox using standard system binaries.
+			const probe = await sandboxExec(
+				sfs,
+				[
+					"/bin/sh",
+					"-c",
+					'if [ ! -e "$1" ]; then echo "ENOENT" >&2; exit 3; fi; r=$(realpath -- "$1" 2>/dev/null) || r="$1"; if [ -d "$r" ]; then printf "d\\n%s\\n" "$r"; elif [ -f "$r" ]; then printf "f\\n%s\\n" "$r"; else echo "ENOTSUP" >&2; exit 4; fi',
+					"sh",
+					absTarget,
+				],
+				{ maxBytes: 16 * 1024, signal },
+			);
+			if (probe.code !== 0) {
+				if (probe.code === 3 || /ENOENT|No such file/i.test(probe.stderr)) {
+					throw new Error(`${given} does not exist. Give the path of a file or folder that is there`);
+				}
+				if (probe.code === 4 || /ENOTSUP/i.test(probe.stderr)) {
+					throw new Error(`${given} is not a regular file or folder`);
+				}
+				const err = probe.stderr.trim().split("\n")[0] || "could not inspect path";
+				throw new Error(`${given} cannot be read (${err})`);
+			}
+			const [kindChar, resolvedRaw] = probe.stdout.toString("utf8").split("\n");
+			const real = (resolvedRaw ?? "").trim();
+			if (!real || (kindChar !== "f" && kindChar !== "d")) {
+				throw new Error(`${given} could not be inspected`);
+			}
+			// Re-verify resolved realpath against pine's own closed paths (symlink escape protection).
+			const resolvedWhy = checkPath(roots, "read", real, roots.cwd, live.variant());
+			if (resolvedWhy) throw new Error(resolvedWhy);
+			if (kindChar === "f") {
+				// Reading the first 64 bytes enforces OS file-read* inside the sandbox and yields magic bytes for MIME sniffing.
+				const [headRes, statRes] = await Promise.all([
+					sandboxExec(sfs, ["/usr/bin/head", "-c", "64", "--", real], { maxBytes: 128, signal }),
+					sandboxExec(sfs, ["/usr/bin/stat", ...statFmt, "--", real], { maxBytes: 1024, signal }),
+				]);
+				if (headRes.code !== 0) {
+					const err = headRes.stderr.trim().split("\n")[0] || "the read failed";
+					throw new Error(`${given} cannot be read (${err})`);
+				}
+				const bytes = statRes.code === 0 ? Math.max(0, Number.parseInt(statRes.stdout.toString("utf8").trim(), 10) || 0) : headRes.stdout.length;
+				return {
+					kind: "file",
+					localPath: real,
+					name: path.basename(real),
+					bytes,
+					head: headRes.stdout.subarray(0, 64),
+				};
+			}
+			// Folder deliverable: enumerate regular files (never following symlinks, bounded depth 4 / 2000 files).
+			const MAX_SCAN = 2000;
+			const MAX_ENTRIES = 12;
+			const findRes = await sandboxExec(
+				sfs,
+				[
+					"/usr/bin/find",
+					real,
+					"-mindepth",
+					"1",
+					"-maxdepth",
+					"4",
+					"(",
+					"-type",
+					"d",
+					"-name",
+					".*",
+					"-prune",
+					")",
+					"-o",
+					"(",
+					"-type",
+					"f",
+					"-not",
+					"-name",
+					".DS_Store",
+					"-not",
+					"-name",
+					"Thumbs.db",
+					"-not",
+					"-name",
+					"desktop.ini",
+					"-not",
+					"-name",
+					"._*",
+					"-print0",
+					")",
+				],
+				{ maxBytes: 2 * 1024 * 1024, signal },
+			);
+			const foundAbs = findRes.stdout
+				.toString("utf8")
+				.split("\0")
+				.filter(Boolean);
+			if (findRes.code !== 0 && foundAbs.length === 0) {
+				const err = findRes.stderr.trim().split("\n")[0] || "the folder could not be read";
+				throw new Error(`${given} cannot be read (${err})`);
+			}
+			const relPrefix = real.endsWith(path.sep) ? real : `${real}${path.sep}`;
+			const items = foundAbs
+				.map((full) => ({
+					full,
+					rel: (full.startsWith(relPrefix) ? full.slice(relPrefix.length) : path.relative(real, full)).replace(/\\/g, "/"),
+				}))
+				.filter((it) => it.rel && !it.rel.startsWith(".."))
+				.sort((a, b) => a.rel.localeCompare(b.rel, undefined, { numeric: true, sensitivity: "base" }))
+				.slice(0, MAX_SCAN);
+			const sizeByFull = new Map<string, number>();
+			let totalBytes = 0;
+			const BATCH = 400;
+			for (let i = 0; i < items.length; i += BATCH) {
+				const slice = items.slice(i, i + BATCH);
+				const sr = await sandboxExec(sfs, ["/usr/bin/stat", ...statFmt, "--", ...slice.map((s) => s.full)], { maxBytes: 512 * 1024, signal });
+				if (sr.code === 0) {
+					const lines = sr.stdout.toString("utf8").trim().split("\n");
+					for (let j = 0; j < slice.length && j < lines.length; j++) {
+						const sz = Math.max(0, Number.parseInt(lines[j]!.trim(), 10) || 0);
+						sizeByFull.set(slice[j]!.full, sz);
+						totalBytes += sz;
+					}
+				}
+			}
+			const sample = items.filter((it) => !path.posix.basename(it.rel).startsWith(".")).slice(0, MAX_ENTRIES);
+			const entries: Array<{ name: string; bytes: number; head?: Buffer }> = [];
+			for (const it of sample) {
+				const hr = await sandboxExec(sfs, ["/usr/bin/head", "-c", "64", "--", it.full], { maxBytes: 128, signal });
+				entries.push({
+					name: it.rel,
+					bytes: sizeByFull.get(it.full) ?? 0,
+					...(hr.code === 0 && hr.stdout.length ? { head: hr.stdout.subarray(0, 64) } : {}),
+				});
+			}
+			return {
+				kind: "folder",
+				localPath: real,
+				name: path.basename(real),
+				bytes: totalBytes,
+				fileCount: items.length,
+				...(entries.length ? { entries } : {}),
+			};
+		};
 		live.readFileSlice = async (given, max, signal) => {
 			const why = checkPath(roots, "read", given, roots.cwd, live.variant());
 			if (why) return undefined;
@@ -13942,7 +14163,9 @@ export class AgentManager {
 									? canAsk
 										? `\nTo ask your owner to pick or confirm using this file, attach ${p.path} to question (media or options[].media) instead of Markdown. Otherwise, to show it in your answer, write ![short caption](${p.path}) (with "!" in front: a plain link [..](..) shows nothing).`
 										: `\nTo show it to your owner, write ![short caption](${p.path}) in your answer. With the "!" in front: a plain link [..](..) shows nothing.`
-									: "";
+									: canAsk
+										? `\nIf this is a finished deliverable for your owner (not a scratch file), call give_files with ${p.path} to show it as a card.`
+										: "";
 							return { content: [{ type: "text" as const, text: `saved ${p.path}: ${got.bytes} bytes, sha256 ${got.sha256}${got.type ? `, ${got.type}` : ""}${how}` }], details: {} };
 						},
 					}),
