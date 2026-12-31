@@ -703,12 +703,22 @@ export interface AgentImportAutomations {
 	schedules: string[];
 }
 
+export interface LockedSkillSummary {
+	name: string;
+	source: string;
+	sourceType: "github" | "gitlab" | "git";
+	skillPath?: string;
+	ref?: string;
+	commit?: string;
+}
+
 export interface AgentImportResult {
 	id: string;
 	description?: string;
 	version?: string;
 	workspace: string;
 	skills: string[];
+	lockedSkills?: LockedSkillSummary[];
 	mcpServers: string[];
 	requiredEnv: string[];
 	missingEnv: string[];
@@ -940,6 +950,7 @@ export interface CatalogAttachPluginResult {
 	version?: string;
 	description?: string;
 	skills: string[];
+	lockedSkills?: LockedSkillSummary[];
 	mcpServers: string[];
 	requiredEnv: string[];
 	missingEnv: string[];

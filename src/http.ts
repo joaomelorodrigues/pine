@@ -1649,6 +1649,7 @@ export class HttpServer {
 						...(imported.version ? { version: imported.version } : {}),
 						workspace: imported.workspace,
 						skills: imported.skills,
+						...(imported.lockedSkills?.length ? { lockedSkills: imported.lockedSkills } : {}),
 						mcpServers: imported.mcpServers,
 						requiredEnv: imported.requiredEnv,
 						missingEnv: imported.missingEnv,

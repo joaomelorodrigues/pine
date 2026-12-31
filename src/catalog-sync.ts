@@ -30,7 +30,9 @@ import {
 	resolveImportText,
 	scanBundleForHardcodedSecrets,
 	scanTextForSecrets,
+	SKILLS_LOCK_FILE,
 	snapshotOriginBase,
+	stageLockedSkills,
 	stageValidatedSkills,
 	tryGitHead,
 	validateAgentBundle,
@@ -124,7 +126,7 @@ interface SnapFile {
 }
 
 const INSTRUCTION_FILES = ["AGENTS.md", "SOUL.md", "TOOLS.md"] as const;
-const METADATA_FILES = ["plugin.json", "agent-template.json", "mcp.json"] as const;
+const METADATA_FILES = ["plugin.json", "agent-template.json", "mcp.json", SKILLS_LOCK_FILE] as const;
 const EXCLUDED_UNTRACKED_SEGMENTS = new Set([
 	"memory.md",
 	"user.md",
@@ -276,6 +278,10 @@ function readUpstreamTree(bundleRoot: string, validated: ValidatedAgentBundle, w
 	if (mcpBytes) {
 		out.set("mcp.json", bufSnap(mcpBytes));
 	}
+	const lockSrc = resolveConfined(bundleRoot, SKILLS_LOCK_FILE, SKILLS_LOCK_FILE);
+	if (fs.existsSync(lockSrc) && fs.lstatSync(lockSrc).isFile()) {
+		out.set(SKILLS_LOCK_FILE, readSnapFile(lockSrc));
+	}
 	const extraDir = resolveConfined(bundleRoot, `${PINE_EXTENSION_KEY}/files`, `${PINE_EXTENSION_KEY}/files`);
 	walkTreeToMap(extraDir, rootReal, "files/", out, resolveText);
 	const seenSkillSlugs = new Set<string>();
@@ -330,9 +336,26 @@ function readLocalTree(agent: AgentConfig, origin: BundleProvenance, baseTree: M
 	}
 
 	// Local skills: start from installed local package skills, overlay agent-managed skills dir.
+	// Skip external locked skills declared in `skills-lock.json` so they are synced via the lockfile, not as local-only diffs.
+	const lockedSlugs = new Set<string>();
+	for (const lockSnap of [baseTree.get(SKILLS_LOCK_FILE), upstreamTree?.get(SKILLS_LOCK_FILE)]) {
+		if (!lockSnap?.text) continue;
+		try {
+			const parsed = JSON.parse(lockSnap.text) as { skills?: Record<string, unknown> };
+			if (parsed?.skills && typeof parsed.skills === "object" && !Array.isArray(parsed.skills)) {
+				for (const slug of Object.keys(parsed.skills)) lockedSlugs.add(slug);
+			}
+		} catch {}
+	}
 	const pkgSkillsDir = findInstalledSkillPackageDir(agent, origin.plugin);
 	if (pkgSkillsDir) {
-		walkTreeToMap(pkgSkillsDir, realish(pkgSkillsDir), "skills/", out);
+		const pkgSkillsMap = new Map<string, SnapFile>();
+		walkTreeToMap(pkgSkillsDir, realish(pkgSkillsDir), "skills/", pkgSkillsMap);
+		for (const [k, v] of pkgSkillsMap) {
+			const slug = k.slice("skills/".length).split("/")[0];
+			if (slug && lockedSlugs.has(slug)) continue;
+			out.set(k, v);
+		}
 	}
 	const ownSkills = agentSkillsDir(agent);
 	if (fs.existsSync(ownSkills) && fs.statSync(ownSkills).isDirectory()) {
@@ -708,7 +731,7 @@ export async function advanceCatalogBase(
 		scanBundleForHardcodedSecrets(resolved.bundleDir, resolved.validated);
 
 		let skillsUpdated = false;
-		if (options.syncSkills === true && resolved.validated.skills.length > 0) {
+		if (options.syncSkills === true && (resolved.validated.skills.length > 0 || resolved.validated.lockedSkills.length > 0)) {
 			const pkgStageRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pine-sync-pkg-"));
 			const store = storeDir(cfg, agent);
 			const backupPkg = path.join(pkgStageRoot, "prev-pkg");
@@ -718,7 +741,12 @@ export async function advanceCatalogBase(
 				const pkgStage = path.join(pkgStageRoot, resolved.validated.manifest.name);
 				fs.mkdirSync(pkgStage, { recursive: true, mode: 0o700 });
 				fs.writeFileSync(path.join(pkgStage, "plugin.json"), readOrSynthesizePluginJson(resolved.bundleDir, resolved.validated.manifest), { mode: 0o600 });
-				stageValidatedSkills(resolved.bundleDir, resolved.validated, path.join(pkgStage, "skills"));
+				const pkgSkillsDir = path.join(pkgStage, "skills");
+				stageValidatedSkills(resolved.bundleDir, resolved.validated, pkgSkillsDir);
+				const bundledSlugs = new Set(resolved.validated.skills.map((s) => path.basename(s.dir)));
+				const bundledNames = new Set(resolved.validated.skills.map((s) => s.name));
+				const pendingLocked = resolved.validated.lockedSkills.filter((l) => !bundledSlugs.has(l.name) && !bundledNames.has(l.name));
+				stageLockedSkills(pendingLocked, pkgSkillsDir);
 				const proposal = await propose(pkgStage);
 				const prevAt = path.resolve(store, proposal.source);
 				if (fs.existsSync(prevAt)) {
@@ -857,7 +885,7 @@ export async function stageUpstreamBundle(
 
 			let bundleRel: string;
 			let normalize = false;
-			if (key === "plugin.json" || key === "mcp.json") {
+			if (key === "plugin.json" || key === "mcp.json" || key === SKILLS_LOCK_FILE) {
 				bundleRel = key;
 			} else if (key === "agent-template.json") {
 				bundleRel = PINE_TEMPLATE_REL;

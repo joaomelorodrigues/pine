@@ -30,6 +30,7 @@ import {
 } from "./extensions.ts";
 import { setEnv } from "./env-file.ts";
 import { editJson } from "./mcp-config.ts";
+import { localTarget } from "./net.ts";
 import { isInside, realish } from "./security.ts";
 import { errText, expandHome } from "./util.ts";
 import { cleanZipName, extractZipToDir, type ZipEntry } from "./zip.ts";
@@ -48,6 +49,7 @@ export const DISABLED_IMPORTS_FILE = "imported-disabled.json";
 export const ORIGIN_FILE = "origin.json";
 export const ORIGIN_BASE_DIR = "origin-base";
 export const ATTACHED_PLUGINS_FILE = "attached-plugins.json";
+export const SKILLS_LOCK_FILE = "skills-lock.json";
 
 /** Git config flags that disable hooks, filters, submodules, symlinks, and external protocols (zero code execution). */
 export const SAFE_GIT_ARGS: readonly string[] = [
@@ -73,6 +75,10 @@ const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const MCP_NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
 const ENV_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
+const GITHUB_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const GITLAB_REPO_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+$/;
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
+const MAX_LOCKED_SKILLS = 32;
 const ENV_REF_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}|(?<!\\)(?<!\$)\$([A-Z_][A-Z0-9_]*)\b/g;
 const BUILTIN_VARS = new Set(["PINE_WORKSPACE", "PINE_HOME", "PINE_ROOT", "PLUGIN_ROOT", "PLUGIN_DATA"]);
 const SENSITIVE_KEY_RE = /(?:TOKEN|SECRET|API_?KEY|PRIVATE_?KEY|PASSWORD|PASSWD|AUTH|CREDENTIAL|BEARER)/i;
@@ -124,6 +130,28 @@ export interface McpJsonFile {
 	[key: string]: unknown;
 }
 
+export type LockedSkillSourceType = "github" | "gitlab" | "git";
+
+export interface LockedSkillEntry {
+	name: string;
+	source: string;
+	sourceType: LockedSkillSourceType;
+	cloneUrl: string;
+	skillPath?: string;
+	ref?: string;
+	commit?: string;
+	computedHash?: string;
+}
+
+export interface LockedSkillSummary {
+	name: string;
+	source: string;
+	sourceType: LockedSkillSourceType;
+	skillPath?: string;
+	ref?: string;
+	commit?: string;
+}
+
 export interface ValidatedAgentBundle {
 	root: string;
 	manifest: AgentPluginManifest;
@@ -133,6 +161,8 @@ export interface ValidatedAgentBundle {
 	/** True when `mcp` was loaded from root `mcp.json` alongside a strict root `plugin.json`. */
 	mcpStrict?: boolean;
 	skills: Array<{ name: string; dir: string }>;
+	/** External pinned skill dependencies declared in root `skills-lock.json`. */
+	lockedSkills: LockedSkillEntry[];
 	/** Unsupported Claude/Codex component types detected in the bundle (e.g. `"hooks"`, `"commands"`, `"agents"`, `"LSP servers"`). */
 	ignoredComponents: string[];
 	/** Non-fatal conformance/compatibility warnings (isolated MCP servers, ignored components, empty installable payload). */
@@ -282,6 +312,7 @@ export interface AttachPluginResult {
 	version?: string;
 	description?: string;
 	skills: string[];
+	lockedSkills?: LockedSkillSummary[];
 	mcpServers: string[];
 	requiredEnv: string[];
 	missingEnv: string[];
@@ -313,6 +344,7 @@ export interface ImportAgentResult {
 	version?: string;
 	workspace: string;
 	skills: string[];
+	lockedSkills?: LockedSkillSummary[];
 	mcpServers: string[];
 	requiredEnv: string[];
 	missingEnv: string[];
@@ -1010,8 +1042,11 @@ export function validateAgentBundle(bundleRoot: string, options: ValidateAgentBu
 		addSkillsFromRoot(skillsRoot);
 	}
 
+	const lockedSkills = parseSkillsLock(bundleRoot);
+
 	const ignoredComponents = detectIgnoredComponents(bundleRoot, manifest);
-	const hasInstallable = skills.length > 0 || Object.keys(mcp?.mcpServers ?? {}).length > 0 || pineExtension !== undefined || template !== undefined;
+	const hasInstallable =
+		skills.length > 0 || lockedSkills.length > 0 || Object.keys(mcp?.mcpServers ?? {}).length > 0 || pineExtension !== undefined || template !== undefined;
 	if (ignoredComponents.length > 0) {
 		if (!hasInstallable) {
 			warnings.push(`No installable skills or MCP servers found in Pine; unsupported components ignored: ${ignoredComponents.join(", ")}.`);
@@ -1022,7 +1057,149 @@ export function validateAgentBundle(bundleRoot: string, options: ValidateAgentBu
 		warnings.push("No installable skills, MCP servers, or Pine agent configuration found in this bundle.");
 	}
 
-	return { root: rootReal, manifest, pineExtension, template, mcp, mcpStrict, skills, ignoredComponents, warnings };
+	return { root: rootReal, manifest, pineExtension, template, mcp, mcpStrict, skills, lockedSkills, ignoredComponents, warnings };
+}
+
+function toLockedSkillSummary(entry: LockedSkillEntry): LockedSkillSummary {
+	return {
+		name: entry.name,
+		source: entry.source,
+		sourceType: entry.sourceType,
+		...(entry.skillPath ? { skillPath: entry.skillPath } : {}),
+		...(entry.ref ? { ref: entry.ref } : {}),
+		...(entry.commit ? { commit: entry.commit } : {}),
+	};
+}
+
+/**
+ * Parse and validate an optional `skills-lock.json` (v1/v2 `npx skills` lockfile) at a bundle root.
+ * Security boundary: only public HTTPS remote git repositories (`github`, `gitlab`, or public `https://`)
+ * are permitted; local paths, `file://`, `http://`, `ssh://`, private/loopback/metadata hosts, and
+ * path traversals in `skillPath` are strictly rejected.
+ */
+export function parseSkillsLock(bundleRoot: string): LockedSkillEntry[] {
+	const lockPath = resolveConfined(bundleRoot, SKILLS_LOCK_FILE, SKILLS_LOCK_FILE);
+	if (!fs.existsSync(lockPath)) return [];
+	if (!fs.statSync(lockPath).isFile()) {
+		throw new Error(`invalid ${SKILLS_LOCK_FILE}: expected a regular file`);
+	}
+	let raw: unknown;
+	try {
+		raw = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+	} catch (e) {
+		throw new Error(`invalid ${SKILLS_LOCK_FILE}: ${errText(e)}`);
+	}
+	if (!isPlainObject(raw)) {
+		throw new Error(`invalid ${SKILLS_LOCK_FILE}: expected a JSON object`);
+	}
+	if (typeof raw.version !== "number" || !Number.isInteger(raw.version) || raw.version < 1) {
+		throw new Error(`invalid ${SKILLS_LOCK_FILE}: "version" must be a positive integer`);
+	}
+	if (!isPlainObject(raw.skills)) {
+		throw new Error(`invalid ${SKILLS_LOCK_FILE}: "skills" must be an object`);
+	}
+	const skillEntries = Object.entries(raw.skills);
+	if (skillEntries.length > MAX_LOCKED_SKILLS) {
+		throw new Error(`invalid ${SKILLS_LOCK_FILE}: too many locked skills (${skillEntries.length} > ${MAX_LOCKED_SKILLS})`);
+	}
+
+	const out: LockedSkillEntry[] = [];
+	for (const [slug, item] of skillEntries) {
+		if (!NAME_RE.test(slug)) {
+			throw new Error(`invalid ${SKILLS_LOCK_FILE}: invalid skill name "${slug}"`);
+		}
+		assertRelativePath(slug, `${SKILLS_LOCK_FILE}.skills`);
+		if (!isPlainObject(item)) {
+			throw new Error(`invalid ${SKILLS_LOCK_FILE}: skills.${slug} must be an object`);
+		}
+		if (typeof item.source !== "string" || !item.source.trim()) {
+			throw new Error(`invalid ${SKILLS_LOCK_FILE}: skills.${slug}.source must be a non-empty string`);
+		}
+		const source = item.source.trim();
+		if (source.startsWith("-") || /[\s\u0000-\u001f]/.test(source) || source.startsWith("ext::") || source.startsWith("fd::")) {
+			throw new Error(`invalid ${SKILLS_LOCK_FILE}: unsafe source "${source}" for skill "${slug}"`);
+		}
+
+		const rawType = typeof item.sourceType === "string" && item.sourceType.trim() ? item.sourceType.trim().toLowerCase() : undefined;
+		let sourceType: LockedSkillSourceType;
+		let cloneUrl: string;
+		if (rawType === "github" || (!rawType && GITHUB_REPO_RE.test(source))) {
+			if (!GITHUB_REPO_RE.test(source) || source.split("/").some((seg) => seg === "." || seg === "..")) {
+				throw new Error(`invalid ${SKILLS_LOCK_FILE}: skills.${slug}.source "${source}" must be "owner/repo" for github`);
+			}
+			sourceType = "github";
+			cloneUrl = `https://github.com/${source}.git`;
+		} else if (rawType === "gitlab") {
+			if (!GITLAB_REPO_RE.test(source) || source.split("/").some((seg) => seg === "." || seg === "..")) {
+				throw new Error(`invalid ${SKILLS_LOCK_FILE}: skills.${slug}.source "${source}" must be "group/repo" for gitlab`);
+			}
+			sourceType = "gitlab";
+			cloneUrl = `https://gitlab.com/${source}.git`;
+		} else if (rawType === "git" || (!rawType && source.startsWith("https://"))) {
+			const parsedUrl = URL.parse(source);
+			if (!parsedUrl || parsedUrl.protocol !== "https:" || !parsedUrl.hostname) {
+				throw new Error(`invalid ${SKILLS_LOCK_FILE}: skills.${slug}.source must be a public https:// git URL`);
+			}
+			if (parsedUrl.username || parsedUrl.password) {
+				throw new Error(`invalid ${SKILLS_LOCK_FILE}: skills.${slug}.source cannot contain embedded credentials`);
+			}
+			if (localTarget(parsedUrl.href)) {
+				throw new Error(`invalid ${SKILLS_LOCK_FILE}: skills.${slug}.source cannot target loopback, local, or private addresses`);
+			}
+			sourceType = "git";
+			cloneUrl = parsedUrl.href;
+		} else {
+			throw new Error(`invalid ${SKILLS_LOCK_FILE}: unsupported sourceType "${rawType ?? "unknown"}" or source "${source}" for skill "${slug}" (use github, gitlab, or public https:// URL)`);
+		}
+
+		let skillPath: string | undefined;
+		if (item.skillPath !== undefined) {
+			if (typeof item.skillPath !== "string" || !item.skillPath.trim()) {
+				throw new Error(`invalid ${SKILLS_LOCK_FILE}: skills.${slug}.skillPath must be a non-empty relative path`);
+			}
+			skillPath = assertRelativePath(item.skillPath.trim(), `${SKILLS_LOCK_FILE}.skills.${slug}.skillPath`);
+		}
+
+		let ref: string | undefined;
+		if (item.ref !== undefined) {
+			if (typeof item.ref !== "string" || !item.ref.trim()) {
+				throw new Error(`invalid ${SKILLS_LOCK_FILE}: skills.${slug}.ref must be a non-empty string`);
+			}
+			ref = item.ref.trim();
+			if (ref.startsWith("-") || /[\s\u0000-\u001f]/.test(ref)) {
+				throw new Error(`invalid ${SKILLS_LOCK_FILE}: unsafe ref "${ref}" for skill "${slug}"`);
+			}
+		}
+
+		let commit: string | undefined;
+		if (item.commit !== undefined) {
+			if (typeof item.commit !== "string" || !COMMIT_SHA_RE.test(item.commit.trim())) {
+				throw new Error(`invalid ${SKILLS_LOCK_FILE}: skills.${slug}.commit must be a 40-char git SHA`);
+			}
+			commit = item.commit.trim().toLowerCase();
+		}
+
+		let computedHash: string | undefined;
+		if (item.computedHash !== undefined) {
+			if (typeof item.computedHash !== "string" || !item.computedHash.trim() || /[\s\u0000-\u001f]/.test(item.computedHash.trim())) {
+				throw new Error(`invalid ${SKILLS_LOCK_FILE}: skills.${slug}.computedHash must be a non-empty token`);
+			}
+			computedHash = item.computedHash.trim();
+		}
+
+		out.push({
+			name: slug,
+			source,
+			sourceType,
+			cloneUrl,
+			...(skillPath ? { skillPath } : {}),
+			...(ref ? { ref } : {}),
+			...(commit ? { commit } : {}),
+			...(computedHash ? { computedHash } : {}),
+		});
+	}
+
+	return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 function readRawJson(file: string): Record<string, unknown> {
@@ -1722,6 +1899,10 @@ export function scanBundleForHardcodedSecrets(
 			break;
 		}
 	}
+	const lockPath = resolveConfined(bundleRoot, SKILLS_LOCK_FILE, SKILLS_LOCK_FILE);
+	if (fs.existsSync(lockPath) && fs.statSync(lockPath).isFile()) {
+		scanTextForSecrets(fs.readFileSync(lockPath, "utf8"), SKILLS_LOCK_FILE, emptyEnv);
+	}
 	if (validated.mcp) {
 		for (const [name, entry] of Object.entries(validated.mcp.mcpServers)) {
 			if (isPlainObject(entry.env)) checkSensitiveObjectEntries(entry.env, `mcp.json (${name}).env`);
@@ -1757,6 +1938,7 @@ export function writeAtomicJson(file: string, data: unknown): void {
 export function copyTreeNoSymlinks(srcDir: string, dstDir: string, rootReal: string): void {
 	fs.mkdirSync(dstDir, { recursive: true, mode: 0o700 });
 	for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+		if (entry.name === ".git") continue;
 		const src = path.join(srcDir, entry.name);
 		const dst = path.join(dstDir, entry.name);
 		const st = fs.lstatSync(src);
@@ -1765,7 +1947,8 @@ export function copyTreeNoSymlinks(srcDir: string, dstDir: string, rootReal: str
 		if (st.isDirectory()) copyTreeNoSymlinks(src, dst, rootReal);
 		else if (st.isFile()) {
 			const buf = fs.readFileSync(src);
-			fs.writeFileSync(dst, buf, { mode: 0o600 });
+			const mode = st.mode & 0o100 ? 0o700 : 0o600;
+			fs.writeFileSync(dst, buf, { mode });
 		}
 	}
 }
@@ -1973,6 +2156,98 @@ function stageBundleSource(source: string): { bundleRoot: string; cleanupDir?: s
 	return { bundleRoot: resolved };
 }
 
+/**
+ * Fetch and stage pinned external skills from `skills-lock.json` into `dstSkillsDir/<slug>`.
+ * Groups entries by `(cloneUrl, commit, ref)` so each repository is cloned at most once,
+ * verifies path confinement, symlink absence, and valid `SKILL.md` frontmatter, and cleans up temp clones.
+ */
+export function stageLockedSkills(
+	entries: readonly LockedSkillEntry[],
+	dstSkillsDir: string,
+	options?: { clone?: (source: string, opts?: { ref?: string; sha?: string }) => string },
+): string[] {
+	if (entries.length === 0) return [];
+	const cloneFn = options?.clone ?? cloneGitBundle;
+	const ownsClone = !options?.clone;
+	const groups = new Map<string, { cloneUrl: string; ref?: string; commit?: string; items: LockedSkillEntry[] }>();
+	for (const entry of entries) {
+		const key = `${entry.cloneUrl}\0${entry.commit ?? ""}\0${entry.ref ?? ""}`;
+		let group = groups.get(key);
+		if (!group) {
+			group = { cloneUrl: entry.cloneUrl, ref: entry.ref, commit: entry.commit, items: [] };
+			groups.set(key, group);
+		}
+		group.items.push(entry);
+	}
+
+	const createdDirs: string[] = [];
+	const dstRootReal = realish(dstSkillsDir);
+	try {
+		for (const group of groups.values()) {
+			const repoDir = cloneFn(group.cloneUrl, { ref: group.ref, sha: group.commit });
+			try {
+				const repoReal = realish(repoDir);
+				for (const entry of group.items) {
+					const label = `${SKILLS_LOCK_FILE} skill "${entry.name}"`;
+					let skillDir: string | undefined;
+					if (entry.skillPath) {
+						let relDir: string;
+						if (entry.skillPath === "SKILL.md") relDir = ".";
+						else if (entry.skillPath.endsWith("/SKILL.md")) relDir = entry.skillPath.slice(0, -"/SKILL.md".length);
+						else relDir = entry.skillPath;
+						skillDir = relDir === "." ? repoDir : resolveConfined(repoDir, relDir, `${label} path`);
+					} else {
+						const candidates = [`skills/${entry.name}`, `shared/skills/${entry.name}`, `.agents/skills/${entry.name}`, entry.name, "."];
+						for (const rel of candidates) {
+							const dir = rel === "." ? repoDir : resolveConfined(repoDir, rel, `${label} path`);
+							if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
+							if (!fs.existsSync(path.join(dir, "SKILL.md"))) continue;
+							skillDir = dir;
+							break;
+						}
+					}
+					if (!skillDir || !fs.existsSync(skillDir) || !fs.statSync(skillDir).isDirectory()) {
+						throw new Error(`${label}: skill directory not found in ${entry.source}`);
+					}
+					const skillReal = realish(skillDir);
+					if (!isInside(repoReal, skillReal)) {
+						throw new Error(`${label}: resolved path escapes cloned repository`);
+					}
+					const loaded = loadSkillsFromDir({ dir: skillDir, source: "package" }).skills;
+					const matched = loaded.find((sk) => sk.name === entry.name) ?? (loaded.length === 1 ? loaded[0] : undefined);
+					if (!matched) {
+						throw new Error(`${label}: no valid SKILL.md found in ${entry.source}${entry.skillPath ? ` (${entry.skillPath})` : ""}`);
+					}
+					if (!isInside(skillReal, realish(matched.baseDir)) || !isInside(skillReal, realish(matched.filePath))) {
+						throw new Error(`${label}: SKILL.md escapes skill directory`);
+					}
+					const dstDir = path.join(dstSkillsDir, entry.name);
+					if (!isInside(dstRootReal, realish(dstDir))) {
+						throw new Error(`${label}: destination escapes skills directory`);
+					}
+					fs.mkdirSync(dstSkillsDir, { recursive: true, mode: 0o700 });
+					copyTreeNoSymlinks(skillDir, dstDir, repoReal);
+					createdDirs.push(dstDir);
+				}
+			} finally {
+				if (ownsClone) {
+					try {
+						fs.rmSync(repoDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+					} catch {}
+				}
+			}
+		}
+		return createdDirs;
+	} catch (e) {
+		for (const dir of createdDirs) {
+			try {
+				fs.rmSync(dir, { recursive: true, force: true });
+			} catch {}
+		}
+		throw e;
+	}
+}
+
 /** Write a clean `origin-base/` snapshot from a validated bundle for future 3-way syncs. */
 export function snapshotOriginBase(
 	bundleRoot: string,
@@ -2014,6 +2289,11 @@ export function snapshotOriginBase(
 		fs.writeFileSync(path.join(originBaseDir, "mcp.json"), mcpBytes, { mode: 0o600 });
 	}
 
+	const lockSrc = resolveConfined(bundleRoot, SKILLS_LOCK_FILE, SKILLS_LOCK_FILE);
+	if (fs.existsSync(lockSrc) && fs.statSync(lockSrc).isFile()) {
+		fs.writeFileSync(path.join(originBaseDir, SKILLS_LOCK_FILE), fs.readFileSync(lockSrc), { mode: 0o600 });
+	}
+
 	const extraDir = resolveConfined(bundleRoot, `${PINE_EXTENSION_KEY}/files`, `${PINE_EXTENSION_KEY}/files`);
 	if (fs.existsSync(extraDir) && fs.statSync(extraDir).isDirectory()) {
 		const baseFilesDir = path.join(originBaseDir, "files");
@@ -2049,7 +2329,12 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 
 	try {
 		const validated = validateAgentBundle(bundleRoot, options.validateOptions);
-		const { manifest, template, mcp, skills } = validated;
+		const { manifest, template, mcp, skills, lockedSkills } = validated;
+
+		const bundledSlugs = new Set(skills.map((s) => path.basename(s.dir)));
+		const bundledNames = new Set(skills.map((s) => s.name));
+		const pendingLockedSkills = lockedSkills.filter((l) => !bundledSlugs.has(l.name) && !bundledNames.has(l.name));
+		const lockedSkillSummaries = pendingLockedSkills.map(toLockedSkillSummary);
 
 		const targetId = (options.id ?? manifest.name).trim();
 		checkAgentId(cfg, targetId);
@@ -2074,7 +2359,7 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 		const fileEnv = readEnvFile(path.join(cfg.home, ".env"));
 		const presentEnv = new Set(Object.entries(fileEnv).filter(([, v]) => v !== "").map(([k]) => k));
 
-		const skillNames = skills.map((s) => s.name).sort();
+		const skillNames = [...new Set([...skills.map((s) => s.name), ...pendingLockedSkills.map((s) => s.name)])].sort();
 		const mcpServerNames = Object.keys(mcp?.mcpServers ?? {}).sort();
 		const disabledItems: DisabledItems = {
 			sources: (template?.sources ?? []).map((s, i) => (typeof s.name === "string" && s.name ? s.name : `source${i}`)),
@@ -2089,6 +2374,7 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 				...(manifest.version ? { version: manifest.version } : {}),
 				workspace,
 				skills: skillNames,
+				...(lockedSkillSummaries.length ? { lockedSkills: lockedSkillSummaries } : {}),
 				mcpServers: mcpServerNames,
 				requiredEnv,
 				missingEnv: requiredEnv.filter((k) => !presentEnv.has(k)),
@@ -2181,7 +2467,9 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 				const pkgStage = path.join(pkgStageRoot, pkgName);
 				fs.mkdirSync(pkgStage, { recursive: true, mode: 0o700 });
 				fs.writeFileSync(path.join(pkgStage, "plugin.json"), readOrSynthesizePluginJson(bundleRoot, manifest), { mode: 0o600 });
-				stageValidatedSkills(bundleRoot, validated, path.join(pkgStage, "skills"));
+				const pkgSkillsDir = path.join(pkgStage, "skills");
+				stageValidatedSkills(bundleRoot, validated, pkgSkillsDir);
+				stageLockedSkills(pendingLockedSkills, pkgSkillsDir);
 				const proposal = await propose(pkgStage);
 				await install(cfg, proposal, created);
 			} finally {
@@ -2268,6 +2556,7 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 				...(manifest.version ? { version: manifest.version } : {}),
 				workspace: reloaded.workspace,
 				skills: skillNames,
+				...(lockedSkillSummaries.length ? { lockedSkills: lockedSkillSummaries } : {}),
 				mcpServers: mcpServerNames,
 				requiredEnv,
 				missingEnv,
@@ -2309,7 +2598,7 @@ export async function attachPluginToAgent(cfg: PineConfig, source: string, optio
 		// Third-party skills frequently include example Bearer tokens or sample secrets in docs;
 		// still enforce hardcoded-secret scanning on plugin.json/mcp.json and block symlinks in skills/.
 		scanBundleForHardcodedSecrets(bundleRoot, validated, { scanSkillContents: false });
-		const { manifest, mcp, skills } = validated;
+		const { manifest, mcp, skills, lockedSkills } = validated;
 
 		// Check skill slugs and detect collisions before touching disk.
 		const targetSkillsRoot = agentSkillsDir(agent);
@@ -2330,6 +2619,16 @@ export async function attachPluginToAgent(cfg: PineConfig, source: string, optio
 			if (fs.existsSync(dstDir)) skillCollisions.push(slug);
 			skillTargets.push({ slug, name: sk.name, srcDir: sk.dir, dstDir });
 		}
+		const bundledNames = new Set(skillTargets.map((s) => s.name));
+		const pendingLockedSkills = lockedSkills.filter((l) => !seenSlugs.has(l.name) && !bundledNames.has(l.name));
+		const lockedSkillSummaries = pendingLockedSkills.map(toLockedSkillSummary);
+		for (const locked of pendingLockedSkills) {
+			const dstDir = path.join(targetSkillsRoot, locked.name);
+			if (!isInside(targetSkillsReal, realish(dstDir))) {
+				throw new Error(`skill "${locked.name}" escapes target agent skills directory`);
+			}
+			if (fs.existsSync(dstDir)) skillCollisions.push(locked.name);
+		}
 		if (skillCollisions.length > 0) {
 			throw new Error(`cannot attach plugin "${manifest.name}" to agent "${targetAgentId}": skill collision (${skillCollisions.sort().join(", ")}) already exists`);
 		}
@@ -2348,7 +2647,7 @@ export async function attachPluginToAgent(cfg: PineConfig, source: string, optio
 		const requiredEnvSet = new Set(requiredEnv);
 		const fileEnv = readEnvFile(path.join(cfg.home, ".env"));
 		const presentEnv = new Set(Object.entries(fileEnv).filter(([, v]) => v !== "").map(([k]) => k));
-		const skillNames = skillTargets.map((s) => s.name).sort();
+		const skillNames = [...new Set([...skillTargets.map((s) => s.name), ...pendingLockedSkills.map((s) => s.name)])].sort();
 
 		if (dryRun) {
 			return {
@@ -2357,6 +2656,7 @@ export async function attachPluginToAgent(cfg: PineConfig, source: string, optio
 				...(manifest.version ? { version: manifest.version } : {}),
 				...(manifest.description ? { description: manifest.description } : {}),
 				skills: skillNames,
+				...(lockedSkillSummaries.length ? { lockedSkills: lockedSkillSummaries } : {}),
 				mcpServers: mcpServerNames,
 				requiredEnv,
 				missingEnv: requiredEnv.filter((k) => !presentEnv.has(k)),
@@ -2402,6 +2702,11 @@ export async function attachPluginToAgent(cfg: PineConfig, source: string, optio
 				for (const sk of skillTargets) {
 					copyTreeNoSymlinks(sk.srcDir, sk.dstDir, bundleReal);
 					copiedSkillDirs.push(sk.dstDir);
+				}
+			}
+			if (pendingLockedSkills.length > 0) {
+				for (const dir of stageLockedSkills(pendingLockedSkills, targetSkillsRoot)) {
+					copiedSkillDirs.push(dir);
 				}
 			}
 
@@ -2473,6 +2778,7 @@ export async function attachPluginToAgent(cfg: PineConfig, source: string, optio
 				...(manifest.version ? { version: manifest.version } : {}),
 				...(manifest.description ? { description: manifest.description } : {}),
 				skills: skillNames,
+				...(lockedSkillSummaries.length ? { lockedSkills: lockedSkillSummaries } : {}),
 				mcpServers: mcpServerNames,
 				requiredEnv,
 				missingEnv,

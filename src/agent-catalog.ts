@@ -23,9 +23,12 @@ import {
 	collectBundleRequiredEnv,
 	type ImportAgentResult,
 	importAgentBundle,
+	isBinaryBuffer,
 	isGitSource,
 	resolveConfined,
 	SAFE_GIT_ARGS,
+	scanBundleForHardcodedSecrets,
+	scanTextForSecrets,
 	tryGitHead,
 	type ValidateAgentBundleOptions,
 	validateAgentBundle,
@@ -594,7 +597,7 @@ export function inspectCatalogDir(catalogRoot: string, commit?: string): Catalog
 				kind,
 				...(tags ? { tags } : {}),
 				...(author ? { author } : {}),
-				skills: validated.skills.map((s) => s.name).sort(),
+				skills: [...new Set([...validated.skills.map((s) => s.name), ...validated.lockedSkills.map((s) => s.name)])].sort(),
 				mcpServers: Object.keys(validated.mcp?.mcpServers ?? {}).sort(),
 				requiredEnv: collectBundleRequiredEnv(validated),
 				...(resolvedCommit ? { commit: resolvedCommit } : {}),
@@ -1206,4 +1209,320 @@ export async function installFromCatalog(
 			} catch {}
 		}
 	}
+}
+
+export interface CatalogValidationPluginSummary {
+	name: string;
+	version?: string;
+	kind: BundleKind;
+	skills: string[];
+	lockedSkills: string[];
+	requiredEnv: string[];
+}
+
+export interface CatalogValidationResult {
+	ok: boolean;
+	root: string;
+	manifestPath?: string;
+	catalogName?: string;
+	version?: string;
+	plugins: CatalogValidationPluginSummary[];
+	filesScanned: number;
+	errors: string[];
+}
+
+const VALIDATE_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const FORBIDDEN_BUNDLE_EXACT = new Set([".env", "memory.md", "user.md", "auth.json", "sessions", "origin.json", "origin-base"]);
+
+function isForbiddenCatalogBundleFile(name: string): boolean {
+	const lower = name.toLowerCase();
+	return (
+		FORBIDDEN_BUNDLE_EXACT.has(lower) ||
+		lower.startsWith(".env.") ||
+		lower.startsWith("oauth") ||
+		lower.endsWith(".pem") ||
+		lower.endsWith(".key")
+	);
+}
+
+/**
+ * Validate a local Pine catalog repository directory (standalone — does not require a Pine home).
+ * Checks marketplace manifest schema, symlink confinement, forbidden private files, every local
+ * Agent Plugins bundle (including `dev.pmndre.pine/`, `mcp.json`, `skills/`, and `skills-lock.json`),
+ * unregistered `agents/` directories, and hardcoded secrets across the repository.
+ */
+export function validateCatalogDir(catalogRoot: string): CatalogValidationResult {
+	const resolvedInput = path.resolve(expandHome(catalogRoot));
+	const errors: string[] = [];
+	const plugins: CatalogValidationPluginSummary[] = [];
+	let filesScanned = 0;
+
+	if (!fs.existsSync(resolvedInput) || !fs.statSync(resolvedInput).isDirectory()) {
+		return {
+			ok: false,
+			root: resolvedInput,
+			plugins,
+			filesScanned: 0,
+			errors: [`catalog directory not found: ${resolvedInput}`],
+		};
+	}
+
+	const rootReal = realish(resolvedInput);
+	const emptyEnv = new Map<string, string>();
+
+	// 1. Walk the repository for escaping symlinks and leaked secrets across all text files.
+	const walkRepo = (dir: string) => {
+		for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+			if (entry.name === ".git" || entry.name === "node_modules" || entry.name === ".pine") continue;
+			const full = path.join(dir, entry.name);
+			const rel = path.relative(rootReal, full);
+			const st = fs.lstatSync(full);
+			if (st.isSymbolicLink()) {
+				const target = realish(full);
+				if (!isInside(rootReal, target)) {
+					errors.push(`${rel}: symlink escapes catalog root`);
+				}
+				continue;
+			}
+			if (st.isDirectory()) {
+				walkRepo(full);
+			} else if (st.isFile()) {
+				filesScanned += 1;
+				const buf = fs.readFileSync(full);
+				if (isBinaryBuffer(buf)) continue;
+				try {
+					scanTextForSecrets(buf.toString("utf8"), rel, emptyEnv);
+				} catch (e) {
+					errors.push(errText(e));
+				}
+			}
+		}
+	};
+	walkRepo(rootReal);
+
+	// 2. Discover and validate the marketplace manifest.
+	let manifestPath: string | undefined;
+	let catalogName: string | undefined;
+	let version: string | undefined;
+
+	let found: { rel: string; full: string };
+	try {
+		found = findMarketplaceManifest(rootReal);
+		manifestPath = found.rel;
+	} catch (e) {
+		errors.push(errText(e));
+		return { ok: false, root: rootReal, plugins, filesScanned, errors };
+	}
+
+	let rawManifest: unknown;
+	try {
+		rawManifest = JSON.parse(fs.readFileSync(found.full, "utf8"));
+	} catch (e) {
+		errors.push(`invalid ${found.rel}: ${errText(e)}`);
+		return { ok: false, root: rootReal, manifestPath, plugins, filesScanned, errors };
+	}
+	if (!isPlainObject(rawManifest)) {
+		errors.push(`${found.rel}: root must be a JSON object`);
+		return { ok: false, root: rootReal, manifestPath, plugins, filesScanned, errors };
+	}
+
+	if (typeof rawManifest.name === "string" && PLUGIN_NAME_RE.test(rawManifest.name.trim())) {
+		catalogName = rawManifest.name.trim();
+	} else if (rawManifest.name !== undefined) {
+		errors.push(`${found.rel}: invalid "name"`);
+	}
+
+	if (rawManifest.owner !== undefined) {
+		if (!isPlainObject(rawManifest.owner) || typeof rawManifest.owner.name !== "string" || !rawManifest.owner.name.trim()) {
+			errors.push(`${found.rel}: "owner.name" must be a non-empty string`);
+		} else if (rawManifest.owner.url !== undefined) {
+			const parsed = typeof rawManifest.owner.url === "string" ? URL.parse(rawManifest.owner.url) : null;
+			if (!parsed || parsed.protocol !== "https:") {
+				errors.push(`${found.rel}: "owner.url" must be a valid https:// URL`);
+			}
+		}
+	}
+
+	const metadata = isPlainObject(rawManifest.metadata) ? rawManifest.metadata : undefined;
+	if (metadata?.version !== undefined) {
+		if (typeof metadata.version !== "string" || !VALIDATE_SEMVER_RE.test(metadata.version)) {
+			errors.push(`${found.rel}: "metadata.version" must be a valid semver string`);
+		} else {
+			version = metadata.version;
+		}
+	}
+
+	let pluginRootRel: string | undefined;
+	if (typeof metadata?.pluginRoot === "string" && metadata.pluginRoot.trim()) {
+		try {
+			pluginRootRel = assertRelativePath(metadata.pluginRoot.trim(), "metadata.pluginRoot");
+		} catch (e) {
+			errors.push(errText(e));
+		}
+	}
+
+	if (!Array.isArray(rawManifest.plugins) || rawManifest.plugins.length === 0) {
+		errors.push(`${found.rel}: "plugins" must be a non-empty array`);
+		return {
+			ok: false,
+			root: rootReal,
+			manifestPath,
+			...(catalogName ? { catalogName } : {}),
+			...(version ? { version } : {}),
+			plugins,
+			filesScanned,
+			errors,
+		};
+	}
+
+	// 3. Validate each plugin entry and every local bundle directory.
+	const seenNames = new Set<string>();
+	const registeredDirs = new Set<string>();
+
+	for (let i = 0; i < rawManifest.plugins.length; i++) {
+		const rawEntry = rawManifest.plugins[i];
+		const label = `${found.rel}: plugins[${i}]`;
+		if (!isPlainObject(rawEntry)) {
+			errors.push(`${label}: must be an object`);
+			continue;
+		}
+		const name = typeof rawEntry.name === "string" ? rawEntry.name.trim() : "";
+		if (!name || !PLUGIN_NAME_RE.test(name)) {
+			errors.push(`${label}.name: invalid kebab-case identifier`);
+			continue;
+		}
+		if (seenNames.has(name)) {
+			errors.push(`${label}.name: duplicate plugin "${name}"`);
+			continue;
+		}
+		seenNames.add(name);
+
+		const entryVersion = typeof rawEntry.version === "string" ? rawEntry.version.trim() : undefined;
+		if (rawEntry.version !== undefined && (!entryVersion || !VALIDATE_SEMVER_RE.test(entryVersion))) {
+			errors.push(`${label}.version: invalid semver string`);
+		}
+		const entryDesc = typeof rawEntry.description === "string" && rawEntry.description.trim() ? rawEntry.description.trim() : undefined;
+
+		let extracted: ReturnType<typeof extractEntrySource>;
+		try {
+			extracted = extractEntrySource(rawEntry.source, name);
+		} catch (e) {
+			errors.push(`${label}.source: ${errText(e)}`);
+			continue;
+		}
+		if ("skippedReason" in extracted) {
+			errors.push(`${label}.source: ${extracted.skippedReason}`);
+			continue;
+		}
+		const { source: entrySource, subpath } = extracted;
+
+		if (isGitSource(entrySource)) {
+			if (entrySource.startsWith("-") || /[\s\u0000-\u001f]/.test(entrySource) || entrySource.startsWith("ext::") || entrySource.startsWith("fd::")) {
+				errors.push(`${label}.source: unsafe git URL`);
+				continue;
+			}
+			plugins.push({
+				name,
+				...(entryVersion ? { version: entryVersion } : {}),
+				kind: rawEntry.kind === "agent" ? "agent" : "plugin",
+				skills: [],
+				lockedSkills: [],
+				requiredEnv: [],
+			});
+			continue;
+		}
+
+		let inlineSkills: string[] | undefined;
+		try {
+			inlineSkills = normalizeInlineSkills(rawEntry.skills, `${found.rel}: plugins.${name}`);
+		} catch (e) {
+			errors.push(errText(e));
+			continue;
+		}
+
+		const localSource = subpath && isRootRelativePath(entrySource) ? subpath : entrySource;
+		let pluginDir: string;
+		try {
+			pluginDir = resolveLocalEntryDir(rootReal, localSource, pluginRootRel, `${label}.source`);
+			if (!isInside(rootReal, realish(pluginDir))) {
+				throw new Error(`${label}.source "${localSource}" escapes catalog root`);
+			}
+		} catch (e) {
+			errors.push(errText(e));
+			continue;
+		}
+		registeredDirs.add(realish(pluginDir));
+
+		if (!fs.existsSync(pluginDir) || !fs.statSync(pluginDir).isDirectory()) {
+			errors.push(`${label}.source: directory "${localSource}" does not exist`);
+			continue;
+		}
+
+		// Reject forbidden private files anywhere inside the bundle.
+		const walkForbidden = (dir: string) => {
+			for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+				if (item.name === ".git") continue;
+				const full = path.join(dir, item.name);
+				if (isForbiddenCatalogBundleFile(item.name)) {
+					errors.push(`${path.relative(rootReal, full)}: forbidden private file inside agent bundle`);
+				}
+				if (item.isDirectory() && !item.isSymbolicLink()) walkForbidden(full);
+			}
+		};
+		walkForbidden(pluginDir);
+
+		const validateOpts: ValidateAgentBundleOptions | undefined =
+			inlineSkills || rawEntry.strict === false
+				? {
+						fallbackManifest: { name, ...(entryVersion ? { version: entryVersion } : {}), ...(entryDesc ? { description: entryDesc } : {}) },
+						...(inlineSkills ? { skillDirs: inlineSkills } : {}),
+					}
+				: undefined;
+
+		try {
+			const validated = validateAgentBundle(pluginDir, validateOpts);
+			if (validated.manifest.name !== name) {
+				errors.push(`${localSource}/plugin.json: "name" (${validated.manifest.name}) does not match marketplace entry "${name}"`);
+			}
+			if (entryVersion && validated.manifest.version && validated.manifest.version !== entryVersion) {
+				errors.push(`${localSource}/plugin.json: "version" (${validated.manifest.version}) does not match marketplace entry "${entryVersion}"`);
+			}
+			scanBundleForHardcodedSecrets(pluginDir, validated);
+			const kind: BundleKind = validated.pineExtension !== undefined ? "agent" : "plugin";
+			const lockedNames = validated.lockedSkills.map((s) => s.name).sort();
+			plugins.push({
+				name,
+				...(validated.manifest.version ?? entryVersion ? { version: validated.manifest.version ?? entryVersion } : {}),
+				kind,
+				skills: [...new Set([...validated.skills.map((s) => s.name), ...lockedNames])].sort(),
+				lockedSkills: lockedNames,
+				requiredEnv: collectBundleRequiredEnv(validated),
+			});
+		} catch (e) {
+			errors.push(`${localSource}: ${errText(e)}`);
+		}
+	}
+
+	// 4. Ensure every directory under agents/ is registered in marketplace.json.
+	const agentsRoot = path.join(rootReal, "agents");
+	if (fs.existsSync(agentsRoot) && fs.statSync(agentsRoot).isDirectory()) {
+		for (const sub of fs.readdirSync(agentsRoot, { withFileTypes: true })) {
+			if (!sub.isDirectory() || sub.name.startsWith(".")) continue;
+			const full = realish(path.join(agentsRoot, sub.name));
+			if (!registeredDirs.has(full)) {
+				errors.push(`agents/${sub.name}: directory is not registered in ${found.rel}`);
+			}
+		}
+	}
+
+	return {
+		ok: errors.length === 0,
+		root: rootReal,
+		manifestPath,
+		...(catalogName ? { catalogName } : {}),
+		...(version ? { version } : {}),
+		plugins,
+		filesScanned,
+		errors,
+	};
 }
