@@ -1044,7 +1044,7 @@ function FileMatches({ tab, tick, query, rows, select }: { tab: Tab; tick: numbe
 }
 
 /** What the conversation's commands left running, and the way to stop each. */
-function Running({ tab }: { tab: Tab }) {
+export function Running({ tab }: { tab: Tab }) {
 	if (!tab.programsRead) return <LinesSkeleton rows={3} />;
 	if (!tab.programs.length) return <Empty><EmptyHeader><EmptyMedia variant="icon"><PlayIcon /></EmptyMedia><EmptyTitle>Nothing is running</EmptyTitle><EmptyDescription>A dev server or watcher that the agent starts keeps running after the agent is done. You can see it here and stop it.</EmptyDescription></EmptyHeader></Empty>;
 	return (
@@ -1055,7 +1055,7 @@ function Running({ tab }: { tab: Tab }) {
 				{i ? <ItemSeparator /> : null}
 				<div role="listitem" className="flex flex-col gap-1">
 					<Item size="sm">
-						<ItemMedia>
+						<ItemMedia variant="icon" className="size-4">
 							<span className="size-2 rounded-full bg-primary" />
 						</ItemMedia>
 						<ItemContent className="min-w-0 basis-40">

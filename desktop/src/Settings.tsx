@@ -4810,6 +4810,7 @@ function Sources({ agent }: { agent?: string }) {
 								variant="default"
 								data-find={`source:${x.scope}:${x.name}`}
 								media={<span className={cn("size-2 rounded-full", x.error ? "bg-destructive" : x.running ? "bg-primary" : "bg-muted-foreground")} />}
+								mediaVariant="icon"
 								title={<>
 										{x.name}
 										<Badge variant="secondary">{x.type}</Badge>

@@ -5,10 +5,10 @@ import { Tree, TreeItem } from "@ui-sdk/react/tree";
 import { Badge } from "@/components/ui/badge";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { ArtifactsPanel, formatArtifactBytes } from "./ArtifactsView.tsx";
-import { ChangeRow, ChangesGitDetail, DirRow, type FileSource, FileView, SUB } from "./CodePanel.tsx";
+import { ChangeRow, ChangesGitDetail, DirRow, type FileSource, FileView, Running, SUB } from "./CodePanel.tsx";
 import type { Conversation, ConversationArtifactMeta, GitBrief } from "./api.ts";
 import { LISTBOX, TREE_ITEM } from "./lists.tsx";
-import { store } from "./model.ts";
+import { store, Tab } from "./model.ts";
 
 // The rows of the code panel: a changed file in Changes and Last turn, and a row of the file tree.
 const meta = {
@@ -276,6 +276,37 @@ export const FilesWorkspaceAndShared: Story = {
 						<TreeItem value="src/main.ts" label="main.ts" className={TREE_ITEM}><DirRow name="main.ts" dir={false} size={2048} depth={1} /></TreeItem>
 					</Tree>
 				)}
+			</div>
+		);
+	},
+};
+
+/** Running programs tab: wrapped command with log output and single-line dev server with port link. */
+export const RunningPrograms: Story = {
+	render: () => {
+		const tab = new Tab("chat", "dev", "main");
+		tab.programsRead = true;
+		tab.programs = [
+			{
+				id: 1,
+				command: "sleep 10 && gh pr checks 947 --watch --interval 15",
+				processes: 2,
+				ports: [],
+				seconds: 81,
+				background: true,
+				output: "/Users/dev/.pine/sandbox/dev/tmp/background/mydgq3ru0.log",
+			},
+			{
+				id: 2,
+				command: "npm run dev",
+				processes: 3,
+				ports: [5173],
+				seconds: 245,
+			},
+		];
+		return (
+			<div className="flex h-[420px] w-[420px] max-w-full flex-col overflow-hidden rounded-lg border border-line bg-background text-sm">
+				<Running tab={tab} />
 			</div>
 		);
 	},
