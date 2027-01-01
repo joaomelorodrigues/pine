@@ -619,6 +619,7 @@ export class HttpServer {
 						if (sub === "mode") return send(200, this.manager.sessionModeInfo(needAgent(), session));
 						if (sub === "browser") return send(200, await this.manager.browserState(needAgent(), session));
 						if (sub === "computer") return send(200, await this.manager.computerState(needAgent(), session));
+						if (sub === "simulator") return send(200, await this.manager.simulatorState(needAgent(), session));
 						if (sub === "programs") return send(200, this.manager.programsOf(needAgent(), session));
 						if (sub === "quota") {
 							const quota = await this.manager.quotaOf(needAgent(), session);
@@ -649,6 +650,15 @@ export class HttpServer {
 						if (sub === "computer" && parts[3] === "frame") {
 							const bytes = await this.manager.computerFrame(needAgent(), session);
 							return sendPicture(bytes ? { mime: "image/jpeg", bytes } : undefined);
+						}
+						if (sub === "simulator" && parts[3] === "frame") {
+							return sendPicture(await this.manager.simulatorFrame(needAgent(), session));
+						}
+						if (sub === "simulator" && parts[3] === "chrome") {
+							return sendPicture(await this.manager.simulatorChrome(needAgent(), session));
+						}
+						if (sub === "simulator" && parts[3] === "devices") {
+							return send(200, await this.manager.simulatorDevices(needAgent(), session));
 						}
 						if (sub === "view" && (parts[3] === "turn" || parts[3] === "turndiff")) {
 							const found = parts[3] === "turn" ? await this.manager.lastTurn(needAgent(), session) : await this.manager.lastTurnDiff(needAgent(), session, q.get("path") ?? "");
@@ -2128,6 +2138,12 @@ export class HttpServer {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				const session = String(body.session ?? "main");
 				return send(200, { ok: await this.manager.computerFocus(parts[1], session) });
+			}
+			// Owner-only: drive a conversation's iOS Simulator or Android Emulator/device from the Code pane.
+			if (parts[0] === "agents" && parts[2] === "simulator" && parts[3] === "input" && parts.length === 4) {
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				const session = String(body.session ?? "main");
+				return send(200, await this.manager.simulatorInput(parts[1], session, body.op ?? body));
 			}
 			// Conversation Canvas playground state, writes, state patches, live cursors, errors, and agent run results.
 			if (parts[0] === "agents" && parts[2] === "canvas") {

@@ -286,6 +286,8 @@ test("every media.* URL factory matches the MEDIA allowlist", () => {
 	const samples: Record<keyof typeof urls, string[]> = {
 		browser: [urls.browser("main", "s1", 1), urls.browser("dev@mm", "s1", 2)],
 		computer: [urls.computer("main", "s1", 1), urls.computer("dev@mm", "s1", 2)],
+		simulator: [urls.simulator("main", "s1", 1), urls.simulator("dev@mm", "s1", 2)],
+		simulatorChrome: [urls.simulatorChrome("main", "s1", "phone11"), urls.simulatorChrome("dev@mm", "s1", "tablet5")],
 		tool: [urls.tool("pic"), urls.tool("pic", "mm")],
 		share: [urls.share("abcdefgh12.png"), urls.share("abcdefgh12.png", "mm")],
 		task: [urls.task(1, 0), urls.task(1, 0, "mm")],

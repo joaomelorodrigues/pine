@@ -322,9 +322,13 @@ describe("Distributed room boards security invariants (Tier 1)", () => {
 
 	it("schedules disconnect grace without premature release and deterministically reopens leases on expiry", async (t) => {
 		const graceDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-board-grace-"));
-		t.after(() => fs.rmSync(graceDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 		const graceDb = openDb(path.join(graceDir, "pine.db"));
-		t.after(() => graceDb.close());
+		let graceShares: ShareManager | undefined;
+		t.after(() => {
+			graceShares?.stop();
+			graceDb.close();
+			fs.rmSync(graceDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+		});
 		const graceBoards = new Boards(graceDb);
 		const hostId = generatePeerIdentity();
 		const peerId = generatePeerIdentity();
@@ -334,7 +338,7 @@ describe("Distributed room boards security invariants (Tier 1)", () => {
 		const scheduledPromise = new Promise<void>((resolve) => {
 			graceScheduled = resolve;
 		});
-		const graceShares = new ShareManager({
+		graceShares = new ShareManager({
 			dataDir: graceDir,
 			scheduleGrace: (fn) => {
 				fireGrace = fn;
@@ -355,7 +359,6 @@ describe("Distributed room boards security invariants (Tier 1)", () => {
 				peerTrust: (pid) => ({ owner: pid === peerId.peerId }),
 			},
 		});
-		t.after(() => graceShares.stop());
 
 		const inv = graceShares.createInvite("social", "q", { service: "https://pine.example", peerId: hostId.peerId, role: "chat" });
 		const secret = parseLiveShareLink(inv.link)!.secret;
@@ -390,9 +393,15 @@ describe("Distributed room boards security invariants (Tier 1)", () => {
 
 	it("enforces collaborator permission matrix, untrusted taint, exposed agent-board isolation, and live role demotion", async (t) => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-board-collab-sec-"));
-		t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 		const db = openDb(path.join(dir, "pine.db"));
-		t.after(() => db.close());
+		let shares: ShareManager | undefined;
+		const openChannels: PeerChannel[] = [];
+		t.after(() => {
+			for (const ch of openChannels) ch.close();
+			shares?.stop();
+			db.close();
+			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+		});
 		const boards = new Boards(db);
 		const hostId = generatePeerIdentity();
 		const collabId = generatePeerIdentity();
@@ -405,7 +414,7 @@ describe("Distributed room boards security invariants (Tier 1)", () => {
 		boards.post(otherAgentBoard, { kind: "task", text: "other agent secret", by: "owner", trust: "owner" });
 		boards.post(globalBoard, { kind: "task", text: "global secret", by: "owner", trust: "owner" });
 
-		const shares = new ShareManager({
+		shares = new ShareManager({
 			dataDir: dir,
 			provider: {
 				hasAgent: (id) => id === "social" || id === "other",
@@ -419,7 +428,6 @@ describe("Distributed room boards security invariants (Tier 1)", () => {
 				peerTrust: (pid) => ({ owner: pid === ownerPeerId.peerId }),
 			},
 		});
-		t.after(() => shares.stop());
 
 		// Room exposure must reject other-agent and global boards, and allow only host agent's scope: "agent" boards
 		assert.throws(
@@ -455,10 +463,7 @@ describe("Distributed room boards security invariants (Tier 1)", () => {
 
 		const collab = await connectRole("collaborator", collabId, "studio-guest");
 		const ownerPeer = await connectRole("chat", ownerPeerId, "owner-mm");
-		t.after(() => {
-			collab.channel.close();
-			ownerPeer.channel.close();
-		});
+		openChannels.push(collab.channel, ownerPeer.channel);
 
 		// Collaborator can read & mutate exposed pr-reels with server-enforced untrusted trust
 		const posted = await collab.channel.call<{ item: { id: number; trust: string } }>("share.board_mutate", {

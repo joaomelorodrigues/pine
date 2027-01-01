@@ -48,6 +48,7 @@ Core facts:
 | [Agent Client Protocol](references/acp.md) | Vendor agent CLIs (Antigravity, Gemini CLI, Claude Code, Codex, OpenCode) as models |
 | [MCP servers, web search and the browser](references/mcp.md) | Adding MCP servers; web search, page fetch, browser shortcuts and gestures, your own Chrome/Brave/Edge |
 | [Operating apps on the computer](references/computer.md) | Window controls, screenshots, mouse and keyboard input, gestures and Blender examples on macOS, Windows and Linux X11 |
+| [iOS simulators and Android emulators](references/simulator.md) | Boot, view, and drive local iOS simulators (macOS) and Android emulators or USB/Wi-Fi phones inside the Code pane |
 
 ### Reacting to the world
 

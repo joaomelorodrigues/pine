@@ -854,7 +854,7 @@ export function CanvasSurface({
 }
 
 /** Owner or Pine LiveShare tab wrapper used directly by CodePanel.tsx. */
-export function CanvasPanel({ tab }: { tab: Tab }) {
+export function CanvasPanel({ tab, active = true }: { tab: Tab; active?: boolean }) {
 	useModel(tab);
 	useModel(store);
 
@@ -924,7 +924,7 @@ export function CanvasPanel({ tab }: { tab: Tab }) {
 			externalDocEvent={docEvent}
 			externalCursors={cursors}
 			externalRun={runEvent}
-			fullscreen={store.designFullscreen && store.codeView === "canvas"}
+			fullscreen={active && store.designFullscreen && store.codeView === "canvas"}
 			onToggleFullscreen={() => store.setCanvasFullscreen(!store.designFullscreen)}
 		/>
 	);

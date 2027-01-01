@@ -13,6 +13,15 @@ const windowIdArg = process.argv.find((a) => a.startsWith("--pine-window-id="));
 const windowId = windowIdArg ? windowIdArg.slice("--pine-window-id=".length) : "";
 const mediaBase = windowId ? `pine-media://window-${windowId}` : "pine-media://daemon";
 
+/** Still snapshot of the embedded browser tab with its exact CSS-pixel rectangle in the renderer window. */
+export interface BrowserPicture {
+	url: string;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
 const on = (channel: string) => (fn: (...args: any[]) => void) => {
 	const listener = (_e: unknown, ...args: any[]) => fn(...args);
 	ipcRenderer.on(channel, listener);
@@ -150,8 +159,8 @@ const bridge = {
 	browserShow: (room: string | undefined, index: number, bounds?: { x: number; y: number; width: number; height: number }) => ipcRenderer.invoke("pine:browser-show", room, index, bounds) as Promise<boolean>,
 	/** The keys go to the page in the panel. */
 	browserFocus: () => ipcRenderer.invoke("pine:browser-focus") as Promise<void>,
-	/** A still picture of the page laid over the panel (a data: address), for while something of the app's own covers that place. */
-	browserPicture: () => ipcRenderer.invoke("pine:browser-picture") as Promise<string | undefined>,
+	/** A still picture of the page laid over the panel (lossless PNG data URL + exact CSS-pixel rect), for while something of the app's own covers that place. */
+	browserPicture: () => ipcRenderer.invoke("pine:browser-picture") as Promise<BrowserPicture | undefined>,
 	/** Current audible/muted state for every conversation's embedded browser tabs. */
 	browserAudio: () => ipcRenderer.invoke("pine:browser-audio") as Promise<BrowserAudioMap>,
 	/** Mute or unmute one embedded browser tab (`index`), or all tabs of a conversation (`index` omitted). */
