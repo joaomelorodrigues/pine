@@ -195,6 +195,7 @@
 	--color-warn-ink: var(--warn-ink);
 	--color-warn-soft: var(--warn-soft);
 	--color-info: var(--info);
+	--color-on-info: var(--on-info);
 	--color-faint: var(--faint);
 	--color-select: var(--select);
 	--color-line-soft: var(--line-soft);
@@ -203,6 +204,7 @@
 	--color-add: var(--add);
 	--color-del: var(--del);
 	--color-merged: var(--merged);
+	--color-on-merged: var(--on-merged);
 	--color-code-tag: var(--code-tag);
 	--radius-sm: calc(var(--radius) * 0.6);
 	--radius-md: calc(var(--radius) * 0.8);
@@ -230,7 +232,16 @@
 	--positive-shift: var(--foreground);
 	--danger-ink: color-mix(in srgb, var(--bad) 75%, white);
 	--on-warn: var(--bg);
+	--on-info: var(--bg);
+	--on-merged: var(--bg);
 	--warn-ink: var(--warn);
+	/* Transcript Find highlights keep the theme's warn hue while lifting chroma so pale pastel yellows
+	   (like pmndre's #fffac2 over #1b1e28) stay luminous gold instead of cancelling into gray, and dark
+	   light-theme warnings (like github-light's #4d2d00) stay bright highlighter fills. */
+	--find-match: oklch(from var(--warn) 0.88 max(c, 0.16) h / 0.58);
+	--find-match-ink: oklch(from var(--warn) 0.24 min(c, 0.06) h);
+	--find-current: oklch(from var(--warn) 0.78 max(c, 0.17) h);
+	--find-current-ink: oklch(from var(--warn) 0.18 min(c, 0.05) h);
 	--hunk-ink: var(--info);
 	--secondary: var(--raised);
 	--secondary-foreground: var(--text);
@@ -267,6 +278,13 @@
 	--sidebar-ring: var(--ring);
 }
 
+:root.dark {
+	--find-match: oklch(from var(--warn) 0.74 max(c, 0.16) h / 0.42);
+	--find-match-ink: oklch(from var(--warn) max(l, 0.93) min(c, 0.09) h);
+	--find-current: var(--warn);
+	--find-current-ink: var(--on-warn);
+}
+
 /* When a native backdrop material is active (Settings > General), thin the outer chrome (`--sidebar`) by
    `--window-opacity` and inner panes/cards by `--pane-opacity` (computed to composite over `--sidebar` to
    the chosen opacity without double-stacking). Overlays (`--popover`) and text stay solid. */
@@ -290,8 +308,9 @@ html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky
 	--muted: var(--sunk);
 }
 
-/* Keep fullscreen Design opaque over the sidebar and conversation behind it when --background is thinned. */
-html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
+/* Keep fullscreen Design and Canvas opaque over the sidebar and conversation behind them when --background is thinned. */
+html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen],
+html[data-translucent="true"] [data-slot="canvas"][data-fullscreen] {
 	--background: var(--bg);
 	--card: var(--surface);
 	--secondary: var(--raised);
@@ -336,14 +355,15 @@ html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
 	}
 	/* What find in a conversation matches (the CSS Highlight API: no element to put a class on). */
 	::highlight(pine-find) {
-		background-color: color-mix(in srgb, var(--warn) 32%, transparent);
+		background-color: var(--find-match);
+		color: var(--find-match-ink);
 	}
 	::highlight(pine-bookmark) {
 		background-color: color-mix(in oklab, var(--primary) 30%, transparent);
 	}
 	::highlight(pine-find-at) {
-		background-color: var(--warn);
-		color: var(--on-warn);
+		background-color: var(--find-current);
+		color: var(--find-current-ink);
 	}
 	/* What moves the window on a Mac takes the clicks in its place whatever is drawn over it: a menu, a popover or a
 	   dialog that opens over the side bar would move the window instead of being chosen from. What Base UI puts in
@@ -713,8 +733,9 @@ html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
 }
 
 /* xterm.js v6 applies theme.background only to .xterm-scrollable-element, leaving .xterm-viewport
-   with a hardcoded #000 behind it. Clear it so the terminal inherits the panel's surface. */
-.xterm .xterm-viewport {
+   with a hardcoded #000 behind it. Clear it so the terminal inherits the panel's surface regardless
+   of stylesheet import order (main app vs Storybook). */
+[data-slot="terminal"] .xterm .xterm-viewport {
 	background-color: transparent;
 }
 
@@ -768,6 +789,74 @@ html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
    (--add, --del, --info) with a left accent stripe, tinted row, and a clean sign gutter so diffs
    look identical and sharp in the Changes panel, chat markdown, and the manual. Outside any layer
    so it wins over stock components/ui/code-block.tsx utilities without modifying ui/. */
+[data-slot="code-block"][data-diff] {
+	--diff-pad-top: 0.75rem;
+	--diff-pad-bottom: 0.75rem;
+}
+[data-slot="code-block"][data-diff][data-size="sm"] {
+	--diff-pad-top: 0.625rem;
+	--diff-pad-bottom: 0.625rem;
+}
+[data-slot="code-block"][data-diff]:has(> [data-slot="code-block-footer"]) {
+	--diff-pad-bottom: 0.5rem;
+}
+[data-slot="code-block"][data-diff][data-truncate] {
+	--diff-pad-top: 0.375rem;
+	--diff-pad-bottom: 0.375rem;
+}
+[data-slot="code-block"][data-diff] [data-slot="code-block-content"] {
+	tab-size: 2;
+	padding-block-end: 0;
+}
+[data-slot="code-block"][data-diff]:not(:has(> [data-slot="code-block-header"])) [data-slot="code-block-content"] {
+	padding-block-start: 0;
+}
+[data-slot="code-block"][data-diff]:not(:has(> [data-slot="code-block-header"])) [data-slot="code-block-line"]:first-child {
+	padding-block-start: var(--diff-pad-top);
+}
+[data-slot="code-block"][data-diff]:not(:has(> [data-slot="code-block-header"])) [data-slot="code-block-line"]:first-child::after {
+	inset-block-start: var(--diff-pad-top);
+}
+[data-slot="code-block"][data-diff] [data-slot="code-block-line"]:last-child {
+	padding-block-end: var(--diff-pad-bottom);
+}
+[data-slot="code-block"][data-diff][data-truncate] [data-slot="code-block-content"] {
+	overflow-x: hidden;
+}
+[data-slot="code-block"][data-diff][data-truncate] [data-slot="code-block-code"] {
+	grid-template-columns: minmax(0, 1fr);
+	min-width: 0;
+	width: 100%;
+}
+[data-slot="code-block"][data-diff][data-truncate] [data-slot="code-block-line"] {
+	min-width: 0;
+	padding-inline-end: 0.75rem;
+}
+[data-slot="code-block"][data-diff][data-truncate] [data-slot="code-block-line-content"] {
+	display: block;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+/* Chromium suppresses glyphs past `text-overflow: ellipsis` but still paints the background boxes
+   of inline `[data-diff-change]` spans up to the clip edge, leaving stray colored stubs after `…`.
+   Fade overflowing truncated lines on the inline end instead, driven by the existing overflow-active
+   scroll timeline so lines that fit stay completely unmasked. */
+@supports (animation-timeline: scroll()) {
+	[data-slot="code-block"][data-diff][data-truncate] [data-slot="code-block-line-content"] {
+		text-overflow: clip;
+		animation: scroll-fade-active-x 1ms linear;
+		animation-timeline: scroll(self inline);
+		animation-range: 0% calc(100% + 100000px);
+		animation-fill-mode: both;
+		mask-image: linear-gradient(
+			to right,
+			#000 calc(100% - 1.5rem * var(--scroll-fade-active-x, 0)),
+			rgb(0 0 0 / calc(1 - var(--scroll-fade-active-x, 0))) 100%
+		);
+	}
+}
 [data-slot="code-block"][data-diff] [data-slot="code-block-line"] {
 	padding-inline-start: 1.75rem;
 }
@@ -793,6 +882,23 @@ html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
 }
 [data-slot="code-block-line"][data-variant="removed"]::after {
 	color: var(--del);
+}
+[data-slot="code-block"][data-diff] [data-diff-ellipsis] {
+	opacity: 0.55;
+	user-select: none;
+	margin-inline-end: 0.125rem;
+}
+[data-slot="code-block"][data-diff] [data-diff-change] {
+	border-radius: 0.1875rem;
+	padding-inline: 0.0625rem;
+	margin-inline: -0.0625rem;
+	color: var(--foreground);
+}
+[data-slot="code-block-line"][data-variant="added"] [data-diff-change] {
+	background-color: color-mix(in srgb, var(--add) 28%, transparent);
+}
+[data-slot="code-block-line"][data-variant="removed"] [data-diff-change] {
+	background-color: color-mix(in srgb, var(--del) 28%, transparent);
 }
 [data-slot="code-block-line"][data-variant="highlighted"] {
 	background-color: color-mix(in srgb, var(--info) 11%, transparent);
@@ -1211,6 +1317,22 @@ button.group\/tile:enabled:active > [data-slot="card"],
 	}
 }
 
+.group\/button:not(.text-destructive)[data-action="send"][data-send-mode="queue"] {
+	--action-hover: color-mix(in srgb, var(--warn) 88%, var(--on-warn));
+	--action-press: color-mix(in srgb, var(--warn) 78%, var(--on-warn));
+	background-color: var(--warn);
+	color: var(--on-warn);
+	border-color: transparent;
+}
+
+.group\/button:not(.text-destructive)[data-action="send"][data-send-mode="btw"] {
+	--action-hover: color-mix(in srgb, var(--merged) 88%, var(--on-merged));
+	--action-press: color-mix(in srgb, var(--merged) 78%, var(--on-merged));
+	background-color: var(--merged);
+	color: var(--on-merged);
+	border-color: transparent;
+}
+
 /* Colored sidebar collapsibles (folders, zones, agent sections): no box, border, or
    extra padding, so colored and uncolored sections stay flush on the same grid. The color tints the
    existing structure — header icon, label, tree rail (`--sidebar-border`), and a quiet wash on
@@ -1339,6 +1461,17 @@ button.group\/tile:enabled:active > [data-slot="card"],
 	[data-slot="combobox-item"] > span.absolute
 ) {
 	right: 0.625rem;
+}
+/* Stock SelectItem puts `shrink-0 whitespace-nowrap` on ItemText (`div`), letting long labels
+   overflow across the check indicator and past the row. Keep ItemText and SelectValue inside
+   their padded slots without modifying registry files in `components/ui/`. */
+[data-slot="select-item"] > :first-child:not(.absolute) {
+	min-width: 0;
+	flex-shrink: 1;
+	overflow: hidden;
+}
+[data-slot="select-value"] {
+	min-width: 0;
 }
 :is(
 	[data-slot="dropdown-menu-label"],
@@ -1905,6 +2038,55 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 [data-slot="attention-drawer-inner"][data-state="open"] {
 	opacity: 1;
 	transform: translate3d(0, 0, 0);
+}
+
+/* Selectable text overlay for inline PDF previews (PdfViewer.tsx / pdfjs-dist TextLayer). */
+.pine-pdf-text {
+	color-scheme: only light;
+	position: absolute;
+	inset: 0;
+	overflow: clip;
+	opacity: 1;
+	line-height: 1;
+	letter-spacing: normal;
+	word-spacing: normal;
+	text-align: initial;
+	-webkit-text-size-adjust: none;
+	text-size-adjust: none;
+	forced-color-adjust: none;
+	transform-origin: 0 0;
+	z-index: 1;
+	--min-font-size: 1;
+	--text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+	--min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.pine-pdf-text :is(span, br) {
+	color: transparent;
+	position: absolute;
+	white-space: pre;
+	cursor: text;
+	transform-origin: 0% 0%;
+	-webkit-user-select: text;
+	user-select: text;
+}
+.pine-pdf-text > :not(.markedContent),
+.pine-pdf-text .markedContent span:not(.markedContent) {
+	z-index: 1;
+	--font-height: 0;
+	font-size: calc(var(--text-scale-factor) * var(--font-height));
+	--scale-x: 1;
+	--rotate: 0deg;
+	transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.pine-pdf-text .markedContent {
+	display: contents;
+}
+.pine-pdf-text ::selection {
+	background: color-mix(in srgb, var(--selection-mark) 35%, transparent);
+	color: transparent;
+}
+.pine-pdf-text br::selection {
+	background: transparent;
 }
 
 @media (prefers-reduced-motion: reduce) {

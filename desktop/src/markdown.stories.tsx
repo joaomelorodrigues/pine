@@ -143,3 +143,20 @@ export const MarkdownFence: Story = {
 		].join("\n"),
 	},
 };
+
+/** Safe workspace-relative file links open in CodePanel in owner chats; escaping or unsafe links stay plain text. */
+export const LocalFileLinks: Story = {
+	args: {
+		where: { agent: "dev", session: "main", localFiles: true },
+		text: [
+			"Exported badges:",
+			"",
+			"- [Download left badge (.3mf)](exports/left.3mf)",
+			"- [Download right badge (.3mf)](exports/right%20badge.3mf)",
+			"- [docs/README.md](docs/README.md)",
+			"- Blocked traversal: [secret](../secret.txt)",
+			"- Blocked absolute path: [passwd](/etc/passwd)",
+			"- Blocked file URI: [local](file:///etc/passwd)",
+		].join("\n"),
+	},
+};

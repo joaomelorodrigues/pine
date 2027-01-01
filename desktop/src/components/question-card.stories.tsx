@@ -164,3 +164,94 @@ export const Answered: Story = {
 		</div>
 	),
 };
+
+const swatch = (bg: string, fg: string, title: string) =>
+	`data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 240"><rect width="320" height="240" fill="${bg}"/><circle cx="240" cy="70" r="64" fill="${fg}" opacity="0.22"/><rect x="28" y="162" width="150" height="14" rx="7" fill="${fg}" opacity="0.85"/><rect x="28" y="186" width="96" height="10" rx="5" fill="${fg}" opacity="0.45"/><text x="28" y="64" font-family="system-ui,sans-serif" font-size="22" font-weight="600" fill="${fg}">${title}</text></svg>`)}`;
+
+const STORY_MEDIA: Record<string, string> = {
+	"hero-editorial.png": swatch("#f5f0e8", "#1f1d1a", "Editorial"),
+	"hero-kinetic.png": swatch("#18181b", "#f4f4f5", "Kinetic"),
+	"hero-mineral.png": swatch("#e6ece8", "#1c2d25", "Mineral"),
+	"hero-warm.png": swatch("#fdf1e7", "#7c2d12", "Warm"),
+	"shot-01.png": swatch("#1e293b", "#e2e8f0", "Shot 01"),
+	"shot-02.png": swatch("#312e81", "#e0e7ff", "Shot 02"),
+	"shot-03.png": swatch("#14532d", "#dcfce7", "Shot 03"),
+	"shot-04.png": swatch("#7c2d12", "#ffedd5", "Shot 04"),
+	"shot-05.png": swatch("#4c1d95", "#ede9fe", "Shot 05"),
+	"shot-06.png": swatch("#0f172a", "#38bdf8", "Shot 06"),
+	"shot-07.png": swatch("#3f3f46", "#fafafa", "Shot 07"),
+	"shot-08.png": swatch("#164e63", "#cffafe", "Shot 08"),
+	"shot-09.png": swatch("#701a75", "#fae8ff", "Shot 09"),
+	"shot-10.png": swatch("#451a03", "#fef3c7", "Shot 10"),
+	"voice-warm.wav": "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA",
+	"voice-crisp.wav": "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA",
+	"voice-calm.wav": "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA",
+};
+
+const resolveStoryMedia = (file: string) => STORY_MEDIA[file];
+
+const heroDirection: AskedQuestion = {
+	question: "Which visual direction should we lock for the hero card?",
+	header: "Direction",
+	options: [
+		{ label: "Editorial", description: "Warm paper grain, crisp serif display", media: "hero-editorial.png" },
+		{ label: "Kinetic", description: "Dark high-contrast studio lighting", media: "hero-kinetic.png" },
+		{ label: "Mineral", description: "Muted sage surface, calm hierarchy", media: "hero-mineral.png" },
+		{ label: "Warm", description: "Amber accent wash, soft cards", media: "hero-warm.png" },
+	],
+};
+
+const tenShots: AskedQuestion = {
+	question: "Pick the keyframes to include in the release reel.",
+	header: "Keyframes",
+	multiSelect: true,
+	options: Array.from({ length: 10 }, (_, i) => ({
+		label: `Frame ${String(i + 1).padStart(2, "0")}`,
+		description: i % 2 === 0 ? "Wide hero angle" : "Close-up detail pass",
+		media: `shot-${String(i + 1).padStart(2, "0")}.png`,
+	})),
+};
+
+const voiceTakes: AskedQuestion = {
+	question: "Which narration voice take fits the demo best?",
+	header: "Voice",
+	options: [
+		{ label: "Warm studio", description: "Close mic, measured pace", media: "voice-warm.wav" },
+		{ label: "Crisp neutral", description: "Clear broadcast delivery", media: "voice-crisp.wav" },
+		{ label: "Calm narrative", description: "Lower cadence, gentle tone", media: "voice-calm.wav" },
+	],
+};
+
+const referenceConfirm: AskedQuestion = {
+	question: "Are these reference shots the right person before downloading the archive?",
+	header: "Confirm",
+	media: ["shot-01.png", "shot-02.png", "shot-03.png", "shot-04.png"],
+	options: [
+		{ label: "Yes, download", description: "Matches the source clip" },
+		{ label: "No, keep searching", description: "Try other candidates" },
+	],
+};
+
+/** Shared reference media attached to a question itself (`question.media`), shown above text choices and as compact thumbnails once answered or folded. */
+export const MediaReference: Story = {
+	render: () => (
+		<div className="flex flex-col gap-6">
+			<QuestionsCard questions={[referenceConfirm]} from="dev asks" fold={fold} resolveMedia={resolveStoryMedia} onSend={() => {}} />
+			<AnsweredQuestions questions={[referenceConfirm]} from="dev asks" picked={[[1]]} exact resolveMedia={resolveStoryMedia} onEdit={() => {}} />
+			<AskedInFull questions={[referenceConfirm]} from="dev asks" resolveMedia={resolveStoryMedia} />
+		</div>
+	),
+};
+
+/** Media choice questions: horizontal scroll-area strip with number badges, fullscreen image/video preview, inline audio playback, and click-footer selection. */
+export const MediaChoices: Story = {
+	render: () => (
+		<div className="flex flex-col gap-6">
+			<QuestionsCard questions={[heroDirection]} from="dev asks" fold={fold} resolveMedia={resolveStoryMedia} onSend={() => {}} />
+			<QuestionsCard questions={[voiceTakes]} from="dev asks" fold={fold} resolveMedia={resolveStoryMedia} onSend={() => {}} />
+			<QuestionsCard questions={[tenShots]} from="dev asks" fold={fold} resolveMedia={resolveStoryMedia} onSend={() => {}} />
+			<AnsweredQuestions questions={[heroDirection, voiceTakes, tenShots]} from="dev asks" picked={[[2], [1], [1, 4, 8]]} exact resolveMedia={resolveStoryMedia} onEdit={() => {}} />
+			<AskedInFull questions={[heroDirection, voiceTakes]} from="dev asks" resolveMedia={resolveStoryMedia} />
+		</div>
+	),
+};

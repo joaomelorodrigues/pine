@@ -4,6 +4,8 @@
 // channels (`offerNative`, `pine-control` + `pine-bulk` for `pine-access-v2` paired sessions).
 // The meeting service only passes the few messages that set the connection up.
 import { CLOSE, isIceServer } from "../relay/src/meet.ts";
+import { RELAY_FALLBACK_MS } from "../../src/access/relay-codec.ts";
+import { openEncryptedRelay } from "./relay-tunnel.ts";
 import { PeerClosed, type OpenStream, type Transport } from "./ssh.ts";
 
 /** Default channel label for peer/share streams (`peerStream`). */
@@ -244,13 +246,16 @@ function nativeChannelTransport(
 }
 
 /**
- * Shared meeting-service WebSocket + WebRTC offer/ICE signaling loop. `setup` creates the data
- * channel(s) on the new `RTCPeerConnection` and calls `ready(transport, closeReason)` once open.
+ * Shared meeting-service WebSocket + WebRTC offer/ICE signaling loop, with automatic fallback to
+ * the end-to-end encrypted WebSocket relay (`pine-relay-v1`) when direct WebRTC fails or stalls.
+ * `setup` creates the data channel(s) on `RTCPeerConnection` and calls `ready(transport, closeReason)`.
+ * `fromRelay` adapts the encrypted relay's `NativeTransport` into `T`.
  */
 function openPeer<T>(
 	id: string,
 	options: PeerOptions,
 	setup: (peer: RTCPeerConnection, ready: (value: T, closeReason: string) => void, fail: (error: Error) => void) => void,
+	fromRelay: (relay: NativeTransport) => T,
 ): () => Promise<T> {
 	return async () => {
 		// Fetch ICE config in parallel with opening the join WebSocket; it is only needed once "ready" arrives.
@@ -266,22 +271,33 @@ function openPeer<T>(
 			let pc: RTCPeerConnection | undefined;
 			let settled = false;
 			let starting = false;
+			let relaying = false;
+			let canRelay = false;
+			let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
 			let overlayDeadline = 0;
 			const overlayTimers = new Set<ReturnType<typeof setTimeout>>();
 			const clearOverlayTimers = () => {
 				for (const t of overlayTimers) clearTimeout(t);
 				overlayTimers.clear();
 			};
+			const clearTimers = () => {
+				clearTimeout(timer);
+				if (fallbackTimer !== undefined) {
+					clearTimeout(fallbackTimer);
+					fallbackTimer = undefined;
+				}
+				clearOverlayTimers();
+			};
 			const afterOverlayDelay = (fn: () => void) => {
 				const schedule = () => {
 					const wait = overlayDeadline - Date.now();
 					if (wait <= 0) {
-						if (!settled) fn();
+						if (!settled && !relaying) fn();
 						return;
 					}
 					const t = setTimeout(() => {
 						overlayTimers.delete(t);
-						if (!settled) schedule();
+						if (!settled && !relaying) schedule();
 					}, wait);
 					overlayTimers.add(t);
 				};
@@ -290,36 +306,70 @@ function openPeer<T>(
 			const fail = (error: Error) => {
 				if (settled) return;
 				settled = true;
-				clearTimeout(timer);
-				clearOverlayTimers();
+				clearTimers();
 				socket.close();
 				pc?.close();
 				reject(error);
 			};
 			const ready = (value: T, closeReason: string) => {
-				if (settled) return;
+				if (settled || relaying) return;
 				settled = true;
-				clearTimeout(timer);
-				clearOverlayTimers();
+				clearTimers();
 				if (pc) pc.onicecandidate = pc.onconnectionstatechange = null;
 				socket.close(1000, closeReason);
 				resolve(value);
 			};
+			const startRelay = () => {
+				if (settled || relaying || !canRelay) return;
+				relaying = true;
+				if (fallbackTimer !== undefined) {
+					clearTimeout(fallbackTimer);
+					fallbackTimer = undefined;
+				}
+				clearOverlayTimers();
+				if (pc) {
+					pc.onicecandidate = pc.onconnectionstatechange = null;
+					try {
+						pc.close();
+					} catch {}
+					pc = undefined;
+				}
+				socket.onmessage = null;
+				socket.onclose = null;
+				socket.onerror = null;
+				if (socket.readyState !== WebSocket.OPEN) {
+					return fail(new PeerClosed("no-path"));
+				}
+				void openEncryptedRelay(socket, id, Math.min(ms, 10_000)).then(
+					(tunnel) => {
+						if (settled) return tunnel.close();
+						settled = true;
+						clearTimers();
+						resolve(fromRelay(tunnel));
+					},
+					() => fail(new PeerClosed("no-path")),
+				);
+			};
+			const failOrRelay = (error: Error) => {
+				if (settled || relaying) return;
+				if (canRelay && socket.readyState === WebSocket.OPEN) return startRelay();
+				fail(error);
+			};
 			const timer = setTimeout(() => fail(new PeerClosed("no-path")), ms);
-			const signal = (d: unknown) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify({ t: "signal", d }));
+			const signal = (d: unknown) => !relaying && socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify({ t: "signal", d }));
 			// The computer's candidates (or answer, while config is still in flight) wait until the peer is ready.
 			const pendingSignals: any[] = [];
 			const pending: RTCIceCandidateInit[] = [];
 			let answered = false;
 			const addCandidate = async (candidate: RTCIceCandidateInit) => {
-				if (!pc || settled) return;
+				if (!pc || settled || relaying) return;
 				try {
 					if (answered) await pc.addIceCandidate(candidate);
 					else pending.push(candidate);
 				} catch {}
 			};
 			const handleSignal = async (d: any) => {
-				if (!pc || settled) return;
+				if (!pc || settled || relaying) return;
 				try {
 					if (d.sdp && d.sdp.type === "answer" && typeof d.sdp.sdp === "string") {
 						overlayDeadline = Date.now() + OVERLAY_DELAY_MS;
@@ -342,14 +392,14 @@ function openPeer<T>(
 			};
 			socket.onerror = () => {};
 			socket.onclose = (e) => {
-				if (settled) return;
+				if (settled || relaying) return;
 				// A socket that never opened: the service could not be reached, or refused it outright.
 				if (e.code === 1006 && !pc && !starting) return fail(new Error("The meeting service could not be reached. Check the network, then try again."));
 				fail(whyClosed(e.code));
 			};
 			socket.onmessage = async (e) => {
-				if (settled) return;
-				let message: { t?: unknown; d?: any };
+				if (settled || relaying) return;
+				let message: { t?: unknown; d?: any; relay?: unknown };
 				try {
 					message = JSON.parse(String(e.data));
 				} catch {
@@ -358,9 +408,14 @@ function openPeer<T>(
 				if (!message || typeof message !== "object") return;
 				if (message.t === "ready" && !pc && !starting) {
 					starting = true;
+					canRelay = message.relay === true;
+					if (canRelay) {
+						const wait = Math.min(RELAY_FALLBACK_MS, Math.max(1_000, Math.floor(ms / 2)));
+						fallbackTimer = setTimeout(() => startRelay(), wait);
+					}
 					try {
 						const ice = await icePromise;
-						if (settled) return;
+						if (settled || relaying) return;
 						overlayDeadline = Date.now() + OVERLAY_DELAY_MS;
 						const peer = (pc = new RTCPeerConnection({ iceServers: ice }));
 						peer.onicecandidate = (c) => {
@@ -377,13 +432,13 @@ function openPeer<T>(
 							if (isOverlayHostCandidate(raw)) afterOverlayDelay(send);
 							else send();
 						};
-						peer.onconnectionstatechange = () => peer.connectionState === "failed" && fail(new PeerClosed("no-path"));
-						setup(peer, ready, fail);
+						peer.onconnectionstatechange = () => peer.connectionState === "failed" && failOrRelay(new PeerClosed("no-path"));
+						setup(peer, ready, failOrRelay);
 						await peer.setLocalDescription(await peer.createOffer());
 						signal({ sdp: { type: peer.localDescription!.type, sdp: deprioritizeOverlaySdp(peer.localDescription!.sdp) } });
 						for (const queued of pendingSignals.splice(0)) await handleSignal(queued);
 					} catch (error) {
-						fail(new PeerClosed("no-path", `No connection could be offered to the computer: ${error instanceof Error ? error.message : error}`));
+						failOrRelay(new PeerClosed("no-path", `No connection could be offered to the computer: ${error instanceof Error ? error.message : error}`));
 					}
 					return;
 				}
@@ -399,57 +454,67 @@ function openPeer<T>(
 }
 
 /**
- * Opens a single-channel WebRTC peer (`options.label`, default `pine-peer`) to computer `id`.
- * Throws `PeerClosed` when no computer waits ("absent"), when the meeting service is over its
- * limits ("limits"), or when no connection was made in time ("no-path"). Once the channel is open
- * the join socket is closed: the meeting has done its part.
+ * Opens a single-channel WebRTC peer (`options.label`, default `pine-peer`) to computer `id`,
+ * automatically falling back to an end-to-end encrypted WebSocket relay if direct P2P cannot
+ * connect. Throws `PeerClosed` when no computer waits ("absent"), when the meeting service is over
+ * its limits ("limits"), or when no connection was made in time ("no-path").
  */
 export function peerStream(id: string, options: PeerOptions): OpenStream {
-	return openPeer<Transport>(id, options, (peer, ready) => {
-		const dc = peer.createDataChannel(options.label ?? LABEL, { ordered: true });
-		dc.binaryType = "arraybuffer";
-		const early: Uint8Array[] = [];
-		dc.onmessage = (m) => early.push(toBytes(m.data));
-		dc.onopen = () => {
-			dc.onopen = null;
-			ready(channelTransport(peer, dc, early), "The channel is open.");
-		};
-	});
+	return openPeer<Transport>(
+		id,
+		options,
+		(peer, ready) => {
+			const dc = peer.createDataChannel(options.label ?? LABEL, { ordered: true });
+			dc.binaryType = "arraybuffer";
+			const early: Uint8Array[] = [];
+			dc.onmessage = (m) => early.push(toBytes(m.data));
+			dc.onopen = () => {
+				dc.onopen = null;
+				ready(channelTransport(peer, dc, early), "The channel is open.");
+			};
+		},
+		(relay) => relay.control,
+	);
 }
 
 /**
- * Opens the native two-channel (`pine-control` + `pine-bulk`) WebRTC peer to a paired computer `id`.
- * Throws `PeerClosed` when the meeting service cannot reach the computer or the native channels are
- * rejected before opening.
+ * Opens the native two-channel (`pine-control` + `pine-bulk`) connection to a paired computer `id`,
+ * trying direct WebRTC first and automatically falling back to an end-to-end encrypted WebSocket
+ * relay if direct P2P fails or stalls.
  */
 export function offerNative(id: string, options: PeerOptions): OpenNativeStream {
-	return openPeer<NativeTransport>(id, options, (peer, ready, fail) => {
-		const controlDc = peer.createDataChannel(CONTROL_LABEL, { ordered: true });
-		const bulkDc = peer.createDataChannel(BULK_LABEL, { ordered: true });
-		controlDc.binaryType = "arraybuffer";
-		bulkDc.binaryType = "arraybuffer";
-		const earlyControl: Uint8Array[] = [];
-		const earlyBulk: Uint8Array[] = [];
-		controlDc.onmessage = (m) => earlyControl.push(toBytes(m.data));
-		bulkDc.onmessage = (m) => earlyBulk.push(toBytes(m.data));
-		let controlOpen = false;
-		let bulkOpen = false;
-		const maybeOpen = () => {
-			if (!controlOpen || !bulkOpen) return;
-			controlDc.onopen = bulkDc.onopen = null;
-			controlDc.onclose = bulkDc.onclose = null;
-			controlDc.onerror = bulkDc.onerror = null;
-			ready(nativeChannelTransport(peer, controlDc, bulkDc, earlyControl, earlyBulk), "Native channels open.");
-		};
-		const onRejected = () => fail(new PeerClosed("no-path"));
-		controlDc.onopen = () => {
-			controlOpen = true;
-			maybeOpen();
-		};
-		bulkDc.onopen = () => {
-			bulkOpen = true;
-			maybeOpen();
-		};
-		controlDc.onclose = bulkDc.onclose = controlDc.onerror = bulkDc.onerror = onRejected;
-	});
+	return openPeer<NativeTransport>(
+		id,
+		options,
+		(peer, ready, fail) => {
+			const controlDc = peer.createDataChannel(CONTROL_LABEL, { ordered: true });
+			const bulkDc = peer.createDataChannel(BULK_LABEL, { ordered: true });
+			controlDc.binaryType = "arraybuffer";
+			bulkDc.binaryType = "arraybuffer";
+			const earlyControl: Uint8Array[] = [];
+			const earlyBulk: Uint8Array[] = [];
+			controlDc.onmessage = (m) => earlyControl.push(toBytes(m.data));
+			bulkDc.onmessage = (m) => earlyBulk.push(toBytes(m.data));
+			let controlOpen = false;
+			let bulkOpen = false;
+			const maybeOpen = () => {
+				if (!controlOpen || !bulkOpen) return;
+				controlDc.onopen = bulkDc.onopen = null;
+				controlDc.onclose = bulkDc.onclose = null;
+				controlDc.onerror = bulkDc.onerror = null;
+				ready(nativeChannelTransport(peer, controlDc, bulkDc, earlyControl, earlyBulk), "Native channels open.");
+			};
+			const onRejected = () => fail(new PeerClosed("no-path"));
+			controlDc.onopen = () => {
+				controlOpen = true;
+				maybeOpen();
+			};
+			bulkDc.onopen = () => {
+				bulkOpen = true;
+				maybeOpen();
+			};
+			controlDc.onclose = bulkDc.onclose = controlDc.onerror = bulkDc.onerror = onRejected;
+		},
+		(relay) => relay,
+	);
 }

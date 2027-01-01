@@ -30,6 +30,8 @@ export interface BrowserState {
 	error?: string;
 	/** The addresses the agent opened in this conversation, newest first: what a browser with no page open offers again. The daemon's own note, not the door's. */
 	visited?: string[];
+	/** False when the agent has no enabled built-in browser tool configured (omitted when available). */
+	available?: boolean;
 }
 
 const CLOSED: BrowserState = { open: false, tabs: [], current: 0, window: false, scale: 1 };
@@ -187,12 +189,6 @@ export class BrowserViews {
 	/** Tell a conversation's browser that the owner's own window shows it (or no longer does). */
 	async embed(perm: string, on: boolean): Promise<void> {
 		const res = await this.ask(perm, "POST", "/embed", { on }, 5000);
-		await res?.body?.cancel().catch(() => {});
-	}
-
-	/** Tell a conversation's browser that the agent finished its reply: close agent-opened Chrome tabs and detach. */
-	async release(perm: string): Promise<void> {
-		const res = await this.ask(perm, "POST", "/release", {}, 15_000);
 		await res?.body?.cancel().catch(() => {});
 	}
 }

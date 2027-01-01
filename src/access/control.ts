@@ -11,23 +11,19 @@ import {
 	type AccessDevice,
 	type AccessPrefs,
 	type AccessProblem,
-	type AccessRelay,
 	type AccessState,
-	CREDENTIAL_LENGTH,
 	type PairingRequest,
 	readAccessPrefs,
-	relayAddress,
-	relayUser,
 	serviceAddress,
 } from "./prefs.ts";
 import { type AccessHost, type AccessHostOptions, type Cipher, fileVault, type HostStatus, startAccessHost } from "./host.ts";
 import type { NativeBackend } from "./native.ts";
 import { createPairing, type Pairing, PAIRING_ID } from "./pairing.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { type PeerPath, type RelayServer, type RelayTry, tryRelay } from "./peer.ts";
+import type { PeerPath } from "./peer.ts";
 import { AccessStore, type Device } from "./store.ts";
 
-export { type AccessChange, type AccessDevice, type AccessPrefs, type AccessProblem, type AccessRelay, type AccessState, readAccessPrefs, relayAddress, serviceAddress };
+export { type AccessChange, type AccessDevice, type AccessPrefs, type AccessProblem, type AccessState, readAccessPrefs, serviceAddress };
 
 const computerWord = (platform: string): "Mac" | "computer" => (platform === "darwin" ? "Mac" : "computer");
 export const OFFICIAL_SERVICE = "https://pine-main.drcmda.workers.dev";
@@ -80,8 +76,6 @@ export interface AccessControlOptions {
 	computerName?: () => string;
 	/** Starts the access host (`startAccessHost`; a test's stand-in). */
 	start?: (options: AccessHostOptions) => Promise<Host>;
-	/** Tries a relay when it is saved (`tryRelay`). */
-	tryRelay?: (relay: RelayServer) => Promise<RelayTry>;
 	/** Announces this computer on the local network, or with none stops (the app's Bonjour). Called when what is announced changes. */
 	announce?: (what: Announcement | undefined) => void;
 	/** How often the nonce changes (`NONCE_MS`; a test's own). */
@@ -133,26 +127,9 @@ export interface AccessControl {
 
 // The page shows these as they are: they name this computer as the page does ("this Mac" on macOS).
 const COMPUTER = computerWord(process.platform);
-const NO_KEYCHAIN = `Browser access cannot be turned on. It keeps this ${COMPUTER}'s key encrypted with the keychain, and the keychain cannot be used here.`;
-const NO_ADDRESS = "Browser access needs the address of the service that a browser opens. Enter the address of your own deployment of pine's web client.";
-const REPLACED = `Another copy of Pine with this ${COMPUTER}'s key is now waiting at the service, so this one stopped. Turn browser access off and on again to wait here instead.`;
-
-/** What a try of the relay found, said under its field. Nothing here repeats the user name or the password. */
-const TRIED: Record<RelayTry | "trying", NonNullable<AccessRelay["check"]>> = {
-	trying: { result: "trying", message: "Trying the relay..." },
-	usable: { result: "usable", message: `This relay works. It gave this ${COMPUTER} an address.` },
-	refused: { result: "failed", why: "refused", message: "Could not use this relay because it refused the user name or password. The relay is saved. Check both and save again." },
-	silent: { result: "failed", why: "silent", message: "Could not use this relay because it did not answer. The relay is saved and will be used once it answers. Check the address and that the server is running." },
-	unknown: { result: "failed", why: "unknown", message: "Could not use this relay because no server was found under that name. The relay is saved. Check the address." },
-	unavailable: { result: "failed", why: "unavailable", message: "Could not try this relay because browser access cannot connect on this system." },
-};
-
-/** The relay of the preferences as the host is handed it, without its password. */
-const relayOf = (prefs: AccessPrefs): Omit<RelayServer, "password"> | undefined => {
-	if (!prefs.relay) return undefined;
-	const { hostname, port } = relayAddress(prefs.relay.address);
-	return { hostname, port, username: prefs.relay.username };
-};
+const NO_KEYCHAIN = `Remote access cannot be turned on. It keeps this ${COMPUTER}'s key encrypted with the keychain, and the keychain cannot be used here.`;
+const NO_ADDRESS = "Remote access needs a connection service address. Enter the address of your Pine web deployment.";
+const REPLACED = `Another copy of Pine with this ${COMPUTER}'s key is now waiting at the service, so this one stopped. Turn remote connections off and on again to wait here instead.`;
 
 export function createAccessControl(options: AccessControlOptions): AccessControl {
 	const official = options.official ?? OFFICIAL_SERVICE;
@@ -168,9 +145,6 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 	let testPairingObj: Pairing | undefined;
 	let asking: { request: PairingRequest; resolve: (yes: boolean) => void; atTest: boolean } | undefined;
 	let failure: AccessProblem | undefined;
-	/** What the last try of the relay found, and how many were started (the last one's result is the one shown). */
-	let check: AccessRelay["check"];
-	let tries = 0;
 	let expiry: ReturnType<typeof setTimeout> | undefined;
 	/** The end of a suspension of visibility, when the announcement comes back. */
 	let pauseEnd: ReturnType<typeof setTimeout> | undefined;
@@ -251,15 +225,12 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 	async function state(): Promise<AccessState> {
 		const prefs = options.prefs.read();
 		let devices: Device[] = [];
-		let password = false;
 		try {
 			const store = host ? host.store : await kept();
 			devices = store?.devices() ?? [];
-			password = Boolean(store?.relayPassword());
 		} catch {
 			// a file that cannot be read shows no devices; starting the host says why
 		}
-		const relay: AccessRelay | undefined = prefs.relay && { address: prefs.relay.address, username: prefs.relay.username, password, ...(check ? { check: { ...check } } : {}) };
 		const live = new Map<string, PeerPath | undefined>();
 		for (const c of host?.connected() ?? []) live.set(c.id, c.path);
 		for (const c of testHost?.connected() ?? []) live.set(c.id, c.path);
@@ -281,43 +252,9 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 			...(opened ? { pairing: { link: opened.link, expires: opened.expires.toISOString() } } : {}),
 			...(asking ? { request: { ...asking.request } } : {}),
 			...(problem ? { problem } : {}),
-			...(relay ? { relay } : {}),
 			...(prefs.testServices ? { testServices: true } : {}),
 			...(atTest && testAt ? { testService: testAt } : {}),
 		};
-	}
-
-	/**
-	 * Keeps the relay's password in the sealed file, or forgets it: while no host runs, so that the
-	 * host's own copy of the file is not written over. A file is made for it if there is none.
-	 */
-	async function keepPassword(password: string | undefined): Promise<void> {
-		const cipher = getCipher();
-		if (!plain && !cipher) throw new Error(NO_KEYCHAIN);
-		const store = password ? await AccessStore.open(fileVault(file, cipher)) : await kept();
-		await store?.setRelayPassword(password);
-	}
-
-	/** Tries the relay of the preferences, and says the result in the state. A newer save makes an older try's result moot. */
-	async function tryKept(prefs: AccessPrefs): Promise<void> {
-		const mine = ++tries;
-		const server = relayOf(prefs);
-		if (!server) {
-			check = undefined;
-			return emit();
-		}
-		check = TRIED.trying;
-		emit();
-		let found: RelayTry;
-		try {
-			const password = (host?.store ?? (await kept()))?.relayPassword() ?? "";
-			found = await (options.tryRelay ?? tryRelay)({ ...server, password });
-		} catch {
-			found = "unavailable";
-		}
-		if (mine !== tries) return;
-		check = TRIED[found] ?? TRIED.unavailable;
-		emit();
 	}
 
 	/** The owner is asked about a device: the question stands until answered or withdrawn. */
@@ -347,7 +284,6 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 			host = await startHost({
 				service: serviceOf(prefs),
 				vault: fileVault(file, getCipher()),
-				relay: relayOf(prefs),
 				daemon: options.daemon,
 				...(options.backend ? { backend: options.backend } : {}),
 				pairing: ({ store, service, cut }) =>
@@ -388,14 +324,13 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 	}
 
 	/** Starts a secondary host at a preview test service, sharing `host.store`. */
-	async function upTest(address: string, prefs: AccessPrefs): Promise<void> {
+	async function upTest(address: string): Promise<void> {
 		if (!host) return;
 		let created: Host;
 		try {
 			created = await startHost({
 				service: address,
 				store: host.store,
-				relay: relayOf(prefs),
 				daemon: options.daemon,
 				...(options.backend ? { backend: options.backend } : {}),
 				pairing: ({ store, service, cut }) =>
@@ -497,7 +432,6 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 	return {
 		state,
 		async set(change) {
-			let updatedPrefs!: AccessPrefs;
 			await serial(async () => {
 				const prefs = { ...options.prefs.read() };
 				if (change.service !== undefined) prefs.service = String(change.service).trim() ? serviceAddress(String(change.service)) : undefined;
@@ -515,26 +449,6 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 					if (problem) throw new Error(problem.message);
 				}
 				const moved = serviceOf(prefs) !== serviceOf(options.prefs.read());
-				// The relay: checked before anything is written. An empty address removes it, and its password with it.
-				let password: { keep: true } | { set: string | undefined } = { keep: true };
-				if (change.relay !== undefined) {
-					const address = String(change.relay.address ?? "").trim();
-					if (address) {
-						prefs.relay = { address: relayAddress(address).address, username: relayUser(change.relay.username) };
-						const given = typeof change.relay.password === "string" ? change.relay.password.slice(0, CREDENTIAL_LENGTH) : "";
-						const before = relayOf(options.prefs.read());
-						const now = relayOf(prefs)!;
-						const same = before !== undefined && before.hostname === now.hostname && before.port === now.port && before.username === now.username;
-						// A kept password is the one relay's it was given for: another server, port or user
-						// name saved without one is saved without a password, never with the old one.
-						if (given) password = { set: given };
-						else if (!same) password = { set: undefined };
-					} else {
-						delete prefs.relay;
-						password = { set: undefined };
-					}
-					if (!plain && !getCipher()) throw new Error(NO_KEYCHAIN);
-				}
 				// Set every time it is asked: the owner may have taken the item out in the system's settings.
 				if (typeof change.openAtLogin === "boolean") {
 					options.loginItem(change.openAtLogin);
@@ -542,22 +456,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 				}
 				// Off, another service or no more test services: any secondary test host is stopped.
 				const leaveTest = !prefs.enabled || moved || !prefs.testServices;
-				const keepTest = !leaveTest && testActive ? testAt : undefined;
-				// A new relay means a new host, with the new servers; the devices stay as they are.
-				if (change.relay !== undefined) {
-					if (testHost) await downTest();
-					if (host) await down();
-					try {
-						if ("set" in password) await keepPassword(password.set);
-					} catch (e) {
-						// Nothing was changed: the host comes back as it was.
-						await up(options.prefs.read());
-						if (keepTest && host) await upTest(keepTest, options.prefs.read()).then(() => { testActive = true; }, () => {});
-						throw new Error(`Could not save the relay's password, so nothing was changed: ${e instanceof Error && e.message === NO_KEYCHAIN ? NO_KEYCHAIN : "the password file could not be written. Try again."}`);
-					}
-				}
 				options.prefs.write(prefs);
-				updatedPrefs = prefs;
 				// Turned on by the owner: a suspension after refusals ends now.
 				if (change.visible === true) {
 					pairing?.resume();
@@ -566,12 +465,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 				if (leaveTest && testHost) await downTest();
 				if (host && (!prefs.enabled || moved)) await down();
 				await up(prefs);
-				if (change.relay !== undefined && keepTest && host) {
-					await upTest(keepTest, prefs).then(() => { testActive = true; }, () => {});
-				}
 			});
-			// Not waited for: a relay that is down for a moment is kept all the same, and the try says so.
-			if (change.relay !== undefined) void tryKept(updatedPrefs);
 			emit();
 			return state();
 		},
@@ -595,7 +489,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 				clearTimeout(testReturn);
 				testReturn = undefined;
 				if (testHost && testAt !== address) await downTest();
-				if (!testHost) await upTest(address, prefs);
+				if (!testHost) await upTest(address);
 				if (!testHost || !testPairingObj) return undefined;
 				testPairingOpen = true;
 				try {

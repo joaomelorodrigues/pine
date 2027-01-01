@@ -12,6 +12,7 @@ import {
 	buildRoomAgents,
 	extractMentionedHandles,
 	formatHotRoomInstruction,
+	liveShareAppUrl,
 	matchMentionedRoomAgents,
 	matchRoomAgent,
 	parseAddressedMention,
@@ -239,7 +240,7 @@ function fixture() {
 }
 
 describe("conversation sharing security invariants (Tier 1)", () => {
-	it("never stores raw invite secret on disk, enforces single-use and 24 h TTL", async () => {
+	it("never stores raw invite secret on disk, supports reusable links with per-guest revocation, invite revocation, and 24 h TTL", async () => {
 		const f = fixture();
 		try {
 			const created = f.shares.createInvite("dev", "share-ok", { service: "https://pine.example", peerId: f.hostId.peerId });
@@ -253,32 +254,49 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			const disk = fs.readFileSync(path.join(f.dir, "shares", "shares.json"), "utf8");
 			assert.equal(disk.includes(secret), false);
 
-			// First redemption succeeds
+			// First redemption succeeds and keeps the reusable invite active
 			const { clientChannel } = await f.connectGuest({ secret, expectedHostPeerId: f.hostId.peerId });
 			const snap = await clientChannel.call<GuestSnapshot>("share.snapshot");
 			assert.equal(snap.session, "share-ok");
 			assert.equal(snap.title, "Shared thread");
 			const originalGrantId = snap.shareId;
 			clientChannel.close();
+			assert.equal(f.shares.list({ agent: "dev", session: "share-ok" })[0]?.invites[0]?.uses, 1);
 
-			// Replay of the same secret by a DIFFERENT Ed25519 identity must fail with denied / share_invalid
+			// A SECOND distinct Ed25519 identity (e.g. Pine app after a browser click, or another guest)
+			// can join using the same active reusable link and receives its own scoped grant
 			const otherGuest = generatePeerIdentity();
-			await assert.rejects(
-				() => f.connectGuest({ secret, identity: otherGuest, expectedHostPeerId: f.hostId.peerId }),
-				(err: unknown) => err instanceof PeerError && err.code === "denied" && err.message === "share_invalid",
-			);
+			const second = await f.connectGuest({ secret, identity: otherGuest, expectedHostPeerId: f.hostId.peerId });
+			const secondSnap = await second.clientChannel.call<GuestSnapshot>("share.snapshot");
+			assert.notEqual(secondSnap.shareId, originalGrantId);
+			assert.equal(f.shares.list({ agent: "dev", session: "share-ok" })[0]?.grants.length, 2);
+			assert.equal(f.shares.list({ agent: "dev", session: "share-ok" })[0]?.invites[0]?.uses, 2);
+			second.clientChannel.close();
 
 			// Re-entry with the SAME Ed25519 identity while the grant is still active reconnects to the SAME grant (no duplicate grant)
 			const reentry = await f.connectGuest({ secret, expectedHostPeerId: f.hostId.peerId });
 			const reentrySnap = await reentry.clientChannel.call<GuestSnapshot>("share.snapshot");
 			assert.equal(reentrySnap.shareId, originalGrantId);
-			assert.equal(f.shares.list({ agent: "dev", session: "share-ok" })[0]?.grants.length, 1);
+			assert.equal(f.shares.list({ agent: "dev", session: "share-ok" })[0]?.grants.length, 2);
 			reentry.clientChannel.close();
 
-			// Once the host revokes the grant, even the SAME Ed25519 identity cannot reuse the link
+			// Once the host revokes Guest 1's grant, Guest 1 cannot silently rejoin via the same invite link
 			f.shares.revokeGrant(originalGrantId);
 			await assert.rejects(
 				() => f.connectGuest({ secret, expectedHostPeerId: f.hostId.peerId }),
+				(err: unknown) => err instanceof PeerError && err.code === "denied" && err.message === "share_invalid",
+			);
+
+			// Meanwhile a new third guest can still join while the invite itself is active
+			const thirdGuest = generatePeerIdentity();
+			const third = await f.connectGuest({ secret, identity: thirdGuest, expectedHostPeerId: f.hostId.peerId });
+			third.clientChannel.close();
+
+			// Once the host revokes the invite, no new guest can join via that link
+			assert.equal(f.shares.revokeInvite(created.id), true);
+			const fourthGuest = generatePeerIdentity();
+			await assert.rejects(
+				() => f.connectGuest({ secret, identity: fourthGuest, expectedHostPeerId: f.hostId.peerId }),
 				(err: unknown) => err instanceof PeerError && err.code === "denied" && err.message === "share_invalid",
 			);
 
@@ -719,6 +737,11 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			peerId: validPeerId,
 			secret: validSecret,
 		});
+
+		for (const origin of ["https://pine-main.drcmda.workers.dev", "https://pine.example:8443", "http://127.0.0.1:8787"]) {
+			const built = liveShareAppUrl(`${origin}/some/path`, validPeerId, validSecret);
+			assert.deepEqual(parseLiveShareLink(built), { service: origin, peerId: validPeerId, secret: validSecret });
+		}
 
 		assert.equal(parseLiveShareLink("https://pine.example/#pair=123.456"), null);
 		assert.equal(parseLiveShareLink("just some normal text"), null);

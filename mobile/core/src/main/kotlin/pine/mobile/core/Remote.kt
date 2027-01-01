@@ -30,7 +30,7 @@ import kotlin.concurrent.thread
 private val CHANNEL_CLOSER = Executors.newCachedThreadPool { r -> Thread(r, "pine-channel-close").apply { isDaemon = true } }
 
 /** Fast first-attempt ICE/signaling budget before retrying with the full `openMs`. */
-private const val FAST_OPEN_MS = 8_000L
+private const val FAST_OPEN_MS = 10_000L
 /** Fast first-attempt native Ed25519 handshake budget (normal handshakes complete in <300ms). */
 private const val FAST_HANDSHAKE_MS = 5_000L
 /** Retry native Ed25519 handshake budget (never reuse the 60s SSH `answerMs`). */

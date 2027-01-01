@@ -612,6 +612,9 @@ test("resolve-da applies 3D engine + N:M look onto brief.json and wires REEL_LOO
 
 		const envText = formatDaEnv(bundle);
 		assert.match(envText, /export PINE_DA='swiss-flat'/);
+		assert.match(envText, /export PINE_DA_POLARITY='dark'/);
+		assert.match(envText, /export PINE_DA_STORYBOARD_CSS='.*storyboard\/storyboard\.css'/);
+		assert.match(envText, /export PINE_DA_STORYBOARD_MARK='.*logos\/pine-mark-dark\.svg'/);
 		assert.match(envText, /export PINE_DA_LOOK='basalt'/);
 		assert.match(envText, /export PINE_DA_LOOK_JSON='/);
 		assert.match(envText, /export PINE_DA_LOOKS='slate,paper,basalt,alabaster'/);

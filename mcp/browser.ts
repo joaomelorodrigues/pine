@@ -45,7 +45,7 @@ import path from "node:path";
 import { onLines, options } from "./lib.ts";
 import { BROWSER_INPUT, browserPlan, browserShortcut, type BrowserPlan } from "./browser-input.ts";
 import { chromeDownloadDirs, matchDownloadedFile, matchesDownloadName } from "./chrome.ts";
-import { hostMatches, hostPort, isLocalName, isMetadataHost, isPrivateAddress, localTarget, normalizeHost } from "../src/net.ts";
+import { hostMatches, hostPort, isLocalName, isLoopbackHost, isMetadataHost, isPrivateAddress, isUnspecifiedAddress, localTarget, normalizeHost } from "../src/net.ts";
 
 interface BrowserOptions {
 	headed?: boolean;
@@ -63,6 +63,11 @@ interface BrowserOptions {
 	 * the owner allowed for this conversation. Agents cannot write there.
 	 */
 	localFile?: string;
+	/**
+	 * Set by pine, not by the owner: pine's own HTTP control port, which the guard refuses
+	 * on local and private-resolving targets.
+	 */
+	controlPort?: number | null;
 	/**
 	 * Set by pine, not by the owner: this is one of the owner's own conversations, so the agent may
 	 * put the browser on the owner's screen (browser_show, browser_hide).
@@ -98,6 +103,16 @@ interface BrowserOptions {
 	 * moved out of the temporary scratch directory so the agent can read them.
 	 */
 	downloadDir?: string | null;
+	/**
+	 * Set by pine, not by the owner: run in pre-prompt standby mode for a draft conversation,
+	 * accepting a single authenticated loopback handoff when the conversation's session starts.
+	 */
+	standby?: boolean;
+	/**
+	 * Set by pine, not by the owner: path to an existing standby browser's view door file to
+	 * attach to instead of launching a fresh browser (falls back to normal startup if unavailable).
+	 */
+	attachFile?: string | null;
 	browser?: string;
 	executablePath?: string;
 	caps?: string;
@@ -135,8 +150,16 @@ export const CHROME_TOOLS = [
 	{
 		name: "browser_to_chrome",
 		description:
-			"Switch to Pine in Chrome: opens a \"pine\" tab group inside your owner's real browser (Chrome, Brave or Edge) where all their logins, cookies, and auth are already present. When Pine in Chrome is connected and not already active (shown in <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals/dashboards, anything needing login or auth) — or when your owner says \"my browser\", \"Chrome\" or \"Brave\" or speaks of a tab of theirs. You work only in the tabs of that group; your owner drags a tab into the group to hand it to you. It stays this way for this conversation.",
-		inputSchema: { type: "object", properties: {} },
+			"Switch to Pine in Chrome: opens a \"pine\" tab group inside your owner's real browser (Chrome, Brave or Edge) where all their logins, cookies, and auth are already present. When Pine in Chrome is connected and not already active (shown in <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals/dashboards, anything needing login or auth) — or when your owner says \"my browser\", \"Chrome\" or \"Brave\" or speaks of a tab of theirs. You work only in the tabs of that group; your owner drags a tab into the group to hand it to you. It stays this way for this conversation. Pass newWindow: true only when your owner explicitly asks for a new/separate browser window (opens a fresh foreground window for the tab group instead of using their active window).",
+		inputSchema: {
+			type: "object",
+			properties: {
+				newWindow: {
+					type: "boolean",
+					description: "Set true only when your owner explicitly asks to open in a new or separate browser window (brought to the front). Leave out for the normal tab group in their active window.",
+				},
+			},
+		},
 	},
 	{
 		name: "browser_to_pine",
@@ -169,10 +192,16 @@ export function toolAllowed(name: string, o: Pick<BrowserOptions, "tools" | "blo
 	return tools === "all" ? true : (tools === "core" ? CORE_TOOLS : tools).includes(name);
 }
 
-type GuardOptions = Pick<BrowserOptions, "allowHosts" | "denyHosts" | "allowPrivate" | "localFile">;
+export type LookupFn = (host: string) => Promise<Array<{ address: string; family?: number }>>;
+
+type GuardOptions = Pick<BrowserOptions, "allowHosts" | "denyHosts" | "allowPrivate" | "localFile" | "controlPort"> & {
+	lookup?: LookupFn;
+};
 
 /** What the agent is told when a local address is refused in a conversation where the owner can be asked. */
 export const ASK_HINT = "A local address needs your owner's yes. Open it with browser_navigate (for example http://localhost:3000) and your owner is asked";
+/** What the agent is told when a private-resolving hostname is refused in an owner conversation. */
+export const PRIVATE_DNS_HINT = 'To allow a private-network hostname, add a "browser:local" permission rule for its host:port or open it directly in the browser bar';
 
 /** The local addresses the owner allowed for this conversation. Read each time: a yes applies at once. */
 function allowedLocal(o: GuardOptions): string[] {
@@ -186,23 +215,71 @@ function allowedLocal(o: GuardOptions): string[] {
 }
 
 /**
- * Resolve a host and return what the browser may connect to, or throw. For a public name that is
- * the address it resolved to; for a local address the owner allowed (host and port), the host as given.
+ * Resolve a host and return every vetted IP address the browser may connect to, or throw.
+ * DNS is ALWAYS resolved for hostnames (even owner-approved local/private names) so every
+ * resolved IP is checked against cloud metadata, pine's control port, and loopback (unless
+ * the hostname itself is loopback), and the proxy connects using only the pinned IP(s).
  */
-export async function vet(host: string, o: GuardOptions, port?: number): Promise<string> {
+async function vetAll(host: string, o: GuardOptions, port?: number): Promise<Array<{ address: string; family: number }>> {
 	const name = normalizeHost(host);
 	if (hostMatches(o.denyHosts, name)) throw new Error(`${name} is on the deny list`);
 	if (o.allowHosts?.length && !hostMatches(o.allowHosts, name)) throw new Error(`${name} is not on the allow list`);
-	if (!o.allowPrivate && (isLocalName(name) || isMetadataHost(name) || (net.isIP(name) && isPrivateAddress(name)))) {
-		// Only a host that is local by its own name can be allowed: a name that has to be looked up
-		// could point somewhere else tomorrow.
-		if (port !== undefined && allowedLocal(o).includes(hostPort(name, port))) return name;
-		throw new Error(`${name} is a ${net.isIP(name) ? "private address" : "local name"}`);
+	if (isMetadataHost(name)) throw new Error(`${name} is a cloud metadata / link-local private address`);
+
+	const allowed = port !== undefined && allowedLocal(o).some((entry) => entry.toLowerCase() === hostPort(name, port));
+	const isIp = net.isIP(name);
+	const localByName = isLocalName(name) || (isIp !== 0 && isPrivateAddress(name));
+	const controlPort = typeof o.controlPort === "number" && o.controlPort > 0 ? o.controlPort : undefined;
+
+	if (controlPort !== undefined && port === controlPort && localByName) {
+		throw new Error(`${hostPort(name, port)} is pine's own control port`);
 	}
-	const addrs = net.isIP(name) ? [{ address: name }] : await dns.promises.lookup(name, { all: true });
+	if (!o.allowPrivate && localByName && !allowed) {
+		throw new Error(`${name} is a ${isIp ? "private address" : "local name"}`);
+	}
+
+	const rawAddrs = isIp
+		? [{ address: name, family: isIp }]
+		: await (o.lookup ? o.lookup(name) : dns.promises.lookup(name, { all: true }));
+	const addrs = rawAddrs.map((a) => {
+		const address = normalizeHost(a.address);
+		const family = a.family ?? net.isIP(address);
+		if (!family) throw new Error(`${name} resolved to an invalid address (${a.address})`);
+		return { address, family };
+	});
 	if (!addrs.length) throw new Error(`${name} does not resolve`);
-	if (!o.allowPrivate && addrs.some((a) => isPrivateAddress(a.address))) throw new Error(`${name} resolves to a private address`);
-	return addrs[0].address;
+
+	const nameIsLoopback = isLoopbackHost(name);
+	for (const a of addrs) {
+		if (isMetadataHost(a.address)) {
+			throw new Error(`${name} resolves to a cloud metadata / link-local private address`);
+		}
+		if (controlPort !== undefined && port === controlPort && (isLocalName(name) || isPrivateAddress(a.address))) {
+			throw new Error(`${hostPort(name, port)} is pine's own control port`);
+		}
+		if (!nameIsLoopback && (isLoopbackHost(a.address) || isUnspecifiedAddress(a.address))) {
+			throw new Error(`${name} resolves to a loopback address`);
+		}
+	}
+	if (!o.allowPrivate && !allowed && addrs.some((a) => isPrivateAddress(a.address))) {
+		throw new Error(`${name} resolves to a private address`);
+	}
+	return addrs;
+}
+
+/** Resolve a host and return the vetted/pinned IP address the browser may connect to, or throw. */
+export async function vet(host: string, o: GuardOptions, port?: number): Promise<string> {
+	return (await vetAll(host, o, port))[0].address;
+}
+
+/** Return only the already-vetted addresses so Node never performs a second DNS lookup on connect. */
+function pinnedLookup(addrs: Array<{ address: string; family: number }>): net.LookupFunction {
+	return (_hostname, opts, cb) => {
+		const list = opts.family ? addrs.filter((a) => a.family === opts.family) : addrs;
+		const chosen = list.length ? list : addrs;
+		if (opts.all) return cb(null, chosen);
+		cb(null, chosen[0].address, chosen[0].family);
+	};
 }
 
 /**
@@ -240,7 +317,14 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 	const deny = (what: string, why: unknown) => {
 		const reason = why instanceof Error ? why.message : String(why);
 		// Where the owner can be asked, say how. Elsewhere there is nothing the agent can do.
-		const line = `${what}: ${reason}${o.localFile && / is a (local name|private address)$/.test(reason) ? `. ${ASK_HINT}` : ""}`;
+		const hint = o.localFile
+			? / is a (local name|private address)$/.test(reason)
+				? `. ${ASK_HINT}`
+				: / resolves to a private address$/.test(reason)
+					? `. ${PRIVATE_DNS_HINT}`
+					: ""
+			: "";
+		const line = `${what}: ${reason}${hint}`;
 		refused.push(line);
 		if (refused.length > 200) refused.shift();
 		log(`refused ${line}`);
@@ -253,12 +337,16 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 		try {
 			url = new URL(req.url ?? "");
 			if (url.protocol !== "http:") throw new Error("only http and https are proxied");
-			const address = await vet(url.hostname, o, Number(url.port || 80));
+			const port = Number(url.port || 80);
+			const addrs = await vetAll(url.hostname, o, port);
 			if (res.destroyed) return;
 			const headers = { ...req.headers };
 			delete headers["proxy-connection"];
 			delete headers["proxy-authorization"];
-			const upstream = http.request({ host: address, port: Number(url.port || 80), method: req.method, path: url.pathname + url.search, headers: { ...headers, host: url.host } }, (up) => {
+			const target = addrs.length === 1
+				? { host: addrs[0].address, port }
+				: { host: normalizeHost(url.hostname), port, lookup: pinnedLookup(addrs), autoSelectFamily: true };
+			const upstream = http.request({ ...target, method: req.method, path: url.pathname + url.search, headers: { ...headers, host: url.host } }, (up) => {
 				if (!res.headersSent) res.writeHead(up.statusCode ?? 502, up.headers);
 				up.on("error", () => res.destroy());
 				up.pipe(res);
@@ -285,9 +373,10 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 		const m = (req.url ?? "").match(/^(.+):(\d+)$/);
 		try {
 			if (!m) throw new Error("bad CONNECT target");
-			const address = await vet(m[1], o, Number(m[2]));
+			const port = Number(m[2]);
+			const addrs = await vetAll(m[1], o, port);
 			if (client.destroyed) return;
-			const upstream = net.connect(Number(m[2]), address, () => {
+			const onConnect = () => {
 				if (client.destroyed) {
 					upstream.destroy();
 					return;
@@ -296,7 +385,10 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 				if (head.length) upstream.write(head);
 				upstream.pipe(client);
 				client.pipe(upstream);
-			});
+			};
+			const upstream = addrs.length === 1
+				? net.connect(port, addrs[0].address, onConnect)
+				: net.connect({ host: normalizeHost(m[1]), port, lookup: pinnedLookup(addrs), autoSelectFamily: true }, onConnect);
 			upstream.on("error", () => upstream.destroy());
 			upstream.on("close", () => client.destroy());
 			client.on("close", () => upstream.destroy());
@@ -559,8 +651,6 @@ export interface BrowserView {
 	inspect?(x: unknown, y: unknown): Promise<BrowserInspectResult | undefined>;
 	/** The owner's own window shows this browser from now on (or no longer). */
 	embed(on: boolean): void;
-	/** The agent finished its reply: close agent-opened tabs in Pine in Chrome and detach, leaving owner tabs untouched. */
-	release?(): Promise<void>;
 }
 
 /** A page's own words (a title, an address) for a line in the owner's window: one line, and not endless. */
@@ -743,8 +833,12 @@ const OWNER_INSPECT = `async (page) => {
  * pine's home where no agent reads, and whoever does not say the word gets nothing. The browser
  * itself cannot come here either: its guard refuses the loopback.
  */
-export async function startViewDoor(view: BrowserView, file: string): Promise<{ port: number; token: string; close(): void }> {
-	const token = crypto.randomBytes(32).toString("hex");
+export async function startViewDoor(
+	view: BrowserView,
+	file: string,
+	extra?: { token?: string; mcpPort?: number },
+): Promise<{ port: number; token: string; close(): void }> {
+	const token = extra?.token && /^[0-9a-f]{64}$/.test(extra.token) ? extra.token : crypto.randomBytes(32).toString("hex");
 	const allowed = (said: string | undefined) => {
 		const [a, b] = [Buffer.from(said ?? ""), Buffer.from(`Bearer ${token}`)];
 		return a.length === b.length && crypto.timingSafeEqual(a, b);
@@ -787,7 +881,6 @@ export async function startViewDoor(view: BrowserView, file: string): Promise<{ 
 				return json({ element: (await view.inspect?.(b.x, b.y)) ?? null });
 			}
 			if (at === "POST /embed") return view.embed((await body(req)).on === true), json({ ok: true });
-			if (at === "POST /release") return await view.release?.(), json({ ok: true });
 			json({ error: "not found" }, 404);
 		} catch (e) {
 			json({ error: e instanceof Error ? e.message : String(e) }, 400);
@@ -798,7 +891,7 @@ export async function startViewDoor(view: BrowserView, file: string): Promise<{ 
 	try {
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		// Whole or not at all: the daemon may be reading at this moment.
-		fs.writeFileSync(tmp, JSON.stringify({ port, token, pid: process.pid }), { mode: 0o600 });
+		fs.writeFileSync(tmp, JSON.stringify({ port, token, pid: process.pid, ...(extra?.mcpPort ? { mcpPort: extra.mcpPort } : {}) }), { mode: 0o600 });
 		fs.renameSync(tmp, file);
 	} catch (e) {
 		server.close();
@@ -818,6 +911,182 @@ export async function startViewDoor(view: BrowserView, file: string): Promise<{ 
 			} catch {}
 		},
 	};
+}
+
+/**
+ * Single-use loopback handoff door for a pre-prompt draft browser. Accepts one client that
+ * authenticates with `token` on line 1 (JSON `{"auth":"<hex>"}`), then bridges newline-delimited
+ * MCP JSON-RPC traffic to the already-running browser relay. Rejects HTTP/unauthenticated traffic.
+ */
+export async function startMcpDoor(
+	token: string,
+	onLine: (line: string) => void,
+	onAttach: (send: (msg: unknown) => void) => void,
+	onDetach: () => void,
+): Promise<{ port: number; close(): void }> {
+	let adopted = false;
+	let attached: net.Socket | undefined;
+	const expected = Buffer.from(token);
+	const server = net.createServer((socket) => {
+		if (adopted) {
+			socket.destroy();
+			return;
+		}
+		socket.setEncoding("utf8");
+		let authed = false;
+		let buf = "";
+		const authTimer = setTimeout(() => {
+			if (!authed) socket.destroy();
+		}, 5000);
+		authTimer.unref?.();
+		const done = () => {
+			clearTimeout(authTimer);
+			if (attached === socket) {
+				attached = undefined;
+				onDetach();
+			}
+		};
+		socket.on("error", () => {});
+		socket.on("close", done);
+		socket.on("data", (chunk: string) => {
+			buf += chunk;
+			while (true) {
+				const nl = buf.indexOf("\n");
+				if (nl < 0) {
+					if (!authed && buf.length > 256) socket.destroy();
+					return;
+				}
+				const line = buf.slice(0, nl).replace(/\r$/, "");
+				buf = buf.slice(nl + 1);
+				if (!authed) {
+					if (adopted || line.length > 256) {
+						socket.destroy();
+						return;
+					}
+					let parsed: { auth?: unknown };
+					try {
+						parsed = JSON.parse(line);
+					} catch {
+						socket.destroy();
+						return;
+					}
+					const said = typeof parsed?.auth === "string" ? Buffer.from(parsed.auth) : undefined;
+					if (!said || said.length !== expected.length || !crypto.timingSafeEqual(said, expected)) {
+						socket.destroy();
+						return;
+					}
+					authed = true;
+					adopted = true;
+					attached = socket;
+					clearTimeout(authTimer);
+					// Single-use handoff: stop accepting any further connections once adopted.
+					server.close();
+					socket.write('{"ok":true}\n');
+					onAttach((msg) => {
+						if (!socket.destroyed && socket.writable) socket.write(`${JSON.stringify(msg)}\n`);
+					});
+					continue;
+				}
+				onLine(line);
+			}
+		});
+	});
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", () => {
+			server.off("error", reject);
+			resolve();
+		});
+	});
+	const port = (server.address() as net.AddressInfo).port;
+	return {
+		port,
+		close: () => {
+			if (attached) {
+				const s = attached;
+				attached = undefined;
+				s.destroy();
+			}
+			server.close();
+		},
+	};
+}
+
+/**
+ * Connect to a standby draft browser's `startMcpDoor` and bridge stdio <-> socket.
+ * Returns `false` without consuming `process.stdin` if the door is missing or unreachable
+ * so the caller can fall back cleanly to launching a fresh browser.
+ */
+async function tryAttach(attachFile: string): Promise<boolean> {
+	let mcpPort: number;
+	let token: string;
+	try {
+		const said = JSON.parse(fs.readFileSync(attachFile, "utf8"));
+		if (!Number.isInteger(said?.mcpPort) || said.mcpPort < 1 || said.mcpPort > 65535 || typeof said?.token !== "string" || !/^[0-9a-f]{64}$/.test(said.token)) {
+			return false;
+		}
+		mcpPort = said.mcpPort;
+		token = said.token;
+	} catch {
+		return false;
+	}
+	return new Promise<boolean>((resolve) => {
+		let settled = false;
+		let buf = Buffer.alloc(0);
+		const socket = net.createConnection({ host: "127.0.0.1", port: mcpPort });
+		const timer = setTimeout(() => fail(), 3000);
+		timer.unref?.();
+		const fail = () => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			socket.destroy();
+			resolve(false);
+		};
+		const onHandshakeData = (chunk: Buffer) => {
+			buf = Buffer.concat([buf, chunk]);
+			const nl = buf.indexOf(0x0a);
+			if (nl < 0) {
+				if (buf.length > 256) fail();
+				return;
+			}
+			const first = buf.subarray(0, nl).toString("utf8").trim();
+			const rest = buf.subarray(nl + 1);
+			let ack: { ok?: unknown };
+			try {
+				ack = JSON.parse(first);
+			} catch {
+				return fail();
+			}
+			if (ack?.ok !== true) return fail();
+			settled = true;
+			clearTimeout(timer);
+			socket.off("data", onHandshakeData);
+			socket.off("error", fail);
+			socket.off("close", fail);
+			const end = () => {
+				socket.destroy();
+				process.exit(0);
+			};
+			socket.on("error", end);
+			socket.on("close", end);
+			process.stdout.on("error", end);
+			process.on("SIGTERM", end);
+			process.on("SIGINT", end);
+			if (rest.length > 0) process.stdout.write(rest);
+			socket.pipe(process.stdout);
+			process.stdin.pipe(socket);
+			process.stdin.on("end", () => socket.end());
+			process.stdin.on("close", () => socket.end());
+			resolve(true);
+		};
+		socket.on("error", fail);
+		socket.on("close", fail);
+		socket.on("data", onHandshakeData);
+		socket.once("connect", () => {
+			socket.write(`${JSON.stringify({ auth: token })}\n`);
+		});
+	});
 }
 
 export interface BrowserServer {
@@ -847,6 +1116,8 @@ export interface BrowserServer {
 	bye?(host: string): Promise<void>;
 	/** Tabs currently attached in the owner's own browser for this room (read-only, never creates a tab). */
 	chromeTabs?(host: string): Promise<Array<{ title: string; url: string }> | undefined>;
+	/** Tells the owner's own browser host whether the next created tab should open in a new foreground window. */
+	chromeNewWindow?(host: string, on: boolean): Promise<void>;
 	/** Optional cache file and key for Playwright's `tools/list` so idle sessions never spawn `@playwright/mcp` until a browser tool is called. */
 	toolsCache?: ToolsCache;
 }
@@ -937,8 +1208,6 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	let embedded = false;
 	/** The owner's hand was in the browser since the agent last looked. */
 	let shared = false;
-	/** Whether the agent has called any browser tool (other than browser_to_chrome itself) in the current Chrome session. */
-	let chromeUsed = false;
 	/** Whether the standalone headed window currently has the steering glow painted on it. */
 	let glowShown = false;
 	/** Whether the glow was masked for the in-flight screenshot and must be restored afterwards. */
@@ -961,6 +1230,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	let closing = false;
 	let recentExits: number[] = [];
 	let child: ChildProcess | undefined;
+	let childInitialized = false;
 	let starting: { promise: Promise<ChildProcess>; token: { cancelled: boolean } } | undefined;
 
 	const failOwn = (forChild: ChildProcess, message = "the browser ended") => {
@@ -979,14 +1249,16 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		lastTabs = undefined;
 		seen = undefined;
 		shared = false;
-		chromeUsed = false;
 		glowShown = false;
 		maskedGlow = false;
 		navigating = undefined;
 	};
 	const retireChild = (target = child): void => {
 		if (!target) return;
-		if (child === target) child = undefined;
+		if (child === target) {
+			child = undefined;
+			childInitialized = false;
+		}
 		retired.add(target);
 		failOwn(target);
 		try {
@@ -994,7 +1266,25 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			target.kill();
 		} catch {}
 	};
-	const filterTools = (raw: any[]) => [...raw.filter((t) => t.name !== BROWSER_INPUT.name), BROWSER_INPUT, ...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o));
+	const withNewWindow = (t: any) => {
+		if (t?.name !== "browser_tabs" || !(o.window === true && typeof o.chromeFile === "string")) return t;
+		const schema = t.inputSchema && typeof t.inputSchema === "object" ? t.inputSchema : { type: "object", properties: {} };
+		const props = schema.properties && typeof schema.properties === "object" ? schema.properties : {};
+		return {
+			...t,
+			inputSchema: {
+				...schema,
+				properties: {
+					...props,
+					newWindow: {
+						type: "boolean",
+						description: 'Pine in Chrome only, used with action "new": set true only when your owner explicitly asks to open the tab in a new or separate browser window (brought to the front).',
+					},
+				},
+			},
+		};
+	};
+	const filterTools = (raw: any[]) => [...raw.filter((t) => t.name !== BROWSER_INPUT.name).map(withNewWindow), BROWSER_INPUT, ...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o));
 	// Never forward a caller's code or filename to Playwright's script runner. Only the
 	// checked plan crosses the private IPC channel, once, for the current guarded call.
 	let playing: { call: any; id: number; plan?: BrowserPlan } | undefined;
@@ -1020,8 +1310,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		c.once("close", () => {
 			failOwn(c);
 			if (retired.delete(c)) return;
-			if (child === c) { child = undefined; playing = undefined; }
-			if (closing || !hello) return io.ended();
+			if (child === c) { child = undefined; childInitialized = false; playing = undefined; }
+			if (closing || (!hello && !o.standby)) return io.ended();
 			const now = Date.now();
 			recentExits = recentExits.filter((t) => now - t < 10_000);
 			recentExits.push(now);
@@ -1053,12 +1343,15 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		}
 		const c = start();
 		child = c;
+		childInitialized = false;
 		try {
-			if (hello) {
-				const init = await ask("initialize", hello.params, 15_000);
+			const initParams = hello?.params ?? (o.standby ? { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "pine", version: "1.0.0" } } : undefined);
+			if (initParams) {
+				const init = await ask("initialize", initParams, 15_000);
 				if (init?.error) throw new Error(String(init.error.message ?? "initialize failed"));
 				if (closing || token?.cancelled || child !== c) throw new Error("the browser ended");
 				write({ jsonrpc: "2.0", method: "notifications/initialized" });
+				childInitialized = true;
 			}
 			return c;
 		} catch (e) {
@@ -1097,6 +1390,10 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	};
 
 	const forward = (msg: any) => {
+		if (msg.params?.name === "browser_tabs" && msg.params.arguments && "newWindow" in msg.params.arguments) {
+			const { newWindow: _drop, ...rest } = msg.params.arguments;
+			msg = { jsonrpc: msg.jsonrpc, id: msg.id, method: msg.method, params: { ...msg.params, arguments: rest } };
+		}
 		if (msg.params?.name === "browser_press_key" && typeof msg.params.arguments?.key === "string") {
 			msg.params.arguments.key = browserShortcut(msg.params.arguments.key);
 		}
@@ -1146,21 +1443,32 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		const startedChild = child;
 		try {
 			const toolName = String(msg.params?.name ?? "");
+			const wantsNewWindow = toolName === "browser_tabs" && msg.params?.arguments?.action === "new" && msg.params?.arguments?.newWindow === true;
+			const armAndForward = async (payload: any) => {
+				if (wantsNewWindow && inChrome && hosted) {
+					const targetHost = hosted;
+					await io.chromeNewWindow?.(targetHost, true).catch(() => {});
+					if (inFlight !== msg || child !== startedChild) {
+						void io.chromeNewWindow?.(targetHost, false).catch(() => {});
+						return;
+					}
+					msg.armedNewWindow = targetHost;
+				}
+				forward(payload);
+			};
 			// If the owner already closed the Chrome tab group, clear local state before calling
 			// browser_tabs(list) — Playwright's ensureTab() would otherwise recreate an about:blank tab group.
 			const liveChrome = await chromeLive();
 			if (inFlight !== msg || child !== startedChild) return;
 			if (liveChrome !== undefined && liveChrome.length === 0) {
 				resetState();
-				if (toolName === "browser_close" || (toolName === "browser_tabs" && msg.params?.arguments?.action === "close")) {
+				if (toolName === "browser_close" || (toolName === "browser_tabs" && (msg.params?.arguments?.action === "close" || msg.params?.arguments?.action === "list"))) {
 					if (!waiting.length) retireChild();
-					if (hosted) void io.bye?.(hosted).catch(() => {});
+					if (hosted && msg.params?.arguments?.action !== "list") void io.bye?.(hosted).catch(() => {});
 					return answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: toolName === "browser_close" ? "No open page." : "No open tabs." }] } }, msg);
 				}
-				if (inChrome) chromeUsed = true;
-				return void forward(msg);
+				return void (await armAndForward(msg));
 			}
-			if (inChrome) chromeUsed = true;
 			// Never block browser_close on owner-tab changes.
 			if (toolName === "browser_close") return void forward(msg);
 			const now = seen ? await tabsNow(10_000) : undefined;
@@ -1175,7 +1483,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					}
 				}
 				if (inFlight !== msg || child !== startedChild) return;
-				forward(payload);
+				await armAndForward(payload);
 			};
 			if (!now || front === undefined) return void (await dispatch(msg));
 			if (front !== now.current) await call("browser_tabs", { action: "select", index: front }, 10_000);
@@ -1242,7 +1550,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	const unsaid = (): string[] => {
 		const fresh: string[] = [];
 		for (const line of io.refused) {
-			const what = line.match(/^(.*?): \S+ is a (?:local name|private address)/)?.[1];
+			const what = line.match(/^(.*?): \S+ (?:is a (?:local name|private address)|resolves to a private address)/)?.[1];
 			if (!what) continue;
 			let address = what;
 			try {
@@ -1274,6 +1582,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		});
 	const answered = (msg: unknown, expected?: any) => {
 		if (expected !== undefined && inFlight !== expected) return;
+		if (inFlight?.armedNewWindow) void io.chromeNewWindow?.(inFlight.armedNewWindow, false).catch(() => {});
 		io.send(msg);
 		inFlight = undefined;
 		next();
@@ -1415,15 +1724,26 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		}
 		if (current?.notice && Array.isArray(msg.result?.content)) msg.result.content.unshift({ type: "text", text: current.notice });
 		if (!current) return io.send(msg);
-		// What the tabs are after the agent's own call is what it has seen. (A closed browser is not asked: asking would open it again.)
-		// Without a window the agent has now seen what the owner's hand left: nothing is compared again until it moves.
-		if ((!headed && !hosted) || closed) {
-			seen = undefined;
-			shared = false;
-			if (closed && !waiting.length) retireChild();
-			return answered(msg, current);
-		}
 		const after = async () => {
+			// Playwright blocks the next call until the chooser is handled. When the agent cannot
+			// use the upload tool, cancel it here, with no paths, before releasing the queue.
+			if (!closed && !toolAllowed("browser_file_upload", o)) {
+				const chooser = /^### Modal state\r?\n- \[File chooser\]: can be handled by browser_file_upload\r?$/m;
+				const part = msg.result?.content?.find((p: any) => p.type === "text" && chooser.test(p.text));
+				if (part) {
+					const cancelled = await ask("tools/call", { name: "browser_file_upload", arguments: {} }, 5000);
+					if (!cancelled.error && !cancelled.result?.isError) {
+						part.text = part.text.replace(chooser, "pine: file uploads are unavailable here. The file chooser was cancelled. No file was selected.");
+					}
+				}
+			}
+			// A closed browser is not asked: asking would open it again.
+			if ((!headed && !hosted) || closed) {
+				seen = undefined;
+				shared = false;
+				if (closed && !waiting.length) retireChild();
+				return;
+			}
 			// If the last Chrome tab was just closed (by browser_tabs close or by the owner),
 			// do not call tabsNow() — Playwright's ensureTab() would immediately recreate the tab group.
 			if (inChrome) {
@@ -1498,14 +1818,6 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	let stating: Promise<ViewState> | undefined;
 	const view: BrowserView = {
 		embed: (on) => void (embedded = on),
-		release: () =>
-			between(async () => {
-				if (!inChrome || !hosted || (page === undefined && !chromeUsed)) return;
-				const left = hosted;
-				resetState();
-				retireChild();
-				await io.bye?.(left).catch(() => {});
-			}),
 		state: () => {
 			if (inChrome) {
 				if (page === undefined || !child) return Promise.resolve(pack(undefined));
@@ -1679,12 +1991,13 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	 * browsers, where the one that is left still answers (an app that quit does not); the owner's own browser
 	 * keeps its logins to itself and takes none: nothing is carried into it or out of it.
 	 */
-	const moveNow = async (host: string | undefined, toChrome: boolean) => {
-		if (host === hosted && inChrome === (toChrome && host !== undefined) && child) return;
+	const moveNow = async (host: string | undefined, toChrome: boolean, newWindow = false): Promise<boolean> => {
+		if (host === hosted && inChrome === (toChrome && host !== undefined) && child) return false;
 		const at = page;
 		const carry = !inChrome && !(toChrome && host !== undefined);
 		const left = inChrome ? hosted : undefined;
 		const state = path.join(io.scratch, `state-${process.pid}-${Date.now()}.json`);
+		let openedNew = false;
 		try {
 			const kept = carry && at !== undefined && !failure(await ask("tools/call", { name: "browser_storage_state", arguments: { filename: state } }, 5000));
 			// The replacement starts with no page. Its navigation reply arrives before its tab list.
@@ -1700,7 +2013,15 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					? at
 					: undefined;
 			// In the owner's browser the page gets a tab of its own: the tabs that are in the group are theirs.
-			if (safeAt !== undefined && inChrome) await ask("tools/call", { name: "browser_tabs", arguments: { action: "new" } }, 20_000);
+			if (safeAt !== undefined && inChrome) {
+				if (newWindow && host) await io.chromeNewWindow?.(host, true).catch(() => {});
+				try {
+					await ask("tools/call", { name: "browser_tabs", arguments: { action: "new" } }, 20_000);
+					openedNew = true;
+				} finally {
+					if (newWindow && host) await io.chromeNewWindow?.(host, false).catch(() => {});
+				}
+			}
 			if (safeAt !== undefined && !failure(await ask("tools/call", { name: "browser_navigate", arguments: { url: safeAt } }, 60_000))) {
 				// A host's browser is the owner's too: populate lastTabs/seen before flipping `open` to true.
 				seen = host ? await tabsNow() : undefined;
@@ -1710,6 +2031,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			restoring = false;
 			fs.rmSync(state, { force: true });
 		}
+		return openedNew;
 	};
 	/** Between two calls, like anything this server does itself. */
 	const move = (host: string | undefined, toChrome: boolean) => between(() => moveNow(host, toChrome));
@@ -1737,19 +2059,30 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				}
 				return say(`The browser is pine's own again. The tabs you opened in your owner's browser are closed; theirs stay open, and you no longer see them.${page === undefined ? "" : ` You are on ${page} again, without your owner's logins.`}`);
 			}
+			const newWindow = msg.params?.arguments?.newWindow === true;
 			const at = await io.chrome?.();
 			if (!at) return say(NO_CHROME, true);
 			wantChrome = true;
-			if (!inChrome || hosted !== at) await moveNow(at, true);
-			else await ensureChild(false);
-			// Without a page there is no tab, and without a tab no group for the owner to drag one into.
-			if (page === undefined && !(await tabsNow().catch(() => undefined))?.tabs.length) await call("browser_navigate", { url: "about:blank" });
+			let openedNew = false;
+			try {
+				if (!inChrome || hosted !== at) openedNew = await moveNow(at, true, newWindow);
+				else await ensureChild(false);
+				if (newWindow && !openedNew) {
+					await io.chromeNewWindow?.(at, true).catch(() => {});
+					await call("browser_tabs", { action: "new" }, 20_000);
+				} else if (page === undefined && !(await tabsNow().catch(() => undefined))?.tabs.length) {
+					// Without a page there is no tab, and without a tab no group for the owner to drag one into.
+					await call("browser_navigate", { url: "about:blank" });
+				}
+			} finally {
+				if (newWindow) await io.chromeNewWindow?.(at, false).catch(() => {});
+			}
 			const tabs = await tabsNow();
 			if (tabs?.tabs.length) await call("browser_tabs", { action: "select", index: tabs.current });
 			seen = tabs;
 			const others = (tabs?.tabs ?? []).filter((t) => t.url && t.url !== "about:blank" && t.url !== page);
 			say(
-				`Your browser is now a tab group named pine in your owner's own browser, with their logins. Tell them it is there. You work only in the tabs of that group: the ones you open, and the ones your owner drags into it to hand them to you. Your owner uses these tabs too, so look at a page (browser_snapshot) before you act on it. In these tabs you have a pointer of your own, which your owner sees on the page with the label pine: when they speak of the mouse or the cursor on a page, they mean that one. browser_hover moves it over an element and browser_click clicks one; browser_mouse_move_xy moves it to a free position. Never move your owner's real mouse or press their keys for something on a page. browser_to_pine moves back to pine's own browser.${page === undefined ? "" : `\nYou are on: ${page}`}${others.length ? `\nTabs your owner put into the group:\n${others.map((t) => `- ${shown(t.title, 120) || "a page"} (${shown(t.url, 300)})`).join("\n")}\nbrowser_tabs lists and selects them.` : ""}`,
+				`Your browser is now a tab group named pine in your owner's own browser${newWindow ? " (opened in a new foreground window)" : ""}, with their logins. Tell them it is there. You work only in the tabs of that group: the ones you open, and the ones your owner drags into it to hand them to you. Your owner uses these tabs too, so look at a page (browser_snapshot) before you act on it. In these tabs you have a pointer of your own, which your owner sees on the page with the label pine: when they speak of the mouse or the cursor on a page, they mean that one. browser_hover moves it over an element and browser_click clicks one; browser_mouse_move_xy moves it to a free position. Never move your owner's real mouse or press their keys for something on a page. browser_to_pine moves back to pine's own browser.${page === undefined ? "" : `\nYou are on: ${page}`}${others.length ? `\nTabs your owner put into the group:\n${others.map((t) => `- ${shown(t.title, 120) || "a page"} (${shown(t.url, 300)})`).join("\n")}\nbrowser_tabs lists and selects them.` : ""}`,
 			);
 		} catch (e) {
 			say(`The browser could not be moved: ${e instanceof Error ? e.message : String(e)}`, true);
@@ -1803,7 +2136,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			if (!msg || closing) return;
 			if (msg.method === "initialize") {
 				hello = msg;
-				if (!child && !starting) {
+				if ((!child && !starting) || childInitialized || o.standby) {
 					const reqVer = typeof msg.params?.protocolVersion === "string" ? msg.params.protocolVersion : undefined;
 					return io.send({
 						jsonrpc: "2.0",
@@ -1812,8 +2145,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					});
 				}
 			}
-			if (msg.method === "notifications/initialized" && !child && !starting) return;
-			if (msg.method === "ping" && !child && !starting) return io.send({ jsonrpc: "2.0", id: msg.id, result: {} });
+			if (msg.method === "notifications/initialized" && ((!child && !starting) || childInitialized || o.standby)) return;
+			if (msg.method === "ping" && ((!child && !starting) || childInitialized || o.standby)) return io.send({ jsonrpc: "2.0", id: msg.id, result: {} });
 			if (msg.method === "tools/list") {
 				if (!child || starting) {
 					const cached = readToolsCache(io.toolsCache);
@@ -1857,6 +2190,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					}
 					const cancelled = inFlight;
 					const stuckChild = child;
+					if (cancelled.armedNewWindow) void io.chromeNewWindow?.(cancelled.armedNewWindow, false).catch(() => {});
 					if (cancelled.params?.name === BROWSER_INPUT.name) cancelInput(cancelled);
 					else if (stuckChild) write(msg);
 					// If Playwright ignores cancellation and stays wedged, retire the child so subsequent calls are not starved.
@@ -2024,6 +2358,9 @@ async function startChromeDownloadHook(cdpDownloads: string): Promise<{ url: str
 
 if (import.meta.main) {
 	const o = options<BrowserOptions>();
+	if (typeof o.attachFile === "string" && o.attachFile && (await tryAttach(o.attachFile))) {
+		// Attached to an existing standby draft browser; stdio is bridged until either side closes.
+	} else {
 	const cli = path.join(path.dirname(createRequire(import.meta.url).resolve("@playwright/mcp")), "cli.js");
 	const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "pine-browser-"));
 	// Playwright's CDP mode sets downloadsPath = <output-dir>/traces and sends noDefaults: true
@@ -2067,7 +2404,12 @@ if (import.meta.main) {
 		...(o.viewport ? ["--viewport-size", o.viewport] : []),
 	];
 	let door: { close(): void } | undefined;
+	let mcpDoor: { port: number; close(): void } | undefined;
+	let adopted = false;
+	const standby = o.standby === true && Boolean(o.viewFile && o.window);
+	let sendOut: (msg: unknown) => void = standby ? () => {} : (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
 	const stop = () => {
+		mcpDoor?.close();
 		door?.close();
 		dlHook?.close();
 		server.child()?.kill();
@@ -2088,7 +2430,7 @@ if (import.meta.main) {
 	const initialHost = initialChrome ?? (hostFn ? await hostFn() : undefined);
 	const server = relay(o, {
 		launch: (headed, host) => spawn(process.execPath, args(headed, host), { cwd: scratch, stdio: ["pipe", "pipe", "inherit", "ipc"] }),
-		send: (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`),
+		send: (msg) => sendOut(msg),
 		scratch,
 		refused: proxy.refused,
 		ended: () => stop(),
@@ -2120,10 +2462,44 @@ if (import.meta.main) {
 					return Array.isArray(data?.tabs) ? data.tabs.map((t) => ({ title: String(t.title ?? ""), url: String(t.url ?? "") })) : undefined;
 				}
 			: undefined,
+		chromeNewWindow: o.room
+			? async (host, on) => {
+					const res = await fetch(`${host.replace(/^ws:/, "http:")}/${encodeURIComponent(o.room!)}/new-window`, {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({ on }),
+						redirect: "error",
+						signal: AbortSignal.timeout(5_000),
+					});
+					await res.body?.cancel().catch(() => {});
+				}
+			: undefined,
 	});
-	process.stdout.on("error", stop);
+	if (!standby) process.stdout.on("error", stop);
 	process.on("SIGTERM", stop);
 	process.on("SIGINT", stop);
-	if (o.viewFile && o.window) door = await startViewDoor(server.view, o.viewFile).catch(() => undefined);
-	onLines(process.stdin, (line) => server.line(line), () => server.close());
+	if (standby) {
+		const token = crypto.randomBytes(32).toString("hex");
+		mcpDoor = await startMcpDoor(
+			token,
+			(line) => server.line(line),
+			(send) => {
+				adopted = true;
+				sendOut = send;
+			},
+			() => server.close(),
+		);
+		door = await startViewDoor(server.view, o.viewFile!, { token, mcpPort: mcpDoor.port }).catch(() => undefined);
+		process.stdin.resume();
+		process.stdin.on("end", () => {
+			if (!adopted) server.close();
+		});
+		process.stdin.on("close", () => {
+			if (!adopted) server.close();
+		});
+	} else {
+		if (o.viewFile && o.window) door = await startViewDoor(server.view, o.viewFile).catch(() => undefined);
+		onLines(process.stdin, (line) => server.line(line), () => server.close());
+	}
+	}
 }

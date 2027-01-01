@@ -46,7 +46,7 @@ The Pine app exposes the same worktree actions ([desktop.md](desktop.md)). Only 
 |---|---|
 | Merge | Brings worktree commits into the base branch (fast-forward if possible, else a merge commit via `git merge-tree --write-tree`, which requires **git 2.38+**). Uncommitted files block the merge; pine offers to ask the agent to commit first |
 | Squash | Same as Merge, written as a single commit |
-| Update | Merges new commits from the base branch into the worktree. Aborts cleanly on conflict so nothing stays dirty; ask the agent to merge the base and resolve it |
+| Update | Merges new commits from the base branch into the worktree (fetching first when the base is a remote-tracking ref like `origin/next`). Aborts cleanly on conflict so nothing stays dirty; ask the agent to merge the base and resolve it |
 | Discard | Deletes the worktree folder and branch (`keepBranch` keeps the branch). Asks first if work is unmerged or uncommitted |
 
 On conflict nothing changes and pine lists conflicting files. If the base branch is checked out, git fast-forwards it (refusing to overwrite local edits) and waits while a conversation works there. Detached `HEAD` bases cannot merge via pine.

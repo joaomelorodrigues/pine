@@ -14,6 +14,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -90,9 +91,9 @@ class PairedWords(val label: String) {
 	/** The way to the computer could not be opened. */
 	fun peer(reason: String): String = when (reason) {
 		"absent" -> "$atStart does not answer: it is off, asleep, or Pine is closed. This phone keeps trying, and connects when $label is back."
-		"no-path" -> "$atStart is there, but no direct connection could be made from this network. Try another network (another Wi-Fi, or your phone's data); this phone keeps trying meanwhile."
-		"limits" -> "The meeting service is over its limits for now. Try again later; this phone keeps trying meanwhile."
-		else -> "Could not connect to $label. The meeting service could not be reached. Check the network, then try again."
+		"no-path" -> "Could not connect to $label from this network right now. Check your connection; this phone keeps trying meanwhile."
+		"limits" -> "The connection service is over its limits for now. Try again later; this phone keeps trying meanwhile."
+		else -> "Could not connect to $label. The connection service could not be reached. Check the network, then try again."
 	}
 
 	/** The computer presented a host key that is not its machine id. */
@@ -372,14 +373,51 @@ internal fun openNativePeer(
 	val result = CompletableFuture<NativeChannelPair>()
 	val lock = Any()
 	var pair: NativeChannelPair? = null
+	var relay: RelayPeerChannel? = null
+	var canRelay = false
+	var relaying = false
 	var answered = false
 	val pending = mutableListOf<Pair<String, String>>()
 	var overlayDeadline = 0L
 	val deferredRemote = mutableListOf<Pair<String, String>>()
 	val deferredLocal = mutableListOf<Pair<String, String>>()
 	var overlayTimer: java.util.Timer? = null
+	var fallbackTimer: java.util.Timer? = null
+
+	fun startRelay(webSocket: WebSocket) {
+		val (prevPair, created) = synchronized(lock) {
+			if (result.isDone || !canRelay || relaying) return
+			relaying = true
+			fallbackTimer?.cancel()
+			fallbackTimer = null
+			overlayTimer?.cancel()
+			overlayTimer = null
+			deferredLocal.clear()
+			deferredRemote.clear()
+			pending.clear()
+			val prev = pair
+			pair = null
+			val r = RelayPeerChannel(
+				ws = webSocket,
+				expectedMachineId = id,
+				onReady = { built ->
+					if (!result.complete(built)) built.close()
+				},
+				onFail = { err ->
+					result.completeExceptionally(if (err is PeerClosed) err else PeerClosed("no-path"))
+				},
+			)
+			relay = r
+			prev to r
+		}
+		prevPair?.close()
+		if (!webSocket.send(JSONObject().put("t", "relay").toString())) {
+			created.onSocketClosed()
+		}
+	}
+
 	fun scheduleOverlayFlush(webSocket: WebSocket) {
-		if (overlayTimer != null || result.isDone) return
+		if (overlayTimer != null || result.isDone || relaying) return
 		val wait = maxOf(0L, overlayDeadline - System.currentTimeMillis())
 		val t = java.util.Timer("pine-overlay-ice", true)
 		overlayTimer = t
@@ -388,7 +426,7 @@ internal fun openNativePeer(
 				try {
 					val (peer, locals, remotes) = synchronized(lock) {
 						overlayTimer = null
-						if (result.isDone) return
+						if (result.isDone || relaying) return
 						val l = deferredLocal.toList().also { deferredLocal.clear() }
 						val r = if (answered) deferredRemote.toList().also { deferredRemote.clear() } else {
 							pending.addAll(deferredRemote)
@@ -412,12 +450,38 @@ internal fun openNativePeer(
 	val socket = http.newWebSocket(Request.Builder().url(join).build(), object : WebSocketListener() {
 		override fun onMessage(webSocket: WebSocket, text: String) {
 			val message = runCatching { JSONObject(text) }.getOrNull() ?: return
-			val signal = { d: JSONObject -> webSocket.send(JSONObject().put("t", "signal").put("d", d).toString()) }
+			val type = message.optString("t")
+			if (type == "relay_ready") {
+				val activeRelay = synchronized(lock) { if (relaying) relay else null }
+				activeRelay?.onRelayReady()
+				return
+			}
+			val signal = { d: JSONObject ->
+				if (!synchronized(lock) { relaying }) {
+					webSocket.send(JSONObject().put("t", "signal").put("d", d).toString())
+				}
+			}
 			try {
-				if (message.optString("t") == "ready") {
+				if (type == "ready") {
+					val relayOk = message.optBoolean("relay", false)
 					val ice = runCatching { iceFuture.get(configTimeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
 					synchronized(lock) {
-						if (pair != null || result.isDone) return
+						if (pair != null || relaying || result.isDone) return
+						canRelay = relayOk
+						if (relayOk) {
+							val wait = minOf(RELAY_FALLBACK_MS, maxOf(1_000L, openMs / 2))
+							val ft = java.util.Timer("pine-relay-fallback", true)
+							fallbackTimer = ft
+							ft.schedule(object : java.util.TimerTask() {
+								override fun run() {
+									try {
+										startRelay(webSocket)
+									} finally {
+										ft.cancel()
+									}
+								}
+							}, wait)
+						}
 						overlayDeadline = System.currentTimeMillis() + OVERLAY_DELAY_MS
 						lateinit var built: NativeChannelPair
 						val events = object : NativePeerEvents {
@@ -430,7 +494,7 @@ internal fun openNativePeer(
 								val clean = deprioritizeOverlayCandidate(raw)
 								if (isOverlayHostCandidate(raw) && System.currentTimeMillis() < overlayDeadline) {
 									synchronized(lock) {
-										if (!result.isDone) {
+										if (!result.isDone && !relaying) {
 											deferredLocal.add(clean to mid)
 											scheduleOverlayFlush(webSocket)
 										}
@@ -448,7 +512,13 @@ internal fun openNativePeer(
 							override fun bulkDrained() = built.onBulkDrained()
 
 							override fun ended() {
-								if (!result.isDone) result.completeExceptionally(PeerClosed("no-path"))
+								val fallback = synchronized(lock) { !result.isDone && canRelay && !relaying }
+								if (fallback) {
+									startRelay(webSocket)
+								} else {
+									val activeRelay = synchronized(lock) { relaying }
+									if (!activeRelay && !result.isDone) result.completeExceptionally(PeerClosed("no-path"))
+								}
 								built.markEnded()
 							}
 						}
@@ -456,18 +526,24 @@ internal fun openNativePeer(
 						built = NativeChannelPair(ch)
 						pair = built
 						built.bothOpened.thenRun {
-							synchronized(lock) {
+							val won = synchronized(lock) {
+								if (relaying) return@synchronized false
+								fallbackTimer?.cancel()
+								fallbackTimer = null
 								overlayTimer?.cancel()
 								overlayTimer = null
+								true
 							}
-							if (result.complete(built)) webSocket.close(1000, "Native channels open.")
+							if (won && result.complete(built)) webSocket.close(1000, "Native channels open.")
+							else if (!won) built.close()
 						}
 					}
 					return
 				}
-				if (message.optString("t") != "signal") return
+				if (type != "signal") return
 				val d = message.optJSONObject("d") ?: return
 				synchronized(lock) {
+					if (relaying) return
 					val peer = pair ?: return
 					val sdp = d.optJSONObject("sdp")
 					val ice = d.optJSONObject("ice")
@@ -496,20 +572,43 @@ internal fun openNativePeer(
 			}
 		}
 
+		override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+			val activeRelay = synchronized(lock) { if (relaying) relay else null }
+			activeRelay?.onBinary(bytes.toByteArray())
+		}
+
 		override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-			webSocket.close(1000, null)
-			result.completeExceptionally(whyClosed(code))
+			val activeRelay = synchronized(lock) { if (relaying) relay else null }
+			if (activeRelay != null) {
+				activeRelay.onSocketClosed()
+			} else {
+				webSocket.close(1000, null)
+				result.completeExceptionally(whyClosed(code))
+			}
+		}
+
+		override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+			val activeRelay = synchronized(lock) { if (relaying) relay else null }
+			activeRelay?.onSocketClosed()
 		}
 
 		override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-			result.completeExceptionally(if (synchronized(lock) { pair == null }) PeerClosed("unreachable") else PeerClosed("no-path"))
+			val activeRelay = synchronized(lock) { if (relaying) relay else null }
+			if (activeRelay != null) {
+				activeRelay.onSocketClosed()
+			} else {
+				result.completeExceptionally(if (synchronized(lock) { pair == null && !relaying }) PeerClosed("unreachable") else PeerClosed("no-path"))
+			}
 		}
 	})
 
 	cancel?.onCancel {
 		result.completeExceptionally(PeerClosed("no-path"))
 		socket.cancel()
-		synchronized(lock) { pair?.close() }
+		synchronized(lock) {
+			pair?.close()
+			relay?.close()
+		}
 	}
 
 	try {
@@ -517,7 +616,10 @@ internal fun openNativePeer(
 	} catch (e: Exception) {
 		result.completeExceptionally(PeerClosed("no-path"))
 		socket.cancel()
-		synchronized(lock) { pair?.close() }
+		synchronized(lock) {
+			pair?.close()
+			relay?.close()
+		}
 		throw when (e) {
 			is ExecutionException -> e.cause as? Exception ?: PeerClosed("no-path")
 			is TimeoutException -> PeerClosed("no-path")
@@ -525,6 +627,8 @@ internal fun openNativePeer(
 		}
 	} finally {
 		synchronized(lock) {
+			fallbackTimer?.cancel()
+			fallbackTimer = null
 			overlayTimer?.cancel()
 			overlayTimer = null
 		}

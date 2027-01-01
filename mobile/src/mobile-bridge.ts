@@ -7,6 +7,7 @@ import { cleanShareFileName, validateSharePayload } from "../../desktop/electron
 import type { AppState, IncomingShare, NotificationTap, OutgoingShare, PageBridge, Prefs, PushStatus, SharedFile, ShareOutcome, ShareTarget, VoiceModelInfo, VoiceModelsState, VoiceModelStatus, WakeWordModelStatus, WakeWordPauseReason, WakeWordPhrase, WakeWordRuntimeState, WakeWordState, WakeWordTriggerEvent } from "../../desktop/src/bridge.ts";
 import { isPaired, MACHINE_ID, type NearbyComputer, type NearbyFound, readPairLink } from "../../desktop/src/machines.ts";
 import { cleanLook, type Look } from "../../desktop/src/theme.ts";
+import { createDemoBackend, isDemoLink, type DemoBackend } from "./demo.ts";
 import { ORIGINS, type PagePrefs, type PinePlugin, type Platform, type SpeechEvent, type VoiceEvent } from "./plugin.ts";
 
 /** The nonce of a computer's announcement: 16 random bytes, base64url. */
@@ -218,7 +219,7 @@ function cleanVoiceModelsState(raw: unknown): VoiceModelsState | undefined {
 	return { active, totalBytes, maxBytes, models };
 }
 
-const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, worktreeByDefault: true, sidebarLayout: "curved" };
+const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, worktreeByDefault: true, sidebarLayout: "curved", openLinks: "pine" };
 
 /** pmndre's page color (index.css), which the page draws with no theme: the system bars' until one is known. */
 const PMNDRE_BG = "#1b1e28";
@@ -248,6 +249,13 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 	let prefs: Prefs = { ...DEFAULTS, hosts: [] };
 	let seeded: AppState | undefined;
 	let stateCalls = 0;
+	let lastVersion = "0.0.0";
+	let demo: DemoBackend | undefined;
+	const leaveDemo = () => {
+		if (!demo) return;
+		demo.stop();
+		demo = undefined;
+	};
 
 	// The plugin saves whole records. Merge each patch only after the preceding load or write settles.
 	let pending = Promise.resolve();
@@ -280,6 +288,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 			if (!listening) {
 				listening = true;
 				void plugin.addListener(event as any, (data: unknown) => {
+					if (demo && (event === "service" || event === "connection" || event === "events")) return;
 					const value = unwrap(data);
 					if (!own?.(value)) emit(event, value);
 				}).catch(() => { listening = false; });
@@ -298,6 +307,16 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		...(d?.denied === true ? { denied: true } : {}),
 	}));
 
+	// Only remember the public id for a saved SSH destination. The native side keeps the keys.
+	const pushHostKey = (host: string) => `pine.push.machine.${host}`;
+	const sshFor = (id: string): string | undefined => {
+		try {
+			return prefs.hosts.find((host) => !isPaired(host) && localStorage.getItem(pushHostKey(host)) === id);
+		} catch {
+			return undefined;
+		}
+	};
+
 	const cleanTap = (raw: unknown): NotificationTap | undefined => {
 		if (!raw || typeof raw !== "object") return undefined;
 		const d = raw as Record<string, unknown>;
@@ -310,7 +329,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		const questionId = typeof d.questionId === "number" && Number.isFinite(d.questionId) ? d.questionId : undefined;
 		if (!machineId && !agent && !approvalId && questionId === undefined) return undefined;
 		return {
-			...(machineId ? { machineId } : {}),
+			...(machineId ? { machineId, sshHost: sshFor(machineId) } : {}),
 			...(agent ? { agent } : {}),
 			...(session ? { session } : {}),
 			...(approvalId ? { approvalId } : {}),
@@ -337,11 +356,24 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 				}).catch(() => {});
 			}).catch(() => {});
 		}
+		const before = (await plugin.state()).state;
+		if (before.status !== "ready" || !before.host) return status;
 		const info = await plugin.call({ method: "GET", url: "/ui/push/info" }).catch(() => undefined);
 		const infoData = (info?.ok && info.data && typeof info.data === "object" ? info.data : undefined) as
 			| { machineId?: string; service?: string; hostPushKey?: string }
 			| undefined;
-		if (infoData?.machineId && infoData.service && infoData.hostPushKey) {
+		// A token refresh can race a switch. Never associate the response with the new machine.
+		const after = (await plugin.state()).state;
+		if (after.status !== "ready" || after.host !== before.host) return status;
+		if (infoData?.machineId && !isPaired(before.host) && prefs.hosts.includes(before.host)) {
+			try {
+				localStorage.setItem(pushHostKey(before.host), infoData.machineId);
+			} catch {
+				// Lack of local storage must not prevent registering for notifications.
+			}
+		}
+		// An SSH-only id routes taps locally and has no relay for inline actions.
+		if (infoData?.machineId && MACHINE_ID.test(infoData.machineId) && infoData.service && infoData.hostPushKey) {
 			await plugin.pushConfigure({
 				machineId: infoData.machineId,
 				service: infoData.service,
@@ -400,9 +432,14 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 			if (seeded) {
 				const first = seeded;
 				seeded = undefined;
+				if (first.versions?.app) lastVersion = first.versions.app;
 				return first;
 			}
+			if (demo) {
+				return { state: demo.serviceState, connected: true, home: "~/.pine-demo", prefs: { ...prefs }, platform, focused: true, updates: false, versions: { app: lastVersion, electron: "none" }, local: false, canPair: true, share: { files: true } };
+			}
 			const [s, stored] = await Promise.all([plugin.state(), plugin.loadPrefs()]);
+			lastVersion = s.version || lastVersion;
 			prefs = { ...DEFAULTS, ...stored.prefs, hosts: stored.hosts, ...(stored.use ? { use: stored.use } : {}), ...(stored.names ? { names: { ...stored.names } } : {}) };
 			canNearby = s.canPairNearby === true;
 			bars(prefs.look);
@@ -418,12 +455,14 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		prefs: inOrder(async (change: Record<string, unknown>) => {
 			const flag = (key: "notify" | "updates" | "keepRunning" | "worktreeByDefault") => (typeof change[key] === "boolean" ? change[key] : (prefs[key] ?? DEFAULTS[key]));
 			const sidebarLayout = change.sidebarLayout === "curved" || change.sidebarLayout === "tree" || change.sidebarLayout === "flush" ? change.sidebarLayout : (prefs.sidebarLayout ?? DEFAULTS.sidebarLayout);
+			const openLinks = change.openLinks === "pine" || change.openLinks === "browser" ? change.openLinks : (prefs.openLinks ?? DEFAULTS.openLinks);
 			const next: PagePrefs = {
 				notify: flag("notify"),
 				updates: flag("updates"),
 				keepRunning: flag("keepRunning"),
 				worktreeByDefault: flag("worktreeByDefault"),
 				sidebarLayout,
+				openLinks,
 			};
 			const hoverPreviews = typeof change.hoverPreviews === "boolean" ? change.hoverPreviews : prefs.hoverPreviews;
 			if (typeof hoverPreviews === "boolean") next.hoverPreviews = hoverPreviews;
@@ -433,19 +472,23 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 			// The theme the page draws now, made safe as main.ts makes it; none: pmndre, nothing stored.
 			const look = "look" in change ? cleanLook(change.look) : prefs.look;
 			if (look) next.look = look;
-			await plugin.savePrefs({ prefs: next });
+			if (!demo) await plugin.savePrefs({ prefs: next });
 			prefs = { ...next, hosts: prefs.hosts, ...(prefs.use ? { use: prefs.use } : {}), ...(prefs.names ? { names: prefs.names } : {}) };
 			if ("look" in change) bars(look);
 			return { ...prefs };
 		}),
-		call: (method: "GET" | "POST", url: string, body?: unknown) => plugin.call({ method, url, body }),
-		retry: () => plugin.retry(),
+		call: (method: "GET" | "POST", url: string, body?: unknown) => (demo ? demo.call(method, url, body) : plugin.call({ method, url, body })),
+		retry: () => {
+			leaveDemo();
+			return plugin.retry();
+		},
 		// The owner's yes to the fingerprint the page drew, and to that one only: the plugin refuses
 		// any other, and a changed key is never offered (the page shows the button only when `changed` is false).
 		trustHostKey: (host: string, fingerprint: string) => plugin.trustHostKey({ host, fingerprint }),
 		use: inOrder(async (host?: string) => {
 			// The page never asks for it when `local` is false; a stray call is refused here, not sent.
 			if (!host) throw new Error("This phone has no pine of its own: choose one of your machines.");
+			leaveDemo();
 			await plugin.use({ host });
 			prefs = { ...prefs, use: host };
 		}),
@@ -463,20 +506,37 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 				const { [host]: _gone, ...names } = prefs.names;
 				prefs = { ...prefs, names };
 			}
-			if (!isPaired(host)) await plugin.forgetHostKey({ host });
+			if (!isPaired(host)) {
+				try { localStorage.removeItem(pushHostKey(host)); } catch {}
+				await plugin.forgetHostKey({ host });
+			}
 			return { ...prefs };
 		}),
 		// Only a pairing link of an https service reaches the plugin, which reads it again with the core's parser.
 		pair: async (link: string) => {
-			if (!readPairLink(link)) throw new Error("That is not a pairing link: open Pine on your computer, go to Settings > Browser access, and add this device again.");
+			if (!readPairLink(link)) throw new Error("That is not a pairing link: open Pine on your computer, choose Pine > Add a device (or Settings > Pair), and try again.");
+			leaveDemo();
 			await plugin.pair({ link });
 		},
+		...(platform === "android"
+			? {
+					tryDemo: (text: string) => {
+						if (!isDemoLink(text)) return false;
+						leaveDemo();
+						demo = createDemoBackend(emit, lastVersion);
+						emit("service", demo.serviceState);
+						emit("connection", true);
+						return true;
+					},
+				}
+			: {}),
 		stopPairing: () => plugin.cancelPairing(),
 		// The native side looks on the network from the first listener to the last one gone: the page
 		// listens only while it shows how to pair, so that iOS asks for the local network then.
 		nearby: (fn: (found: NearbyFound) => void) => canNearby ? nearbyEvents(fn) : never(),
 		pairNearby: async (id: string, service: string, nonce: string) => {
 			if (!canNearby || !validNearby({ id, service, nonce })) throw new Error("That is not a computer this phone can pair with. Look again, or pair with the code from Pine > Add a device.");
+			leaveDemo();
 			await plugin.pairNearby({ id, service, nonce });
 		},
 		onPairLink: on("link", (d) => (typeof d?.link === "string" ? d.link : ""), (link) => !link),

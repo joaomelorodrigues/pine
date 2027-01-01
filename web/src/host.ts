@@ -20,7 +20,7 @@ import {
 	type NativeConnectOptions,
 	type NativePairOptions,
 } from "./native-access.ts";
-import { cleanName, deviceName, pairedFingerprint, type PairAnswer, type PairLink } from "./pairing.ts";
+import { cleanName, type ConversationLink, deviceName, pairedFingerprint, type PairAnswer, type PairLink } from "./pairing.ts";
 import type { OpenNativeStream } from "./peer.ts";
 import { generateKey, PeerClosed, publicKeyLine, RelayClosed, SshRefused, type Channel, type Connection, type ConnectOptions, type OpenStream } from "./ssh.ts";
 import { callDaemon, downloadOf, followEvents, loopbackEnd, mediaOf, runService, ServiceTrouble, type Daemon } from "./tunnel.ts";
@@ -49,12 +49,19 @@ export type WebBridgeDeps = {
 	pairNative?(options: NativePairOptions): Promise<PairAnswer>;
 	/** The pairing link the address carried when the document loaded, already taken out of it (pairing.ts `takePairLink`). */
 	pairLink?: PairLink;
+	/** A private conversation deep link the address carried (`#conversation=<agent>/<session>`), already stripped from the URL. */
+	conversationLink?: ConversationLink;
 	/**
 	 * On an iPhone or iPad: asks the owner whether the Pine app pairs with the link instead
 	 * (app-choice.ts `chooseApp`), and resolves once this browser is to pair. Until then the link's
 	 * code is not used. None: this browser pairs at once.
 	 */
 	choose?(link: PairLink): Promise<void>;
+	/**
+	 * For `#conversation=<agent>/<session>`: hands off to the native Pine app or waits for the owner
+	 * to continue in this browser (`app-choice.ts` `chooseConversationApp`). None: opens directly in this browser.
+	 */
+	chooseConversation?(ref: ConversationLink, hasMachine: boolean): Promise<void>;
 	/** The browser's user agent, of which the paired computer is told this browser's name ("Chrome on Android"). */
 	userAgent?: string;
 	/**
@@ -141,7 +148,7 @@ function fileName(name: string): string {
 }
 
 /** The page's own preferences, as the bridge keeps them. */
-type PagePrefs = { notify: boolean; updates: boolean; keepRunning: boolean; worktreeByDefault: boolean; sidebarLayout: "curved" | "tree" | "flush"; hoverPreviews: boolean; look?: Look; storage?: PageStorage };
+type PagePrefs = { notify: boolean; updates: boolean; keepRunning: boolean; worktreeByDefault: boolean; sidebarLayout: "curved" | "tree" | "flush"; hoverPreviews: boolean; openLinks: "pine" | "browser"; look?: Look; storage?: PageStorage };
 
 /**
  * What the page keeps in its Web Storage (the side panel's widths, what is folded), which its
@@ -162,7 +169,7 @@ function cleanStorage(value: unknown): PageStorage | undefined {
 }
 type Kept = { prefs: PagePrefs; hosts: string[]; use?: string; names: Record<string, string> };
 
-const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true };
+const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true, openLinks: "pine" };
 const MAX_HOSTS = 20;
 const KEY_COMMENT = "pine-web";
 
@@ -186,14 +193,14 @@ const atStart = (label: string) => (label === YOUR_COMPUTER ? "Your computer" : 
 /** What the owner is told when the way to the paired computer `label` cannot be opened. All three may pass by themselves, so the bridge keeps trying. */
 function peerTrouble(label: string, reason: PeerClosed["reason"]): string {
 	if (reason === "absent") return `${atStart(label)} does not answer: it is off, asleep, or Pine is closed. This browser keeps trying, and connects when ${label} is back.`;
-	if (reason === "no-path") return `${atStart(label)} is there, but no direct connection could be made from this network. Try another network (another Wi-Fi, or your phone's data); this browser keeps trying meanwhile.`;
-	return "The meeting service is over its limits for now. Try again later; this browser keeps trying meanwhile.";
+	if (reason === "no-path") return `Could not connect to ${label} from this network right now. Check your connection; this browser keeps trying meanwhile.`;
+	return "The connection service is over its limits for now. Try again later; this browser keeps trying meanwhile.";
 }
 /** The same, while pairing, when no name is known yet: nothing is tried again, since the link is for one use and two minutes. */
 const PAIR_TROUBLE: Record<PeerClosed["reason"], string> = {
 	absent: "Your computer does not answer: it is off, asleep, or Pine is closed. Open Pine on your computer and add this device again.",
-	"no-path": "Your computer is there, but no direct connection could be made from this network. Try another network (another Wi-Fi, or your phone's data), then add this device again at your computer.",
-	limits: "The meeting service is over its limits for now. Try again later: add this device again at your computer.",
+	"no-path": "Could not connect to your computer right now. Check your connection, then add this device again at your computer.",
+	limits: "The connection service is over its limits for now. Try again later: add this device again at your computer.",
 };
 const notKnown = (label: string) => `This browser is no longer known to ${label}. Open Pine on ${label} and add this device again.`;
 const PAIR_EXPIRED = "This pairing link has expired or was used already. Open Pine on your computer and add this device again.";
@@ -672,11 +679,20 @@ export function webBridge(deps: WebBridgeDeps) {
 			if (started) return;
 			started = true;
 			const link = deps.pairLink;
+			const conv = deps.conversationLink;
 			if (link) {
 				const mine = round;
 				void (deps.choose ? deps.choose(link) : Promise.resolve()).then(() => {
 					if (mine === round) return pairWith(link);
 				});
+			} else if (conv) {
+				const hasMachine = Boolean(kept.use || kept.hosts.length);
+				const openInBrowser = () => {
+					emit("menu", `conversation:${encodeURIComponent(conv.agent)}/${encodeURIComponent(conv.session)}`);
+					if (kept.use) void (deps.hidden?.() ? reconnect(kept.use, 0) : connectTo(kept.use));
+				};
+				if (deps.chooseConversation) void deps.chooseConversation(conv, hasMachine).then(openInBrowser);
+				else openInBrowser();
 			} else if (kept.use) void (deps.hidden?.() ? reconnect(kept.use, 0) : connectTo(kept.use));
 		},
 		async retry() {
@@ -701,7 +717,8 @@ export function webBridge(deps: WebBridgeDeps) {
 			await load();
 			const flag = (k: "notify" | "updates" | "keepRunning" | "worktreeByDefault" | "hoverPreviews") => (typeof change[k] === "boolean" ? (change[k] as boolean) : kept.prefs[k]);
 			const sidebarLayout = change.sidebarLayout === "curved" || change.sidebarLayout === "tree" || change.sidebarLayout === "flush" ? change.sidebarLayout : kept.prefs.sidebarLayout;
-			const next: PagePrefs = { notify: flag("notify"), updates: flag("updates"), keepRunning: flag("keepRunning"), worktreeByDefault: flag("worktreeByDefault"), sidebarLayout, hoverPreviews: flag("hoverPreviews") };
+			const openLinks = change.openLinks === "pine" || change.openLinks === "browser" ? change.openLinks : kept.prefs.openLinks;
+			const next: PagePrefs = { notify: flag("notify"), updates: flag("updates"), keepRunning: flag("keepRunning"), worktreeByDefault: flag("worktreeByDefault"), sidebarLayout, hoverPreviews: flag("hoverPreviews"), openLinks };
 			const look = "look" in change ? cleanLook(change.look) : kept.prefs.look;
 			if (look) next.look = look;
 			const storage = "storage" in change ? cleanStorage(change.storage) : kept.prefs.storage;
@@ -722,7 +739,7 @@ export function webBridge(deps: WebBridgeDeps) {
 		/** A user@host machine; a paired computer is added by its pairing link only. */
 		async addHost(host: string) {
 			await load();
-			if (!canAddHost) throw new Error("This address reaches no user@host machines: pair a computer instead, from Settings > Browser access in the Pine app on it.");
+			if (!canAddHost) throw new Error("This address reaches no user@host machines: pair a computer instead, from Settings > Pair in the Pine app on it.");
 			parseHost(host);
 			if (!kept.hosts.includes(host)) {
 				if (kept.hosts.length >= MAX_HOSTS) throw new Error(`There are ${MAX_HOSTS} machines already: forget one first.`);
@@ -888,6 +905,25 @@ export function webBridge(deps: WebBridgeDeps) {
 		},
 		guestShareTyping: async () => undefined,
 		guestShareSeen: async () => undefined,
+		guestShareCanvasList: async () => ({ state: { open: false, items: [] }, cursors: [] }),
+		guestShareCanvasGet: async () => {
+			throw new Error("Canvas is only available in a shared conversation.");
+		},
+		guestShareCanvasAsset: async () => {
+			throw new Error("Canvas is only available in a shared conversation.");
+		},
+		guestShareCanvasPatch: async () => {
+			throw new Error("Canvas is only available in a shared conversation.");
+		},
+		guestShareCanvasWrite: async () => {
+			throw new Error("Canvas is only available in a shared conversation.");
+		},
+		guestShareCanvasSend: async () => {
+			throw new Error("Canvas is only available in a shared conversation.");
+		},
+		guestShareCanvasErrors: async () => undefined,
+		guestShareDesignGet: async () => ({ snapshot: null, cursors: [] }),
+		guestShareCursor: async () => undefined,
 		/**
 		 * The network is back, the window regained focus, or visibility changed:
 		 * - When hidden, record when hiding started and wake reconnect loops so they park.

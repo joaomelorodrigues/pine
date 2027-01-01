@@ -28,7 +28,7 @@ import { pipeline } from "node:stream/promises";
 import { parseArgs } from "node:util";
 import { createServer, type Plugin } from "vite";
 import { startMock } from "../../baseline/tests/mock.mjs";
-import { callDaemon, followEvents, mediaFromDaemon, pageCsp } from "../electron/daemon.ts";
+import { callDaemon, followEvents, formatMediaRejection, mediaFromDaemon, pageCsp } from "../electron/daemon.ts";
 import { handleReleaseFallback } from "../../src/releases.ts";
 import { connect, type Service } from "../electron/service.ts";
 import { ports } from "./ports.mjs";
@@ -381,7 +381,15 @@ function previewServer(service: Service, nonce: string): Plugin {
 				if (route.startsWith("/media/")) {
 					const abort = new AbortController();
 					res.once("close", () => abort.abort());
-					const media = await mediaFromDaemon(service, req.method ?? "GET", route.slice("/media".length), url.search, req.headers.range, abort.signal);
+					const media = await mediaFromDaemon(
+						service,
+						req.method ?? "GET",
+						route.slice("/media".length),
+						url.search,
+						req.headers.range,
+						abort.signal,
+						(info) => console.warn(`[preview media] ${formatMediaRejection(info)}`),
+					);
 					if (res.destroyed) return;
 					res.writeHead(media.status, Object.fromEntries(media.headers));
 					// The daemon can drop the answer halfway: that ends this one response, not the preview.

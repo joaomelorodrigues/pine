@@ -266,11 +266,16 @@ export function acpSessionDir(own: string, parts: string[], resolve = realish): 
 	return dir !== own && isInside(own, dir) && resolve(dir) === dir ? dir : undefined;
 }
 
+/** Whether an ACP RPC error says the program needs a sign-in (ACP's auth_required, -32000, or matching text). */
+function isAuthError(e: unknown): boolean {
+	const text = errText(e);
+	return (e as { code?: unknown })?.code === -32000 || /\b(auth(entication)? required|not logged in|log ?in|sign ?in)\b/i.test(text);
+}
+
 /** What a program's refusal says, and where it wants a sign-in (ACP's auth_required, -32000), the command that does it. */
 function signInHint(id: string, e: unknown): string {
 	const text = errText(e);
-	const auth = (e as { code?: unknown })?.code === -32000 || /\b(auth(entication)? required|not logged in|log ?in|sign ?in)\b/i.test(text);
-	return auth ? `${text}. Sign in to it in Settings > Models > Agent Client Protocol, or in a terminal: pine acp login ${id}` : text;
+	return isAuthError(e) ? `${text}. Sign in to it in Settings > Models > Agent Client Protocol, or in a terminal: pine acp login ${id}` : text;
 }
 
 /** The mode of a system prompt the program takes for a session, as ACP's capabilities list it. */
@@ -819,8 +824,23 @@ export class AcpHost {
 			} finally {
 				if (msg.stopReason !== "toolUse") sess.unwatch?.();
 			}
-		})().catch((e) => fail(options?.signal?.aborted ? "aborted" : "error", `${this.nameOf(id)}: ${signInHint(id, e)}`));
+		})().catch((e) => {
+			if (!options?.signal?.aborted && isAuthError(e)) this.recordSignIn(id, errText(e));
+			fail(options?.signal?.aborted ? "aborted" : "error", `${this.nameOf(id)}: ${signInHint(id, e)}`);
+		});
 		return out;
+	}
+
+	/** Keep `acp.json`'s persisted `signIn` state in step with live session outcomes without writing when unchanged. */
+	private recordSignIn(id: string, reason: string | undefined): void {
+		if (this.file.harnesses[id]?.signIn === reason) return;
+		const file = readAcp(this.cfg.home);
+		const entry = file.harnesses[id];
+		if (!entry) return;
+		if (reason) entry.signIn = reason;
+		else delete entry.signIn;
+		writeAcp(this.cfg.home, file);
+		this.file = file;
 	}
 
 	private nameOf(id: string): string {
@@ -952,6 +972,7 @@ export class AcpHost {
 	}
 
 	private newSess(harness: string, proc: Proc, created: any, pi: string, conv: Conversation): Sess {
+		this.recordSignIn(harness, undefined);
 		if (typeof created?.sessionId !== "string") throw new Error("the program opened no session");
 		const sess: Sess = { harness, proc, id: created.sessionId, pi, word: "", tools: [], toolsPrint: "", seen: 0, print: printOf([]), systemText: "", queue: [], held: new Map(), released: new Map(), late: [], pending: [], seq: 0, prompting: false, superseded: new Set(), cancelled: 0, own: new Map(), bridged: 0, options: {}, conv };
 		this.takeOptions(sess, created?.configOptions);
@@ -1196,6 +1217,7 @@ export class AcpHost {
 					const data = (e as { data?: any })?.data;
 					const limit = data?.errorKind === "rate_limit" ? (limitOf(data.rateLimit) ?? { status: "rejected", at: Date.now() }) : undefined;
 					if (limit) this.limits.set(sess.harness, { ...limit, status: "rejected" });
+					else if (!sess.prompts?.signal.aborted && isAuthError(e)) this.recordSignIn(sess.harness, errText(e));
 					this.push(sess, { t: "end", seq, reason: "error", error: limit ? limitText(this.nameOf(sess.harness), limit) : signInHint(sess.harness, e) });
 				},
 			)
@@ -1812,6 +1834,10 @@ export class AcpHost {
 		// Only a refused call that actually failed without running ran nothing; if a harness ignored the refusal and ran it, still note and taint.
 		// Native Antigravity CLI transitions a denied permission through `in_progress` -> `failed` with a "user denied permission" error without executing it.
 		if (t.refused && status === "failed" && (!t.progressedAfterRefusal || (sess.harness.startsWith("antigravity") && isPermissionDeniedUpdate(update)))) return;
+		// Native Antigravity CLI rejects nonexistent tool names (e.g. a hallucinated `mcp_pine_schedules` instead of
+		// `mcp_pine_pine_schedules`) and schema-invalid `call_mcp_tool` / non-exec calls before execution
+		// (`status: "failed"` with `"unknown tool: ..."` or `"invalid arguments:\n- ..."`): nothing ran, so it is no tool of its own.
+		if (!t.refused && status === "failed" && sess.harness.startsWith("antigravity") && isInvalidToolCallUpdate(update, t.title, t.kind, t.name)) return;
 		// One of pine's tools that never reached the bridge (the step ended at another call, the program failed it on
 		// its side) ran nothing: it is no tool of its own. Built-in exec/fetch kinds cannot bypass tainting by title
 		// (Antigravity's lazy `call_mcp_tool` to `ServerName: "pine"` reports kind "execute" and is matched structurally).
@@ -2176,6 +2202,51 @@ export function isPermissionDeniedUpdate(u: unknown): boolean {
 	collect(u.rawOutput);
 	collect(u.content);
 	return texts.some((s) => /\b(?:permission check failed|user denied permission)\b/i.test(s));
+}
+
+const ANTIGRAVITY_UNKNOWN_TOOL_RE = /^(?:Error invalid tool call:\s*)?unknown tool:?\s*"([^"\r\n]+)"(?:\s*(?:—|--|-)\s*check spelling)?$/;
+const ANTIGRAVITY_INVALID_ARGS_RE = /^(?:Error invalid tool call:\s*)?invalid arguments:(?:(?:\r?\n- [^\r\n]+)+|[^\r\n]*; pass a JSON object matching the [^\r\n]+ schema)$/;
+const ANTIGRAVITY_LAZY_TOOL_RE = /^(?:Run )?call_mcp_tool\??$|^MCP Tool(?:\s|$)/;
+
+/**
+ * Whether a failed `tool_call` / `tool_call_update` from native Antigravity CLI was rejected before
+ * execution because the model named a nonexistent tool (e.g. `mcp_pine_schedules` instead of
+ * `mcp_pine_pine_schedules`) or passed schema-invalid arguments to `call_mcp_tool` / a non-exec tool.
+ * Requires a plain-string `rawOutput` (or text-only `content` when `rawOutput` is absent) so
+ * structured command outputs or executed `execute`/`fetch` tools cannot bypass own-tool reporting.
+ */
+export function isInvalidToolCallUpdate(u: unknown, title?: unknown, kind?: unknown, callName?: unknown): boolean {
+	if (!isRecord(u)) return false;
+	if (u.rawOutput !== undefined && typeof u.rawOutput !== "string") return false;
+	let text: string | undefined;
+	if (typeof u.rawOutput === "string") {
+		text = u.rawOutput.trim();
+	} else if (Array.isArray(u.content)) {
+		const texts: string[] = [];
+		const collect = (v: unknown, depth = 0) => {
+			if (depth > 4) return;
+			if (typeof v === "string") texts.push(v);
+			else if (Array.isArray(v)) for (const item of v) collect(item, depth + 1);
+			else if (isRecord(v)) for (const k of ["text", "error", "message", "content"]) if (k in v) collect(v[k], depth + 1);
+		};
+		collect(u.content);
+		const joined = texts.map((s) => s.trim()).filter(Boolean).join("\n");
+		if (joined) text = joined;
+	}
+	if (!text) return false;
+	const k = String(kind ?? "");
+	const lazy = callName === "call_mcp_tool" || (typeof title === "string" && ANTIGRAVITY_LAZY_TOOL_RE.test(title));
+	const risky = ["execute", "fetch"].includes(k);
+	if (risky && !lazy) return false;
+	const unknown = text.match(ANTIGRAVITY_UNKNOWN_TOOL_RE);
+	if (unknown) {
+		const named = unknown[1];
+		if (risky) return named === "call_mcp_tool";
+		if (typeof callName === "string" && callName) return callName === named;
+		if (typeof title === "string" && title) return title === named || title === `Run ${named}` || title === `Run ${named}?`;
+		return false;
+	}
+	return ANTIGRAVITY_INVALID_ARGS_RE.test(text);
 }
 
 /** Whether a tool call a program announced is one of pine's, by the names programs give an MCP server's tools. */

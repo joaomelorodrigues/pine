@@ -48,7 +48,7 @@ Every event is written to one SQLite log, `data/pine.db`, retained for `cleanup.
 A task is one prompt for one agent in one conversation:
 - Within a conversation, tasks run sequentially; a message sent while the agent is busy steers the active run.
 - Across conversations, runs execute in parallel up to `limits.maxConcurrentRuns` (default `8`) and per-model caps in `limits.models`. A run waiting on `subagent` or `delegate` yields its slot.
-- Conversations survive restarts. Queued tasks resume on start; tasks that were running when pine stopped are marked failed (`interrupted by a daemon restart`) because their tool calls may already have had side effects.
+- Conversations survive restarts. Queued tasks, unread steered owner messages, active `/goal` and `/swarm` loops, and running owner turns continue automatically on startup (unless the conversation was in `plan` mode or its folder needs `bypass` mode, which resets on restart). Sub-agents and async delegations report their interruption to their caller.
 - Replies return to their originating channel. An exact reply of `NO_REPLY` sends nothing ([agents.md](agents.md)).
 
 ## Agents working together

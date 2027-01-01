@@ -36,8 +36,6 @@ interface Kept {
 	/** The host key, OpenSSH private key format. */
 	hostKey: string;
 	devices: Device[];
-	/** The password of the owner's relay server: kept here, encrypted with the host key, and never in the app's preferences. */
-	relayPassword?: string;
 }
 
 /** The SHA-256 of an SSH public key blob in base64url without padding: a machine id, or a device's id. */
@@ -178,7 +176,7 @@ export class AccessStore {
 		const text = await vault.load();
 		if (text !== undefined) {
 			const kept = JSON.parse(text) as Kept;
-			return new AccessStore(vault, { hostKey: kept.hostKey, devices: Array.isArray(kept.devices) ? kept.devices : [], ...(typeof kept.relayPassword === "string" && kept.relayPassword ? { relayPassword: kept.relayPassword } : {}) });
+			return new AccessStore(vault, { hostKey: kept.hostKey, devices: Array.isArray(kept.devices) ? kept.devices : [] });
 		}
 		const store = new AccessStore(vault, { hostKey: newEd25519Key().private, devices: [] });
 		await vault.save(JSON.stringify(store.kept));
@@ -234,17 +232,6 @@ export class AccessStore {
 			if (!kept.devices.some((d) => d.id === id)) return kept;
 			return { ...kept, devices: kept.devices.map((d) => (d.id === id ? { ...d, seen: when.toISOString() } : d)) };
 		});
-	}
-
-	/** The relay server's password, when one is kept. */
-	relayPassword(): string | undefined {
-		return this.kept.relayPassword;
-	}
-
-	/** Keeps the relay server's password, or forgets it (`undefined` or empty). */
-	async setRelayPassword(password: string | undefined): Promise<void> {
-		const relayPassword = password || undefined;
-		await this.update((kept) => (relayPassword === kept.relayPassword ? kept : { ...kept, relayPassword }));
 	}
 
 	// Both hosts share this store. Publish a change only after the vault accepted it, and base

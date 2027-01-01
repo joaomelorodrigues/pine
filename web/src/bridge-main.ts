@@ -1,12 +1,12 @@
 // The top-level document of the web client: the web bridge, and the page in an iframe sandboxed
 // with scripts only. The bridge holds the browser's key, the SSH connection and the daemon's token;
 // the page, under an opaque origin, reaches none of them and asks by message (serve.ts).
-import { chooseApp, choiceView, computerAddress, onIosDevice } from "./app-choice.ts";
+import { chooseApp, chooseConversationApp, chooseShareApp, choiceView, computerAddress, conversationChoiceView, onIosDevice, shareChoiceView } from "./app-choice.ts";
 import type { ShareSupport } from "../../desktop/electron/share.ts";
 import { isDesktopBrowser } from "../../desktop/src/machines.ts";
 import { webBridge } from "./host.ts";
 import { idbStore } from "./idb-store.ts";
-import { takePairLink, takeSharedId, takeShareLink } from "./pairing.ts";
+import { takeConversationLink, takePairLink, takeSharedId, takeShareLink } from "./pairing.ts";
 import { offerNative, peerStream } from "./peer.ts";
 import { serve } from "./serve.ts";
 import { guestShareBridge } from "./share-client.ts";
@@ -48,7 +48,9 @@ async function main() {
 	const share = takeShareLink(location, (url) => history.replaceState(history.state, "", url));
 	const sharedId = share.link || share.problem ? undefined : takeSharedId(location);
 	const { link, problem } = share.link || share.problem || sharedId ? {} : takePairLink(location, (url) => history.replaceState(history.state, "", url));
+	const conv = share.link || share.problem || sharedId || link || problem ? {} : takeConversationLink(location, (url) => history.replaceState(history.state, "", url));
 	if (problem) console.warn(problem);
+	if (conv.problem) console.warn(conv.problem);
 	const said = await unsupported(crypto.subtle);
 	if (said) {
 		const p = document.createElement("p");
@@ -77,6 +79,7 @@ async function main() {
 				shareLink: share.link,
 				shareProblem: share.problem,
 				sharedId,
+				chooseShare: share.link ? (link) => chooseShareApp(link, location.href, shareChoiceView(document), (url) => location.assign(url)) : undefined,
 				onShareId: (id) => {
 					const u = new URL(location.href);
 					u.hash = "";
@@ -97,8 +100,17 @@ async function main() {
 		// A paired computer, peer to peer: native `pine-access-v2` channels over WebRTC.
 		peerNative: (id) => offerNative(id, { service: location.href, config }),
 		pairLink: link,
+		conversationLink: conv.conversation,
 		// On an iPhone or iPad a link opens the browser, never the app: the owner chooses before the code is used.
 		choose: onIosDevice(navigator.userAgent, navigator.maxTouchPoints) ? (pairing) => chooseApp(pairing, location.href, choiceView(document), (url) => location.assign(url)) : undefined,
+		// Launches pine://conversation/... on explicit click/Enter (avoiding Chromium's user-gesture block on async redirects).
+		chooseConversation: (ref, hasMachine) =>
+			chooseConversationApp(
+				ref,
+				{ hasMachine },
+				conversationChoiceView(document, ref, hasMachine),
+				(url) => location.assign(url),
+			),
 		userAgent: navigator.userAgent,
 		config,
 		serviceHost: location.host,

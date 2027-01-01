@@ -1,4 +1,6 @@
+import { attachedFiles, attachmentName } from "../../src/attached.ts";
 import { stripReferencesNote } from "../../src/references.ts";
+import { isOwnerQuestionReply } from "./questions.ts";
 import { silent } from "../../src/silent.ts";
 import type { AskedQuestion, Conversation, GitBrief, GitPrBrief, PineEvent, Task, Todo } from "./api.ts";
 import type { ActiveSubtask, Tab } from "./model.ts";
@@ -48,6 +50,16 @@ export interface PreviewMetadata {
 	model?: string;
 	contextLabel?: string;
 	messageCount?: number;
+}
+
+/** Unsent composer draft summary shown at the bottom of a conversation hover preview. */
+export interface PreviewDraft {
+	text: string;
+	attachments?: number;
+	quotes?: number;
+	references?: number;
+	designRefs?: number;
+	stashes?: number;
 }
 
 /** Optional compact header shown when the preview is not anchored to a sidebar row or tab (inline ConversationChip). */
@@ -134,17 +146,6 @@ export function sortAttentionItems(items: readonly PreviewAttentionItem[]): Prev
 		.map((entry) => entry.item);
 }
 
-function cleanAttachmentName(rawPath: string): string {
-	const trimmed = rawPath.trim();
-	const base = trimmed.split(/[\\/]/).pop() ?? "";
-	return /(?:^|[\\/])inbox[\\/]/.test(trimmed) ? base.replace(/^[0-9a-z]{7,}-/, "") : base;
-}
-
-function extractAttachedFiles(prompt: string): string[] {
-	const m = prompt.match(/\[files attached by your owner, saved in your workspace: ([^\]]+)\]\s*$/);
-	return m ? (m[1].split(";")[0] ?? "").split(",").map(cleanAttachmentName).filter(Boolean) : [];
-}
-
 function cleanPreviewText(raw: string): string {
 	return stripReferencesNote(raw)
 		.replace(/\[(?:your owner points at|files attached by your owner,)[\s\S]*$/, "")
@@ -191,12 +192,12 @@ export function buildPreviewFromHistory(
 		if (Array.isArray(t.meta?.images)) {
 			t.meta.images.forEach((img, idx) => {
 				const rawPath = typeof img === "object" && img !== null && "path" in img && typeof (img as { path?: unknown }).path === "string" ? (img as { path: string }).path : "";
-				const label = (rawPath && cleanAttachmentName(rawPath)) || `image-${idx + 1}`;
+				const label = (rawPath && attachmentName(rawPath)) || `image-${idx + 1}`;
 				seen.add(label);
 				attachments.push({ kind: "image", label });
 			});
 		}
-		for (const file of extractAttachedFiles(String(t.prompt ?? ""))) {
+		for (const file of attachedFiles(String(t.prompt ?? ""))) {
 			if (!seen.has(file)) {
 				seen.add(file);
 				attachments.push({ kind: "file", label: file });
@@ -222,11 +223,18 @@ export function buildPreviewFromHistory(
 
 	const latest = turns.findLast((t) => t.meta?.steered === undefined);
 	const failed = latest?.status === "failed" ? { taskId: latest.id, error: latest.error?.trim() || "Turn failed" } : undefined;
+	const askedTurn = turns.findLast((t) => t.meta?.steered === undefined && Boolean(t.meta?.asked?.length));
 	let openQuestions: AskedQuestion[] | undefined;
-	if (latest?.meta?.asked?.length) {
-		const latestSteeredAt = turns.reduce((max, t) => (t.meta?.steered === latest.id && t.created > max ? t.created : max), -Infinity);
-		const unanswered = latest.meta.asked.filter((q) => Boolean(q) && (q.when ?? 0) > latestSteeredAt);
-		if (unanswered.length) openQuestions = unanswered;
+	if (askedTurn?.meta?.asked?.length) {
+		const answeredAfter = turns.some((t) => t.id > askedTurn.id && t.meta?.steered === undefined && isOwnerQuestionReply(t));
+		if (!answeredAfter) {
+			const latestSteeredAt = turns.reduce(
+				(max, t) => (t.id > askedTurn.id && t.meta?.steered !== undefined && isOwnerQuestionReply(t) && t.created > max ? t.created : max),
+				-Infinity,
+			);
+			const unanswered = askedTurn.meta.asked.filter((q) => Boolean(q) && (q.when ?? 0) > latestSteeredAt);
+			if (unanswered.length) openQuestions = unanswered;
+		}
 	}
 	const runningStep = latest?.status === "running" ? liveStepFromEvents(liveEvents) : undefined;
 

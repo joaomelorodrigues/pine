@@ -8,7 +8,7 @@ import path from "node:path";
 import type { PushService } from "../push.ts";
 import type { Bus } from "../store.ts";
 import { errText, type Logger } from "../util.ts";
-import { type AccessControl, type AccessState, createAccessControl } from "./control.ts";
+import { type AccessControl, type AccessState, createAccessControl, OFFICIAL_SERVICE } from "./control.ts";
 import { writeAtomic } from "./host.ts";
 import { inProcessDaemonBackend } from "./native.ts";
 import { createAnnouncer } from "./nearby.ts";
@@ -117,6 +117,11 @@ export class DaemonAccess {
 		this.stopped = true;
 		this.announcer.stop();
 		await this.control.stop().catch(() => {});
+	}
+
+	/** Active web service origin (owner's configured service, or `OFFICIAL_SERVICE`). */
+	service(): string {
+		return this.prefsCache.service ?? OFFICIAL_SERVICE;
 	}
 
 	state(): Promise<AccessState> {

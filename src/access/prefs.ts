@@ -2,23 +2,19 @@
 // (`src/access/*`) and the Electron thin client (`desktop/electron/main.ts`).
 // Zero native or mDNS dependencies so bundling this into Electron never pulls in `node-datachannel`
 // or `bonjour-service`.
-import net from "node:net";
 
 /** The name of the file in the data folder: one name for each form, so that one is never read as the other. */
 export const ACCESS_FILE = { plain: "access.json", sealed: "access.bin" };
 
 /**
- * The owner's choices, kept in the app's preferences. No `service`: the official one. `relay`: the
- * address and user name of the owner's relay (TURN) server; its password is never here, but in the
- * sealed file with the host key.
+ * The owner's choices, kept in the app's preferences. No `service`: the official one.
  */
 export interface AccessPrefs {
 	enabled: boolean;
-	/** Announced on the local network while browser access is on, so that a phone finds it (ADR 0005). Left out: on. */
+	/** Announced on the local network while remote access is on, so that a phone finds it (ADR 0005). Left out: on. */
 	visible?: boolean;
 	service?: string;
 	openAtLogin: boolean;
-	relay?: { address: string; username: string };
 	/**
 	 * "Test services": `pine://pair` from a preview of pine's web client (`testServiceOf`) may ask to
 	 * pair at that preview's service, once the owner confirmed it. For contributors. Left out: off.
@@ -27,10 +23,7 @@ export interface AccessPrefs {
 }
 
 /**
- * A change the page asks for. `service`: an address, or empty for the official one. `relay`: an
- * address, a user name and a password; an empty address removes the relay and its password, and an
- * empty password keeps the one that is kept for the same address and user name, and forgets it for
- * another.
+ * A change the page asks for. `service`: an address, or empty for the official one.
  */
 export interface AccessChange {
 	enabled?: boolean;
@@ -38,41 +31,12 @@ export interface AccessChange {
 	visible?: boolean;
 	service?: string;
 	openAtLogin?: boolean;
-	relay?: { address: string; username?: string; password?: string };
 	/** Turns "Test services" on or off. Off also drops a test pairing asked or under way. */
 	testServices?: boolean;
 }
 
 /** The longest address taken. */
 const ADDRESS_LENGTH = 200;
-/** The longest user name and password of a relay taken. */
-export const CREDENTIAL_LENGTH = 200;
-
-const RELAY_FORM = "Write the relay's address as turn:host:port, for example turn:relay.example.com:3478. The user name and password go in their own fields.";
-
-/**
- * A relay server's address as the owner wrote it, checked: `turn:`, a host name or an IP address
- * (IPv6 in brackets), a port (3478 when none is written), and `?transport=udp` and nothing else.
- * TURN over TCP or TLS (`turns:`, `?transport=tcp`) is refused: the library pine connects with
- * (node-datachannel on libjuice) skips such a server without a word. The address as it is kept,
- * and what the library is handed.
- */
-export function relayAddress(value: string): { address: string; hostname: string; port: number } {
-	const text = value.trim();
-	const match = text.length <= ADDRESS_LENGTH ? /^(turns?):(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?(?:\?transport=(udp|tcp))?$/.exec(text) : null;
-	if (!match) throw new Error(RELAY_FORM);
-	const [, scheme, host, portText, transport] = match;
-	const hostname = host.startsWith("[") ? host.slice(1, -1) : host;
-	if (host.startsWith("[") && !net.isIPv6(hostname)) throw new Error(RELAY_FORM);
-	if (!host.startsWith("[") && (!/[A-Za-z0-9]/.test(hostname) || hostname.startsWith(".") || hostname.startsWith("-"))) throw new Error(RELAY_FORM);
-	const port = portText ? Number(portText) : 3478;
-	if (port < 1 || port > 65535) throw new Error(RELAY_FORM);
-	if (scheme === "turns" || transport === "tcp") throw new Error(`Browser access currently supports only turn: over UDP, not TCP or TLS. Write the relay's UDP address instead, for example turn:${host}:3478, without ?transport=tcp.`);
-	return { address: `turn:${host}:${port}${transport ? `?transport=${transport}` : ""}`, hostname, port };
-}
-
-/** A relay's user name as kept: plain text, short. */
-export const relayUser = (value: unknown) => (typeof value === "string" ? value.replace(/[\p{Cc}\p{Cf}]/gu, "").trim().slice(0, CREDENTIAL_LENGTH) : "");
 
 /** A meeting service's address as the owner wrote it, checked: `http(s)`, a host, no name or password. Its origin. */
 export function serviceAddress(value: string): string {
@@ -97,14 +61,7 @@ export function readAccessPrefs(raw: unknown): AccessPrefs {
 	} catch {
 		// an address that is not one is not used
 	}
-	let relay: AccessPrefs["relay"];
-	const kept = said.relay && typeof said.relay === "object" ? (said.relay as Record<string, unknown>) : undefined;
-	try {
-		if (kept && typeof kept.address === "string") relay = { address: relayAddress(kept.address).address, username: relayUser(kept.username) };
-	} catch {
-		// nor a relay's
-	}
-	return { enabled: said.enabled === true, ...(said.visible === false ? { visible: false } : {}), service, openAtLogin: said.openAtLogin === true, ...(relay ? { relay } : {}), ...(said.testServices === true ? { testServices: true } : {}) };
+	return { enabled: said.enabled === true, ...(said.visible === false ? { visible: false } : {}), service, openAtLogin: said.openAtLogin === true, ...(said.testServices === true ? { testServices: true } : {}) };
 }
 
 /** Sanitizes an untrusted JSON body or IPC payload into an `AccessChange`. */
@@ -116,16 +73,6 @@ export function parseAccessChange(raw: unknown): AccessChange {
 	if (typeof o.service === "string") change.service = o.service.slice(0, 400);
 	if (typeof o.openAtLogin === "boolean") change.openAtLogin = o.openAtLogin;
 	if (typeof o.testServices === "boolean") change.testServices = o.testServices;
-	if (o.relay && typeof o.relay === "object") {
-		const r = o.relay as Record<string, unknown>;
-		if (typeof r.address === "string") {
-			change.relay = {
-				address: r.address.slice(0, 400),
-				...(typeof r.username === "string" ? { username: r.username.slice(0, 400) } : {}),
-				...(typeof r.password === "string" ? { password: r.password.slice(0, 400) } : {}),
-			};
-		}
-	}
 	return change;
 }
 
@@ -157,7 +104,6 @@ export function pairAddress(url: string): { service?: string } | undefined {
 }
 
 export type PeerPath = "lan" | "ipv4" | "ipv6" | "relay";
-export type RelayTry = "usable" | "refused" | "silent" | "unknown" | "unavailable";
 
 /**
  * What the owner is asked about: the device's name as plain text, the four digits its screen shows,
@@ -190,22 +136,10 @@ export interface AccessProblem {
 	message: string;
 }
 
-/**
- * The relay as the page reads it. `check`: the try made when it was saved; `trying` while it runs,
- * `usable` when the relay gave this computer an address, `failed` otherwise, with the reason in
- * `message` for the owner and in `why` for a program (`refused`, `silent`, `unknown`, `unavailable`). A relay that failed is kept all the same.
- */
-export interface AccessRelay {
-	address: string;
-	username: string;
-	password: boolean;
-	check?: { result: "trying" | "usable" | "failed"; message: string; why?: RelayTry };
-}
-
 /** What the page reads: the contract's state, and `problem` when there is one. */
 export interface AccessState {
 	enabled: boolean;
-	/** "Visible on this network": announced there while browser access is on, and codeless requests let in. */
+	/** "Visible on this network": announced there while remote access is on, and codeless requests let in. */
 	visible: boolean;
 	/** Visibility is suspended after too many refusals, until then (an ISO date). */
 	paused?: string;
@@ -222,8 +156,6 @@ export interface AccessState {
 	/** The question to the owner: the device's name and the four digits its screen shows. */
 	request?: PairingRequest;
 	problem?: AccessProblem;
-	/** The owner's relay server: its address and user name, whether a password is kept (never the password), and what its last try found. */
-	relay?: AccessRelay;
 	/** "Test services" is on. Left out: off. */
 	testServices?: boolean;
 	/**

@@ -263,15 +263,25 @@ export function bwrapArgs(jail: Jail): string[] {
 	return args;
 }
 
-/** A helper that may read everything, write only in `write`, and has no network: git for a view, a picture converter. */
-export function helperArgs(write: string[], shared = SHARED, sessions = SESSIONS): string[] {
+const isSocket = (p: string) => {
+	try {
+		return fs.statSync(p).isSocket();
+	} catch {
+		return false;
+	}
+};
+
+/** A helper that may read everything, write only in `write`, and has no network unless `network` is true. */
+export function helperArgs(write: string[], shared = SHARED, sessions = SESSIONS, network = false, sshAuthSock = network ? process.env.SSH_AUTH_SOCK : undefined): string[] {
 	const args = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"];
 	for (const p of shallowFirst(write)) args.push("--bind", p, p);
 	const covered = sessions.filter(isDir);
 	for (const p of covered) args.push("--tmpfs", p);
 	for (const p of sockets(shared, sessions)) args.push("--ro-bind", "/dev/null", p);
+	if (network && sshAuthSock && isSocket(sshAuthSock)) args.push("--ro-bind", sshAuthSock, sshAuthSock);
 	for (const p of covered) args.push("--remount-ro", p);
-	args.push("--unshare-net", ...POWERLESS, "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session", "--");
+	if (!network) args.push("--unshare-net");
+	args.push(...POWERLESS, "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session", "--");
 	return args;
 }
 

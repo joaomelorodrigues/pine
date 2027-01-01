@@ -83,6 +83,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `defaults.checker` | Model for `/swarm` answer checker (unset: agent's own) |
 | `defaults.introduce` | Boolean; agents introduce themselves on first reply |
 | `defaults.replySuggestions` | Boolean; show agent-suggested follow-up replies as Tab-acceptable ghost text in the composer (default `true`) |
+| `defaults.chatTitles` | Boolean; name unnamed owner conversations at the end of an answer with no extra turn, and refresh sparingly on topic shifts (default `true`) |
 | `defaults.browser` | `pine` (isolated built-in) or `chrome` (owner's Chrome/Brave/Edge via extension) *(warns)* ([mcp.md](mcp.md)) |
 | `defaults.search` | Default web search: `brave`, `keenable`, `duckduckgo` (unset: keyed Brave -> keyed Keenable -> DuckDuckGo) ([mcp.md](mcp.md)) |
 | `defaults.standardSkills` | Boolean; load read-only skills from `~/.agents/skills` and opened-folder `.agents/skills` / `.claude/skills` (default `false`) |
@@ -106,6 +107,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `cleanup.worktreeDays` | Days before abandoned git worktrees are folded (`0` = manual only) |
 | `cleanup.eventDays` | Days of event log, tool media, and reset backups to keep |
 | `cleanup.logMb` | Max pine log size in MB |
+| `cleanup.artifactsMb` | Max staged artifacts disk quota in MB (default `4096`) |
 | `security.askAccess` | Boolean; prompt automatically when a sandboxed agent hits a blocked path or network |
 | `security.approvalTimeout` | Approval timeout (e.g. `5m`) before auto-denying *(restart)* |
 | `ui.theme` | Pine app theme name from `themes/` |
@@ -228,7 +230,7 @@ Built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) are selec
 | `set_conversation` | Main | `name`, [`agent`], [`pinned`], [`tab`], [`rename`]. Pins, opens/closes tab (new name + `tab: true` opens an empty tab for the owner), or renames |
 | `remove_conversation` | Main | `name`, [`agent`]. Deletes a conversation and its `local` setup |
 | `delegate` | Any with `delegates` | `agent`, `task`, [`wait`], [`thread`], [`worktree`], [`files`]. Hands a task and optional file copies to another agent ([agents.md](agents.md)) |
-| `give_files` | Any (delegated/thread) | `files`. Copies files (≤20 files, ≤20 MB each, ≤60 MB total) back to the requesting agent ([agents.md](agents.md)) |
+| `give_files` | Any (owner chat, shared room, or delegated/thread) | `files`. In a direct owner chat, registers local files or folders zero-copy as deliverable cards (Show in Finder, folder contents, preview/download); in shared rooms/A2A stages file artifacts; in delegated tasks copies files back to the requesting agent ([agents.md](agents.md)) |
 | `subagent` | Any | `tasks` / `stages` / `ids`, [`pool`], [`note`], [`check`], [`verify`], [`model`], [`thinking`], [`worktree`], [`wait`]. Runs parallel sub-agents or board pools ([agents.md](agents.md), [boards.md](boards.md)) |
 | `boards` | Any | Lists accessible boards and task/note counts ([boards.md](boards.md)) |
 | `board_read` | Any | [`board`], [`id`]. Reads a board or one item in full |
@@ -240,9 +242,10 @@ Built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) are selec
 | `state_get` | Any with `state.read` | `key`. Reads shared state ([agents.md](agents.md)) |
 | `state_set` | Any with `state.write` | `key`, `value`. Writes shared state |
 | `events` | Owner runs (not sub-agents) | [`topic`], [`after`], [`trace`], [`limit`] (max 200). Reads visible event history; untrusted events taint ([events.md](events.md)) |
-| `question` | Owner chats only | `question`, [`header` ≤12 chars], [`options`: 2–6 `{label, description?}`], [`choices`], [`multiSelect`]. Returns immediately (`Asked as Q1`); owner replies next turn. Works in `plan`; unavailable in sub-agents, untrusted runs, `delegate`, or `session: "new"` |
+| `question` | Owner chats only | `question`, [`header` ≤12 chars], [`media`: local image/video/audio paths shown as shared reference media above the options (never URLs)], [`options`: ≥2 `{label, description?, media?}` where `media` is a local workspace/designs/folder image, video, or audio path (`image` accepted as alias), never a URL], [`choices`], [`multiSelect`]. Returns immediately (`Asked as Q1`); owner replies next turn. Works in `plan`; unavailable in sub-agents, untrusted runs, `delegate`, or `session: "new"` |
 | `todo` | Owner runs | `items` (≤30 `{text, status: pending \| in_progress \| done}`). Sent whole; reminds after 6 tool calls without update; drops stale lists after the next owner turn |
 | `design` | Owner runs | `action` (`open` \| `status` \| `list` \| `export` \| `clear_pins` \| `close`), [`workspace`], [`file`], [`files`], [`preset`], [`format`], [`scale`], [`ids`]. Controls the Design pane under `agents/<id>/designs/` ([design.md](design.md)) |
+| `canvas` | Owner runs & room agents | `action` (`list` \| `create` \| `write` \| `edit` \| `read` \| `state` \| `patch_state` \| `cursor` \| `errors` \| `run` \| `open` \| `close` \| `delete`), [`id`], [`title`], [`html`], [`edits`], [`state`], [`ops`], [`version`], [`x`], [`y`], [`label`], [`visible`], [`code`], [`waitMs`], [`open`]. Builds and operates live interactive HTML playgrounds with shared `window.pine` state and cursors ([canvas.md](canvas.md)) |
 | `open_file` | Owner runs | `path` (relative to the conversation folder/workspace, or an absolute path inside it). Opens an existing file in the Code panel's **Files** tab; Markdown files open rendered as formatted preview with an **Edit** toggle |
 | `stop_program` | Any with `bash` | [`id`]. Lists or stops daemon-tracked background/left-running commands ([coding.md](coding.md)) |
 | `remove_worktree` | Any | [`name`], [`keepBranch`]. Lists or removes open sub-task worktrees owned by this conversation; never removes the conversation's own worktree ([coding.md](coding.md)) |

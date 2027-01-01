@@ -248,7 +248,7 @@ export class Client {
 	changes = (agent: string, session: string) => this.get<{ root: string; repo: boolean; branch?: string; worktree?: { branch: string; base: string; ahead: number; behind: number; dirty: number; merged: boolean }; files: Array<{ path: string; status: string; added?: number; removed?: number }>; more: boolean }>(`/agents/${agent}/view/changes?session=${encodeURIComponent(session)}`);
 	diff = (agent: string, session: string, file: string) => this.get<{ diff: string; truncated: boolean }>(`/agents/${agent}/view/diff?session=${encodeURIComponent(session)}&path=${encodeURIComponent(file)}`);
 	tree = (agent: string, session: string, dir: string) => this.get<{ entries: Array<{ name: string; dir: boolean; size: number }>; more: boolean }>(`/agents/${agent}/view/tree?session=${encodeURIComponent(session)}&path=${encodeURIComponent(dir)}`);
-	file = (agent: string, session: string, file: string) => this.get<{ text?: string; size: number; binary: boolean; truncated: boolean }>(`/agents/${agent}/view/file?session=${encodeURIComponent(session)}&path=${encodeURIComponent(file)}`);
+	file = (agent: string, session: string, file: string) => this.get<{ text?: string; size: number; mtime?: number; binary: boolean; truncated: boolean }>(`/agents/${agent}/view/file?session=${encodeURIComponent(session)}&path=${encodeURIComponent(file)}`);
 	/** Take back the owner's last message in a conversation, and bring back what was taken back last. */
 	undo = (agent: string, session: string) => this.post<UndoResult>(`/agents/${agent}/undo`, { session });
 	redo = (agent: string, session: string) => this.post<UndoResult>(`/agents/${agent}/redo`, { session });
@@ -284,7 +284,10 @@ export class Client {
 	setMode = (agent: string, mode: string | null, session?: string, anyway = false) => this.post<{ mode: AgentInfo["mode"]; override?: AgentInfo["mode"] }>(`/agents/${agent}/mode`, { mode, ...(session ? { session } : {}), ...(anyway ? { anyway: true } : {}) });
 	setModel = (agent: string, model: string | null, session?: string) => this.post<{ model?: string; override?: string }>(`/agents/${agent}/model`, session ? { session, model } : { model });
 	approvals = () => this.get<any[]>("/approvals");
-	skills = () => this.get<SkillEntry[]>("/skills");
+	skills = (agent?: string, session?: string) => {
+		const q = agent ? `?agent=${encodeURIComponent(agent)}&session=${encodeURIComponent(session ?? "main")}` : "";
+		return this.get<SkillEntry[]>(`/skills${q}`);
+	};
 	decide = (id: string, allow: boolean, always = false, values?: Record<string, string>, persist = false) => this.post<{ decided: boolean }>(`/approvals/${id}`, { allow, always, values, ...(persist ? { persist: true } : {}) });
 	emit = (topic: string, payload: unknown) => this.post<{ id: number }>("/events", { topic, payload });
 	state = (pattern = "#") => this.get<Array<{ key: string; value: unknown }>>(`/state?key=${encodeURIComponent(pattern)}`);

@@ -12,6 +12,7 @@ import {
 	ensureH264UploadCopy,
 	formatErrorWithCause,
 	loadState,
+	postToLinkedin,
 	postToX,
 	probeVideoCodec,
 	recordXPostedTweet,
@@ -472,5 +473,123 @@ test(
 		assert.equal(finalizeAttempts, 2, "finalize should retry transient ECONNRESET then succeed");
 		assert.equal(tweetAttempts, 1, "POST /2/tweets should run once");
 		assert.deepEqual(res.tweetIds, ["555001"]);
+	},
+);
+
+test(
+	"social-post: postToLinkedin retries transient network and 5xx errors on video part PUT and finalize without duplicating posts",
+	{ skip: !hasFfmpeg && "needs ffmpeg (libx264) and ffprobe on PATH" },
+	async (t) => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-social-li-retry-"));
+		t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+		const h264Path = path.join(dir, "clip.h264.mp4");
+		execFileSync(
+			"ffmpeg",
+			[
+				"-y",
+				"-loglevel",
+				"error",
+				"-f",
+				"lavfi",
+				"-i",
+				"color=c=0x111111:s=64x64:d=0.2:r=30",
+				"-c:v",
+				"libx264",
+				"-pix_fmt",
+				"yuv420p",
+				h264Path,
+			],
+			{ stdio: "ignore" },
+		);
+		const fileSize = fs.statSync(h264Path).size;
+
+		let partAttempts = 0;
+		let finalizeAttempts = 0;
+		let postAttempts = 0;
+		const originalFetch = globalThis.fetch;
+		globalThis.fetch = (async (url) => {
+			const href = String(url);
+			if (href.includes("/rest/videos?action=initializeUpload")) {
+				return new Response(
+					JSON.stringify({
+						value: {
+							video: "urn:li:video:12345",
+							uploadToken: "tok-1",
+							uploadInstructions: [
+								{
+									uploadUrl: "https://upload.linkedin.test/part-1",
+									firstByte: 0,
+									lastByte: fileSize - 1,
+								},
+							],
+						},
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (href === "https://upload.linkedin.test/part-1") {
+				partAttempts++;
+				if (partAttempts === 1) {
+					const cause = Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" });
+					throw new TypeError("fetch failed", { cause });
+				}
+				if (partAttempts === 2) {
+					return new Response("upstream unavailable", { status: 503 });
+				}
+				return new Response(null, { status: 200, headers: { etag: '"etag-part-1"' } });
+			}
+			if (href.includes("/rest/videos?action=finalizeUpload")) {
+				finalizeAttempts++;
+				if (finalizeAttempts === 1) {
+					const cause = Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+					throw new TypeError("fetch failed", { cause });
+				}
+				return new Response(null, { status: 200 });
+			}
+			if (href.includes("/rest/videos/urn%3Ali%3Avideo%3A12345")) {
+				return new Response(JSON.stringify({ status: "AVAILABLE" }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			if (href.endsWith("/rest/posts")) {
+				postAttempts++;
+				return new Response(null, {
+					status: 201,
+					headers: { "x-restli-id": "urn:li:ugcPost:999888" },
+				});
+			}
+			throw new Error(`Unexpected fetch URL: ${href}`);
+		}) as typeof fetch;
+		t.after(() => {
+			globalThis.fetch = originalFetch;
+		});
+
+		const res = await postToLinkedin(
+			{
+				text: "linkedin retry test",
+				title: "Pine test",
+				authorUrn: "urn:li:organization:145572156",
+				videoPath: h264Path,
+				prNumbers: [774],
+			},
+			{
+				env: {
+					LINKEDIN_ACCESS_TOKEN: "test-token",
+					LINKEDIN_API_VERSION: "202604",
+				},
+				tmpDir: dir,
+				dryRun: false,
+				uploadRetryDelayMs: 1,
+				statusPollDelayMs: 0,
+			},
+		);
+
+		assert.equal(res.ok, true);
+		assert.equal(partAttempts, 3, "part PUT should retry transient socket error + 503 then succeed");
+		assert.equal(finalizeAttempts, 2, "finalizeUpload should retry transient ECONNRESET then succeed");
+		assert.equal(postAttempts, 1, "POST /rest/posts should run once");
+		assert.equal(res.postUrn, "urn:li:ugcPost:999888");
 	},
 );

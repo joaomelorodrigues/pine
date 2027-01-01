@@ -171,7 +171,7 @@ The 25 core tools (`tools: "core"`): `browser_navigate`, `browser_navigate_back`
 
 The guard proxy blocks loopback, private, and link-local addresses (unless owner-approved), blocks `file:`, serializes parallel calls, and launches Chromium with QUIC, non-proxied WebRTC UDP, browser DNS resolution/prefetch, and pings disabled. Always blocked: `browser_run_code_unsafe`, `browser_install`, `browser_storage_state`, `browser_set_storage_state`.
 
-- **Uploads (`browser_file_upload`, `browser_drop`):** available in owner conversations only (never in outside runs). Relative and `~` paths are resolved against the conversation folder, checked against the agent's read roots (prompting in sandboxed modes when outside the workspace), pine's own secrets/config stay closed outside `bypass`, and protected host credentials (`~/.ssh`, `~/.aws`, etc.) ask for confirmation outside `bypass`.
+- **Uploads (`browser_file_upload`, `browser_drop`):** available in owner conversations only (never in outside runs). If `browser_file_upload` is unavailable, pine cancels the file chooser without selecting a file so the agent can keep using the tab. Relative and `~` paths are resolved against the conversation folder, checked against the agent's read roots (prompting in sandboxed modes when outside the workspace), pine's own secrets/config stay closed outside `bypass`, and protected host credentials (`~/.ssh`, `~/.aws`, etc.) ask for confirmation outside `bypass`.
 - **Downloads:** files downloaded in Pine's browser, the Pine app's embedded browser, or Pine in Chrome are saved read-only under `data/downloads/<agent>/` (pruned after `cleanup.scratchDays`) and reported with their path in the tool result. Copy a downloaded file into your workspace if you need to edit it.
 
 ### Browser input: shortcuts, holds and gestures
@@ -229,24 +229,26 @@ Agents can work directly inside your running browser—Chrome (Stable/Beta/Canar
 |---|---|
 | Setup (once) | Settings > General > **Your own browser** > Connect, or `pine chrome install`, then install the **Pine** extension from the Chrome Web Store (`https://chromewebstore.google.com/detail/pgfllnbofabjfobfgpejjlombgfpolba`). Restart the browser if already running |
 | `pine chrome` | Shows registered browsers and live extension status. `pine chrome install` registers; `pine chrome remove` unregisters and cleans `<home>/chrome/` |
-| `mcp__browser__browser_to_chrome` | Switches to Pine in Chrome: a tab group inside your running browser where your logins and auth are already present |
+| `mcp__browser__browser_to_chrome` | Switches to Pine in Chrome: opens a tab group inside your running browser where your logins and auth are already present. Pass `newWindow: true` when you ask for a separate foreground window |
 | `mcp__browser__browser_to_pine` | Switches back to Pine's built-in Playwright browser; closes agent-opened tabs, leaves yours open |
 | `defaults.browser` | `"chrome"` starts owner conversations in your browser whenever the extension is running; `"pine"` (default) starts in Pine's built-in browser |
 
 - In owner conversations, Pine tells the agent whether Pine in Chrome is connected and which browser is active. When connected, agents use Pine's built-in browser for localhost, dev servers, app debugging, and local MCP or preview services, and switch to Pine in Chrome for remote websites, logged-in portals, shopping, and normal browsing. When not connected, agents use Pine's built-in browser directly.
 
-- Each conversation gets a tab group `pine · <session or agent>` (name truncated to 28 chars). The agent sees only tabs in its group and can open only `http:`, `https:`, or `about:blank` URLs.
+- Each conversation gets a tab group `pine · <session or agent>` (name truncated to 28 chars) in your last active window. Pass `newWindow: true` on `browser_to_chrome` or `browser_tabs` (`action: "new"`) to open a tab in its own foreground browser window instead. The agent sees only tabs in its groups and can open only `http:`, `https:`, or `about:blank` URLs.
 - Drag a tab into the group to share it; drag it out to revoke access. The agent works in the background with an in-page pointer labeled `pine` (your real cursor never moves) and a pmndre green (`#5de4c7`) viewport border while actively steering a page. Pine's embedded browser and `browser_show` windows show the same glow, and it hides during screenshots.
-- Chrome displays "Pine started debugging this browser" while attached; clicking Cancel detaches all agent tabs immediately, and closing the tab group keeps it closed. When an agent finishes its reply, Pine closes tabs the agent opened and detaches (leaving tabs you dragged in open).
+- Chrome displays "Pine started debugging this browser" while attached; clicking Cancel detaches all agent tabs immediately, and closing the tab group keeps it closed. Idle conversations detach while leaving tabs open.
 - Uses your live logins with **no** guard proxy. Owner conversations only (never outside runs or sub-agents). Falls back to pine's browser when the browser or extension is unavailable.
 
 ### Local addresses
 
 Opening a local URL via `browser_navigate` prompts you once per `host:port` (no `request_access` needed) and holds for the conversation and its sub-agents until reset or restart (`localhost:5173` and `127.0.0.1:5173` prompt separately).
 
-- Prompted: `localhost`, `*.localhost`, `*.local`, `*.internal`, and private IPs. DNS names that resolve to private IPs (e.g. `nas.home`) are refused unless `allowPrivate: true`.
-- Sub-requests (such as a WebSocket) to another local host fail until that address is opened once with `browser_navigate` to trigger the prompt.
-- pine's control port is never allowed. `bypass` skips the prompt; outside runs and sub-agents cannot trigger it.
+- **Prompted automatically**: `localhost`, `*.localhost`, `*.local`, `*.internal`, and private IPs.
+- **Private-resolving DNS hostnames** (such as `*.ts.net`, `*.home.arpa`, or split-horizon intranet DNS): blocked by default. Allow specific hosts with an explicit `browser:local` permission rule (for example `dashboard.example-tailnet.ts.net:443` or `*.ts.net:443` with `allow` or `ask`, never a catch-all `*`) or by opening the URL yourself in the Pine app's browser bar.
+- **DNS rebinding guard**: even for allowed hostnames, the guard proxy resolves DNS first, checks every resolved IP against cloud metadata, pine's control port, and loopback (unless the hostname itself is loopback), and connects using the vetted IP directly.
+- Sub-requests (such as a WebSocket) to another local host fail until that address is allowed or opened once with `browser_navigate`.
+- Pine's control port and cloud metadata endpoints stay blocked. `bypass` skips prompts; outside runs and sub-agents can't prompt.
 
 ## Bundled: computer
 
