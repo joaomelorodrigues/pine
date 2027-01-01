@@ -1531,165 +1531,6 @@ const RANGE_LABELS: Record<ChangesRange, string> = { base: "Since base", changes
 const viewOf = (tab: Tab): CodeView =>
 	(tab.kind === "peer-chat" && ["design", "canvas", "running", "board", "pinned", "artifacts"].includes(store.codeView)) || (store.codeView === "agent" && store.agentOnItsPage(tab)) ? "files" : store.codeView;
 
-/**
- * The panel's tabs, in its own bar or, with `bar`, as the tabs of the group it is alone in (App's GroupBar).
- *
- * What is always there first, in the order it is used: the folder (Changes, Files), the owner's Terminal, the
- * agent's Browser and Design canvas, then the Agent and its Pinned messages. After them the two that are there only while they hold
- * something, with their number, so that the others never move. In a narrow panel the row scrolls sideways, and
- * fades where it is cut. The padding is the room for the line under the tab in front, which stock draws below the
- * list.
- */
-export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
-	useModel(tab);
-	useModel(store);
-	const isPeer = tab.kind === "peer-chat";
-	const isLiveShare = tab.kind === "live-share";
-	const liveShare = isLiveShare && tab.liveShareId ? store.remoteShareOf(tab.liveShareId) : undefined;
-	const canLiveShareBoard = Boolean(isLiveShare && store.canLiveShareBoard(liveShare));
-	const rawView = store.codeView;
-	const view = isLiveShare
-		? rawView === "canvas" || rawView === "design" || rawView === "files" || rawView === "artifacts" || (rawView === "board" && canLiveShareBoard)
-			? rawView
-			: "participants"
-		: viewOf(tab);
-	const activeTab = view === "turn" || view === "base" ? "changes" : view === "artifacts" ? "files" : view;
-	const strip = useFileTabStrip(activeTab, true);
-	const remoteHost = store.remote ?? (isPeer ? tab.peerName : undefined);
-	const changed = changedCount(tab);
-	const pins = store.pinsOf(tab.agent).length;
-	const liveShareSnap = isLiveShare && tab.liveShareId ? store.liveShareSnapshotOf(tab.liveShareId) : undefined;
-	const canvasCount = isLiveShare ? (liveShareSnap?.canvas?.items.length ?? 0) : tab.canvas.items.length;
-	const artifactsCount = isPeer ? 0 : store.artifactsOf(tab).length;
-	const participantsCount = participantsCountForTab(tab);
-	const liveShareBoards = canLiveShareBoard && tab.liveShareId ? store.liveShareBoardsOf(tab.liveShareId) : [];
-	const liveUnsettled = liveShareBoards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
-	// The tasks of its boards that are not settled yet: what the tab's number says.
-	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
-	return (
-		<ScrollArea className={cn("flex min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x", bar ? "flex-1 [-webkit-app-region:initial]" : "flex-initial")}>
-		<ScrollContent className={cn("min-w-fit", !bar && "pb-1.5 max-md:pb-0")}>
-		{/* Since base and Last turn are ranges of Changes, and Workspace / Shared data live under Files: one tab for each. */}
-		<Tabs value={activeTab} onValueChange={(v) => store.setCodeView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
-			{/* Stock keeps the line's mark under each tab in either variant, unseen in this one: it reached out of the row and gave it a scrollbar. */}
-			<TabsList ref={strip} aria-label="Panel" variant={bar ? "default" : "line"} className={cn(bar && "*:after:hidden")} activateOnFocus>
-				{isLiveShare ? (
-					<>
-						<TabsTrigger value="participants" data-view="participants" data-count={participantsCount || undefined}>
-							Participants
-							{participantsCount ? <Badge variant="secondary">{participantsCount}</Badge> : null}
-						</TabsTrigger>
-						{artifactsCount > 0 || view === "files" || view === "artifacts" ? (
-							<TabsTrigger value="files" data-view="files" data-count={artifactsCount || undefined}>
-								Files
-								{artifactsCount ? <Badge variant="secondary">{artifactsCount}</Badge> : null}
-							</TabsTrigger>
-						) : null}
-						<TabsTrigger value="canvas" data-view="canvas" data-count={canvasCount || undefined}>
-							Canvas
-							{canvasCount ? <Badge variant="secondary">{canvasCount}</Badge> : null}
-						</TabsTrigger>
-						<TabsTrigger value="design" data-view="design">Design</TabsTrigger>
-						{canLiveShareBoard ? (
-							<TabsTrigger value="board" data-view="board" data-count={liveUnsettled || undefined}>
-								Board
-								{liveUnsettled ? <Badge variant="secondary">{liveUnsettled}</Badge> : null}
-							</TabsTrigger>
-						) : null}
-					</>
-				) : (
-				<>
-				<TabsTrigger value="changes" data-view="changes" data-count={changed || undefined}>
-					Changes
-					{changed ? <Badge variant="secondary">{changed}</Badge> : null}
-				</TabsTrigger>
-				<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
-				{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
-				{remoteHost ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
-				<TabsTrigger value="browser" data-view="browser">Browser</TabsTrigger>
-				{isPeer ? null : (
-					<>
-					<TabsTrigger value="design" data-view="design" data-count={tab.design.pins.length || undefined}>
-						Design
-						{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
-					</TabsTrigger>
-					<TabsTrigger value="canvas" data-view="canvas" data-count={canvasCount || undefined}>
-						Canvas
-						{canvasCount ? <Badge variant="secondary">{canvasCount}</Badge> : null}
-					</TabsTrigger>
-					</>
-				)}
-				{store.agentOnItsPage(tab) ? null : <TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>}
-				{/* The agent's, whichever of its conversations is in front. */}
-				{isPeer ? null : (
-					<TabsTrigger value="pinned" data-view="pinned" data-count={pins || undefined}>
-						Pinned
-						{pins ? <Badge variant="secondary">{pins}</Badge> : null}
-					</TabsTrigger>
-				)}
-				{/* Only while a command of the conversation's is still running, or the owner asked for the tab. */}
-				{!isPeer && (tab.programs.length || view === "running") ? (
-					<TabsTrigger value="running" data-view="running" data-count={tab.programs.length}>
-						Running
-						{tab.programs.length ? <Badge variant="secondary">{tab.programs.length}</Badge> : null}
-					</TabsTrigger>
-				) : null}
-				{/* Only while the conversation has a board, or the owner asked for the tab: most conversations have none. */}
-				{!isPeer && (tab.boards.length || view === "board") ? (
-					<TabsTrigger value="board" data-view="board" data-count={unsettled}>
-						Board
-						{unsettled ? <Badge variant="secondary">{unsettled}</Badge> : null}
-					</TabsTrigger>
-				) : null}
-				</>
-				)}
-			</TabsList>
-		</Tabs>
-		</ScrollContent>
-		</ScrollArea>
-	);
-}
-
-/** Split of the lone panel, whose tabs sit in the window bar. Sheets have no split. */
-export function CodeSplitMenu() {
-	useModel(store);
-	const groups = dock.groupsOf(store.codeDock);
-	if (groups.length !== 1) return null;
-	const g = groups[0]!;
-	const items = g.items.filter(isCodeTab);
-	if (items.length <= 1) return null;
-	const front = (isCodeTab(g.front) ? g.front : items[0]) as CodeTabName;
-	return (
-		<DropdownMenu>
-			<HoverTooltip>
-				<TooltipTrigger
-					render={
-						<DropdownMenuTrigger
-							render={<Button variant="ghost" size="icon-xs" data-action="code-split" aria-label="Split pane" />}
-						/>
-					}
-				>
-					<Columns2Icon />
-				</TooltipTrigger>
-				<TooltipContent side="bottom">Split pane</TooltipContent>
-			</HoverTooltip>
-			<DropdownMenuContent align="end" className="min-w-44">
-				<DropdownMenuGroup>
-					<DropdownMenuItem data-action="split-right" onClick={() => store.splitCodeGroup(front, g.id, "right")}>
-						<Columns2Icon />
-						Split Right
-					</DropdownMenuItem>
-					<DropdownMenuItem data-action="split-down" onClick={() => store.splitCodeGroup(front, g.id, "bottom")}>
-						<Rows2Icon />
-						Split Down
-					</DropdownMenuItem>
-				</DropdownMenuGroup>
-			</DropdownMenuContent>
-		</DropdownMenu>
-	);
-}
-
-/** `tabsAbove`: the tabs stand in the group's bar over the panel, so it has none of its own. */
 const CODE_TAB_LABELS: Record<CodeTabName, string> = {
 	changes: "Changes",
 	files: "Files",
@@ -2286,7 +2127,7 @@ function CodeToolBody({
 	return <Running tab={tab} />;
 }
 
-export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean }) {
+export function CodePanel({ tab }: { tab: Tab }) {
 	useModel(tab);
 	useModel(store);
 	useModel(BROWSER_AUDIO);
@@ -2382,6 +2223,7 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 		browserAudio,
 		counts: {
 			participants: participantsCount || undefined,
+			changes: !isLiveShare ? changedCount(tab) || undefined : undefined,
 			files: isLiveShare ? artifactsCount || undefined : undefined,
 			design: !isLiveShare && !isPeer ? tab.design.pins.length || undefined : undefined,
 			pinned: !isPeer ? store.pinsOf(tab.agent).length || undefined : undefined,
@@ -2413,10 +2255,10 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 		return (
 			<SideSheet
 				slot="code-panel"
-				title="Panel"
+				title="Code panel"
 				sheet
 				onClose={() => (store.designFullscreen ? store.setDesignFullscreen(false) : store.close("code"))}
-				bar={tabsAbove ? undefined : (
+				bar={
 					<>
 						<ScrollArea className="flex min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
 							<ScrollContent className="min-w-fit pb-1.5">
@@ -2443,7 +2285,7 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 							<TooltipContent>Close the panel</TooltipContent>
 						</HoverTooltip>
 					</>
-				)}
+				}
 			>
 				<CodeToolBody
 					item={activeTab}
@@ -2466,8 +2308,7 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 	const groups = dock.groupsOf(resolved);
 	const isSplit = groups.length > 1;
 	const loneGroup = groups.length === 1;
-	const hideBar = Boolean(tabsAbove && loneGroup);
-	const barH = hideBar ? 0 : codeBarHeight();
+	const barH = codeBarHeight();
 	const area: dock.Rect | undefined = room ? { x: 0, y: 0, width: room.width, height: room.height } : undefined;
 	const at = area ? dock.layout(resolved, area, CODE_GAP, CODE_MIN) : undefined;
 	const focusedGroupId = (store.codeFocus && groups.some((g) => g.id === store.codeFocus) ? store.codeFocus : undefined) ?? dock.groupHolding(resolved, activeTab)?.id ?? groups[0]?.id;
@@ -2496,7 +2337,7 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 				data-dropping={Boolean(dragging) || undefined}
 				className="relative min-h-0 min-w-0 flex-1 overflow-hidden"
 			>
-				{hideBar ? null : byId.map((g) => {
+				{byId.map((g) => {
 					const r = at?.groups.get(g.id);
 					if (!loneGroup && !r) return null;
 					const barStyle = loneGroup ? { left: 0, right: 0, top: 0, height: barH } : { left: r!.x, top: r!.y, width: r!.width, height: barH };

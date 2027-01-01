@@ -109,7 +109,7 @@ for you across connected machines.
   macOS, mouse side buttons, macOS three-finger swipe, and right-click on either button for a
   searchable history list). The middle names the conversation in front; a click on it opens its
   agent's conversations in the sidebar. At the right are **Attention**, a bell that counts what waits
-  for you, the button that shows and hides the **Panel** (`⌥⌘B`), and the chat's `…` menu: **Share
+  for you, the button that shows and hides the **Code panel** (`⌥⌘B`), and the chat's `…` menu: **Share
   chat…**, **Read answers aloud**, rename, pin, branch, archive, remove, and the rest of the
   conversation's menu.
 - **Sidebar**: Lists each agent once, with its last message. A click opens what needs you, else its

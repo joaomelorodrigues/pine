@@ -86,7 +86,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "code", title: "Panel", about: "Agent, files, changes, running programs, board, terminal, browser, design and canvas for the current conversation", hint: "[agent|pinned|files|changes|base|turn|running|board|terminal|browser|design|canvas|off]", keys: "⌥⌘B",
+		name: "code", title: "Code panel", about: "Agent, files, changes, running programs, board, terminal, browser, design and canvas for the current conversation", hint: "[agent|pinned|files|changes|base|turn|running|board|terminal|browser|design|canvas|off]", keys: "⌥⌘B",
 		run: (args) => {
 			const word = args.trim().toLowerCase();
 			if (!word) return store.command("code");
