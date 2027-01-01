@@ -7,7 +7,9 @@ import path from "node:path";
 import { Duplex } from "node:stream";
 import { describe, it } from "node:test";
 import { authenticateChannel, generatePeerIdentity, PeerChannel, PeerError } from "../src/peer-protocol.ts";
-import { guestShareInstructionPaths, guestShareProfile, isGuestShareSession } from "../src/agents.ts";
+import { guestShareInstructionPaths, guestShareProfile, guestShareRoots, guestShareSandboxAgent, isGuestShareSession } from "../src/agents.ts";
+import { checkPath } from "../src/security.ts";
+import type { AgentConfig, PineConfig } from "../src/config.ts";
 import {
 	buildRoomAgents,
 	extractMentionedHandles,
@@ -567,16 +569,125 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 		}
 	});
 
-	it("locks guestShare agent runs to zero tools/MCPs and excludes USER.md, MEMORY.md, and TOOLS.md", () => {
-		const profile = guestShareProfile();
-		assert.deepEqual(profile.tools, []);
-		assert.deepEqual(profile.mcp, {});
-		assert.deepEqual(profile.delegates, []);
-		assert.deepEqual(profile.publish, []);
-		assert.equal(profile.subagents, false);
-		assert.equal(profile.stateWrite, false);
-		assert.equal(profile.board, false);
-		assert.equal(profile.leaf, true);
+	it("confines guestShare agent runs to OS-sandboxed workspace tools and blocks USER.md, MEMORY.md, shared files, other conversations, network, and env secrets", () => {
+		// Default workspace tools with OS sandbox available; never grants MCPs, delegates, subagents, publish, state/board writes, or owner prompts
+		const full = guestShareProfile(undefined, true);
+		assert.deepEqual(full.tools, ["read", "bash", "edit", "write", "grep", "find", "ls"]);
+		assert.deepEqual(full.mcp, {});
+		assert.deepEqual(full.delegates, []);
+		assert.deepEqual(full.publish, []);
+		assert.equal(full.subagents, false);
+		assert.equal(full.stateWrite, false);
+		assert.equal(full.board, false);
+		assert.equal(full.leaf, true);
+
+		// Never escalates beyond the agent's own configured tools, and strips bash when no OS sandbox is available
+		const narrowed = guestShareProfile({ tools: ["read", "grep", "bash", "unknown_tool"] }, true);
+		assert.deepEqual(narrowed.tools, ["read", "grep", "bash"]);
+		const noSandbox = guestShareProfile({ tools: ["read", "bash", "write"] }, false);
+		assert.deepEqual(noSandbox.tools, ["read", "write"]);
+
+		// Sandbox agent override strips network, sharedTmp, extra host mounts, and env secrets
+		const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "pine-guest-roots-"));
+		try {
+			const agentDir = path.join(tmpHome, "agents", "main");
+			const workspace = path.join(agentDir, "workspace");
+			const ownSkillDir = path.join(agentDir, "skills", "healing-skill");
+			const wsSkillDir = path.join(workspace, "corpus-skill");
+			const convDir = path.join(agentDir, "conversations", "private-chat");
+			const extraHostDir = path.join(tmpHome, "outside-host");
+			const otherWs = path.join(tmpHome, "agents", "other", "workspace");
+			for (const d of [workspace, ownSkillDir, wsSkillDir, convDir, extraHostDir, otherWs, path.join(tmpHome, "data")]) {
+				fs.mkdirSync(d, { recursive: true });
+			}
+			fs.writeFileSync(path.join(tmpHome, "USER.md"), "owner private facts");
+			fs.writeFileSync(path.join(tmpHome, "AGENTS.md"), "shared rules");
+			fs.writeFileSync(path.join(tmpHome, "TOOLS.md"), "shared tools");
+			fs.writeFileSync(path.join(tmpHome, ".env"), "SECRET=123");
+			fs.writeFileSync(path.join(workspace, "MEMORY.md"), "private agent memory");
+			fs.writeFileSync(path.join(workspace, "AGENTS.md"), "agent instructions");
+			fs.writeFileSync(path.join(workspace, "notes.txt"), "workspace doc");
+			fs.writeFileSync(path.join(ownSkillDir, "TREATMENTS.md"), "corpus entry");
+			fs.writeFileSync(path.join(wsSkillDir, "STATUTES.md"), "legal entry");
+			fs.writeFileSync(path.join(convDir, "secret.html"), "private canvas");
+			fs.writeFileSync(path.join(extraHostDir, "host.txt"), "host file");
+			fs.writeFileSync(path.join(otherWs, "other.txt"), "other agent");
+
+			const agent = {
+				id: "main",
+				dir: agentDir,
+				workspace,
+				skills: [wsSkillDir],
+				sandbox: {
+					network: true,
+					sharedTmp: true,
+					read: [extraHostDir],
+					write: [extraHostDir],
+					env: { API_TOKEN: "top-secret" },
+				},
+			} as unknown as AgentConfig;
+			const other = {
+				id: "other",
+				dir: path.join(tmpHome, "agents", "other"),
+				workspace: otherWs,
+				skills: [],
+				sandbox: { network: false, sharedTmp: false, read: [], write: [], env: {} },
+			} as unknown as AgentConfig;
+			const cfg = {
+				home: tmpHome,
+				dataDir: path.join(tmpHome, "data"),
+				main: "main",
+				skills: [],
+				agents: { main: agent, other },
+			} as unknown as PineConfig;
+
+			const hardened = guestShareSandboxAgent(agent);
+			assert.equal(hardened.sandbox.network, false);
+			assert.equal(hardened.sandbox.sharedTmp, false);
+			assert.deepEqual(hardened.sandbox.read, []);
+			assert.deepEqual(hardened.sandbox.write, []);
+			assert.deepEqual(hardened.sandbox.env, {});
+
+			const roots = guestShareRoots(cfg, agent);
+			assert.deepEqual(roots.sources, []);
+			assert.equal(roots.downloads, undefined);
+
+			// Allowed: reading own skills + reading/writing ordinary workspace files
+			assert.equal(checkPath(roots, "read", path.join(ownSkillDir, "TREATMENTS.md"), roots.cwd, "restricted"), undefined);
+			assert.equal(checkPath(roots, "read", path.join(wsSkillDir, "STATUTES.md"), roots.cwd, "restricted"), undefined);
+			assert.equal(checkPath(roots, "read", path.join(workspace, "notes.txt"), roots.cwd, "restricted"), undefined);
+			assert.equal(checkPath(roots, "write", path.join(workspace, "out.txt"), roots.cwd, "restricted"), undefined);
+
+			// Denied reads: USER.md, shared home files (even on main), MEMORY.md, other conversations, extra sandbox.read, .env, other agent
+			for (const deniedRead of [
+				path.join(tmpHome, "USER.md"),
+				path.join(tmpHome, "AGENTS.md"),
+				path.join(tmpHome, "TOOLS.md"),
+				path.join(tmpHome, ".env"),
+				path.join(workspace, "MEMORY.md"),
+				path.join(convDir, "secret.html"),
+				path.join(extraHostDir, "host.txt"),
+				path.join(otherWs, "other.txt"),
+			]) {
+				assert.ok(checkPath(roots, "read", deniedRead, roots.cwd, "restricted"), `expected guestShare read denial for ${deniedRead}`);
+			}
+
+			// Denied writes: instruction files, skills (both agentDir/skills and workspace skills), git hooks, extra sandbox.write
+			for (const deniedWrite of [
+				path.join(workspace, "AGENTS.md"),
+				path.join(workspace, "SOUL.md"),
+				path.join(workspace, "TOOLS.md"),
+				path.join(workspace, "MEMORY.md"),
+				path.join(ownSkillDir, "TREATMENTS.md"),
+				path.join(wsSkillDir, "STATUTES.md"),
+				path.join(workspace, ".git", "hooks", "pre-commit"),
+				path.join(extraHostDir, "host.txt"),
+			]) {
+				assert.ok(checkPath(roots, "write", deniedWrite, roots.cwd, "restricted"), `expected guestShare write denial for ${deniedWrite}`);
+			}
+		} finally {
+			fs.rmSync(tmpHome, { recursive: true, force: true });
+		}
 
 		const dir = path.join("home", ".pine", "agents", "social");
 		const workspace = path.join(dir, "workspace");
