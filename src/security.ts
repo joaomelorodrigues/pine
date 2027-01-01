@@ -1065,7 +1065,7 @@ export class Approvals {
 	private bus: Bus;
 	private log: Logger;
 	private timeoutMs: number;
-	private open = new Map<string, { req: ApprovalRequest; resolve: (r: ApprovalDecision) => void; timer: NodeJS.Timeout; refresh: () => void }>();
+	private open = new Map<string, { req: ApprovalRequest; resolve: (r: ApprovalDecision) => void; timer?: NodeJS.Timeout; refresh: () => void }>();
 	private contextFor?: (req: ApprovalRequest) => ApprovalContext | undefined;
 
 	constructor(bus: Bus, log: Logger, timeoutMs: number) {
@@ -1081,13 +1081,14 @@ export class Approvals {
 
 	/**
 	 * Puts a request to the owner. It counts as no after the approval timeout, which protects an
-	 * action nobody looked at.
+	 * action nobody looked at (pass `timeoutMs: 0` for prompts that stay open until answered or aborted).
 	 */
-	request(r: Omit<ApprovalRequest, "id" | "expires">, signal?: AbortSignal): Promise<ApprovalDecision> {
+	request(r: Omit<ApprovalRequest, "id" | "expires">, signal?: AbortSignal, opts?: { timeoutMs?: number }): Promise<ApprovalDecision> {
 		if (signal?.aborted) return Promise.resolve({ allow: false, by: "aborted", always: false });
 		let id: string;
 		do id = crypto.randomBytes(4).toString("hex"); while (this.open.has(id));
-		const req: ApprovalRequest = { ...r, summary: truncate(r.summary, 1500), details: clipDetails(r.details), id, expires: Date.now() + this.timeoutMs };
+		const waitMs = opts?.timeoutMs ?? this.timeoutMs;
+		const req: ApprovalRequest = { ...r, summary: truncate(r.summary, 1500), details: clipDetails(r.details), id, expires: waitMs > 0 ? Date.now() + waitMs : 0 };
 		const ctx = this.contextFor?.(req);
 		if (ctx) {
 			if (ctx.session && !req.session) req.session = ctx.session;
@@ -1098,7 +1099,7 @@ export class Approvals {
 		return new Promise((resolve, reject) => {
 			const onAbort = () => finish(false, "aborted");
 			const close = () => {
-				clearTimeout(entry.timer);
+				if (entry.timer) clearTimeout(entry.timer);
 				signal?.removeEventListener("abort", onAbort);
 				this.open.delete(id);
 			};
@@ -1116,7 +1117,8 @@ export class Approvals {
 				}
 			};
 			const arm = () => {
-				const timer = setTimeout(() => finish(false, "timeout"), this.timeoutMs);
+				if (waitMs <= 0) return undefined;
+				const timer = setTimeout(() => finish(false, "timeout"), waitMs);
 				timer.unref?.();
 				return timer;
 			};
@@ -1125,8 +1127,9 @@ export class Approvals {
 				resolve: ({ allow, by, always, values, persist }: ApprovalDecision) => finish(allow, by, always, values, persist),
 				timer: arm(),
 				refresh: () => {
-					clearTimeout(entry.timer);
-					req.expires = Date.now() + this.timeoutMs;
+					if (waitMs <= 0) return;
+					if (entry.timer) clearTimeout(entry.timer);
+					req.expires = Date.now() + waitMs;
 					entry.timer = arm();
 				},
 			};

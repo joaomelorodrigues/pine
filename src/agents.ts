@@ -1437,6 +1437,8 @@ export class AgentManager {
 	private bypassAnyway = new Set<string>();
 	/** Ephemeral per-conversation modes ("bypass" and "plan"), held until the daemon restarts. */
 	private sessionEphemeralMode = new Map<string, "bypass" | "plan">();
+	/** Open post-restart mode approval prompts (keyed by `"agent:session"`), aborted when answered another way. */
+	private restartModePrompts = new Map<string, AbortController>();
 	/**
 	 * Conversations ("agent:session") where the owner allowed changing the agent's own memory and instructions
 	 * after outside content, for ephemeral runs (`_t`) that are not kept in the store. A yes of a kept
@@ -2441,6 +2443,7 @@ export class AgentManager {
 			if (blocked) {
 				const err = `${INTERRUPTED} (${blocked.reason})`;
 				clearFlag({ needsMode: blocked.needsMode }, err);
+				this.requestRestartMode(t.agent, parsed.session, blocked.needsMode, t.id, "task");
 				if (t.reply) {
 					this.bus.publish(t.reply.topic, { ...(t.reply.payload ?? {}), text: `${t.agent} could not finish: ${err}`, agent: t.agent, task: t.id, failed: true }, { source: `agent:${t.agent}`, cause: this.causeOf(t), hop: true });
 				}
@@ -2450,6 +2453,111 @@ export class AgentManager {
 			if (next) clearFlag({ needsMode: undefined, resumed: next.id });
 			else clearFlag();
 		}
+		// Re-surface mode approvals that were left unanswered across a second restart.
+		const waitingByConv = new Map<string, Task>();
+		for (const t of this.tasks.allWaitingForMode()) {
+			const conv = `${t.agent}:${sessionKey(t.session)}`;
+			const prev = waitingByConv.get(conv);
+			if (prev) {
+				const { needsMode: _, ...rest } = prev.meta.interrupted ?? {};
+				this.tasks.update(prev.id, { meta: { ...prev.meta, interrupted: rest } });
+			}
+			waitingByConv.set(conv, t);
+		}
+		for (const [conv, t] of waitingByConv) {
+			if (this.restartModePrompts.has(conv)) continue;
+			const need = t.meta.interrupted?.needsMode;
+			const parsed = parseSessionKey(t.session);
+			const key = sessionKey(parsed.session);
+			const clearNeed = () => {
+				const { needsMode: _, ...rest } = t.meta.interrupted ?? {};
+				this.tasks.update(t.id, { meta: { ...t.meta, interrupted: rest } });
+			};
+			if (!need || !this.cfg.agents[t.agent]) {
+				clearNeed();
+				continue;
+			}
+			const hasNewerOwnerPrompt = this.tasks
+				.list({ agent: t.agent, session: key, limit: 20 })
+				.some((x) => x.id > t.id && x.kind === "prompt" && x.meta.trust === "owner");
+			const blocked = hasNewerOwnerPrompt ? undefined : this.cannotAutoResume(t.agent, key, t.meta.interrupted?.mode ?? need);
+			if (!blocked || blocked.needsMode !== need) {
+				clearNeed();
+				continue;
+			}
+			this.requestRestartMode(t.agent, key, need, t.id, "task");
+		}
+	}
+
+	/** Cancel any open post-restart mode approval for this conversation. */
+	cancelRestartModePrompt(agentId: string, session: string): void {
+		const mapKey = `${agentId}:${sessionKey(session)}`;
+		const ac = this.restartModePrompts.get(mapKey);
+		if (!ac) return;
+		this.restartModePrompts.delete(mapKey);
+		ac.abort();
+	}
+
+	/**
+	 * Ask the owner through the standard approval flow to re-enable `bypass` or `plan` mode and
+	 * continue work interrupted by a daemon restart. Stays open without a timeout until answered,
+	 * superseded by a manual mode switch or new message, or shut down.
+	 */
+	requestRestartMode(agentId: string, session: string, mode: "bypass" | "plan", taskId = 0, kind: "task" | "goal" | "swarm" = "task"): void {
+		if (this.stopping || !this.cfg.agents[agentId]) return;
+		const key = sessionKey(session);
+		const mapKey = `${agentId}:${key}`;
+		if (this.restartModePrompts.has(mapKey)) return;
+		const tree = this.worktreeOf(agentId, key);
+		const savedFolder = this.kv.get<string>(`folder:${agentId}:${key}`) ?? undefined;
+		const folder = tree?.repo ?? savedFolder;
+		const branch = tree?.branch;
+		const title = this.conversationTitleOf(agentId, key);
+		const folderReason = mode === "bypass" ? this.folderNeedsBypass(agentId, savedFolder) : undefined;
+		const headline = mode === "bypass" ? "Switch to bypass mode and continue" : "Switch to plan mode and continue";
+		const facts: ApprovalFact[] = [
+			{ label: "Mode", value: mode === "bypass" ? "bypass (until pine restarts)" : "plan (until pine restarts)" },
+			...(savedFolder ? [{ label: "Folder", value: savedFolder, mono: true }] : []),
+			...(kind !== "task" ? [{ label: "Resumes", value: kind === "goal" ? "paused goal" : "paused swarm" }] : []),
+		];
+		const summary = mode === "bypass" && savedFolder ? `${headline}\nFolder: ${savedFolder}` : headline;
+		const why = mode === "bypass"
+			? `Pine restarted while this conversation was working in a protected folder (${folderReason ?? "needs bypass mode"}). Bypass mode runs without a sandbox or approval prompts until pine restarts.`
+			: "Pine restarted while this conversation was in plan mode. Re-enabling plan mode keeps it read-only before continuing.";
+		const ac = new AbortController();
+		this.restartModePrompts.set(mapKey, ac);
+		void this.approvals
+			.request(
+				{
+					agent: agentId,
+					task: taskId,
+					session: key,
+					...(folder ? { folder } : {}),
+					...(branch ? { branch } : {}),
+					...(title ? { title } : {}),
+					tool: "mode",
+					holds: "this conversation",
+					...(mode === "bypass" ? { critical: true } : {}),
+					summary,
+					details: { headline, facts },
+					why,
+				},
+				ac.signal,
+				{ timeoutMs: 0 },
+			)
+			.then((decision) => {
+				if (this.restartModePrompts.get(mapKey) === ac) this.restartModePrompts.delete(mapKey);
+				if (decision.by === "aborted" || decision.by === "shutdown") return;
+				if (decision.allow) {
+					if (!this.stopping && this.cfg.agents[agentId]) this.setSessionMode(agentId, key, mode, false, true);
+				} else {
+					this.clearWaitingForMode(agentId, key);
+				}
+			})
+			.catch((e) => {
+				if (this.restartModePrompts.get(mapKey) === ac) this.restartModePrompts.delete(mapKey);
+				this.log.warn(`restart mode approval failed for ${mapKey}`, errText(e));
+			});
 	}
 
 	private continueInterruptedTask(t: Task): Task | undefined {
@@ -2489,6 +2597,7 @@ export class AgentManager {
 	/** Clear any pending post-restart mode wait on a conversation (e.g. owner sent a new message instead). */
 	private clearWaitingForMode(agentId: string, session: string): void {
 		const key = sessionKey(session);
+		this.cancelRestartModePrompt(agentId, key);
 		this.goals.clearNeedsMode(agentId, key);
 		this.swarms.clearNeedsMode(agentId, key);
 		for (const t of this.tasks.waitingForMode(agentId, key)) {
@@ -2500,6 +2609,7 @@ export class AgentManager {
 	/** Auto-continue work that paused on restart waiting for bypass or plan mode once the owner re-enables that mode. */
 	private resumeWaitingForMode(agentId: string, session: string, mode: "bypass" | "plan"): number | undefined {
 		const key = sessionKey(session);
+		this.cancelRestartModePrompt(agentId, key);
 		const goalTask = this.goals.resumeForMode(agentId, key, mode);
 		if (goalTask !== undefined) {
 			for (const t of this.tasks.waitingForMode(agentId, key)) {
@@ -4353,6 +4463,7 @@ export class AgentManager {
 			}
 			this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "title", "refgrant"]);
 		}
+		this.clearWaitingForMode(agentId, session);
 		const detached = this.detachedOf(agentId, keys);
 		// What was said in it is not its history any more: a UI reads a conversation from its tasks.
 		if (this.tasks.clear(agentId, keys)) found = true;
@@ -6508,6 +6619,7 @@ export class AgentManager {
 			if (fs.existsSync(conversationsDir(agent)) && !fs.readdirSync(conversationsDir(agent)).length) fs.rmdirSync(conversationsDir(agent));
 		}
 		if (own && keys[0] !== "main") dropConversationSkills(agent, keys[0]);
+		if (own) this.clearWaitingForMode(agentId, keys[0]);
 		if (own) this.schedules?.closeSession(agentId, keys[0]);
 		// Its worktree goes with it when everything of it is merged; one with work in it stays where it is.
 		const worktree = own ? await this.dropWorktree(agentId, keys[0]) : undefined;
@@ -6730,6 +6842,7 @@ export class AgentManager {
 			this.dropGrants(`${agentId}:${key}`);
 		}
 		for (const key of [...this.sessionEphemeralMode.keys()]) if (key.startsWith(`${agentId}:`)) this.sessionEphemeralMode.delete(key);
+		for (const key of [...this.restartModePrompts.keys()]) if (key.startsWith(`${agentId}:`)) this.cancelRestartModePrompt(agentId, key.slice(agentId.length + 1));
 		// Then what is left of it in pine's files and store, routes and private home included (src/admin.ts).
 		this.forgetAgentCaches(agentId);
 		const gone = eraseAgent(this.cfg, { kv: this.kv, tasks: this.tasks, boards: this.boards }, agentId, keepFiles);
@@ -6943,8 +7056,18 @@ export class AgentManager {
 		const ephMode = this.sessionEphemeralMode.get(`${agentId}:${a}`);
 		this.sessionEphemeralMode.delete(`${agentId}:${a}`);
 		if (ephMode) this.sessionEphemeralMode.set(`${agentId}:${b}`, ephMode);
+		const hadRestartPrompt = this.restartModePrompts.has(`${agentId}:${a}`);
+		if (hadRestartPrompt) this.cancelRestartModePrompt(agentId, a);
 		this.goals.rename(agentId, a, b);
 		this.swarms.rename(agentId, a, b);
+		if (hadRestartPrompt) {
+			const g = this.goals.get(agentId, b);
+			const sw = this.swarms.get(agentId, b);
+			const wt = this.tasks.waitingForMode(agentId, b).at(-1);
+			if (g?.status === "paused" && g.needsMode) this.requestRestartMode(agentId, b, g.needsMode, g.task ?? 0, "goal");
+			else if (sw?.status === "paused" && sw.needsMode) this.requestRestartMode(agentId, b, sw.needsMode, sw.task ?? 0, "swarm");
+			else if (wt?.meta.interrupted?.needsMode) this.requestRestartMode(agentId, b, wt.meta.interrupted.needsMode, wt.id, "task");
+		}
 		this.btw.rename(agentId, a, b);
 		this.canvas.moveConversation(agentId, a, agentId, b);
 		this.shares?.renameSession(agentId, a, b);
@@ -8484,6 +8607,7 @@ export class AgentManager {
 		if (this.ownsAwake) this.awake.stop();
 		this.programs.close();
 		this.denials.stop();
+		this.restartModePrompts.clear();
 		this.approvals.denyAll("shutdown");
 		for (const id of new Set([...this.waiting.keys(), ...this.bgWaiting.keys()])) this.dropQueued(id);
 		for (const [id, active] of this.running) {
@@ -13268,6 +13392,13 @@ export class AgentManager {
 			if (key.startsWith(`${agentId}:`) && this.sessionEphemeralMode.get(key) !== "bypass") this.bypassAnyway.delete(key);
 		}
 		if (mode === "bypass" && anyway) this.bypassAnyway.add(`${agentId}:${sessionKey(anyway)}`);
+		if (mode === "bypass" || mode === "plan") {
+			for (const mapKey of [...this.restartModePrompts.keys()]) {
+				if (!mapKey.startsWith(`${agentId}:`)) continue;
+				const sess = mapKey.slice(agentId.length + 1);
+				if (!this.cannotAutoResume(agentId, sess, mode)) this.resumeWaitingForMode(agentId, sess, mode);
+			}
+		}
 		this.log.info(`agent ${agentId} is now in ${mode} mode${mode === "bypass" && anyway ? ` (also in the tainted conversation "${anyway}", by the owner's choice)` : ""}`);
 	}
 

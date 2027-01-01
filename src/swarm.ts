@@ -108,7 +108,7 @@ export const checkPrompt = (item: BoardItem) => `${item.text}\n\n[pine: this is 
 /** What a UI calls the sub-agent that does it. */
 const CHECK_LABEL = "checks the answer against what you asked";
 
-type Manager = Pick<AgentManager, "cfg" | "kv" | "tasks" | "bus" | "boards" | "goals" | "submit" | "cancel" | "cannotAutoResume" | "taintOf" | "startBoardTask" | "retrying" | "resolveModel" | "openQuestions" | "shutdownSignal">;
+type Manager = Pick<AgentManager, "cfg" | "kv" | "tasks" | "bus" | "boards" | "goals" | "submit" | "cancel" | "cannotAutoResume" | "requestRestartMode" | "cancelRestartModePrompt" | "taintOf" | "startBoardTask" | "retrying" | "resolveModel" | "openQuestions" | "shutdownSignal">;
 
 export class Swarms extends LoopStore<Swarm, Manager> {
 	protected readonly kind = "swarm" as const;
@@ -176,6 +176,7 @@ export class Swarms extends LoopStore<Swarm, Manager> {
 		const next = { ...swarm, status: "active" as const, round, until, checks, checking: undefined };
 		const prompt = open.length || blocked.length ? continuePrompts.unfinished(swarm.objective, open, blocked) : last && swarm.checks < MAX_CHECKS ? continuePrompts.failed(swarm.objective, last.item.id) : continuePrompts.goOn(swarm.objective);
 		const task = this.submitNext(next, prompt);
+		this.m.cancelRestartModePrompt(swarm.agent, swarm.session);
 		return this.save({ ...next, task: task.id, needsMode: undefined, note: `resumed: round ${round} of ${until}` }, "resumed");
 	}
 
@@ -188,8 +189,12 @@ export class Swarms extends LoopStore<Swarm, Manager> {
 
 	/** Take the swarm off a conversation. Its board and what is on it stay. */
 	clear(agent: string, session: string): boolean {
-		const swarm = this.end(agent, this.conversation(agent, session));
-		if (swarm) this.tell({ ...swarm, status: "paused", task: undefined, checking: undefined, note: "cleared" }, "cleared");
+		const key = this.conversation(agent, session);
+		const swarm = this.end(agent, key);
+		if (swarm) {
+			this.m.cancelRestartModePrompt(agent, key);
+			this.tell({ ...swarm, status: "paused", task: undefined, checking: undefined, note: "cleared" }, "cleared");
+		}
 		return Boolean(swarm);
 	}
 
@@ -228,11 +233,22 @@ export class Swarms extends LoopStore<Swarm, Manager> {
 	/** After a start of the daemon: auto-continue swarms that were active when pine stopped. */
 	restore(): void {
 		for (const [, swarm] of this.m.kv.entries<Swarm>(`${this.kind}:`)) {
-			if (!swarm || swarm.status !== "active" || !this.m.cfg.agents[swarm.agent]) continue;
+			if (!swarm || !this.m.cfg.agents[swarm.agent]) continue;
+			if (swarm.status === "paused" && swarm.needsMode) {
+				const blocked = this.m.cannotAutoResume(swarm.agent, swarm.session, swarm.needsMode);
+				if (blocked && blocked.needsMode === swarm.needsMode) {
+					this.m.requestRestartMode(swarm.agent, swarm.session, swarm.needsMode, swarm.task ?? 0, "swarm");
+				} else {
+					this.m.kv.set(this.id(swarm.agent, swarm.session), { ...swarm, needsMode: undefined });
+				}
+				continue;
+			}
+			if (swarm.status !== "active") continue;
 			const task = swarm.task !== undefined ? this.m.tasks.get(swarm.task) : undefined;
 			const blocked = this.m.cannotAutoResume(swarm.agent, swarm.session, task?.meta.interrupted?.mode);
 			if (blocked) {
 				this.halt(swarm, "paused", `paused: pine was restarted (${blocked.reason}). /swarm resume goes on`, { needsMode: blocked.needsMode });
+				this.m.requestRestartMode(swarm.agent, swarm.session, blocked.needsMode, task?.id ?? 0, "swarm");
 				continue;
 			}
 			// A lead round that had not started yet is still pending in the task store and will be enqueued by init().

@@ -104,7 +104,7 @@ export function parseJudgement(text: string): { verdict: GoalVerdict; reason?: s
 	return undefined;
 }
 
-type LoopManager = Pick<AgentManager, "cfg" | "kv" | "tasks" | "bus" | "submit" | "cancel" | "cannotAutoResume">;
+type LoopManager = Pick<AgentManager, "cfg" | "kv" | "tasks" | "bus" | "submit" | "cancel" | "cannotAutoResume" | "requestRestartMode" | "cancelRestartModePrompt">;
 
 /**
  * Shared KV persistence and owner-only conversation lifecycle for goal and swarm loops.
@@ -287,6 +287,7 @@ export class Goals extends LoopStore<Goal, Manager> {
 		// Past its limit, the owner's word gives it as many rounds again.
 		const until = round > goal.until ? goal.round + this.rounds() : goal.until;
 		const task = this.next({ ...goal, round, until });
+		this.m.cancelRestartModePrompt(goal.agent, goal.session);
 		return this.save({ ...goal, status: "active", round, until, idle: 0, task: task.id, reason: undefined, needsMode: undefined, note: `resumed: round ${round} of ${until} starts` }, "resumed");
 	}
 
@@ -299,8 +300,12 @@ export class Goals extends LoopStore<Goal, Manager> {
 
 	/** Take the goal off a conversation. Reached from the control API. */
 	clear(agent: string, session: string): boolean {
-		const goal = this.end(agent, this.conversation(agent, session));
-		if (goal) this.tell({ ...goal, task: undefined, reason: undefined, note: "cleared" }, "cleared");
+		const key = this.conversation(agent, session);
+		const goal = this.end(agent, key);
+		if (goal) {
+			this.m.cancelRestartModePrompt(agent, key);
+			this.tell({ ...goal, task: undefined, reason: undefined, note: "cleared" }, "cleared");
+		}
 		return Boolean(goal);
 	}
 
@@ -366,11 +371,22 @@ export class Goals extends LoopStore<Goal, Manager> {
 	/** After a start of the daemon: auto-continue goals that were active when pine stopped. */
 	restore(): void {
 		for (const [, goal] of this.m.kv.entries<Goal>(`${this.kind}:`)) {
-			if (!goal || goal.status !== "active" || !this.m.cfg.agents[goal.agent]) continue;
+			if (!goal || !this.m.cfg.agents[goal.agent]) continue;
+			if (goal.status === "paused" && goal.needsMode) {
+				const blocked = this.m.cannotAutoResume(goal.agent, goal.session, goal.needsMode);
+				if (blocked && blocked.needsMode === goal.needsMode) {
+					this.m.requestRestartMode(goal.agent, goal.session, goal.needsMode, goal.task ?? 0, "goal");
+				} else {
+					this.m.kv.set(this.id(goal.agent, goal.session), { ...goal, needsMode: undefined });
+				}
+				continue;
+			}
+			if (goal.status !== "active") continue;
 			const task = goal.task !== undefined ? this.m.tasks.get(goal.task) : undefined;
 			const blocked = this.m.cannotAutoResume(goal.agent, goal.session, task?.meta.interrupted?.mode);
 			if (blocked) {
 				this.halt(goal, "paused", `paused: pine was restarted (${blocked.reason}). /goal resume goes on`, { needsMode: blocked.needsMode });
+				this.m.requestRestartMode(goal.agent, goal.session, blocked.needsMode, task?.id ?? 0, "goal");
 				continue;
 			}
 			// A round that had not started yet is still pending in the task store and will be enqueued by init().

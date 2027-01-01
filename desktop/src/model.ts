@@ -5804,6 +5804,19 @@ export class Store extends Model {
 				raiseSession(key, "draft");
 			}
 		}
+		// Include pending approvals and open questions for closed/background conversations so their
+		// sidebar rows and agent avatars show the standard waiting mark (`!`) even before opening a tab.
+		for (const { req } of this.allApprovals.values()) {
+			const who = req.of && this.agent(req.of) ? req.of : req.agent;
+			const sess = req.session?.replace(/~u$/, "");
+			if (sess) raiseSession(`${who}:${sess}`, "waits");
+			else raiseAgent(who, "waits");
+		}
+		for (const q of this.allQuestions.values()) {
+			const key = `${q.agent}:${q.session.replace(/~u$/, "")}`;
+			if (openChatKeys.has(key)) continue;
+			raiseSession(key, "waits");
+		}
 		for (const [key, kept] of this.envDrafts()) {
 			if (openChatKeys.has(key) || !hasDraftContent(kept)) continue;
 			const sep = key.indexOf(":");
@@ -6285,19 +6298,24 @@ export class Store extends Model {
 			}
 			return out;
 		}
+		const countedWaits = new Set<string>();
 		for (const [key, st] of bySession) {
 			const sep = key.indexOf(":");
-			if (sep > 0 && key.slice(0, sep) === agent && st !== "draft") out[st]++;
+			if (sep > 0 && key.slice(0, sep) === agent && st !== "draft") {
+				out[st]++;
+				if (st === "waits") countedWaits.add(key);
+			}
 		}
 		for (const key of draftSessions) {
 			const sep = key.indexOf(":");
 			if (sep > 0 && key.slice(0, sep) === agent) out.draft++;
 		}
-		for (const t of this.tabs) {
-			if (t.kind !== "chat" || t.agent === agent) continue;
-			for (const item of t.approvals.values()) {
-				if (item.req.agent === agent) out.waits++;
-			}
+		for (const { req } of this.allApprovals.values()) {
+			const who = req.of && this.agent(req.of) ? req.of : req.agent;
+			if (who !== agent) continue;
+			const sess = req.session?.replace(/~u$/, "");
+			if (sess && countedWaits.has(`${who}:${sess}`)) continue;
+			out.waits++;
 		}
 		return out;
 	}
@@ -6971,6 +6989,13 @@ export class Store extends Model {
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === agent) sessions.add(t.session);
 		const { draftSessions } = this.standingMaps();
 		for (const key of [...this.busy.keys(), ...this.backgrounds.keys(), ...this.queued.keys(), ...this.ended.keys(), ...draftSessions]) if (key.startsWith(`${agent}:`)) sessions.add(key.slice(agent.length + 1));
+		for (const { req } of this.allApprovals.values()) {
+			const who = req.of && this.agent(req.of) ? req.of : req.agent;
+			if (who === agent && req.session) sessions.add(req.session.replace(/~u$/, ""));
+		}
+		for (const q of this.allQuestions.values()) {
+			if (q.agent === agent) sessions.add(q.session.replace(/~u$/, ""));
+		}
 		for (const sub of this.subtasks.values()) if (sub.origin.agent === agent) sessions.add(sub.origin.session);
 		let most: { agent: string; session: string; standing: Standing } | undefined;
 		for (const session of sessions) {
@@ -9717,6 +9742,11 @@ export class Store extends Model {
 				other.touch();
 			}
 		}
+		for (const { req } of this.allApprovals.values()) {
+			if (tab.approvals.has(req.id) || this.tabFor(req) !== tab) continue;
+			tab.approvals.set(req.id, tab.add({ t: "approval", req, state: "open" }));
+			if (!tab.dockOpen) tab.dockOpen = req.id;
+		}
 		this.badge();
 	}
 
@@ -9767,17 +9797,8 @@ export class Store extends Model {
 					// Auto-continued right below as a "Continued after restart" note; avoid a redundant red failure line.
 				} else if (t.meta?.interrupted?.needsMode && lastTopId === t.id && this.modeOf(tab) !== t.meta.interrupted.needsMode) {
 					const need = t.meta.interrupted.needsMode;
-					const label = need === "bypass" ? "Switch to bypass & continue" : "Switch to plan & continue";
 					const text = need === "bypass" ? "Interrupted by restart — needs bypass mode" : "Interrupted by restart — was in plan mode";
-					const note = tab.note(text, "warn", {
-						kind: "restart-mode",
-						action: {
-							label,
-							aria: label,
-							run: () => void this.enableModeAndContinue(tab, need, note),
-						},
-					});
-					if (tab !== this.active) tab.unread = true;
+					tab.note(text, "warn", { kind: "restart-mode" });
 				} else if (t.meta?.interrupted) {
 					tab.note(t.error ? t.error.replace(/^interrupted by a daemon restart/i, "Interrupted by restart") : "Interrupted by restart", "muted");
 				} else {
@@ -9785,20 +9806,6 @@ export class Store extends Model {
 				}
 			}
 			for (const update of instructionUpdates) tab.add({ t: "memory", task: t.id, agent: t.agent, update });
-		}
-	}
-
-	private async enableModeAndContinue(tab: Tab, mode: "bypass" | "plan", note: Of<"note">): Promise<void> {
-		if (!note.action) return;
-		const saved = note.action;
-		note.action = undefined;
-		note.v++;
-		tab.touch();
-		await this.setMode(tab, mode, { quiet: true });
-		if (this.modeOf(tab) !== mode) {
-			note.action = saved;
-			note.v++;
-			tab.touch();
 		}
 	}
 
@@ -10370,9 +10377,23 @@ export class Store extends Model {
 		const key = `${agent}:${session}`;
 		const preview = this.conversationPreview(agent, session);
 		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+		const approvals: Approval[] = [];
+		const seenIds = new Set<string>();
+		if (tab) {
+			for (const { req } of tab.approvals.values()) {
+				seenIds.add(req.id);
+				approvals.push(req);
+			}
+		}
+		for (const { req } of this.allApprovals.values()) {
+			if (seenIds.has(req.id)) continue;
+			const who = req.of && this.agent(req.of) ? req.of : req.agent;
+			if (who === agent && req.session?.replace(/~u$/, "") === session) approvals.push(req);
+		}
 		return buildPreviewAttention({
 			key,
 			tab,
+			approvals,
 			preview,
 			questions: tab ? this.openQuestions(tab)?.asked : preview?.openQuestions,
 			endedFailed: this.ended.get(key) === "failed",
@@ -12650,14 +12671,6 @@ export class Store extends Model {
 			t.pauseNoted = false;
 		}
 		const effective = res.mode;
-		if (effective === "bypass" || effective === "plan") {
-			for (const it of t.items) {
-				if (it.t === "note" && it.kind === "restart-mode" && it.action) {
-					it.action = undefined;
-					it.v++;
-				}
-			}
-		}
 		if (!opts?.quiet) {
 			const more: Record<string, string> = {
 				bypass: "The agent no longer asks for approval, and the shell and file tools can reach your whole account and the network.",
