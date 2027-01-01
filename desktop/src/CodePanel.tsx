@@ -2046,6 +2046,12 @@ function CodeToolBody({
 	setFile: (file?: string) => void;
 	setView: (v: CodeView) => void;
 }) {
+	// A tool stays mounted while hidden, and nothing says what a terminal or an editor changed meanwhile: read again when it is back in front.
+	const wasActive = useRef(active);
+	useEffect(() => {
+		if (active && !wasActive.current && (item === "files" || item === "changes")) (tab.codeTick++, tab.touch());
+		wasActive.current = active;
+	}, [active, item, tab]);
 	if (item === "agent") return <AgentView tab={tab} />;
 	if (item === "pinned") return <Pinned key={tab.agent} agent={tab.agent} />;
 	if (item === "participants") return <ParticipantsPanel tab={tab} />;
