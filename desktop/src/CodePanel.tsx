@@ -24,6 +24,7 @@ import { ArtifactsPanel, formatArtifactBytes } from "./ArtifactsView.tsx";
 import { hasParticipantsForTab, participantsCountForTab, ParticipantsPanel } from "@/components/participants-panel";
 import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
+import { ImageViewer } from "./ImageViewer.tsx";
 import { Markdown, Video, type Where } from "./markdown.tsx";
 import { isMarkdownFile, parentDirOf } from "./markdown-clean.ts";
 import { BoardTab } from "./Board.tsx";
@@ -802,7 +803,9 @@ export function FileView({ source, at, file, close, markdownMode }: {
 				</div>
 			) : null}
 			{/* The editor scrolls itself (CodeMirror draws only the lines in view): around it nothing scrolls. */}
-			{kind && source.fill ? (
+			{kind === "image" ? (
+				<ImageViewer key={`${at}:${file}`} src={source.media(file)} name={file} where={source.where} />
+			) : kind && source.fill ? (
 				<MediaFile kind={kind} src={source.media(file)} name={file} fill />
 			) : isPdf && disk.data ? (
 				<Suspense fallback={<LinesSkeleton rows={12} />}>
