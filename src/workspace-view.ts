@@ -68,6 +68,30 @@ export function git(cwd: string, args: string[], opts: GitOptions = {}): Promise
 }
 
 /**
+ * What keeps a repository's configuration from running programs in pine's git calls: every
+ * filter it names is replaced by one that does nothing (`true` fails the handshake, and a filter
+ * that is not required is then left out), and every merge driver by `false`, which leaves such a
+ * file to the agent as a conflict. Large files of Git LFS arrive as their pointers.
+ */
+export async function neutral(cwd: string): Promise<string[]> {
+	const r = await git(cwd, ["config", "--name-only", "--get-regexp", "^(filter|merge)\\."]);
+	// Exit 1 means no matching keys. Never work from an incomplete list of drivers.
+	if (r.code !== 0 && r.code !== 1) throw new Error(r.err.trim() || `git config ended with ${r.code}`);
+	const filters = new Set<string>();
+	const merges = new Set<string>();
+	for (const line of r.out.split("\n")) {
+		const f = /^filter\.(.+)\.[^.]+$/.exec(line.trim());
+		if (f) filters.add(f[1]);
+		const m = /^merge\.(.+)\.driver$/.exec(line.trim());
+		if (m) merges.add(m[1]);
+	}
+	// `-c` ends a key at its first "=": such a name cannot be replaced, and its program would run.
+	const odd = [...filters, ...merges].find((n) => n.includes("="));
+	if (odd) throw new Error(`the repository names a filter or merge driver "${odd}", which pine cannot turn off`);
+	return [...[...filters].flatMap((f) => ["-c", `filter.${f}.process=cat`, "-c", `filter.${f}.clean=cat`, "-c", `filter.${f}.smudge=cat`, "-c", `filter.${f}.required=false`]), ...[...merges].flatMap((m) => ["-c", `merge.${m}.driver=false`])];
+}
+
+/**
  * What a git call may do beyond looking. The snapshots behind undo (`src/snapshots.ts`) are the
  * one user: they write into a git directory of pine's own and, for a restore the owner asked
  * for, into the folder itself. `write` is enforced by the sandbox, not by git.
@@ -801,31 +825,48 @@ export function inFolder(base: string, script: string, args: string[], stdin?: B
 /**
  * Put files of a repository back as the last commit has them, in its index too, and remove those git
  * does not know (ignored files stay, also inside a new folder). git writes in the folder and in the
- * repository's own git directory and nowhere else. A file whose attributes name a filter is refused:
- * restoring it would run a program of the repository's.
+ * repository's own git directory and nowhere else. Where the attributes of any file it would touch
+ * name a filter, nothing is changed: restoring that file would run a program of the repository's.
  */
 async function discard(base: string, files: string[]): Promise<void> {
-	const lit = "--literal-pathspecs";
+	const run = (args: string[], opts: GitOptions = {}) => git(base, ["--literal-pathspecs", ...args], { maxBytes: 256 * 1024 * 1024, timeoutMs: 120_000, ...opts });
 	const must = async (args: string[], opts: GitOptions = {}) => {
-		const r = await git(base, [lit, ...args], opts);
+		const r = await run(args, opts);
 		if (r.code !== 0) throw new Error(r.err.trim().split("\n")[0] || `git ended with ${r.code}`);
-		return r.out;
+		return r;
 	};
-	const [dir, common] = (await must(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])).trim().split("\n").map(realish);
+	const [dir, common] = (await must(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])).out.trim().split("\n").map(realish);
 	if (!dir || !common || path.basename(common) !== ".git" || (dir !== common && !isInside(common, dir))) throw new Error("this repository keeps its git folder elsewhere: discard the changes with git itself");
-	if ((await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"])).code !== 0) throw new Error("there is no commit yet to go back to");
-	const attrs = (await must(["check-attr", "-z", "filter", "--", ...files])).split("\0");
-	for (let i = 0; i + 2 < attrs.length; i += 3) if (!["unspecified", "unset"].includes(attrs[i + 2])) throw new Error(`${attrs[i]} goes through a filter of the repository (${attrs[i + 2]}): discard its changes with git itself`);
+	if ((await run(["rev-parse", "--verify", "--quiet", "HEAD"])).code !== 0) throw new Error("there is no commit yet to go back to");
+	// Every file in them, also one that is deleted: git gives a folder no attributes of the files inside it.
+	const touched = Buffer.concat([Buffer.from(files.map((f) => `${f}\0`).join("")), (await must(["ls-tree", "-r", "--name-only", "-z", "HEAD", "--", ...files])).raw, (await must(["ls-files", "-z", "--", ...files])).raw]);
+	const unfiltered = async (args: string[], opts: GitOptions = {}) => {
+		const attrs = (await must(["check-attr", ...args, "-z", "--stdin", "filter"], { ...opts, stdin: touched })).out.split("\0");
+		for (let i = 0; i + 2 < attrs.length; i += 3) if (!["unspecified", "unset"].includes(attrs[i + 2])) throw new Error(`${attrs[i]} goes through a filter of the repository (${attrs[i + 2]}): discard its changes with git itself`);
+	};
+	// By the .gitattributes there are now, and by those of the last commit, which the restore may bring back first.
+	await unfiltered([]);
+	const tmp = realish(fs.mkdtempSync(path.join(os.tmpdir(), "pine-discard-")));
+	try {
+		const env = { GIT_INDEX_FILE: path.join(tmp, "index") };
+		await must(["read-tree", "HEAD"], { env, write: [tmp] });
+		await unfiltered(["--cached"], { env });
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
 	// What git knows, in the last commit or in its index; the rest is new.
 	const known: string[] = [];
 	const fresh: string[] = [];
 	for (const f of files) {
-		const has = (await must(["ls-tree", "--name-only", "-z", "HEAD", "--", f])) || (await must(["ls-files", "-z", "--", f]));
+		const has = (await must(["ls-tree", "--name-only", "-z", "HEAD", "--", f])).out || (await must(["ls-files", "-z", "--", f])).out;
 		(has ? known : fresh).push(f);
 	}
 	const write = [base, dir];
-	if (known.length) await must(["restore", "--source=HEAD", "--staged", "--worktree", "--", ...known], { write });
-	if (fresh.length) await must(["clean", "-f", "-d", "-q", "--", ...fresh], { write });
+	// The attributes can still change under the restore (an agent, a mix of old and new .gitattributes): with the
+	// filters turned off as well, no program runs then either. A submodule has settings of its own and is left alone.
+	const knobs = await neutral(base);
+	if (known.length) await must([...knobs, "restore", "--no-recurse-submodules", "--source=HEAD", "--staged", "--worktree", "--", ...known], { write });
+	if (fresh.length) await must([...knobs, "clean", "-f", "-d", "-q", "--", ...fresh], { write });
 }
 
 /** What the owner does to the files of a conversation's folder from a UI's file tree, besides writing one. */
