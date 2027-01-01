@@ -201,7 +201,8 @@ const DEFAULT_COOLDOWNS = {
 	// Locked across all reels of the same release, but allowed across consecutive releases (intentional brand identity).
 	direction: 0,
 	palette: 4,
-	look: 6,
+	// 4 canonical @pmndre/brand looks (slate, paper, basalt, alabaster); 3-release cooldown rotates cleanly across all 4 without deadlocking.
+	look: 3,
 	surface: 3,
 	backdrop: 3,
 	// Locked per release across the 5 canonical studio lighting profiles (4 allowed per look polarity); 2-release cooldown rotates cleanly without blocking.
@@ -936,7 +937,7 @@ function parseCli(argv) {
 					"  node check-variety.mjs --history <file.json> [--history <file2.json>] [--release v0.90.0] [--look basalt] [--surfaces mobile,tablet,desktop] [--ignore-pr 511] --show\n" +
 					"  node check-variety.mjs --history <file.json> --release v0.90.0 [--pr 605] [--surfaces mobile,tablet,desktop] [--ignore-pr 511] --candidate '<json>'\n" +
 					"  node check-variety.mjs --history <file.json> --candidate-file <brief.json>\n" +
-					"Optional: --pr <N> --look <slug> --brand-dir <path> --surfaces mobile,tablet,desktop --ignore-pr <N[,M]> --cooldowns '{\"palette\":4,\"look\":6,\"lighting\":2,\"camera\":2}' --default-cooldown 3 --release-params direction,palette,look,surface,lighting,backdrop,camera",
+					"Optional: --pr <N> --look <slug> --brand-dir <path> --surfaces mobile,tablet,desktop --ignore-pr <N[,M]> --cooldowns '{\"palette\":4,\"look\":3,\"lighting\":2,\"camera\":2}' --default-cooldown 3 --release-params direction,palette,look,surface,lighting,backdrop,camera",
 			);
 			process.exit(0);
 		}

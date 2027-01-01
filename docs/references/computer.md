@@ -15,6 +15,18 @@ App control runs with your full account, so pine registers it only for owner con
 
 Agents in `safe` or `manual` mode and untrusted runs (`~u`) do not get app control. `request_access` cannot enable it—switch the agent to `auto` (`/mode auto`, or `mode` in `agent.json`; [security.md](security.md)).
 
+## Background app control vs. taking the screen
+
+On macOS, single-app control stays in the background by default so you don't lose focus while Pine works in one app:
+
+- `app_open` launches with `-g` unless `focus: true` or `window` is set.
+- `app_menu` tries menu items via Accessibility before bringing the app forward.
+- `app_type` inserts via `AXSelectedText` when a field accepts it (unless `delayMs` is set), and `app_set_text` falls back from `AXValue` to `AXSelectedText` for rich text editors like Notes.
+- Plain single left `app_click` checks the target window's accessibility tree before falling back to the global cursor.
+- Pass `background: true` on `app_menu`, `app_press`, `app_set_text`, `app_type`, or `app_click` to fail instead of taking focus on screen.
+
+Drags, scrolling, hovers, shortcuts (`app_key`), `app_input` sequences, multi-app work, and custom canvases bring the app forward with the screen border glow and Pine's compact floating window. While an app is steered, Pine Desktop shows a live preview card in chat and a status bar with **Hide preview** and **Stop**. Click the preview or its arrow button to bring the real window to the front.
+
 ## Accessibility outline vs. screenshots
 
 - **Outline (`app_snapshot`)**: Works with any model. Reads the window's accessibility tree into a compact text outline with control references (`[ref=e7]`) for `app_press` and `app_set_text`. References invalidate when the window changes; take a fresh snapshot after acting.
@@ -31,17 +43,17 @@ Use the `app` name from `apps` (case-insensitive), a macOS bundle ID (`com.apple
 | Tool | What it does |
 |---|---|
 | `apps` | Lists running apps (front first), windows and screens (when multiple). Needs no per-app approval |
-| `app_open` | Launches an app by name (never a path) or brings it forward. Use `window` to choose a window by number or part of its title |
+| `app_open` | Launches an app by name (never a path); stays in the background on Mac unless `focus: true` or `window` is given |
 | `app_snapshot` | Window accessibility outline (`window`: index or title substring; default front). Cut at 24,000 chars |
-| `app_press` | Presses control `ref` (button, checkbox, link, tab, row); falls back to clicking its center |
-| `app_set_text` | Replaces text in field `ref` (falls back to click + select-all + type). If the field needs Return to submit, follow with `app_key` and `keys: "return"` |
-| `app_menu` | Picks `path` like `"File > Save"` (trailing `…`/`...` ignored; macOS skips Apple menu). Empty `path` lists menus; a menu name lists its entries. Reading a submenu can bring the app forward. Picking a leaf runs its command |
+| `app_press` | Presses control `ref` (button, checkbox, link, tab, row); falls back to clicking its center (pass `background: true` to block foreground fallback) |
+| `app_set_text` | Replaces text in field `ref` via `AXValue`/`AXSelectedText` (falls back to click + select-all + type unless `background: true`). If the field needs Return to submit, follow with `app_key` and `keys: "return"` |
+| `app_menu` | Picks `path` like `"File > Save"` (trailing `…`/`...` ignored; macOS skips Apple menu). Empty `path` lists menus; a menu name lists its entries. Runs in the background when enabled, bringing the app forward only if greyed out (unless `background: true`) |
 | `app_screenshot` | Captures a window (`app`, `window`) or whole display (`screen`, default `1`). Reports the pointer position if it falls in the picture. Use `crop` for a closer look |
 | `app_move` | Hovers at `x`, `y` without clicking. Use it before shortcuts that act on the editor under the pointer |
-| `app_click` | Clicks at `x`, `y`. Set `button`, `count` (1–3), or `holdMs` for a long press |
+| `app_click` | Clicks at `x`, `y`. On Mac, plain left clicks try the target window's accessibility tree first before falling back to the cursor (pass `background: true` to block fallback). Set `button`, `count` (1–3), or `holdMs` for a long press |
 | `app_drag` | Drags from `x`, `y` to `to_x`, `to_y`. Set `button`, `holdMs` before moving, or `durationMs` for the motion |
 | `app_scroll` | Scrolls at `x`, `y` in `direction` (`up`, `down`, `left`, `right`). `unit`: `line` (default 5 lines), `tick` (default 1 wheel notch), or `pixel` (macOS). `amount`: 1–100 lines or ticks, or 1–1,000 pixels (default 5) |
-| `app_type` | Types `text` without changing the clipboard. Newlines press Return. To slow down typing, set `delayMs` (0–1,000 extra ms between characters). Try 60 for live search. Split long text into calls under 20 seconds or use `app_set_text` |
+| `app_type` | Types `text` without changing the clipboard. On Mac without `delayMs`, inserts via `AXSelectedText` in the background when possible (pass `background: true` to block fallback). Newlines press Return. To slow down typing, set `delayMs` (0–1,000 extra ms between characters). Try 60 for live search. Split long text into calls under 20 seconds or use `app_set_text` |
 | `app_key` | Presses a key, shortcut, or sequence (`keys`: `"cmd+shift+z"`, `"shift+f4"`, `"g x - 2 . 5 return"`). `holdMs` controls how long to hold each key, `intervalMs` the pause between keys |
 | `app_input` | Combines keys, text, pointer paths, button holds, scrolling, pauses, Mac trackpad gestures and Windows touchscreen contacts in one `steps` array. Use `capture` during a hold or `waitForChange` before a dependent edit |
 

@@ -2,8 +2,8 @@
 
 **Pine** is pine's desktop app for macOS, Linux, and Windows. It talks to the pine daemon over the
 control API—sharing the same conversations, approvals, and state as the terminal UI and
-Telegram—and adds a multi-pane workspace, code editor, terminal, embedded browser, Design canvas,
-visual View panel, Settings, Manual, media players, and notifications. Contributor build/test
+Telegram—and adds a multi-pane workspace, code editor, terminal, embedded browser, Design and
+Canvas tabs, visual View panel, Settings, Manual, media players, and notifications. Contributor build/test
 internals live in [dev/desktop.md](../dev/desktop.md).
 
 ## Getting and updating it
@@ -97,23 +97,30 @@ On Linux and Windows, `Ctrl` replaces `⌘` in all shortcuts. Drop a folder onto
 for you across connected machines.
 
 - **Top bar**: Left side leads with the sidebar button (`⌘B`), pinned beside the window buttons so
-  it doesn't jump between clicks. Its icon previews the next layout. Click it to cycle through all
-  four views — content only, sidebar, sidebar + favorites rail, rail only, and back (right-click to
-  jump straight to any state). Beside it sit **Back / Forward** history buttons (`⌘[` / `⌘]` on
+  it doesn't jump between clicks. Its icon previews the next layout. On desktop, click it to cycle
+  through all four views — content only, sidebar, sidebar + favorites rail, rail only, and back
+  (right-click to jump straight to any state). On narrow/mobile screens, dismissing the drawer keeps
+  the favorites rail pinned on the left, tapping the sidebar button in rail-only mode reopens the
+  drawer with the rail, and tapping it inside `sidebar + rail` hides both. Beside it sit **Back / Forward** history buttons (`⌘[` / `⌘]` on
   macOS, `Alt+←` / `Alt+→` on Windows/Linux, plus `⌃-` / `⌃⇧-` on macOS, mouse side buttons, macOS
   three-finger swipe, and right-click on either button for a searchable previous/next history list)
   and the borderless, responsive **activity monitor** (`!` needs you > `×` failed > green new answer
   > pulsing grey working > queued: spaced unstacked when room allows, stacked when tighter, and
   collapsing to `+N` with an **Activity** grid popover — including a one-click **Clear new** action
-  when unread answers are present — only when overflowing), with open drag space between them. Right
-  of the tab bar sits the **window menu (`☰`)** opening **Code panel** (`⌥⌘B`), **View** (`⇧⌘O`),
-  **Events**, **Files**, **Settings** (`⌘,`), and **Manual** (plus app menus on Linux/Windows).
+  when unread answers are present — only when overflowing), with open drag space between them. On
+  the right end of the tab bar sit **Attention** (`⇧⌘N`), **Code panel** (`⌥⌘B`), and the **window
+  menu (`☰`)** opening **View** (`⇧⌘O`), **Events**, **Files**, **Settings** (`⌘,`), and **Manual**
+  (plus app menus on Linux/Windows).
 - **Favorites rail**: A 52 px icon strip beside the conversation list (and inside the mobile drawer)
-  for one-click access to pinned **agents**, **folders**, and **saved sidebar views** (lens, scope,
-  folder, grouping, and filters). Tiles show unread counts and working dots, drag to reorder, and
-  open the sidebar if clicked from rail-only mode. Click an active tile again to clear the filter,
-  or right-click to edit, update a view, or unpin. Use `+` at the bottom to save the current view or
-  pin agents, folders, and presets — synced across devices via `/ui/sidebar`.
+  for one-click access to **Quick ask** (`⌘J`, pinned at position #1 above `main` by default),
+  **agents**, **folders**, **saved sidebar views** (lens, scope, folder, grouping, and filters),
+  **app pages** (**Views**, **Events**, **Files**, **Settings**, and **Manual**), and draggable
+  **dividers**. Tiles show unread counts and working dots, drag to reorder, and open the sidebar if
+  clicked from rail-only mode (Quick ask and app pages open directly without expanding the sidebar).
+  Click an active sidebar tile again to clear the filter, or right-click any tile to edit, update a
+  view, add a divider below, or unpin. Use `+` at the bottom to save the current view, pin agents,
+  folders, Quick ask, presets, or app pages, or add a divider — synced across devices via
+  `/ui/sidebar`.
 - **Sidebar footer**: Displays update notices, older-pine warnings, and the environment/machine
   switcher (adapts to sidebar width). View and Manual live in `☰`, not the footer.
 
@@ -127,7 +134,7 @@ filters persist per window separately for All agents and each single agent):
 
 | Lens | Contents | Group by | Filters | Primary action |
 |---|---|---|---|---|
-| `Conversations` | Conversations by agent, folder, or time (default) | `Agent` (default; `Folder` when 1 agent), `Folder`, `Time` | `Unread`, `Working`, `Pinned` | `New conversation` (`⌘T`): lazy draft tab (asks which agent first when several are shown) |
+| `Conversations` | Conversations by agent, folder, or time (default) | `Agent` (default; `Folder` when 1 agent), `Folder`, `Time` | `Unread`, `Working`, `Drafts`, `Pinned` | `New conversation` (`⌘T`): lazy draft tab (asks which agent first when several are shown) |
 | `Work` | Boards, step lists (`todos`), goals, and swarms | `Kind` (default), `Agent` | `Active`, `Needs you` | `New work`: Goal, Swarm, or Board task in the unified draft screen |
 | `Automations` | Sources, schedules, routes, and recently woken threads | `Kind` (default), `Agent` | `With errors` | `New automation`: opens Source, Schedule, or Route dialog directly (pre-fills scoped agent) |
 
@@ -146,8 +153,11 @@ filters persist per window separately for All agents and each single agent):
   Open a Folder…, Rename…, **Avatar…** (avatar color & 1–2 char initials), **Mute / Turn On
   Notifications**, Agent Settings…, and Remove… (non-main). On a **folder**: New Conversation, New
   Worktree, Rename…, **Color…** (tints the folder section), Pin/Unpin.
-- **Rename in place**: Double-click a conversation row to edit its name where it stands; `Enter`
-  or clicking away confirms, `Esc` keeps the old name.
+- **Rename in place & auto-titles**: Double-click a conversation row to edit its name where it
+  stands; `Enter` or clicking away confirms, `Esc` keeps the old name. When `defaults.chatTitles`
+  is on (default), agents name unnamed conversations at the end of an answer with no extra model
+  turn and refresh the title sparingly if the subject shifts. Names you set yourself stay untouched.
+  Right-click any conversation for **Regenerate Title** to replace the title immediately.
 - **Active sub-agents**: Running sub-tasks (sub-agents and one-off delegated runs) nest directly
   under their parent conversation row with a pulsing dot and live elapsed timer; click to inspect
   in a tab; they disappear when finished.
@@ -176,13 +186,16 @@ filters persist per window separately for All agents and each single agent):
   own). Custom zones stay hidden at rest when empty (appearing during drags), are cross-agent,
   mutually exclusive with Pinned and Archive, default to **Only show in zone** (configurable
   independently in each zone's menu, including Pinned, or toggled across all zones at once via the
-  tri-state **Only show in zones** master toggle in the sidebar's `≡` menu; toggle **Show Archive**
-  there to hide Archive at rest while keeping its drag drop target active, and **Show Ephemeral** to
-  hide ephemeral `_t...` sessions from the sidebar list), support optional section colors, and keep
+  tri-state **Only show in zones** master toggle in the sidebar's `≡` menu; open **Hide** there to
+  hide **Archive** at rest (while keeping its drag drop target active), hide **Ephemeral** `_t...`
+  sessions, or add inline custom exclusion rules (`/regex/flags` or plain text, matched against
+  session id and title; pinned, zoned, archived, and search-matched conversations stay visible, and
+  **Reset to defaults** disables active rules without deleting them)), support optional section colors, and keep
   conversations intact when removed. Reorder zones (including Pinned and Archive) by dragging their
   headers or pressing `Alt+↑`/`Alt+↓`. Section colors, custom folder names, pinned folders,
   per-zone view settings, zone fold state (Pinned, Archive, and custom zones), Pinned/default
-  **Only show in zone** flags, **Show Archive**, **Show Ephemeral**, and group/sort preferences sync
+  **Only show in zone** flags, **Hide** toggles and custom rules (`showArchive`, `showEphemeral`,
+  `hideRules`), and group/sort preferences sync
   across devices through the daemon (`/ui/sidebar`); ephemeral navigation state (active lens,
   non-zone folded sections, active filters, and agent scope) stays local to each window/device.
 
@@ -225,21 +238,38 @@ filters persist per window separately for All agents and each single agent):
   WebKit/iOS). Scrolling up locks position and shows a jump-to-bottom button.
 - **Message actions**: Hover/focus messages for timestamp, **Read aloud** (one-shot playback of that
   message), **Go back to before this message** (undoes to draft; `⇧⌘Z` undoes last message),
-  **Branch from here** (or into a worktree), and **Copy**. Tool calls collapse per turn
-  (`ui.toolCalls`: `compact`, `standard`, `extended`); `↳ … ↗` opens sub-agent/delegated work.
+  **Branch from here** (or into a worktree), and **Copy**. `↳ … ↗` opens sub-agent/delegated work.
+- **Tool calls and progress updates**: In `standard` and `extended` modes (`ui.toolCalls`), short
+  progress updates written mid-turn stay visible between independently collapsible groups of tool
+  calls. `edit` and `write` rows display `+N −M` line counts. While a turn runs, the latest edits
+  temporarily expand a compact 5-line diff preview directly under their row, then fold away with
+  the rest of the work when the turn ends (click any edit row to expand its colored diff again).
+  Set `ui.toolCalls` to `compact` to fold the whole turn into one summary line.
 - **Inline compaction summaries**: Compaction boundaries show live progress while shortening, then
   collapse to **Conversation summarised** with before/after token counts; click to load and render
   the Markdown summary inline.
 - **Quotes & bookmarks**: Select text in an answer for **Quote** (adds badge above composer; click
   to jump), **Reply** (inline per-quote reply), or **Bookmark** (private saved list; survives
   renames and carries to branches).
-- **Conversation references**: Attach up to 10 other conversations as chips above the composer via
-  sidebar right-click (**Copy Reference**, **Reference Here**, or multi-select **Reference N
-  Here**), dragging a sidebar conversation or open chat tab onto the composer, pasting
-  `pine://conversation/<agent>/<session>` URL(s), or typing `@` (with **Files** above
-  **Conversations**). Hover a chip for a last-message preview; click to open it. Only the reference
-  is sent (not the transcript), granting scoped read-only `read_conversation` access from the
-  referencing conversation; `~u` (incognito) threads cannot be referenced.
+- **Inline instruction-file updates**: When an agent updates a workspace instruction file
+  (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) during an owner turn, or when `main` updates a
+  shared home file (`AGENTS.md`, `TOOLS.md`, `USER.md`), an inline diff card appears below the turn
+  outside folded work. Click **Edit** to adjust the snippet inline (`⌘↩`/`Ctrl+↩` to save, `Esc` to
+  cancel, or **Full file** to open that tab in the Agent panel or Settings), or **Undo** to revert
+  it into a compact marker with **Restore**. These cards are owner-only and never shared with
+  guests or peers.
+- **Conversation references & deep links**: Attach up to 10 other conversations as chips above the
+  composer via sidebar right-click (**Copy Reference**, **Reference Here**, or multi-select
+  **Reference N Here**), dragging a sidebar conversation or open chat tab onto the composer,
+  pasting `https://<service>/#conversation=<agent>/<session>` or `pine://conversation/<agent>/<session>`
+  URL(s), or typing `@` (with **Files** above **Conversations**). **Copy Reference** copies a
+  clickable HTTPS link (`#conversation=<agent>/<session>`, fragment-only so nothing is sent to the
+  server) that opens directly in Pine Desktop (`pine://conversation/...`), paired Web browsers,
+  Android (App Links), or iOS while showing a neutral private notice to non-owners — ideal for
+  linking one or more sessions from a PR or issue. Hover a chip for a last-message preview; click
+  to open it. Only the reference is sent (not the transcript), granting scoped read-only
+  `read_conversation` access from the referencing conversation; `~u` (incognito) threads cannot be
+  referenced.
 
 ### Composer and input controls
 
@@ -249,14 +279,14 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 
 | Control / Key | Behavior |
 |---|---|
-| Input bar (`+`, stash, read aloud, mic, Send/Stop) | `+` / drop / paste attaches up to 10 files (20 MB each; click chip to insert `@name`; dropping a folder opens it locally). Shows `outside content` + **Trust thread** once tainted (clears taint on owner threads without resetting; unavailable on `~u` threads). |
+| Input bar (`+`, stash, read aloud, mic, Send/Stop) | `+` / drop / paste attaches up to 10 files (20 MB each; click chip to insert `@name`; click image thumbnail to preview/annotate; dropping a folder opens it locally). Shows `outside content` + **Trust thread** once tainted (clears taint on owner threads without resetting; unavailable on `~u` threads). |
 | Permanent footer bar (left) | **Folder** (`Agent workspace`, known folders, `Browse…`, `Copy path`, `Show in Finder`/`Explorer`/`Files`, `Open terminal`) and, in a Git repo, checkout mode (`Local` or `Worktree` with `Branch from` before sending; `Copy branch`, `Copy repository path`, worktree actions, or `Move into a worktree` once active). |
 | Permanent footer bar (right) | `ModelEffortPicker` (searchable list of signed-in, non-hidden models with a **Show all providers** toggle, flagged in-use hidden/signed-out models, segmented reasoning effort, **Connect a model**) and **Mode** menu (`auto`, `plan`, `safe`, `manual`, `bypass`; `⇧⇥` cycles when empty; includes **Trust thread** when tainted). |
-| **Stash** (`⇧⌘S` / `/stash`) | Saves current draft, quotes, replies, conversation references, and attachments as a badge above the input. Click to restore (auto-stashing current text). Clears on app quit. |
-| **Dictate** (`⌃R` / `/voice [lang]`) | Local on-device speech-to-text into the composer: tap `Mic` to toggle, or press and hold (> 300 ms) for push-to-talk (`never auto-sent`; releasing leaves text in the draft; `↩` or typing stops; `esc` discards), with live level meter and `Undo`/`Redo`. Starting dictation silences active Read Aloud playback without turning continuous mode off. Uses this computer's microphone even on remote pines. |
+| **Drafts & Stash** (`⇧⌘S` / `/stash`) | Unsent messages, quotes, references, and stashed drafts persist per host across tab closes and restarts (file attachments stay in memory for the current session). Drafted conversations show a sky-blue pencil mark and `Draft` pill on their sidebar row, a bottom-left draft badge on tabs, agent headers, Favorites Rail tiles, and offscreen top-bar activity, an unsent-draft block in hover previews, a **Drafts** filter, and **Discard Draft** in the row menu. `⇧⌘S` stashes the current draft above the input (click to restore). |
+| **Dictate** (`⌃R` / `/voice [lang]`) | Local on-device speech-to-text into the composer: tap `Mic` to toggle, or press and hold (> 300 ms) for push-to-talk (`never auto-sent`; releasing leaves text in the draft; `↩` or typing stops, and so does sending or stashing the message; `esc` discards), with live level meter and `Undo`/`Redo`. Starting dictation silences active Read Aloud playback without turning continuous mode off. Uses this computer's microphone even on remote pines. |
 | **Wake word** | Opt-in on-device keyword spotter (**Settings > General > Wake word**, also offered once above the composer after using dictation, macOS and Linux) backed by `sherpa-onnx` phoneme Zipformer KWS (~31 MB archive downloaded on demand, ~5 MB extracted on disk, SHA-256-verified, Apache-2.0, 100% offline). Listens while a Pine window is visible, pauses automatically during dictation, Read Aloud, or system sleep/lock, and opens dictation in the active chat on `"Hey Pine"` (default) or `"Pine"` (`never auto-sent`). |
 | **Read aloud** | Toggle beside the mic in the composer (exclusive to one conversation per device across tabs and windows) to stream replies sentence-by-sentence via local OS TTS (`say` on macOS, `System.Speech` on Windows, `spd-say`/`espeak-ng`/`espeak` on Linux) or an optional on-device neural voice pack (**Supertonic 2** / **Supertonic 3**, downloaded on demand in **Settings > General > Speech voice**, SHA-256-verified, capped at 300 MB in app-private storage, 100% offline with automatic fallback to OS TTS), plus remote messages with a speaker prefix, `Question` cards, and a short alert on blocking approvals (tool calls and thinking are skipped). The active conversation's tab shows live audio bars while speaking or a speaker icon while armed; other tabs and sibling desktop windows replace the composer toggle with a compact jump button naming that agent (click to jump back; hover to **Switch here**, **Open**, or **Stop**). Click **Read aloud** on any message bubble for one-shot playback. |
-| **Send** / **Stop** / **Queued** | `↩` sends (steers active run with **send now**, **edit**, **cancel** before read); `⌥↩` queues for after current run; `⇧↩` newline; `↑`/`↓` input history; `esc` or Stop cancels active work; `/` commands; `@` files and conversations. When waiting for a free agent/model slot, a live queued indicator shows position in line and busy slots (on tab, sidebar, and composer) and can be cancelled or withdrawn immediately. |
+| **Send** / **Stop** / **Queued** | `↩` sends (steers active run with **send now**, **edit**, **cancel** before read); `⌥↩` queues for after current run (holding `⌥` while busy shifts Send to `--warn` with a queue popover); `⌘↩` (`Ctrl+Enter` on Windows/Linux, `⇧⌘↩` on touch) or `/btw <question>` sends an ephemeral side question (holding `⌘`/`Ctrl` or typing `/btw ` shifts Send to `--merged` with a side-question popover); `⇧↩` newline; `↑`/`↓` input history; `esc` or Stop cancels active work; `/` commands; `@` files, conversations, agents, and boards (`@board`, `@board:<name>`, `@board:<name>#<id>`). When waiting for a free agent/model slot, a live queued indicator shows position in line and busy slots (on tab, sidebar, and composer) and can be cancelled or withdrawn immediately. |
 
 ### Question cards and approvals
 
@@ -271,7 +301,9 @@ below the input before sending. Closing an unsent draft leaves no empty session 
   approve or deny by accident; the composer placeholder indicates an approval is waiting above), and
   expanded secret inputs save directly to `~/.pine/.env` while blocking pastes into the composer
   below. Question cards can still be turned off in Settings > General, and typing in the composer
-  always answers in your own words.
+  always answers in your own words. In multi-question cards, **Skip** leaves a question to the agent
+  (`Q<n>: Skipped`): it goes on with the choice it finds best, or says what it left undone. Skipping
+  approves nothing.
 - **Attention drawer, background toasts, and OS notifications**: Waiting permissions, secret
   requests, and questionnaires from any conversation collect in the **Attention** drawer (top-bar
   bell or `⇧⌘N` / `Ctrl+Shift+N`), with bulk allow/deny for safe permissions. While you're looking
@@ -321,16 +353,18 @@ All TUI commands ([tui.md](tui.md)) work in the composer and palette:
 | Command / Shortcut | Action |
 |---|---|
 | `/untaint` | Clear outside-content mark (**Trust thread**) without resetting. |
-| `/code [tab\|off]` / `⌥⌘B` | Toggle Code panel (`changes`, `base`, `turn`, `files`, `terminal`, `browser`, `design`, `agent`, `running`, `board`, `off`). |
+| `/code [tab\|off]` / `⌥⌘B` | Toggle Code panel (`changes`, `base`, `turn`, `files`, `terminal`, `browser`, `design`, `canvas`, `agent`, `running`, `board`, `off`). |
 | `/terminal` / `` ⌃` `` | Open Terminal tab in Code panel. |
 | `/browser` / `⇧⌘B` | Open Browser tab in Code panel. |
 | `/design [ws\|off]` / `⇧⌘U` | Open Design tab in Code panel ([design.md](design.md)). |
+| `/canvas [id\|fullscreen\|off]` | Open Canvas playground in Code panel ([canvas.md](canvas.md)). |
 | `/stash` / `⇧⌘S` | Stash current draft. |
 | `/share [full]` | Share the current conversation as Markdown via the native share sheet (`full` includes thinking and tool output; shown only where native sharing is supported). |
 | `/voice [lang]` / `⌃R` | Toggle local dictation. |
 | `/emit <topic> [json]` | Publish an event (`/emit` alone opens a form). |
 | `/new-goal`, `/new-swarm`, `/new-board-task` | Open a fresh unified draft in Goal, Swarm, or Board task mode (also in palette and Work lens `New work`). |
-| `⌘T`, `⇧⌘T`, `⌘O`, `⌥⌘T` | New conversation draft (reuses untouched blank draft / pick agent upfront / pre-filled with folder / in worktree). |
+| `/ask [question]` / `⌘J` | Open the Quick ask popup (`Enter` creates a new conversation with `main` and sends immediately; `/ask <question>` sends directly). |
+| `⌘T`, `⇧⌘T`, `⌘O`, `⌥⌘T` | New conversation draft (inherits active tab's folder/worktree and reuses untouched blank draft / pick agent upfront / pre-filled with folder / in worktree). |
 | `⌘[` / `⌘]` (`Alt+←` / `Alt+→`) | Go back / forward in navigation history (also `⌃-` / `⌃⇧-` on macOS and mouse side buttons). |
 | `⌘1`–`⌘9`, `⌃⇥`, `⌘K`, `⌘,` | Switch tabs, next tab, command palette, Settings. |
 
@@ -346,9 +380,10 @@ agent steps show at the top. Tabs appear in this order:
 | `Terminal` | Local login shell (`$SHELL`, PowerShell on Windows) in the folder. Hidden on remote pines. |
 | `Browser` | Conversation's embedded browser (`⇧⌘B`; "The browser"). |
 | `Design` | Multi-frame HTML/image design canvas (`⇧⌘U`; [design.md](design.md)). |
-| `Agent` | Editable purpose, model, reasoning, mode; delegates, skills, MCP servers, sources, schedules, routes, inline instruction editors (`MEMORY.md` read-only), and **Manage** links to Settings. |
+| `Canvas` | Live interactive HTML playground shared with agents and room guests (`/canvas`; [canvas.md](canvas.md)). |
+| `Agent` | Editable purpose, model, reasoning, mode; delegates, skills, MCP servers, sources, schedules, routes, inline instruction editors (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`), and **Manage** links to Settings. |
 | `Running` | Conditional (shown while background commands run or `/code running`): port links, tail output, Stop. |
-| `Board` | Conditional (shown when a board exists or `/code board`): tasks by state, inline answers for blocked tasks, Take back / Reopen / Done / Remove, notes, add task, Clear ([boards.md](boards.md)). |
+| `Board` | Conditional (shown when a board exists, in owner-peer shared rooms, or `/code board`): tasks by state, inline answers for blocked tasks, Take back / Reopen / Done / Remove, **Mention in chat** (`@board` / `@board:<name>#<id>`), notes, add task, Clear ([boards.md](boards.md)). |
 
 ### File actions, editor, and remote downloads
 
@@ -379,17 +414,23 @@ update) back to the conversation.
 ## The browser
 
 The Code panel's **Browser** tab (`⇧⌘B`, `/browser`) shares pages and logins with the agent's
-browser tools without spawning a separate window.
+browser tools without spawning a separate window. You can open it in a new draft before sending your
+first prompt to browse, sign in, or inspect elements; the agent inherits the live tab once you send.
 
 - **Local vs remote**: Renders the live page locally; on remote pines, mobile, or web it streams
   frames (no upload/download/IME in picture mode).
 - **Controls**: Click, type, scroll, drag, paste, back/forward, reload, tabs (`+`/close), URL bar,
   and **Inspect** crosshair (picks DOM elements to pin into the composer).
-- **Guard**: URLs you type pass pine's guard; typing a local address (`localhost:3000`) allows it
-  for that conversation while keeping pine's control port closed.
-- **Lifecycle**: Closes after 15 idle minutes or daemon restart (logins persist). When empty, lists
-  running conversation ports and the agent's last 12 non-refused URLs. Pages receive no browser
-  permissions and cannot keep downloads; logins stay separate from headless runs.
+- **Guard**: URLs you type pass pine's guard; typing a local address (`localhost:3000`) or a
+  private-resolving hostname (`dashboard.example-tailnet.ts.net`) allows it for that conversation
+  while keeping cloud metadata, loopback rebinding, and pine's control port closed.
+- **Lifecycle & storage**: Closes after 15 idle minutes or daemon restart. Built-in browser cookies
+  and storage belong to that conversation and stay in memory while Pine Desktop is open (they
+  survive an idle shutdown or daemon restart, not a new conversation or quitting Pine Desktop). If
+  you want logins that persist across conversations and app restarts, use **Pine in Chrome**
+  (`defaults.browser: "chrome"`). When empty, lists running conversation ports and the agent's last
+  12 non-refused URLs. Pages receive no browser permissions and can't keep downloads; logins stay
+  separate from headless runs.
 
 ## The view
 
@@ -424,16 +465,15 @@ The daemon validates and saves changes. Settings that need a restart are marked 
 | Group | Page | What you configure |
 |---|---|---|
 | Core | `Models` | **Providers**: missing-model alerts, browser OAuth subscriptions, API keys, Hide/Show per provider (`providers.hidden`), **More options** to replace a key or sign out, collapsible local model servers (auto-detects Ping including offline `~/.ping` models, Pinecone, llama.cpp, Ollama, and LM Studio in **Connect a server**; per-server **Refresh** and **More options** → **Remove server**; per-model concurrency `limits.models`). Change **Default model** (`defaults.model`) at the bottom of this tab. **Coding agents (ACP)**: install, sign in to, refresh or remove Agent Client Protocol CLIs ([acp.md](acp.md)). **Decision models**: typed-question models for routes. |
-| Core | `Agents` | Shared home instructions (`AGENTS.md`, `TOOLS.md`, `USER.md`) and per-agent pages with tabs: **Overview** (avatar/initials, name, model/reasoning, scroll behavior, `subagents.wait`, `standardSkills`, per-agent notifications, workspace & `designs/` path/clear), **Instructions** (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, read-only `MEMORY.md`), **Permissions** (mode, shell net, built-ins, delegates, route `listen` list, extra folders), **Capabilities** (skills + writable skill folders, MCP, sources, schedules, routes), and **Cleanup** (per-agent overrides). |
+| Core | `Agents` | Shared home instructions (`AGENTS.md`, `TOOLS.md`, `USER.md`) and per-agent pages with tabs: **Overview** (avatar/initials, name, model/reasoning, scroll behavior, `subagents.wait`, `standardSkills`, per-agent notifications, workspace & `designs/` path/clear), **Instructions** (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`), **Permissions** (mode, shell net, built-ins, delegates, route `listen` list, extra folders), **Capabilities** (skills + writable skill folders, MCP, sources, schedules, routes), and **Cleanup** (per-agent overrides). |
 | Capabilities | `Tools & Web` | **Web search** (`defaults.search`, Brave/Keenable API keys validated on save), **Browser** (`defaults.browser`, browser install, Chrome/Brave/Edge extension), and shared **MCP servers** (+ **Agents' own** links). |
 | Capabilities | `Skills` | **Standard skills** (`defaults.standardSkills` for `~/.agents/skills` and project `.agents/skills` / `.claude/skills`), shared skills (create/edit/delete), and **Agents' own** links. |
 | Capabilities | `Extensions` | Installed extensions (check updates, install from npm/git/path, remove) and **In pi** migration list ([extensions.md](extensions.md)). |
 | Capabilities | `Events` | Sub-tabs for shared **Sources** (typed forms + secret fields, subscribe/remove), **Schedules**, and **Routes** (read-only if using advanced features). |
-| System | `General` | **Appearance**: theme, window blur/backdrop and background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), **Speech language**, **Speech voice** (downloadable Supertonic 2 / 3 on-device neural packs, up to 300 MB total), **Wake word** (opt-in `"Hey Pine"` / `"Pine"` on-device spotter on macOS/Linux), notifications, worktree default, `ui.toolCalls`, `defaults.replySuggestions` (press Tab to accept a suggested reply). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. **App & pine**: updates, daemon status and restart, Keep pine running, and **System & CLI** for the `pine` command and home folder. |
+| System | `General` | **Appearance**: theme, window blur/backdrop and background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), **Open links in** (`Pine's browser`/`Your browser`), **Speech language**, **Speech voice** (downloadable Supertonic 2 / 3 on-device neural packs, up to 300 MB total), **Wake word** (opt-in `"Hey Pine"` / `"Pine"` on-device spotter on macOS/Linux), notifications, worktree default, `ui.toolCalls`, `defaults.replySuggestions` (press Tab to accept a suggested reply), `defaults.chatTitles` (zero-turn conversation titles). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. **App & pine**: updates, daemon status and restart, Keep pine running, and **System & CLI** for the `pine` command and home folder. |
 | System | `Safety & Limits` | **Security & approvals** (`security.*`), **Saved permissions** (global and per-agent ordered `allow`/`ask`/`deny` rules), **Limits & timeouts** (`limits.*`, `defaults.bashTimeoutSec`, `defaults.taskTimeoutSec`), and **More agent defaults** (`defaults.subagentWait`, `defaults.introduce`, goal/swarm judges). |
 | System | `Storage` | **Disk usage**: per-agent breakdown (conversations, sub-agent history, workspace, **designs**, temp, caches, trash) with **Clear** (incl. Designs), **Tidy now**, **Review workspaces**, pine DB/log, and abandoned worktrees (Fold/Discard). **Trash**: inspect/restore/delete `~/.pine/trash/<agent>`. **Cleanup rules**: global `cleanup.*` rules including `cleanup.designDays` ([cleanup.md](cleanup.md)). |
-| System | `Environments` | Switch, save, add, or forget local pine homes and SSH/WSL machines. |
-| System | `Browser access` | Local desktop only: paired mobile/web devices, Bonjour discovery, and TURN relay. |
+| System | `Pair` | Paired phones, browsers, other computers (invite links, nearby LAN, SSH/WSL), `Visible on this network`, `Open Pine at login`, and `Advanced` connection service settings. |
 
 Secrets entered in Settings go directly to the daemon (`.env` / `auth.json`) and are never stored
 or displayed by the app.
@@ -482,9 +522,9 @@ contact or discovery runs until enabled in **Settings > Pair** on a local window
 
 | Control | Behavior |
 |---|---|
-| `Browser access` | Master switch. When on, listens at the signaling service while Pine is open. Off disconnects devices while keeping their keys. |
-| `Open Pine at login` | Offered when first enabled so this computer stays reachable after reboot. |
-| `Service address` | Default `https://pine-main.drcmda.workers.dev` or self-hosted ([web.md](web.md#deploying-it)). Changing requires re-pairing. |
+| `Allow remote connections` | Master switch under **Settings > Pair > Advanced**. When on, listens at the connection service while Pine is open so paired computers, phones, and browsers can connect (directly when possible, or through an end-to-end encrypted relay otherwise). Off disconnects devices while keeping their keys. |
+| `Open Pine at login` | Starts Pine when you sign in so this computer stays reachable after reboot. |
+| `Connection service` | Default `https://pine-main.drcmda.workers.dev` or self-hosted ([web.md](web.md#deploying-it)). Helps devices find this computer and relays encrypted traffic when direct connections are blocked. Changing requires re-pairing. |
 | `Add a device` | `⇧⌘D`, Pine/File menu, Dock, or `device` in palette. Generates a single-use QR code and link valid for 2 minutes (5 wrong codes close it). |
 | `Allow` / `Refuse` | Compare the 4-digit code shown on both devices before clicking **Allow** (2-minute timeout; desktop notification when backgrounded). |
 | `Devices` / `Remove` | Lists paired devices, connection mode (`same network`, `direct`, `relayed`), and immediate key revocation (**Remove**). |
@@ -507,18 +547,16 @@ Paired devices connect to the app's embedded SSH server using only allowed Ed255
 encrypted in the OS keychain; no shell, SFTP, or other ports; bound strictly to this computer's
 daemon).
 
-### A relay server of your own, for a phone that cannot connect from mobile data
+### Automatic encrypted relay fallback
 
-Configure `Relay server (TURN)` under **Settings > Pair > Advanced** when mobile networks block
-direct P2P (`turn:host:port` over UDP only—`turns:` and TCP are rejected—plus username/password,
-tested immediately on save; password stored encrypted; direct connections still try first).
+When strict carrier NATs or firewalls block a direct WebRTC connection (such as mobile data on 5G or CGNAT), Pine automatically falls back to an end-to-end encrypted WebSocket tunnel (`pine-relay-v1`) through the connection service (`/meet/relay`). No TURN server setup is needed. Both sides perform an ephemeral X25519 key exchange authenticated by the computer's pinned Ed25519 host key before deriving AES-256-GCM traffic keys, so the connection service forwards only opaque encrypted frames and can't read or modify traffic.
 
 | Error | Fix |
 |---|---|
-| `<name> does not answer` | Computer is asleep/off, Pine is closed, or Browser access is off. |
-| `no direct connection could be made` | Switch network or configure a `Relay server (TURN)`. |
+| `<name> does not answer` | Computer is asleep/off, Pine is closed, or remote connections are turned off in **Settings > Pair > Advanced**. |
+| `Could not connect to <name> from this network` | Check network connectivity or try switching Wi-Fi / mobile data; Pine keeps retrying automatically. |
 | `This browser/phone is no longer known` | Device was removed or browser storage cleared; pair again. |
-| Not found on same Wi-Fi | Ensure Browser access and `Visible on this network` are on, macOS local-network permission is granted, and Wi-Fi does not isolate clients. |
+| Not found on same Wi-Fi | Ensure `Visible on this network` is on in **Settings > Pair**, macOS local-network permission is granted, and Wi-Fi does not isolate clients. |
 
 ## What the app is careful about
 
@@ -526,8 +564,8 @@ tested immediately on save; password stored encrypted; direct connections still 
 |---|---|
 | Daemon token isolation | Token stays in Electron's main process; the renderer page has no token and no direct filesystem/process access. |
 | Markdown sanitization | Strips scripts, styles, forms, frames, raw `<svg>`, media tags, and `javascript:` URLs. Small `data:` images (png/jpeg/gif/webp) and sanitized Mermaid SVGs render safely. |
-| Visible links | Prints the destination URL beside any link whose label differs; only `http`/`https` open. Web links open in the conversation browser, local links in your browser (`⌘`/`⌥`-click opens any link externally). |
+| Visible links | Prints the destination URL beside any link whose label differs; only `http`/`https` open. Web links follow **Settings > General > Open links in** (default Pine's browser; `⌘`/`Ctrl`/`⌥`-click opens in the other browser), while local links always open in your browser unless you pick Pine's browser from the right-click menu. |
 | Zero auto-fetch | Remote images, videos, and audio never auto-load; clicking fetches through the daemon's private-network SSRF guard. |
 | Electron permissions | `pagePermits` allows only **`clipboard-sanitized-write`** (Copy buttons/terminal) and user-gesture **`fullscreen`** (inline `<video>` fullscreen), strictly for the app's own main frame at its own origin. Camera, microphone, geolocation, clipboard read, `automatic-fullscreen`, notifications, iframes, and browser tabs are all refused. |
 | Notifications | Only shown when no Pine window is focused; stripped of control/bidi characters and markdown; action buttons attach only to plain pending approvals (never inputs, sign-ins, or Always-here on critical/tainted actions). |
-| Outbound requests | Only GitHub (releases/updates) and, when Browser access is on, the signaling service (conversations never pass through it). |
+| Outbound requests | Only GitHub (releases/updates) and, when remote connections are on, the connection service (all relayed traffic is end-to-end encrypted with keys the service never sees). |

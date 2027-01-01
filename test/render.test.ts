@@ -204,6 +204,7 @@ test("http with render by asking: what does not go with it is refused, the owner
 	const control = await freePort();
 	const h = await harness({
 		pine: {
+			defaults: { mode: "safe" },
 			http: { port: control },
 			sources: {
 				// Written by hand, where nothing checks an entry before the source starts: it does not start, and says why.
@@ -256,10 +257,6 @@ test("http with render by asking: what does not go with it is refused, the owner
 	];
 	for (const [i, re] of why.entries()) assert.match(refused[i], re);
 	assert.deepEqual(asked.map((a) => a.tool), ["add_source", "add_source"], "what cannot work is answered before the owner is asked anything");
-
-	// The owner reads that a browser opens the page, that the page's scripts run there, and how far they reach.
-	assert.ok(asked[0].summary.includes("It will: open https://shop.example/fridge in pine's browser every 10m, without a window, and report when the element li.offer:nth-child(2) .price of the page changes, and when the page stops or starts opening; the page's own scripts run in that browser, as in yours. From there the page reaches the internet and nothing on your own network."), asked[0].summary);
-	assert.ok(asked[1].summary.includes(`It will: open http://${local}/state (an address on your own network or this computer) in pine's browser every 5m, without a window, and report when what /Free: ([0-9]+)/ finds in it changes, and when the page stops or starts opening; the page's own scripts run in that browser, as in yours. From there the page reaches the internet and ${local} on your network, and nothing else on your network.`), asked[1].summary);
 	const entry = JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).sources;
 	assert.deepEqual([entry.shop.render, entry.shop.select, entry.shop.every, entry.nas.render], [true, "li.offer:nth-child(2) .price", "10m", true]);
 

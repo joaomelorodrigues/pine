@@ -122,11 +122,10 @@ For contributors. Ground rules for what to test (and what not to test) live in [
   no test writes into a folder of the real PATH, and none runs what asks for a password.
 - Browser access is tested without a network. `desktop/test/access-*.test.ts` run the access host
   and its parts under plain Node, with an in-memory stream or the Worker's meeting module served on
-  a loopback port, and `desktop/test/peer.test.ts` joins two peers on this computer by hand, with no
-  STUN server. The owner's relay is tested on a TURN server in the test (`node-turn` on a loopback
-  UDP port, `desktop/test/support/turn.ts`), with which two peers that offer nothing but relay
-  candidates reserve addresses and pass bytes (which pair the library picks between two peers on one
-  computer is its own choice: how a relay pair is named is tested on its own, `pathOfPair`). Real
+  a loopback port, and `desktop/test/peer.test.ts` verifies path naming and that STUN-only ICE
+  filtering drops TURN entries. Encrypted relay fallback (`pine-relay-v1` over `/meet/relay`) is
+  tested both cryptographically (`test/relay-tunnel-security.test.ts`) and end-to-end against the
+  real Worker meeting module (`desktop/test/access-host.test.ts`, `web/relay/test/meet-object.test.ts`). Real
   networks (cellular, carrier NAT) are tried by hand.
 - The Android app has its own suites in `mobile/`, not run by `npm test` at the root. `npm run
   check` and `npm test` there are run by the `android` and `play` jobs of the Release workflow before they

@@ -1,12 +1,10 @@
 // What the web bridge does over its SSH connection: run `pine service` and read its line, and
 // speak HTTP/1.1 to the daemon through a direct-tcpip channel to the machine's own loopback, the
 // way desktop/electron/daemon.ts speaks to it through ssh's forward.
+import { concatBytes } from "../../src/access/native-codec.ts";
 import { responseReader, type Head } from "./http-response.ts";
 import { daemonPath, MEDIA_MAX } from "./protocol.ts";
 import { base64, concat, type Channel, type Connection } from "./ssh.ts";
-
-export type { Head } from "./http-response.ts";
-export { MEDIA_MAX } from "./protocol.ts";
 
 const text = new TextDecoder();
 const encoder = new TextEncoder();
@@ -104,7 +102,7 @@ const hostHeader = (d: Daemon) => (d.host.includes(":") ? `[${d.host}]:${d.port}
  * the daemon sends an event heartbeat every 20 seconds and times out idle streams after a minute. */
 export const CALL_MS = 30_000;
 const IDLE_MS = 60_000;
-class NoAnswer extends Error {}
+export class NoAnswer extends Error {}
 
 type Request = { method: string; path: string; host: string; headers: Record<string, string>; body?: Uint8Array };
 type Lifetime = { deadlineMs?: number; signal?: AbortSignal };
@@ -176,16 +174,46 @@ export function exchange(
 	});
 }
 
+/** Decompress a gzip HTTP response body with a hard output size cap. */
+async function gunzipBounded(bytes: Uint8Array, max: number): Promise<Uint8Array<ArrayBuffer>> {
+	const ds = new DecompressionStream("gzip");
+	const writer = ds.writable.getWriter();
+	const reader = ds.readable.getReader();
+	const parts: Uint8Array[] = [];
+	let total = 0;
+	const reading = (async () => {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			total += value.length;
+			if (total > max) {
+				await reader.cancel();
+				throw new Error("the daemon sent too much data");
+			}
+			parts.push(value);
+		}
+	})();
+	const writing = (async () => {
+		await writer.write(bytes as Uint8Array<ArrayBuffer>);
+		await writer.close();
+	})();
+	writing.catch(() => {});
+	await reading;
+	await writing;
+	return concatBytes(parts, total);
+}
+
 /** Buffer one finite response. The event stream goes through `exchange` directly. */
 async function buffered(
 	daemon: Daemon,
 	method: string,
 	path: string,
 	body: unknown,
-	options: { max?: number; tooLarge?: () => Error; check?: (head: Head) => void; deadlineMs?: number },
+	options: { max?: number; tooLarge?: () => Error; check?: (head: Head) => void; deadlineMs?: number; acceptGzip?: boolean },
 ) {
 	const { max = MEDIA_MAX, tooLarge = () => new Error("the daemon sent too much data") } = options;
 	const headers: Record<string, string> = { Authorization: `Bearer ${daemon.token}` };
+	if (options.acceptGzip) headers["Accept-Encoding"] = "gzip";
 	// Serialize before opening a channel: a circular value from the frame cannot go into JSON.
 	const payload = body === undefined ? undefined : bytes(JSON.stringify(body));
 	if (payload) headers["Content-Type"] = "application/json";
@@ -208,13 +236,34 @@ async function buffered(
 		{ deadlineMs: options.deadlineMs },
 	);
 	// A fragmented file can have more pieces than a variadic call can take.
-	const out = new Uint8Array(size);
-	let at = 0;
-	for (const part of parts) {
-		out.set(part, at);
-		at += part.length;
+	return { status: head.status, headers: head.headers, type: head.headers["content-type"] ?? "", bytes: concatBytes(parts, size) };
+}
+
+/** Shared JSON/base64 + gzip response decoding for control API calls (SSH tunnel and native access). */
+export async function decodeCallResponse(
+	status: number,
+	type: string,
+	encoding: string | undefined,
+	raw: Uint8Array,
+): Promise<{ ok: boolean; status: number; data: any }> {
+	const got = /\bgzip\b/i.test(encoding ?? "") && raw.length ? await gunzipBounded(raw, MEDIA_MAX) : raw;
+	const ok = status >= 200 && status < 300;
+	if (type.startsWith("application/json")) {
+		let data: unknown = {};
+		try {
+			data = JSON.parse(text.decode(got));
+		} catch {}
+		return { ok, status, data };
 	}
-	return { status: head.status, headers: head.headers, type: head.headers["content-type"] ?? "", bytes: out };
+	return { ok, status, data: { mime: type, base64: base64(got) } };
+}
+
+/** Shared control API transport error formatter. */
+export function callError(e: unknown): { ok: false; status: 0; data: { error: string } } {
+	if (e instanceof NoAnswer) {
+		return { ok: false, status: 0, data: { error: `pine does not answer (${e.message}). Its daemon on that machine may be stuck: try again, or Disconnect and connect again.` } };
+	}
+	return { ok: false, status: 0, data: { error: `pine does not answer (${e instanceof Error ? e.message : e})` } };
 }
 
 /** One call of the control API in the owner's name, answered as desktop/electron/daemon.ts's `callDaemon` answers. */
@@ -222,45 +271,47 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 	if (!daemon) return { ok: false, status: 503, data: { error: "pine is not running yet" } };
 	if ((method !== "GET" && method !== "POST") || typeof url !== "string" || !daemonPath(url)) return { ok: false, status: 400, data: { error: "not a call of the control API" } };
 	try {
-		const { status, type, bytes: got } = await buffered(daemon, method, url, body, { deadlineMs: ms });
-		const ok = status >= 200 && status < 300;
-		if (type.startsWith("application/json")) {
-			let data: unknown = {};
-			try {
-				data = JSON.parse(text.decode(got));
-			} catch {}
-			return { ok, status, data };
-		}
-		return { ok, status, data: { mime: type, base64: base64(got) } };
+		const { status, type, headers, bytes: raw } = await buffered(daemon, method, url, body, { deadlineMs: ms, acceptGzip: true });
+		return await decodeCallResponse(status, type, headers["content-encoding"], raw);
 	} catch (e) {
-		if (e instanceof NoAnswer) return { ok: false, status: 0, data: { error: `pine does not answer (${e.message}). Its daemon on that machine may be stuck: try again, or Disconnect and connect again.` } };
-		return { ok: false, status: 0, data: { error: `pine does not answer (${e instanceof Error ? e.message : e})` } };
+		return callError(e);
 	}
 }
 
 /** Why a media request is not answered with bytes, in the words of the desktop's statuses (404, 415). */
 export class MediaRefused extends Error {}
 
+export const mediaTooLarge = (max: number) => new MediaRefused(`not shown: it is larger than ${Math.round(max / 1024 / 1024)} MB`);
+
+/** Only what is drawn or played, never a drawing (SVG), which can carry scripts. */
+export function checkMediaHead(status: number, type: string, length: number | undefined, max: number): void {
+	if (status < 200 || status > 299) throw new MediaRefused("not found");
+	const lower = type.trim().toLowerCase();
+	if (!/^(image|video|audio)\//.test(lower) || lower.startsWith("image/svg")) {
+		throw new MediaRefused("not shown: it is not a picture, a video or a sound");
+	}
+	if (length !== undefined && Number.isFinite(length) && length > max) throw mediaTooLarge(max);
+}
+
 /** Only what is drawn or played, never a drawing, which can carry scripts. The caller checks the path against `MEDIA`. */
 export async function mediaOf(daemon: Daemon, target: string, max = MEDIA_MAX): Promise<{ type: string; bytes: Uint8Array<ArrayBuffer> }> {
 	const { type, bytes } = await buffered(daemon, "GET", target, undefined, {
 		max,
-		tooLarge: () => new MediaRefused(`not shown: it is larger than ${Math.round(max / 1024 / 1024)} MB`),
-		check(head) {
-			const lower = (head.headers["content-type"] ?? "").trim().toLowerCase();
-			if (head.status < 200 || head.status > 299) throw new MediaRefused("not found");
-			if (!/^(image|video|audio)\//.test(lower) || lower.startsWith("image/svg")) throw new MediaRefused("not shown: it is not a picture, a video or a sound");
-		},
+		tooLarge: () => mediaTooLarge(max),
+		check: (head) => checkMediaHead(head.status, head.headers["content-type"] ?? "", Number(head.headers["content-length"]), max),
 	});
 	return { type, bytes };
 }
 
-/** Download a file or ZIP archive from an allowed daemon download endpoint (`POST`). */
-export async function downloadOf(daemon: Daemon, target: string, body: unknown, max = MEDIA_MAX): Promise<{ type: string; bytes: Uint8Array<ArrayBuffer>; disposition?: string }> {
-	const { type, status, bytes, headers } = await buffered(daemon, "POST", target, body ?? {}, {
-		max,
-		tooLarge: () => new Error(`download failed: larger than ${Math.round(max / 1024 / 1024)} MB`),
-	});
+export const downloadTooLarge = (max: number) => new Error(`download failed: larger than ${Math.round(max / 1024 / 1024)} MB`);
+
+/** Validates a daemon download response status and MIME type, decoding JSON errors when present. */
+export function decodeDownloadResponse(
+	status: number,
+	type: string,
+	bytes: Uint8Array<ArrayBuffer>,
+	disposition?: string,
+): { type: string; bytes: Uint8Array<ArrayBuffer>; disposition?: string } {
 	if (status < 200 || status > 299) {
 		let msg = `download failed (HTTP ${status})`;
 		if (type.startsWith("application/json")) {
@@ -273,8 +324,19 @@ export async function downloadOf(daemon: Daemon, target: string, body: unknown, 
 		err.status = status;
 		throw err;
 	}
-	if (!type.startsWith("application/octet-stream") && !type.startsWith("application/zip")) throw new Error("the daemon did not return a downloadable file");
-	return { type, bytes, disposition: headers["content-disposition"] };
+	if (!type.startsWith("application/octet-stream") && !type.startsWith("application/zip")) {
+		throw new Error("the daemon did not return a downloadable file");
+	}
+	return { type, bytes, disposition };
+}
+
+/** Download a file or ZIP archive from an allowed daemon download endpoint (`POST`). */
+export async function downloadOf(daemon: Daemon, target: string, body: unknown, max = MEDIA_MAX): Promise<{ type: string; bytes: Uint8Array<ArrayBuffer>; disposition?: string }> {
+	const { type, status, bytes, headers } = await buffered(daemon, "POST", target, body ?? {}, {
+		max,
+		tooLarge: () => downloadTooLarge(max),
+	});
+	return decodeDownloadResponse(status, type, bytes, headers["content-disposition"]);
 }
 
 /**
@@ -297,13 +359,16 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: { batch(ev
 	};
 	const loop = async () => {
 		let down = 0;
+		let lastEventId: string | undefined;
 		while (!signal.aborted) {
 			try {
 				let buf = "";
 				const decoder = new TextDecoder();
+				const headers: Record<string, string> = { Authorization: `Bearer ${daemon.token}` };
+				if (lastEventId !== undefined) headers["Last-Event-ID"] = lastEventId;
 				await exchange(
 					daemon.connection.forward(daemon.host, daemon.port),
-					{ method: "GET", path: "/events/stream?topic=%23", host: hostHeader(daemon), headers: { Authorization: `Bearer ${daemon.token}` } },
+					{ method: "GET", path: "/events/stream?topic=%23&ids=1", host: hostHeader(daemon), headers },
 					(head) => {
 						if (head.status !== 200) throw new Error(`HTTP ${head.status}`);
 						down = 0;
@@ -316,9 +381,18 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: { batch(ev
 							if (i > MAX_EVENT) throw new Error("the event is too large");
 							const block = buf.slice(0, i);
 							buf = buf.slice(i + 2);
-							if (!block.startsWith("data: ")) continue;
+							let dataLine: string | undefined;
+							for (const line of block.split("\n")) {
+								if (line.startsWith("id: ")) {
+									const id = line.slice(4).trim();
+									if (/^\d+$/.test(id)) lastEventId = id;
+								} else if (line.startsWith("data: ")) {
+									dataLine = line.slice(6);
+								}
+							}
+							if (dataLine === undefined) continue;
 							try {
-								batch.push(JSON.parse(block.slice(6)));
+								batch.push(JSON.parse(dataLine));
 							} catch {
 								continue;
 							}

@@ -77,6 +77,7 @@ Most `defaults.*`, `limits.*`, `cleanup.*`, `security.*`, and `ui.*` settings ch
 | `defaults.checker` | unset | Swarm answer-checker model (`provider/model-id`); unset uses the agent's model. `/swarm` fails if missing ([boards.md](boards.md)). |
 | `defaults.introduce` | `true` | Each agent introduces itself once in its first reply to you ([agents.md](agents.md)). |
 | `defaults.replySuggestions` | `true` | Agents append a short predicted follow-up reply (`<pine-next>`) at the end of owner-facing answers (no extra model turn), shown as Tab-acceptable ghost text in the composer. |
+| `defaults.chatTitles` | `true` | Name unnamed owner conversations at the end of an answer (`<pine-title>`, no extra model turn), and refresh sparingly when the topic shifts (every 6 owner messages or after a 30-minute break). Legacy string values (`"ask"`/`"auto"` -> `true`, `"off"` -> `false`) still load. Manual names never change automatically, manual **Regenerate Title** stays available when off, and agent-facing conversation lists keep owner-written topics. |
 | `defaults.browser` | `pine` | `"chrome"` uses your Chrome, Brave, or Edge with pine's extension in owner conversations ([mcp.md](mcp.md)). |
 | `defaults.search` | unset | Default search engine: `brave`, `keenable`, `duckduckgo`. Unset: `brave` if `BRAVE_API_KEY` set, else `keenable` if `KEENABLE_API_KEY` set, else `duckduckgo` ([mcp.md](mcp.md)). |
 | `defaults.standardSkills` | `false` | Load read-only skills from `~/.agents/skills` and from `.agents/skills` and `.claude/skills` inside an opened project folder. Overridden per agent by `standardSkills`. |
@@ -115,7 +116,7 @@ Legacy aliases read when the matching `cleanup.*` key is unset: `limits.conversa
 
 ### Cleanup
 
-13 global keys under `cleanup` in `pine.json` ([cleanup.md](cleanup.md)). Unknown keys fail loading. Numeric keys must be whole numbers (`>= 1` for `eventDays` and `logMb`; `>= 0` for all others). The first 9 keys can be overridden per agent in `agent.json`; the last 4 are global only.
+14 global keys under `cleanup` in `pine.json` ([cleanup.md](cleanup.md)). Unknown keys fail loading. Numeric keys must be whole numbers (`>= 1` for `eventDays`, `logMb`, and `artifactsMb`; `>= 0` for all others). The first 9 keys can be overridden per agent in `agent.json`; the last 5 are global only.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -131,6 +132,7 @@ Legacy aliases read when the matching `cleanup.*` key is unset: `limits.conversa
 | `cleanup.designDays` | `30` | Days before deleting untouched design workspaces in `agents/<id>/designs/`. `0` = forever. |
 | `cleanup.eventDays` | `30` | Days of event log, tool images, and reset conversation backups to retain. Integer `>= 1` (global only). |
 | `cleanup.logMb` | `10` | Max MB for `data/pine.log` before dropping the older half. Integer `>= 1` (global only). |
+| `cleanup.artifactsMb` | `4096` | Max MB for staged conversation, board, and remote-share artifacts before LRU eviction. Integer `>= 1` (global only). |
 | `cleanup.worktreeDays` | `7` | Days before folding abandoned unmerged worktrees (commits open changes on branch, deletes folder, keeps branch). `0` = manual (global only). |
 | `cleanup.reviewDays` | `7` | Days between automatic workspace reviews run by the main agent. `0` = off (global only). |
 
@@ -193,7 +195,7 @@ Every key is optional (`{}` is valid). Dotted keys are nested objects. Edit via 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `tools` | `read`, `bash`, `edit`, `write` | pi built-in tools from `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`. `pine init` and `create_agent` enable all seven. |
+| `tools` | `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls` | pi built-in tools enabled for owner turns (all seven by default). |
 | `mcp` | `{}` | Per-agent MCP servers (overrides same-named global server). Optional `"session"` scopes to one conversation. |
 | `globalMcp` | `true` | Global MCP servers inherited: `true` (all listing this agent), `false` (none), or array of server names (must exist in `pine.json`). |
 | `sources` | `{}` | Per-agent event sources; optional `"session"` scopes to one conversation ([sources.md](sources.md)). |
@@ -268,6 +270,7 @@ pi's model file, passed through by pine. Holds custom model servers and newly ad
 ```
 
 - **Naming**: `provider/model-id` (e.g. `studio/deepseek-v4.1-flash`).
+- For a custom provider with `"api": "anthropic-messages"`, set `baseUrl` to the server root (e.g. `https://example.org/gateway`). Pine reads `/v1/models` under that address when listing, adding or refreshing models. The Anthropic SDK appends `/v1/messages` for chat.
 - **Hot reload**: changes to `models.json`, `auth.json`, and model keys in `.env` apply on the next turn without restarting pine.
 - **Fields**: `contextWindow` (`512`–`10000000`) must match per-slot context (`-c / slots`); `maxTokens` defaults to `min(8192, floor(contextWindow / 2))` and must be `< contextWindow`; add `"image"` to `input` only for vision models; `compat` suppresses fields plain llama.cpp servers reject.
 - Full schema: `node_modules/@earendil-works/pi-coding-agent/docs/models-configuration.md`.

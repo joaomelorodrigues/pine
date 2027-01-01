@@ -23,6 +23,14 @@ const chat = (tab: Tab | undefined): Tab | undefined => (tab?.kind === "chat" ? 
 const menu = (name: string) => () => store.command(name);
 
 export const COMMANDS: Command[] = [
+	{
+		name: "ask",
+		title: "Quick ask",
+		about: "Ask the main agent a quick question in a new conversation",
+		hint: "[question]",
+		keys: "⌘J",
+		run: (args) => (args.trim() ? void store.submitQuickAsk(args) : store.openQuickAsk(true)),
+	},
 	{ name: "new", title: "New conversation", about: "A new conversation with this agent, in a new tab", hint: "[name]", keys: "⌘T", run: (args, tab) => (args.trim() && tab ? store.openTab(tab.agent, args.trim()) : store.newConversation()) },
 	{ name: "new-goal", title: "New goal", about: "Start a new conversation in Goal mode (runs until a judge confirms the goal is met)", run: () => store.openGoalDraft() },
 	{ name: "new-swarm", title: "New swarm", about: "Start a new conversation in Swarm mode (splits work across sub-agents on a board)", run: () => store.openSwarmDraft() },
@@ -77,13 +85,38 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "code", title: "Code panel", about: "Agent, files, changes, running programs, board, terminal, browser and design for the current conversation", hint: "[agent|files|changes|base|turn|running|board|terminal|browser|design|off]", keys: "⌥⌘B",
+		name: "code", title: "Code panel", about: "Agent, files, changes, running programs, board, terminal, browser, design and canvas for the current conversation", hint: "[agent|files|changes|base|turn|running|board|terminal|browser|design|canvas|off]", keys: "⌥⌘B",
 		run: (args) => {
 			const word = args.trim().toLowerCase();
 			if (!word) return store.command("code");
 			if (word === "off") return void (store.close("code"), store.touch());
-			if (!["agent", "changes", "base", "turn", "files", "running", "board", "terminal", "browser", "design"].includes(word)) return store.flash("The panel shows: agent, files, changes, base, turn, running, board, terminal, browser, design.");
-			return store.command(`code-${word}`);
+			if (!["agent", "changes", "base", "turn", "files", "shared", "artifacts", "running", "board", "terminal", "browser", "design", "canvas"].includes(word)) return store.flash("The panel shows: agent, files, shared, changes, base, turn, running, board, terminal, browser, design, canvas.");
+			return store.command(`code-${word === "shared" ? "artifacts" : word}`);
+		},
+	},
+	{
+		name: "canvas",
+		title: "Canvas",
+		about: "Interactive HTML playground shared across you, agents, and room guests (`fullscreen`, `off`)",
+		hint: "[id|fullscreen|off]",
+		chat: true,
+		run: async (args, tab) => {
+			const t = chat(tab);
+			if (!t) return;
+			const raw = args.trim();
+			const lower = raw.toLowerCase();
+			if (lower === "fullscreen" || lower === "fs") {
+				store.setCanvasFullscreen(!(store.shown("code") && store.codeView === "canvas" && store.designFullscreen));
+				return;
+			}
+			if (lower === "off") {
+				if (store.shown("code") && store.codeView === "canvas") store.close("code");
+				void api.canvasOpen(t.agent, t.session, { open: false }).catch(() => {});
+				return;
+			}
+			store.setCodeView("canvas");
+			if (!store.shown("code")) store.open("code");
+			if (raw) void api.canvasOpen(t.agent, t.session, { open: true, activeId: raw }).catch(() => {});
 		},
 	},
 	{ name: "terminal", title: "Terminal", about: "Your own shell in the conversation's folder, in the code panel", keys: "⌃`", chat: true, run: () => store.command("code-terminal") },
@@ -140,9 +173,9 @@ export const COMMANDS: Command[] = [
 		chat: true,
 		run: () => store.toggleDesignFullscreen(),
 	},
-	{ name: "view", title: "View", about: "All of pine at a glance in a panel on the right, drawn by the view in pine's views folder", keys: "⇧⌘O", run: menu("view") },
+	{ name: "view", title: "Views", about: "All of pine at a glance: live sessions, agents, and custom views", keys: "⇧⌘O", run: menu("view") },
 	{ name: "goal", title: "Goal", about: "Keep the agent working until a goal is met", hint: "[objective|pause|resume|clear]", chat: true, run: (args, tab) => (chat(tab) ? (args.trim() ? store.setGoal(tab!, args) : store.askGoal(tab!)) : undefined) },
-	{ name: "btw", title: "Side question", about: "Ask a quick question without steering, pausing a goal, or adding to the conversation", hint: "<question>", chat: true, run: (args, tab) => (chat(tab) ? store.askBtw(tab!, args) : undefined) },
+	{ name: "btw", title: "Side question", about: "Ask a quick question without steering, pausing a goal, or adding to the conversation", hint: "<question>", keys: "⌘↩", chat: true, run: (args, tab) => (chat(tab) ? store.askBtw(tab!, args) : undefined) },
 	{ name: "swarm", title: "Swarm", about: "Have the agent lead a job. Sub-agents work through it on the board, and the answer is checked", hint: "[what is to be done|pause|resume|clear]", chat: true, run: (args, tab) => (chat(tab) ? store.setSwarm(tab!, args) : undefined) },
 	{ name: "stop", title: "Stop", about: "Stop what the agent is doing", keys: "⌘.", run: (_a, tab) => (tab?.busy ? store.stop(tab) : store.flash("Nothing is running.")) },
 	{
@@ -351,15 +384,22 @@ async function answer(args: string, allow: boolean): Promise<void> {
 	await store.decide(target, allow, always);
 }
 
-/** Run what was typed after a slash. */
-export async function runSlash(text: string, tab: Tab | undefined): Promise<void> {
-	const [name, ...rest] = text.trim().split(/\s+/);
-	if (/^skill:(?:[^\s]*:)?$/i.test(name)) return store.flash("Name a skill after /skill:, for example /skill:tdd or /skill:<pack>:<name>.", "warn");
-	const cmd = COMMANDS.find((c) => c.name === name.toLowerCase());
-	if (!cmd) return store.flash(`There is no command /${name}. Type / to see them.`, "bad");
+/** Match a known slash command at the start of text following a leading `/`. */
+export function findSlash(text: string): { cmd: Command; args: string } | undefined {
+	const m = /^(\S+)(?:\s+([\s\S]*))?$/.exec(text);
+	if (!m) return undefined;
+	const cmd = COMMANDS.find((c) => c.name === m[1].toLowerCase());
+	return cmd ? { cmd, args: (m[2] ?? "").trim() } : undefined;
+}
+
+/** Run what was typed after a slash. Returns false when nothing matched a known command. */
+export async function runSlash(text: string, tab: Tab | undefined): Promise<boolean> {
+	const match = findSlash(text);
+	if (!match) return false;
 	try {
-		await cmd.run(text.trim().slice(name.length).trim() || rest.join(" "), tab);
+		await match.cmd.run(match.args, tab);
 	} catch (e) {
 		store.flash(errText(e), "bad");
 	}
+	return true;
 }

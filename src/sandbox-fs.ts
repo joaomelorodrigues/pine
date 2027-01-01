@@ -1,9 +1,193 @@
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fsSync from "node:fs";
+import * as fsp from "node:fs/promises";
 import path from "node:path";
 import { createEditToolDefinition, createReadToolDefinition, createWriteToolDefinition, defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { easeCodingArgs } from "./catalogue.ts";
 import { bin, tilde } from "./security.ts";
+
+const MAX_HINT_FILE_BYTES = 1_000_000;
+const MAX_HINT_LINES = 25;
+const MAX_HINT_CHARS = 2_000;
+const EDIT_NOT_FOUND_RE = /^Could not find (?:the exact text|edits\[(\d+)\]) in /;
+
+function normLine(line: string): string {
+	return line.trim().replace(/\s+/g, " ");
+}
+
+function lineTokens(line: string): string[] {
+	return line.match(/[a-zA-Z0-9_]+/g) ?? [];
+}
+
+function lineSimilarity(a: string, b: string): number {
+	if (!a || !b) return 0;
+	if (a === b) return 1;
+	if (a.includes(b) || b.includes(a)) {
+		const ratio = Math.min(a.length, b.length) / Math.max(a.length, b.length);
+		return Math.min(a.length, b.length) >= 6 ? Math.max(0.5, ratio) : ratio;
+	}
+	const ta = lineTokens(a);
+	const tb = lineTokens(b);
+	if (!ta.length || !tb.length) return 0;
+	const setB = new Set(tb);
+	let hit = 0;
+	for (const tok of ta) if (setB.has(tok)) hit++;
+	const union = new Set([...ta, ...tb]).size;
+	return union ? hit / union : 0;
+}
+
+/**
+ * Find the closest matching line window in `fileText` when an `edit` oldText fails to match
+ * verbatim, returning a numbered snippet so the model can fix whitespace or stale context
+ * in one step instead of blindly re-reading the file.
+ */
+export function findClosestEditMatch(fileText: string, oldText: string, displayPath?: string): string | undefined {
+	if (!fileText || !oldText) return undefined;
+	const fileLines = fileText.replace(/\r\n?/g, "\n").split("\n");
+	if (fileLines.length > 1 && fileLines[fileLines.length - 1] === "") fileLines.pop();
+	const needleLines = oldText.replace(/\r\n?/g, "\n").split("\n");
+	const nonEmptyNeedle = needleLines.map(normLine).filter(Boolean);
+	if (!nonEmptyNeedle.length || !fileLines.length) return undefined;
+
+	const fNorm = fileLines.map(normLine);
+	const needleExact = new Map<string, number[]>();
+	const needleTokenIdx = new Map<string, number[]>();
+	for (let k = 0; k < nonEmptyNeedle.length; k++) {
+		const line = nonEmptyNeedle[k];
+		const arr = needleExact.get(line);
+		if (arr) arr.push(k);
+		else needleExact.set(line, [k]);
+		for (const tok of new Set(lineTokens(line))) {
+			if (tok.length < 3) continue;
+			const tArr = needleTokenIdx.get(tok);
+			if (tArr) tArr.push(k);
+			else needleTokenIdx.set(tok, [k]);
+		}
+	}
+
+	const candidates = new Set<number>();
+	for (let i = 0; i < fNorm.length; i++) {
+		const offsets = needleExact.get(fNorm[i]);
+		if (!offsets) continue;
+		for (const off of offsets) candidates.add(Math.max(0, i - off));
+		if (candidates.size >= 400) break;
+	}
+	if (candidates.size < 40) {
+		for (let i = 0; i < fNorm.length; i++) {
+			if (!fNorm[i]) continue;
+			for (const tok of lineTokens(fNorm[i])) {
+				const offsets = needleTokenIdx.get(tok);
+				if (!offsets) continue;
+				for (const off of offsets) candidates.add(Math.max(0, i - off));
+				if (candidates.size >= 400) break;
+			}
+			if (candidates.size >= 400) break;
+		}
+	}
+	if (!candidates.size && fileLines.length <= 400) {
+		for (let i = 0; i < fileLines.length; i++) candidates.add(i);
+	}
+	if (!candidates.size) return undefined;
+
+	const spanLen = Math.max(needleLines.length + 2, 3);
+	let bestScore = 0;
+	let bestStart = 0;
+	let bestEnd = 0;
+	for (const start of candidates) {
+		const end = Math.min(fileLines.length, start + spanLen);
+		let total = 0;
+		let cursor = start;
+		let firstHit = -1;
+		let lastHit = start;
+		for (const nLine of nonEmptyNeedle) {
+			let bestLineScore = 0;
+			let bestPos = -1;
+			for (let j = cursor; j < end; j++) {
+				const sim = lineSimilarity(fNorm[j], nLine);
+				if (sim > bestLineScore) {
+					bestLineScore = sim;
+					bestPos = j;
+					if (sim === 1) break;
+				}
+			}
+			if (bestLineScore < 0.5) {
+				for (let j = start; j < cursor; j++) {
+					const sim = lineSimilarity(fNorm[j], nLine) * 0.8;
+					if (sim > bestLineScore) {
+						bestLineScore = sim;
+						bestPos = j;
+					}
+				}
+			}
+			total += bestLineScore;
+			if (bestPos >= 0 && bestLineScore >= 0.35) {
+				if (firstHit < 0) firstHit = bestPos;
+				lastHit = Math.max(lastHit, bestPos);
+				if (bestPos >= cursor) cursor = bestPos + 1;
+			}
+		}
+		let score = total / nonEmptyNeedle.length;
+		if (fNorm[start] === nonEmptyNeedle[0]) score += 0.05;
+		if (score > bestScore) {
+			bestScore = score;
+			bestStart = firstHit >= 0 ? firstHit : start;
+			bestEnd = Math.max(bestStart, lastHit);
+		}
+	}
+
+	if (bestScore < 0.35) return undefined;
+
+	const ctxStart = Math.max(0, bestStart - 2);
+	const desiredEnd = Math.min(fileLines.length - 1, Math.max(bestEnd + 2, ctxStart + needleLines.length + 1));
+	const ctxEnd = Math.min(desiredEnd, ctxStart + MAX_HINT_LINES - 1);
+	const width = String(ctxEnd + 1).length;
+	const shown: string[] = [];
+	let chars = 0;
+	let clipped = ctxEnd < desiredEnd;
+	for (let i = ctxStart; i <= ctxEnd; i++) {
+		const formatted = `${String(i + 1).padStart(width, " ")} | ${fileLines[i]}`;
+		if (shown.length > 0 && chars + formatted.length + 1 > MAX_HINT_CHARS) {
+			clipped = true;
+			break;
+		}
+		shown.push(formatted);
+		chars += formatted.length + 1;
+	}
+	const lastShown = ctxStart + shown.length;
+	const header = displayPath ? `Closest match in ${displayPath} (lines ${ctxStart + 1}-${lastShown}):` : `Closest match (lines ${ctxStart + 1}-${lastShown}):`;
+	return `${header}\n${shown.join("\n")}${clipped ? "\n[... snippet truncated ...]" : ""}`;
+}
+
+function withEditHints(tool: any, cwd: string, readText: (absolutePath: string) => Promise<string | undefined>): any {
+	const prev = tool.execute;
+	return {
+		...tool,
+		execute: async (id: string, params: any, signal: AbortSignal | undefined, onUpdate: any, ctx: any) => {
+			try {
+				return await prev(id, params, signal, onUpdate, ctx);
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				const m = msg.match(EDIT_NOT_FOUND_RE);
+				const rawPath = typeof params?.path === "string" ? params.path.trim() : "";
+				if (!m || !rawPath) throw err;
+				const idx = m[1] !== undefined ? Number(m[1]) : 0;
+				const oldText = Array.isArray(params?.edits) ? params.edits[idx]?.oldText : params?.oldText;
+				if (typeof oldText !== "string" || !oldText) throw err;
+				try {
+					const absPath = path.resolve(cwd, tilde(rawPath.replace(/^@/, "")));
+					const fileText = await readText(absPath);
+					const hint = fileText ? findClosestEditMatch(fileText, oldText, rawPath) : undefined;
+					if (hint) throw new Error(`${msg}\n\n${hint}`);
+				} catch (hintErr) {
+					if (hintErr instanceof Error && hintErr.message.startsWith(`${msg}\n\n`)) throw hintErr;
+				}
+				throw err;
+			}
+		},
+	};
+}
 
 function withCodingAliases(tool: any): any {
 	const prev = tool.prepareArguments;
@@ -18,10 +202,15 @@ function withCodingAliases(tool: any): any {
 
 /** Unsandboxed read, write, and edit tools with coding-argument aliasing. */
 export function plainFileTools(cwd: string, enabled: string[]): any[] {
+	const readHint = async (absPath: string) => {
+		const stat = await fsp.stat(absPath);
+		if (stat.size > MAX_HINT_FILE_BYTES) return undefined;
+		return await fsp.readFile(absPath, "utf8");
+	};
 	const tools: Record<string, () => any> = {
 		read: () => withCodingAliases(createReadToolDefinition(cwd)),
 		write: () => withCodingAliases(createWriteToolDefinition(cwd)),
-		edit: () => withCodingAliases(createEditToolDefinition(cwd)),
+		edit: () => withCodingAliases(withEditHints(createEditToolDefinition(cwd), cwd, readHint)),
 	};
 	return enabled.filter((name) => tools[name]).map((name) => tools[name]());
 }
@@ -94,6 +283,197 @@ export function sandboxExec(fs: SandboxFs, argv: string[], opts: { stdin?: strin
 		});
 		child.stdin.on("error", () => {});
 		child.stdin.end(opts.stdin ?? "");
+	});
+}
+
+/**
+ * Stream a command's stdout inside the agent's sandbox directly to `destPath` on disk (O(64 KiB) RAM),
+ * computing SHA-256 and sniffing the first 64 bytes on the fly. Enforces `maxBytes` hard cap.
+ */
+export function sandboxStreamOut(
+	sfs: SandboxFs,
+	argv: string[],
+	destPath: string,
+	opts: { maxBytes: number; signal?: AbortSignal; timeoutMs?: number },
+): Promise<{ code: number; bytes: number; sha256: string; head: Buffer; stderr: string; exceeded: boolean }> {
+	return new Promise((resolve, reject) => {
+		if (opts.signal?.aborted) {
+			return resolve({ code: 1, bytes: 0, sha256: "", head: Buffer.alloc(0), stderr: "aborted", exceeded: false });
+		}
+		const jail = sfs.prefix();
+		const argv0 = [...jail, bin(path.basename(argv[0])), ...argv.slice(1)];
+		const out = fsSync.createWriteStream(destPath, { mode: 0o600, flags: "wx" });
+		const child = spawn(argv0[0], argv0.slice(1), { cwd: sfs.cwd, env: sfs.env(), stdio: ["ignore", "pipe", "pipe"] });
+		const hash = crypto.createHash("sha256");
+		const headChunks: Buffer[] = [];
+		let headLen = 0;
+		let bytes = 0;
+		let exceeded = false;
+		let stderr = "";
+		let settled = false;
+		let childDone = false;
+		let childCode = 1;
+		let streamDone = false;
+		let writeErr: Error | undefined;
+
+		const cleanup = () => {
+			clearTimeout(timer);
+			opts.signal?.removeEventListener("abort", stop);
+		};
+		const unlinkQuiet = () => {
+			try {
+				fsSync.unlinkSync(destPath);
+			} catch {}
+		};
+		const maybeFinish = () => {
+			if (settled || !childDone || !streamDone) return;
+			settled = true;
+			cleanup();
+			if (writeErr) {
+				unlinkQuiet();
+				reject(writeErr);
+				return;
+			}
+			if (exceeded || childCode !== 0 || opts.signal?.aborted) {
+				unlinkQuiet();
+			}
+			resolve({
+				code: childCode,
+				bytes,
+				sha256: hash.digest("hex"),
+				head: Buffer.concat(headChunks).subarray(0, 64),
+				stderr,
+				exceeded,
+			});
+		};
+		const stop = () => {
+			try {
+				child.kill("SIGKILL");
+			} catch {}
+			out.destroy();
+		};
+		const timer = setTimeout(stop, opts.timeoutMs ?? 5 * 60_000);
+		opts.signal?.addEventListener("abort", stop, { once: true });
+
+		out.on("error", (err) => {
+			writeErr = err;
+			try {
+				child.kill("SIGKILL");
+			} catch {}
+			streamDone = true;
+			maybeFinish();
+		});
+		out.on("close", () => {
+			streamDone = true;
+			maybeFinish();
+		});
+
+		child.stdout.on("data", (d: Buffer) => {
+			if (exceeded || writeErr) return;
+			if (bytes + d.length > opts.maxBytes) {
+				exceeded = true;
+				try {
+					child.kill("SIGKILL");
+				} catch {}
+				out.destroy();
+				return;
+			}
+			bytes += d.length;
+			hash.update(d);
+			if (headLen < 64) {
+				const slice = d.subarray(0, 64 - headLen);
+				headChunks.push(slice);
+				headLen += slice.length;
+			}
+			if (!out.write(d)) {
+				child.stdout.pause();
+				out.once("drain", () => {
+					if (!exceeded && !writeErr) child.stdout.resume();
+				});
+			}
+		});
+		child.stdout.on("end", () => {
+			if (!exceeded && !writeErr) out.end();
+		});
+		child.stderr.setEncoding("utf8").on("data", (s: string) => {
+			if (stderr.length < 4000) stderr += s.slice(0, 4000 - stderr.length);
+		});
+		child.on("error", (err) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			out.destroy();
+			unlinkQuiet();
+			reject(err);
+		});
+		child.once("close", (code) => {
+			childDone = true;
+			childCode = code ?? 1;
+			if (exceeded || writeErr) out.destroy();
+			else if (!out.writableEnded) out.end();
+			maybeFinish();
+		});
+	});
+}
+
+/**
+ * Stream a file on disk into a sandboxed command's stdin (O(64 KiB) RAM) so large artifacts can be
+ * placed inside a receiver's restricted sandbox without buffering the entire file in memory.
+ */
+export function sandboxStreamIn(
+	sfs: SandboxFs,
+	argv: string[],
+	srcPath: string,
+	opts: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<{ code: number; stderr: string }> {
+	return new Promise((resolve, reject) => {
+		if (opts.signal?.aborted) return resolve({ code: 1, stderr: "aborted" });
+		const jail = sfs.prefix();
+		const argv0 = [...jail, bin(path.basename(argv[0])), ...argv.slice(1)];
+		const child = spawn(argv0[0], argv0.slice(1), { cwd: sfs.cwd, env: sfs.env(), stdio: ["pipe", "ignore", "pipe"] });
+		const src = fsSync.createReadStream(srcPath);
+		let stderr = "";
+		let settled = false;
+		const stop = () => {
+			src.destroy();
+			try {
+				child.kill("SIGKILL");
+			} catch {}
+		};
+		const timer = setTimeout(stop, opts.timeoutMs ?? 5 * 60_000);
+		opts.signal?.addEventListener("abort", stop, { once: true });
+		const cleanup = () => {
+			clearTimeout(timer);
+			opts.signal?.removeEventListener("abort", stop);
+		};
+		child.stderr.setEncoding("utf8").on("data", (s: string) => {
+			if (stderr.length < 4000) stderr += s.slice(0, 4000 - stderr.length);
+		});
+		child.stdin.on("error", () => {});
+		src.on("error", (err) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			try {
+				child.kill("SIGKILL");
+			} catch {}
+			reject(err);
+		});
+		child.on("error", (err) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			src.destroy();
+			reject(err);
+		});
+		child.once("close", (code) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			src.destroy();
+			resolve({ code: code ?? 1, stderr });
+		});
+		src.pipe(child.stdin);
 	});
 }
 
@@ -175,7 +555,15 @@ export function sandboxedFileTools(fs: SandboxFs, enabled: string[]): any[] {
 					mkdir: (dir) => writing(dir, ["/bin/mkdir", "-p", "--", dir]),
 				},
 			}),
-		edit: () => createEditToolDefinition(fs.cwd, { operations: { readFile: (file) => readFile(file, true), writeFile, access: writable } }),
+		edit: () =>
+			withEditHints(
+				createEditToolDefinition(fs.cwd, { operations: { readFile: (file) => readFile(file, true), writeFile, access: writable } }),
+				fs.cwd,
+				async (absPath) => {
+					const buf = await readFile(absPath);
+					return buf.length <= MAX_HINT_FILE_BYTES ? buf.toString("utf8") : undefined;
+				},
+			),
 		ls: () =>
 			defineTool({
 				name: "ls",

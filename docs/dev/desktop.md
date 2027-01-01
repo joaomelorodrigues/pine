@@ -171,12 +171,14 @@ Test stand-ins: `PINE_DESKTOP_SHELL`, `PINE_DESKTOP_STILL_RUNNING_MS`.
 ## Browser access
 
 What an owner sees of it is in [references/desktop.md](../references/desktop.md), "Browser access:
-a browser with no SSH to set up"; why it is built so, in [ADR 0004](../adr/0004-browser-access.md)
-and [ADR 0005](../adr/0005-pairing-from-nearby-devices.md). The code is `electron/access/`.
+a browser with no SSH to set up"; why it is built so, in [ADR 0004](../adr/0004-browser-access.md),
+[ADR 0005](../adr/0005-pairing-from-nearby-devices.md), and [ADR 0014](../adr/0014-native-access-transport.md).
+The host lives in `src/access/` (run by the daemon).
 
-- The access server is an SSH server on `ssh2` with two permissions (rule 10 in `AGENTS.md`): at
-  most 8 connections (`MAX_CONNECTIONS`), 20 seconds to authenticate (`AUTH_TIMEOUT_MS`), a device
-  name of at most 60 characters.
+- The access server runs `pine-access-v2` directly over WebRTC (`pine-control` + `pine-bulk`,
+  zero `ssh2`), authenticating paired and pairing Ed25519 keys mutually with at most 8 connections
+  (`MAX_CONNECTIONS`), 20 seconds to authenticate (`AUTH_TIMEOUT_MS`), and a device name of at most
+  60 characters.
 - The host key, the paired devices and a relay's password are in `access.bin`, sealed with
   Electron's safe storage; the switches, the service address and the relay's address and user name
   are in `prefs.json` (`access`).
@@ -201,13 +203,7 @@ desktop/
     terminal.ts, shell-hooks.ts  the owner's terminal and its hooks
     updates.ts, updater.ts  whether there is a newer app; the app's own update
     wsl.ts         pine in WSL on Windows: install, paths
-    access/        browser access, without Electron: server.ts (ssh2: the remote command answered
-                   with the service line, direct-tcpip to that port, nothing else), store.ts (host
-                   key, paired devices), pairing.ts (one-time code, requests without a code and
-                   their limits, the four digits), nearby.ts (Bonjour, `pine://pair`), peer.ts
-                   (WebRTC data channel, node-datachannel), host.ts (waits at the meeting service),
-                   control.ts (the switch, the address, what the page reads), stand-in.ts (tests:
-                   PINE_DESKTOP_ACCESS_STAND_IN)
+    access/        stand-in.ts (tests only: PINE_DESKTOP_ACCESS_STAND_IN); real access host lives in `src/access/`
   src/             the page (React)
     model.ts       what the page knows: tabs, conversations, live events
     api.ts         the control API, typed

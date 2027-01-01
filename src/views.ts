@@ -1,12 +1,12 @@
-// Views: scripts of the owner's in <home>/views that draw pine in the panel of the Pine app (`office.ts`
-// is the view "office"). `ui.view` in pine.json says which one the panel shows; `overview` when it names
-// none (the first there is, in a folder without it), and none at all when it says "off" or the folder holds no view: then the app shows no
-// button for the panel. pine's own views are pine's to keep up to date (`seedOwn`): a home gets all of them
-// the first time pine starts without the folder (and from `pine init`, which copies examples/home), one
-// that pine comes with later at the next start, and one that pine has redrawn in place of the one it had.
-// Every other file in the folder is the owner's.
+// Views: Pine ships two built-in internal views rendered directly by the app (`overview`, the default
+// live sessions grid, and `agents`, the deep agent topology and operations view), plus custom scripts
+// of the owner's in <home>/views (`office.ts` is the view "office"). `ui.view` in pine.json says which
+// one the panel shows; `overview` when it names none, and none at all when it says "off": then the app
+// shows no button for the panel. Pine's own script views (`office.ts`, `workshop.ts`) are kept up to
+// date by `seedOwn`; built-in internal views are never stored in <home>/views and any legacy
+// `overview.ts` left behind by an older Pine is retired cleanly on startup without clashing.
 //
-// The daemon never runs a view. It reads the file, takes its TypeScript types away (Node's own
+// The daemon never runs a script view. It reads the file, takes its TypeScript types away (Node's own
 // `stripTypeScriptTypes`, which changes text and executes nothing) and hands the text to the app, which
 // runs it in a frame of its own: sandboxed, without the app's bridge, without the network, told only
 // the shape of pine (src/view-kit.ts). The folder lies in pine's home, which no agent writes.
@@ -128,6 +128,42 @@ function seedOwn(dir: string, fresh: boolean): ViewNews {
 	const hash = (b: Buffer) => createHash("sha256").update(b).digest("hex").slice(0, 16);
 	const own = fs.existsSync(bundled()) ? fs.readdirSync(bundled()).filter((n) => /\.(ts|js)$/.test(n)).sort() : [];
 	const seeded = new Set(given);
+	// Retire files in <home>/views whose names moved into built-in internal views (e.g. legacy overview.ts).
+	// Unmodified Pine-seeded copies are removed silently; owner-edited copies are preserved as <name>-mine.<ext>.
+	for (const id of NATIVE_VIEWS) {
+		for (const ext of [".ts", ".js"]) {
+			const name = `${id}${ext}`;
+			const to = path.join(dir, name);
+			try {
+				const stat = fs.lstatSync(to, { throwIfNoEntry: false });
+				if (!stat || !stat.isFile()) {
+					seeded.delete(name);
+					delete wrote[name];
+					continue;
+				}
+				const there = fs.readFileSync(to);
+				const isLegacyPineOverview = name === "overview.ts" && there.subarray(0, 80).toString("utf8").startsWith("// overview: all of pine on one board, in words.");
+				if ((stamped && wrote[name] === hash(there)) || (!stamped && isLegacyPineOverview)) {
+					// Unmodified file originally seeded by Pine: retire silently so there is no clash on upgrade.
+					fs.rmSync(to, { force: true });
+				} else if (!stamped && seeded.has(name)) {
+					// Pre-hash home that had Pine's seeded copy: archive once in .pine/replaced/ and retire.
+					fs.mkdirSync(path.join(dir, ".pine", "replaced"), { recursive: true });
+					fs.writeFileSync(path.join(dir, ".pine", "replaced", name), there, { mode: 0o600 });
+					fs.rmSync(to, { force: true });
+				} else {
+					// Customized or owner-authored script sharing a built-in name: keep it beside it as <id>-mine.<ext>.
+					let mine = `${id}-mine${ext}`;
+					for (let n = 2; fs.existsSync(path.join(dir, mine)); n++) mine = `${id}-mine-${n}${ext}`;
+					fs.writeFileSync(path.join(dir, mine), there, { mode: 0o600, flag: "wx" });
+					fs.rmSync(to, { force: true });
+					news.kept.push({ view: id, as: mine.replace(/\.(ts|js)$/, "") });
+				}
+				seeded.delete(name);
+				delete wrote[name];
+			} catch {}
+		}
+	}
 	for (const name of own) {
 		const to = path.join(dir, name);
 		try {
@@ -181,7 +217,12 @@ export interface ViewNews {
 	kept: Array<{ view: string; as: string }>;
 }
 
-export type ViewEntry = { id: string; file: string } | { id: string; file: string; problem: string };
+export type ViewEntry = { id: string; native: true } | { id: string; file: string } | { id: string; file: string; problem: string };
+
+/** Built-in views rendered directly by the Pine app (never stored in <home>/views or run in the script iframe). */
+export const NATIVE_VIEWS = ["overview", "agents"] as const;
+export type NativeViewId = (typeof NATIVE_VIEWS)[number];
+export const isNativeView = (id: string): id is NativeViewId => (NATIVE_VIEWS as readonly string[]).includes(id);
 
 /**
  * The first start of a home without a views folder: pine's own views go into it. At every start, a view
@@ -207,14 +248,15 @@ export function seedViews(home: string): ViewNews {
 	return news;
 }
 
-/** Every view in the home's folder, by name: a file pine cannot hand on is listed with what is wrong with it. */
+/** Every view available to the panel: built-in native views first, then scripts in the home's views folder. */
 export function listViews(home: string): ViewEntry[] {
 	const dir = viewsDir(home);
-	const out: ViewEntry[] = [];
+	const out: Array<{ id: string; file: string } | { id: string; file: string; problem: string }> = [];
 	for (const name of fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []) {
 		const m = /^(.+)\.(ts|js)$/.exec(name);
 		if (!m || name.startsWith(".") || name.endsWith(".d.ts")) continue;
 		const id = m[1];
+		if (isNativeView(id)) continue;
 		const file = path.join(dir, name);
 		if (!VIEW_ID.test(id)) {
 			out.push({ id, file, problem: 'a view\'s file name is lowercase letters, digits, ".", "-" and "_", ending in .ts or .js' });
@@ -231,14 +273,15 @@ export function listViews(home: string): ViewEntry[] {
 	}
 	// One name, one view: a .ts before a .js of the same name.
 	const byId = new Map<string, ViewEntry>();
+	for (const id of NATIVE_VIEWS) byId.set(id, { id, native: true });
 	for (const v of out) {
 		const prev = byId.get(v.id);
-		if (!prev || (v.file.endsWith(".ts") && !prev.file.endsWith(".ts"))) byId.set(v.id, v);
+		if (!prev || (!("native" in prev) && v.file.endsWith(".ts") && !prev.file.endsWith(".ts"))) byId.set(v.id, v);
 	}
 	return [...byId.values()];
 }
 
-/** The view the panel shows when the owner has chosen none: the one that says everything in words. */
+/** The view the panel shows when the owner has chosen none: the live grid of active and recent sessions. */
 export const DEFAULT_VIEW = "overview";
 
 /**
@@ -251,10 +294,11 @@ export function viewInForce(chosen: string | undefined, list: ViewEntry[]): stri
 	return (usable.find((v) => v.id === chosen) ?? usable.find((v) => v.id === DEFAULT_VIEW) ?? usable[0])?.id;
 }
 
-/** A view's code as the app runs it: JavaScript, its types taken away. Only a view the folder lists. */
+/** A view's code as the app runs it: JavaScript, its types taken away. Only a script view the folder lists. */
 export function viewCode(home: string, id: string): { id: string; code: string } | { id: string; problem: string } {
 	const v = listViews(home).find((x) => x.id === id);
 	if (!v) return { id, problem: `there is no view "${id}" in ${viewsDir(home)}` };
+	if ("native" in v) return { id, problem: `the view "${id}" is built into the Pine app` };
 	if ("problem" in v) return { id, problem: v.problem };
 	const text = fs.readFileSync(v.file, "utf8");
 	if (!v.file.endsWith(".ts")) return { id, code: text };

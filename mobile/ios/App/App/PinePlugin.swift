@@ -34,6 +34,10 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	private var deviceKey: DeviceKey?
 	private var observers: [NSObjectProtocol] = []
 	private var focusCheck: Task<Void, Never>?
+	private var pathMonitor: NWPathMonitor?
+	private let networkLock = NSLock()
+	private var lastPathKey: String?
+	private var inForeground = true
 	/**
 	 * How an address of the web leaves the app: Safari. The smoke run puts a recorder in its place,
 	 * so that a link it follows is noted and not opened.
@@ -108,11 +112,28 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 			}
 		}
 		DispatchQueue.global(qos: .utility).async { IncomingShare.pruneStale() }
+		// When Wi-Fi, cellular, or VPN switches while the app is open, preempt any stale dial and reconnect at once.
+		let monitor = NWPathMonitor()
+		monitor.pathUpdateHandler = { [weak self] path in
+			guard let self, path.status == .satisfied else { return }
+			let ifaces = path.availableInterfaces.map { "\($0.name):\($0.type)" }.sorted().joined(separator: ",")
+			let key = "\(ifaces)|exp=\(path.isExpensive)|con=\(path.isConstrained)"
+			let shouldCheck: Bool = self.networkLock.withLock {
+				let changed = self.lastPathKey != nil && self.lastPathKey != key
+				self.lastPathKey = key
+				return changed && self.inForeground
+			}
+			guard shouldCheck, let pines = self.pines else { return }
+			Task { await pines.check(networkChanged: true) }
+		}
+		monitor.start(queue: DispatchQueue(label: "pine.network", qos: .utility))
+		pathMonitor = monitor
 		// Background keeps nothing on purpose: iOS may cut the link there. On the return the pine in
 		// use is checked (and connected again when it no longer answers) before the page has the focus.
 		let centre = NotificationCenter.default
 		observers.append(centre.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
 			// Looking for computers stops in the back, and starts again on the return if the page still asks.
+			self?.networkLock.withLock { self?.inForeground = false }
 			self?.focusCheck?.cancel()
 			self?.wakeWord?.setPaused("hidden", paused: true)
 			MainActor.assumeIsolated {
@@ -131,6 +152,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		})
 		observers.append(centre.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
 			guard let self, let pines = self.pines else { return }
+			self.networkLock.withLock { self.inForeground = true }
 			self.browser?.resume()
 			self.focusCheck?.cancel()
 			self.focusCheck = Task { @MainActor [weak self] in
@@ -141,6 +163,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	}
 
 	deinit {
+		pathMonitor?.cancel()
 		observers.forEach(NotificationCenter.default.removeObserver)
 		focusCheck?.cancel()
 		let v = voice

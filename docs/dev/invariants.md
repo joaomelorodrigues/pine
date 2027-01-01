@@ -473,19 +473,30 @@ the browser would send it to every address the page loads from. It cannot go beh
 `helperArgv()`, which has no network: like the browser server, what contains it is
 Chromium's own sandbox and the proxy.
 The browser has one exception, and it is the owner's: when an agent itself opens an address
-that is local by its own name (`localTarget` in `src/net.ts`), outside `bypass` link-local and cloud metadata
+that is local by its own name (`localTarget` in `src/net.ts`), or a DNS hostname matched by an
+explicit per-host or domain-scoped `browser:local` rule (`isExplicitBrowserLocalRule` in
+`src/permissions.ts`, such as `dashboard.example-tailnet.ts.net:443` or `*.ts.net:443` — never a
+catch-all `*`, `*:*`, or `*:443` wildcard), outside `bypass` link-local and cloud metadata
 addresses (`isMetadataHost`: `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`,
 `metadata.google.internal`, `metadata.goog`, `metadata`, `instance-data`) and pine's control
 port are hard-blocked. Next, ordered `permissions` rules for
-`("browser:local", local.key)` run (outside `bypass`, `deny` blocks, `allow` passes silently, `ask`
+`("browser:local", target.key)` run (outside `bypass`, `deny` blocks, `allow` passes silently, `ask`
 prompts even for loopback). Loopback hosts (`127.0.0.1`, `localhost`, `::1`, via
 `isLoopbackHost`) auto-allow in `auto` mode unless an `ask` or `deny` rule says otherwise; LAN
-and other private hosts ask once per `host:port` per conversation (with `persist` to save a
-`browser:local` rule) unless allowed by `permissions` or `bypass`. In `bypass`, all local targets
-auto-allow without blocking or prompting. Once allowed,
+and other private hosts (and `ask`-matched private DNS hostnames) ask once per `host:port` per
+conversation (with `persist` to save a `browser:local` rule) unless allowed by `permissions` or
+`bypass`. In `bypass`, local targets and explicitly matched private-DNS targets auto-allow
+without blocking or prompting. Once allowed — or when the owner types a local or
+private-resolving address into the Pine app's browser bar (`browserOpen`) —
 `AgentManager.allowLocal` writes the host and port into pine's home, where the guard reads it
-and no agent can write. Nothing a page reaches by itself is asked about, a run started from
-outside (`~u`) cannot ask, and a name that needs a lookup cannot be allowed.
+and no agent can write. In `mcp/browser.ts`, `vet()` ALWAYS resolves DNS first for every
+hostname (even owner-approved local/private names — never bypassing DNS), hard-blocks EVERY
+resolved IP against cloud metadata (`isMetadataHost`), pine's control port (`controlPort`,
+stamped by `browserSession`), and loopback/unspecified addresses (`isLoopbackHost` /
+`isUnspecifiedAddress`, unless the hostname itself is loopback), and `startGuardProxy()` connects
+strictly through the vetted/pinned resolved IP(s) with zero second DNS lookup so DNS rebinding
+cannot pivot to metadata, pine's control port, or loopback. Nothing a page reaches by itself is
+asked about, and a run started from outside (`~u`) cannot ask and gets no `localFile`.
 The owner's own browser (Chrome, Brave, Edge with pine's extension: `extension/`, `mcp/chrome.ts`,
 `src/chrome.ts`) is the one place where a browser of an agent's is not behind the guard, and it is the
 owner's decision: it is their browser, with their logins and their network, and they said the agent may
@@ -666,11 +677,15 @@ time). An unused test pairing closes the secondary host when it ends; once paire
 host stays up beside the owner's service (which never changes) until Test services is turned off,
 the service changes, or Pine stops, and removing a device cuts its sessions on both hosts
 (`desktop/test/access-control.test.ts`). The host key is kept encrypted with the keychain (Electron's safe
-storage), and a device's name is plain text of 60 characters at most. A relay (TURN) server the
-owner names in the app is the computer's alone, beside the service's STUN servers (a TURN entry
-from the service is dropped): its password is kept like the host key, in that encrypted file and
-never in `prefs.json`, and never reaches the page (which is told only that one is kept), a log,
-a status line or an error text. The pairing link
+storage), and a device's name is plain text of 60 characters at most. Direct WebRTC tries first
+using STUN servers only (any TURN entry returned by the service is dropped). When a direct peer
+link can't connect, the client upgrades to an end-to-end encrypted WebSocket tunnel
+(`pine-relay-v1`, `src/access/relay-codec.ts`) through the connection service's `/meet/relay`
+route: the Durable Object pairs the client and host sockets with a single-use token and forwards
+binary frames (max 128 KiB) in memory with zero storage, while the client verifies
+`SHA-256(hostBlob) === machineId` and the host's Ed25519 signature over both ephemeral X25519 keys
+before deriving AES-256-GCM directional keys or sending any plaintext (preventing MITM even from a
+compromised Worker). The pairing link
 (`#pair=<machine id>.<code>`, in the fragment, which no server sees) is the second way a host
 key is trusted in the web client, beside the owner's press on "Trust this key": the machine id
 is the fingerprint of that computer's host key, accepted once, for the machine that link names alone,
@@ -714,7 +729,14 @@ git folder comes from pine's record of it (`gitRights`, `Roots.fixed`), never fr
 worktree, and goes into both sandboxes; ignored directories linked from `.worktreeinclude` are
 verified real directories inside `repo` and granted read-only in `gitRights`, never writable.
 pine's git calls for it run behind `helperArgv()` and replace every filter and merge driver
-the repository names (`neutral`): its configuration is one an agent may have written.
+the repository names (`neutral`): its configuration is one an agent may have written. When the
+owner creates or updates a conversation worktree whose base is a remote-tracking ref (e.g.
+`origin/next`), `fetchRemoteBase()` runs a single best-effort hardened `git fetch` for that ref
+behind `helperArgv([common], { network: true })` (still read-only everywhere outside `<common>`),
+refusing any repository whose local `.git/config` sets executable or protocol overrides
+(`core.sshCommand`, `core.askPass`, `core.gitProxy`, `credential.*.helper`, `remote.*.uploadpack`,
+`remote.*.vcs`, `remote.*.proxy`, `protocol.*.allow`), locking protocols to an explicit allowlist,
+and falling back to the cached local ref on failure.
 Undo is the owner's in the same way (`AgentManager.undo` and `.redo`, `src/undo.ts`): the
 control API only, no tool, and only a message the owner typed is taken back
 (`ownerMessage`), never a run that outside content started. It is the one place where the
@@ -735,6 +757,9 @@ that writes a new file beside the target and moves it over it: the sandbox keeps
 inside the folder whatever a path has become, and a link or a second name of a file
 elsewhere is never written through. Without a sandbox it writes nothing. Do not write there
 with `fs`, and do not add a second place that writes a folder for a UI.
+For a conversation nothing was said in yet the request names the folder its owner chose
+(`folder`, `viewRoot` in `src/agents.ts`): it passes the same check as opening it
+(`folderProblem`), and counts only while the conversation has no folder of its own.
 The file browser of pine's home (`POST /home/write`, `homeWrite` in `src/workspace-view.ts`) is
 the same hand in another place, and writes only what `homeEdit` lists: a file in an agent's
 workspace, or in `themes`, `views` and `skills` (through `writeText`, inside that folder and
@@ -860,8 +885,13 @@ after outside content the task that asks for files is put to the owner like ever
 Do not give an agent a path into another agent's folders instead, do not open a workspace to
 another agent, and do not add a second road for files. Every word an agent is told about
 another agent's files says how files do cross (`BETWEEN_AGENTS` in `src/security.ts`): keep
-that, the tool descriptions and the manual true to each other. `test/handover.test.ts` fails
-without each of these.
+that, the tool descriptions and the manual true to each other. For conversation artifacts, P2P A2A
+tasks, and shared rooms, `give_files` streams disk-to-disk through the giver's sandbox
+(`sandboxStreamOut`) into the scoped, SHA-256-verified, LRU-bounded staging store
+(`src/artifacts.ts`, `src/a2a-artifacts.ts`) and materializes into a receiving owner-peer agent's
+workspace strictly through `placeStagedFiles` (same restricted sandbox, `copyNames`, and `inbox/`
+symlink check). `test/handover.test.ts`, `test/artifacts-security.test.ts`, and
+`test/a2a-artifacts-security.test.ts` fail without each of these.
 
 ## Rule 16: A conversation goes from one agent to another only by the owner's hand, as a copy and a removal
 
@@ -1012,5 +1042,11 @@ cannot register `give_files` unless `peer.files` is `true`; file transfers alway
 sandboxed `handover.ts` (`inbox/from-.../` with instruction filenames renamed, Rule 15). Outgoing
 `delegate("<agent>@<peer>")` never lets local `delegates: ["*"]` reach remote peers for non-main
 agents, classifies as `send` for `untrusted` peers (`tell` for `owner`), and marks the caller with
-outside content when an `untrusted` peer answers. `test/peers-security.test.ts` fails without each
-of these.
+outside content when an `untrusted` peer answers. In shared rooms, `a2a.artifact_read` scopes
+every chunk read strictly to the caller's grant or conversation, cuts off immediately on grant
+revocation, strips host `localPath` before projection, serves active MIME types (`text/html`,
+`image/svg+xml`, JS) strictly as `Content-Disposition: attachment` + `application/octet-stream` +
+`nosniff`, prompts owner approval above 256 MiB/file (512 MiB/batch) up to the 2 GiB hard cap,
+and never accepts reverse file pushes or auto-materializes into `inbox/` unless both sides verify
+`trust: "owner"` and `peer.files: true`. `test/peers-security.test.ts` and
+`test/a2a-artifacts-security.test.ts` fail without each of these.

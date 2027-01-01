@@ -199,6 +199,9 @@ export interface TerminalOptions {
 	stillRunningMs?: number;
 }
 
+/** Whether a terminal `id` is `key` itself or one of `key`'s numbered tabs (`key:<n>`). */
+const matchesPrefix = (id: string, key: string) => id === key || id.startsWith(`${key}:`);
+
 export class Terminals {
 	private shells = new Map<string, Map<string, Shell>>();
 	private opening = new Set<{ windowId: string; id: string }>();
@@ -451,34 +454,59 @@ export class Terminals {
 		}
 	}
 
-	has(id: string, windowId = ""): boolean {
-		return this.getShell(windowId, id) !== undefined;
+	/** Running terminals in `windowId` matching `prefix` (`agent:session` or its numbered tabs). */
+	list(prefix: string, windowId = ""): Array<{ id: string; cwd: string }> {
+		if (!ID.test(prefix)) return [];
+		const bucket = this.shells.get(windowId);
+		if (!bucket) return [];
+		const out: Array<{ id: string; cwd: string }> = [];
+		for (const [id, shell] of bucket) if (matchesPrefix(id, prefix)) out.push({ id, cwd: shell.cwd });
+		return out;
 	}
 
-	/** Moves a running shell from one window to another without ending it (Move to New Window). */
+	has(id: string, windowId = ""): boolean {
+		const bucket = this.shells.get(windowId);
+		if (!bucket) return false;
+		if (bucket.has(id)) return true;
+		for (const shellId of bucket.keys()) if (matchesPrefix(shellId, id)) return true;
+		return false;
+	}
+
+	/** Moves running shell(s) matching `id` from one window to another without ending them (Move to New Window). */
 	transfer(fromWindowId: string, toWindowId: string, id: string): boolean {
 		if (fromWindowId === toWindowId) return this.has(id, fromWindowId);
-		const shell = this.getShell(fromWindowId, id);
-		if (!shell) return false;
+		const bucket = this.shells.get(fromWindowId);
+		if (!bucket) return false;
+		const ids = [...bucket.keys()].filter((shellId) => matchesPrefix(shellId, id));
+		if (!ids.length) return false;
 		this.close(id, toWindowId);
-		this.deleteShell(fromWindowId, id);
-		shell.windowId = toWindowId;
-		this.setShell(toWindowId, id, shell);
+		for (const shellId of ids) {
+			const shell = this.getShell(fromWindowId, shellId);
+			if (!shell) continue;
+			this.deleteShell(fromWindowId, shellId);
+			shell.windowId = toWindowId;
+			this.setShell(toWindowId, shellId, shell);
+		}
 		return true;
 	}
 
-	/** The shell ends, and with it what it started in the foreground. */
+	/** Ends `id` (and any numbered tabs under `id:`), along with what they started in the foreground. */
 	close(id: string, windowId = ""): void {
-		for (const pending of this.opening) if (pending.windowId === windowId && pending.id === id) this.opening.delete(pending);
-		const shell = this.getShell(windowId, id);
-		if (!shell) return;
-		this.deleteShell(windowId, id);
-		this.clearPromptTimer(shell);
-		this.forget(shell);
-		try {
-			shell.pty.kill();
-		} catch {
-			// already gone
+		for (const pending of this.opening) if (pending.windowId === windowId && matchesPrefix(pending.id, id)) this.opening.delete(pending);
+		const bucket = this.shells.get(windowId);
+		if (!bucket) return;
+		const ids = [...bucket.keys()].filter((shellId) => matchesPrefix(shellId, id));
+		for (const shellId of ids) {
+			const shell = this.getShell(windowId, shellId);
+			if (!shell) continue;
+			this.deleteShell(windowId, shellId);
+			this.clearPromptTimer(shell);
+			this.forget(shell);
+			try {
+				shell.pty.kill();
+			} catch {
+				// already gone
+			}
 		}
 	}
 

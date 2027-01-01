@@ -30,14 +30,18 @@ Control API calls and `/events/stream` SSE events over the mutual-Ed25519 `PeerC
 
 Share any conversation live from the Share button next to `+` in the composer (or
 `POST /shares/invite`), including brand-new empty sessions before the first message. Every invite is
-a single-use 24-hour P2P link (`https://<service>/#share=<peerId>.<secret>`). Drop the link into
-another Pine chat or open it in a browser. No accounts, friend lists, or peer permission sheets are
-needed, and **Settings > Pair** stays strictly for your own machines.
+a reusable 24-hour P2P link (`https://<service>/#share=<peerId>.<secret>`) that stays valid until
+it expires or you revoke it. Opening the link in a browser offers **Open in the Pine app**
+(`pine://live#…`) or **Continue in this browser** before connecting, or you can paste the link
+directly into a Pine chat. Each joining client receives its own revocable Ed25519 grant. No
+accounts, friend lists, or peer permission sheets are needed, and **Settings > Pair** stays strictly
+for your own machines.
 
 | Mode (`role`) | What the recipient gets |
 |---|---|
 | `viewer` | Live read-only view of this conversation (`share.snapshot`, `share.media`, `share.event`). Opens as a guest tab under **Live · Shared with you** in Pine, or in any browser. |
 | `chat` | Live shared chat room (`share.post`, `share.ask`, `share.agent_join`, `share.post_agent`, `share.upload_media`, `share.typing`, `share.seen`). Guests can chat directly, `@` any agent participating in the room (sandboxed and read-only, 30 direct requests/hour), and in Pine `@` their own local agents into the room so everyone can talk to them too. |
+| `collaborator` | Everything in `chat`, plus read/write access to the room's boards, host-exposed `scope: "agent"` boards (`exposedBoards`), and room artifacts — without granting `trust: "owner"` or unsandboxed host tool execution. Collaborator writes are stamped server-side as `trust: "untrusted"` with a taint mark (`from collaborator (<device>)`); admin actions (creating boards, removing boards/items, mutating other participants' tasks) stay refused. |
 
 Every agent stays scoped to the room:
 - Your session's agent is in the room automatically. Mentioning another local agent (like `@cad`) adds it to the room roster for guests as well. Uninvited agents on your machine stay closed (`forbidden`).
@@ -47,20 +51,39 @@ Every agent stays scoped to the room:
 - Media shared in agent replies, including tool-generated images from invited local or guest-brought agents (PNG, JPEG, GIF, WebP, MP4, WebM, MOV, MP3, WAV, OGG, FLAC, M4A, AIFF; up to 10 MB), transfers over P2P with magic-byte validation (`share.upload_media` / `share.media`), rejecting SVG and HTML. Live typing, `Sent` / `Seen` receipts, and `<agent> is working...` status sync across host and guests.
 
 All live references run directly peer-to-peer over WebRTC (`pine-peer`) with mutual Ed25519 keys.
-Redeemed rooms live in `data/shares/remote.json` (separate from `data/peers/peers.json`). Remove any
-invited agent, revoke a guest, or stop sharing at any time from the header participants popover or
-`POST /shares/agent/remove`, `POST /shares/grant/revoke`, and `POST /shares/stop`. Stopping ends
-access to every agent in that room right away. Untrusted (`~u`), ephemeral, and direct peer
-conversations can't be shared.
+Redeemed rooms live in `data/shares/remote.json` (separate from `data/peers/peers.json`). Change any
+non-owner guest's role live (`viewer`, `chat`, `collaborator`), expose or hide host `scope: "agent"`
+boards for that room, remove an invited agent, revoke a guest, or stop sharing at any time from
+**CodePanel > Participants** or `POST /shares/grant/update`, `POST /shares/room/boards`,
+`POST /shares/agent/remove`, `POST /shares/grant/revoke`, and `POST /shares/stop`. Demoting a
+collaborator immediately releases their remote board leases and pushes an updated `share.meta`.
+Stopping ends access to every agent in that room right away. Untrusted (`~u`), ephemeral, and direct
+peer conversations can't be shared.
 
-## Mentioning agents with `@`
+### Owner-peer shared rooms and reverse A2A
 
-Type `@` in any chat composer (or live guest room) to address a local agent or a guest-brought agent
-in the same room alongside files, designs, and conversations. Duplicate names qualify as
-`@<agent>:<owner>` (for example `@dev:paul` vs `@main:antoine`). Sending `@<agent> <message>` runs
-that agent and places its reply directly in the thread under its own avatar and badge. When the
-conversation's owning agent runs, it sees recent guest and room-agent turns since its last message,
-with external guest and remote-agent text marked as untrusted data.
+When every active interactive (`chat` or `collaborator`) grant in a shared room belongs to a locally
+paired peer (Ed25519-verified) with `trust: "owner"` and `approval: "auto"`, both daemons treat the
+room as an **owner-peer room** (`ownerRoom: true`). Wire-supplied trust flags are ignored; trust is
+derived strictly from local pairing state.
+
+| Concept / Rule | Behaviour |
+|---|---|
+| `ownerRoom` | Room-wide reverse A2A gate: `true` only when at least one `chat`/`collaborator` grant is active and every active interactive grant belongs to a paired `trust: "owner"`, `approval: "auto"` peer. Enables real owner tools on reverse `a2a.send` turns. |
+| Per-grant `boardAccess` | Board access is evaluated per grant (`owner` for paired owner-peer grants, `collaborator` for `role: "collaborator"` grants, `none` for `viewer` and plain `chat`). Adding a `collaborator` flips `ownerRoom` to `false` for reverse A2A security, while paired owner peers retain their own `owner` board access and active leases without interruption. |
+| `viewer` vs external `chat` / `collaborator` | Read-only `viewer` grants do not downgrade an owner-peer room. Joining as a non-owner `chat` or `collaborator` flips `ownerRoom` to `false` immediately on the host, pushes `share.meta` to connected peers, and downgrades subsequent reverse A2A turns to sandboxed `~u`. Non-owner `chat` grants remain completely blocked from boards; `collaborator` grants get collaborator-scoped board access (`trust: "untrusted"`, taint-propagated). |
+| `a2a.send` (reverse A2A) | In an owner-peer room, `@mention`ing a guest-brought agent (from the host or chained from an agent reply, including autonomous owner turns such as `ask_conversation`, schedules, and routes) calls reverse `a2a.send` asynchronously (`returnImmediately: true`, `keepAliveOnChannelClose`) with `trust: "owner"` and real tools on the remote peer, within the 14-hop chain cap. Supports grant-scoped `contextId` session reuse and `referenceTaskIds` (never crossing grants). |
+| `share.meta` | Live per-grant push notification syncing the room roster (`agents`), `role`, `ownerRoom`, `ownerPeer`, `boardAccess`, and `exposedBoards` across connected peers. |
+
+## Mentioning agents and boards with `@`
+
+Type `@` in any chat composer (or live guest room) to address a local agent, a guest-brought agent
+in the same room, or a board (`@board`, `@board:<name>`, `@board#<id>`, `@board:<name>#<id>`;
+[boards.md](boards.md#mentioning-boards)) alongside files, designs, and conversations. Duplicate
+agent names qualify as `@<agent>:<owner>` (for example `@dev:paul` vs `@main:antoine`). Sending
+`@<agent> <message>` runs that agent and places its reply directly in the thread under its own
+avatar and badge. When the conversation's owning agent runs, it sees recent guest and room-agent
+turns since its last message, with external guest and remote-agent text marked as untrusted data.
 
 ## Peer settings (`pine.json` & `data/peers/peers.json`)
 

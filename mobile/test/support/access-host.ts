@@ -3,10 +3,10 @@
 // It runs, on loopback ports and in a home of its own in a temp folder:
 //   - the Worker's meeting module (web/relay/src/meet.ts) behind an HTTP and WebSocket server, whose
 //     configuration names no STUN or TURN server, so that nothing leaves this computer;
-//   - the access host of the Pine app (desktop/electron/access/host.ts) waiting there, with pairing as
-//     its admission (desktop/electron/access/pairing.ts) and an owner who answers as the test says;
+//   - the access host of the Pine app (src/access/host.ts) waiting there, with native pairing
+//     (src/access/pairing.ts) and an owner who answers as the test says;
 //   - a stand-in daemon, which the access host's service line names.
-// It needs `npm install` in desktop/ (ssh2, node-datachannel, ws); without them it says what is missing.
+// It needs `npm install` in desktop/ (node-datachannel, ws); without them it says what is missing.
 //
 // Protocol. Every line it writes on its standard output is one JSON object, whose `t` says what it is.
 // Every line it reads on its standard input is one command: words separated by spaces.
@@ -82,11 +82,16 @@ function option(name: string): string | undefined {
 }
 
 const checkout = fileURLToPath(new URL("../../../", import.meta.url));
-const desktopFolder = path.resolve(option("desktop") ?? path.join(checkout, "desktop"));
-const NEEDED = ["ssh2", "node-datachannel", "ws"];
-const absent = NEEDED.filter((name) => !existsSync(path.join(desktopFolder, "node_modules", name, "package.json")));
-if (absent.length || !existsSync(path.join(desktopFolder, "electron", "access", "host.ts"))) {
-	const message = `The access host helper needs the desktop package with its dependencies (${NEEDED.join(", ")}; missing: ${absent.join(", ") || "the access host's sources"}) in ${desktopFolder}. Run \`npm install\` at the root of the checkout and in desktop/.`;
+const explicitDesktop = option("desktop");
+const desktopFolder = path.resolve(explicitDesktop ?? path.join(checkout, "desktop"));
+const accessFolder = path.join(checkout, "src", "access");
+const NEEDED = ["node-datachannel", "ws"];
+const hasPkg = (name: string) =>
+	existsSync(path.join(desktopFolder, "node_modules", name, "package.json")) ||
+	(!explicitDesktop && existsSync(path.join(checkout, "node_modules", name, "package.json")));
+const absent = NEEDED.filter((name) => !hasPkg(name));
+if (absent.length || !existsSync(path.join(accessFolder, "host.ts"))) {
+	const message = `The access host helper needs pine's dependencies (${NEEDED.join(", ")}; missing: ${absent.join(", ") || "the access host's sources"}) in ${checkout} / ${desktopFolder}. Run \`npm install\` at the root of the checkout and in desktop/.`;
 	write({ t: "missing", message });
 	process.stderr.write(`${message}\n`);
 	process.exit(2);
@@ -94,12 +99,10 @@ if (absent.length || !existsSync(path.join(desktopFolder, "electron", "access", 
 
 // The modules are loaded by address, so that the mobile type check does not compile the desktop's
 // main process or the Worker's source. These are the parts the helper uses.
-type Key = { algo: string; data: Buffer };
 type Device = { id: string; key: string; name: string; paired: string; seen?: string };
 type Store = { devices(): Device[]; add(device: { key: Buffer; name: string }): Promise<Device> };
 type SessionEvent = { kind: "connected" | "left"; id: string };
-type Admit = (user: string, key: Key) => unknown;
-type AdmitContext = { store: Store; service: string; cut(id: string): number };
+type PairingContext = { store: Store; service: string; cut(id: string): number };
 type AccessHost = {
 	machineId: string;
 	store: Store;
@@ -108,11 +111,11 @@ type AccessHost = {
 	remove(id: string): Promise<boolean>;
 	stop(): Promise<void>;
 };
-type Pairing = { open(): { link: string; expires: Date }; cancel(): void; admit: Admit; nearbyNonce(): string; rotateNearbyNonce(): void };
-type Plain = { send(text: string): void; close(code: number, reason: string): void };
+type Pairing = { open(): { link: string; expires: Date }; cancel(): void; handler: unknown; nearbyNonce(): string; rotateNearbyNonce(): void };
+type Plain = { send(data: string | ArrayBuffer | Uint8Array): void; close(code: number, reason: string): void };
 type MeetModule = {
-	route(url: URL): { kind: "host" | "join"; id: string } | null;
-	inMemory(): { connect(kind: "host" | "join", id: string, origin: string, socket: Plain): { message(data: unknown): Promise<void>; closed(): void } };
+	route(url: URL): { kind: "host" | "join"; id: string } | { kind: "relay"; id: string; r: string } | null;
+	inMemory(): { connect(kind: "host" | "join" | "relay", id: string, origin: string, socket: Plain, relayToken?: string): { message(data: unknown): Promise<void>; closed(): void } };
 };
 type WsSocket = Plain & { on(event: string, fn: (...args: any[]) => void): void; once(event: string, fn: () => void): void; terminate(): void };
 type WsServer = {
@@ -121,9 +124,12 @@ type WsServer = {
 	close(): void;
 };
 
-const access = (file: string) => import(new URL(`file://${path.join(desktopFolder, "electron", "access", file)}`).href);
+const access = (file: string) => import(new URL(`file://${path.join(accessFolder, file)}`).href);
 const { startAccessHost } = (await access("host.ts")) as { startAccessHost(options: Record<string, unknown>): Promise<AccessHost> };
 const { createPairing } = (await access("pairing.ts")) as { createPairing(options: Record<string, unknown>): Pairing };
+const { httpSseDaemonBackend } = (await import(new URL(`file://${path.join(checkout, "desktop", "test", "support", "native-client.ts")}`).href)) as {
+	httpSseDaemonBackend(daemon: () => Promise<string>): unknown;
+};
 const { inMemory, route } = (await import(new URL("../../../web/relay/src/meet.ts", import.meta.url).href)) as MeetModule;
 const { WebSocketServer } = createRequire(path.join(desktopFolder, "package.json"))("ws") as { WebSocketServer: new (options: { noServer: true }) => WsServer };
 
@@ -161,7 +167,7 @@ if (!serviceLine) {
 }
 
 // The meeting service, with what the `meeting` command changes about a join for this computer's id.
-type Mode = "normal" | "swap" | "hold" | "limits";
+type Mode = "normal" | "swap" | "hold" | "limits" | "block-webrtc";
 let mode: Mode = "normal";
 let machineId = "";
 let impostor: AccessHost | undefined;
@@ -179,8 +185,16 @@ meetingServer.on("upgrade", (req, socket, head) => {
 		if (ours && mode === "limits") return ws.close(4429, "Over the limits (the helper was told so).");
 		if (ours && mode === "hold") return ws.send(JSON.stringify({ t: "ready" }));
 		const id = ours && mode === "swap" && impostor ? impostor.machineId : to.id;
-		const connection = meetings.connect(to.kind, id, `http://${req.headers.host}`, ws);
-		ws.on("message", (data: Buffer, binary: boolean) => void connection.message(binary ? data : data.toString()));
+		const connection = meetings.connect(to.kind, id, `http://${req.headers.host}`, ws, to.kind === "relay" ? to.r : undefined);
+		ws.on("message", (data: Buffer, binary: boolean) => {
+			if (ours && mode === "block-webrtc" && !binary) {
+				try {
+					const parsed = JSON.parse(data.toString());
+					if (parsed?.t === "signal") return;
+				} catch {}
+			}
+			void connection.message(binary ? data : data.toString());
+		});
 		ws.once("close", () => connection.closed());
 	});
 });
@@ -192,8 +206,17 @@ let early: boolean | undefined;
 let pairing: Pairing | undefined;
 let visible = process.argv.includes("--nearby");
 
-async function waitingHost(folder: string, admit?: (context: AdmitContext) => Admit, report?: (event: SessionEvent) => void) {
-	const host = await startAccessHost({ service, folder, daemon: async () => serviceLine, admit, report, retry: { firstMs: 50, maxMs: 400 } });
+async function waitingHost(folder: string, pairing?: (context: PairingContext) => unknown, report?: (event: SessionEvent) => void) {
+	const daemonLine = async () => serviceLine ?? "";
+	const host = await startAccessHost({
+		service,
+		folder,
+		daemon: daemonLine,
+		backend: httpSseDaemonBackend(daemonLine),
+		pairing,
+		report,
+		retry: { firstMs: 50, maxMs: 400 },
+	});
 	const end = Date.now() + 10_000;
 	while (host.status() !== "waiting") {
 		if (Date.now() > end) throw new Error(`the access host never waited at the meeting (${host.status()})`);
@@ -228,7 +251,7 @@ const host = await waitingHost(
 				});
 			},
 		});
-		return pairing.admit;
+		return pairing.handler;
 	},
 	(event) => write({ t: event.kind, id: event.id }),
 );
@@ -303,7 +326,7 @@ async function run(words: string[]): Promise<object> {
 			return { nonce: pairing!.nearbyNonce() };
 		case "meeting": {
 			const next = rest[0] as Mode;
-			if (!["normal", "swap", "hold", "limits"].includes(next)) throw new Error("The modes are normal, swap, hold and limits.");
+			if (!["normal", "swap", "hold", "limits", "block-webrtc"].includes(next)) throw new Error("The modes are normal, swap, hold, limits and block-webrtc.");
 			if (next === "swap") impostor ??= await waitingHost(path.join(home, "impostor"));
 			mode = next;
 			return next === "swap" ? { mode, impostor: impostor!.machineId } : { mode };

@@ -34,11 +34,11 @@ const meta = {
 	parameters: { layout: "padded" },
 	// What a story sets on the store is put back after it: the next story starts from the store as it was.
 	beforeEach: () => {
-		const { local, service, prefs, connected, agents, conversations, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq, tabs, active, dock, focus, stateRead, stayInGate, loadError } = store;
+		const { local, service, prefs, connected, agents, conversations, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq, tabs, active, dock, focus, sheet, stateRead, stayInGate, loadError } = store;
 		store.navHistory.clear();
 		return () => {
 			store.navHistory.clear();
-			Object.assign(store, { local, service, prefs, connected, agents, conversations, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq, tabs, active, dock, focus, stateRead, stayInGate, loadError });
+			Object.assign(store, { local, service, prefs, connected, agents, conversations, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq, tabs, active, dock, focus, sheet, stateRead, stayInGate, loadError });
 		};
 	},
 	// Opened, so that the snapshot shows the list of machines.
@@ -176,13 +176,21 @@ const bar = (key: string): Story => ({
 		// A tooltip opens after a moment, the first one of a page later than the next, and fades in.
 		const shown = await within(document.body).findByText(key, undefined, { timeout: 4000 });
 		await waitFor(() => expect(shown).toBeVisible());
-		// The window menu sits at the right end of the bar on every system; off a Mac it also includes the app's native menus.
+		// Alerts, Code panel, and Menu sit in order at the right end of the bar; off a Mac, Menu also holds the app's native menus.
+		const alerts = canvas.getByRole("button", { name: /^Attention/ });
+		const code = canvas.getByRole("button", { name: "Code panel" });
 		const menu = canvas.getByRole("button", { name: "Menu" });
+		await expect(alerts).toBeVisible();
+		await expect(code).toBeVisible();
+		await expect(code).toBeDisabled();
+		await expect(code).toHaveAttribute("aria-pressed", "false");
 		await expect(menu).toBeVisible();
+		await expect(alerts.getBoundingClientRect().right).toBeLessThanOrEqual(code.getBoundingClientRect().left + 1);
+		await expect(code.getBoundingClientRect().right).toBeLessThanOrEqual(menu.getBoundingClientRect().left + 1);
 		await userEvent.click(menu);
-		const code = await within(document.body).findByRole("menuitemcheckbox", { name: /Code panel/ });
-		await waitFor(() => expect(code).toBeVisible());
-		await expect(within(document.body).getByRole("menuitem", { name: /Events/ })).toBeVisible();
+		const events = await within(document.body).findByRole("menuitem", { name: /Events/ });
+		await waitFor(() => expect(events).toBeVisible());
+		await expect(within(document.body).queryByRole("menuitemcheckbox", { name: /Code panel/ })).toBeNull();
 		await expect(within(document.body).getByRole("menuitem", { name: /Files/ })).toBeVisible();
 		await expect(within(document.body).getByRole("menuitem", { name: /Settings/ })).toBeVisible();
 		await expect(within(document.body).getByRole("menuitem", { name: /Manual/ })).toBeVisible();
@@ -269,6 +277,13 @@ export const TitleBarWithTabs: Story = {
 		await expect(forward).toBeEnabled();
 		await userEvent.click(forward);
 		await waitFor(() => expect(canvas.getAllByRole("tab")[1]).toHaveAttribute("data-active"));
+		const code = canvas.getByRole("button", { name: "Code panel" });
+		await expect(code).toBeEnabled();
+		await expect(code).toHaveAttribute("aria-pressed", "false");
+		await userEvent.click(code);
+		await waitFor(() => expect(code).toHaveAttribute("aria-pressed", "true"));
+		await userEvent.click(code);
+		await waitFor(() => expect(code).toHaveAttribute("aria-pressed", "false"));
 	},
 };
 

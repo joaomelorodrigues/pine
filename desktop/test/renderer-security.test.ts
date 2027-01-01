@@ -12,7 +12,8 @@ import rehypeSanitize from "rehype-sanitize";
 import { DESIGN_CSP, pageCsp, pagePermits, VIEW_CSP } from "../electron/daemon.ts";
 import { cleanShareFileName, isShareUrl, MAX_SHARE_FILE_BYTES, MAX_SHARE_FILES, validateSharePayload } from "../electron/share.ts";
 import { MERMAID_SECURITY_CONFIG, prepareMermaidSource, sanitizeMermaidSvg } from "../src/lib/mermaid-safe.ts";
-import { CLEAN } from "../src/markdown-clean.ts";
+import { CLEAN, parentDirOf, resolveMarkdownMediaPath, safeLocalFilePath, safeToolFilePath } from "../src/markdown-clean.ts";
+import { questionMediaKind, safeQuestionMediaPath } from "../src/questions.ts";
 import { viewStateOf } from "../src/view-state.ts";
 import { World } from "../src/view-world.ts";
 
@@ -108,6 +109,11 @@ test("CSP and Electron webPreferences isolate renderer and sandbox view frames",
 	assert.match(design, /<iframe[\s\S]*?src="design\.html"[\s\S]*?sandbox="allow-scripts"/, "design iframe must be sandboxed with allow-scripts only");
 	assert.doesNotMatch(design, /sandbox="[^"]*allow-same-origin/, "design iframe must never allow-same-origin");
 	assert.doesNotMatch(design, /<iframe[\s\S]*?src="design\.html"[\s\S]*?allow=/, "design iframe must not delegate browser features");
+
+	const canvas = fs.readFileSync(path.join(root, "src/Canvas.tsx"), "utf8");
+	assert.match(canvas, /<iframe[\s\S]*?src="design\.html"[\s\S]*?sandbox="allow-scripts"/, "canvas iframe must be sandboxed with allow-scripts only");
+	assert.doesNotMatch(canvas, /sandbox="[^"]*allow-same-origin/, "canvas iframe must never allow-same-origin");
+	assert.doesNotMatch(canvas, /<iframe[\s\S]*?src="design\.html"[\s\S]*?allow=/, "canvas iframe must not delegate browser features");
 
 	const designChip = fs.readFileSync(path.join(root, "src/components/design-chip.tsx"), "utf8");
 	assert.match(designChip, /<iframe[\s\S]*?src="design\.html"[\s\S]*?sandbox="allow-scripts"/, "design chip preview iframe must be sandboxed with allow-scripts only");
@@ -236,4 +242,150 @@ test("ViewState board task progress allows only numeric fields and strips label/
 	assert.ok(!serialized.includes("SECRET LABEL"), "label must never enter ViewState");
 	assert.ok(!serialized.includes("SECRET_UNIT"), "unit must never enter ViewState");
 	assert.deepEqual(state.boards[0].tasks[0].progress, { current: 42, total: 100, etaSec: 18 });
+});
+
+test("safeQuestionMediaPath & questionMediaKind allow local image/video/audio paths and block URLs, SVG, query strings, and control chars", () => {
+	assert.equal(safeQuestionMediaPath("designs/hero.png"), "designs/hero.png");
+	assert.equal(questionMediaKind("designs/hero.png"), "image");
+	assert.equal(safeQuestionMediaPath("  frames/shot-1.webp  "), "frames/shot-1.webp");
+	assert.equal(questionMediaKind("clips/intro.mp4"), "video");
+	assert.equal(questionMediaKind("clips/cut.webm"), "video");
+	assert.equal(questionMediaKind("takes/voice.wav"), "audio");
+	assert.equal(questionMediaKind("takes/music.mp3"), "audio");
+	assert.equal(questionMediaKind("takes/note.ogg"), "audio");
+	for (const bad of [
+		"https://evil.example/a.png",
+		"http://127.0.0.1:8080/a.mp4",
+		"//evil.example/a.wav",
+		"data:image/png;base64,AAAA",
+		"javascript:alert(1).png",
+		"file:///etc/passwd.mp3",
+		"diagram.svg",
+		"shot.png?x=1",
+		"shot.mp4#frag",
+		"bad\x00.wav",
+		"notes.txt",
+	]) {
+		assert.equal(safeQuestionMediaPath(bad), undefined, `must reject ${JSON.stringify(bad)}`);
+		assert.equal(questionMediaKind(bad), undefined, `kind must reject ${JSON.stringify(bad)}`);
+	}
+});
+
+test("safeLocalFilePath allows workspace-relative file links and rejects URLs, traversal, absolute paths, and unsafe schemes", () => {
+	assert.equal(safeLocalFilePath("exports/left.3mf"), "exports/left.3mf");
+	assert.equal(safeLocalFilePath("./exports/left.3mf"), "exports/left.3mf");
+	assert.equal(safeLocalFilePath("./a/./b/model.3mf"), "a/b/model.3mf");
+	assert.equal(safeLocalFilePath("exports/left%20badge.3mf"), "exports/left badge.3mf");
+	assert.equal(safeLocalFilePath("exports/left badge.3mf"), "exports/left badge.3mf");
+	assert.equal(safeLocalFilePath("README.md"), "README.md");
+	assert.equal(safeLocalFilePath("Makefile"), "Makefile");
+	assert.equal(safeLocalFilePath("src/app.ts#L42"), "src/app.ts");
+	assert.equal(safeLocalFilePath("exports/a..b.3mf"), "exports/a..b.3mf");
+	assert.equal(safeLocalFilePath("exports/.env.example"), "exports/.env.example");
+
+	for (const bad of [
+		"",
+		"   ",
+		"#section",
+		".",
+		"./",
+		"exports/",
+		"exports//left.3mf",
+		"https://example.com/a.3mf",
+		"http://127.0.0.1:8080/a.3mf",
+		"//evil.example/a.3mf",
+		"file:///etc/passwd",
+		"file://localhost/etc/passwd",
+		"javascript:alert(1)",
+		"java%73cript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"mailto:test@example.com",
+		"vbscript:msgbox(1)",
+		"/etc/passwd",
+		"/Users/dev/secret.txt",
+		"%2fetc%2fpasswd",
+		"C:\\Windows\\win.ini",
+		"C:/Windows/win.ini",
+		"\\\\server\\share\\file.3mf",
+		"exports\\left.3mf",
+		"exports/a%5cb.3mf",
+		"../secret.txt",
+		"exports/../../etc/passwd",
+		"exports/%2e%2e/secret.txt",
+		"%2e%2e%2fsecret.txt",
+		"./../secret.txt",
+		"~",
+		"~/Desktop/secret.txt",
+		"exports/left.3mf?x=1",
+		"exports/left.3mf%3fx=1",
+		"exports/left\x00.3mf",
+		"exports/left%00.3mf",
+		"exports/left\n.3mf",
+		"exports/%ZZ.3mf",
+		"__pine_share__/ws-abc.png",
+	]) {
+		assert.equal(safeLocalFilePath(bad), undefined, `must reject ${JSON.stringify(bad)}`);
+	}
+
+	// CLEAN strips file: and data: links while preserving relative paths for Link validation.
+	const sanitize = rehypeSanitize(CLEAN) as (tree: HastNode) => HastNode;
+	const out = sanitize({
+		type: "root",
+		children: [
+			{ type: "element", tagName: "a", properties: { href: "file:///etc/passwd" }, children: [{ type: "text", value: "file" }] },
+			{ type: "element", tagName: "a", properties: { href: "data:text/html,hi" }, children: [{ type: "text", value: "data" }] },
+			{ type: "element", tagName: "a", properties: { href: "exports/left.3mf" }, children: [{ type: "text", value: "badge" }] },
+		],
+	});
+	const hrefs = (out.children ?? []).map((n) => n.properties?.href);
+	assert.deepEqual(hrefs, [undefined, undefined, "exports/left.3mf"]);
+
+	// Relative paths inside a previewed Markdown file resolve against its parent directory while still blocking root escape.
+	assert.equal(parentDirOf("classes/01-was-ist-gnosis.md"), "classes");
+	assert.equal(parentDirOf("a/b/c.md"), "a/b");
+	assert.equal(parentDirOf("README.md"), undefined);
+
+	assert.equal(safeLocalFilePath("01-was-ist-gnosis.md", "classes"), "classes/01-was-ist-gnosis.md");
+	assert.equal(safeLocalFilePath("./images/01.jpg", "classes"), "classes/images/01.jpg");
+	assert.equal(safeLocalFilePath("../AGENTS.md", "classes"), "AGENTS.md");
+	assert.equal(safeLocalFilePath("../shared/doc.md", "a/b"), "a/shared/doc.md");
+	assert.equal(safeLocalFilePath("../../etc/passwd", "classes"), undefined);
+	assert.equal(safeLocalFilePath("sub/%2e%2e/secret.txt", "classes"), undefined);
+	assert.equal(safeLocalFilePath("/etc/passwd", "classes"), undefined);
+	assert.equal(safeLocalFilePath("a.md", "../outside"), undefined);
+	assert.equal(safeLocalFilePath("desktop/src/sidebar/rows.stories.tsx", "/Users/dev/dev/pine"), undefined);
+
+	assert.equal(safeToolFilePath("desktop/src/sidebar/rows.stories.tsx", "/Users/dev/dev/pine"), "desktop/src/sidebar/rows.stories.tsx");
+	assert.equal(safeToolFilePath("./desktop/src/sidebar/rows.stories.tsx", "/Users/dev/dev/pine"), "desktop/src/sidebar/rows.stories.tsx");
+	assert.equal(safeToolFilePath("/Users/dev/dev/pine/desktop/src/sidebar/rows.stories.tsx", "/Users/dev/dev/pine"), "desktop/src/sidebar/rows.stories.tsx");
+	assert.equal(safeToolFilePath("/Users/dev/dev/pine/desktop/src/sidebar/rows.stories.tsx", "/Users/dev/dev/pine/"), "desktop/src/sidebar/rows.stories.tsx");
+	assert.equal(safeToolFilePath("/Users/dev/dev/pine-other/rows.stories.tsx", "/Users/dev/dev/pine"), undefined);
+	assert.equal(safeToolFilePath("/Users/dev/dev/pine/../secret.txt", "/Users/dev/dev/pine"), undefined);
+	assert.equal(safeToolFilePath("/etc/passwd", "/Users/dev/dev/pine"), undefined);
+
+	assert.equal(resolveMarkdownMediaPath("images/01-whiteboard.jpg", "classes"), "classes/images/01-whiteboard.jpg");
+	assert.equal(resolveMarkdownMediaPath("./images/01.jpg", "classes"), "classes/images/01.jpg");
+	assert.equal(resolveMarkdownMediaPath("../shared/pic.png", "classes"), "shared/pic.png");
+	assert.equal(resolveMarkdownMediaPath("../../outside.png", "classes"), undefined);
+	assert.equal(resolveMarkdownMediaPath("/Users/dev/pic.png", "classes"), "/Users/dev/pic.png");
+	assert.equal(resolveMarkdownMediaPath("~/pic.png", "classes"), "~/pic.png");
+	assert.equal(resolveMarkdownMediaPath("images/01.jpg"), "images/01.jpg");
+
+	// Markdown gates local file links strictly to owner chats (never guest/shared views or OS openPath).
+	const mdSrc = fs.readFileSync(path.join(root, "src/markdown.tsx"), "utf8");
+	assert.match(mdSrc, /where\?\.localFiles && where\.agent && where\.session && !where\.shareId && !where\.guestShare \? safeLocalFilePath\(url, where\.baseDir\)/);
+	assert.match(mdSrc, /const stableWhere = useMemo\([\s\S]*?folder: where\.folder,[\s\S]*?baseDir: where\.baseDir,[\s\S]*?home: where\.home,/);
+	assert.match(mdSrc, /store\.openCodeFile\(where\.agent, where\.session, file\)/);
+	assert.doesNotMatch(mdSrc, /openPath/);
+
+	// Rule 8: link clicks (including modifier-click when default is "browser") never bypass localAddress via "inPine".
+	const linkHandlersMatch = mdSrc.match(/function linkHandlers\([\s\S]*?\n\}/);
+	assert.ok(linkHandlersMatch, "linkHandlers exists in markdown.tsx");
+	assert.match(linkHandlersMatch[0], /store\.openLink\(agent,\s*where\.session,\s*url,\s*"click"\)/);
+	assert.doesNotMatch(linkHandlersMatch[0], /"inPine"/);
+
+	const liveShareSrc = fs.readFileSync(path.join(root, "src/LiveShareTab.tsx"), "utf8");
+	assert.doesNotMatch(liveShareSrc, /localFiles/);
+	const guestSrc = fs.readFileSync(path.join(root, "src/GuestConversation.tsx"), "utf8");
+	assert.doesNotMatch(guestSrc, /localFiles/);
 });

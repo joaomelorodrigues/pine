@@ -104,13 +104,13 @@ export function site(deps: SiteDeps) {
 				}),
 			);
 		}
-		const meets = url.pathname === "/meet/config" || url.pathname === "/meet/host" || url.pathname === "/meet/join";
+		const meets = url.pathname === "/meet/config" || url.pathname === "/meet/host" || url.pathname === "/meet/join" || url.pathname === "/meet/relay";
 		if (meets && !env.MEET) return text(404, "There is no meeting service on this deployment.");
 		if (url.pathname === "/meet/config") {
 			if (await limited(request, env)) return text(429, "Too many requests from this address. Wait a minute and try again.");
 			return new Response(JSON.stringify(meetConfig(env.ICE, env.RELAY === "on")), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 		}
-		if (url.pathname === "/meet/host" || url.pathname === "/meet/join") {
+		if (url.pathname === "/meet/host" || url.pathname === "/meet/join" || url.pathname === "/meet/relay") {
 			if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return text(426, "A WebSocket upgrade is needed.");
 			const where = route(url);
 			if (!where) return text(400, "Name a machine id: ?id=<43 characters of base64url>.");

@@ -14,25 +14,48 @@ const meta = {
 	args: {
 		onStop: () => {},
 		onToggleFloat: () => {},
+		onTogglePreview: () => {},
 	},
 } satisfies Meta<typeof ComputerUseBarView>;
 export default meta;
 
 type Story = StoryObj<typeof meta>;
 
-/** Floating compact HUD active while steering Blender. */
+/** Background single-app steering without floating the Pine window. */
+export const BackgroundApp: Story = {
+	args: {
+		app: "Notes",
+		mode: "background",
+		previewHidden: false,
+		canFloat: false,
+	},
+};
+
+/** Background steering with the inline preview hidden. */
+export const BackgroundPreviewHidden: Story = {
+	args: {
+		app: "Notes",
+		mode: "background",
+		previewHidden: true,
+		canFloat: false,
+	},
+};
+
+/** Floating compact HUD active while steering Blender on screen. */
 export const FloatingCompact: Story = {
 	args: {
 		app: "Blender",
+		mode: "foreground",
 		floating: true,
 		canFloat: true,
 	},
 };
 
-/** Full window restored while computer-use continues. */
+/** Full window restored while foreground computer-use continues. */
 export const RestoredWindow: Story = {
 	args: {
 		app: "Safari",
+		mode: "foreground",
 		floating: false,
 		canFloat: true,
 	},
@@ -42,6 +65,7 @@ export const RestoredWindow: Story = {
 export const WithoutFloatToggle: Story = {
 	args: {
 		app: "Visual Studio Code — Insiders",
+		mode: "foreground",
 		floating: false,
 		canFloat: false,
 	},

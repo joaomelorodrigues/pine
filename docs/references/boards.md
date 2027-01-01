@@ -21,10 +21,10 @@ Board actions live in the `pine_board` tool family (`boards` is in `pine_list`; 
 |---|---|---|
 | `boards` | — | Lists visible boards with scope and `open`/`taken`/`done`/`failed`/`blocked`/`notes` counts. Marks nobody as tainted. |
 | `board_read` | `board?`, `id?` | Reads the last 80 tasks and last 30 notes on a board. With `id`, reads one task or note in full with `data` fields, result/failure/question, and all notes about it. |
-| `board_post` | `text`, `type`, `board?`, `on?`, `after?`, `scope?` | Posts a `"task"` or `"note"` (`on`: task ID a note belongs to; `after`: task IDs that must finish before a task is ready). |
-| `board_claim` | `id?`, `board?` | Claims one task atomically (by `id`, or oldest ready task) until `board_done` or turn end (stays held while the conversation has active `background: true` commands running). |
+| `board_post` | `text`, `type`, `board?`, `on?`, `after?`, `scope?`, `files?`, `artifacts?` | Posts a `"task"` or `"note"` (`on`: task ID a note belongs to; `after`: task IDs that must finish before a task is ready; `files`/`artifacts`: attach deliverables on `local` conversation/room boards). |
+| `board_claim` | `id?`, `board?` | Claims one task atomically (by `id`, or oldest ready task) until `board_done` or turn end (stays held while the conversation has active `background: true` commands running). Shows attached artifacts and artifacts from `after` dependencies. |
 | `board_progress` | `id`, `current?`, `total?`, `unit?`, `label?`, `etaSec?`, `clear?` | Updates numeric progress in place on a task this run holds (no append-only note spam). Pass `clear: true` to remove progress. |
-| `board_done` | `id`, `result?`, `outcome?` | Settles a claimed task as `done` (default), `failed`, `blocked` (question in `result`), or `open` (release). A non-leaf conversation can also settle an unheld `open`/`blocked` task on its own unnamed `local` board as `done` or `failed`. |
+| `board_done` | `id`, `result?`, `outcome?`, `files?`, `artifacts?` | Settles a claimed task as `done` (default), `failed`, `blocked` (question in `result`), or `open` (release), optionally attaching deliverable `files` or existing `artifacts` on `local` boards. A non-leaf conversation can also settle an unheld `open`/`blocked` task on its own unnamed `local` board as `done` or `failed`. |
 | `board_answer` | `id`, `text`, `all?` | Answers a `blocked` task's question (adds a note with `data.question`) and reopens it. With `all: true`, reopens all other `blocked` tasks on that board and posts a job note for remaining `open`/`taken` tasks. Refused for sub-agents. |
 | `board_remove` | `board?`, `id?` | Permanently removes a board or one item (and notes `about` it, stripping its ID from other tasks' `after` lists). Stops any pool sub-agent on removed items; refuses removing a board with an active pool call from this conversation. Main agent only for `global` boards. Omitted for sub-agents and untrusted runs. |
 
@@ -47,6 +47,45 @@ A `taken` task can carry optional in-place numeric progress: `{ current, total?,
   - **OSC `9;4`**: standard terminal progress sequences (`\x1b]9;4;1;<0-100>\x07` or ST `\x1b\\`; state `0` clears).
   - **Structured stdout/stderr line**: `PINE_PROGRESS {"current":42,"total":100,"unit":"frames","label":"Rendering","etaSec":18}` (or `PINE_PROGRESS clear`).
 - **Surfaces**: Desktop Board tab, Overview view (numeric-only in views, full detail in the side panel), TUI `/board`, and Mobile Live Activities / Live Updates (iOS receives only phase `"board"` + integer `step`/`total`, never free text).
+
+## Board item artifacts
+
+Tasks and notes on `scope: "local"` boards (a conversation's unnamed/named boards and owner-peer shared-room boards) can carry up to `20` immutable file artifact references (`id`, `name`, `mediaType`, `bytes`, `sha256`, `fromAgent?`, `fromPeer?`) backed by the conversation's `ArtifactStore`:
+
+- **Attaching**: pass `files` (workspace paths staged via the sandboxed streaming path, including from sub-agents) or `artifacts` (existing artifact IDs from `give_files` or `board_read`) to `board_post` or `board_done`. `agent` and `global` boards refuse artifacts; cross-conversation IDs are rejected.
+- **Shared rooms**: host rooms verify `artifactIds` on `share.board_mutate` against the room's `ArtifactStore` and stream blobs on demand over WebRTC (`a2a.artifact_read`). Remote guest agents reference existing room artifact IDs via `artifacts` or deliver new files with `give_files`.
+- **UI & expiry**: Desktop renders compact chips directly under each task or note (safe raster images open in Lightbox, video/audio toggle an inline preview with jump to **Files → Shared data**, other types stay download-only). Blobs evicted by quota/TTL are projected as `expired: true` with no active download link.
+
+## Distributed room boards
+
+Shared rooms synchronize boards hosted in the room owner's SQLite database for two grant tiers: paired **owner peers** (`boardAccess: "owner"`) and **collaborators** (`role: "collaborator"`, `boardAccess: "collaborator"`; [peers.md](peers.md#owner-peer-shared-rooms-and-reverse-a2a)).
+
+- **Room boards & `exposedBoards`**: A room exposes its `0..N` `scope: "local"` boards (`@board` and `@board:<name>`) plus any `scope: "agent"` boards on the host agent explicitly allowlisted for that room via **Participants → Exposed boards** or `POST /shares/room/boards`. Non-exposed `agent` boards, other agents' boards, `global` boards, and other-session boards remain strictly isolated.
+- **Collaborator permissions & taint**: Collaborators can read, post tasks/notes on existing room or exposed boards (no `create: true`), claim tasks, update progress, settle/reopen their own active claim (`runKey`), and answer blocked tasks. They cannot create or delete boards, delete items, or mutate tasks held by others. Every collaborator write is stamped server-side with `trust: "untrusted"` and `tainted: "from collaborator (<device>)"`, propagating taint when the host or an owner peer reads it.
+- **Direct worker addressing (`share:<shareId>/<boardName>`)**: Any local worker turn (including `start_conversation`, schedules, and event routes) can address a remote room or exposed board explicitly via `board: "share:<shareId>/<boardName>"` (or `"share:<shareId>/"` for the unnamed default room board) without calling `share.agent_join` first. Reading a collaborator-tier remote board taints the worker; active claims auto-resolve on `board_progress` / `board_done` and release automatically when the run ends.
+- **Transparent `pine_board` routing**: Non-leaf `trust: "owner"` turns running inside a connected shared room (`owner` or `collaborator` board access) also route plain `pine_board` calls over WebRTC `PeerChannel` to the host (`local` room `0..N` -> exposed `agent` -> local fallback). Creating a new named room board (`create: true`) requires `boardAccess: "owner"`; cross-board `after`/`on` references are rejected.
+- **Automatic lease release**: Remote claims (`taken`) are bound to the caller's `runKey` and release automatically when the remote run finishes (`share.board_release`), after a 5-minute disconnect grace period, or immediately when a grant is revoked, demoted out of board access, a board is unexposed, or sharing stops.
+- **Local offline cache & Take over as host**: Connected guests persist a local JSON cache of synchronized board metadata and items under `data/shares/board-cache/<shareId>.json` on each `share.board` update (no background artifact pre-fetching). When the host is offline, `GET /shares/remote/<id>/boards` and `boards/read` fall back to the cache (`cached: true`). **Take over as host** (`POST /shares/remote/boards/takeover`, available in the offline banner and the online board menu) forks active tasks (`taken` reset to `open`, `blocked` preserved, `after`/`about` remapped) and notes into a new local conversation/board plus a fresh `collaborator` share link; when the host is online it pulls missing active artifacts first (clean handoff), and when offline it copies already-cached artifacts and marks uncached ones expired with no automatic merge on host return.
+- **Rate limit & redaction**: `share.board_*` calls are capped at 120 calls/min per grant and redacted on the host before crossing P2P.
+
+| RPC / Event | Behaviour |
+|---|---|
+| `share.board_list` | Lists the `0..N` local room boards plus any host-exposed `scope: "agent"` boards with item counts. |
+| `share.board_read` | Reads a room or exposed board (by optional `board` name and `scope`) or a single item by `id` (with notes `about` it). |
+| `share.board_mutate` | Host-authoritative writes and leases (`op`: `post`, `claim`, `progress`, `done`, `answer`, `act`, `remove`), enforced per grant (`owner` vs `collaborator`). |
+| `share.board_release` | Releases all room-board claims held by a remote `runKey` when its run ends. |
+| `share.board` | Live push event notifying connected board-authorized peers when a room or exposed board changes, refreshing the local offline cache, CodePanel **Board** tab, composer autocomplete, and the local `remote-board/<shareId>/<boardName>/<what>` bus topic. |
+
+## Mentioning boards
+
+Type `@` in any local composer or connected owner-peer shared room composer to reference a board or specific item inline (and click **Mention in chat** on any task in the Board tab to insert its token). Typing `#` drills into items (`@board#`, `@renders#`, `@board:renders#12`, `@#`) without interfering with `@file#L10` line anchors.
+
+| Mention token | Target |
+|---|---|
+| `@board` | The conversation's (or shared room's) unnamed default board. |
+| `@board:<name>` | Named board `<name>` (local room board, `agent`, or `global`). |
+| `@board#<id>` | Item `#<id>` on the unnamed default board. |
+| `@board:<name>#<id>` | Item `#<id>` on named board `<name>`. |
 
 ## Sub-agent pools
 
@@ -98,6 +137,7 @@ Named `agent` and `global` boards publish events on pine's bus (`local` and unna
 | `board/<name>/done` | A task is settled as `done`. |
 | `board/<name>/failed` | A task is settled as `failed`. |
 | `board/<name>/blocked` | A task is settled as `blocked`. |
+| `remote-board/<shareId>/<boardName>/<what>` | Metadata-only guest bus event published whenever a connected remote room or exposed board changes (`{ shareId, boardId, boardName, boardScope, what, itemId?, by?, tainted? }`, zero free-text body, always `trust: "untrusted"`, reserved against `publish_event` spoofing). Routes can subscribe to react to collaborator/host updates and call `board_read` on `share:<shareId>/<boardName>`. |
 | `pine/board` | Unpersisted UI notification on every board change (`board`, `scope`, `agent`, `session`, `name`, `change`, `item?`, `kind?`, `state?`, `holder?`, numeric `progress?`); never carries text. |
 
 Event payload for `board/<name>/*`: `{ board, scope, owner?, id, by, holder?, text }`. Trust is `"owner"` only when the item and every included note have `trust: "owner"` and no taint mark; otherwise `"untrusted"`.
@@ -141,5 +181,11 @@ Authenticated with the owner token ([api.md](api.md)); posts are recorded with `
 | `POST /boards/<id>/post` | `{ text, kind?, after?, on? }` | Posts a task or note on board `<id>`. |
 | `POST /boards/items/<n>` | `{ action, text?, progress? }` | `action`: `reopen`, `answer` (`text`), `done` (`text`), `remove` (cancels any pool sub-agent on it), or `progress` (`progress` object or top-level `current`/`total`/`unit`/`label`/`etaSec`, `null` to clear). |
 | `POST /boards/<id>/remove` | — | Removes board `<id>` and cancels active pool sub-agents. |
+| `GET /shares/remote/<id>/boards` | — | Lists the room and exposed boards of a shared room (`boardAccess: "owner" \| "collaborator"`). Falls back to the local offline cache (`cached: true`, `cachedAt`) when the host is offline. |
+| `GET /shares/remote/<id>/boards/read` | `?board=&scope=&id=` | Reads a room or exposed board (`scope=local\|agent`) or single item; falls back to the local offline cache (`cached: true`) when offline. |
+| `POST /shares/remote/boards/post` | `{ shareId, board?, scope?, create?, kind?, text }` | Posts a task or note on a connected room or exposed board (`create: true` requires `boardAccess: "owner"`). |
+| `POST /shares/remote/boards/act` | `{ shareId, id, action, text? }` | Runs `reopen`, `answer`, `done`, or `remove` on a remote board item (`collaborator` is limited to `answer` on blocked tasks). |
+| `POST /shares/remote/boards/remove` | `{ shareId, board?, id? }` | Removes a remote room board or one item (`boardAccess: "owner"` only). |
+| `POST /shares/remote/boards/takeover` | `{ shareId, board?, scope?, agent? }` | Forks a remote board into a new local conversation/board + `collaborator` invite link (pulls missing active artifacts when online; recovers from local cache when offline). |
 | `GET /agents/<id>/swarm` | `?session=` | Returns current swarm state for the conversation. |
 | `POST /agents/<id>/swarm` | `{ session?, objective }` or `{ session?, action }` | Starts a swarm (`objective`) or runs `action`: `pause`, `resume`, or `clear`. |

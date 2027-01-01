@@ -16,6 +16,9 @@ import {
 	formatCompilationPreviewMarkdown,
 	normalizeReelQuality,
 	predictNextReleaseTag,
+	resolveCompilationTarget,
+	resolvePendingReleasePriority,
+	resolvePendingReleaseTargets,
 	resolvePrCardCopy,
 	upsertCompilationPreviewInNextMd,
 } from "./preview-next-compilation.mjs";
@@ -721,6 +724,293 @@ test("resolvePrCardCopy prefers explicit cardTitle/cardSubtitle and invalidates 
 		const evalFresh = evaluatePreviewCompilationStatus(freshMeta, { tag: "v0.102.0", collected });
 		assert.equal(evalFresh.finalCompilationCurrent, true);
 		assert.equal(evalFresh.nextAction, "idle");
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("resolvePendingReleaseTargets orders queued stable releases oldest-first and pairs preceding tag", () => {
+	assert.deepEqual(
+		resolvePendingReleaseTargets(
+			["v0.104.0", "v0.105.0", "v0.106.0", "v0.106.1-next.1"],
+			{ pendingReleases: ["v0.106.0", "v0.105.0", "v0.107.0", "invalid"] },
+		),
+		[
+			{ tag: "v0.105.0", prevStableTag: "v0.104.0", targetKind: "pending-release" },
+			{ tag: "v0.106.0", prevStableTag: "v0.105.0", targetKind: "pending-release" },
+		],
+	);
+	assert.deepEqual(resolvePendingReleaseTargets(["v0.105.0"], { pendingReleases: [] }), []);
+});
+
+test("--list-pending-upgrades --social-state prioritizes oldest pendingReleases tag even after newer releases are tagged", () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-preview-pending-"));
+	try {
+		const repoDir = path.join(tmp, "repo");
+		fs.mkdirSync(repoDir);
+		const git = (...args) =>
+			execFileSync("git", args, {
+				cwd: repoDir,
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: "Test",
+					GIT_AUTHOR_EMAIL: "test@example.com",
+					GIT_COMMITTER_NAME: "Test",
+					GIT_COMMITTER_EMAIL: "test@example.com",
+				},
+				stdio: ["ignore", "pipe", "pipe"],
+			}).toString().trim();
+
+		git("init", "-b", "next");
+		fs.writeFileSync(path.join(repoDir, "a.txt"), "base\n");
+		git("add", ".");
+		git("commit", "-m", "chore: base");
+		git("tag", "v0.104.0");
+
+		fs.writeFileSync(path.join(repoDir, "a.txt"), "pr758\n");
+		git("add", ".");
+		git("commit", "-m", "feat(desktop): live inline design preview (#758)");
+		git("tag", "v0.105.0");
+
+		fs.writeFileSync(path.join(repoDir, "a.txt"), "pr787\n");
+		git("add", ".");
+		git("commit", "-m", "feat(desktop): unsent draft status (#787)");
+		git("tag", "v0.106.0");
+
+		const clip758 = path.join(tmp, "pr-758.mp4");
+		const clip787 = path.join(tmp, "pr-787.mp4");
+		fs.writeFileSync(clip758, Buffer.alloc(2048, 1));
+		fs.writeFileSync(clip787, Buffer.alloc(2048, 2));
+
+		const statePath = path.join(tmp, "pr-reels-state.json");
+		fs.writeFileSync(
+			statePath,
+			JSON.stringify({
+				processedPrs: {
+					758: {
+						status: "done",
+						quality: "preview",
+						title: "feat(desktop): live inline design preview",
+						localMp4: clip758,
+						direction: "swiss-flat",
+						look: "alabaster",
+					},
+					787: {
+						status: "done",
+						quality: "preview",
+						title: "feat(desktop): unsent draft status",
+						localMp4: clip787,
+						direction: "swiss-flat",
+						look: "basalt",
+					},
+				},
+			}),
+		);
+
+		const socialStatePath = path.join(tmp, "release-social-state.json");
+		fs.writeFileSync(
+			socialStatePath,
+			JSON.stringify({ pendingReleases: ["v0.105.0", "v0.106.0"] }),
+		);
+
+		// Without --social-state, HEAD === v0.106.0 has 0 unreleased commits.
+		const withoutSocial = JSON.parse(
+			execFileSync(
+				process.execPath,
+				[CLI, "--list-pending-upgrades", "--state", statePath, "--repo-dir", repoDir, "--ref", "next"],
+				{ encoding: "utf8" },
+			),
+		);
+		assert.equal(withoutSocial.tag, "v0.107.0");
+		assert.equal(withoutSocial.targetKind, "next-draft");
+		assert.equal(withoutSocial.clipsCount, 0);
+
+		// With --social-state, oldest pending release v0.105.0 is prioritized first.
+		const withSocial = JSON.parse(
+			execFileSync(
+				process.execPath,
+				[
+					CLI,
+					"--list-pending-upgrades",
+					"--state",
+					statePath,
+					"--social-state",
+					socialStatePath,
+					"--repo-dir",
+					repoDir,
+					"--ref",
+					"next",
+				],
+				{ encoding: "utf8" },
+			),
+		);
+		assert.equal(withSocial.tag, "v0.105.0");
+		assert.equal(withSocial.targetKind, "pending-release");
+		assert.deepEqual(withSocial.pendingReleaseTags, ["v0.105.0", "v0.106.0"]);
+		assert.deepEqual(withSocial.pendingMaxUpgradePrs, [758]);
+		assert.equal(withSocial.nextAction, "compile-preview");
+
+		// Once v0.105.0 is published and removed from pendingReleases, v0.106.0 becomes next.
+		fs.writeFileSync(socialStatePath, JSON.stringify({ pendingReleases: ["v0.106.0"] }));
+		const nextPending = resolveCompilationTarget({
+			repoDir,
+			tags: ["v0.104.0", "v0.105.0", "v0.106.0"],
+			socialState: { pendingReleases: ["v0.106.0"] },
+			state: JSON.parse(fs.readFileSync(statePath, "utf8")),
+			ref: "next",
+		});
+		assert.equal(nextPending.tag, "v0.106.0");
+		assert.equal(nextPending.targetKind, "pending-release");
+		assert.deepEqual(nextPending.collected.pendingMaxUpgradePrs, [787]);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("formatCompilationPreviewMarkdown labels pending-release compilations distinctly from drafts", () => {
+	const md = formatCompilationPreviewMarkdown({
+		meta: {
+			tag: "v0.105.0",
+			targetKind: "pending-release",
+			quality: "preview",
+			pendingMaxUpgradePrs: [758, 759],
+			prs: [758, 759],
+			direction: "swiss-flat",
+			look: "alabaster",
+			directionMode: "full",
+			palette: "pmndre",
+			width: 1920,
+			height: 1080,
+			fps: 30,
+			durationSec: 22.5,
+		},
+		gifUrl: "https://example.com/preview.gif",
+		mp4Url: "https://example.com/preview.mp4",
+	});
+	assert.match(md, /## Compilation preview \(pending release `v0\.105\.0`\)/);
+	assert.match(md, /\| \*\*Pending release\*\* \| `v0\.105\.0` \|/);
+	assert.match(md, /2 P2 upgrades pending/);
+});
+
+test("resolvePendingReleasePriority drains oldest pendingReleases tag before post-release next PRs", () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-preview-priority-"));
+	try {
+		const repoDir = path.join(tmp, "repo");
+		fs.mkdirSync(repoDir);
+		const git = (...args) =>
+			execFileSync("git", args, {
+				cwd: repoDir,
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: "Test",
+					GIT_AUTHOR_EMAIL: "test@example.com",
+					GIT_COMMITTER_NAME: "Test",
+					GIT_COMMITTER_EMAIL: "test@example.com",
+				},
+				stdio: ["ignore", "pipe", "pipe"],
+			})
+				.toString()
+				.trim();
+
+		git("init", "-b", "next");
+		fs.writeFileSync(path.join(repoDir, "a.txt"), "base\n");
+		git("add", ".");
+		git("commit", "-m", "chore: base");
+		git("tag", "v0.109.0");
+
+		fs.writeFileSync(path.join(repoDir, "a.txt"), "pr834\n");
+		git("add", ".");
+		git("commit", "-m", "feat(shares): room boards (#834)");
+		const sha834 = git("rev-parse", "HEAD");
+
+		fs.writeFileSync(path.join(repoDir, "a.txt"), "pr870\n");
+		git("add", ".");
+		git("commit", "-m", "feat(desktop): file artifacts (#870)");
+		git("tag", "v0.110.0");
+		const sha870 = git("rev-parse", "HEAD");
+
+		fs.writeFileSync(path.join(repoDir, "a.txt"), "pr908\n");
+		git("add", ".");
+		git("commit", "-m", "feat(desktop): default browser setting (#908)");
+		const sha908 = git("rev-parse", "HEAD");
+
+		const tags = ["v0.109.0", "v0.110.0"];
+		const socialState = { pendingReleases: ["v0.110.0"] };
+
+		// 1. Empty pendingReleases -> none
+		assert.deepEqual(
+			resolvePendingReleasePriority({ repoDir, tags, socialState: { pendingReleases: [] }, state: { lastSha: sha908 } }),
+			{ action: "none", tag: null, lastShaCoversTag: false, pendingMaxUpgradePrs: [], nextPr: null },
+		);
+
+		// 2. lastSha has not reached v0.110.0 yet -> drain-release-prs
+		const stateBeforeTag = {
+			lastSha: sha834,
+			processedPrs: {
+				834: { status: "done", quality: "preview", mp4Url: "https://r2/834.mp4" },
+			},
+		};
+		assert.deepEqual(
+			resolvePendingReleasePriority({ repoDir, tags, socialState, state: stateBeforeTag }),
+			{ action: "drain-release-prs", tag: "v0.110.0", lastShaCoversTag: false, pendingMaxUpgradePrs: [834], nextPr: null },
+		);
+
+		// 3. lastSha covers v0.110.0 (even with newer post-release #908 on next) and preview reels remain -> upgrade-max (chronological order)
+		const stateCoveredPreview = {
+			lastSha: sha870,
+			processedPrs: {
+				834: { status: "done", quality: "preview", mp4Url: "https://r2/834.mp4" },
+				870: { status: "done", quality: "preview", mp4Url: "https://r2/870.mp4" },
+			},
+		};
+		assert.deepEqual(
+			resolvePendingReleasePriority({ repoDir, tags, socialState, state: stateCoveredPreview }),
+			{ action: "upgrade-max", tag: "v0.110.0", lastShaCoversTag: true, pendingMaxUpgradePrs: [834, 870], nextPr: 834 },
+		);
+
+		// CLI --list-pending-upgrades surfaces pendingReleasePriority too
+		const statePath = path.join(tmp, "pr-reels-state.json");
+		const socialStatePath = path.join(tmp, "release-social-state.json");
+		fs.writeFileSync(statePath, JSON.stringify(stateCoveredPreview));
+		fs.writeFileSync(socialStatePath, JSON.stringify(socialState));
+		const cliOut = JSON.parse(
+			execFileSync(
+				process.execPath,
+				[
+					CLI,
+					"--list-pending-upgrades",
+					"--state",
+					statePath,
+					"--social-state",
+					socialStatePath,
+					"--repo-dir",
+					repoDir,
+					"--ref",
+					"next",
+				],
+				{ encoding: "utf8" },
+			),
+		);
+		assert.deepEqual(cliOut.pendingReleasePriority, {
+			action: "upgrade-max",
+			tag: "v0.110.0",
+			lastShaCoversTag: true,
+			pendingMaxUpgradePrs: [834, 870],
+			nextPr: 834,
+		});
+
+		// 4. All reels in v0.110.0 upgraded to max -> publish-release
+		const stateCoveredMax = {
+			lastSha: sha908,
+			processedPrs: {
+				834: { status: "done", quality: "max", mp4Url: "https://r2/834.mp4" },
+				870: { status: "done", quality: "max", mp4Url: "https://r2/870.mp4" },
+			},
+		};
+		assert.deepEqual(
+			resolvePendingReleasePriority({ repoDir, tags, socialState, state: stateCoveredMax }),
+			{ action: "publish-release", tag: "v0.110.0", lastShaCoversTag: true, pendingMaxUpgradePrs: [], nextPr: null },
+		);
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}

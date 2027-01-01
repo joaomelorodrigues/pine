@@ -6,11 +6,15 @@ Schedules trigger work at set times or on startup. Routes are declarative rules 
 
 A schedule runs repeatedly, once, or on each pine startup. It uses the same three scopes as sources, MCP servers, and skills ([setup.md](setup.md)):
 
-| Scope | Configured in | Woken when due | Lifecycle |
+| Scope | Config file for saved schedules | Woken when due | Lifecycle |
 |---|---|---|---|
 | Side conversation | `agent.json` (`session`) | That conversation | Removed when the conversation is removed; follows renames |
 | Agent (main conversation or "as an agent") | `agent.json` | Agent's `main` conversation | Stays until removed |
 | All agents (main agent only) | `pine.json` | Every agent's `main` conversation (when `task` is set) | Stays until removed |
+
+**One-time reminders.** When you ask an agent to remind you at a time (`at`) or after a delay (`in`), `add_schedule` stores the reminder in this Pine home's `data/pine.db`. This keeps the task out of the config files and exported agent bundles. Reminders survive a restart and appear in `pine schedules` even while the daemon is stopped.
+
+Editing a reminder keeps it local unless you turn it into a recurring or startup schedule. Schedules you create directly in a file, the app or the control API continue to use the config files. Existing entries stay where they are.
 
 Scheduled tasks count as the owner's own instructions: the agent runs with its normal tools and no outside-content taint. Pausing an agent (`subscriptionsPaused` in `agent.json`, the sidebar pause pill, or `POST /agents/<id>/subscriptions`) pauses its schedules too. Its own timers and startup runs don't fire, global task schedules skip it, and cron catch-up skips the paused window.
 
@@ -33,17 +37,23 @@ Every schedule needs `name` and **exactly one** of `cron`, `every`, `at`, `in`, 
 |---|---|---|
 | `name` | All | Required. `/^[a-z][a-z0-9_-]{0,39}$/` (1–40 chars). Unique across all schedules via tool/API. |
 | `cron` | All | Five local-time fields: `minute hour day-of-month month day-of-week` (0 or 7 = Sunday; lists, ranges, steps e.g. `*/15 8-18 * * 1-5`). When both day fields are restricted, either matches. Checked every 15 s. |
-| `every` | All | Interval (`"15m"`, `"2h"`, or ms in config). Tool/API require `>= 1m`. Never catches up; restarts counting after restart or sleep. |
-| `at` | All | One-off local/ISO time (`"2026-12-24 17:00"`, `"2026-12-24T17:00"`, or epoch ms). Tool/API reject times > 60 s in the past. Self-deletes after firing; marked `late` if > 60 s overdue. |
+| `every` | All | Interval (`"15m"`, `"2h"`, or ms in config). Tool/API require `>= 1m`. Starts counting anew at a restart. One that came due while the computer slept fires once after it wakes, then goes on. |
+| `at` | All | One-off local/ISO time (`"2026-12-24 17:00"`, `"2026-12-24T17:00"`, or epoch ms). Tool/API reject times > 60 s in the past. Self-deletes after firing; marked `late` if 3 minutes or more overdue. |
 | `in` | Tool / API | One-off relative delay (`"10s"`, `"20m"`), converted to `at`. Seconds allowed (only `every` has the `1m` floor). |
 | `start` | All | `true`: fires once each time pine finishes starting (see "When pine starts"). |
 | `task` | All | Prompt sent to the agent (≤ 4,000 chars via tool/API). Required in `agent.json`, tools, and API; optional in `pine.json` (omitting publishes only the timer event). |
 | `session` | `agent.json` / API | Conversation to wake (`agent.json` default `main`). In `add_schedule`, controlled by `scope`. |
 | `topic` | Files only | Event topic override. Default `timer/<name>` (global) or `timer/<name>@<agent>` (agent). |
-| `payload` | Files only | Extra fields merged into event payload (non-objects wrapped as `{ "value": ... }`). Payloads always carry `name`, `scheduled` (ISO), plus `late: true` when late and `task`/`note` when `task` is set. |
-| `catchUp` | Files only (`cron`) | Default `true` with `task`, `false` without. On startup, fires once for the earliest missed time in the last 7 days (marked `late`), **only if the schedule has fired before**. `at` always fires when overdue; `every` and `start` never catch up. |
+| `payload` | Files only | Extra fields merged into event payload (non-objects wrapped as `{ "value": ... }`). Payloads always carry `name`, `scheduled` (ISO), plus `late: true` when 3 minutes or more late, and `task`/`note` when `task` is set. A late one with a `task` also has `missed`: `{ why: "asleep" \| "off", agent, session }`. |
+| `catchUp` | Files only (`cron`) | Default `true` with `task`, `false` without. On startup and after the computer wakes, fires once for the earliest time missed in the last 7 days (marked `late`), however many were missed, counted from when the schedule was added. `false`: a missed time is skipped. `at` always fires when overdue; `start` never catches up. |
 
 Every schedule also publishes an `owner`-trusted event on its `topic`, so a global schedule without `task` can drive a route (`{ "on": "timer/printer-check", "call": { "prompt": "..." } }`).
+
+### When the computer was asleep or off
+
+Nothing runs while the computer sleeps or is off. Missed `cron` times (see `catchUp`) and overdue `at` or `every` schedules wait until the computer has stayed awake for about 2 minutes, since a sleeping laptop also wakes briefly for maintenance, or run right away when pine starts. This works the same on macOS, Windows, and Linux. The agent is told that the run is late and why, and the Pine app and the terminal UI tell the owner (not for an agent with `notify: false`).
+
+Once a task starts, pine holds an OS sleep lock (`caffeinate -i -s` on macOS, `systemd-inhibit` on Linux) until the queue goes idle. On macOS, `-s` keeps a plugged-in Mac in DarkWake with the screen off so a running task finishes instead of getting cut off; on battery, macOS ignores `-s` so a closed laptop still sleeps. If the computer sleeps mid-run anyway, task and stream timeouts pause across the gap, sleep-interrupted failures don't trip the background circuit breaker, and a scheduled task that fails before calling any tools retries once after a short settle delay. For a schedule that must fire on the dot, keep the computer awake or run pine on a machine that stays on.
 
 ### When pine starts
 

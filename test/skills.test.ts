@@ -14,7 +14,7 @@ const skillsIn = (h: any, req: any): string[] => [...h.system(req).matchAll(/<na
 
 test("skills: an agent writes one down for a conversation, for itself, or (the main agent) for all, and the place says whom it is for", async () => {
 	const h = await harness({
-		pine: { main: "main", skills: ["./house-rules"] },
+		pine: { main: "main", defaults: { mode: "safe" }, skills: ["./house-rules"] },
 		files: { "house-rules/tone/SKILL.md": "---\nname: tone\ndescription: How the owner wants to be written to.\n---\n\nShort sentences.\n" },
 		agents: {
 			main: { agent: { mcp: { feed: { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true } } }, files: { "kit/render.sh": "#!/bin/sh\necho rendered\n", "kit/SKILL.md": "not this one", "kit/notes/layout.md": "A4, two columns\n", "bad/secret": "x" } },
@@ -211,7 +211,7 @@ const skillFile = (name: string, body = "Do it.") => `---\nname: ${name}\ndescri
 
 test("skill folders: with the owner's yes a folder of the agent's workspace becomes a skill folder, whose skills the agent keeps itself as files", async () => {
 	const h = await harness({
-		pine: { main: "main", skills: ["./house-rules"] },
+		pine: { main: "main", defaults: { mode: "safe" }, skills: ["./house-rules"] },
 		files: { "house-rules/tone/SKILL.md": skillFile("tone") },
 		agents: {
 			main: {},
@@ -723,24 +723,26 @@ test("composer ghost suggestions: skill name suffix, multi-token CLI argument-hi
 		source: "history",
 	});
 
-	// 6. Regular prompt history (zsh-autosuggestions on non-slash prompts, 2+ chars, newest first, preserving typed case).
+	// 6. Regular non-slash prose never repeats previous prompts from history; only an explicit suggestedReply completes prose.
 	const promptHistory = [
 		"Check staging TLS certs before Friday",
 		"Run the test suite and fix any failures",
 		"Check if main is green and open a draft PR",
 	];
 	assert.equal(ghostSuggestion({ text: "c", skills, history: promptHistory }), undefined);
-	assert.deepEqual(ghostSuggestion({ text: "ch", skills, history: promptHistory }), {
-		suffix: "eck if main is green and open a draft PR",
-		accept: "check if main is green and open a draft PR",
-		source: "history",
-	});
-	assert.deepEqual(ghostSuggestion({ text: "check st", skills, history: promptHistory }), {
-		suffix: "aging TLS certs before Friday",
-		accept: "check staging TLS certs before Friday",
-		source: "history",
-	});
+	assert.equal(ghostSuggestion({ text: "ch", skills, history: promptHistory }), undefined);
+	assert.equal(ghostSuggestion({ text: "check st", skills, history: promptHistory }), undefined);
 	assert.equal(ghostSuggestion({ text: "hello world", skills, history: promptHistory }), undefined);
+	assert.deepEqual(ghostSuggestion({ text: "", skills, history: promptHistory, suggestedReply: "Ship it" }), {
+		suffix: "Ship it",
+		accept: "Ship it",
+		source: "reply",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "sh", skills, history: promptHistory, suggestedReply: "Ship it" }), {
+		suffix: "ip it",
+		accept: "ship it",
+		source: "reply",
+	});
 
 	// 7. Never fires on escaped `//`, whitespace-only, or multiline input.
 	assert.equal(ghostSuggestion({ text: "   ", skills, history: ["   padded"] }), undefined);

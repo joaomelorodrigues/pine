@@ -202,7 +202,7 @@ function Shown({ picked }: { picked: PickerAgent[] }) {
 		return (
 			<>
 				<AgentAvatar agent={a} size="sm" className="@[72px]/picker:ml-1">
-					{a.subscriptionsPaused ? <PauseIcon aria-hidden className="absolute -right-0.5 bottom-0 size-3! rounded-full bg-warn-soft fill-current p-0.5 text-warn @[180px]/scope:hidden" /> : null}
+					{a.subscriptionsPaused ? <PauseIcon aria-hidden className="absolute -right-0.5 bottom-0 size-3! rounded-full bg-warn-soft fill-current p-0.5 text-warn @[148px]/scope:hidden" /> : null}
 				</AgentAvatar>
 				<span data-slot="agent-name" className="hidden min-w-0 flex-1 truncate text-left font-medium @[72px]/picker:block">{a.id}</span>
 			</>

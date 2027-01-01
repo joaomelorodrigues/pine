@@ -155,7 +155,7 @@ async function turn(sess, params) {
 			const callId = step.native.id ?? `native-${next++}`;
 			const extra = { ...(step.native.name ? { name: step.native.name } : {}), ...(step.native.rawInput !== undefined ? { rawInput: step.native.rawInput } : {}) };
 			update(sess.id, { sessionUpdate: "tool_call", toolCallId: callId, title: step.native.title, kind: step.native.kind, status: step.native.startStatus ?? "in_progress", ...extra });
-			update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: step.native.status ?? "completed" });
+			update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: step.native.status ?? "completed", ...(step.native.rawOutput !== undefined ? { rawOutput: step.native.rawOutput } : {}) });
 		}
 		if (step.ask) {
 			const callId = step.ask.id ?? `ask-${next++}`;

@@ -11,6 +11,33 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Duplex } from "node:stream";
+import {
+	DEFAULT_A2A_ARTIFACT_GUEST_READ_RATE,
+	DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE,
+	extractA2AFileParts,
+	pullArtifactFromChannel,
+} from "./a2a-artifacts.ts";
+import {
+	type A2AAgentCard,
+	type A2ABundleResponse,
+	type A2ACardResponse,
+	type A2ASendRequest,
+	type A2ASendResponse,
+	type A2ATask,
+	type A2ATaskArtifactUpdateEvent,
+	type A2ATaskStatusUpdateEvent,
+	DEFAULT_A2A_BUNDLE_RATE,
+	DEFAULT_A2A_SEND_RATE,
+	MAX_A2A_PAYLOAD_BYTES,
+	type ShareA2AProvider,
+} from "./a2a-webrtc.ts";
+import {
+	ARTIFACT_ID_RE,
+	ArtifactStore,
+	type ConversationArtifactMeta,
+	requiresLargeArtifactApproval,
+	type StagedArtifactRecord,
+} from "./artifacts.ts";
 import { type AgentConfig, mainAgentId, matchRemoteDelegate, type PineConfig, purposeOf, validPeerName } from "./config.ts";
 import type { HandedFile } from "./handover.ts";
 import {
@@ -201,6 +228,22 @@ const ALLOWED_CONTROL_RES_HEADERS = new Set([
 	"cache-control",
 	"x-content-type-options",
 ]);
+
+/**
+ * Copy allowed response headers from a loopback Control API `fetch()` response.
+ * Node's `fetch()` transparently decompresses encoded bodies while keeping the original
+ * compressed `content-length`, so omit `content-length` whenever `content-encoding` is present.
+ */
+function filterControlResHeaders(headers: Headers): Record<string, string> {
+	const out: Record<string, string> = {};
+	const encoded = headers.has("content-encoding");
+	for (const [k, v] of headers.entries()) {
+		const lower = k.toLowerCase();
+		if (lower === "content-length" && encoded) continue;
+		if (ALLOWED_CONTROL_RES_HEADERS.has(lower)) out[lower] = v;
+	}
+	return out;
+}
 const MAX_CONTROL_BODY_BYTES = 60 * 1024 * 1024;
 const HTTP_STREAM_CHUNK_BYTES = 512 * 1024;
 const MAX_SERVER_HTTP_STREAMS = 16;
@@ -440,12 +483,17 @@ export class PeerManager {
 	private identityFile: string;
 	private peersFile: string;
 	readonly identity: PeerIdentity;
+	readonly artifacts: ArtifactStore;
 
 	private peers = new Map<string, PeerRecord>();
 	private byPeerId = new Map<string, PeerRecord>();
 	private channels = new Map<string, PeerChannel>();
 	private ephemeralChannels = new Map<PeerChannel, PeerRecord>();
 	private catalogs = new Map<string, RemoteAgentInfo[]>();
+	private a2aCardCache = new Map<string, { cards: A2AAgentCard[]; refreshedAt: number }>();
+	private a2aArtifactRefs = new Map<string, Map<string, ConversationArtifactMeta>>();
+	private artifactInFlight = new Map<string, Promise<StagedArtifactRecord>>();
+	private a2a?: ShareA2AProvider;
 	private invites: InviteStore;
 	private lanGate: LanPairingGate;
 	private lanWaiters = new Map<string, ActiveLanWaiter>();
@@ -464,10 +512,11 @@ export class PeerManager {
 	private reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private stopped = false;
 
-	constructor(opts: { cfg: PineConfig; bus: Bus; log: Logger; now?: () => number }) {
+	constructor(opts: { cfg: PineConfig; bus: Bus; log: Logger; now?: () => number; artifacts?: ArtifactStore }) {
 		this.cfg = opts.cfg;
 		this.bus = opts.bus;
 		this.log = opts.log;
+		this.artifacts = opts.artifacts ?? new ArtifactStore({ dir: path.join(opts.cfg.dataDir, "artifacts") });
 		this.invites = new InviteStore(opts.now);
 		this.lanGate = new LanPairingGate(opts.now);
 		this.limiter = new RateLimiter(opts.now);
@@ -486,6 +535,10 @@ export class PeerManager {
 
 	setShareManager(shares: ShareManager): void {
 		this.shares = shares;
+	}
+
+	setA2AProvider(a2a: ShareA2AProvider): void {
+		this.a2a = a2a;
 	}
 
 	/** Ensure the WebRTC MeetHost is running so guest share links can connect. */
@@ -628,6 +681,25 @@ export class PeerManager {
 
 	get(name: string): PeerRecord | undefined {
 		return this.peers.get(name);
+	}
+
+	/**
+	 * Verify whether an Ed25519-authenticated `peerId` belongs to a locally paired `trust: "owner"`,
+	 * `approval: "auto"` peer (and, when `agentId` is supplied, that `agentId` is exposed to that peer).
+	 * Also surfaces `files` (`peer.files`) so room artifact transfer honors per-peer file permission.
+	 */
+	ownerPeerTrust(peerId: string, agentId?: string): { owner: boolean; peerName?: string; files?: boolean } {
+		if (!peerId) return { owner: false };
+		for (const p of this.peers.values()) {
+			if (p.peerId !== peerId) continue;
+			if (p.trust !== "owner" || p.approval !== "auto") continue;
+			if (agentId) {
+				const allowed = catalogForPeer(p, this.localCatalog()).some((a) => a.id === agentId);
+				if (!allowed) continue;
+			}
+			return { owner: true, peerName: p.name, files: Boolean(p.files) };
+		}
+		return { owner: false };
 	}
 
 	list(): PeerSummary[] {
@@ -980,6 +1052,16 @@ export class PeerManager {
 				this.catalogs.delete(name);
 				this.catalogs.set(patch.name, cat);
 			}
+			const a2aCat = this.a2aCardCache.get(name);
+			if (a2aCat) {
+				this.a2aCardCache.delete(name);
+				this.a2aCardCache.set(patch.name, a2aCat);
+			}
+			const a2aArts = this.a2aArtifactRefs.get(name);
+			if (a2aArts) {
+				this.a2aArtifactRefs.delete(name);
+				this.a2aArtifactRefs.set(patch.name, a2aArts);
+			}
 			rec.name = patch.name;
 			this.peers.set(rec.name, rec);
 		}
@@ -1043,7 +1125,11 @@ export class PeerManager {
 			this.channels.delete(name);
 			ch.close();
 		}
+		this.a2a?.cancelGrant(`peer:${name}`);
 		this.catalogs.delete(name);
+		this.a2aCardCache.delete(name);
+		this.a2aArtifactRefs.delete(name);
+		this.artifacts.revokeRemoteShare(`peer:${name}`);
 		this.limiter.clear(rec.peerId || rec.name);
 		this.savePeers();
 		this.emitChanged();
@@ -1373,6 +1459,7 @@ export class PeerManager {
 		const serverHttp = new Map<string, ServerHttpStream>();
 		const serverSse = new Map<string, AbortController>();
 		const clientSse = new Map<string, { onChunk: (data: string) => void; onEnd: () => void }>();
+		const channelId = `peer-ch:${crypto.randomUUID()}`;
 
 		const channel = new PeerChannel(
 			stream,
@@ -1426,15 +1513,11 @@ export class PeerManager {
 					}
 					const res = await fetch(target.base + checked.path, {
 						method: checked.method,
-						headers: { ...checked.headers, authorization: `Bearer ${target.token}` },
+						headers: { ...checked.headers, "accept-encoding": "identity", authorization: `Bearer ${target.token}` },
 						...(body && checked.method === "POST" ? { body: new Uint8Array(body) } : {}),
 						signal,
 					});
-					const outHeaders: Record<string, string> = {};
-					for (const [k, v] of res.headers.entries()) {
-						const lower = k.toLowerCase();
-						if (ALLOWED_CONTROL_RES_HEADERS.has(lower)) outHeaders[lower] = v;
-					}
+					const outHeaders = filterControlResHeaders(res.headers);
 					const buf = checked.method === "HEAD" ? Buffer.alloc(0) : Buffer.from(await res.arrayBuffer());
 					if (checked.method === "HEAD") void res.body?.cancel().catch(() => {});
 					if (buf.length > MAX_CONTROL_BODY_BYTES) {
@@ -1471,15 +1554,11 @@ export class PeerManager {
 					try {
 						const res = await fetch(target.base + checked.path, {
 							method: checked.method,
-							headers: { ...checked.headers, authorization: `Bearer ${target.token}` },
+							headers: { ...checked.headers, "accept-encoding": "identity", authorization: `Bearer ${target.token}` },
 							...(body && checked.method === "POST" ? { body: new Uint8Array(body) } : {}),
 							signal: ac.signal,
 						});
-						const outHeaders: Record<string, string> = {};
-						for (const [k, v] of res.headers.entries()) {
-							const lower = k.toLowerCase();
-							if (ALLOWED_CONTROL_RES_HEADERS.has(lower)) outHeaders[lower] = v;
-						}
+						const outHeaders = filterControlResHeaders(res.headers);
 						if (checked.method === "HEAD" || !res.body) {
 							void res.body?.cancel().catch(() => {});
 							const out: ControlHttpOpenResponse = { status: res.status, headers: outHeaders, done: true };
@@ -1586,7 +1665,7 @@ export class PeerManager {
 					let res: Response;
 					try {
 						res = await fetch(target.base + checked.path, {
-							headers: { ...checked.headers, authorization: `Bearer ${target.token}` },
+							headers: { ...checked.headers, "accept-encoding": "identity", authorization: `Bearer ${target.token}` },
 							signal: ac.signal,
 						});
 					} catch (err) {
@@ -1631,10 +1710,127 @@ export class PeerManager {
 					}
 					return { ok: true };
 				}
+				if (method === "a2a.card") {
+					const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+					const requested = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : undefined;
+					const allowedIds = catalogForPeer(current, this.localCatalog()).map((a) => a.id);
+					if (requested) {
+						if (!allowedIds.includes(requested)) {
+							throw new PeerError("forbidden", `agent "${requested}" is not exposed to peer "${current.name}"`);
+						}
+						const card = this.a2a?.agentCard(requested);
+						if (!card) {
+							throw new PeerError("forbidden", `agent "${requested}" does not expose A2A`);
+						}
+						return { card, cards: [card] };
+					}
+					const cards: A2AAgentCard[] = [];
+					if (this.a2a) {
+						for (const id of allowedIds) {
+							const card = this.a2a.agentCard(id);
+							if (card) cards.push(card);
+						}
+					}
+					return { cards };
+				}
+				if (method === "a2a.send") {
+					if (!this.a2a) throw new PeerError("internal", "a2a is not configured");
+					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+					let payloadBytes = 0;
+					try {
+						payloadBytes = Buffer.byteLength(JSON.stringify(p), "utf8");
+					} catch {
+						throw new PeerError("bad_request", "invalid a2a payload");
+					}
+					if (payloadBytes > MAX_A2A_PAYLOAD_BYTES) {
+						throw new PeerError("bad_request", `a2a payload exceeds ${MAX_A2A_PAYLOAD_BYTES} byte limit`);
+					}
+					const rate = this.limiter.consume(`a2a:${current.peerId || current.name}`, DEFAULT_A2A_SEND_RATE);
+					if (!rate.ok) {
+						throw new PeerError("rate_limited", "a2a rate limit exceeded; try again later");
+					}
+					const targetAgent = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : "";
+					if (!targetAgent) throw new PeerError("bad_request", "params.agent is required");
+					const allowedIds = catalogForPeer(current, this.localCatalog()).map((a) => a.id);
+					if (!allowedIds.includes(targetAgent)) {
+						throw new PeerError("forbidden", `agent "${targetAgent}" is not exposed to peer "${current.name}"`);
+					}
+					if (!this.a2a.agentCard(targetAgent)) {
+						throw new PeerError("forbidden", `agent "${targetAgent}" does not expose A2A`);
+					}
+					const ownerTrusted = current.trust === "owner";
+					const ownerFiles = ownerTrusted && Boolean(current.files);
+					return await this.a2a.send({
+						grantId: `peer:${current.name}`,
+						channelId,
+						agentId: targetAgent,
+						params: p,
+						trust: ownerTrusted ? "owner" : "untrusted",
+						filesAllowed: ownerFiles,
+						onStatus: (ev) => {
+							if (!channel.isClosed) channel.notify("a2a.status", ev);
+						},
+						onArtifact: (ev) => {
+							if (!channel.isClosed) channel.notify("a2a.artifact", ev);
+						},
+						signal,
+					});
+				}
+				if (method === "a2a.get") {
+					if (!this.a2a) throw new PeerError("internal", "a2a is not configured");
+					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+					return this.a2a.get(`peer:${current.name}`, p);
+				}
+				if (method === "a2a.cancel") {
+					if (!this.a2a) throw new PeerError("internal", "a2a is not configured");
+					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+					return this.a2a.cancel(`peer:${current.name}`, p);
+				}
+				if (method === "a2a.artifact_read") {
+					if (!this.a2a?.readArtifactChunk) throw new PeerError("internal", "a2a artifact streaming is not configured");
+					const limit = current.trust === "owner" ? DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE : DEFAULT_A2A_ARTIFACT_GUEST_READ_RATE;
+					const rate = this.limiter.consume(`a2a-art:${current.peerId || current.name}`, limit);
+					if (!rate.ok) {
+						throw new PeerError("rate_limited", "artifact download rate limit exceeded; try again later");
+					}
+					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+					return this.a2a.readArtifactChunk(`peer:${current.name}`, p);
+				}
+				if (method === "a2a.bundle") {
+					if (!this.a2a) throw new PeerError("internal", "a2a is not configured");
+					const rate = this.limiter.consume(`a2a-bundle:${current.peerId || current.name}`, DEFAULT_A2A_BUNDLE_RATE);
+					if (!rate.ok) {
+						throw new PeerError("rate_limited", "a2a bundle rate limit exceeded; try again later");
+					}
+					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+					const targetAgent = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : "";
+					if (!targetAgent) throw new PeerError("bad_request", "params.agent is required");
+					const allowedIds = catalogForPeer(current, this.localCatalog()).map((a) => a.id);
+					if (!allowedIds.includes(targetAgent)) {
+						throw new PeerError("forbidden", `agent "${targetAgent}" is not exposed to peer "${current.name}"`);
+					}
+					return await this.a2a.exportBundle(targetAgent);
+				}
 				throw new PeerError("bad_request", `unknown peer RPC method "${method}"`);
 			},
 			(method, params) => {
 				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : undefined;
+				if (method === "a2a.status" && p) {
+					this.bus.publish(
+						"pine/peer-a2a-event",
+						{ peer: peer.name, kind: "a2a_status", event: p as unknown as A2ATaskStatusUpdateEvent },
+						{ source: "peers", persist: false },
+					);
+					return;
+				}
+				if (method === "a2a.artifact" && p) {
+					this.bus.publish(
+						"pine/peer-a2a-event",
+						{ peer: peer.name, kind: "a2a_artifact", event: p as unknown as A2ATaskArtifactUpdateEvent },
+						{ source: "peers", persist: false },
+					);
+					return;
+				}
 				if (method === "control.sse.chunk") {
 					const sid = typeof p?.sid === "string" ? p.sid : "";
 					const data = typeof p?.data === "string" ? p.data : "";
@@ -1663,6 +1859,7 @@ export class PeerManager {
 
 		this.clientSseByChannel.set(channel, clientSse);
 		channel.onClose(() => {
+			this.a2a?.cancelChannel(channelId);
 			for (const entry of serverHttp.values()) {
 				entry.ac.abort();
 				void entry.reader.cancel().catch(() => {});
@@ -1773,6 +1970,126 @@ export class PeerManager {
 		this.catalogs.set(peerName, list);
 		this.emitChanged();
 		return list;
+	}
+
+	/** Return cached A2A v1.0 AgentCards last fetched for `peerName`, if any. */
+	cachedA2ACards(peerName: string): { cards: A2AAgentCard[]; refreshedAt: number } | undefined {
+		const hit = this.a2aCardCache.get(peerName);
+		return hit ? { cards: [...hit.cards], refreshedAt: hit.refreshedAt } : undefined;
+	}
+
+	/** Discover A2A v1.0 AgentCards of opt-in agents on a paired peer over PeerChannel. */
+	async a2aCards(peerName: string, agent?: string, signal?: AbortSignal): Promise<A2ACardResponse> {
+		const { channel } = await this.ensureChannel(peerName);
+		const res = await channel.call<A2ACardResponse>("a2a.card", agent ? { agent } : {}, signal);
+		if (!agent && Array.isArray(res?.cards)) {
+			this.a2aCardCache.set(peerName, { cards: res.cards, refreshedAt: Date.now() });
+		}
+		return res;
+	}
+
+	private rememberA2ATaskArtifacts(peerName: string, task: A2ATask | undefined): void {
+		if (!task?.artifacts?.length) return;
+		const parts = extractA2AFileParts(task);
+		if (!parts.length) return;
+		let map = this.a2aArtifactRefs.get(peerName);
+		if (!map) {
+			map = new Map();
+			this.a2aArtifactRefs.set(peerName, map);
+		}
+		for (const p of parts) {
+			if (!p.artifactId || !ARTIFACT_ID_RE.test(p.artifactId)) continue;
+			map.set(p.artifactId, {
+				id: p.artifactId,
+				name: p.name,
+				mediaType: p.mediaType,
+				bytes: p.bytes,
+				sha256: p.sha256,
+			});
+		}
+	}
+
+	/** Fetch a chunked A2A artifact returned by a paired peer (`a2a.artifact_read`, disk-cached + SHA-256 verified). */
+	async fetchArtifact(peerName: string, artifactId: string, signal?: AbortSignal): Promise<StagedArtifactRecord> {
+		const peer = this.peers.get(peerName);
+		if (!peer) throw new PeerError("bad_request", `unknown peer "${peerName}"`);
+		if (!ARTIFACT_ID_RE.test(artifactId)) throw new PeerError("bad_request", "invalid artifactId");
+		const meta = this.a2aArtifactRefs.get(peerName)?.get(artifactId);
+		if (!meta) throw new PeerError("bad_request", "artifact not found for peer");
+		const cacheScopeId = `peer:${peerName}`;
+		const existing = this.artifacts.get(artifactId);
+		if (
+			existing &&
+			existing.scope.kind === "remote-cache" &&
+			existing.scope.shareId === cacheScopeId &&
+			existing.sha256 === meta.sha256 &&
+			fs.existsSync(this.artifacts.blobPath(existing.id))
+		) {
+			return existing;
+		}
+		const check = requiresLargeArtifactApproval([{ bytes: meta.bytes }]);
+		if (check.exceedsHardCap) {
+			throw new PeerError("bad_request", "artifact exceeds 2 GiB hard size limit");
+		}
+		const key = `${peerName}\0${artifactId}`;
+		const inflight = this.artifactInFlight.get(key);
+		if (inflight) return inflight;
+		const { channel } = await this.ensureChannel(peerName);
+		if (!meta.sha256) throw new Error("remote artifact metadata is missing sha256");
+		const run = pullArtifactFromChannel(
+			this.artifacts,
+			channel,
+			{
+				artifactId: meta.id,
+				name: meta.name,
+				mediaType: meta.mediaType,
+				bytes: meta.bytes,
+				sha256: meta.sha256,
+			},
+			{
+				scope: { kind: "remote-cache", shareId: cacheScopeId },
+				preserveId: !existing,
+				signal,
+			},
+		);
+		this.artifactInFlight.set(key, run);
+		try {
+			return await run;
+		} finally {
+			if (this.artifactInFlight.get(key) === run) this.artifactInFlight.delete(key);
+		}
+	}
+
+	/** Invoke an A2A v1.0 agent on a paired peer over PeerChannel (`a2a.send`). */
+	async a2aSend(peerName: string, req: A2ASendRequest, signal?: AbortSignal): Promise<A2ASendResponse> {
+		const { channel } = await this.ensureChannel(peerName);
+		const res = await channel.call<A2ASendResponse>("a2a.send", req, signal);
+		this.rememberA2ATaskArtifacts(peerName, res?.task);
+		return res;
+	}
+
+	/** Query an A2A v1.0 task on a paired peer (`a2a.get`). */
+	async a2aGet(peerName: string, taskId: string, historyLength?: number, signal?: AbortSignal): Promise<A2ATask> {
+		const { channel } = await this.ensureChannel(peerName);
+		const res = await channel.call<A2ATask>(
+			"a2a.get",
+			{ id: taskId, ...(historyLength !== undefined ? { historyLength } : {}) },
+			signal,
+		);
+		this.rememberA2ATaskArtifacts(peerName, res);
+		return res;
+	}
+
+	/** Cancel an active A2A v1.0 task on a paired peer (`a2a.cancel`). */
+	async a2aCancel(peerName: string, taskId: string, signal?: AbortSignal): Promise<A2ATask> {
+		const { channel } = await this.ensureChannel(peerName);
+		return await channel.call<A2ATask>("a2a.cancel", { id: taskId }, signal);
+	}
+
+	/** Fetch an exportable Agent Plugins 1.1.0 zip bundle from a paired peer (`a2a.bundle`). */
+	async a2aBundle(peerName: string, agent: string, signal?: AbortSignal): Promise<A2ABundleResponse> {
+		const { channel } = await this.ensureChannel(peerName);
+		return await channel.call<A2ABundleResponse>("a2a.bundle", { agent }, signal);
 	}
 
 	/** Execute an outgoing `delegate` RPC to `<req.agent>@<peerName>`, returning answer and any received files. */

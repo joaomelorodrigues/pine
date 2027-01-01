@@ -11,32 +11,64 @@ import { shortcut } from "../text.ts";
 /** Four-step Gray-code layout state: 0=none, 1=sidebar, 2=sidebar+favorites rail, 3=favorites rail only. */
 export type SidebarCycleState = 0 | 1 | 2 | 3;
 
-const NEXT_LABEL: Record<SidebarCycleState, string> = {
+/**
+ * Next layout state reached on click / ⌘B.
+ * Desktop cycles all four states (`0 → 1 → 2 → 3 → 0`).
+ * On mobile the sidebar is a modal Sheet whose dismissal naturally lands in `0` or `3` (`rail only`),
+ * so tapping the rail-only button reopens the sidebar (`3 → 2`) instead of collapsing to full width,
+ * and tapping inside `sidebar + rail` hides both (`2 → 0`).
+ */
+export function nextSidebarCycleState(state: SidebarCycleState, mobile: boolean): SidebarCycleState {
+	if (!mobile) return ((state + 1) % 4) as SidebarCycleState;
+	if (state === 0) return 1;
+	if (state === 1) return 2;
+	if (state === 2) return 0;
+	return 2;
+}
+
+/** Applies a target cycle state to the mobile Sheet and favorites rail. */
+export function applyMobileSidebarState(
+	next: SidebarCycleState,
+	setFavoritesRail: (open: boolean) => void,
+	setOpenMobile: (open: boolean) => void,
+): void {
+	setFavoritesRail(next === 2 || next === 3);
+	setOpenMobile(next === 1 || next === 2);
+}
+
+const DESKTOP_NEXT_LABEL: Record<SidebarCycleState, string> = {
 	0: "Show sidebar",
 	1: "Show favorites rail",
 	2: "Hide sidebar (keep rail)",
 	3: "Hide favorites rail",
 };
 
+const MOBILE_NEXT_LABEL: Record<SidebarCycleState, string> = {
+	0: "Show sidebar",
+	1: "Show favorites rail",
+	2: "Hide sidebar & rail",
+	3: "Show sidebar",
+};
+
 /**
- * Predictive sidebar icon inside Lucide's 18×18 panel frame — shows the exact layout the NEXT click produces:
- * - State 0 (none)           → next is sidebar only:        one division (medium sidebar line at x=10)
- * - State 1 (sidebar)        → next is sidebar + rail:      three divisions (rail x=7.5 + sidebar x=12.5)
- * - State 2 (sidebar + rail) → next is rail only:           one division (narrow rail line at x=7.5)
- * - State 3 (rail only)      → next is none:                no division (empty frame)
+ * Predictive sidebar icon inside Lucide's 18×18 panel frame — draws the exact layout the NEXT click produces:
+ * - next 1 (sidebar)        → one division (medium sidebar line at x=10)
+ * - next 2 (sidebar + rail) → three divisions (rail x=7.5 + sidebar x=12.5)
+ * - next 3 (rail only)      → one division (narrow rail line at x=7.5)
+ * - next 0 (none)           → no division (empty frame)
  */
-export function SidebarCycleIcon({ state, className }: { state: SidebarCycleState; className?: string }) {
+export function SidebarCycleIcon({ next, className }: { next: SidebarCycleState; className?: string }) {
 	return (
 		<svg viewBox="0 0 24 24" fill="none" className={cn("size-4 shrink-0", className)} aria-hidden="true">
 			<rect x="3" y="3" width="18" height="18" rx="2.5" stroke="currentColor" strokeWidth="1.75" />
-			{state === 0 ? (
+			{next === 1 ? (
 				<line x1="10" y1="3.5" x2="10" y2="20.5" stroke="currentColor" strokeWidth="1.75" />
-			) : state === 1 ? (
+			) : next === 2 ? (
 				<>
 					<line x1="7.5" y1="3.5" x2="7.5" y2="20.5" stroke="currentColor" strokeWidth="1.65" />
 					<line x1="12.5" y1="3.5" x2="12.5" y2="20.5" stroke="currentColor" strokeWidth="1.75" />
 				</>
-			) : state === 2 ? (
+			) : next === 3 ? (
 				<line x1="7.5" y1="3.5" x2="7.5" y2="20.5" stroke="currentColor" strokeWidth="1.75" />
 			) : null}
 		</svg>
@@ -62,25 +94,18 @@ export function SidebarCycleButton({
 	const s = useModel(store);
 	const { isMobile, openMobile, setOpenMobile } = useSidebar();
 	const state = s.sidebarCycleState(isMobile ? openMobile : undefined);
-	const label = NEXT_LABEL[state];
+	const next = nextSidebarCycleState(state, isMobile);
+	// In mobile rail-only mode the rail is already visible and tapping simply reopens the sidebar Sheet,
+	// so show the single-division "Show sidebar" icon rather than the desktop three-panel icon.
+	const iconNext: SidebarCycleState = isMobile && state === 3 ? 1 : next;
+	const label = (isMobile ? MOBILE_NEXT_LABEL : DESKTOP_NEXT_LABEL)[state];
 
 	const onClick = () => {
 		if (!isMobile) {
 			s.cycleSidebar();
 			return;
 		}
-		if (state === 0) {
-			s.setFavoritesRail(false);
-			setOpenMobile(true);
-		} else if (state === 1) {
-			s.setFavoritesRail(true);
-		} else if (state === 2) {
-			s.setFavoritesRail(true);
-			setOpenMobile(false);
-		} else {
-			s.setFavoritesRail(false);
-			setOpenMobile(false);
-		}
+		applyMobileSidebarState(next, (open) => s.setFavoritesRail(open), setOpenMobile);
 	};
 
 	const onContextMenu = async (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -96,19 +121,8 @@ export function SidebarCycleButton({
 		);
 		if (!picked) return;
 		if (isMobile) {
-			if (picked === "closed") {
-				s.setFavoritesRail(false);
-				setOpenMobile(false);
-			} else if (picked === "sidebar") {
-				s.setFavoritesRail(false);
-				setOpenMobile(true);
-			} else if (picked === "both") {
-				s.setFavoritesRail(true);
-				setOpenMobile(true);
-			} else if (picked === "rail") {
-				s.setFavoritesRail(true);
-				setOpenMobile(false);
-			}
+			const target: SidebarCycleState = picked === "closed" ? 0 : picked === "sidebar" ? 1 : picked === "both" ? 2 : 3;
+			applyMobileSidebarState(target, (open) => s.setFavoritesRail(open), setOpenMobile);
 			return;
 		}
 		if (picked === "closed") s.setSidebarLayoutState(false, false);
@@ -125,6 +139,7 @@ export function SidebarCycleButton({
 						data-sidebar="trigger"
 						data-slot="sidebar-trigger"
 						data-sidebar-state={state}
+						data-sidebar-next={next}
 						variant="ghost"
 						size="icon-sm"
 						className={cn("shrink-0", className)}
@@ -134,7 +149,7 @@ export function SidebarCycleButton({
 					/>
 				}
 			>
-				<SidebarCycleIcon state={state} />
+				<SidebarCycleIcon next={iconNext} />
 			</TooltipTrigger>
 			<TooltipContent side={tooltipSide} align={tooltipAlign}>
 				{label}

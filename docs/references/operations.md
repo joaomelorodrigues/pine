@@ -165,7 +165,7 @@ Checkouts follow their git branch; the Pine app ships releases only.
 | Browser fails: `Executable doesn't exist` | Run `pine browser-install` (or Pine app Settings > General). |
 | Browser blocked on `localhost` / WebSocket tunnel error | Local addresses need per-host/port approval: serve from one port or have the agent open the other first ([mcp.md](mcp.md)). Agent-started servers also need shell network access. |
 | App control missing or blocked on macOS | Needs `auto`/`bypass`, an owner conversation, and macOS, Windows, or Linux X11 (`pine check` under `apps`). On macOS, grant Accessibility and Screen & System Audio Recording to pine's host app ([computer.md](computer.md)). |
-| Agent keeps asking for approval | `manual` mode (`pine mode <agent> auto`), `approve` list, critical actions (asked except in `bypass`), or sends after outside content (`pine reset` clears taint; [security.md](security.md)). |
+| Agent keeps asking for approval | `manual` mode (`pine mode <agent> auto`), `approve` list, saved `permissions` `ask` rules, Hard Red Lines (asked except in `bypass`), or high-risk setup / LAN browser / app-control prompts ([security.md](security.md)). |
 | Unprompted `request_access` approval | Pine asks on the agent's behalf when a call needs a folder outside its sandbox or network access; your answer holds for that conversation ([security.md](security.md)). |
 | `not permitted` or missing `~` path in `safe` mode | In `safe` mode `~` is `sandbox/<id>/`. Use full paths with `sandbox.read`/`sandbox.write`, or switch to `auto`. Pine's home is always closed. |
 | `kill: Operation not permitted` | Use the agent's `stop_program` tool or `■ stop` in the code pane. |

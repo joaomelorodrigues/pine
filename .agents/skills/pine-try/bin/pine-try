@@ -4,10 +4,15 @@
 #
 # Usage:
 #   .agents/skills/pine-try/bin/pine-try [ref | #PR] [--prepare | --launch | --no-fetch] [--home <dir>]
+#   .agents/skills/pine-try/bin/pine-try --status [--wait [sec]]
+#   .agents/skills/pine-try/bin/pine-try --api <METHOD> <path> [json-body] [--wait [sec]]
 #   Examples:
 #     .agents/skills/pine-try/bin/pine-try                 # origin/next
 #     .agents/skills/pine-try/bin/pine-try #472            # PR #472
 #     .agents/skills/pine-try/bin/pine-try feat/foo        # local or origin branch / tag / SHA
+#     .agents/skills/pine-try/bin/pine-try --status --wait 30
+#     .agents/skills/pine-try/bin/pine-try --api GET /ui/tabs
+#     .agents/skills/pine-try/bin/pine-try --api POST /agents/main/prompt '{"session":"main","prompt":"hi","wait":false}'
 set -euo pipefail
 
 resolve_script_dir() {
@@ -46,6 +51,11 @@ SOURCE_HOME="${PINE_HOME:-$HOME/.pine}"
 DO_PREPARE=1
 DO_FETCH=1
 DO_LAUNCH=1
+MODE=""
+WAIT_SEC=0
+API_METHOD=""
+API_PATH=""
+API_BODY=""
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -54,8 +64,27 @@ while [[ $# -gt 0 ]]; do
 		--no-fetch) DO_FETCH=0; shift ;;
 		--ref) REF="$2"; REF_SET=1; shift 2 ;;
 		--home) SOURCE_HOME="$2"; shift 2 ;;
+		--status) MODE="status"; DO_PREPARE=0; DO_LAUNCH=0; shift ;;
+		--api)
+			MODE="api"; DO_PREPARE=0; DO_LAUNCH=0
+			if [[ $# -lt 3 ]]; then
+				echo "pine-try: --api requires <METHOD> <path> [json-body]" >&2
+				exit 2
+			fi
+			API_METHOD="$2"; API_PATH="$3"; shift 3
+			if [[ $# -gt 0 && "$1" != --* ]]; then
+				API_BODY="$1"; shift
+			fi
+			;;
+		--wait)
+			if [[ $# -gt 1 && "$2" =~ ^[0-9]+$ ]]; then
+				WAIT_SEC="$2"; shift 2
+			else
+				WAIT_SEC=30; shift
+			fi
+			;;
 		-h|--help)
-			sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+			sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
 			exit 0
 			;;
 		-*)
@@ -194,6 +223,8 @@ const path = require("node:path");
 
 const wt = process.argv[1];
 const src = path.resolve(process.argv[2]);
+const cacheDir = process.argv[3];
+const runningFile = path.join(cacheDir, "running.json");
 if (!fs.existsSync(path.join(src, "pine.json"))) {
 	console.error(`No pine home at ${src} (missing pine.json).`);
 	process.exit(1);
@@ -201,7 +232,13 @@ if (!fs.existsSync(path.join(src, "pine.json"))) {
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-clone-"));
 const home = path.join(dir, "home");
 const data = path.join(dir, "data");
-const cleanup = () => fs.rmSync(dir, { recursive: true, force: true });
+const cleanup = () => {
+	try {
+		const cur = JSON.parse(fs.readFileSync(runningFile, "utf8"));
+		if (cur && cur.pid === process.pid) fs.rmSync(runningFile, { force: true });
+	} catch {}
+	fs.rmSync(dir, { recursive: true, force: true });
+};
 
 try {
 	if (process.platform === "darwin" || process.platform === "linux") {
@@ -238,8 +275,11 @@ try {
 	}
 	if (fs.existsSync(dataDir)) {
 		fs.rmSync(path.join(dataDir, "http-token"), { force: true });
+		fs.rmSync(path.join(dataDir, "pine.log"), { force: true });
 		for (const f of fs.readdirSync(dataDir)) if (f.endsWith(".db-shm")) fs.rmSync(path.join(dataDir, f), { force: true });
 	}
+	fs.mkdirSync(cacheDir, { recursive: true });
+	fs.writeFileSync(runningFile, JSON.stringify({ pid: process.pid, home, dataDir, data, startedAt: new Date().toISOString() }, null, 2) + "\n", { mode: 0o600 });
 } catch (err) {
 	cleanup();
 	throw err;
@@ -253,9 +293,157 @@ const child = spawn(process.execPath, [path.join(wt, "desktop", "scripts", "star
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => child.kill(sig));
 child.on("close", (code, sig) => { cleanup(); process.exit(code ?? (sig ? 1 : 0)); });
 child.on("error", (err) => { cleanup(); console.error(err); process.exit(1); });
-' "$WT" "$SOURCE_HOME"
+' "$WT" "$SOURCE_HOME" "$CACHE_DIR"
 }
 
+ctl() {
+	node -e '
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const [mode, cacheDir, waitSecRaw, method, apiPath, apiBody] = process.argv.slice(1);
+const waitMs = (Number(waitSecRaw) || 0) * 1000;
+const runningFile = path.join(cacheDir, "running.json");
+
+const alive = (pid) => {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try { process.kill(pid, 0); return true; } catch { return false; }
+};
+
+// Discover live pine.js service daemons belonging to pine-clone-* temp homes.
+const liveCloneServices = () => {
+	let out = "";
+	try { out = execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }); } catch { return []; }
+	const hits = [];
+	for (const line of out.split("\n")) {
+		const m = line.match(/^\s*(\d+)\s+(.*)$/);
+		if (!m) continue;
+		const cmd = m[2];
+		if (!cmd.includes("pine.js") || !cmd.includes("service")) continue;
+		const hm = cmd.match(/--home\s+(\S+pine-clone-[^\s/]+\/home)\b/);
+		if (hm) hits.push({ servicePid: Number(m[1]), home: hm[1] });
+	}
+	return hits;
+};
+
+const portForPid = (pid) => {
+	try {
+		const out = execFileSync("lsof", ["-nP", "-a", "-p", String(pid), "-iTCP", "-sTCP:LISTEN"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+		for (const line of out.split("\n")) {
+			const m = line.match(/(?:127\.0\.0\.1|localhost|\[::1\]|\*):(\d+)\s+\(LISTEN\)/);
+			if (m) return Number(m[1]);
+		}
+	} catch {}
+	return null;
+};
+
+const portFromLog = (logPath) => {
+	try {
+		const lines = fs.readFileSync(logPath, "utf8").split("\n");
+		for (let i = lines.length - 1; i >= 0; i--) {
+			const m = lines[i].match(/http listening on (?:127\.0\.0\.1|localhost|\[::1\]):(\d+)/);
+			if (m) return Number(m[1]);
+		}
+	} catch {}
+	return null;
+};
+
+const candidates = () => {
+	const services = liveCloneServices();
+	const byHome = new Map(services.map((s) => [s.home, s.servicePid]));
+	const ordered = [];
+	const seen = new Set();
+	try {
+		const rec = JSON.parse(fs.readFileSync(runningFile, "utf8"));
+		if (rec && alive(rec.pid) && typeof rec.home === "string" && fs.existsSync(rec.home)) {
+			ordered.push({ home: rec.home, dataDir: rec.dataDir || path.join(rec.home, "data"), launcherPid: rec.pid, servicePid: byHome.get(rec.home) ?? null });
+			seen.add(rec.home);
+		}
+	} catch {}
+	// Fallback: any live pine-clone-* service sorted newest first by pine.log / http-token mtime.
+	const extra = services
+		.filter((s) => !seen.has(s.home) && fs.existsSync(s.home))
+		.map((s) => {
+			const dataDir = path.join(s.home, "data");
+			let mtime = 0;
+			for (const f of ["http-token", "pine.log"]) {
+				try { mtime = Math.max(mtime, fs.statSync(path.join(dataDir, f)).mtimeMs); } catch {}
+			}
+			return { home: s.home, dataDir, launcherPid: null, servicePid: s.servicePid, mtime };
+		})
+		.sort((a, b) => b.mtime - a.mtime);
+	return [...ordered, ...extra];
+};
+
+// Verify port+token pair with GET /status so we never accidentally hit ~/.pine live daemon.
+const probe = async (c) => {
+	const tokenPath = path.join(c.dataDir, "http-token");
+	if (!fs.existsSync(tokenPath)) return null;
+	const token = fs.readFileSync(tokenPath, "utf8").trim();
+	if (!token) return null;
+	const ports = [];
+	if (c.servicePid) {
+		const p = portForPid(c.servicePid);
+		if (p) ports.push(p);
+	}
+	const lp = portFromLog(path.join(c.dataDir, "pine.log"));
+	if (lp && !ports.includes(lp)) ports.push(lp);
+	for (const port of ports) {
+		const url = `http://127.0.0.1:${port}`;
+		try {
+			const res = await fetch(`${url}/status`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(1500) });
+			if (res.ok) return { ...c, port, url, token };
+		} catch {}
+	}
+	return null;
+};
+
+(async () => {
+	const deadline = Date.now() + waitMs;
+	let target = null;
+	while (true) {
+		for (const c of candidates()) {
+			target = await probe(c);
+			if (target) break;
+		}
+		if (target || Date.now() >= deadline) break;
+		await new Promise((r) => setTimeout(r, 400));
+	}
+	if (!target) {
+		console.error("pine-try: no running pine-try instance found. Launch one first with --launch.");
+		process.exit(1);
+	}
+	if (mode === "status") {
+		console.log(JSON.stringify({ home: target.home, dataDir: target.dataDir, url: target.url, servicePid: target.servicePid, launcherPid: target.launcherPid }, null, 2));
+		return;
+	}
+	if (!apiPath.startsWith("/")) {
+		console.error(`pine-try: --api path must start with "/", got ${apiPath}`);
+		process.exit(2);
+	}
+	const headers = { authorization: `Bearer ${target.token}` };
+	const init = { method: method.toUpperCase(), headers };
+	if (apiBody) {
+		headers["content-type"] = "application/json";
+		init.body = apiBody;
+	}
+	const res = await fetch(`${target.url}${apiPath}`, init);
+	const text = await res.text();
+	if (text) process.stdout.write(text.endsWith("\n") ? text : text + "\n");
+	if (!res.ok) process.exit(1);
+})().catch((err) => {
+	console.error(`pine-try: ${err instanceof Error ? err.message : String(err)}`);
+	process.exit(1);
+});
+' "$MODE" "$CACHE_DIR" "$WAIT_SEC" "$API_METHOD" "$API_PATH" "$API_BODY"
+}
+
+if [[ "$MODE" == "status" || "$MODE" == "api" ]]; then
+	ctl
+	exit 0
+fi
 if [[ "$DO_PREPARE" -eq 1 ]]; then
 	prepare
 fi

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
 	cleanActiveTabRef,
 	cleanBounds,
+	cleanCodeDock,
 	cleanDockItem,
 	cleanEnvSidebar,
 	cleanEnvSidebars,
@@ -18,6 +19,8 @@ import {
 	sidebarOf,
 	withEnvSidebar,
 } from "../electron/window-layout.ts";
+import * as dock from "../src/dock.ts";
+import { defaultCodeDock, focusCodeTab, mergeCodeGroup, resizeCodeDock, resolveCodeDock, restoreCodeDock, splitCodeTab } from "../src/code-dock.ts";
 
 test("cleanBounds validates dimensions, rounds finite numbers, and drops invalid coordinates", () => {
 	assert.equal(cleanBounds(null), undefined);
@@ -323,4 +326,71 @@ test("cleanEnvSidebars, sidebarOf, and withEnvSidebar isolate per-environment si
 	assert.deepEqual(freshChrome.widths, { sidebar: 290, code: 420 });
 	assert.equal(freshChrome.shown, undefined);
 	assert.deepEqual(freshChrome.folded, []);
+});
+
+test("cleanCodeDock and code-dock helpers enforce global uniqueness across splits", () => {
+	assert.equal(cleanCodeDock(null), undefined);
+	assert.equal(cleanCodeDock({ kind: "group", items: ["not-a-tool"] }), undefined);
+
+	// Duplicate tool names across sibling split groups are deduplicated and empty groups collapse.
+	const cleaned = cleanCodeDock({
+		kind: "split",
+		dir: "column",
+		sizes: [3, 1, 1],
+		children: [
+			{ kind: "group", items: ["browser", "files", "bogus"], front: 0 },
+			{ kind: "group", items: ["browser", "terminal"], front: 1 },
+			{ kind: "group", items: ["terminal"] },
+		],
+	});
+	assert.equal(cleaned?.kind, "split");
+	assert.equal(cleaned.dir, "column");
+	assert.deepEqual(cleaned.children, [
+		{ kind: "group", items: ["browser", "files"], front: 0 },
+		{ kind: "group", items: ["terminal"] },
+	]);
+	assert.ok(Math.abs(cleaned.sizes[0] - 0.75) < 1e-9);
+	assert.ok(Math.abs(cleaned.sizes[1] - 0.25) < 1e-9);
+
+	// Splitting moves the tool rather than duplicating it, and focusing keeps it in its split group.
+	const base = defaultCodeDock("browser");
+	const g0 = dock.groupsOf(base)[0];
+	const split = splitCodeTab(base, g0.id, "bottom", "terminal");
+	const splitGroups = dock.groupsOf(split);
+	assert.equal(splitGroups.length, 2);
+	assert.deepEqual(splitGroups[1].items, ["terminal"]);
+	assert.equal(dock.itemsOf(split).filter((i) => i === "terminal").length, 1);
+
+	const focused = focusCodeTab(split, "terminal");
+	assert.equal(dock.groupsOf(focused).length, 2);
+	assert.equal(dock.groupHolding(focused, "terminal")?.id, splitGroups[1].id);
+	assert.equal(dock.itemsOf(focused).filter((i) => i === "terminal").length, 1);
+
+	// Resolving onto a conversation without terminal hides its group without mutating the saved split.
+	const live = resolveCodeDock(split, ["participants", "canvas", "design"], "participants");
+	assert.equal(dock.groupsOf(live).length, 1);
+	assert.deepEqual(dock.groupsOf(live)[0].items, ["design", "canvas", "participants"].sort((a, b) => ["design", "canvas", "participants"].indexOf(a) - ["design", "canvas", "participants"].indexOf(b)));
+	assert.equal(new Set(dock.itemsOf(live)).size, dock.itemsOf(live).length);
+
+	// Merging a split restores all its tools into the surviving group without losing any.
+	const merged = mergeCodeGroup(split, splitGroups[1].id);
+	assert.equal(dock.groupsOf(merged).length, 1);
+	assert.ok(dock.itemsOf(merged).includes("terminal"));
+	assert.equal(new Set(dock.itemsOf(merged)).size, dock.itemsOf(merged).length);
+
+	// Restore deduplicates across groups and resizeCodeDock updates split shares cleanly.
+	const restored = restoreCodeDock({
+		kind: "split",
+		dir: "row",
+		sizes: [1, 1],
+		children: [
+			{ kind: "group", items: ["changes", "browser"], front: 0 },
+			{ kind: "group", items: ["browser", "terminal"], front: 1 },
+		],
+	});
+	assert.equal(dock.itemsOf(restored).filter((i) => i === "browser").length, 1);
+	assert.equal(restored.kind, "split");
+	const resized = resizeCodeDock(restored, restored.id, restored.children.map((c) => c.id), [0.3, 0.7]);
+	assert.equal(resized.kind, "split");
+	assert.ok(Math.abs(resized.sizes[0] - 0.3) < 1e-6);
 });
