@@ -92,7 +92,7 @@ export const DiffBlock = memo(function DiffBlock({
 			{headed ? (
 				<CodeBlockHeader className={headerClassName}>
 					{title ? (
-						<CodeBlockTitle className="flex items-center gap-1.5">{title}</CodeBlockTitle>
+						<CodeBlockTitle className="flex min-w-0 flex-wrap items-center gap-1.5 overflow-visible whitespace-normal">{title}</CodeBlockTitle>
 					) : file ? (
 						<CodeBlockTitle title={file}>
 							<FileCodeIcon />

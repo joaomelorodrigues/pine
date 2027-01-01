@@ -220,7 +220,7 @@ export function MemoryUpdateCard({ update, defaultEditing = false, defaultOpen =
 								type="button"
 								data-action-row=""
 								data-action="memory-toggle"
-								className="flex min-h-7 min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left"
+								className="flex min-h-7 min-w-0 flex-wrap items-center gap-1.5 rounded-md px-2 py-1 text-left"
 							/>
 						}
 					>
@@ -238,7 +238,7 @@ export function MemoryUpdateCard({ update, defaultEditing = false, defaultOpen =
 								Edited
 							</Badge>
 						) : null}
-						<span className="inline-flex items-center gap-1 font-mono text-xs font-normal tabular-nums">
+						<span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs font-normal tabular-nums">
 							{update.added > 0 ? <span className="text-add">+{update.added}</span> : null}
 							{update.removed > 0 ? <span className="text-del">−{update.removed}</span> : null}
 						</span>
