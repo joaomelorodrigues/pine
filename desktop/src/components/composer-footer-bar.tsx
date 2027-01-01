@@ -169,7 +169,8 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 					thinkingOverride={Boolean(tab.reasoning)}
 					loadModels={() => s.attempt(() => api.models(undefined, tab.peerName))}
 					loadAllModels={() => s.attempt(async () => {
-						const [models, providers, hiddenModels] = await Promise.all([api.models({ all: true }, tab.peerName), api.providers(tab.peerName), tab.peerName ? Promise.resolve([] as string[]) : api.hiddenModels()]);
+						// A peer with an older pine has no hidden models to tell of.
+						const [models, providers, hiddenModels] = await Promise.all([api.models({ all: true }, tab.peerName), api.providers(tab.peerName), api.hiddenModels(tab.peerName).catch(() => [])]);
 						return { models, providers, hiddenModels };
 					})}
 					onPickModel={(next) => void s.setSessionModel(tab, next, { quiet: true })}

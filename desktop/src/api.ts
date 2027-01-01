@@ -2091,7 +2091,7 @@ export const api = {
 	providers: (peer?: string) => get<Provider[]>(`${peerRoot(peer)}/models/providers`),
 	setProviderHidden: (provider: string, hidden: boolean) => post<{ provider: string; hidden: boolean; providers: string[] }>("/models/providers/hidden", { provider, hidden }),
 	/** Models kept out of pickers (`providers.hiddenModels` in pine.json). */
-	hiddenModels: () => get<string[]>("/models/hidden"),
+	hiddenModels: (peer?: string) => get<string[]>(`${peerRoot(peer)}/models/hidden`),
 	setModelHidden: (model: string, hidden: boolean) => post<{ model: string; hidden: boolean; models: string[] }>("/models/hidden", { model, hidden }),
 	/** The programs of the Agent Client Protocol that are installed. */
 	acp: () => get<AcpPrograms>("/acp"),

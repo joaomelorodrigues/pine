@@ -896,3 +896,45 @@ test("providers.hidden hides providers from GET /models, models tool, and pine m
 	assert.match(cliAll.stdout, /mock \(hidden\)/);
 	assert.ok(cliAll.stdout.includes("mock/m"));
 });
+
+test("providers.hiddenModels hides single models from GET /models and the models tool, flags one in use, and refuses an unknown one", async (t) => {
+	const ref = "openrouter/openai/gpt-4o-mini";
+	const h = await harness({
+		pine: { http: { port: 0 } },
+		agents: { main: { agent: { mode: "bypass" } }, worker: { agent: { model: ref } } },
+		start: false,
+	});
+	t.after(() => h.close());
+	fs.writeFileSync(path.join(h.home, "auth.json"), JSON.stringify({ openrouter: { type: "api_key", key: "sk-or-test" } }), { mode: 0o600 });
+	await h.restart();
+	const call = async (url: string, body?: unknown) => {
+		const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}${url}`, {
+			headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" },
+			...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+		});
+		return { status: res.status, body: (await res.json()) as any };
+	};
+	const problem = async () => (await call("/agents")).body.find((a: any) => a.id === "worker").modelProblem;
+
+	assert.ok((await call("/models")).body.includes(ref));
+	assert.equal(await problem(), undefined);
+
+	assert.deepEqual((await call("/models/hidden", { model: ref, hidden: true })).body.models, [ref]);
+	assert.deepEqual((await call("/models/hidden")).body, [ref]);
+	assert.deepEqual(loadConfig(h.home).providers.hiddenModels, [ref]);
+	const shown = (await call("/models")).body as string[];
+	assert.ok(!shown.includes(ref));
+	assert.ok(shown.some((m) => m.startsWith("openrouter/")), "the provider's other models stay");
+	assert.ok((await call("/models?all=1")).body.includes(ref));
+	assert.match(await problem(), /hidden/);
+
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [{ name: "models", args: {} }] }, { text: "done" }]), trust: "owner" });
+	const listed = h.toolResults().at(-1) ?? "";
+	assert.ok(!listed.includes(`- ${ref} `) && !listed.includes(`- ${ref}\n`));
+	assert.match(listed, /Hidden models.*gpt-4o-mini/);
+
+	assert.equal((await call("/models/hidden", { model: "openrouter/no-such-model", hidden: true })).status, 400);
+	assert.deepEqual((await call("/models/hidden", { model: ref, hidden: false })).body.models, []);
+	assert.ok((await call("/models")).body.includes(ref));
+	assert.equal(await problem(), undefined);
+});
