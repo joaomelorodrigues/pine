@@ -18,7 +18,7 @@ import {
 	MessageSquareTextIcon,
 	RadioIcon,
 	ShieldAlertIcon,
-	TerminalIcon,
+	SquareTerminalIcon,
 	XIcon,
 } from "lucide-react";
 import { memo, type RefObject, useEffect, useMemo, useRef, useState } from "react";
@@ -761,7 +761,7 @@ function SurfaceIcon({ s }: { s: SessionSurface }) {
 		case "browser":
 			return <GlobeIcon className={c} />;
 		case "terminal":
-			return <TerminalIcon className={c} />;
+			return <SquareTerminalIcon className={c} />;
 		case "design":
 			return <LayoutTemplateIcon className={c} />;
 		case "canvas":
