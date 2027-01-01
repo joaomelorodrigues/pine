@@ -147,7 +147,7 @@ const BRIEF: Record<string, string> = {
 	sign_in: "sign in to a model provider, web search (brave, keenable), or typesafe (owner enters secrets in dialog)",
 	sign_out: "remove a provider, web search, or typesafe sign-in",
 	request_access: "ask owner for a folder outside your workspace or shell network access",
-	give_files: "copy workspace files to the calling agent's workspace (it cannot read your paths)",
+	give_files: "deliver finished downloads, files, or folders as cards to your owner (zero-copy locally), to a shared room, or as copies to the calling agent",
 	stop_program: "stop a running/background program by id, or list running programs if id omitted",
 	remove_worktree: "list or remove an open sub-task worktree from this conversation",
 	boards: "available boards and open/taken/done counts",

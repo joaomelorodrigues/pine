@@ -573,8 +573,8 @@ export class Boards {
 			if (data.length > DATA_CHARS) throw new Error(`"data" is too long (${data.length} characters, at most ${DATA_CHARS}). Put long text into a file and name the file`);
 		}
 		const artifacts = normalizeBoardArtifacts(o.artifacts);
-		if (artifacts.length && board.scope !== "local") {
-			throw new Error('artifacts can only be attached on a conversation or shared room board (scope: "local")');
+		if (artifacts.length && board.scope !== "local" && board.scope !== "agent") {
+			throw new Error('artifacts can only be attached on a conversation, agent, or shared room board (scope: "local" or "agent")');
 		}
 		const after = [...new Set((o.after ?? []).map(Number))];
 		for (const id of after) {
@@ -661,8 +661,8 @@ export class Boards {
 		if (o.run !== undefined && !(item.state === "taken" && item.run === o.run)) throw new Error(item.state === "taken" ? `task #${id} is taken by ${item.holder ?? "another run"}, not by you` : `task #${id} is ${item.state}: take it first (board_claim) and then say what became of it`);
 		const board = this.get(item.board);
 		const added = normalizeBoardArtifacts(o.artifacts);
-		if (added.length && board?.scope !== "local") {
-			throw new Error('artifacts can only be attached on a conversation or shared room board (scope: "local")');
+		if (added.length && board?.scope !== "local" && board?.scope !== "agent") {
+			throw new Error('artifacts can only be attached on a conversation, agent, or shared room board (scope: "local" or "agent")');
 		}
 		const merged = added.length ? mergeBoardArtifacts(item.artifacts, added) : item.artifacts;
 		// What a run that read outside content wrote as the result is marked like a post of its own.

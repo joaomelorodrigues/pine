@@ -56,6 +56,8 @@ export interface WindowLayout {
 	code: boolean;
 	/** Which view of the side panel is open ("files", "changes", "terminal", "browser", ...). */
 	codeView?: CodeViewName;
+	/** How the Code pane's own tabs are split and arranged (desktop/src/dock.ts). */
+	codeDock?: Saved<CodeTabName>;
 	/** Last selected range of the Changes view ("base", "changes", "turn"), restored when returning to Changes. */
 	changesRange?: ChangesRangeName;
 	/** Open file path in the Files view, per conversation key ("agent:session") or "home" for the Files tab. */
@@ -100,7 +102,7 @@ export interface WindowLayout {
 	hideRules?: HideRule[];
 	/** Per-zone view overrides ("pinned", "archive", or custom zone ids) when "Global defaults" is unchecked. */
 	zoneViews?: Record<string, ZoneViewSaved>;
-	/** Pinned shortcuts shown in the favorites icon rail (agents, folders, and saved sidebar views). */
+	/** Pinned shortcuts shown in the favorites icon rail (agents, folders, saved views, app pages, and dividers). */
 	favorites?: SidebarFavorite[];
 }
 
@@ -131,15 +133,17 @@ export function cleanSessionDetails(raw: unknown): SessionDetail[] | undefined {
 	return out;
 }
 
-export const SIDEBAR_FAVORITE_ICONS = ["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"] as const;
+export const SIDEBAR_FAVORITE_ICONS = ["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark", "grid", "events", "files", "settings", "book"] as const;
 export type SidebarFavoriteIcon = (typeof SIDEBAR_FAVORITE_ICONS)[number];
 
-/** One pinned shortcut on the sidebar's favorites icon rail. */
+/** One pinned shortcut (or visual divider) on the sidebar's favorites icon rail. */
 export type SidebarFavorite =
 	| { id: string; kind: "ask"; label?: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string }
 	| { id: string; kind: "agent"; agent: string; label?: string }
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
-	| { id: string; kind: "view"; label: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string; lens: Lens; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
+	| { id: string; kind: "view"; label: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string; lens: Lens; scope?: string[]; folder?: string; group?: string[]; sort?: string; filters?: string[] }
+	| { id: string; kind: "tab"; tab: NonChatTab; label?: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string }
+	| { id: string; kind: "divider" };
 
 /** Per-zone view overrides persisted per window/environment; absent means Global defaults is on. */
 export interface ZoneViewSaved {
@@ -172,6 +176,43 @@ export const CODE_VIEWS = ["agent", "participants", "files", "artifacts", "chang
 export type CodeViewName = (typeof CODE_VIEWS)[number];
 
 export const isCodeView = (value: unknown): value is CodeViewName => typeof value === "string" && (CODE_VIEWS as readonly string[]).includes(value);
+
+/** Top-level tool tabs inside the Code pane, in their canonical order. */
+export const CODE_TABS = ["changes", "files", "terminal", "browser", "design", "canvas", "agent", "participants", "running", "board"] as const;
+
+export type CodeTabName = (typeof CODE_TABS)[number];
+
+export const isCodeTab = (value: unknown): value is CodeTabName => typeof value === "string" && (CODE_TABS as readonly string[]).includes(value);
+
+/** Sanitizes a saved Code pane split tree, guaranteeing each tool tab appears at most once across all groups. */
+export function cleanCodeDock(raw: unknown): Saved<CodeTabName> | undefined {
+	const seen = new Set<CodeTabName>();
+	const cleaned = cleanSaved(raw, (x) => {
+		if (!isCodeTab(x) || seen.has(x)) return undefined;
+		seen.add(x);
+		return x;
+	});
+	if (!cleaned) return undefined;
+	const pruneSaved = (node: Saved<CodeTabName>): Saved<CodeTabName> | undefined => {
+		if (node.kind === "group") {
+			if (!node.items.length) return undefined;
+			const front = node.front !== undefined && node.front >= 0 && node.front < node.items.length ? node.front : undefined;
+			return { kind: "group", items: node.items, ...(front !== undefined ? { front } : {}) };
+		}
+		const children: Saved<CodeTabName>[] = [];
+		const sizes: number[] = [];
+		node.children.forEach((c, i) => {
+			const kept = pruneSaved(c);
+			if (kept) (children.push(kept), sizes.push(node.sizes[i] ?? 0));
+		});
+		if (!children.length) return undefined;
+		if (children.length === 1) return children[0];
+		const sum = sizes.reduce((a, b) => a + b, 0);
+		const norm = sum > 0 ? sizes.map((s) => s / sum) : sizes.map(() => 1 / sizes.length);
+		return { kind: "split", dir: node.dir, children, sizes: norm };
+	};
+	return pruneSaved(cleaned);
+}
 
 /** Ranges of the Changes view in the side panel, from broadest to narrowest. */
 export const CHANGES_RANGES = ["base", "changes", "turn"] as const;
@@ -207,7 +248,7 @@ export function cleanDockItem(raw: unknown): DockItem | undefined {
 }
 
 /** Chrome-only layout preserved as the fallback when reopening after all windows are closed. */
-export type ChromeLayout = Pick<WindowLayout, "sidebar" | "favoritesRail" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "sessionDetails" | "hideRules" | "zoneViews" | "favorites">;
+export type ChromeLayout = Pick<WindowLayout, "sidebar" | "favoritesRail" | "aside" | "view" | "codeView" | "codeDock" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "sessionDetails" | "hideRules" | "zoneViews" | "favorites">;
 
 /** Per-environment sidebar configuration kept separately for each pine environment (`host ?? ""`). */
 export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "sessionDetails" | "hideRules" | "zoneViews" | "favorites">;
@@ -309,9 +350,22 @@ function cleanFolded(raw: unknown): string[] {
 function isViewKey(key: string): boolean {
 	if (isLens(key)) return true;
 	const colon = key.indexOf(":");
-	if (colon <= 0) return false;
-	const agent = key.slice(colon + 1);
-	return isLens(key.slice(0, colon)) && agent.length > 0 && agent.length <= 60;
+	if (colon <= 0 || key.includes("\0")) return false;
+	const lens = key.slice(0, colon);
+	if (!isLens(lens)) return false;
+	const rest = key.slice(colon + 1);
+	if (!rest) return false;
+	if (rest.startsWith("folder:")) {
+		const folder = rest.slice("folder:".length);
+		return lens === "all" && folder.length > 0 && folder.length <= 400;
+	}
+	const folderIdx = rest.indexOf(":folder:");
+	if (folderIdx >= 0) {
+		const agent = rest.slice(0, folderIdx);
+		const folder = rest.slice(folderIdx + ":folder:".length);
+		return lens === "all" && agent.length > 0 && agent.length <= 60 && folder.length > 0 && folder.length <= 400;
+	}
+	return rest.length <= 60;
 }
 
 /** Sanitizes the owner's group-by, or order, of each lens (and each single agent's view of it): key to a short word ("folder", "folder,time", "name:up", "active,last:down"). Whether the lens has it, the page decides. */
@@ -517,6 +571,7 @@ export function cleanFavorites(raw: unknown): SidebarFavorite[] | undefined {
 			const group = Array.isArray(r.group)
 				? [...new Set(r.group.filter((x): x is string => typeof x === "string" && FAV_GROUPS.has(x)))].slice(0, 4)
 				: undefined;
+			const sort = typeof r.sort === "string" && /^[a-z]{1,20}(,[a-z]{1,20}){0,3}(:[a-z]{1,10})?$/.test(r.sort) ? r.sort : undefined;
 			const filters = Array.isArray(r.filters)
 				? [...new Set(r.filters.filter((x): x is string => typeof x === "string" && FAV_FILTERS.has(x)))].slice(0, 8)
 				: undefined;
@@ -532,10 +587,29 @@ export function cleanFavorites(raw: unknown): SidebarFavorite[] | undefined {
 				...(scope?.length ? { scope } : {}),
 				...(folder ? { folder } : {}),
 				...(group?.length ? { group } : {}),
+				...(sort ? { sort } : {}),
 				...(filters?.length ? { filters } : {}),
 			});
+		} else if (r.kind === "tab") {
+			if (!isNonChatTab(r.tab)) continue;
+			const icon = typeof r.icon === "string" && (SIDEBAR_FAVORITE_ICONS as readonly string[]).includes(r.icon) ? (r.icon as SidebarFavoriteIcon) : undefined;
+			const initials = typeof r.initials === "string" && isFavoriteInitials(r.initials.trim()) ? r.initials.trim() : undefined;
+			const color = typeof r.color === "string" && FAV_HEX.test(r.color) ? r.color.toLowerCase() : undefined;
+			seen.add(id);
+			out.push({
+				id,
+				kind: "tab",
+				tab: r.tab,
+				...(label ? { label } : {}),
+				...(icon ? { icon } : {}),
+				...(initials ? { initials } : {}),
+				...(color ? { color } : {}),
+			});
+		} else if (r.kind === "divider") {
+			seen.add(id);
+			out.push({ id, kind: "divider" });
 		}
-		if (out.length >= 40) break;
+		if (out.length >= 60) break;
 	}
 	return out;
 }
@@ -561,6 +635,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 	const order = cleanOrder(r.order);
 	const dock = cleanSaved(r.dock, cleanDockItem);
 	const codeView = isCodeView(r.codeView) ? r.codeView : undefined;
+	const codeDock = cleanCodeDock(r.codeDock);
 	const changesRange = isChangesRange(r.changesRange) ? r.changesRange : undefined;
 	const codeFiles = cleanCodeFiles(r.codeFiles);
 	const settings = cleanSettings(r.settings);
@@ -587,6 +662,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		...(r.favoritesRail === true ? { favoritesRail: true } : {}),
 		code: r.code === true,
 		...(codeView ? { codeView } : {}),
+		...(codeDock ? { codeDock } : {}),
 		...(changesRange ? { changesRange } : {}),
 		...(codeFiles ? { codeFiles } : {}),
 		...(settings ? { settings } : {}),
@@ -622,6 +698,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 	const r = raw as Record<string, unknown>;
 	const order = cleanOrder(r.order);
 	const codeView = isCodeView(r.codeView) ? r.codeView : undefined;
+	const codeDock = cleanCodeDock(r.codeDock);
 	const changesRange = isChangesRange(r.changesRange) ? r.changesRange : undefined;
 	const lens = isLens(r.lens) ? r.lens : undefined;
 	const pinned = cleanFolded(r.pinned);
@@ -641,6 +718,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 		aside: r.aside === true,
 		view: r.view === true,
 		...(codeView ? { codeView } : {}),
+		...(codeDock ? { codeDock } : {}),
 		...(changesRange ? { changesRange } : {}),
 		...(order ? { order } : {}),
 		widths: cleanWidths(r.widths),
@@ -672,6 +750,7 @@ export function chromeOf(layout: WindowLayout): ChromeLayout {
 		aside: layout.aside,
 		view: layout.view,
 		...(layout.codeView ? { codeView: layout.codeView } : {}),
+		...(layout.codeDock ? { codeDock: layout.codeDock } : {}),
 		...(layout.changesRange ? { changesRange: layout.changesRange } : {}),
 		...(layout.order ? { order: [...layout.order] } : {}),
 		widths: { ...layout.widths },
@@ -726,6 +805,7 @@ export function withEnvSidebar(chrome: ChromeLayout, sidebar?: EnvSidebar): Chro
 		aside: chrome.aside,
 		view: chrome.view,
 		...(chrome.codeView ? { codeView: chrome.codeView } : {}),
+		...(chrome.codeDock ? { codeDock: chrome.codeDock } : {}),
 		...(chrome.changesRange ? { changesRange: chrome.changesRange } : {}),
 		...(chrome.order ? { order: [...chrome.order] } : {}),
 		widths: { ...chrome.widths },

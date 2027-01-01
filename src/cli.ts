@@ -162,6 +162,8 @@ Catalogs
                                   fetch and inspect marketplace.json entries (one catalog or all enabled)
   pine catalog install <catalog> <plugin> [--mode agent|attach] [--id <id>] [--agent <id>] [--dry-run] [--json]
                                   install a catalog entry as a new agent or attach a plugin to an agent
+  pine catalog validate [dir] [--json]
+                                  validate a local catalog repository (marketplace, bundles, skills-lock, secrets; no pine home needed)
 
 Agent Client Protocol (another vendor's agent program as the model, signed in with your plan)
   pine acp available [--any]      what the ACP Registry offers that pine runs (--any: every program it lists)
@@ -256,7 +258,33 @@ function client(cfg: PineConfig) {
 	};
 }
 
-/** pine catalog list | add | remove | enable | disable | refresh | install */
+/** Standalone catalog validator (`pine catalog validate [dir] [--json]`) — works without a pine home (CI-friendly). */
+async function catalogValidateCommand(dirArg: string | undefined, json: boolean, out: (v: unknown) => void): Promise<void> {
+	const { validateCatalogDir } = await import("./agent-catalog.ts");
+	const result = validateCatalogDir(dirArg ?? ".");
+	if (json) {
+		out(result);
+		if (!result.ok) process.exitCode = 1;
+		return;
+	}
+	if (!result.ok) {
+		const lines = [`Validation failed with ${result.errors.length} error(s):`, ...result.errors.map((e) => `  - ${e}`)];
+		out(lines.join("\n"));
+		process.exitCode = 1;
+		return;
+	}
+	const title = [result.catalogName ? `"${result.catalogName}"` : path.basename(result.root), result.version ? `v${result.version}` : ""].filter(Boolean).join(" ");
+	const lines = [`OK: catalog ${title} (${result.plugins.length} plugin(s), ${result.filesScanned} files scanned, 0 errors)`];
+	for (const p of result.plugins) {
+		const skills = p.skills.length ? p.skills.join(", ") : "none";
+		const locked = p.lockedSkills.length ? ` [lockedSkills: ${p.lockedSkills.join(", ")}]` : "";
+		const env = p.requiredEnv.length ? p.requiredEnv.join(", ") : "none";
+		lines.push(`  - ${p.name}${p.version ? `@${p.version}` : ""} (${p.kind}) [skills: ${skills}]${locked} [requiredEnv: ${env}]`);
+	}
+	out(lines.join("\n"));
+}
+
+/** pine catalog list | add | remove | enable | disable | refresh | install | validate */
 async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown) => void): Promise<void> {
 	const { addCatalog, installFromCatalog, listCatalogs, refreshCatalog, removeCatalog, setCatalogEnabled } = await import("./agent-catalog.ts");
 	const { flags, rest } = parseArgs(argv.filter((a, i, all) => !(a === "--home" || all[i - 1] === "--home")));
@@ -383,6 +411,9 @@ async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown)
 					[
 						`${r.dryRun ? "Dry run: would import" : "Installed"} agent ${r.id} from ${catalogId}/${pluginName} (workspace: ${r.workspace}).`,
 						`  skills: ${some(r.skills)} · MCP servers: ${some(r.mcpServers)}`,
+						...(r.lockedSkills?.length
+							? [`  locked skills: ${r.lockedSkills.map((s: any) => `${s.name} (${s.source}${s.commit ? `@${s.commit.slice(0, 7)}` : s.ref ? `@${s.ref}` : ""})`).join(", ")}`]
+							: []),
 						...(r.missingEnv?.length ? [`  missing .env keys: ${r.missingEnv.join(", ")}`] : []),
 						...(r.warnings?.length ? r.warnings.map((w: string) => `  warning: ${w}`) : []),
 					].join("\n"),
@@ -393,6 +424,9 @@ async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown)
 				[
 					`${r.dryRun ? "Dry run: would attach" : "Attached"} plugin ${r.plugin} from ${catalogId} to agent ${r.agentId}.`,
 					`  skills: ${some(r.skills)} · MCP servers: ${some(r.mcpServers)}`,
+					...(r.lockedSkills?.length
+						? [`  locked skills: ${r.lockedSkills.map((s: any) => `${s.name} (${s.source}${s.commit ? `@${s.commit.slice(0, 7)}` : s.ref ? `@${s.ref}` : ""})`).join(", ")}`]
+						: []),
 					...(r.missingEnv?.length ? [`  missing .env keys: ${r.missingEnv.join(", ")}`] : []),
 					...(r.warnings?.length ? r.warnings.map((w: string) => `  warning: ${w}`) : []),
 				].join("\n"),
@@ -543,6 +577,9 @@ async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown)
 			}
 			throw new Error("usage: pine catalog p2p [list | refresh | invoke <kind:source/agent> <prompt> | clone <kind:source/agent> [--id <id>] [--dry-run]]");
 		}
+		case "validate": {
+			return catalogValidateCommand(rest[0], flags.json === true, out);
+		}
 		case "export-ard": {
 			const dir = rest[0] ?? ".";
 			const publisher = typeof flags.publisher === "string" ? flags.publisher : "";
@@ -569,7 +606,7 @@ async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown)
 			return out(doc);
 		}
 		default:
-			throw new Error("usage: pine catalog list | add <source> [--id <id>] [--name <name>] [--ard] [--refresh] | remove <id> | enable|disable <id> | refresh [id] | install <catalog> <plugin> [--mode agent|attach] [--id <id>] [--agent <id>] [--dry-run] | status <agent> [--refresh] [--diff] | sync-base <agent> [--refresh] [--sync-skills] | stage-upstream <agent> --out <dir> | p2p [list|refresh|invoke|clone] | export-ard [dir] --publisher <domain> --bundle-base-url <https://...>");
+			throw new Error("usage: pine catalog list | add <source> [--id <id>] [--name <name>] [--ard] [--refresh] | remove <id> | enable|disable <id> | refresh [id] | install <catalog> <plugin> [--mode agent|attach] [--id <id>] [--agent <id>] [--dry-run] | validate [dir] | status <agent> [--refresh] [--diff] | sync-base <agent> [--refresh] [--sync-skills] | stage-upstream <agent> --out <dir> | p2p [list|refresh|invoke|clone] | export-ard [dir] --publisher <domain> --bundle-base-url <https://...>");
 	}
 }
 
@@ -786,6 +823,9 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 				[
 					`${res.dryRun ? "Dry run: would import" : "Imported"} agent ${res.id} (workspace: ${res.workspace}).`,
 					`  skills: ${some(res.skills)} · MCP servers: ${some(res.mcpServers)}`,
+					...(res.lockedSkills?.length
+						? [`  locked skills: ${res.lockedSkills.map((s) => `${s.name} (${s.source}${s.commit ? `@${s.commit.slice(0, 7)}` : s.ref ? `@${s.ref}` : ""})`).join(", ")}`]
+						: []),
 					...(res.missingEnv.length ? [`  missing .env keys: ${res.missingEnv.join(", ")}`] : []),
 					...(disabledParts.length ? [`  imported disabled: ${disabledParts.join(" · ")}`] : []),
 					...(res.warnings?.length ? res.warnings.map((w) => `  warning: ${w}`) : []),
@@ -1133,6 +1173,10 @@ async function main(): Promise<void> {
 			process.stdin.resume();
 		}
 		return;
+	}
+
+	if (cmd === "catalog" && rest[0] === "validate") {
+		return catalogValidateCommand(rest[1], flags.json === true, out);
 	}
 
 	if ((!cmd || cmd === "tui") && !fs.existsSync(path.join(home, "pine.json"))) return out(`No pine home at ${home} yet. Create one with:\n\n  pine init\n\n${HELP}`);

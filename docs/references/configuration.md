@@ -116,7 +116,7 @@ Legacy aliases read when the matching `cleanup.*` key is unset: `limits.conversa
 
 ### Cleanup
 
-13 global keys under `cleanup` in `pine.json` ([cleanup.md](cleanup.md)). Unknown keys fail loading. Numeric keys must be whole numbers (`>= 1` for `eventDays` and `logMb`; `>= 0` for all others). The first 9 keys can be overridden per agent in `agent.json`; the last 4 are global only.
+14 global keys under `cleanup` in `pine.json` ([cleanup.md](cleanup.md)). Unknown keys fail loading. Numeric keys must be whole numbers (`>= 1` for `eventDays`, `logMb`, and `artifactsMb`; `>= 0` for all others). The first 9 keys can be overridden per agent in `agent.json`; the last 5 are global only.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -132,6 +132,7 @@ Legacy aliases read when the matching `cleanup.*` key is unset: `limits.conversa
 | `cleanup.designDays` | `30` | Days before deleting untouched design workspaces in `agents/<id>/designs/`. `0` = forever. |
 | `cleanup.eventDays` | `30` | Days of event log, tool images, and reset conversation backups to retain. Integer `>= 1` (global only). |
 | `cleanup.logMb` | `10` | Max MB for `data/pine.log` before dropping the older half. Integer `>= 1` (global only). |
+| `cleanup.artifactsMb` | `4096` | Max MB for staged conversation, board, and remote-share artifacts before LRU eviction. Integer `>= 1` (global only). |
 | `cleanup.worktreeDays` | `7` | Days before folding abandoned unmerged worktrees (commits open changes on branch, deletes folder, keeps branch). `0` = manual (global only). |
 | `cleanup.reviewDays` | `7` | Days between automatic workspace reviews run by the main agent. `0` = off (global only). |
 

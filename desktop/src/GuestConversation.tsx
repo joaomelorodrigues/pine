@@ -25,6 +25,7 @@ import {
 	XIcon,
 } from "lucide-react";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { shareRoleCanChat } from "../../src/live-links.ts";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ModelIcon } from "@/components/model-icon";
 import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport } from "@/components/chat-scroll";
@@ -1346,6 +1347,7 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 					const nextSnap: GuestShareSnapshot = {
 						...prev.snapshot,
 						...(update.title !== undefined ? { title: update.title } : {}),
+						...(update.role !== undefined ? { role: update.role } : {}),
 						...(update.agent !== undefined ? { agent: { id: update.agent } } : {}),
 						...(update.session !== undefined ? { session: update.session } : {}),
 						...(update.agents !== undefined ? { agents: update.agents } : {}),
@@ -1371,11 +1373,13 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 	const snapshot = "snapshot" in state ? state.snapshot : undefined;
 	const latestTaskId = snapshot ? snapshot.turns.reduce((m, t) => (t.taskId > m ? t.taskId : m), 0) : 0;
 
+	const canChat = shareRoleCanChat(snapshot?.role);
+
 	useEffect(() => {
-		if (state.status !== "live" || snapshot?.role !== "chat" || latestTaskId <= lastSeenSentRef.current) return;
+		if (state.status !== "live" || !canChat || latestTaskId <= lastSeenSentRef.current) return;
 		lastSeenSentRef.current = latestTaskId;
 		bridge.guestShareSeen?.(latestTaskId, guestNameRef.current);
-	}, [state.status, snapshot?.role, latestTaskId]);
+	}, [state.status, canChat, latestTaskId]);
 
 	const lastMyTaskId = snapshot
 		? (() => {
@@ -1405,7 +1409,7 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 			snapshot
 				? createWebGuestCanvasTransport({
 						shareId: snapshot.shareId,
-						role: snapshot.role === "chat" ? "chat" : "viewer",
+						role: snapshot.role ?? "viewer",
 						guestName: guestNameRef.current,
 					})
 				: undefined,
@@ -1554,9 +1558,9 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 														myShareId={snapshot.shareId}
 														hostName={snapshot.hostName}
 														agentInfo={snapshot.agent}
-														canChat={snapshot.role === "chat"}
+														canChat={canChat}
 														seenReceipt={
-															snapshot.role === "chat" && turn.taskId === lastMyTaskId
+															canChat && turn.taskId === lastMyTaskId
 																? { seenBy: otherSeenList.filter((s) => s.taskId >= turn.taskId).map((s) => s.who) }
 																: undefined
 														}
@@ -1569,7 +1573,7 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 								</ChatScrollArea>
 							</LightboxGalleryProvider>
 						</ChatScrollProvider>
-						{snapshot.role === "chat" && typeof bridge.guestSharePost === "function" ? (
+						{canChat && typeof bridge.guestSharePost === "function" ? (
 							<GuestComposer
 								snapshot={snapshot}
 								online={state.status === "live"}

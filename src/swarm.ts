@@ -176,7 +176,14 @@ export class Swarms extends LoopStore<Swarm, Manager> {
 		const next = { ...swarm, status: "active" as const, round, until, checks, checking: undefined };
 		const prompt = open.length || blocked.length ? continuePrompts.unfinished(swarm.objective, open, blocked) : last && swarm.checks < MAX_CHECKS ? continuePrompts.failed(swarm.objective, last.item.id) : continuePrompts.goOn(swarm.objective);
 		const task = this.submitNext(next, prompt);
-		return this.save({ ...next, task: task.id, note: `resumed: round ${round} of ${until}` }, "resumed");
+		return this.save({ ...next, task: task.id, needsMode: undefined, note: `resumed: round ${round} of ${until}` }, "resumed");
+	}
+
+	/** Auto-resume a swarm that paused on restart waiting for bypass or plan mode to be re-enabled. */
+	resumeForMode(agent: string, session: string, mode: "bypass" | "plan"): number | undefined {
+		const swarm = this.get(agent, session);
+		if (!swarm || swarm.status !== "paused" || swarm.needsMode !== mode) return undefined;
+		return this.resume(agent, session).task;
 	}
 
 	/** Take the swarm off a conversation. Its board and what is on it stay. */
@@ -225,7 +232,7 @@ export class Swarms extends LoopStore<Swarm, Manager> {
 			const task = swarm.task !== undefined ? this.m.tasks.get(swarm.task) : undefined;
 			const blocked = this.m.cannotAutoResume(swarm.agent, swarm.session, task?.meta.interrupted?.mode);
 			if (blocked) {
-				this.halt(swarm, "paused", `paused: pine was restarted (${blocked}). /swarm resume goes on`);
+				this.halt(swarm, "paused", `paused: pine was restarted (${blocked.reason}). /swarm resume goes on`, { needsMode: blocked.needsMode });
 				continue;
 			}
 			// A lead round that had not started yet is still pending in the task store and will be enqueued by init().

@@ -162,14 +162,20 @@ const textOf = (node: Node | { type: string; value?: string; children?: unknown[
 };
 
 /**
- * What makes a link without an href one all the same. A click opens it in the conversation's browser (a web
- * page) or the owner's own (an address on this computer, or with ⌘, Ctrl or ⌥ held); the right button offers
- * both. Enter, once it has the focus, opens it as a plain click does; it takes the focus in the order of the
- * page, with the stock focus ring. See `store.openLink`.
+ * What makes a link without an href one all the same. By default (`store.openLinks === "pine"`), a click opens a
+ * web page in the conversation's browser and a modifier-click (⌘, Ctrl or ⌥) opens it in the owner's own browser;
+ * when set to `"browser"`, those swap. Addresses on this computer or the local network still open in the owner's
+ * own browser on any click (including modifier-click), and reach the conversation's browser only through the
+ * right-click menu. Enter, once it has the focus, opens it as a plain click does; it takes the focus in the order
+ * of the page, with the stock focus ring. See `store.openLink`.
  */
 function linkHandlers(url: string, where: Where | undefined) {
 	const agent = where?.agent ?? "";
-	const open = (outside: boolean) => (!where || outside ? void bridge.open(url) : store.openLink(agent, where.session, url));
+	const open = (modified: boolean) => {
+		const outside = (store.openLinks === "browser") !== modified;
+		if (!where || outside) void bridge.open(url);
+		else store.openLink(agent, where.session, url, "click");
+	};
 	return {
 		role: "link",
 		tabIndex: 0,

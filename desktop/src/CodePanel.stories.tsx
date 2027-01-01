@@ -131,6 +131,46 @@ function samplePdfBytes(): Uint8Array {
 	return enc.encode(body);
 }
 
+/** Inline pan & zoom image viewer inside FileView (Code panel, Home > Files, Trash). */
+export const ImagePreview: Story = {
+	render: () => {
+		const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+			<defs>
+				<pattern id="grid" width="80" height="80" patternUnits="userSpaceOnUse">
+					<path d="M 80 0 L 0 0 0 80" fill="none" stroke="#2c3347" stroke-width="1"/>
+				</pattern>
+			</defs>
+			<rect width="1600" height="1000" fill="#171b26"/>
+			<rect width="1600" height="1000" fill="url(#grid)"/>
+			<rect x="120" y="110" width="640" height="360" rx="20" fill="#23293a" stroke="#5de4c7" stroke-width="3"/>
+			<text x="160" y="190" fill="#e6edf3" font-family="ui-sans-serif, system-ui, sans-serif" font-size="38" font-weight="600">Pine Architecture Blueprint</text>
+			<text x="160" y="245" fill="#9fb0c8" font-family="ui-monospace, monospace" font-size="22">1600 × 1000 · Pan &amp; zoom verification fixture</text>
+			<circle cx="1160" cy="490" r="240" fill="#23293a" stroke="#89ddff" stroke-width="3"/>
+			<circle cx="1160" cy="490" r="140" fill="#1d2433" stroke="#5de4c7" stroke-width="2" stroke-dasharray="10 8"/>
+			<text x="1160" y="502" text-anchor="middle" fill="#5de4c7" font-family="ui-monospace, monospace" font-size="28">ZOOM TARGET</text>
+			<rect x="120" y="560" width="640" height="300" rx="20" fill="#23293a" stroke="#c792ea" stroke-width="3"/>
+			<text x="160" y="640" fill="#c792ea" font-family="ui-monospace, monospace" font-size="24">DETAIL CHECK · 400%</text>
+			<text x="160" y="695" fill="#9fb0c8" font-family="ui-monospace, monospace" font-size="18">Top-left, center, and bottom-right markers stay</text>
+			<text x="160" y="730" fill="#9fb0c8" font-family="ui-monospace, monospace" font-size="18">crisp and reachable at every zoom stop.</text>
+		</svg>`;
+		const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+		const source: FileSource = {
+			edits: new Map(),
+			tick: 0,
+			fill: true,
+			read: async () => ({ size: 184_320, binary: true, truncated: false }),
+			write: async () => {},
+			media: () => dataUrl,
+			saved: () => {},
+		};
+		return (
+			<div className="flex h-[560px] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-line bg-background text-sm">
+				<FileView file="assets/diagrams/pine-architecture.png" source={source} at="story" />
+			</div>
+		);
+	},
+};
+
 /** Inline PDF viewer inside FileView (Code panel, Home > Files, Trash). */
 export const PdfPreview: Story = {
 	render: () => {
@@ -155,6 +195,21 @@ export const PdfPreview: Story = {
 
 const SAMPLE_SHARED_FILES: ConversationArtifactMeta[] = [
 	{
+		id: "art_local_folder_01",
+		name: "Studio_Rushs_4K",
+		mediaType: "inode/directory",
+		bytes: 5_916_317_696,
+		fromAgent: "foo",
+		localPath: "/Users/me/Documents/Media/Studio_Rushs_4K",
+		kind: "folder",
+		storage: "local",
+		fileCount: 8,
+		entries: [
+			{ name: "rush-01-intro-4k.mp4", bytes: 882_900_992, mediaType: "video/mp4" },
+			{ name: "rush-02-atelier.mp4", bytes: 643_825_664, mediaType: "video/mp4" },
+		],
+	},
+	{
 		id: "art_preview_01",
 		name: "pine-artifact-demo.png",
 		mediaType: "image/png",
@@ -170,6 +225,17 @@ const SAMPLE_SHARED_FILES: ConversationArtifactMeta[] = [
 		sha256: "4a3e4615986e945139a95357c411a6206cb39aa6ecda2007088383fb766806f6",
 		fromAgent: "dev",
 		fromPeer: "studio",
+	},
+	{
+		id: "art_local_missing_03",
+		name: "archive-temp-raw.zip",
+		mediaType: "application/zip",
+		bytes: 1_331_439_861,
+		fromAgent: "foo",
+		localPath: "/Users/me/Downloads/archive-temp-raw.zip",
+		kind: "file",
+		storage: "local",
+		missing: true,
 	},
 ];
 
@@ -198,7 +264,10 @@ export const FilesWorkspaceAndShared: Story = {
 				{view === "artifacts" ? (
 					<ArtifactsPanel
 						artifacts={SAMPLE_SHARED_FILES}
-						resolveUrl={(id, inline) => (inline && id === "art_preview_01" ? SAMPLE_PNG_DATA_URL : `#${id}`)}
+						resolveUrl={(id, inline, entry) =>
+							inline && id === "art_preview_01" ? SAMPLE_PNG_DATA_URL : `#${id}${entry ? `/${entry}` : ""}`
+						}
+						onReveal={() => {}}
 						showHeader={false}
 					/>
 				) : (

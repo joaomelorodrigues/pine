@@ -36,6 +36,8 @@ export interface LoopItem {
 	set: number;
 	/** The task of the round that is waiting, running or being judged. */
 	task?: number;
+	/** Set when restart recovery paused this loop because bypass or plan mode reset on restart. */
+	needsMode?: "bypass" | "plan";
 	/** What happened last, in pine's words. */
 	note: string;
 }
@@ -195,6 +197,12 @@ export abstract class LoopStore<T extends LoopItem, M extends LoopManager> {
 	/** After a start of the daemon: resume active loops, or pause them if mode/folder restrictions block auto-resume. */
 	abstract restore(): void;
 
+	/** Clear a pending restart-mode wait (e.g. when the owner sends a new message instead). */
+	clearNeedsMode(agent: string, session: string): void {
+		const item = this.m.kv.get<T>(this.id(agent, this.key(session)));
+		if (item?.needsMode) this.m.kv.set(this.id(agent, item.session), { ...item, needsMode: undefined });
+	}
+
 	protected markResumed(task: Task | undefined, nextId: number): void {
 		if (!task?.meta.interrupted?.resume) return;
 		this.m.tasks.update(task.id, { meta: { ...task.meta, interrupted: { ...task.meta.interrupted, resume: false, resumed: nextId } } });
@@ -279,7 +287,14 @@ export class Goals extends LoopStore<Goal, Manager> {
 		// Past its limit, the owner's word gives it as many rounds again.
 		const until = round > goal.until ? goal.round + this.rounds() : goal.until;
 		const task = this.next({ ...goal, round, until });
-		return this.save({ ...goal, status: "active", round, until, idle: 0, task: task.id, reason: undefined, note: `resumed: round ${round} of ${until} starts` }, "resumed");
+		return this.save({ ...goal, status: "active", round, until, idle: 0, task: task.id, reason: undefined, needsMode: undefined, note: `resumed: round ${round} of ${until} starts` }, "resumed");
+	}
+
+	/** Auto-resume a goal that paused on restart waiting for bypass or plan mode to be re-enabled. */
+	resumeForMode(agent: string, session: string, mode: "bypass" | "plan"): number | undefined {
+		const goal = this.get(agent, session);
+		if (!goal || goal.status !== "paused" || goal.needsMode !== mode) return undefined;
+		return this.resume(agent, session).task;
 	}
 
 	/** Take the goal off a conversation. Reached from the control API. */
@@ -355,7 +370,7 @@ export class Goals extends LoopStore<Goal, Manager> {
 			const task = goal.task !== undefined ? this.m.tasks.get(goal.task) : undefined;
 			const blocked = this.m.cannotAutoResume(goal.agent, goal.session, task?.meta.interrupted?.mode);
 			if (blocked) {
-				this.halt(goal, "paused", `paused: pine was restarted (${blocked}). /goal resume goes on`);
+				this.halt(goal, "paused", `paused: pine was restarted (${blocked.reason}). /goal resume goes on`, { needsMode: blocked.needsMode });
 				continue;
 			}
 			// A round that had not started yet is still pending in the task store and will be enqueued by init().

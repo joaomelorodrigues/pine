@@ -39,7 +39,7 @@ import type { AskedQuestion, CostUse, PineEvent, Task } from "../types.ts";
 import { TOOL_CALLS, type ToolCalls } from "../config.ts";
 import { activeSkillsFor, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, type SkillEntry, slashTokenAt, suggestSkills } from "../skill-suggest.ts";
 import { silent } from "../silent.ts";
-import { conversationTitle, errText, expandHome, formatCost, openInSystem, promptTopic, safeName, type Speed, speedOf, speedText, unfolded } from "../util.ts";
+import { aggregateSpeed, conversationTitle, errText, expandHome, formatCost, openInSystem, promptTopic, safeName, type Speed, speedOf, speedText, unfolded } from "../util.ts";
 import { Listening, type VoiceTools, voiceTools } from "./voice.ts";
 import type { AgentInfo, Client, Conversation, GoalInfo, SwarmInfo } from "./client.ts";
 import { CodePane, PANE_VIEWS, type PaneView } from "./code-pane.ts";
@@ -74,7 +74,7 @@ interface Tab {
 	task?: number;
 	baseDepth: number;
 	/** Only live children need call IDs. The agent picker also shows the last eight rows. */
-	children: Map<number, { row: ChildRow; calls: Set<string> }>;
+	children: Map<number, { row: ChildRow; calls: Set<string>; parent?: number; speed?: Speed }>;
 	recentChildren: ChildRow[];
 	doc: Doc;
 	scroll: ScrollView;
@@ -2720,6 +2720,9 @@ export class PineTui {
 		else if (t.status === "failed" && t.meta?.interrupted?.resumed !== undefined) {
 			// Auto-continued right below as "↻ continued after restart".
 		}
+		else if (t.status === "failed" && t.meta?.interrupted?.needsMode) {
+			this.say(tab, c.yellow(`↻ interrupted by restart — /mode ${t.meta.interrupted.needsMode} to continue`));
+		}
 		else if (t.status === "failed" || t.status === "cancelled") this.say(tab, c.red(`✗ ${t.status}${t.error ? `: ${t.error}` : ""}`));
 		else this.say(tab, c.gray(`… ${t.status}`));
 	}
@@ -2741,7 +2744,7 @@ export class PineTui {
 			const label = p.kind === "remote-agent" ? "share: agent joined" : "share: peer joined";
 			const body = p.kind === "remote-agent"
 				? `${p.name}${p.hostName ? ` (${p.hostName}'s agent)` : ""} · sandboxed`
-				: `${p.name} · ${p.role === "viewer" ? "view only" : "can chat"}`;
+				: `${p.name} · ${p.role === "viewer" ? "view only" : p.role === "collaborator" ? "collaborator" : "can chat"}`;
 			this.pineLine(tab, label, body);
 			return;
 		}
@@ -4370,7 +4373,7 @@ export class PineTui {
 				const label = short(oneLine(asText(p.label ?? p.prompt ?? "")), 80);
 				const id = p.task;
 				const row = new ChildRow(id, asText(p.agent), p.kind, label, depth, () => void this.openTask(id));
-				tab.children.set(id, { row, calls: new Set() });
+				tab.children.set(id, { row, calls: new Set(), parent: typeof p.parent === "number" ? p.parent : undefined });
 				tab.recentChildren.unshift(row);
 				if (tab.recentChildren.length > 8) tab.recentChildren.pop();
 				this.did(tab, row, { child: true });
@@ -4412,8 +4415,28 @@ export class PineTui {
 				block.md.setText(block.text, true);
 				break;
 			}
+			case "speed": {
+				const s = p.speed as Speed | undefined;
+				if (!s || (!s.read && !s.write)) break;
+				if (depth > 0) {
+					const child = tab.children.get(p.task);
+					if (child) child.speed = { ...child.speed, ...(s.read ? { read: s.read } : {}), ...(s.write ? { write: s.write } : {}) };
+				} else {
+					tab.speed = { ...tab.speed, ...(s.read ? { read: s.read } : {}), ...(s.write ? { write: s.write } : {}) };
+				}
+				break;
+			}
 			case "message":
-				if (depth > 0) break;
+				if (depth > 0) {
+					const child = tab.children.get(p.task);
+					if (child && p.speed && (p.speed.read || p.speed.write)) {
+						child.speed = {
+							...(p.speed.read ? { read: p.speed.read } : child.speed?.read ? { read: child.speed.read } : {}),
+							...(p.speed.write ? { write: p.speed.write } : child.speed?.write ? { write: child.speed.write } : {}),
+						};
+					}
+					break;
+				}
 				this.endThought(tab, p.task);
 				if (tab.blocks.has(p.task)) {
 					tab.lastAnswer = tab.blocks.get(p.task)!.text;
@@ -4710,8 +4733,9 @@ export class PineTui {
 		else if (t.running.size) {
 			const secs = Math.max(0, Math.round((Date.now() - t.startedAt) / 1000));
 			const helpers = t.children.size;
+			const speed = speedText(aggregateSpeed(t.speed, [...t.children.entries()].map(([task, c]) => ({ task, parent: c.parent, running: true, speed: c.speed }))));
 			const steps = t.todo?.items.length ? [`step ${Math.min(t.todo.items.length, t.todo.items.filter((x) => x.status === "done").length + 1)} of ${t.todo.items.length}`] : [];
-			const parts = [t.thinking ? "thinking" : "working", `${secs}s`, ...steps, ...(t.toolCalls ? [`${t.toolCalls} tool call${t.toolCalls === 1 ? "" : "s"}`] : []), ...(helpers ? [`${helpers} sub-task${helpers === 1 ? "" : "s"} running`] : []), ...(t.tokens.output ? [`${t.tokens.input + t.tokens.cached}↑${t.tokens.cached ? ` (${Math.round((100 * t.tokens.cached) / (t.tokens.input + t.tokens.cached))}% cached)` : ""} ${t.tokens.output}↓`] : []), ...(speedText(t.speed) ? [speedText(t.speed)] : []), "esc to stop"];
+			const parts = [t.thinking ? "thinking" : "working", `${secs}s`, ...steps, ...(t.toolCalls ? [`${t.toolCalls} tool call${t.toolCalls === 1 ? "" : "s"}`] : []), ...(helpers ? [`${helpers} sub-task${helpers === 1 ? "" : "s"} running`] : []), ...(t.tokens.output ? [`${t.tokens.input + t.tokens.cached}↑${t.tokens.cached ? ` (${Math.round((100 * t.tokens.cached) / (t.tokens.input + t.tokens.cached))}% cached)` : ""} ${t.tokens.output}↓`] : []), ...(speed ? [speed] : []), "esc to stop"];
 			// A goal: which round this is, so that work that goes on by itself is seen to.
 			if (t.goal?.status === "active") parts.unshift(`goal · round ${t.goal.round} of ${t.goal.until}`);
 			if (t.swarm?.status === "active") parts.unshift(`swarm · round ${t.swarm.round} of ${t.swarm.until}`);
@@ -4730,7 +4754,8 @@ export class PineTui {
 		else if (t.swarm?.status === "active") line = c.gray(`◎ swarm · round ${t.swarm.round} of ${t.swarm.until} · ${t.swarm.checking ? "checking the answer" : "looking at the board"} · esc to pause`);
 		else if (t.children.size) {
 			const helpers = t.children.size;
-			line = `${c.yellow(SPINNER[this.frame % SPINNER.length])} ${c.gray(`${helpers} sub-task${helpers === 1 ? "" : "s"} running`)}`;
+			const speed = speedText(aggregateSpeed(undefined, [...t.children.entries()].map(([task, c]) => ({ task, parent: c.parent, running: true, speed: c.speed }))));
+			line = `${c.yellow(SPINNER[this.frame % SPINNER.length])} ${c.gray([`${helpers} sub-task${helpers === 1 ? "" : "s"} running`, speed].filter(Boolean).join(" · "))}`;
 		}
 		// The agent's turn is over, and a command of its goes on: without a word that looks like a hang.
 		else if (t.left?.list.length) {

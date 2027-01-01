@@ -156,12 +156,16 @@ export const freshLensViews = (): Record<string, LensView> => ({
 });
 
 /**
- * The key a lens's view (group-by, sort, filters) is kept under: the lens alone for All agents (or several), and
- * `<lens>:<agent>` for one agent alone, so each agent keeps its own view apart from All agents and from other agents.
+ * The key a lens's view (group-by, sort, filters) is kept under: the lens alone for All agents (or several),
+ * `<lens>:<agent>` for one agent alone, and `<lens>:folder:<folder>` (or `<lens>:<agent>:folder:<folder>`) when
+ * scoped to a pinned folder, so each agent, folder, and All agents keeps its own view independently.
  */
-export const viewKey = (lens: Lens, scope: string[]): string => (scope.length === 1 ? `${lens}:${scope[0]}` : lens);
+export const viewKey = (lens: Lens, scope: string[], folder?: string): string => {
+	if (lens === "all" && folder) return scope.length === 1 ? `${lens}:${scope[0]}:folder:${folder}` : `${lens}:folder:${folder}`;
+	return scope.length === 1 ? `${lens}:${scope[0]}` : lens;
+};
 
-/** The lens a view key belongs to, or undefined when the key is neither a lens nor `<lens>:<agent>`. */
+/** The lens a view key belongs to, or undefined when the key is neither a lens nor a scoped view key. */
 export function viewKeyLens(key: string): Lens | undefined {
 	if (isLens(key)) return key;
 	const colon = key.indexOf(":");
@@ -170,11 +174,14 @@ export function viewKeyLens(key: string): Lens | undefined {
 	return isLens(lens) ? lens : undefined;
 }
 
-/** The agent id a per-agent view key belongs to, or undefined for an All-agents key. */
+/** The agent id a per-agent view key belongs to, or undefined for an All-agents or unscoped folder key. */
 export function viewKeyAgent(key: string): string | undefined {
 	const colon = key.indexOf(":");
-	if (colon <= 0 || colon === key.length - 1) return undefined;
-	return isLens(key.slice(0, colon)) ? key.slice(colon + 1) : undefined;
+	if (colon <= 0 || colon === key.length - 1 || !isLens(key.slice(0, colon))) return undefined;
+	const rest = key.slice(colon + 1);
+	if (rest.startsWith("folder:")) return undefined;
+	const folderIdx = rest.indexOf(":folder:");
+	return folderIdx >= 0 ? (folderIdx > 0 ? rest.slice(0, folderIdx) : undefined) : rest;
 }
 
 // ---- scope ----------------------------------------------------------------------------------------------

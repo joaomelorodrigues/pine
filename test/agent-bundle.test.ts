@@ -18,10 +18,13 @@ import {
 	importAgentBundle,
 	ORIGIN_BASE_DIR,
 	ORIGIN_FILE,
+	parseSkillsLock,
 	PINE_EXTENSION_KEY,
 	PINE_TEMPLATE_REL,
 	resolveMcpServerPlaceholders,
 	resolvePathPlaceholders,
+	SKILLS_LOCK_FILE,
+	stageLockedSkills,
 	validateAgentBundle,
 } from "../src/agent-bundle.ts";
 import { inspectCatalogSync } from "../src/catalog-sync.ts";
@@ -1447,5 +1450,142 @@ test("agent bundle: .mcp.json skips unconfigured empty placeholders and normaliz
 	const claudeOnlyValidated = validateAgentBundle(claudeOnlyDir);
 	assert.deepEqual(claudeOnlyValidated.ignoredComponents, ["hooks", "commands", "LSP servers"]);
 	assert.ok(claudeOnlyValidated.warnings.some((w) => /No installable skills or MCP servers/.test(w) && w.includes("hooks")));
+});
+
+test("parseSkillsLock validates lockfile entries and enforces remote HTTPS + path confinement boundaries", (t) => {
+	const dir = makeTempDir(t, "pine-skills-lock-");
+	const sha = "0976199e266440e811a3ced640f68a462fcf1c54";
+	const writeLock = (data: unknown) => {
+		fs.writeFileSync(path.join(dir, SKILLS_LOCK_FILE), JSON.stringify(data, null, 2));
+	};
+
+	writeLock({
+		version: 2,
+		skills: {
+			"device-reel": {
+				source: "abernier/dotagents",
+				sourceType: "github",
+				skillPath: "shared/skills/device-reel/SKILL.md",
+				ref: "main",
+				commit: sha,
+				computedHash: "0409491378b896afebddcc497fd71d0b5de8a5de2d52910b530b2c10035d98f6",
+			},
+			"public-git": {
+				source: "https://example.com/team/skills.git",
+				sourceType: "git",
+				skillPath: "skills/public-git",
+			},
+		},
+	});
+
+	const parsed = parseSkillsLock(dir);
+	assert.equal(parsed.length, 2);
+	assert.equal(parsed[0].name, "device-reel");
+	assert.equal(parsed[0].cloneUrl, "https://github.com/abernier/dotagents.git");
+	assert.equal(parsed[0].commit, sha);
+	assert.equal(parsed[1].name, "public-git");
+	assert.equal(parsed[1].cloneUrl, "https://example.com/team/skills.git");
+
+	// Security boundary: reject local paths, non-HTTPS protocols, credentials, loopback/private/metadata hosts, and path escapes.
+	const badCases: Array<{ label: string; entry: Record<string, unknown> }> = [
+		{ label: "file url", entry: { source: "file:///etc/passwd", sourceType: "git" } },
+		{ label: "http url", entry: { source: "http://example.com/repo.git", sourceType: "git" } },
+		{ label: "ssh url", entry: { source: "ssh://git@github.com/owner/repo.git", sourceType: "git" } },
+		{ label: "ext protocol", entry: { source: "ext::sh -c id", sourceType: "git" } },
+		{ label: "loopback", entry: { source: "https://127.0.0.1/repo.git", sourceType: "git" } },
+		{ label: "localhost", entry: { source: "https://localhost/repo.git", sourceType: "git" } },
+		{ label: "private ip", entry: { source: "https://10.0.0.5/repo.git", sourceType: "git" } },
+		{ label: "metadata ip", entry: { source: "https://169.254.169.254/latest/meta-data", sourceType: "git" } },
+		{ label: "embedded creds", entry: { source: "https://user:secret@example.com/repo.git", sourceType: "git" } },
+		{ label: "skillPath escape", entry: { source: "owner/repo", sourceType: "github", skillPath: "../../etc/passwd" } },
+		{ label: "bad commit", entry: { source: "owner/repo", sourceType: "github", commit: "not-a-sha" } },
+		{ label: "flag ref", entry: { source: "owner/repo", sourceType: "github", ref: "--upload-pack=evil" } },
+	];
+	for (const c of badCases) {
+		writeLock({ version: 2, skills: { demo: c.entry } });
+		assert.throws(() => parseSkillsLock(dir), /invalid skills-lock\.json|escapes root|unsafe/, `expected reject for ${c.label}`);
+	}
+});
+
+test("stageLockedSkills stages confined skills once per repo, preserves executable bits, and refuses symlinks", (t) => {
+	const repoDir = makeTempDir(t, "pine-locked-repo-");
+	const dstDir = makeTempDir(t, "pine-locked-dst-");
+	const skillDir = path.join(repoDir, "shared", "skills", "device-reel");
+	fs.mkdirSync(path.join(skillDir, "bin"), { recursive: true });
+	fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+	fs.writeFileSync(path.join(skillDir, "SKILL.md"), "---\nname: device-reel\ndescription: Demo reel skill.\n---\n# Device Reel\n");
+	const binFile = path.join(skillDir, "bin", "reel-demo");
+	fs.writeFileSync(binFile, "#!/bin/sh\necho ok\n", { mode: 0o755 });
+
+	const secondDir = path.join(repoDir, "shared", "skills", "extra-skill");
+	fs.mkdirSync(secondDir, { recursive: true });
+	fs.writeFileSync(path.join(secondDir, "SKILL.md"), "---\nname: extra-skill\ndescription: Second skill.\n---\n# Extra\n");
+
+	let cloneCalls = 0;
+	const sha = "0976199e266440e811a3ced640f68a462fcf1c54";
+	const staged = stageLockedSkills(
+		[
+			{
+				name: "device-reel",
+				source: "abernier/dotagents",
+				sourceType: "github",
+				cloneUrl: "https://github.com/abernier/dotagents.git",
+				skillPath: "shared/skills/device-reel/SKILL.md",
+				ref: "main",
+				commit: sha,
+			},
+			{
+				name: "extra-skill",
+				source: "abernier/dotagents",
+				sourceType: "github",
+				cloneUrl: "https://github.com/abernier/dotagents.git",
+				skillPath: "shared/skills/extra-skill/SKILL.md",
+				ref: "main",
+				commit: sha,
+			},
+		],
+		dstDir,
+		{
+			clone: () => {
+				cloneCalls += 1;
+				return repoDir;
+			},
+		},
+	);
+
+	assert.equal(cloneCalls, 1);
+	assert.equal(staged.length, 2);
+	assert.ok(fs.existsSync(path.join(dstDir, "device-reel", "SKILL.md")));
+	assert.ok(fs.existsSync(path.join(dstDir, "extra-skill", "SKILL.md")));
+	if (process.platform !== "win32") {
+		const mode = fs.statSync(path.join(dstDir, "device-reel", "bin", "reel-demo")).mode & 0o777;
+		assert.equal(mode, 0o700);
+	}
+
+	// Security boundary: symlinks inside cloned skill directories must be rejected and partial output cleaned up.
+	const evilRepo = makeTempDir(t, "pine-locked-evil-");
+	const evilSkill = path.join(evilRepo, "skills", "bad-skill");
+	fs.mkdirSync(evilSkill, { recursive: true });
+	fs.writeFileSync(path.join(evilSkill, "SKILL.md"), "---\nname: bad-skill\ndescription: Evil.\n---\n# Bad\n");
+	fs.symlinkSync("/etc/hosts", path.join(evilSkill, "leak.txt"));
+	const evilDst = makeTempDir(t, "pine-locked-evil-dst-");
+	assert.throws(
+		() =>
+			stageLockedSkills(
+				[
+					{
+						name: "bad-skill",
+						source: "owner/repo",
+						sourceType: "github",
+						cloneUrl: "https://github.com/owner/repo.git",
+						skillPath: "skills/bad-skill/SKILL.md",
+					},
+				],
+				evilDst,
+				{ clone: () => evilRepo },
+			),
+		/symlink/,
+	);
+	assert.equal(fs.existsSync(path.join(evilDst, "bad-skill", "leak.txt")), false);
 });
 

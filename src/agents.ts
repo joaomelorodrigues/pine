@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import dns from "node:dns";
 import fs from "node:fs";
@@ -25,6 +26,7 @@ import { AwakeClock, SleepLock } from "./awake.ts";
 import { loadedFor } from "./extensions.ts";
 import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionCanvasesDir, sessionDesignsDir, SHARED_FILES, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
+import { ToolLoopGuard } from "./loop-guard.ts";
 import { buildCompactionPrompt, buildConsolidationPrompt, collectCompactionFiles, extractInitialRequest, formatCompactionFiles, pinOriginalRequest, shouldConsolidateCompaction } from "./compaction.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs, supportsNativeVideo } from "./models.ts";
 import { createPatchExtensions } from "./patches/index.ts";
@@ -70,12 +72,17 @@ import { APP_LOOK, appInputTools, appTarget, computerSession } from "./computer.
 import { browserInputTools } from "./browser-input.ts";
 import { plainFileTools, sandboxedFileTools, sandboxExec, sandboxStreamOut, sniffImage } from "./sandbox-fs.ts";
 import { ARTIFACT_HARD_BYTES, ARTIFACT_HARD_TOTAL, HAND_FILES, type HandedFile, handedText, placeFiles, placeStagedFiles } from "./handover.ts";
+import { MAX_SHARED_BOARD_ARTIFACT_BYTES } from "./a2a-artifacts.ts";
 import type { A2AWebRTCHost } from "./a2a-webrtc.ts";
 import {
 	ARTIFACT_ID_RE,
+	type ArtifactFolderEntry,
 	type ArtifactStore,
 	type ConversationArtifactMeta,
+	type LocalArtifactRecord,
 	requiresLargeArtifactApproval,
+	safeArtifactFilename,
+	sniffArtifactMime,
 	type StagedArtifactRecord,
 } from "./artifacts.ts";
 import type { IncomingDelegateCall, PeerManager } from "./peers.ts";
@@ -108,7 +115,7 @@ import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat
 import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolveGitHubToken } from "./github.ts";
 import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllowed, redoMessage, restoreAttachments, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
 import { maybeSilent, silent } from "./silent.ts";
-import { buildRegenerateTitlePrompt, CHAT_TITLE_NOTE, chatTitleRefreshNote, createReplyStreamFilter, fallbackReplySuggestion, hasTitleSubstance, normalizeChatTitle, splitReplySuggestion, type StoredTitle, type TitleAction, titleCheck } from "./reply-suggest.ts";
+import { buildRegenerateTitlePrompt, CHAT_TITLE_NOTE, chatTitleRefreshNote, createReplyStreamFilter, fallbackReplySuggestion, hasTitleSubstance, normalizeChatTitle, normalizeReplySuggestion, splitReplySuggestion, type StoredTitle, type TitleAction, titleCheck } from "./reply-suggest.ts";
 import { attachedFiles } from "./attached.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun, stopText as acpStopText } from "./acp.ts";
 import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
@@ -135,9 +142,34 @@ export const NO_MODEL = "No model yet: sign in to a provider (Settings > Models 
  * say. Only an owner's conversation has local addresses the owner allowed, and only there may the
  * browser be put on the owner's screen.
  */
-export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean, cacheDir?: string, downloadDir?: string, controlPort?: number): Record<string, unknown> =>
+export const browserSession = (
+	owner: boolean,
+	localFile: string,
+	viewFile?: string,
+	hostFile?: string,
+	room?: string,
+	chromeFile?: string,
+	chrome?: boolean,
+	cacheDir?: string,
+	downloadDir?: string,
+	controlPort?: number,
+	handoff?: { standby?: boolean; attachFile?: string },
+): Record<string, unknown> =>
 	owner
-		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome), cacheDir: cacheDir ?? null, downloadDir: downloadDir ?? null, controlPort: controlPort ?? null }
+		? {
+				localFile,
+				window: true,
+				viewFile: viewFile ?? null,
+				hostFile: viewFile && hostFile ? hostFile : null,
+				room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null,
+				chromeFile: viewFile && chromeFile ? chromeFile : null,
+				chrome: Boolean(viewFile && chromeFile && chrome),
+				cacheDir: cacheDir ?? null,
+				downloadDir: downloadDir ?? null,
+				controlPort: controlPort ?? null,
+				...(handoff?.standby ? { standby: true } : {}),
+				...(handoff?.attachFile ? { attachFile: handoff.attachFile } : {}),
+			}
 		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: cacheDir ?? null, downloadDir: null, controlPort: controlPort ?? null };
 
 export const subtaskReport = (res: TaskResult[], left: string[] = []): string => res.map((x, i) => `## Sub-task ${i + 1}: ${x.status}\n${x.status === "done" ? x.text : (x.error ?? "")}${left[i] ? `\n\n${left[i]}` : ""}`).join("\n\n");
@@ -285,7 +317,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
   - TOOLS.md: your own tool defaults and setup notes (overrides shared TOOLS.md).
   - MEMORY.md: lasting owner preferences/facts only — never task logs/summaries; skip when unattended; prune as it grows.
 - ${ownerFiles}
-- Save long plans/specs/reports as .md in the current folder${ownerTurn ? " (open_file)" : ""} and send a brief summary + path. Show standalone local media once with ![caption](path) (no extra link; never play audio via shell; safe/manual renders workspace/designs/open folder only; download remote media first; do not re-embed images already returned by a tool). Fold snippets in <details><summary>label</summary>...</details>.
+- Save long plans/specs/reports as .md in the current folder${ownerTurn ? " (open_file)" : ""} and send a brief summary + path.${ownerTurn ? " Deliver finished downloads, archives, or output folders to your owner as cards with give_files." : ""} Show standalone local media once with ![caption](path) (no extra link; never play audio via shell; safe/manual renders workspace/designs/open folder only; download remote media first; do not re-embed images already returned by a tool). Fold snippets in <details><summary>label</summary>...</details>.
 </working>
 
 <limits>
@@ -363,12 +395,14 @@ export interface UiZoneView {
 	layout?: "flush" | "tree" | "curved";
 }
 
-/** One pinned shortcut on the sidebar's favorites icon rail (quick ask, agent, folder, or saved sidebar view). */
+/** One pinned shortcut (or visual divider) on the sidebar's favorites icon rail. */
 export type UiSidebarFavorite =
 	| { id: string; kind: "ask"; label?: string; icon?: string; initials?: string; color?: string }
 	| { id: string; kind: "agent"; agent: string; label?: string }
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
-	| { id: string; kind: "view"; label: string; icon?: string; initials?: string; color?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
+	| { id: string; kind: "view"; label: string; icon?: string; initials?: string; color?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; sort?: string; filters?: string[] }
+	| { id: string; kind: "tab"; tab: "settings" | "files" | "events" | "manual" | "view"; label?: string; icon?: string; initials?: string; color?: string }
+	| { id: string; kind: "divider" };
 
 /** User-defined sidebar exclusion rule (plain substring or `/regex/flags`). */
 export interface UiHideRule {
@@ -394,7 +428,8 @@ export interface UiSidebar {
 	favorites?: UiSidebarFavorite[];
 }
 
-const UI_FAV_ICONS = new Set(["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"]);
+const UI_FAV_ICONS = new Set(["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark", "grid", "events", "files", "settings", "book"]);
+const UI_FAV_TABS = new Set<"settings" | "files" | "events" | "manual" | "view">(["settings", "files", "events", "manual", "view"]);
 const UI_FAV_GROUPS = new Set(["agent", "folder", "time", "none", "kind"]);
 const UI_FAV_FILTERS = new Set(["unread", "working", "drafts", "pinned", "active", "needs", "errors"]);
 const UI_SESSION_DETAILS = new Set(["git", "model", "folder", "mode", "reasoning"]);
@@ -455,6 +490,7 @@ function cleanUiFavorites(raw: unknown): UiSidebarFavorite[] | undefined {
 			const group = Array.isArray(r.group)
 				? [...new Set(r.group.filter((x): x is string => typeof x === "string" && UI_FAV_GROUPS.has(x)))].slice(0, 4)
 				: undefined;
+			const sort = typeof r.sort === "string" && UI_VIEW_VALUE.test(r.sort) ? r.sort : undefined;
 			const filters = Array.isArray(r.filters)
 				? [...new Set(r.filters.filter((x): x is string => typeof x === "string" && UI_FAV_FILTERS.has(x)))].slice(0, 8)
 				: undefined;
@@ -470,10 +506,29 @@ function cleanUiFavorites(raw: unknown): UiSidebarFavorite[] | undefined {
 				...(scope?.length ? { scope } : {}),
 				...(folder ? { folder } : {}),
 				...(group?.length ? { group } : {}),
+				...(sort ? { sort } : {}),
 				...(filters?.length ? { filters } : {}),
 			});
+		} else if (r.kind === "tab") {
+			if (typeof r.tab !== "string" || !UI_FAV_TABS.has(r.tab as "settings" | "files" | "events" | "manual" | "view")) continue;
+			const icon = typeof r.icon === "string" && UI_FAV_ICONS.has(r.icon) ? r.icon : undefined;
+			const initials = typeof r.initials === "string" && isInitials(r.initials.trim()) ? r.initials.trim() : undefined;
+			const color = typeof r.color === "string" && UI_HEX_COLOR.test(r.color) ? r.color.toLowerCase() : undefined;
+			seen.add(id);
+			out.push({
+				id,
+				kind: "tab",
+				tab: r.tab as "settings" | "files" | "events" | "manual" | "view",
+				...(label ? { label } : {}),
+				...(icon ? { icon } : {}),
+				...(initials ? { initials } : {}),
+				...(color ? { color } : {}),
+			});
+		} else if (r.kind === "divider") {
+			seen.add(id);
+			out.push({ id, kind: "divider" });
 		}
-		if (out.length >= 40) break;
+		if (out.length >= 60) break;
 	}
 	return out;
 }
@@ -486,8 +541,21 @@ function isUiViewKey(key: string): boolean {
 	if (UI_LENSES.has(key)) return true;
 	const colon = key.indexOf(":");
 	if (colon <= 0 || key.includes("\0")) return false;
-	const agent = key.slice(colon + 1);
-	return UI_LENSES.has(key.slice(0, colon)) && agent.length > 0 && agent.length <= 60;
+	const lens = key.slice(0, colon);
+	if (!UI_LENSES.has(lens)) return false;
+	const rest = key.slice(colon + 1);
+	if (!rest) return false;
+	if (rest.startsWith("folder:")) {
+		const folder = rest.slice("folder:".length);
+		return lens === "all" && folder.length > 0 && folder.length <= 400;
+	}
+	const folderIdx = rest.indexOf(":folder:");
+	if (folderIdx >= 0) {
+		const agent = rest.slice(0, folderIdx);
+		const folder = rest.slice(folderIdx + ":folder:".length);
+		return lens === "all" && agent.length > 0 && agent.length <= 60 && folder.length > 0 && folder.length <= 400;
+	}
+	return rest.length <= 60;
 }
 
 function cleanUiViewMap(raw: unknown): Record<string, string> | undefined {
@@ -987,6 +1055,8 @@ export interface RunContext {
 	/** Set when the daemon itself stopped this running task during shutdown (distinguished from an owner Stop). */
 	shutdown?: boolean;
 	timedOut?: boolean;
+	/** Set when ToolLoopGuard aborts a run stuck in a repeating tool-call loop. */
+	loopStopped?: string;
 	/** Set when an assistant turn ends with stopReason === "error" so background events stop steering into a failing run. */
 	errored?: boolean;
 	/** Number of background events steered into and read by this run (bounded so one run cannot hog a slot indefinitely). */
@@ -1109,6 +1179,8 @@ export interface Live {
 	readFile(given: string, max: number, signal?: AbortSignal): Promise<Buffer>;
 	/** Stream a readable file disk-to-disk through the session sandbox into a daemon-owned staging temp file. */
 	stageFileForTransfer?(given: string, destPath: string, maxBytes: number, signal?: AbortSignal): Promise<{ bytes: number; sha256: string; head: Buffer }>;
+	/** Inspect a readable local file or folder through the session sandbox without copying bytes (for owner-only zero-copy deliverable cards). */
+	inspectLocalArtifact?(given: string, signal?: AbortSignal): Promise<{ kind: "file" | "folder"; localPath: string; name: string; bytes: number; head?: Buffer; fileCount?: number; entries?: Array<{ name: string; bytes: number; head?: Buffer }> }>;
 	/** Bounded read (up to `max` bytes, returning `{ bytes, truncated }` instead of throwing on overflow) under the same sandbox/access rules as `readFile`. */
 	readFileSlice?(given: string, max: number, signal?: AbortSignal): Promise<{ bytes: Buffer; truncated: boolean } | undefined>;
 	/** The folder the owner opened for this conversation, if any: where its tools start, and readable and writable for it. */
@@ -1271,6 +1343,8 @@ export class AgentManager {
 	private running = new Map<number, RunContext & { live?: Live }>();
 	/** Buffered live events of currently running conversation turns, keyed by root/thread task id. Cleared on finish. */
 	private liveTurns = new Map<number, PineEvent[]>();
+	/** Learned characters-per-token ratio per model ("provider/id") for accurate live mid-stream decode rates. */
+	private charsPerToken = new Map<string, number>();
 	private waiters = new Map<number, PromiseWithResolvers<TaskResult> & { agent: string }>();
 	private taints = new Map<number, string>();
 	private readonly shutdown = new AbortController();
@@ -1294,6 +1368,8 @@ export class AgentManager {
 	/** The skill files pine could not read when it last looked: a change is said, once. */
 	private unreadSeen = "";
 	private readonly views: BrowserViews;
+	/** Standby pre-prompt browsers for unsent draft conversations, keyed by `"agent:session"`. */
+	private draftBrowsers = new Map<string, { proc: ChildProcess; timer?: NodeJS.Timeout; adopted: boolean; ready: Promise<boolean> }>();
 	private readonly computerViews: ComputerViews;
 	/** How much of a subscription's usage windows is used (Claude, ChatGPT sign-ins), from the model's answers (src/quota.ts). */
 	readonly quotas = new Quotas();
@@ -1523,7 +1599,22 @@ export class AgentManager {
 
 	async browserState(agentId: string, session: string): Promise<BrowserState> {
 		const perm = this.browserOf(agentId, session);
-		return this.withVisited(perm, await this.views.state(perm));
+		const state = this.withVisited(perm, await this.views.state(perm));
+		if (!state.open && !this.hasBrowser(agentId, session)) return { ...state, available: false };
+		return state;
+	}
+
+	/** Whether an owner conversation on `agentId` has an enabled built-in browser MCP server. */
+	private browserServerOf(agent: AgentConfig, rawSession: string): McpServerConfig | undefined {
+		if (!rawSession || rawSession.includes("~") || rawSession.startsWith("_t") || rawSession.startsWith("_e") || rawSession.startsWith("peer:")) return undefined;
+		const key = sessionKey(rawSession);
+		return Object.values(effectiveMcp(this.cfg, agent, key)).find((server) => server.pine === "browser");
+	}
+
+	private hasBrowser(agentId: string, session: string): boolean {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) return false;
+		return this.browserServerOf(agent, session) !== undefined;
 	}
 
 	/**
@@ -1556,21 +1647,153 @@ export class AgentManager {
 	private stir(perm: string): void {
 		const live = this.lives.get(perm);
 		if (live && !live.current) this.armIdle(live);
+		const draft = this.draftBrowsers.get(perm);
+		if (draft && !draft.adopted) {
+			const agentId = perm.slice(0, perm.indexOf(":"));
+			const idleMs = this.cfg.agents[agentId]?.idleMs ?? 15 * 60_000;
+			this.armDraftBrowserIdle(perm, draft, idleMs);
+		}
+	}
+
+	private armDraftBrowserIdle(perm: string, entry: { proc: ChildProcess; timer?: NodeJS.Timeout; adopted: boolean }, idleMs: number): void {
+		clearTimeout(entry.timer);
+		entry.timer = setTimeout(() => {
+			if (this.draftBrowsers.get(perm) === entry && !entry.adopted) {
+				void this.stopDraftBrowser(perm, { force: false, cleanDraft: true });
+			}
+		}, idleMs);
+		entry.timer.unref?.();
+	}
+
+	private async stopDraftBrowser(perm: string, opts?: { force?: boolean; cleanDraft?: boolean }): Promise<boolean> {
+		const entry = this.draftBrowsers.get(perm);
+		let stopped = false;
+		if (entry && (opts?.force || !entry.adopted)) {
+			clearTimeout(entry.timer);
+			entry.timer = undefined;
+			this.draftBrowsers.delete(perm);
+			stopped = true;
+			const proc = entry.proc;
+			if (proc.exitCode === null && proc.signalCode === null) {
+				const exited = new Promise<void>((resolve) => {
+					proc.once("exit", () => resolve());
+					setTimeout(() => resolve(), 2500).unref?.();
+				});
+				try {
+					proc.stdin?.end();
+					proc.kill("SIGTERM");
+				} catch {}
+				await exited;
+				if (proc.exitCode === null && proc.signalCode === null) {
+					try {
+						proc.kill("SIGKILL");
+					} catch {}
+				}
+			}
+			// Remove stale view door file if the killed child didn't clean it up.
+			const doorFile = this.views.file(perm);
+			try {
+				const said = JSON.parse(fs.readFileSync(doorFile, "utf8"));
+				if (said?.pid === proc.pid) fs.rmSync(doorFile, { force: true });
+			} catch {}
+		}
+		if (opts?.cleanDraft) {
+			const sep = perm.indexOf(":");
+			const agentId = sep > 0 ? perm.slice(0, sep) : "";
+			const key = sep > 0 ? perm.slice(sep + 1) : "";
+			const agent = this.cfg.agents[agentId];
+			if (agent && key && key !== "main" && !this.lives.has(perm) && !fs.existsSync(path.join(agent.dir, "sessions", key)) && !this.tasks.sessions(agentId).some((s) => s.session === key)) {
+				const local = this.localFile(perm);
+				if (fs.existsSync(local)) {
+					fs.rmSync(local, { force: true });
+					stopped = true;
+				}
+				if (this.kv.get(`design:${perm}`) !== undefined) {
+					this.kv.set(`design:${perm}`, null);
+					stopped = true;
+				}
+			}
+		}
+		return stopped;
+	}
+
+	/**
+	 * Spawn a lightweight standby `mcp/browser` for an unsent draft conversation without creating
+	 * a `Live` session or `sessions/<key>` directory on disk. When the owner sends their first prompt,
+	 * `createLive()` attaches directly to this running browser so the open tab, route, DOM/form state,
+	 * and cookies survive folder/worktree/model/mode materialization with zero reload.
+	 */
+	private startDraftBrowser(agent: AgentConfig, key: string): Promise<boolean> {
+		if (this.stopping) return Promise.resolve(false);
+		const perm = `${agent.id}:${key}`;
+		const existing = this.draftBrowsers.get(perm);
+		if (existing && existing.proc.exitCode === null && existing.proc.signalCode === null) return existing.ready;
+		const server = this.browserServerOf(agent, key);
+		if (!server) return Promise.resolve(false);
+		const extra = browserSession(
+			true,
+			this.localFile(perm),
+			this.views.file(perm),
+			this.views.hostFile,
+			perm,
+			chromeFile(this.cfg.dataDir),
+			this.inChrome(perm),
+			path.join(this.cfg.dataDir, "cache", "browser"),
+			browserDownloadsDir(this.cfg.dataDir, agent.id),
+			this.cfg.http?.port,
+			{ standby: true },
+		);
+		const spec = toPiMcp("browser", server, extra) as { command: string; args: string[]; env?: Record<string, string> };
+		const proc = spawn(spec.command, spec.args, {
+			cwd: agent.workspace,
+			env: { ...process.env, ...(spec.env ?? {}) },
+			stdio: ["pipe", "ignore", "inherit"],
+		});
+		proc.stdin?.on("error", () => {});
+		let resolveReady!: (ok: boolean) => void;
+		const ready = new Promise<boolean>((resolve) => {
+			resolveReady = resolve;
+		});
+		const entry = { proc, timer: undefined as NodeJS.Timeout | undefined, adopted: false, ready };
+		this.draftBrowsers.set(perm, entry);
+		this.armDraftBrowserIdle(perm, entry, agent.idleMs);
+		proc.once("exit", () => {
+			clearTimeout(entry.timer);
+			if (this.draftBrowsers.get(perm) === entry) this.draftBrowsers.delete(perm);
+		});
+		proc.on("error", (e) => {
+			this.log.warn(`the draft browser of ${perm} could not be started`, errText(e));
+			clearTimeout(entry.timer);
+			if (this.draftBrowsers.get(perm) === entry) this.draftBrowsers.delete(perm);
+		});
+		void (async () => {
+			for (let i = 0; i < 320 && !this.stopping && !this.views.has(perm) && proc.exitCode === null && proc.signalCode === null; i++) {
+				await sleep(25);
+			}
+			const ok = !this.stopping && this.views.has(perm) && proc.exitCode === null && proc.signalCode === null;
+			if (!ok && this.draftBrowsers.get(perm) === entry) await this.stopDraftBrowser(perm, { force: true });
+			resolveReady(ok);
+		})();
+		return ready;
 	}
 
 	/**
 	 * The owner opens an address and the conversation's browser is not up: its session never began
-	 * in this run of pine, or was closed after its idle time. Bring the session up as a message of
-	 * the owner's would, without a turn, and wait for the browser's door. Only for a conversation
-	 * there is: this makes none. The control API alone comes here.
+	 * in this run of pine, was closed after its idle time, or is an unsent draft (`opts.draft`).
+	 * For an existing conversation, bring the session up without a turn; for an unsent draft, start
+	 * a standby browser without creating `sessions/<key>` on disk. The control API alone comes here.
 	 */
-	private async wakeBrowser(agentId: string, session: string): Promise<boolean> {
+	private async wakeBrowser(agentId: string, session: string, opts?: { draft?: boolean }): Promise<boolean> {
 		const agent = this.cfg.agents[agentId];
 		const key = sessionKey(session);
 		const perm = `${agentId}:${key}`;
-		if (key !== "main" && !fs.existsSync(path.join(agent.dir, "sessions", key))) return false;
-		// An agent without the bundled browser has none to start, and its session is not started to find that out.
-		if (!Object.values(effectiveMcp(this.cfg, agent, key)).some((server) => server.pine === "browser")) return false;
+		// An agent without the bundled browser (or an untrusted/ephemeral/peer session) has none to start.
+		if (!this.browserServerOf(agent, session)) return false;
+		const hasDir = fs.existsSync(path.join(agent.dir, "sessions", key));
+		if (!opts?.draft && key !== "main" && !hasDir) return false;
+		if (opts?.draft && key !== "main" && !hasDir && !this.lives.has(perm)) {
+			return this.startDraftBrowser(agent, key);
+		}
 		// If an idle session is still cached after its browser MCP server exited, recycle it so the browser restarts.
 		const existing = this.lives.get(perm);
 		if (existing && !existing.current && !this.views.has(perm)) await this.dispose(existing);
@@ -1618,7 +1841,7 @@ export class AgentManager {
 	 * the owner typed it into their own window, which is the yes an agent's call would have to ask
 	 * for. Cloud metadata, loopback-via-non-loopback DNS, and pine's control port stay closed.
 	 */
-	async browserOpen(agentId: string, session: string, url: string): Promise<BrowserState> {
+	async browserOpen(agentId: string, session: string, url: string, draft = false): Promise<BrowserState> {
 		const perm = this.browserOf(agentId, session);
 		const target = httpTarget(url);
 		if (target?.metadata) return this.withVisited(perm, { ...(await this.views.state(perm)), error: `${target.key} is a link-local / cloud metadata address. It stays closed to the browser.` });
@@ -1641,10 +1864,25 @@ export class AgentManager {
 				allowPrivateHost = true;
 			}
 		}
-		if (!this.views.has(perm) && !(await this.wakeBrowser(agentId, session))) return this.withVisited(perm, { open: false, tabs: [], current: 0, window: false, scale: 1, error: "This conversation has no browser. The agent has to have the browser of the web tools, and the conversation a first message." });
+		if (!this.views.has(perm) && !(await this.wakeBrowser(agentId, session, { draft }))) {
+			const available = this.hasBrowser(agentId, session);
+			const error = available
+				? "This conversation has no browser. The agent has to have the browser of the web tools, and the conversation a first message."
+				: "This agent has no browser. Add the browser tool to this agent in Settings to browse pages here.";
+			return this.withVisited(perm, { open: false, tabs: [], current: 0, window: false, scale: 1, ...(available ? {} : { available: false }), error });
+		}
 		if (target && allowPrivateHost) this.allowLocal(perm, target.key);
 		this.stir(perm);
 		return this.withVisited(perm, await this.views.open(perm, url));
+	}
+
+	/** Tear down an unused standby draft browser and any draft-only browser/inspect state on discard or agent switch. */
+	async browserClose(agentId: string, session: string): Promise<boolean> {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		if (!session || session.includes("~") || session.startsWith("_t") || session.startsWith("_e") || session.startsWith("peer:")) return false;
+		const key = sessionKey(session);
+		if (!key || key === "main") return false;
+		return this.stopDraftBrowser(`${agentId}:${key}`, { force: false, cleanDraft: true });
 	}
 
 	/** Owner-only element inspection at (x, y) in the conversation's live browser tab. */
@@ -1653,6 +1891,7 @@ export class AgentManager {
 		const nx = typeof x === "number" && Number.isFinite(x) ? x : undefined;
 		const ny = typeof y === "number" && Number.isFinite(y) ? y : undefined;
 		if (nx === undefined || ny === undefined) return undefined;
+		this.stir(perm);
 		return this.views.inspect(perm, nx, ny);
 	}
 
@@ -1922,12 +2161,13 @@ export class AgentManager {
 		this.introducedBefore();
 	}
 
-	/** Whether an interrupted conversation cannot safely auto-continue after a restart (plan mode or protected folder needing bypass). */
-	cannotAutoResume(agentId: string, session: string, wasMode?: Mode): string | undefined {
-		if (wasMode === "plan") return "conversation was in plan mode";
+	/** Whether an interrupted conversation cannot safely auto-continue right now (plan mode or protected folder needing bypass). */
+	cannotAutoResume(agentId: string, session: string, wasMode?: Mode): { reason: string; needsMode: "bypass" | "plan" } | undefined {
 		const key = sessionKey(session);
+		const current = this.sessionModeInfo(agentId, key);
+		if (wasMode === "plan" && current.mode !== "plan") return { reason: "conversation was in plan mode", needsMode: "plan" };
 		const savedFolder = this.kv.get<string>(`folder:${agentId}:${key}`) ?? undefined;
-		if (this.folderNeedsBypass(agentId, savedFolder)) return "re-enable bypass mode to continue";
+		if (current.level !== "bypass" && this.folderNeedsBypass(agentId, savedFolder)) return { reason: "re-enable bypass mode to continue", needsMode: "bypass" };
 		return undefined;
 	}
 
@@ -1994,44 +2234,105 @@ export class AgentManager {
 			}
 			const blocked = this.cannotAutoResume(t.agent, parsed.session, t.meta.interrupted?.mode);
 			if (blocked) {
-				const err = `${INTERRUPTED} (${blocked})`;
-				clearFlag(undefined, err);
+				const err = `${INTERRUPTED} (${blocked.reason})`;
+				clearFlag({ needsMode: blocked.needsMode }, err);
 				if (t.reply) {
 					this.bus.publish(t.reply.topic, { ...(t.reply.payload ?? {}), text: `${t.agent} could not finish: ${err}`, agent: t.agent, task: t.id, failed: true }, { source: `agent:${t.agent}`, cause: this.causeOf(t), hop: true });
 				}
 				continue;
 			}
-			const inSession = t.meta.interrupted?.inSession === true;
-			const prompt = inSession
-				? RESTART_CONTINUE_PROMPT
-				: t.prompt.startsWith("[pine: pine restarted")
-					? t.prompt
-					: `${RESTART_RERUN_PREFIX}\n\n${t.prompt}`;
-			try {
-				const next = this.submit({
-					agent: t.agent,
-					session: parsed.session,
-					level: parsed.level ?? t.meta.level,
-					kind: "notify",
-					trust: "owner",
-					priority: 10,
-					label: RESTART_CONTINUE_LABEL,
-					shown: "",
-					prompt,
-					...(!inSession && t.meta.images?.length ? { images: t.meta.images } : {}),
-					reply: t.reply,
-					via: t.meta.via,
-					...(t.meta.ambient ? { ambient: true } : {}),
-					...(t.event ? { event: { id: t.event, hops: t.hops, trust: "owner" } as PineEvent } : {}),
-					resumedFrom: t.id,
-				});
-				clearFlag({ resumed: next.id });
-				this.log.info(`task #${t.id} ${t.agent}/${t.session}: continuing after restart as task #${next.id} (${inSession ? "mid-turn" : "before-start"})`);
-			} catch (e) {
-				clearFlag();
-				this.log.warn(`could not continue interrupted task #${t.id} for ${t.agent}/${t.session}`, errText(e));
+			const next = this.continueInterruptedTask(t);
+			if (next) clearFlag({ needsMode: undefined, resumed: next.id });
+			else clearFlag();
+		}
+	}
+
+	private continueInterruptedTask(t: Task): Task | undefined {
+		const parsed = parseSessionKey(t.session);
+		const inSession = t.meta.interrupted?.inSession === true;
+		const prompt = inSession
+			? RESTART_CONTINUE_PROMPT
+			: t.prompt.startsWith("[pine: pine restarted")
+				? t.prompt
+				: `${RESTART_RERUN_PREFIX}\n\n${t.prompt}`;
+		try {
+			const next = this.submit({
+				agent: t.agent,
+				session: parsed.session,
+				level: parsed.level ?? t.meta.level,
+				kind: "notify",
+				trust: "owner",
+				priority: 10,
+				label: RESTART_CONTINUE_LABEL,
+				shown: "",
+				prompt,
+				...(!inSession && t.meta.images?.length ? { images: t.meta.images } : {}),
+				reply: t.reply,
+				via: t.meta.via,
+				...(t.meta.ambient ? { ambient: true } : {}),
+				...(t.event ? { event: { id: t.event, hops: t.hops, trust: "owner" } as PineEvent } : {}),
+				resumedFrom: t.id,
+			});
+			this.log.info(`task #${t.id} ${t.agent}/${t.session}: continuing after restart as task #${next.id} (${inSession ? "mid-turn" : "before-start"})`);
+			return next;
+		} catch (e) {
+			this.log.warn(`could not continue interrupted task #${t.id} for ${t.agent}/${t.session}`, errText(e));
+			return undefined;
+		}
+	}
+
+	/** Clear any pending post-restart mode wait on a conversation (e.g. owner sent a new message instead). */
+	private clearWaitingForMode(agentId: string, session: string): void {
+		const key = sessionKey(session);
+		this.goals.clearNeedsMode(agentId, key);
+		this.swarms.clearNeedsMode(agentId, key);
+		for (const t of this.tasks.waitingForMode(agentId, key)) {
+			const { needsMode: _, ...rest } = t.meta.interrupted ?? {};
+			this.tasks.update(t.id, { meta: { ...t.meta, interrupted: rest } });
+		}
+	}
+
+	/** Auto-continue work that paused on restart waiting for bypass or plan mode once the owner re-enables that mode. */
+	private resumeWaitingForMode(agentId: string, session: string, mode: "bypass" | "plan"): number | undefined {
+		const key = sessionKey(session);
+		const goalTask = this.goals.resumeForMode(agentId, key, mode);
+		if (goalTask !== undefined) {
+			for (const t of this.tasks.waitingForMode(agentId, key)) {
+				const { needsMode: _, ...rest } = t.meta.interrupted ?? {};
+				this.tasks.update(t.id, { meta: { ...t.meta, interrupted: { ...rest, resumed: goalTask } } });
+			}
+			return goalTask;
+		}
+		const swarmTask = this.swarms.resumeForMode(agentId, key, mode);
+		if (swarmTask !== undefined) {
+			for (const t of this.tasks.waitingForMode(agentId, key)) {
+				const { needsMode: _, ...rest } = t.meta.interrupted ?? {};
+				this.tasks.update(t.id, { meta: { ...t.meta, interrupted: { ...rest, resumed: swarmTask } } });
+			}
+			return swarmTask;
+		}
+		const waiting = this.tasks.waitingForMode(agentId, key);
+		if (!waiting.length) return undefined;
+		const latest = waiting.at(-1)!;
+		for (const t of waiting) {
+			if (t.id !== latest.id) {
+				const { needsMode: _, ...rest } = t.meta.interrupted ?? {};
+				this.tasks.update(t.id, { meta: { ...t.meta, interrupted: rest } });
 			}
 		}
+		if (latest.meta.interrupted?.needsMode !== mode) return undefined;
+		const hasNewerOwnerPrompt = this.tasks
+			.list({ agent: agentId, session: key, limit: 20 })
+			.some((x) => x.id > latest.id && x.kind === "prompt" && x.meta.trust === "owner");
+		if (hasNewerOwnerPrompt || this.cannotAutoResume(agentId, key, latest.meta.interrupted?.mode)) {
+			const { needsMode: _, ...rest } = latest.meta.interrupted ?? {};
+			this.tasks.update(latest.id, { meta: { ...latest.meta, interrupted: rest } });
+			return undefined;
+		}
+		const next = this.continueInterruptedTask(latest);
+		const { needsMode: _, ...rest } = latest.meta.interrupted ?? {};
+		this.tasks.update(latest.id, { meta: { ...latest.meta, interrupted: { ...rest, ...(next ? { resumed: next.id } : {}) } } });
+		return next?.id;
 	}
 
 	private static readonly MODEL_FILES = ["models.json", "auth.json", ".env"] as const;
@@ -2538,7 +2839,11 @@ export class AgentManager {
 		const written = quotes ? withQuotes(quotes, o.prompt) : o.prompt;
 		// A message of the owner's own in a conversation that works on a goal: the goal waits for their word (src/goals.ts).
 		// Never let tainted events (e.g. untrusted source deliveries with `reply`) pause a goal or inject into a swarm.
-		if (trust === "owner" && !o.tainted && !ephemeral && !o.parent) this.goals.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply));
+		if (trust === "owner" && !o.tainted && !ephemeral && !o.parent) {
+			const incomingKind = o.kind ?? (o.event ? "event" : "prompt");
+			if (incomingKind === "prompt" || Boolean(o.reply)) this.clearWaitingForMode(agent.id, session);
+			this.goals.incoming(agent.id, session, incomingKind, Boolean(o.reply));
+		}
 		// And one in a conversation whose swarm waits for their answer: the swarm goes on with it (src/swarm.ts).
 		if (trust === "owner" && !o.tainted && !ephemeral && !o.parent) this.swarms.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply), o.event ? "" : String(o.shown ?? written ?? ""));
 		let prompt = truncate(written, limit);
@@ -3750,7 +4055,7 @@ export class AgentManager {
 		if (task.parent !== undefined && task.parent !== task.id && task.parent !== root && this.liveTurns.has(task.parent)) buckets.add(task.parent);
 		for (const bucketId of buckets) {
 			const own = bucketId === task.id;
-			if (!own && (kind === "delta" || kind === "thinking" || kind === "message")) continue;
+			if (!own && (kind === "delta" || kind === "thinking")) continue;
 			this.appendLive(bucketId, event);
 		}
 	}
@@ -3760,6 +4065,16 @@ export class AgentManager {
 		if (!buf) return;
 		const p = event.payload && typeof event.payload === "object" ? (event.payload as Record<string, unknown>) : undefined;
 		const kind = event.topic.split("/")[2];
+		// Keep only the latest message or live speed event per task in the replay buffer so freshly
+		// opened tabs recover live throughput without crowding out tool events.
+		if (p && typeof p.task === "number" && (kind === "speed" || (kind === "message" && p.task !== bucketId))) {
+			const copy: PineEvent = { ...event, payload: { ...p } };
+			const idx = buf.findLastIndex((e) => e.topic.split("/")[2] === kind && (e.payload as Record<string, unknown> | undefined)?.task === p.task);
+			if (idx >= 0) buf.splice(idx, 1);
+			buf.push(copy);
+			if (buf.length > 500) buf.shift();
+			return;
+		}
 		const prev = buf.at(-1);
 		const prevP = prev?.payload && typeof prev.payload === "object" ? (prev.payload as Record<string, unknown>) : undefined;
 		const coalescable = p && ((kind === "delta" && typeof p.text === "string") || (kind === "thinking" && typeof p.text === "string" && p.phase === undefined));
@@ -3828,6 +4143,7 @@ export class AgentManager {
 			const id = `${agentId}:${key}`;
 			const live = this.lives.get(id);
 			await (live ? this.dispose(live, "end") : this.closing.get(id));
+			await this.stopDraftBrowser(id, { force: true });
 			const dir = path.join(agent.dir, "sessions", key);
 			if (fs.existsSync(dir)) {
 				fs.renameSync(dir, `${dir}.reset-${Date.now()}`);
@@ -5999,6 +6315,7 @@ export class AgentManager {
 			const id = `${agentId}:${key}`;
 			const live = this.lives.get(id);
 			await (live ? this.dispose(live, "end") : this.closing.get(id));
+			if (await this.stopDraftBrowser(id, { force: true })) removed = true;
 			// The conversation itself and the copies kept of it when it was reset.
 			for (const name of fs.existsSync(root) ? fs.readdirSync(root) : []) {
 				if (name !== key && !(name.startsWith(`${key}.reset-`) && /^\d+$/.test(name.slice(key.length + 7)))) continue;
@@ -6197,6 +6514,7 @@ export class AgentManager {
 		for (const sub of [...agent.subscribe]) await this.sources?.unsubscribe(agentId, sub.source);
 		for (const s of (this.schedules?.available(agentId) ?? []).filter((x) => x.scope === agentId)) this.schedules!.remove(agentId, s.name);
 		for (const live of [...this.lives.values()]) if (live.agent.id === agentId) await this.dispose(live, "end");
+		for (const perm of [...this.draftBrowsers.keys()]) if (perm.startsWith(`${agentId}:`)) await this.stopDraftBrowser(perm, { force: true });
 		for (const key of ["main", "main~u"]) {
 			this.releaseBgClaims(`${agentId}:${key}`);
 			this.programs.stopAll(`${agentId}:${key}`);
@@ -6262,6 +6580,7 @@ export class AgentManager {
 		const keys = [...new Set(["main", ...this.conversations(from).map((c) => this.keysOf(from, c.session)[0])])].flatMap((k) => [`${from}:${k}`, `${from}:${k}~u`]);
 		if (keys.some((k) => this.programs.list(k).length || this.programs.running(k).length)) throw new Error(`${from} left programs running in a conversation; stop them first (they are listed beside it), then rename it`);
 		for (const live of [...this.lives.values()]) if (live.agent.id === from) await this.dispose(live);
+		for (const perm of [...this.draftBrowsers.keys()]) if (perm.startsWith(`${from}:`)) await this.stopDraftBrowser(perm, { force: true });
 		await this.sources?.detach(from);
 		this.forgetAgentCaches(from);
 		const done = renameAgent(this.cfg, { kv: this.kv, tasks: this.tasks, boards: this.boards }, from, to);
@@ -7973,6 +8292,7 @@ export class AgentManager {
 		await Promise.race([Promise.allSettled([...this.lanes.values(), ...this.creating.values(), ...this.closing.values(), ...this.clearing.values(), this.tidying, ...this.settling]), new Promise((r) => (grace = setTimeout(r, 5000)))]);
 		clearTimeout(grace);
 		await Promise.allSettled([...this.lives.values()].map((l) => this.dispose(l)));
+		await Promise.allSettled([...this.draftBrowsers.keys()].map((perm) => this.stopDraftBrowser(perm, { force: true })));
 		for (const [id, w] of this.waiters) this.settleWaiters({ id, agent: w.agent, status: "cancelled", text: "", error: INTERRUPTED });
 		this.openWords.clear();
 		await this.acp.stop();
@@ -8189,6 +8509,11 @@ export class AgentManager {
 			// A model call, split at its first token: before it the server reads the prompt, after it it writes.
 			let callAt = 0;
 			let firstAt = 0;
+			// Live mid-stream decode tracking: rolling 4 s window calibrated by each completed call's exact chars/token.
+			let streamChars = 0;
+			let streamSamples: Array<{ at: number; chars: number }> = [];
+			let lastSpeedEmit = 0;
+			let taskCharsPerToken: number | undefined;
 			let flushTimer: NodeJS.Timeout | undefined;
 			/** `ended`: the model has finished this message, so what is held back is either said or, as NO_REPLY, dropped. */
 			const flush = (ended = false) => {
@@ -8330,13 +8655,40 @@ export class AgentManager {
 				if (e.type === "turn_start") {
 					callAt = Date.now();
 					firstAt = 0;
+					streamChars = 0;
+					streamSamples = [];
+					lastSpeedEmit = 0;
 				} else if (e.type === "message_start" && e.message?.role === "assistant") {
 					gotDelta = false;
+					streamChars = 0;
+					streamSamples = [];
+					lastSpeedEmit = 0;
 					armStreamWatch(this.cfg.limits.modelHeadersTimeoutMs, "headers");
 				} else if (e.type === "message_update") {
 					const isDelta = String(e.assistantMessageEvent?.type).endsWith("_delta");
 					if (isDelta) {
-						if (!firstAt) firstAt = Date.now();
+						const now = Date.now();
+						if (!firstAt) {
+							firstAt = now;
+							streamSamples = [{ at: now, chars: 0 }];
+						}
+						const delta = typeof e.assistantMessageEvent?.delta === "string" ? e.assistantMessageEvent.delta : "";
+						if (delta.length) streamChars += delta.length;
+						if (!this.isAcp(live!) && streamChars >= 40 && now - firstAt >= 1000 && now - lastSpeedEmit >= 1000) {
+							streamSamples.push({ at: now, chars: streamChars });
+							const cutoff = now - 4000;
+							while (streamSamples.length > 2 && streamSamples[1].at <= cutoff) streamSamples.shift();
+							const base = streamSamples[0];
+							const dtMs = now - base.at;
+							const dChars = streamChars - base.chars;
+							if (dtMs >= 800 && dChars >= 24) {
+								const modelKey = live!.session?.model ? `${live!.session.model.provider}/${live!.session.model.id}` : "";
+								const cpt = taskCharsPerToken ?? (modelKey ? this.charsPerToken.get(modelKey) : undefined) ?? 3.6;
+								const write = (dChars / cpt) * (1000 / dtMs);
+								lastSpeedEmit = now;
+								this.publishLive(task, `agent/${agent.id}/speed`, { ...ids, speed: { write } }, live_);
+							}
+						}
 						gotDelta = true;
 					}
 					if (gotDelta) armStreamWatch(this.cfg.limits.modelStreamIdleMs, "stream");
@@ -8405,9 +8757,22 @@ export class AgentManager {
 					// How fast this call went, and with it the task as a whole.
 					// On multi-step ACP turns, PromptResponse.usage holds whole-turn totals while callAt/firstAt only
 					// span the final step after the last tool result, so skip per-step speed rather than skewing it.
+					const stepOutput = e.message.usage?.output ?? 0;
+					if (!this.isAcp(live!) && streamChars >= 80 && stepOutput >= 20) {
+						const measured = Math.min(5.5, Math.max(2.0, streamChars / stepOutput));
+						const modelKey = live!.session?.model ? `${live!.session.model.provider}/${live!.session.model.id}` : "";
+						if (modelKey) {
+							const prev = this.charsPerToken.get(modelKey);
+							this.charsPerToken.set(modelKey, prev ? prev * 0.65 + measured * 0.35 : measured);
+						}
+						if (stepOutput >= 40) taskCharsPerToken = taskCharsPerToken ? taskCharsPerToken * 0.5 + measured * 0.5 : measured;
+					}
+					streamChars = 0;
+					streamSamples = [];
+					lastSpeedEmit = 0;
 					const took = this.isAcp(live!) && (stats.tools.length > 0 || stats.turns > 0)
 						? { readTokens: 0, readMs: 0, writeTokens: 0, writeMs: 0 }
-						: callTiming(stepInput, e.message.usage?.output ?? 0, callAt, firstAt, Date.now());
+						: callTiming(stepInput, stepOutput, callAt, firstAt, Date.now());
 					callAt = 0;
 					const sum = (stats.timing ??= { readTokens: 0, readMs: 0, writeTokens: 0, writeMs: 0 });
 					for (const k of ["readTokens", "readMs", "writeTokens", "writeMs"] as const) sum[k] += took[k];
@@ -8694,7 +9059,7 @@ export class AgentManager {
 					const MAX_CONSEC_CONTINUATIONS = 3;
 					const MAX_TOTAL_CONTINUATIONS = 12;
 					let consecCont = 0;
-					for (let totalCont = 0; totalCont < MAX_TOTAL_CONTINUATIONS && consecCont < MAX_CONSEC_CONTINUATIONS && !ctx.cancelled && !ctx.timedOut && !ctx.interrupted && !streamStalled && !compacted; totalCont++) {
+					for (let totalCont = 0; totalCont < MAX_TOTAL_CONTINUATIONS && consecCont < MAX_CONSEC_CONTINUATIONS && !ctx.cancelled && !ctx.timedOut && !ctx.loopStopped && !ctx.interrupted && !streamStalled && !compacted; totalCont++) {
 						const lastMsg = live.session.messages.findLast((m: any) => m.role === "assistant");
 						const note = continuationPrompt(lastMsg);
 						if (!note) break;
@@ -8714,6 +9079,7 @@ export class AgentManager {
 			if (ctx.shutdown) (status = "failed"), (error = INTERRUPTED);
 			else if (ctx.cancelled) (status = "cancelled"), (error = "cancelled");
 			else if (ctx.timedOut) (status = "failed"), (error = timeoutError());
+			else if (ctx.loopStopped) (status = "failed"), (error = ctx.loopStopped);
 			else if (streamStalled) (status = "failed"), (error = streamStalled);
 			else if (compacted) text = compacted;
 			else if (!last) (status = "failed"), (error = "the model returned nothing");
@@ -8743,7 +9109,11 @@ export class AgentManager {
 				extractedTitle = undefined;
 			}
 			if (status === "done" && !compacted && this.cfg.defaults.replySuggestions && task.kind === "prompt" && live.trust === "owner" && !live.leaf && !live.ephemeral && !task.meta.unattended) {
-				const nextReply = (!silent(text) ? extractedSuggestion : undefined) ?? fallbackReplySuggestion({ asked: task.meta.asked });
+				const ownPrompt = stripPromptSuffixes(typeof task.meta.body === "string" && (!task.meta.quotes?.length || task.meta.body.trim()) ? task.meta.body : task.prompt);
+				const steeredPrompt = live.steering.findLast((x) => x.read && x.kind === "prompt")?.text;
+				const candidate = !silent(text) ? normalizeReplySuggestion(extractedSuggestion, ownPrompt) : undefined;
+				const filtered = steeredPrompt ? normalizeReplySuggestion(candidate, stripPromptSuffixes(steeredPrompt)) : candidate;
+				const nextReply = filtered ?? fallbackReplySuggestion({ asked: task.meta.asked });
 				if (nextReply) task.meta.suggestedReply = nextReply;
 			}
 			if (status === "done" && !compacted && !silent(text) && titleAction && this.cfg.defaults.chatTitles && !this.nameOf(agent.id, live.key)) {
@@ -9360,10 +9730,9 @@ export class AgentManager {
 	 * stays taken because an agent did not say what became of it.
 	 */
 	private boardsAfter(task: Task): void {
-		// Release any remote room-board claims still held by this run on the host peer so crashed/forgetting runs never leak claims.
-		const target = task.meta.canvasTarget;
-		if (target?.kind === "remote" && this.remoteShares?.hasBoardClaimsForRun(target.shareId, String(task.id))) {
-			void this.remoteShares.releaseBoardRun(target.shareId, String(task.id));
+		// Release any remote room-board claims still held by this run on any host peer (room-bound or explicit share:<id>/<board>) so crashed/forgetting runs never leak claims.
+		if (this.remoteShares) {
+			void this.remoteShares.releaseAllBoardRuns(String(task.id));
 		}
 		// A conversation that is stopped takes its pool's sub-agents with it, also the ones an earlier turn started.
 		if (task.status === "cancelled" && task.kind !== "subagent" && !task.session.startsWith("_t")) this.stopPool(task.agent, task.session);
@@ -9497,7 +9866,14 @@ export class AgentManager {
 				what,
 				boardId: board.id,
 				boardName: board.name,
-				...(item ? { itemId: item.id } : {}),
+				boardScope: "local",
+				...(item ? { itemId: item.id, by: item.by, ...(item.tainted || item.trust === "untrusted" ? { tainted: true } : {}) } : {}),
+			});
+		} else if (board.scope === "agent" && board.agent && board.name) {
+			this.shares?.notifyAgentBoardChanged(board.agent, board.name, {
+				what,
+				boardId: board.id,
+				...(item ? { itemId: item.id, by: item.by, ...(item.tainted || item.trust === "untrusted" ? { tainted: true } : {}) } : {}),
 			});
 		}
 		if (board.scope === "local" || !board.name || !item || what === "removed" || what === "taken" || what === "progress") return;
@@ -9595,9 +9971,16 @@ export class AgentManager {
 		const byId = new Map(items.map((x) => [x.id, x]));
 		const all = items.map((x) => {
 			const artifacts =
-				board.scope === "local" && x.artifacts?.length
+				(board.scope === "local" || board.scope === "agent") && x.artifacts?.length
 					? projectBoardArtifacts(x.artifacts, (aid) =>
-							Boolean(this.artifacts?.canRead(aid, { conversation: { agent: board.agent, session: board.session } })),
+							Boolean(
+								this.artifacts?.canRead(
+									aid,
+									board.scope === "agent"
+										? { agentBoards: [{ agent: board.agent, board: board.name }] }
+										: { conversation: { agent: board.agent, session: board.session } },
+								),
+							),
 						)
 					: undefined;
 			return {
@@ -9738,8 +10121,12 @@ export class AgentManager {
 	 * its tasks is stopped after the board is gone, as in `boardAct`: its tasks are not given out again on the way.
 	 */
 	boardRemove(id: number): { removed: boolean } {
+		const board = this.boards.get(id);
 		const workers = this.boards.items(id, { kind: "task" }).map((item) => this.poolWorker(item)).filter((w): w is Task => !!w);
 		const removed = this.boards.remove(id);
+		if (removed && board?.scope === "agent" && board.name) {
+			this.artifacts?.removeAgentBoard(board.agent, board.name);
+		}
 		for (const worker of workers) this.cancel(worker.id);
 		return { removed };
 	}
@@ -10265,9 +10652,73 @@ export class AgentManager {
 	}
 
 	/**
-	 * Stage file paths and/or verify existing conversation artifact IDs for attachment to a local/room board item.
-	 * Enforces conversation scoping via `ArtifactStore.canRead` and mirrors sub-agent staged artifacts onto the
-	 * root conversation task so they also surface in `CodePanel > Artifacts`.
+	 * Register host-only zero-copy local file or folder deliverables in `this.artifacts` (`localRefs`)
+	 * and record them on `task.meta.artifacts`. Never copies file bytes and never exposes paths to guests.
+	 */
+	async publishLocalConversationArtifacts(
+		agent: AgentConfig,
+		live: Live,
+		task: Task,
+		files: string[],
+		opts: { targetAgent?: string; targetSession?: string; signal?: AbortSignal } = {},
+	): Promise<{ records: LocalArtifactRecord[]; metas: ConversationArtifactMeta[] }> {
+		if (!this.artifacts) throw new Error("conversation artifact store is not configured");
+		if (!live.inspectLocalArtifact) throw new Error("local artifact inspection is not available in this session");
+		const list = files.filter((f) => typeof f === "string" && f.trim()).slice(0, HAND_FILES);
+		if (!list.length) throw new Error("give at least one file or folder path");
+		const targetAgent = opts.targetAgent ?? agent.id;
+		const targetSession = opts.targetSession ?? task.session;
+		const records: LocalArtifactRecord[] = [];
+		const metas: ConversationArtifactMeta[] = [];
+		for (const given of list) {
+			const info = await live.inspectLocalArtifact(given, opts.signal);
+			const mediaType =
+				info.kind === "folder"
+					? "inode/directory"
+					: sniffArtifactMime(info.head ?? Buffer.alloc(0), info.name);
+			const entries: ArtifactFolderEntry[] | undefined = info.entries?.length
+				? info.entries.slice(0, 12).map((e) => ({
+						name: e.name,
+						bytes: Math.max(0, Math.floor(e.bytes)),
+						mediaType: sniffArtifactMime(e.head ?? Buffer.alloc(0), path.basename(e.name)),
+					}))
+				: undefined;
+			const rec = this.artifacts.registerLocal({
+				name: safeArtifactFilename(info.name),
+				kind: info.kind,
+				localPath: info.localPath,
+				mediaType,
+				bytes: info.bytes,
+				...(typeof info.fileCount === "number" ? { fileCount: info.fileCount } : {}),
+				...(entries ? { entries } : {}),
+				agent: targetAgent,
+				session: targetSession,
+				fromAgent: agent.id,
+				turnTaskId: task.id,
+			});
+			records.push(rec);
+			metas.push({
+				id: rec.id,
+				name: rec.name,
+				mediaType: rec.mediaType,
+				bytes: rec.bytes,
+				fromAgent: agent.id,
+				localPath: rec.localPath,
+				kind: rec.kind,
+				storage: "local",
+				...(typeof rec.fileCount === "number" ? { fileCount: rec.fileCount } : {}),
+				...(rec.entries?.length ? { entries: rec.entries } : {}),
+			});
+		}
+		task.meta.artifacts = [...(task.meta.artifacts ?? []), ...metas];
+		this.tasks.update(task.id, { meta: task.meta });
+		return { records, metas };
+	}
+
+	/**
+	 * Stage file paths and/or verify existing conversation or agent-board artifact IDs for attachment to a board item.
+	 * Enforces conversation or agent-board scoping via `ArtifactStore.canRead` and mirrors sub-agent staged artifacts onto
+	 * the root conversation task (for local boards) so they also surface in `CodePanel > Artifacts`.
 	 */
 	async resolveBoardArtifacts(
 		agent: AgentConfig,
@@ -10279,17 +10730,67 @@ export class AgentManager {
 		const files = opts.files?.filter((f) => typeof f === "string" && f.trim()) ?? [];
 		const artifactIds = opts.artifactIds?.filter((id) => typeof id === "string" && id.trim()) ?? [];
 		if (!files.length && !artifactIds.length) return undefined;
-		if (board.scope !== "local") {
-			throw new Error('artifacts can only be attached to conversation or shared-room boards (scope "local")');
+		if (board.scope !== "local" && board.scope !== "agent") {
+			throw new Error('artifacts can only be attached to conversation, agent, or shared-room boards (scope "local" or "agent")');
 		}
 		if (!this.artifacts) throw new Error("conversation artifact store is not configured");
+		const isAgentBoard = board.scope === "agent";
 		const target = { agent: board.agent, session: board.session };
+		const agentBoardScope = isAgentBoard ? [{ agent: board.agent, board: board.name }] : undefined;
 		const refs: BoardArtifactRef[] = [];
 		const seen = new Set<string>();
 		for (const rawId of artifactIds) {
 			const id = rawId.trim();
 			if (!ARTIFACT_ID_RE.test(id)) throw new Error(`invalid artifact id "${id}"`);
 			if (seen.has(id)) continue;
+			if (isAgentBoard) {
+				if (this.artifacts.canRead(id, { agentBoards: agentBoardScope })) {
+					const rec = this.artifacts.get(id);
+					if (!rec) throw new Error(`artifact "${id}" is not available on board "${board.name}"`);
+					seen.add(rec.id);
+					refs.push({
+						id: rec.id,
+						name: rec.name,
+						mediaType: rec.mediaType,
+						bytes: rec.bytes,
+						sha256: rec.sha256,
+						...(rec.scope.kind === "agent-board" && rec.scope.fromAgent ? { fromAgent: rec.scope.fromAgent } : {}),
+						...(rec.scope.kind === "agent-board" && rec.scope.fromPeer ? { fromPeer: rec.scope.fromPeer } : {}),
+					});
+					continue;
+				}
+				// Promote an artifact from the caller's own conversation into an isolated copy scoped to this agent board
+				// so exposing the board never grants guests access to private conversation artifacts.
+				if (!this.artifacts.canRead(id, { conversation: { agent: board.agent, session: task.session } })) {
+					throw new Error(`artifact "${id}" is not available on board "${board.name}"`);
+				}
+				const src = this.artifacts.get(id);
+				if (!src) throw new Error(`artifact "${id}" is not available on board "${board.name}"`);
+				const tmp = this.artifacts.allocTempPath();
+				fs.copyFileSync(this.artifacts.blobPath(src.id), tmp);
+				const rec = this.artifacts.stageFromTempFile(tmp, {
+					name: src.name,
+					mediaType: src.mediaType,
+					bytes: src.bytes,
+					sha256: src.sha256,
+					scope: {
+						kind: "agent-board",
+						agent: board.agent,
+						board: board.name,
+						fromAgent: agent.id,
+					},
+				});
+				seen.add(rec.id);
+				refs.push({
+					id: rec.id,
+					name: rec.name,
+					mediaType: rec.mediaType,
+					bytes: rec.bytes,
+					sha256: rec.sha256,
+					fromAgent: agent.id,
+				});
+				continue;
+			}
 			if (!this.artifacts.canRead(id, { conversation: target })) {
 				throw new Error(`artifact "${id}" is not available in this conversation`);
 			}
@@ -10308,44 +10809,128 @@ export class AgentManager {
 		}
 		if (files.length) {
 			if (live.trust !== "owner") {
-				throw new Error("this run cannot attach workspace files as conversation artifacts");
+				throw new Error("this run cannot attach workspace files as board artifacts");
 			}
-			const isSharedRoom = Boolean(this.shares?.hasActiveGrants(board.agent, board.session));
-			const metas = isSharedRoom
-				? await this.giveFilesToSharedRoom(agent, live, task, target, files, opts.signal)
-				: (
-						await this.publishConversationArtifacts(agent, live, task, files, {
-							targetAgent: board.agent,
-							targetSession: board.session,
-							signal: opts.signal,
-						})
-					).metas;
-			if (task.meta.root && task.meta.root !== task.id) {
-				const root = this.tasks.get(task.meta.root);
-				if (root && root.agent === board.agent && root.session === board.session) {
-					const existing = new Set((root.meta.artifacts ?? []).map((a) => a.id));
-					const added = metas.filter((m) => !existing.has(m.id));
-					if (added.length) {
-						root.meta.artifacts = [...(root.meta.artifacts ?? []), ...added];
-						this.tasks.update(root.id, { meta: root.meta });
+			if (isAgentBoard) {
+				const temps = await this.stageLiveFilesForTransfer(live, this.artifacts, files, opts.signal);
+				const check = requiresLargeArtifactApproval(temps.map((t) => ({ bytes: t.bytes })));
+				if (check.exceedsHardCap) {
+					for (const t of temps) {
+						try {
+							fs.unlinkSync(t.tempPath);
+						} catch {}
+					}
+					throw new Error(check.reason ?? "file transfer exceeds maximum size limit");
+				}
+				for (const t of temps) {
+					const rec = this.artifacts.stageFromTempFile(t.tempPath, {
+						name: t.filename,
+						head: t.head,
+						bytes: t.bytes,
+						sha256: t.sha256,
+						scope: {
+							kind: "agent-board",
+							agent: board.agent,
+							board: board.name,
+							fromAgent: agent.id,
+						},
+					});
+					if (seen.has(rec.id)) continue;
+					seen.add(rec.id);
+					refs.push({
+						id: rec.id,
+						name: rec.name,
+						mediaType: rec.mediaType,
+						bytes: rec.bytes,
+						sha256: rec.sha256,
+						fromAgent: agent.id,
+					});
+				}
+			} else {
+				const isSharedRoom = Boolean(this.shares?.hasActiveGrants(board.agent, board.session));
+				const metas = isSharedRoom
+					? await this.giveFilesToSharedRoom(agent, live, task, target, files, opts.signal)
+					: (
+							await this.publishConversationArtifacts(agent, live, task, files, {
+								targetAgent: board.agent,
+								targetSession: board.session,
+								signal: opts.signal,
+							})
+						).metas;
+				if (task.meta.root && task.meta.root !== task.id) {
+					const root = this.tasks.get(task.meta.root);
+					if (root && root.agent === board.agent && root.session === board.session) {
+						const existing = new Set((root.meta.artifacts ?? []).map((a) => a.id));
+						const added = metas.filter((m) => !existing.has(m.id));
+						if (added.length) {
+							root.meta.artifacts = [...(root.meta.artifacts ?? []), ...added];
+							this.tasks.update(root.id, { meta: root.meta });
+						}
 					}
 				}
-			}
-			for (const m of metas) {
-				if (seen.has(m.id)) continue;
-				seen.add(m.id);
-				refs.push({
-					id: m.id,
-					name: m.name,
-					mediaType: m.mediaType,
-					bytes: m.bytes,
-					sha256: m.sha256,
-					...(m.fromAgent ? { fromAgent: m.fromAgent } : {}),
-					...(m.fromPeer ? { fromPeer: m.fromPeer } : {}),
-				});
+				for (const m of metas) {
+					if (seen.has(m.id) || !m.sha256) continue;
+					seen.add(m.id);
+					refs.push({
+						id: m.id,
+						name: m.name,
+						mediaType: m.mediaType,
+						bytes: m.bytes,
+						sha256: m.sha256,
+						...(m.fromAgent ? { fromAgent: m.fromAgent } : {}),
+						...(m.fromPeer ? { fromPeer: m.fromPeer } : {}),
+					});
+				}
 			}
 		}
 		return normalizeBoardArtifacts(refs);
+	}
+
+	/**
+	 * Stream workspace files from a local worker sandbox disk-to-disk to a remote shared room or exposed board
+	 * via chunked `a2a.artifact_upload_*` RPCs, returning the host-staged artifact IDs.
+	 */
+	async uploadRemoteBoardFiles(
+		agent: AgentConfig,
+		live: Live,
+		shareId: string,
+		files: string[],
+		opts: { board?: string; scope?: "local" | "agent"; signal?: AbortSignal } = {},
+	): Promise<string[]> {
+		if (!this.remoteShares) throw new Error("remote shares are not configured");
+		if (live.trust !== "owner") {
+			throw new Error("this run cannot upload workspace files to a remote shared board");
+		}
+		const clean = files.filter((f) => typeof f === "string" && f.trim());
+		if (!clean.length) return [];
+		const temps = await this.stageLiveFilesForTransfer(live, this.remoteShares.artifacts, clean, opts.signal);
+		try {
+			for (const t of temps) {
+				if (t.bytes > MAX_SHARED_BOARD_ARTIFACT_BYTES) {
+					throw new Error(
+						`file "${t.filename}" (${Math.round(t.bytes / (1024 * 1024))} MiB) exceeds ${Math.round(MAX_SHARED_BOARD_ARTIFACT_BYTES / (1024 * 1024))} MiB shared-board limit`,
+					);
+				}
+			}
+			const ids: string[] = [];
+			for (const t of temps) {
+				const uploaded = await this.remoteShares.uploadBoardFile(shareId, t.tempPath, {
+					agentId: agent.id,
+					name: t.filename,
+					board: opts.board,
+					scope: opts.scope,
+					signal: opts.signal,
+				});
+				ids.push(uploaded.id);
+			}
+			return ids;
+		} finally {
+			for (const t of temps) {
+				try {
+					fs.unlinkSync(t.tempPath);
+				} catch {}
+			}
+		}
 	}
 
 	/** Resolve the active shared room `(agent, session)` for a host task, if any grants are active on it. */
@@ -12469,7 +13054,7 @@ export class AgentManager {
 	 * "bypass" and "plan" hold until the daemon restarts. `anyway` keeps bypass active in this
 	 * conversation even though it has read outside content.
 	 */
-	setSessionMode(agentId: string, session: string, mode: Mode | null, anyway = false): { mode: Mode; override?: Mode } {
+	setSessionMode(agentId: string, session: string, mode: Mode | null, anyway = false, resume = true): { mode: Mode; override?: Mode; resumed?: number } {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		if (mode !== null && !MODES.includes(mode)) throw new Error(`mode must be one of ${MODES.join(", ")}`);
@@ -12502,7 +13087,8 @@ export class AgentManager {
 		const override = this.sessionModeOverride(agentId, key);
 		const effective = override ?? agent.mode;
 		this.log.info(override ? `conversation ${key} of ${agentId} is now in ${effective} mode${effective === "bypass" && anyway ? " (also while tainted, by the owner's choice)" : ""}` : `conversation ${key} of ${agentId} uses ${agentId}'s default mode (${agent.mode}) again`);
-		return { mode: effective, ...(override ? { override } : {}) };
+		const resumed = resume && (effective === "bypass" || effective === "plan") ? this.resumeWaitingForMode(agentId, key, effective) : undefined;
+		return { mode: effective, ...(override ? { override } : {}), ...(resumed !== undefined ? { resumed } : {}) };
 	}
 
 	/** Switch an unsandboxed conversation (`auto` or `bypass`) to `safe` when live `chat` sharing starts; the owner can still switch back manually. */
@@ -12885,14 +13471,14 @@ export class AgentManager {
 	}
 
 	/**
-	 * Resolve the remote owner-peer shared room id whose boards an agent turn operates on,
+	 * Resolve the remote shared room id whose boards an agent turn operates on,
 	 * reusing the same `canvasTarget` room binding (only for non-leaf owner-trusted turns).
 	 */
 	remoteBoardShareOf(agentId: string, session: string, task?: Task): string | undefined {
 		if (!task || task.meta.trust !== "owner" || task.meta.leaf) return undefined;
 		const target = this.canvasTargetOf(agentId, session, task);
 		if (target.kind !== "remote") return undefined;
-		return this.remoteShares?.isOwnerPeerHost(target.shareId, agentId) ? target.shareId : undefined;
+		return this.remoteShares?.canCollaborateBoard(target.shareId, agentId) ? target.shareId : undefined;
 	}
 
 	/** Submit a structured interaction sent from a Canvas (`window.pine.send(...)`) into the conversation. */
@@ -12982,12 +13568,12 @@ export class AgentManager {
 		fs.rmSync(this.localFile(perm), { force: true });
 	}
 
-	/** Whether an unattended background event run should fail fast on approvals instead of blocking for the approval timeout. */
+	/** Whether an unattended run (background event or headless/unattended task) should fail fast on approvals instead of blocking for the approval timeout. */
 	unattendedApprovalBlocked(agent: AgentConfig, task: Task | undefined): boolean {
 		if (!task) return false;
 		const root = task.meta.root && task.meta.root !== task.id ? this.tasks.get(task.meta.root) : task;
 		const t = root ?? task;
-		if (!isBgEvent(t.kind, t.reply, t.meta.answers)) return false;
+		if (!t.meta.unattended && !isBgEvent(t.kind, t.reply, t.meta.answers)) return false;
 		return (agent.unattendedApproval ?? this.cfg.security.unattendedApproval) === "deny";
 	}
 
@@ -13109,6 +13695,157 @@ export class AgentManager {
 				throw new Error(`${given} cannot be read (${r.stderr.trim().split("\n")[0] || "the read failed"})`);
 			}
 			return { bytes: r.bytes, sha256: r.sha256, head: r.head };
+		};
+		live.inspectLocalArtifact = async (given, signal) => {
+			const why = checkPath(roots, "read", given, roots.cwd, live.variant());
+			if (why) throw new Error(why);
+			const target = tilde(given);
+			const absTarget = path.isAbsolute(target) ? target : path.join(roots.cwd, target);
+			const sfs = {
+				cwd: roots.cwd,
+				prefix: () => (jail ? jail() : []),
+				env: () => shellEnv(agent, roots, {}, live.wide()),
+			};
+			const statFmt = process.platform === "darwin" ? ["-f", "%z"] : ["-c", "%s"];
+			// Resolve symlinks and classify file vs folder inside the OS sandbox using standard system binaries.
+			const probe = await sandboxExec(
+				sfs,
+				[
+					"/bin/sh",
+					"-c",
+					'if [ ! -e "$1" ]; then echo "ENOENT" >&2; exit 3; fi; r=$(realpath -- "$1" 2>/dev/null) || r="$1"; if [ -d "$r" ]; then printf "d\\n%s\\n" "$r"; elif [ -f "$r" ]; then printf "f\\n%s\\n" "$r"; else echo "ENOTSUP" >&2; exit 4; fi',
+					"sh",
+					absTarget,
+				],
+				{ maxBytes: 16 * 1024, signal },
+			);
+			if (probe.code !== 0) {
+				if (probe.code === 3 || /ENOENT|No such file/i.test(probe.stderr)) {
+					throw new Error(`${given} does not exist. Give the path of a file or folder that is there`);
+				}
+				if (probe.code === 4 || /ENOTSUP/i.test(probe.stderr)) {
+					throw new Error(`${given} is not a regular file or folder`);
+				}
+				const err = probe.stderr.trim().split("\n")[0] || "could not inspect path";
+				throw new Error(`${given} cannot be read (${err})`);
+			}
+			const [kindChar, resolvedRaw] = probe.stdout.toString("utf8").split("\n");
+			const real = (resolvedRaw ?? "").trim();
+			if (!real || (kindChar !== "f" && kindChar !== "d")) {
+				throw new Error(`${given} could not be inspected`);
+			}
+			// Re-verify resolved realpath against pine's own closed paths (symlink escape protection).
+			const resolvedWhy = checkPath(roots, "read", real, roots.cwd, live.variant());
+			if (resolvedWhy) throw new Error(resolvedWhy);
+			if (kindChar === "f") {
+				// Reading the first 64 bytes enforces OS file-read* inside the sandbox and yields magic bytes for MIME sniffing.
+				const [headRes, statRes] = await Promise.all([
+					sandboxExec(sfs, ["/usr/bin/head", "-c", "64", "--", real], { maxBytes: 128, signal }),
+					sandboxExec(sfs, ["/usr/bin/stat", ...statFmt, "--", real], { maxBytes: 1024, signal }),
+				]);
+				if (headRes.code !== 0) {
+					const err = headRes.stderr.trim().split("\n")[0] || "the read failed";
+					throw new Error(`${given} cannot be read (${err})`);
+				}
+				const bytes = statRes.code === 0 ? Math.max(0, Number.parseInt(statRes.stdout.toString("utf8").trim(), 10) || 0) : headRes.stdout.length;
+				return {
+					kind: "file",
+					localPath: real,
+					name: path.basename(real),
+					bytes,
+					head: headRes.stdout.subarray(0, 64),
+				};
+			}
+			// Folder deliverable: enumerate regular files (never following symlinks, bounded depth 4 / 2000 files).
+			const MAX_SCAN = 2000;
+			const MAX_ENTRIES = 12;
+			const findRes = await sandboxExec(
+				sfs,
+				[
+					"/usr/bin/find",
+					real,
+					"-mindepth",
+					"1",
+					"-maxdepth",
+					"4",
+					"(",
+					"-type",
+					"d",
+					"-name",
+					".*",
+					"-prune",
+					")",
+					"-o",
+					"(",
+					"-type",
+					"f",
+					"-not",
+					"-name",
+					".DS_Store",
+					"-not",
+					"-name",
+					"Thumbs.db",
+					"-not",
+					"-name",
+					"desktop.ini",
+					"-not",
+					"-name",
+					"._*",
+					"-print0",
+					")",
+				],
+				{ maxBytes: 2 * 1024 * 1024, signal },
+			);
+			const foundAbs = findRes.stdout
+				.toString("utf8")
+				.split("\0")
+				.filter(Boolean);
+			if (findRes.code !== 0 && foundAbs.length === 0) {
+				const err = findRes.stderr.trim().split("\n")[0] || "the folder could not be read";
+				throw new Error(`${given} cannot be read (${err})`);
+			}
+			const relPrefix = real.endsWith(path.sep) ? real : `${real}${path.sep}`;
+			const items = foundAbs
+				.map((full) => ({
+					full,
+					rel: (full.startsWith(relPrefix) ? full.slice(relPrefix.length) : path.relative(real, full)).replace(/\\/g, "/"),
+				}))
+				.filter((it) => it.rel && !it.rel.startsWith(".."))
+				.sort((a, b) => a.rel.localeCompare(b.rel, undefined, { numeric: true, sensitivity: "base" }))
+				.slice(0, MAX_SCAN);
+			const sizeByFull = new Map<string, number>();
+			let totalBytes = 0;
+			const BATCH = 400;
+			for (let i = 0; i < items.length; i += BATCH) {
+				const slice = items.slice(i, i + BATCH);
+				const sr = await sandboxExec(sfs, ["/usr/bin/stat", ...statFmt, "--", ...slice.map((s) => s.full)], { maxBytes: 512 * 1024, signal });
+				if (sr.code === 0) {
+					const lines = sr.stdout.toString("utf8").trim().split("\n");
+					for (let j = 0; j < slice.length && j < lines.length; j++) {
+						const sz = Math.max(0, Number.parseInt(lines[j]!.trim(), 10) || 0);
+						sizeByFull.set(slice[j]!.full, sz);
+						totalBytes += sz;
+					}
+				}
+			}
+			const sample = items.filter((it) => !path.posix.basename(it.rel).startsWith(".")).slice(0, MAX_ENTRIES);
+			const entries: Array<{ name: string; bytes: number; head?: Buffer }> = [];
+			for (const it of sample) {
+				const hr = await sandboxExec(sfs, ["/usr/bin/head", "-c", "64", "--", it.full], { maxBytes: 128, signal });
+				entries.push({
+					name: it.rel,
+					bytes: sizeByFull.get(it.full) ?? 0,
+					...(hr.code === 0 && hr.stdout.length ? { head: hr.stdout.subarray(0, 64) } : {}),
+				});
+			}
+			return {
+				kind: "folder",
+				localPath: real,
+				name: path.basename(real),
+				bytes: totalBytes,
+				fileCount: items.length,
+				...(entries.length ? { entries } : {}),
+			};
 		};
 		live.readFileSlice = async (given, max, signal) => {
 			const why = checkPath(roots, "read", given, roots.cwd, live.variant());
@@ -13461,7 +14198,17 @@ export class AgentManager {
 				// The browser of an owner's conversation learns which local addresses the owner allowed there,
 				// and may be put on the owner's screen. A run started from outside gets neither, whatever the options say.
 				// App control: the profile holds this server only where the session may have it; here it learns where its helper is kept.
-				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id), this.cfg.http?.port) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
+				let browserHandoff: { attachFile?: string } | undefined;
+				if (server.pine === "browser" && live.trust === "owner" && !profile.leaf) {
+					const draft = this.draftBrowsers.get(live.perm);
+					if (draft && !draft.adopted && draft.proc.exitCode === null && draft.proc.signalCode === null && this.views.has(live.perm)) {
+						draft.adopted = true;
+						clearTimeout(draft.timer);
+						draft.timer = undefined;
+						browserHandoff = { attachFile: this.views.file(live.perm) };
+					}
+				}
+				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id), this.cfg.http?.port, browserHandoff) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
 				pi.registerMcpServer(name, toPiMcp(name, server, extra, { acp }));
 			}
 
@@ -13632,7 +14379,9 @@ export class AgentManager {
 									? canAsk
 										? `\nTo ask your owner to pick or confirm using this file, attach ${p.path} to question (media or options[].media) instead of Markdown. Otherwise, to show it in your answer, write ![short caption](${p.path}) (with "!" in front: a plain link [..](..) shows nothing).`
 										: `\nTo show it to your owner, write ![short caption](${p.path}) in your answer. With the "!" in front: a plain link [..](..) shows nothing.`
-									: "";
+									: canAsk
+										? `\nIf this is a finished deliverable for your owner (not a scratch file), call give_files with ${p.path} to show it as a card.`
+										: "";
 							return { content: [{ type: "text" as const, text: `saved ${p.path}: ${got.bytes} bytes, sha256 ${got.sha256}${got.type ? `, ${got.type}` : ""}${how}` }], details: {} };
 						},
 					}),
@@ -13740,6 +14489,13 @@ export class AgentManager {
 
 			// How many tool calls ago the conversation last sent its list of steps (stepsReminder).
 			let sinceSteps = 0;
+			const loopGuard = new ToolLoopGuard();
+			pi.on("agent_start", () => {
+				loopGuard.reset();
+			});
+			pi.on("agent_end", () => {
+				loopGuard.reset();
+			});
 			pi.on("tool_result", async (event: any) => {
 				const tool = String(event.toolName);
 				// A list of steps is sent at the start and then forgotten over the work: nothing in a run of
@@ -13755,6 +14511,8 @@ export class AgentManager {
 						remind = stepsReminder(list);
 					}
 				}
+				const loopNudge = loopGuard.afterResult(typeof event.toolCallId === "string" ? event.toolCallId : undefined, tool, event.input, Boolean(event.isError), event.content);
+				if (loopNudge) remind = remind ? `${loopNudge}\n${remind}` : loopNudge;
 				// What came of a page a program of the sandbox asked to open: the program may say it opened when it did not, or nothing at all.
 				const opened = live.opened?.splice(0) ?? [];
 				if (opened.length) remind = [...opened, ...(remind ? [remind] : [])].join("\n");
@@ -13805,6 +14563,15 @@ export class AgentManager {
 				const input = event.input ?? {};
 				const run = live.current;
 				if (!run) return { block: true, reason: "no task is running in this session" };
+				const loopHit = loopGuard.beforeCall(typeof event.toolCallId === "string" ? event.toolCallId : undefined, tool, input);
+				if (loopHit) {
+					if (loopHit.abort) {
+						run.loopStopped = loopHit.reason;
+						ctx?.abort?.();
+						void live.session?.abort?.().catch(() => {});
+					}
+					return { block: true, reason: loopHit.reason };
+				}
 				sourceFiles();
 				// The mode may have changed since the last call, and with it whether its own files are open.
 				roots.ownOpen = ownOpenNow();

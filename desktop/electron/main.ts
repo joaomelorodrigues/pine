@@ -112,6 +112,8 @@ interface Prefs {
 	voiceLanguage?: string;
 	/** Whether hovering a conversation in the sidebar opens a preview card (Settings > Appearance). */
 	hoverPreviews: boolean;
+	/** Where clicked web links in conversations open by default (Settings > General). */
+	openLinks: "pine" | "browser";
 	/** Whether GitHub is asked for a newer app when this one starts. */
 	updates: boolean;
 	/** Whether a newer app is downloaded and installed when the app restarts or quits; off: the owner gets the link to its page. */
@@ -137,7 +139,7 @@ interface Prefs {
 }
 
 const prefsFile = () => path.join(app.getPath("userData"), "prefs.json");
-let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true, updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
+let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true, openLinks: "pine", updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
 
 /** Preferences shape exposed to renderer pages (omits main-process window geometry and snapshots). */
 const publicPrefs = () => ({ ...prefs, bounds: undefined, layout: undefined, envSidebars: undefined, windows: undefined });
@@ -179,6 +181,7 @@ function loadPrefs(): void {
 			sidebarLayout: raw.sidebarLayout === "tree" || raw.sidebarLayout === "flush" ? raw.sidebarLayout : "curved",
 			voiceLanguage: cleanSpeechLanguage(raw.voiceLanguage),
 			hoverPreviews: raw.hoverPreviews !== false,
+			openLinks: raw.openLinks === "browser" ? "browser" : "pine",
 			updates: raw.updates !== false,
 			autoUpdate: raw.autoUpdate !== false,
 			commandTried: raw.commandTried === true,
@@ -2307,10 +2310,22 @@ function wire(): void {
 			const height = Math.floor((place.y + place.height) * zoom + 0.01) - y;
 			if (width >= 1 && height >= 1) scaled = { x, y, width, height };
 		}
-		return browsers.show(w.win, typeof key === "string" && !w.host && w.service ? key : undefined, fine(index, 99) ? index : 0, scaled);
+		const tabIndex = index === -1 && !scaled ? -1 : fine(index, 99) ? index : 0;
+		return browsers.show(w.win, typeof key === "string" && !w.host && w.service ? key : undefined, tabIndex, scaled);
 	});
 	handle("pine:browser-focus", (w) => browsers.focus(w.win));
-	handle("pine:browser-picture", (w) => browsers.picture(w.win));
+	handle("pine:browser-picture", async (w) => {
+		const shot = await browsers.picture(w.win);
+		if (!shot) return undefined;
+		const zoom = w.win.webContents.getZoomFactor() || 1;
+		return {
+			url: shot.url,
+			x: shot.bounds.x / zoom,
+			y: shot.bounds.y / zoom,
+			width: shot.bounds.width / zoom,
+			height: shot.bounds.height / zoom,
+		};
+	});
 	handle("pine:browser-audio", (w) => (!w.host && w.service ? browsers.audioState() : {}));
 	handle("pine:browser-mute", (w, key: unknown, muted: unknown, index?: unknown) => {
 		if (w.host || !w.service) return {};
@@ -2463,6 +2478,10 @@ function wire(): void {
 		}
 		if (typeof change.hoverPreviews === "boolean") {
 			prefs.hoverPreviews = change.hoverPreviews;
+			globalChanged = true;
+		}
+		if (change.openLinks === "pine" || change.openLinks === "browser") {
+			prefs.openLinks = change.openLinks;
 			globalChanged = true;
 		}
 		if ("voiceLanguage" in change) {
