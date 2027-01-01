@@ -3,7 +3,7 @@ import path from "node:path";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { calledOf } from "./agent-name.ts";
-import { type AgentConfig, AVATAR_EXPRESSIONS, AVATAR_MATERIALS, AVATAR_SHAPES, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegateTargets, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownBoardEvent, ownListens, ownText, parsePeerTarget, PINE_ROOT, purposeOf, RESERVED_TOPICS, sessionDesignsDir, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
+import { type AgentConfig, AVATAR_EXPRESSIONS, AVATAR_MATERIALS, AVATAR_SHAPES, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegateTargets, delegatesText, effectiveMcp, EVERYDAY_TYPES, isModelHidden, mainAgentId, type McpServerConfig, ownBoardEvent, ownListens, ownText, parsePeerTarget, PINE_ROOT, purposeOf, RESERVED_TOPICS, sessionDesignsDir, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
 import { checkNewAgent, createAgent } from "./agent-admin.ts";
 import { exportAgentBundle, type ImportAgentResult } from "./agent-bundle.ts";
 import { advanceCatalogBase, type CatalogSyncStatus, hasCatalogOrigin, inspectCatalogSync, readAgentOrigin, stageUpstreamBundle } from "./catalog-sync.ts";
@@ -1351,19 +1351,16 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				execute: async () => {
 					await manager.ensureModelsFresh();
 					const mine = live.model ?? agent.model ?? cfg.defaults.model;
-					const hidden = new Set(cfg.providers.hidden);
-					const hiddenModels = new Set(cfg.providers.hiddenModels);
 					const rt = manager.models;
 					const all = [...(await rt.getAvailable())]
-						.filter((m: any) => rt.hasConfiguredAuth(m.provider) && !hidden.has(m.provider) && !hiddenModels.has(modelRef(m)))
+						.filter((m: any) => rt.hasConfiguredAuth(m.provider) && !isModelHidden(cfg, modelRef(m)))
 						.sort((x: any, y: any) => modelRef(x).localeCompare(modelRef(y)));
 					const hiddenNote = [
 						cfg.providers.hidden.length ? `Hidden providers (excluded from this list${agent.id === mainAgentId(cfg) ? "; change with set_setting providers.hidden" : ""}): ${cfg.providers.hidden.join(", ")}.` : "",
 						cfg.providers.hiddenModels.length ? `Hidden models (excluded from this list${agent.id === mainAgentId(cfg) ? "; change with set_setting providers.hiddenModels" : ""}): ${cfg.providers.hiddenModels.join(", ")}.` : "",
 					].filter(Boolean).join("\n");
 					const hiddenNoteText = hiddenNote ? `\n\n${hiddenNote}` : "";
-					const mineProvider = mine?.slice(0, Math.max(0, mine.indexOf("/")));
-					const mineHidden = Boolean(mine && ((mineProvider && hidden.has(mineProvider)) || hiddenModels.has(mine)));
+					const mineHidden = Boolean(mine && isModelHidden(cfg, mine));
 					if (!all.length) return ok(`${mineHidden ? `Your current model ${mine} is hidden. ` : ""}No ${cfg.providers.hidden.length || cfg.providers.hiddenModels.length ? "visible " : ""}model is set up.${hiddenNoteText}`);
 					const own = new Set(listModelServers(cfg.home).map((s) => s.name));
 					const lines = all.slice(0, 60).map((m: any) => {

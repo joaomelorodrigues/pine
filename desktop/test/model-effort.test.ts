@@ -113,3 +113,15 @@ test("groupPickerModels hides signed-out and hidden providers by default, flags 
 	assert.deepEqual(searched.map((g) => g.provider), ["openrouter"]);
 	assert.equal(searched[0].items.length, 2);
 });
+
+test("groupPickerModels says hidden, not signed out, of a hidden model of a signed-in provider", () => {
+	const groups = groupPickerModels({
+		models: ["anthropic/opus"],
+		allModels: ["anthropic/opus", "anthropic/haiku"],
+		providers: [{ id: "anthropic", signedIn: true, hidden: false }],
+		hiddenModels: ["anthropic/haiku"],
+		showAll: true,
+		query: "",
+	});
+	assert.deepEqual(groups.flatMap((g) => g.items.map((i) => [i.value, i.status])), [["anthropic/opus", "usable"], ["anthropic/haiku", "hidden"]]);
+});
