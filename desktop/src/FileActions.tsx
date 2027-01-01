@@ -222,7 +222,7 @@ export function useFileActions(host: FileHost) {
 				if (own(paths[0])) return void store.flash(`${paths[0]} is the agent's own file. It can be edited but not renamed.`, "warn");
 				const was = nameOf(paths[0]);
 				const dot = was.lastIndexOf(".");
-				const typed = await store.pick({ title: `Rename ${was}`, items: [], free: true, placeholder: "New name", initial: was, selected: dot > 0 && !isDir(paths[0]) ? dot : was.length });
+				const typed = await store.pick({ title: `Rename ${was}`, items: [], free: true, rename: true, placeholder: "New name", initial: was, selected: dot > 0 && !isDir(paths[0]) ? dot : was.length });
 				const name = typed && checkName(typed, false);
 				if (!name || name === was) return;
 				const done = await change({ op: "rename", path: paths[0], to: join(parentOf(paths[0]), name) });

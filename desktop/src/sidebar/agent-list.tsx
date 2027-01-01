@@ -88,7 +88,8 @@ async function menu(a: AgentInfo, closed: () => void): Promise<void> {
 	}
 	// A pinned agent has no line to type a name in.
 	if (picked === "rename" && pin) {
-		const to = await s.pick({ title: `Rename ${agentName(a.id)}`, items: [], free: true, placeholder: "New name" });
+		const name = agentName(a.id);
+		const to = await s.pick({ title: `Rename ${name}`, items: [], free: true, rename: true, placeholder: "New name", initial: name, selected: name.length });
 		if (to?.trim()) await s.nameAgent(a.id, to);
 		return;
 	}
@@ -332,7 +333,7 @@ function Section({ name, agents }: { name?: string; agents: AgentInfo[] }) {
 		]);
 		if (picked === "remove") s.renameSection(name, undefined);
 		if (picked === "rename") {
-			const to = await s.pick({ title: `Rename ${name}`, items: [], free: true, placeholder: "Section name" });
+			const to = await s.pick({ title: `Rename ${name}`, items: [], free: true, rename: true, placeholder: "Section name", initial: name, selected: name.length });
 			if (to?.trim()) s.renameSection(name, to.trim());
 		}
 	};
