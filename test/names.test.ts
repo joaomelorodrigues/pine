@@ -94,3 +94,30 @@ test("names: a delegated thread is named by any text, the same text reaches the 
 	assert.ok(h.pine.tasks.list({ agent: "helper", session: "thread-_gen_Login_fix_" }).length === 2, "the thread is as it was");
 	await h.close();
 });
+
+test("names: a conversation without a message yet keeps its name, and that name is not taken twice", async () => {
+	const h = await harness({ agents: { main: {} } });
+	const { agents, bus } = h.pine;
+	const listed = () => agents.conversations("main").map((c) => [c.session, c.name]).filter(([s]) => s !== "main");
+
+	// Each UI that is told of a rename finds the conversation under its new key alone, with its name.
+	const seen: any[] = [];
+	bus.subscribe("pine/conversation", (e: any) => void (e.payload.change === "rename" && seen.push(listed())));
+	assert.deepEqual(await agents.renameSession("main", "s1", "Saúde"), { session: "Sa_de", name: "Saúde" });
+	assert.deepEqual(await agents.renameSession("main", "Sa_de", "Finanças"), { session: "Finan_as", name: "Finanças" });
+	assert.deepEqual(seen, [[["Sa_de", "Saúde"]], [["Finan_as", "Finanças"]]]);
+
+	// Another empty one cannot take its name, be that one its own key or not; nor can the main conversation.
+	await agents.renameSession("main", "s2", "notes");
+	await assert.rejects(agents.renameSession("main", "s3", "Finanças"), /already has/);
+	await assert.rejects(agents.renameSession("main", "s3", "notes"), /already has/);
+	await assert.rejects(agents.renameSession("main", "main", "notes"), /already has/);
+	assert.deepEqual(listed().sort(), [["Finan_as", "Finanças"], ["notes", undefined]]);
+
+	// Begun by a name: kept as written. One without a plain letter comes to "main", whose name stays.
+	await agents.run({ agent: "main", session: "Saúde", prompt: "x", ...owner });
+	assert.equal(agents.nameOf("main", "Sa_de"), "Saúde");
+	for (const session of ["修复登录", "🔐"]) await agents.run({ agent: "main", session, prompt: "x", ...owner });
+	assert.equal(agents.nameOf("main", "main"), undefined);
+	await h.close();
+});
