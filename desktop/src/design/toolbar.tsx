@@ -547,23 +547,25 @@ export const DesignToolbar = memo(function DesignToolbar({
 						</DropdownMenu>
 					) : null}
 
-					{activeFrame ? <HoverTooltip>
-						<TooltipTrigger
-							render={
-								<Button
-									aria-expanded={inspectorOpen}
-									variant={inspectorOpen ? "secondary" : "ghost"}
-									size="icon-xs"
-									aria-label="Toggle Inspector"
-									onClick={onToggleInspector}
-								/>
-							}
-						>
-							{inspectorWide ? <PanelRightIcon /> : <PanelBottomIcon />}
-						</TooltipTrigger>
-						<TooltipContent>{inspectorOpen ? "Hide Inspector" : "Show Inspector"}</TooltipContent>
-					</HoverTooltip> : null}
 					{fullscreenButton}
+					{activeFrame ? (
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<Button
+										aria-expanded={inspectorOpen}
+										variant={inspectorOpen ? "secondary" : "ghost"}
+										size="icon-xs"
+										aria-label="Toggle Inspector"
+										onClick={onToggleInspector}
+									/>
+								}
+							>
+								{inspectorWide ? <PanelRightIcon /> : <PanelBottomIcon />}
+							</TooltipTrigger>
+							<TooltipContent>{inspectorOpen ? "Hide Inspector" : "Show Inspector"}</TooltipContent>
+						</HoverTooltip>
+					) : null}
 					</div>
 				</>
 			) : (
