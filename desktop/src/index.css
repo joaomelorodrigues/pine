@@ -1355,10 +1355,18 @@ button.group\/tile:enabled:active > [data-slot="card"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-name"],
 [data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > svg,
 [data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > [data-slot="row-slot"] > svg,
+[data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > [data-slot="row-slot"] [data-slot="pin-cutout"] > svg,
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg,
 [data-slot="pinned-zone"][data-section-tinted] :is([data-slot="pinned-label"], [data-slot="archive-label"], [data-slot="zone-label"]),
 [data-slot="pinned-zone"][data-section-tinted] > div > [data-slot="sidebar-group-label"] > [data-slot="row-slot"] > svg:not(.text-warn):not([data-slot="archive-icon"]) {
 	color: var(--section-ink);
+}
+
+/* True alpha notch in the bottom-right of a pinned sidebar row/folder icon so the corner star
+   reads cleanly over any row surface (default, hover, active, selected, frosted, or section-tinted). */
+[data-slot="pin-cutout"] {
+	-webkit-mask-image: radial-gradient(circle 5.6px at 15px 14.5px, transparent 96%, #000 100%);
+	mask-image: radial-gradient(circle 5.6px at 15px 14.5px, transparent 96%, #000 100%);
 }
 
 /* Unified menus: comfortable spacing and one gray highlight (`--accent`) across every menu kind

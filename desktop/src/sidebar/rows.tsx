@@ -61,6 +61,23 @@ export const ROW_SLOT = "grid size-4 flex-none place-items-center";
 /** A row's leading icon slot: 24px wide when flush under a 24px `AgentAvatar size="sm"`, 16px otherwise. */
 export const rowSlot = (wide = false) => (wide ? "grid h-4 w-6 flex-none place-items-center" : ROW_SLOT);
 
+/**
+ * Leading 16px icon slot for sidebar rows and folders. When `pinned` is true, keeps the underlying
+ * icon or `StatusMark` intact and adds a bottom-right corner star over a true alpha cutout so the
+ * mark stays legible on every row surface without replacing the primary icon.
+ */
+export function PinnedSlot({ pinned, wide = false, children }: { pinned?: boolean; wide?: boolean; children: ReactNode }) {
+	if (!pinned) return <span data-slot="row-slot" className={rowSlot(wide)}>{children}</span>;
+	return (
+		<span data-slot="row-slot" className={rowSlot(wide)}>
+			<span data-slot="pin-host" className="relative grid size-4 place-items-center">
+				<span data-slot="pin-cutout" className="grid size-4 place-items-center">{children}</span>
+				<StarIcon data-slot="pin-badge" aria-hidden="true" className="pointer-events-none absolute -right-[3px] -bottom-[2.5px] size-[9px]! fill-current stroke-none text-warn" />
+			</span>
+		</span>
+	);
+}
+
 /** Hides what a row's hover/focus action button takes the place of, keeping its room so that nothing beside it moves. */
 export const UNDER_ACTIONS = "group-hover/menu-item:invisible group-focus-within/menu-item:invisible max-md:invisible [@media(hover:none)]:invisible";
 
@@ -601,7 +618,8 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 					? "pr-8"
 					: undefined;
 	const subs = s.subtasksOf(agent, c.session);
-	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned && !inPinnedZone ? <StarIcon className="size-3! fill-current stroke-none text-warn" /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />}</span>;
+	const icon = standing ? <StatusMark standing={standing} /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />;
+	const mark = <PinnedSlot pinned={c.pinned && !inPinnedZone} wide={wide && depth === 0}>{icon}</PinnedSlot>;
 	const subRows = subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} />);
 	if (renaming)
 		return (

@@ -6,8 +6,9 @@ import { DEFAULT_SESSION_DETAILS, type Entry, freshLensViews } from "../lenses.t
 import { store, Tab, useModel } from "../model.ts";
 import { EntryRows } from "./rows.tsx";
 
-// Conversation rows as a lens lists them: what each calls for or is (status, star, branch, conversation), its title on
-// one line, and at the end how long ago it was used and its agent's avatar, flush with the right edge.
+// Conversation rows as a lens lists them: what each calls for or is (status, branch, conversation — badged with a
+// corner star when pinned outside the Pinned well), its title on one line, and at the end how long ago it was used and
+// its agent's avatar, flush with the right edge.
 
 const agent = (id: string, color?: string): AgentInfo => ({ id, color, main: id === "main", description: "", workspace: `/home/agents/${id}`, model: "claude-sonnet", mode: "safe", thinking: "medium", delegates: [] });
 const AGENTS = [agent("main"), agent("scout", "#e0805a"), agent("books", "#3aa675")];
@@ -318,5 +319,39 @@ export const RenamedInPlace: Story = {
 		await expect(canvasElement.querySelector('[data-sidebar=menu-button][data-session="the okapi invoice"]')).not.toBeNull();
 		// Reopen the field for the snapshot.
 		await userEvent.dblClick(await row());
+	},
+};
+
+/** Pinned conversations keep their underlying icon (chat, worktree branch, or active StatusMark including SquareTerminal for background commands) with a bottom-right corner star badge over an alpha cutout. */
+export const PinnedStates: Story = {
+	beforeEach: () => {
+		const { tabs, backgrounds } = store;
+		const draftTab = new Tab("chat", "scout", "just asked");
+		draftTab.draft = "Follow up on pinned icon cutout";
+		draftTab.syncDraftState();
+		store.tabs = [...tabs, draftTab];
+		store.backgrounds = new Map(backgrounds);
+		store.backgrounds.set("scout:manifest v3 perms", [{ id: 201, agent: "scout", session: "manifest v3 perms", command: "npm run dev", started: Date.now() - 95_000, ports: [], stepsInProgress: false }]);
+		store.touch();
+		return () => {
+			store.tabs = tabs;
+			store.backgrounds = backgrounds;
+			store.touch();
+		};
+	},
+	render: () => {
+		useModel(store);
+		const pinnedEntries = ENTRIES.slice(0, 5).map((e) => ({ ...e, c: { ...e.c, pinned: true } }));
+		return (
+			<SidebarProvider className="min-h-0 w-72 flex-col p-2">
+				<EntryRows label="Pinned conversations" entries={pinnedEntries} />
+			</SidebarProvider>
+		);
+	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=pin-badge]")).toHaveLength(5));
+		const bgRow = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="manifest v3 perms"]')!;
+		await expect(bgRow.querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "background");
+		await expect(bgRow.querySelector("[data-slot=pin-badge]")).not.toBeNull();
 	},
 };
