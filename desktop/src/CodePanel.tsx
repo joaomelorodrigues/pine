@@ -1581,6 +1581,7 @@ function CodeDropZones({
 function CodeToolBody({
 	item,
 	tab,
+	active,
 	isLiveShare,
 	isPeer,
 	remoteHost,
@@ -1593,6 +1594,7 @@ function CodeToolBody({
 }: {
 	item: CodeTabName;
 	tab: Tab;
+	active: boolean;
 	isLiveShare: boolean;
 	isPeer: boolean;
 	remoteHost?: string;
@@ -1671,9 +1673,9 @@ function CodeToolBody({
 		);
 	}
 	if (item === "board") return <BoardTab tab={tab} />;
-	if (item === "browser") return <BrowserView key={panelKey(tab)} tab={tab} />;
-	if (item === "design") return isLiveShare ? <LiveShareDesignPanel key={panelKey(tab)} tab={tab} /> : <DesignPanel key={panelKey(tab)} tab={tab} />;
-	if (item === "canvas") return <CanvasPanel key={panelKey(tab)} tab={tab} />;
+	if (item === "browser") return <BrowserView key={panelKey(tab)} tab={tab} active={active} />;
+	if (item === "design") return isLiveShare ? <LiveShareDesignPanel key={panelKey(tab)} tab={tab} /> : <DesignPanel key={panelKey(tab)} tab={tab} active={active} />;
+	if (item === "canvas") return <CanvasPanel key={panelKey(tab)} tab={tab} active={active} />;
 	if (item === "terminal") {
 		return remoteHost ? (
 			<Empty>
@@ -1684,24 +1686,28 @@ function CodeToolBody({
 				</EmptyHeader>
 			</Empty>
 		) : (
-			<TerminalView key={tab.key} tab={tab} />
+			<TerminalView key={tab.key} tab={tab} active={active} />
 		);
 	}
 	return <Running tab={tab} />;
 }
 
-export function CodePanel({ tab }: { tab: Tab }) {
+export function CodePanel({ tab, active = true }: { tab: Tab; active?: boolean }) {
 	useModel(tab);
 	useModel(store);
 	useModel(BROWSER_AUDIO);
 	const [, redraw] = useState(0);
 	const [dragging, setDragging] = useState<CodeTabName>();
 	const [room, setRoom] = useState<{ width: number; height: number }>();
+	const mountedToolsRef = useRef<Set<CodeTabName>>(new Set());
 	const measure = useCallback((el: HTMLDivElement | null) => {
 		if (!el) return;
-		const update = (width: number, height: number) => setRoom((was) => (was && was.width === width && was.height === height ? was : { width, height }));
+		const update = (width: number, height: number) => {
+			if (width <= 0 || height <= 0) return;
+			setRoom((was) => (was && was.width === width && was.height === height ? was : { width, height }));
+		};
 		const rect = el.getBoundingClientRect();
-		if (rect.width || rect.height) update(rect.width, rect.height);
+		if (rect.width > 0 && rect.height > 0) update(rect.width, rect.height);
 		const observer = new ResizeObserver(([entry]) => update(entry.contentRect.width, entry.contentRect.height));
 		observer.observe(el);
 		return () => observer.disconnect();
@@ -1800,6 +1806,12 @@ export function CodePanel({ tab }: { tab: Tab }) {
 	);
 
 	if (sheet) {
+		const availableSet = new Set(available);
+		if (availableSet.has(activeTab)) mountedToolsRef.current.add(activeTab);
+		for (const item of mountedToolsRef.current) {
+			if (!availableSet.has(item)) mountedToolsRef.current.delete(item);
+		}
+		const sheetItems = [...mountedToolsRef.current].sort((a, b) => a.localeCompare(b));
 		return (
 			<SideSheet
 				slot="code-panel"
@@ -1835,19 +1847,33 @@ export function CodePanel({ tab }: { tab: Tab }) {
 					</>
 				}
 			>
-				<CodeToolBody
-					item={activeTab}
-					tab={tab}
-					isLiveShare={isLiveShare}
-					isPeer={isPeer}
-					remoteHost={remoteHost}
-					artifacts={artifacts}
-					artifactsCount={artifactsCount}
-					artifactsBytes={artifactsBytes}
-					openFile={openFile}
-					setFile={setFile}
-					setView={setView}
-				/>
+				{sheetItems.map((item) => {
+					const isVisible = item === activeTab;
+					return (
+						<div
+							key={item}
+							data-view={item}
+							aria-hidden={!isVisible || undefined}
+							inert={!isVisible ? true : undefined}
+							className={isVisible ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : "hidden"}
+						>
+							<CodeToolBody
+								item={item}
+								tab={tab}
+								active={active && isVisible}
+								isLiveShare={isLiveShare}
+								isPeer={isPeer}
+								remoteHost={remoteHost}
+								artifacts={artifacts}
+								artifactsCount={artifactsCount}
+								artifactsBytes={artifactsBytes}
+								openFile={openFile}
+								setFile={setFile}
+								setView={setView}
+							/>
+						</div>
+					);
+				})}
 			</SideSheet>
 		);
 	}
@@ -1861,17 +1887,22 @@ export function CodePanel({ tab }: { tab: Tab }) {
 	const at = area ? dock.layout(resolved, area, CODE_GAP, CODE_MIN) : undefined;
 	const focusedGroupId = (store.codeFocus && groups.some((g) => g.id === store.codeFocus) ? store.codeFocus : undefined) ?? dock.groupHolding(resolved, activeTab)?.id ?? groups[0]?.id;
 	const byId = [...groups].sort((a, b) => a.id.localeCompare(b.id));
-	// Each split group's active tool, sorted by tool name and keyed by tool name so moving/splitting never remounts
-	// BrowserView (HostedPage), TerminalView (TerminalPane), DesignPanel, or Editor.
-	const bodies = groups
-		.map((g) => {
-			const item = g.front as CodeTabName | undefined;
-			const r = at?.groups.get(g.id);
-			const rect = r ? { x: r.x, y: r.y + barH, width: r.width, height: Math.max(0, r.height - barH) } : undefined;
-			return item ? { g, item, rect } : undefined;
-		})
-		.filter((entry): entry is { g: dock.Group; item: CodeTabName; rect: dock.Rect | undefined } => Boolean(entry))
-		.sort((a, b) => a.item.localeCompare(b.item));
+	// Keep every visited tool mounted (hidden when not front of any split group) and sorted/keyed by tool name
+	// so switching Code tabs or splitting/moving never remounts Browser, Design, Canvas, Terminal, or Editor.
+	const visibleByItem = new Map<CodeTabName, { g: dock.Group; rect: dock.Rect | undefined }>();
+	for (const g of groups) {
+		const item = g.front as CodeTabName | undefined;
+		if (!item) continue;
+		const r = at?.groups.get(g.id);
+		const rect = r ? { x: r.x, y: r.y + barH, width: r.width, height: Math.max(0, r.height - barH) } : undefined;
+		visibleByItem.set(item, { g, rect });
+		mountedToolsRef.current.add(item);
+	}
+	const availableSet = new Set(available);
+	for (const item of mountedToolsRef.current) {
+		if (!availableSet.has(item)) mountedToolsRef.current.delete(item);
+	}
+	const renderedItems = [...mountedToolsRef.current].sort((a, b) => a.localeCompare(b));
 
 	return (
 		<div
@@ -1909,29 +1940,37 @@ export function CodePanel({ tab }: { tab: Tab }) {
 						</div>
 					);
 				})}
-				{bodies.map((b) => {
-					if (!loneGroup && !b.rect) return null;
-					const bodyStyle = loneGroup
-						? { left: 0, right: 0, top: barH, bottom: 0 }
-						: { left: b.rect!.x, top: b.rect!.y, width: b.rect!.width, height: b.rect!.height };
+				{renderedItems.map((item) => {
+					const vis = visibleByItem.get(item);
+					const isVisible = Boolean(vis && (loneGroup || vis.rect));
+					const bodyStyle = vis
+						? loneGroup
+							? { left: 0, right: 0, top: barH, bottom: 0 }
+							: vis.rect
+								? { left: vis.rect.x, top: vis.rect.y, width: vis.rect.width, height: vis.rect.height }
+								: undefined
+						: undefined;
 					return (
 						<div
-							key={b.item}
+							key={item}
 							data-slot="code-group-body"
-							data-group={b.g.id}
-							data-view={b.item}
-							data-focus={(focusedGroupId === b.g.id) || undefined}
-							className="absolute flex flex-col overflow-hidden bg-background"
-							style={bodyStyle}
-							onPointerDownCapture={() => {
-								if (store.codeFocus !== b.g.id || codeTabOf(store.codeView) !== b.item) {
-									store.focusCodeGroup(b.g.id, b.item);
+							data-group={isVisible ? vis!.g.id : undefined}
+							data-view={item}
+							data-focus={(isVisible && focusedGroupId === vis!.g.id) || undefined}
+							aria-hidden={!isVisible || undefined}
+							inert={!isVisible ? true : undefined}
+							className={cn("absolute flex flex-col overflow-hidden bg-background", !isVisible && "hidden")}
+							style={isVisible ? bodyStyle : undefined}
+							onPointerDownCapture={vis ? () => {
+								if (store.codeFocus !== vis.g.id || codeTabOf(store.codeView) !== item) {
+									store.focusCodeGroup(vis.g.id, item);
 								}
-							}}
+							} : undefined}
 						>
 							<CodeToolBody
-								item={b.item}
+								item={item}
 								tab={tab}
+								active={active && isVisible}
 								isLiveShare={isLiveShare}
 								isPeer={isPeer}
 								remoteHost={remoteHost}

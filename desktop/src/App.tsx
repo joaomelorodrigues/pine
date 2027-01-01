@@ -1837,11 +1837,82 @@ class TabBoundary extends Component<{ what: string; close: () => void; children:
 	}
 }
 
+/** Keeps recently active open conversations' CodePanels mounted (hidden) in dock mode so switching tabs never remounts Browser, Design, Canvas, Terminal, or Editor. */
+const MAX_WARM_CODE_PANELS = 8;
+
+function CodePanelHost() {
+	const s = useModel(store);
+	const sheet = !useMediaQuery(ROOM);
+	const envKey = `${s.service.host ?? ""}\0${s.home ?? ""}`;
+	const warmRef = useRef<{ env: string; ids: number[] }>({ env: envKey, ids: [] });
+	if (warmRef.current.env !== envKey) {
+		warmRef.current = { env: envKey, ids: [] };
+	}
+	const openById = new Map(s.tabs.map((t) => [t.id, t]));
+	const current = s.codeTab;
+	if (current) openById.set(current.id, current);
+	const nextIds = warmRef.current.ids.filter((id) => openById.has(id));
+	if (current) {
+		const idx = nextIds.indexOf(current.id);
+		if (idx >= 0) nextIds.splice(idx, 1);
+		nextIds.push(current.id);
+		if (nextIds.length > MAX_WARM_CODE_PANELS) nextIds.splice(0, nextIds.length - MAX_WARM_CODE_PANELS);
+	}
+	warmRef.current.ids = nextIds;
+
+	if (!current) {
+		return (
+			<PaneFrame>
+				<Empty>
+					<EmptyHeader>
+						<EmptyMedia variant="icon"><CodeXmlIcon /></EmptyMedia>
+						<EmptyTitle>No conversation is open</EmptyTitle>
+						<EmptyDescription>The code panel shows the files, changes, terminal, browser and design canvas for the most recent conversation. Open a conversation to use it.</EmptyDescription>
+					</EmptyHeader>
+				</Empty>
+			</PaneFrame>
+		);
+	}
+
+	if (sheet) {
+		return (
+			<TabBoundary key={`code:${current.id}`} what="code panel" close={() => (s.close("code"), s.touch())}>
+				<CodePanel tab={current} active />
+			</TabBoundary>
+		);
+	}
+
+	const mountedTabs = nextIds
+		.map((id) => openById.get(id))
+		.filter((t): t is NonNullable<typeof t> => Boolean(t))
+		.sort((a, b) => a.id - b.id);
+
+	return (
+		<>
+			{mountedTabs.map((tab) => {
+				const isActive = tab.id === current.id;
+				return (
+					<div
+						key={`code:${tab.id}`}
+						aria-hidden={!isActive || undefined}
+						inert={!isActive ? true : undefined}
+						className={isActive ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}
+					>
+						<TabBoundary what="code panel" close={() => (s.close("code"), s.touch())}>
+							<CodePanel tab={tab} active={isActive} />
+						</TabBoundary>
+					</div>
+				);
+			})}
+		</>
+	);
+}
+
 /** What a tab or a pane shows, in its group's body or alone in a narrow window. */
 function Body({ item }: { item: string }) {
 	const s = useModel(store);
 	const pane = paneOf(item);
-	if (pane === "code") return s.codeTab ? <TabBoundary key={`code:${s.codeTab.id}`} what="code panel" close={() => (s.close("code"), s.touch())}><CodePanel tab={s.codeTab} /></TabBoundary> : <PaneFrame><Empty><EmptyHeader><EmptyMedia variant="icon"><CodeXmlIcon /></EmptyMedia><EmptyTitle>No conversation is open</EmptyTitle><EmptyDescription>The code panel shows the files, changes, terminal, browser and design canvas for the most recent conversation. Open a conversation to use it.</EmptyDescription></EmptyHeader></Empty></PaneFrame>;
+	if (pane === "code") return <CodePanelHost />;
 	if (pane === "view") return <ViewAside />;
 	const tab = s.tabOf(item);
 	if (!tab) return <NoTab />;

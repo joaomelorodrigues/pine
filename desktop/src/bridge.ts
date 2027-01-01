@@ -308,6 +308,7 @@ export type AccessCalls = "access" | "setAccess" | "openPairing" | "copyPairingL
 export type UpdateCalls = "installUpdate" | "onUpdate";
 
 export type { BrowserAudioMap, BrowserRoomAudio, BrowserTabAudio } from "../electron/browser-host.ts";
+export type { BrowserPicture } from "../electron/preload.ts";
 
 /**
  * The agent's real browser laid over the panel (electron/browser-host.ts): only the desktop app's bridge has these

@@ -270,7 +270,11 @@ function TerminalPane({ id, tab, active, round, onState, onTitle, onRestart }: T
 					// not laid out yet
 				}
 			}
-			if (openRef.current && !errorRef.current) xterm.focus();
+			if (openRef.current && !errorRef.current) {
+				const focusedEl = document.activeElement;
+				const inCodePanel = !focusedEl || focusedEl === document.body || Boolean(focusedEl.closest?.("[data-slot=code-panel]"));
+				if (inCodePanel) xterm.focus();
+			}
 			drainRef.current?.();
 		});
 		return () => cancelAnimationFrame(frame);
@@ -311,7 +315,7 @@ function TerminalPane({ id, tab, active, round, onState, onTitle, onRestart }: T
 }
 
 /** The terminals of the conversation in `tab`. */
-export function TerminalView({ tab }: { tab: Tab }) {
+export function TerminalView({ tab, active = true }: { tab: Tab; active?: boolean }) {
 	useModel(tab);
 	// Hydrate immediately when tab state already exists or the bridge has no termList (stories, preview).
 	if (!tab.terminalTabs?.length && !bridge.termList) {
@@ -533,7 +537,7 @@ export function TerminalView({ tab }: { tab: Tab }) {
 							key={t.id}
 							id={t.id}
 							tab={tab}
-							active={t.id === activeId}
+							active={active && t.id === activeId}
 							round={rounds[t.id] ?? 0}
 							onState={handlePaneState}
 							onTitle={handlePaneTitle}
