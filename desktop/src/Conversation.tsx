@@ -1060,7 +1060,7 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 				</TraceCollapsibleTrigger>
 				{about ? <TraceDescription className="ps-6 text-sm wrap-anywhere text-muted-foreground select-text">{about}</TraceDescription> : null}
 				<TraceCollapsibleContent>
-					<Printed sm text={approvalWhole(req)} />
+					<Printed sm asked text={approvalWhole(req)} />
 				</TraceCollapsibleContent>
 			</TraceCollapsible>
 		</Trace>

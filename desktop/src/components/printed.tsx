@@ -11,9 +11,10 @@ import { cn } from "@/lib/utils";
  * says not to highlight tool output, but these colors are the program's own). The panel is already
  * the viewer, so there is no Trace line around it. `capped` caps it where several follow each other (the
  * pattern's `max-h-64`); `sm` caps it and draws it at the stock block's small size too. `contentClassName`
- * goes on its lines, for a place that sets code tighter than the stock block (the side panel).
+ * goes on its lines, for a place that sets code tighter than the stock block (the side panel). `asked` is for
+ * what was asked rather than printed (a settled approval): it is whole, so it opens at its first line.
  */
-export function Printed(props: { text: string; failed?: boolean; sm?: boolean; capped?: boolean; className?: string; contentClassName?: string; skeleton?: false } | { text?: undefined; failed?: undefined; sm?: boolean; capped?: boolean; className?: string; /** While the output loads: a bordered block with a few line bars. */ skeleton: true }) {
+export function Printed(props: { text: string; failed?: boolean; sm?: boolean; capped?: boolean; asked?: boolean; className?: string; contentClassName?: string; skeleton?: false } | { text?: undefined; failed?: undefined; sm?: boolean; capped?: boolean; asked?: undefined; className?: string; /** While the output loads: a bordered block with a few line bars. */ skeleton: true }) {
 	// The hook below must not run for a skeleton, so the two are separate components.
 	if (props.skeleton || props.text === undefined) return <PrintedSkeleton className={props.className} />;
 	return <PrintedText {...props} text={props.text} />;
@@ -36,7 +37,7 @@ function PrintedSkeleton({ className }: { className?: string }) {
 /** The stock block's focus ring, for the scroller that holds its content when it is capped. */
 const SCROLLER_FOCUS = "has-[[data-slot=message-scroller-viewport]:focus-visible]:border-ring";
 
-function PrintedText({ text, failed = false, sm = false, capped = sm, className, contentClassName }: { text: string; failed?: boolean; sm?: boolean; capped?: boolean; className?: string; contentClassName?: string }) {
+function PrintedText({ text, failed = false, sm = false, capped = sm, asked = false, className, contentClassName }: { text: string; failed?: boolean; sm?: boolean; capped?: boolean; asked?: boolean; className?: string; contentClassName?: string }) {
 	const lines = useHighlightedCode(text, "ansi");
 	const content = (
 		// Inside the scroller, the scroller is what takes the focus and scrolls.
@@ -54,10 +55,10 @@ function PrintedText({ text, failed = false, sm = false, capped = sm, className,
 				// Capped, it scrolls. A program that is still running keeps printing: like a terminal, the block
 				// follows its end while it is scrolled to there, and holds still once the owner scrolled up to
 				// read. That is Message Scroller's to do, with its button back to the end.
-				<MessageScrollerProvider autoScroll defaultScrollPosition="end">
+				<MessageScrollerProvider autoScroll={!asked} defaultScrollPosition={asked ? "start" : "end"}>
 					{/* The jump shares Copy's gutter, outside the viewport but inside the block. */}
 					<MessageScrollArea className="overflow-visible">
-						<MessageScrollViewport aria-label="Output" className="max-h-64 outline-none">
+						<MessageScrollViewport aria-label={asked ? "Request" : "Output"} className="max-h-64 outline-none">
 							<MessageScrollContent className="gap-0">
 								<MessageScrollerItem>{content}</MessageScrollerItem>
 							</MessageScrollContent>

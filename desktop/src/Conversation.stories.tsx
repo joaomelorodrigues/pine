@@ -81,6 +81,8 @@ const asks: Made[] = [
 	{ t: "approval", req: { ...choice, id: "q2" }, state: "allowed", by: "you", answer: "With an API key" },
 	{ t: "approval", req: { ...approval, id: "a3", summary: "rm -rf build" }, state: "denied", by: "you" },
 	{ t: "approval", req: { ...approval, id: "a4" }, state: "gone" },
+	// Opened, a long command starts at its first line, and ends with how it was to run.
+	{ t: "approval", req: { ...approval, id: "a5", details: { headline: "Run shell command", code: Array.from({ length: 30 }, (_, i) => `echo "step ${i + 1}"`).join("\n"), facts: [{ label: "Mode", value: "Background process" }, { label: "Timeout", value: "60s" }] } }, state: "allowed", by: "you" },
 ];
 
 const meta = { component: Items, parameters: { layout: "padded" } } satisfies Meta<typeof Items>;
