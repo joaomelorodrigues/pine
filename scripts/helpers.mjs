@@ -87,16 +87,17 @@ const forBoth = async (file, args, ms) => {
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "pine-helpers-"));
 try {
-	for (const [source, build] of [
+	const helpers = [
 		["src/tui/voice.swift", buildVoice],
 		["mcp/computer.swift", buildComputer],
 		["mcp/simulator-ios.swift", buildSimulatorIos],
 		["src/sources/system.swift", buildSystem],
-	]) {
+	];
+	// One of an earlier run would be handed back as it is, whatever it was built for. All before the first build: two helpers share a folder.
+	for (const [source] of helpers) fs.rmSync(path.join(tree, path.dirname(source), "prebuilt"), { recursive: true, force: true });
+	for (const [source, build] of helpers) {
 		const from = path.join(tree, source);
 		const dir = path.join(path.dirname(from), "prebuilt");
-		// One of an earlier run would be handed back as it is, whatever it was built for.
-		fs.rmSync(dir, { recursive: true, force: true });
 		const built = await build(path.join(work, path.basename(source)), from, forBoth);
 		fs.mkdirSync(dir, { recursive: true });
 		const to = path.join(dir, path.basename(built));
