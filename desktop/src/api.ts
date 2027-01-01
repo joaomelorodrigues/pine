@@ -11,7 +11,7 @@ import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, Des
 import type { CanvasDoc, CanvasHtmlEdit, CanvasSessionState, CanvasStateOp, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
-import type { SimulatorDevice, SimulatorKind, SimulatorOrientation, SimulatorPlatform, SimulatorState } from "../../src/simulator-view.ts";
+import type { SimulatorChrome, SimulatorChromeButton, SimulatorDevice, SimulatorKind, SimulatorOrientation, SimulatorPlatform, SimulatorState } from "../../src/simulator-view.ts";
 import { type InstructionScope, instructionUpdateKey, type MemoryUpdate, normalizeInstructionUpdates, type ToolEditDiff } from "../../src/memory-diff.ts";
 import type {
 	ReleaseTimeline,
@@ -35,6 +35,8 @@ export type {
 	TimelinePoint,
 	TimelineReleaseMark,
 	TimelineSeries,
+	SimulatorChrome,
+	SimulatorChromeButton,
 	SimulatorDevice,
 	SimulatorKind,
 	SimulatorOrientation,

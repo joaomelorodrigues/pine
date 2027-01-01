@@ -60,6 +60,8 @@ typealias IMPObj = @convention(c) (AnyObject, Selector) -> AnyObject?
 typealias IMPAlloc = @convention(c) (AnyObject, Selector) -> AnyObject?
 typealias IMPInitHID = @convention(c) (AnyObject, Selector, AnyObject, AutoreleasingUnsafeMutablePointer<NSError?>?) -> AnyObject?
 typealias IMPSendHID = @convention(c) (AnyObject, Selector, UnsafeMutableRawPointer, Bool, DispatchQueue?, (@convention(block) (NSError?) -> Void)?) -> Void
+typealias IMPSize = @convention(c) (AnyObject, Selector) -> CGSize
+typealias IMPFloat = @convention(c) (AnyObject, Selector) -> Float
 
 final class SimBridge {
 	let devDir: String
@@ -70,6 +72,7 @@ final class SimBridge {
 	private var fnMouse: FnMouseEvent?
 	private var hidClients: [String: AnyObject] = [:]
 	private var displayDescriptors: [String: AnyObject] = [:]
+	private var chromeCache: [String: [String: Any]] = [:]
 	private let sendQueue = DispatchQueue(label: "pine.sim.hid")
 	private let rgbSpace = CGColorSpaceCreateDeviceRGB()
 	var hidReady = false
@@ -522,9 +525,340 @@ final class SimBridge {
 		]
 	}
 
+	// ---- Native Apple .devicechrome bezel compositing --------------------------------------------
+
+	private func findChromeBundle(identifier: String) -> (resDir: String, json: [String: Any])? {
+		let roots = [
+			"/Library/Developer/DeviceKit/Chrome",
+			"\(devDir)/Platforms/iPhoneOS.platform/Library/Developer/DeviceKit/Chrome",
+		]
+		let fm = FileManager.default
+		let stem = identifier.split(separator: ".").last.map(String.init)
+
+		func loadBundle(_ path: String) -> (String, [String: Any])? {
+			let resDir = "\(path)/Contents/Resources"
+			let jsonPath = "\(resDir)/chrome.json"
+			guard let data = fm.contents(atPath: jsonPath),
+				let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+				(parsed["identifier"] as? String) == identifier
+			else { return nil }
+			return (resDir, parsed)
+		}
+
+		for root in roots {
+			if let stem {
+				let direct = "\(root)/\(stem).devicechrome"
+				if let found = loadBundle(direct) { return found }
+			}
+			guard let entries = try? fm.contentsOfDirectory(atPath: root) else { continue }
+			for name in entries where name.hasSuffix(".devicechrome") {
+				if let found = loadBundle("\(root)/\(name)") { return found }
+			}
+		}
+		return nil
+	}
+
+	/// Composite Apple's installed `.devicechrome` 9-slice vector PDFs + physical side buttons
+	/// into a transparent PNG, returning normalized screen cutout + clickable hardware button bounds.
+	func chrome(udid: String) -> [String: Any] {
+		if let cached = chromeCache[udid] { return cached }
+		guard let device = try? findSimDevice(udid: udid) else { return ["chrome": NSNull()] }
+		let dtSel = NSSelectorFromString("deviceType")
+		guard device.responds(to: dtSel),
+			let dt = device.perform(dtSel)?.takeUnretainedValue()
+		else { return ["chrome": NSNull()] }
+
+		let chromeSel = NSSelectorFromString("chromeIdentifier")
+		guard dt.responds(to: chromeSel),
+			let chromeId = dt.perform(chromeSel)?.takeUnretainedValue() as? String,
+			!chromeId.isEmpty,
+			let bundle = findChromeBundle(identifier: chromeId)
+		else { return ["chrome": NSNull()] }
+
+		let sizeSel = NSSelectorFromString("mainScreenSize")
+		let scaleSel = NSSelectorFromString("mainScreenScale")
+		guard let dtCls = object_getClass(dt),
+			let mSize = class_getInstanceMethod(dtCls, sizeSel)
+		else { return ["chrome": NSNull()] }
+		let rawSize = unsafeBitCast(method_getImplementation(mSize), to: IMPSize.self)(dt, sizeSel)
+		var screenScale: Double = 2.0
+		if let mScale = class_getInstanceMethod(dtCls, scaleSel) {
+			let sc = Double(unsafeBitCast(method_getImplementation(mScale), to: IMPFloat.self)(dt, scaleSel))
+			if sc > 0 && sc <= 8 { screenScale = sc }
+		}
+		let screenW = Double(rawSize.width) / screenScale
+		let screenH = Double(rawSize.height) / screenScale
+		guard screenW >= 60, screenH >= 60 else { return ["chrome": NSNull()] }
+
+		guard let images = bundle.json["images"] as? [String: Any],
+			let sizing = images["sizing"] as? [String: Any]
+		else { return ["chrome": NSNull()] }
+
+		let leftW = dbl(sizing["leftWidth"], 0)
+		let rightW = dbl(sizing["rightWidth"], 0)
+		let topH = dbl(sizing["topHeight"], 0)
+		let bottomH = dbl(sizing["bottomHeight"], 0)
+		let devPad = images["devicePadding"] as? [String: Any] ?? [:]
+		let padTop = dbl(devPad["top"], 0)
+		let padLeft = dbl(devPad["left"], 0)
+		let padBottom = dbl(devPad["bottom"], 0)
+		let padRight = dbl(devPad["right"], 0)
+
+		let bodyX = padLeft
+		let bodyY = padTop
+		let bodyW = leftW + screenW + rightW
+		let bodyH = topH + screenH + bottomH
+		let totalW = padLeft + bodyW + padRight
+		let totalH = padTop + bodyH + padBottom
+		guard totalW > 0, totalH > 0 else { return ["chrome": NSNull()] }
+
+		// Cap rendered chrome long edge to ~1800 px (2x crisp on phones, ~1.2x on 13" iPads).
+		let renderScale = min(2.0, max(1.0, 1800.0 / max(totalW, totalH)))
+		let pixW = max(1, Int((totalW * renderScale).rounded()))
+		let pixH = max(1, Int((totalH * renderScale).rounded()))
+		let sx = Double(pixW) / totalW
+		let sy = Double(pixH) / totalH
+
+		let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+		guard let ctx = CGContext(data: nil, width: pixW, height: pixH, bitsPerComponent: 8, bytesPerRow: 0, space: rgbSpace, bitmapInfo: bitmapInfo.rawValue) else {
+			return ["chrome": NSNull()]
+		}
+		ctx.interpolationQuality = .high
+
+		let resDir = bundle.resDir
+		var pdfCache: [String: CGPDFPage] = [:]
+		func pdfPage(_ name: String?) -> CGPDFPage? {
+			guard let name, !name.isEmpty else { return nil }
+			if let hit = pdfCache[name] { return hit }
+			let url = URL(fileURLWithPath: "\(resDir)/\(name).pdf")
+			guard let doc = CGPDFDocument(url as CFURL), let page = doc.page(at: 1) else { return nil }
+			pdfCache[name] = page
+			return page
+		}
+
+		func drawPdf(_ name: String?, x: Double, yTop: Double, w: Double, h: Double) {
+			guard w > 0, h > 0, let page = pdfPage(name) else { return }
+			let media = page.getBoxRect(.mediaBox)
+			guard media.width > 0, media.height > 0 else { return }
+			let destX = x * sx
+			let destY = Double(pixH) - (yTop + h) * sy
+			let destW = w * sx
+			let destH = h * sy
+			ctx.saveGState()
+			ctx.clip(to: CGRect(x: destX, y: destY, width: destW, height: destH))
+			ctx.translateBy(x: destX, y: destY)
+			ctx.scaleBy(x: destW / Double(media.width), y: destH / Double(media.height))
+			ctx.translateBy(x: -Double(media.origin.x), y: -Double(media.origin.y))
+			ctx.drawPDFPage(page)
+			ctx.restoreGState()
+		}
+
+		let rawInputs = bundle.json["inputs"] as? [[String: Any]] ?? []
+		struct PlacedBtn {
+			let name: String
+			let label: String
+			let image: String
+			let onTop: Bool
+			let x: Double
+			let y: Double
+			let w: Double
+			let h: Double
+		}
+		var placed: [PlacedBtn] = []
+		var hasHomeBtn = false
+		for inp in rawInputs {
+			guard let name = inp["name"] as? String,
+				let imgName = inp["image"] as? String,
+				let anchor = inp["anchor"] as? String,
+				let page = pdfPage(imgName)
+			else { continue }
+			if name == "home" { hasHomeBtn = true }
+			let box = page.getBoxRect(.mediaBox)
+			let bw = Double(box.width)
+			let bh = Double(box.height)
+			guard bw > 0, bh > 0 else { continue }
+			let align = (inp["align"] as? String) ?? "leading"
+			let onTop = (inp["onTop"] as? Bool) ?? false
+			let normal = (inp["offsets"] as? [String: Any])?["normal"] as? [String: Any] ?? [:]
+			let offX = dbl(normal["x"], 0)
+			let offY = dbl(normal["y"], 0)
+
+			var bx = bodyX
+			var by = bodyY
+			switch anchor {
+			case "left":
+				bx = onTop ? (bodyX + offX) : (bodyX - offX)
+				if align == "trailing" { by = bodyY + bodyH + offY - bh }
+				else if align == "center" { by = bodyY + (bodyH - bh) / 2.0 + offY }
+				else { by = bodyY + offY }
+			case "right":
+				bx = onTop ? (bodyX + bodyW + offX - bw) : (bodyX + bodyW - bw - offX)
+				if align == "trailing" { by = bodyY + bodyH + offY - bh }
+				else if align == "center" { by = bodyY + (bodyH - bh) / 2.0 + offY }
+				else { by = bodyY + offY }
+			case "top":
+				by = onTop ? (bodyY + offY) : (bodyY - offY)
+				if align == "trailing" { bx = bodyX + bodyW + offX - bw }
+				else if align == "center" { bx = bodyX + (bodyW - bw) / 2.0 + offX }
+				else { bx = bodyX + offX }
+			case "bottom":
+				by = onTop ? (bodyY + bodyH + offY) : (bodyY + bodyH - bh - offY)
+				if align == "trailing" { bx = bodyX + bodyW + offX - bw }
+				else if align == "center" { bx = bodyX + (bodyW - bw) / 2.0 + offX }
+				else { bx = bodyX + offX }
+			default:
+				continue
+			}
+			let label = (inp["accessibilityTitle"] as? String) ?? name
+			placed.append(PlacedBtn(name: name, label: label, image: imgName, onTop: onTop, x: bx, y: by, w: bw, h: bh))
+		}
+
+		// 1. Protruding side/top buttons rendered behind the chassis (outside the body clip).
+		for b in placed where !b.onTop {
+			drawPdf(b.image, x: b.x, yTop: b.y, w: b.w, h: b.h)
+		}
+
+		let outer = (bundle.json["paths"] as? [String: Any])?["simpleOutsideBorder"] as? [String: Any] ?? [:]
+		let outerInsets = outer["insets"] as? [String: Any] ?? [:]
+		let outerRx = dbl(outer["cornerRadiusX"], 0)
+		let outerRy = dbl(outer["cornerRadiusY"], 0)
+
+		// Clip the chassis (backing + 9-slice bezel) to simpleOutsideBorder so PDF bleed outside corners is removed cleanly.
+		ctx.saveGState()
+		let clipX = (bodyX + dbl(outerInsets["left"], 0)) * sx
+		let clipTop = bodyY + dbl(outerInsets["top"], 0)
+		let clipW = max(1, (bodyW - dbl(outerInsets["left"], 0) - dbl(outerInsets["right"], 0)) * sx)
+		let clipH = max(1, (bodyH - dbl(outerInsets["top"], 0) - dbl(outerInsets["bottom"], 0)) * sy)
+		let clipY = Double(pixH) - (clipTop * sy + clipH)
+		let clipRect = CGRect(x: clipX, y: clipY, width: clipW, height: clipH)
+		if outerRx > 0 && outerRy > 0 {
+			let crx = min(outerRx * sx, clipRect.width / 2)
+			let cry = min(outerRy * sy, clipRect.height / 2)
+			ctx.addPath(CGPath(roundedRect: clipRect, cornerWidth: crx, cornerHeight: cry, transform: nil))
+			ctx.clip()
+		} else {
+			ctx.clip(to: clipRect)
+		}
+
+		// 2. Solid black screen backing so subpixel scaling never shows a hairline gap behind the canvas.
+		let scrX = bodyX + leftW
+		let scrY = bodyY + topH
+		ctx.saveGState()
+		ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+		ctx.fill(CGRect(x: scrX * sx, y: Double(pixH) - (scrY + screenH) * sy, width: screenW * sx, height: screenH * sy))
+		ctx.restoreGState()
+
+		// 3. 9-slice bezel PDFs: stretched edges first, then corners cleanly over them.
+		let tlName = images["topLeft"] as? String
+		let trName = images["topRight"] as? String
+		let blName = images["bottomLeft"] as? String
+		let brName = images["bottomRight"] as? String
+		let topName = images["top"] as? String
+		let bottomName = images["bottom"] as? String
+		let leftName = images["left"] as? String
+		let rightName = images["right"] as? String
+
+		let tlBox = pdfPage(tlName)?.getBoxRect(.mediaBox) ?? .zero
+		let trBox = pdfPage(trName)?.getBoxRect(.mediaBox) ?? .zero
+		let blBox = pdfPage(blName)?.getBoxRect(.mediaBox) ?? .zero
+		let brBox = pdfPage(brName)?.getBoxRect(.mediaBox) ?? .zero
+
+		let tlW = Double(tlBox.width), tlH = Double(tlBox.height)
+		let trW = Double(trBox.width), trH = Double(trBox.height)
+		let blW = Double(blBox.width), blH = Double(blBox.height)
+		let brW = Double(brBox.width), brH = Double(brBox.height)
+
+		let topStripH = Double(pdfPage(topName)?.getBoxRect(.mediaBox).height ?? CGFloat(topH))
+		let bottomStripH = Double(pdfPage(bottomName)?.getBoxRect(.mediaBox).height ?? CGFloat(bottomH))
+		let leftStripW = Double(pdfPage(leftName)?.getBoxRect(.mediaBox).width ?? CGFloat(leftW))
+		let rightStripW = Double(pdfPage(rightName)?.getBoxRect(.mediaBox).width ?? CGFloat(rightW))
+
+		drawPdf(topName, x: bodyX + tlW, yTop: bodyY, w: max(0, bodyW - tlW - trW), h: topStripH)
+		drawPdf(bottomName, x: bodyX + blW, yTop: bodyY + bodyH - bottomStripH, w: max(0, bodyW - blW - brW), h: bottomStripH)
+		drawPdf(leftName, x: bodyX, yTop: bodyY + tlH, w: leftStripW, h: max(0, bodyH - tlH - blH))
+		drawPdf(rightName, x: bodyX + bodyW - rightStripW, yTop: bodyY + trH, w: rightStripW, h: max(0, bodyH - trH - brH))
+
+		drawPdf(tlName, x: bodyX, yTop: bodyY, w: tlW, h: tlH)
+		drawPdf(trName, x: bodyX + bodyW - trW, yTop: bodyY, w: trW, h: trH)
+		drawPdf(blName, x: bodyX, yTop: bodyY + bodyH - blH, w: blW, h: blH)
+		drawPdf(brName, x: bodyX + bodyW - brW, yTop: bodyY + bodyH - brH, w: brW, h: brH)
+		ctx.restoreGState()
+
+		// 4. Front-mounted controls (e.g. Home button on SE / classic iPad).
+		for b in placed where b.onTop {
+			drawPdf(b.image, x: b.x, yTop: b.y, w: b.w, h: b.h)
+		}
+
+		guard let cgImg = ctx.makeImage() else { return ["chrome": NSNull()] }
+		let mutable = NSMutableData()
+		guard let dest = CGImageDestinationCreateWithData(mutable, UTType.png.identifier as CFString, 1, nil) else {
+			return ["chrome": NSNull()]
+		}
+		CGImageDestinationAddImage(dest, cgImg, nil)
+		guard CGImageDestinationFinalize(dest) else { return ["chrome": NSNull()] }
+
+		// Concentric screen corner radius: modern edge-to-edge screens inherit outerRadius - bezel;
+		// classic Home-button devices have square corners (0).
+		let maxSideBezel = max(leftW, rightW)
+		let maxVertBezel = max(topH, bottomH)
+		let roundedScreen = !hasHomeBtn && outerRx > maxSideBezel && outerRy > maxVertBezel
+		let innerRx = roundedScreen ? max(0, outerRx - maxSideBezel) : 0
+		let innerRy = roundedScreen ? max(0, outerRy - maxVertBezel) : 0
+
+		// Expose clickable hitboxes for hardware buttons supported by IndigoHID.
+		var outButtons: [[String: Any]] = []
+		for b in placed {
+			let action: String
+			switch b.name {
+			case "power": action = "lock"
+			case "volume-up": action = "volume_up"
+			case "volume-down": action = "volume_down"
+			case "home": action = "home"
+			default: continue
+			}
+			let x0 = min(max(b.x / totalW, 0), 1)
+			let y0 = min(max(b.y / totalH, 0), 1)
+			let x1 = min(max((b.x + b.w) / totalW, 0), 1)
+			let y1 = min(max((b.y + b.h) / totalH, 0), 1)
+			if x1 > x0 && y1 > y0 {
+				outButtons.append([
+					"id": b.name,
+					"label": b.label,
+					"action": action,
+					"x": x0,
+					"y": y0,
+					"width": x1 - x0,
+					"height": y1 - y0,
+				])
+			}
+		}
+
+		let meta: [String: Any] = [
+			"id": "\(udid):\(chromeId)",
+			"width": pixW,
+			"height": pixH,
+			"screen": [
+				"x": scrX / totalW,
+				"y": scrY / totalH,
+				"width": screenW / totalW,
+				"height": screenH / totalH,
+				"radiusX": min(0.5, innerRx / screenW),
+				"radiusY": min(0.5, innerRy / screenH),
+			],
+			"buttons": outButtons,
+		]
+		let out: [String: Any] = [
+			"chrome": meta,
+			"base64": (mutable as Data).base64EncodedString(),
+		]
+		chromeCache[udid] = out
+		return out
+	}
+
 	func dropDevice(udid: String) {
 		hidClients.removeValue(forKey: udid)
 		displayDescriptors.removeValue(forKey: udid)
+		chromeCache.removeValue(forKey: udid)
 	}
 }
 
@@ -644,6 +978,8 @@ while let line = readLine(strippingNewline: true) {
 		case "screenshot":
 			let shot = try bridge.screenshot(udid: udid, maxEdge: intVal(req["maxEdge"], 900), quality: dbl(req["quality"], 0.72))
 			ok(id, shot)
+		case "chrome":
+			ok(id, bridge.chrome(udid: udid))
 		case "drop":
 			bridge.dropDevice(udid: udid)
 			ok(id)

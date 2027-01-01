@@ -645,6 +645,9 @@ export class HttpServer {
 						if (sub === "simulator" && parts[3] === "frame") {
 							return sendPicture(await this.manager.simulatorFrame(needAgent(), session));
 						}
+						if (sub === "simulator" && parts[3] === "chrome") {
+							return sendPicture(await this.manager.simulatorChrome(needAgent(), session));
+						}
 						if (sub === "simulator" && parts[3] === "devices") {
 							return send(200, await this.manager.simulatorDevices(needAgent(), session));
 						}

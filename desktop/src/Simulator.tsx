@@ -5,6 +5,7 @@
 import {
 	ArrowLeftIcon,
 	ChevronDownIcon,
+	FrameIcon,
 	HomeIcon,
 	LockIcon,
 	PowerIcon,
@@ -32,7 +33,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { api, media, type SimulatorDevice, type SimulatorState } from "./api.ts";
+import { api, media, type SimulatorChrome, type SimulatorDevice, type SimulatorState } from "./api.ts";
 import { store, type Tab, useModel } from "./model.ts";
 import { errText } from "./text.ts";
 
@@ -42,21 +43,33 @@ function deviceSublabel(d: SimulatorDevice): string {
 	return [d.runtime, d.kind === "device" ? (d.wifi ? "Wi-Fi" : "USB") : undefined, d.state === "booted" ? "Booted" : undefined].filter(Boolean).join(" · ");
 }
 
+function fitRect(availW: number, availH: number, aspect: number): { w: number; h: number } {
+	if (availW <= 0 || availH <= 0 || aspect <= 0) return { w: 0, h: 0 };
+	const w = Math.min(availW, availH * aspect);
+	return { w, h: w / aspect };
+}
+
 export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boolean }) {
 	useModel(tab);
 	const canvasRef = useRef<HTMLCanvasElement>(null);
+	const stageRef = useRef<HTMLDivElement>(null);
 	const [state, setState] = useState<SimulatorState>();
 	const [error, setError] = useState<string>();
 	const [acting, setActing] = useState(false);
 	const [enabling, setEnabling] = useState(false);
 	const [drawn, setDrawn] = useState(false);
 	const [probed, setProbed] = useState(false);
+	const [showFrame, setShowFrame] = useState(true);
+	const [chromeFailedId, setChromeFailedId] = useState<string>();
+	const [frameSize, setFrameSize] = useState<{ w: number; h: number }>();
+	const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
 
 	const { agent } = tab;
 	const session = tab.viewSession;
 	const lastAct = useRef(0);
 	const drawnRef = useRef(false);
 	drawnRef.current = drawn;
+	const lastPictureRef = useRef<HTMLImageElement | null>(null);
 	const draggingRef = useRef(false);
 	const pointerQueue = useRef<{ inflight: boolean; nextMove?: { x: number; y: number }; pendingUp?: { x: number; y: number }; lastSentAt: number }>({
 		inflight: false,
@@ -195,13 +208,33 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 		[],
 	);
 
-	// Adaptive live frame loop: ~30 fps while dragging or right after interaction, ~3 fps at rest, paused when hidden or inactive.
+	// Track available stage size so both native Apple chrome and fallback hardware bezels fit pixel-accurately.
 	const open = state?.open === true;
 	useEffect(() => {
+		const el = stageRef.current;
+		if (!el || !open) return;
+		const measure = () => {
+			const w = el.clientWidth;
+			const h = el.clientHeight;
+			setStageSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+		};
+		measure();
+		const ro = new ResizeObserver(measure);
+		ro.observe(el);
+		return () => ro.disconnect();
+	}, [open]);
+
+	// Adaptive live frame loop: ~30 fps while dragging or right after interaction, ~3 fps at rest, paused when hidden or inactive.
+	useEffect(() => {
 		if (!open || !active) {
-			if (!open) setDrawn(false);
+			if (!open) {
+				setDrawn(false);
+				setFrameSize(undefined);
+			}
 			return;
 		}
+		setFrameSize(undefined);
+		lastPictureRef.current = null;
 		let n = 0;
 		let timer: number | undefined;
 		let stopped = false;
@@ -223,7 +256,11 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 					c.height = picture.naturalHeight;
 				}
 				c.getContext("2d")?.drawImage(picture, 0, 0);
+				lastPictureRef.current = picture;
 				setDrawn(true);
+				const nw = picture.naturalWidth;
+				const nh = picture.naturalHeight;
+				setFrameSize((prev) => (prev && prev.w === nw && prev.h === nh ? prev : { w: nw, h: nh }));
 			}
 			const activeRecently = draggingRef.current || performance.now() - lastAct.current < 2500;
 			next(activeRecently ? 33 : 350);
@@ -379,6 +416,99 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 	const notConfigured = unavailable && state?.unavailableReason === "not-configured";
 	const busyLabel = state?.busy ?? (acting ? "Working…" : undefined);
 
+	// Decide between Option 2 (native Apple .devicechrome) and Option 1 (CSS/SVG metallic bezel fallback).
+	const chrome: SimulatorChrome | undefined = state?.chrome;
+	const effectiveFrame = frameSize ?? (state?.width && state?.height ? { w: state.width, h: state.height } : undefined);
+	const frameLandscape = effectiveFrame ? effectiveFrame.w > effectiveFrame.h : false;
+	const chromeLandscape = chrome ? chrome.screen.width * chrome.width > chrome.screen.height * chrome.height : false;
+	const useNativeChrome =
+		showFrame &&
+		Boolean(chrome) &&
+		chrome!.id !== chromeFailedId &&
+		(!effectiveFrame || frameLandscape === chromeLandscape);
+
+	// Form-factor metrics for the CSS/SVG hardware bezel fallback (Android phones/tablets, non-macOS, or unchromed iOS).
+	const isTablet =
+		/ipad|tablet/i.test(activeDevice?.name ?? "") ||
+		(effectiveFrame ? Math.min(effectiveFrame.w, effectiveFrame.h) / Math.max(effectiveFrame.w, effectiveFrame.h) > 0.62 : false);
+	const screenAspect = effectiveFrame ? effectiveFrame.w / effectiveFrame.h : isTablet ? 3 / 4 : 9 / 19.5;
+
+	// Compute pixel-exact frame dimensions inside the stage so canvas, bezel, and hardware buttons never clip or distort.
+	const nativeFit = useNativeChrome && chrome ? fitRect(stageSize.w, stageSize.h, chrome.width / chrome.height) : { w: 0, h: 0 };
+	const fallbackSidePad = 8; // Room for protruding physical side buttons.
+	const fallbackAvailW = Math.max(0, stageSize.w - fallbackSidePad * 2);
+	const fallbackAvailH = Math.max(0, stageSize.h);
+	const fallbackBezelFrac = isTablet ? 0.042 : 0.046;
+	const fallbackBezel = Math.max(
+		isTablet ? 9 : 7,
+		Math.min(isTablet ? 20 : 14, Math.round(Math.min(fallbackAvailW, fallbackAvailH) * fallbackBezelFrac)),
+	);
+	const fallbackScreen =
+		!useNativeChrome && showFrame
+			? fitRect(Math.max(0, fallbackAvailW - fallbackBezel * 2), Math.max(0, fallbackAvailH - fallbackBezel * 2), screenAspect)
+			: { w: 0, h: 0 };
+	const fallbackFit =
+		fallbackScreen.w > 0 && fallbackScreen.h > 0
+			? { w: fallbackScreen.w + fallbackBezel * 2, h: fallbackScreen.h + fallbackBezel * 2 }
+			: { w: 0, h: 0 };
+	const fallbackShort = Math.min(fallbackScreen.w, fallbackScreen.h);
+	const fallbackRail = Math.max(2, Math.round(fallbackBezel * 0.24));
+	const fallbackInnerRadius = Math.round(fallbackShort * (isTablet ? 0.032 : 0.115));
+	const fallbackOuterRadius = fallbackInnerRadius + fallbackBezel;
+	const fallbackScreenW = fallbackScreen.w;
+	const fallbackScreenH = fallbackScreen.h;
+	const fallbackIsAndroid = activeDevice?.platform === "android";
+
+	// Repaint the last loaded frame immediately if the canvas remounts across frame modes (native / fallback / raw).
+	const frameMode = !showFrame ? "raw" : useNativeChrome && nativeFit.w > 0 ? "native" : fallbackFit.w > 0 ? "fallback" : "raw";
+	useEffect(() => {
+		const pic = lastPictureRef.current;
+		const c = canvasRef.current;
+		if (!pic || !c || !pic.complete || pic.naturalWidth <= 0 || pic.naturalHeight <= 0) return;
+		if (c.width !== pic.naturalWidth || c.height !== pic.naturalHeight) {
+			c.width = pic.naturalWidth;
+			c.height = pic.naturalHeight;
+		}
+		c.getContext("2d")?.drawImage(pic, 0, 0);
+	}, [frameMode]);
+
+	const canvasEl = (
+		<canvas
+			ref={canvasRef}
+			tabIndex={0}
+			aria-label={activeDevice ? `${activeDevice.name} screen` : "Simulator screen"}
+			className={cn(
+				"cursor-pointer touch-none bg-black select-none outline-none",
+				showFrame
+					? useNativeChrome
+						? "absolute block"
+						: "block h-full w-full"
+					: "max-h-full max-w-full rounded-xl border border-line-soft object-contain",
+				!drawn && "sr-only",
+			)}
+			style={
+				showFrame && useNativeChrome && chrome
+					? {
+							left: `${chrome.screen.x * 100}%`,
+							top: `${chrome.screen.y * 100}%`,
+							width: `${chrome.screen.width * 100}%`,
+							height: `${chrome.screen.height * 100}%`,
+							borderRadius:
+								chrome.screen.radiusX > 0 ? `${chrome.screen.radiusX * 100}% / ${chrome.screen.radiusY * 100}%` : undefined,
+						}
+					: showFrame && !useNativeChrome
+						? { borderRadius: `${fallbackInnerRadius}px` }
+						: undefined
+			}
+			onPointerDown={onPointerDown}
+			onPointerMove={onPointerMove}
+			onPointerUp={finishPointer}
+			onPointerCancel={finishPointer}
+			onWheel={onWheel}
+			onKeyDown={onKeyDown}
+		/>
+	);
+
 	return (
 		<div data-slot="simulator-panel" className="flex min-h-0 flex-1 flex-col bg-background">
 			<div className="flex h-10 flex-none items-center gap-1.5 border-b border-line-soft px-2">
@@ -513,6 +643,23 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 							/>
 							<TooltipContent>Lock screen</TooltipContent>
 						</HoverTooltip>
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<Button
+										variant="ghost"
+										size="icon-sm"
+										aria-label={showFrame ? "Hide device frame" : "Show device frame"}
+										aria-pressed={showFrame}
+										className={cn(showFrame && "bg-accent/70 text-accent-foreground")}
+										onClick={() => setShowFrame((v) => !v)}
+									>
+										<FrameIcon />
+									</Button>
+								}
+							/>
+							<TooltipContent>{showFrame ? "Hide device frame" : "Show device frame"}</TooltipContent>
+						</HoverTooltip>
 						{activeDevice?.kind !== "device" ? (
 							<HoverTooltip>
 								<TooltipTrigger
@@ -566,23 +713,188 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 						) : null}
 					</Empty>
 				) : open ? (
-					<div className="relative flex h-full w-full items-center justify-center">
-						{!drawn ? <Skeleton className="h-[min(100%,34rem)] aspect-[9/19.5] rounded-2xl" /> : null}
-						<canvas
-							ref={canvasRef}
-							tabIndex={0}
-							aria-label={activeDevice ? `${activeDevice.name} screen` : "Simulator screen"}
-							className={cn(
-								"max-h-full max-w-full cursor-pointer touch-none rounded-2xl border border-line-soft bg-black object-contain select-none outline-none",
-								!drawn && "sr-only",
-							)}
-							onPointerDown={onPointerDown}
-							onPointerMove={onPointerMove}
-							onPointerUp={finishPointer}
-							onPointerCancel={finishPointer}
-							onWheel={onWheel}
-							onKeyDown={onKeyDown}
-						/>
+					<div ref={stageRef} className="relative flex h-full w-full items-center justify-center">
+						{!drawn ? (
+							<Skeleton className={cn("h-[min(100%,34rem)] rounded-[2.25rem]", isTablet ? "aspect-[3/4]" : "aspect-[9/19.5]")} />
+						) : null}
+						{showFrame && useNativeChrome && chrome && nativeFit.w > 0 ? (
+							<div
+								data-slot="simulator-chrome"
+								className={cn("relative select-none", !drawn && "sr-only")}
+								style={{
+									width: `${nativeFit.w}px`,
+									height: `${nativeFit.h}px`,
+									filter: "drop-shadow(0 14px 28px rgba(0, 0, 0, 0.36))",
+								}}
+							>
+								<img
+									src={media.simulatorChrome(agent, session, chrome.id)}
+									alt=""
+									draggable={false}
+									onError={() => setChromeFailedId(chrome.id)}
+									className="pointer-events-none absolute inset-0 h-full w-full select-none"
+								/>
+								{canvasEl}
+								{chrome.buttons.map((b) => (
+									<HoverTooltip key={b.id}>
+										<TooltipTrigger
+											render={
+												<button
+													type="button"
+													aria-label={b.label}
+													onClick={() => void sendOp({ do: "button", button: b.action })}
+													className="absolute cursor-pointer rounded-sm bg-transparent transition-colors outline-none hover:bg-white/20 active:bg-white/30"
+													style={{
+														left: `${b.x * 100}%`,
+														top: `${b.y * 100}%`,
+														width: `${b.width * 100}%`,
+														height: `${b.height * 100}%`,
+														minWidth: "10px",
+														minHeight: "10px",
+													}}
+												/>
+											}
+										/>
+										<TooltipContent>{b.label}</TooltipContent>
+									</HoverTooltip>
+								))}
+							</div>
+						) : showFrame && fallbackFit.w > 0 ? (
+							<div
+								data-slot="simulator-bezel"
+								className={cn("relative select-none", !drawn && "sr-only")}
+								style={{
+									width: `${fallbackFit.w}px`,
+									height: `${fallbackFit.h}px`,
+								}}
+							>
+								{/* Protruding physical hardware buttons (Android: Volume + Power on right; iOS fallback: Volume left, Power right) */}
+								<HoverTooltip>
+									<TooltipTrigger
+										render={
+											<button
+												type="button"
+												aria-label="Volume Up"
+												onClick={() => void sendOp({ do: "button", button: "volume_up" })}
+												className={cn(
+													"absolute w-[3.5px] cursor-pointer transition-transform outline-none",
+													fallbackIsAndroid
+														? "-right-[3px] rounded-r-[2px] active:translate-x-[-0.5px]"
+														: "-left-[3px] rounded-l-[2px] active:translate-x-[0.5px]",
+												)}
+												style={{
+													top: fallbackIsAndroid ? "21%" : "23%",
+													height: isTablet ? "6%" : "8.5%",
+													background: "linear-gradient(180deg, #4b4b52 0%, #2b2b30 50%, #222226 100%)",
+													boxShadow: "inset 0 0 0 0.5px rgba(255,255,255,0.18)",
+												}}
+											/>
+										}
+									/>
+									<TooltipContent>Volume Up</TooltipContent>
+								</HoverTooltip>
+								<HoverTooltip>
+									<TooltipTrigger
+										render={
+											<button
+												type="button"
+												aria-label="Volume Down"
+												onClick={() => void sendOp({ do: "button", button: "volume_down" })}
+												className={cn(
+													"absolute w-[3.5px] cursor-pointer transition-transform outline-none",
+													fallbackIsAndroid
+														? "-right-[3px] rounded-r-[2px] active:translate-x-[-0.5px]"
+														: "-left-[3px] rounded-l-[2px] active:translate-x-[0.5px]",
+												)}
+												style={{
+													top: fallbackIsAndroid ? "30.5%" : "33%",
+													height: isTablet ? "6%" : "8.5%",
+													background: "linear-gradient(180deg, #4b4b52 0%, #2b2b30 50%, #222226 100%)",
+													boxShadow: "inset 0 0 0 0.5px rgba(255,255,255,0.18)",
+												}}
+											/>
+										}
+									/>
+									<TooltipContent>Volume Down</TooltipContent>
+								</HoverTooltip>
+								<HoverTooltip>
+									<TooltipTrigger
+										render={
+											<button
+												type="button"
+												aria-label="Sleep/Wake"
+												onClick={() => void sendOp({ do: "button", button: "lock" })}
+												className="absolute -right-[3px] w-[3.5px] cursor-pointer rounded-r-[2px] transition-transform outline-none active:translate-x-[-0.5px]"
+												style={{
+													top: fallbackIsAndroid ? "42%" : "29%",
+													height: isTablet ? "7%" : "11%",
+													background: "linear-gradient(180deg, #525259 0%, #2d2d33 50%, #222226 100%)",
+													boxShadow: "inset 0 0 0 0.5px rgba(255,255,255,0.2)",
+												}}
+											/>
+										}
+									/>
+									<TooltipContent>Sleep/Wake</TooltipContent>
+								</HoverTooltip>
+
+								{/* Metallic chassis rail + matte black glass bezel with concentric radii */}
+								<div
+									className="relative h-full w-full"
+									style={{
+										borderRadius: `${fallbackOuterRadius}px`,
+										padding: `${fallbackRail}px`,
+										background: "linear-gradient(145deg, #47474e 0%, #26262b 28%, #1c1c20 68%, #34343a 100%)",
+										boxShadow:
+											"inset 0 0 0 1px rgba(255,255,255,0.16), 0 18px 38px rgba(0,0,0,0.44), 0 2px 8px rgba(0,0,0,0.26)",
+									}}
+								>
+									<div
+										className="relative flex h-full w-full items-center justify-center bg-[#08080a]"
+										style={{
+											borderRadius: `${Math.max(0, fallbackOuterRadius - fallbackRail)}px`,
+											padding: `${Math.max(0, fallbackBezel - fallbackRail)}px`,
+											boxShadow: "inset 0 0 0 1px rgba(0,0,0,0.9)",
+										}}
+									>
+										<div
+											className="relative overflow-hidden bg-black"
+											style={{
+												width: `${fallbackScreenW}px`,
+												height: `${fallbackScreenH}px`,
+												borderRadius: `${fallbackInnerRadius}px`,
+											}}
+										>
+											{canvasEl}
+											{/* Subtle top camera pinhole on portrait Android phones only (iOS renders its own Dynamic Island). */}
+											{fallbackIsAndroid && !isTablet && !frameLandscape ? (
+												<div
+													aria-hidden
+													className="pointer-events-none absolute top-[2.1%] left-1/2 -translate-x-1/2 rounded-full bg-[#09090b] ring-1 ring-white/10"
+													style={{
+														width: `${Math.max(7, Math.round(fallbackShort * 0.032))}px`,
+														height: `${Math.max(7, Math.round(fallbackShort * 0.032))}px`,
+													}}
+												/>
+											) : null}
+										</div>
+										{/* Subtle top earpiece slit in the upper bezel for portrait phones. */}
+										{!isTablet && !frameLandscape ? (
+											<div
+												aria-hidden
+												className="pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-full bg-white/12"
+												style={{
+													top: `${Math.max(2, Math.round((fallbackBezel - fallbackRail) * 0.32))}px`,
+													width: `${Math.max(22, Math.round(fallbackShort * 0.14))}px`,
+													height: "2px",
+												}}
+											/>
+										) : null}
+									</div>
+								</div>
+							</div>
+						) : (
+							canvasEl
+						)}
 					</div>
 				) : (
 					<Empty>

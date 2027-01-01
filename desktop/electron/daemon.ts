@@ -78,6 +78,7 @@ export const MEDIA = [
 	new RegExp(`^${AGENT_PATH}\\/browser\\/frame$`),
 	new RegExp(`^${AGENT_PATH}\\/computer\\/frame$`),
 	new RegExp(`^${AGENT_PATH}\\/simulator\\/frame$`),
+	new RegExp(`^${AGENT_PATH}\\/simulator\\/chrome$`),
 	new RegExp(`^${AGENT_PATH}\\/design\\/asset$`),
 	/^\/home\/media$/,
 ];

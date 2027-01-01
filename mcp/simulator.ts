@@ -25,7 +25,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { prebuilt } from "../src/prebuilt.ts";
 import { SIM_LOOK } from "../src/simulator.ts";
-import type { SimulatorDevice, SimulatorOrientation, SimulatorPlatform, SimulatorState } from "../src/simulator-view.ts";
+import type { SimulatorChrome, SimulatorDevice, SimulatorOrientation, SimulatorPlatform, SimulatorState } from "../src/simulator-view.ts";
 import { type McpContent, type McpTool, onLines, options, serve } from "./lib.ts";
 import { AndroidController } from "./simulator-android.ts";
 
@@ -289,6 +289,18 @@ class IosController {
 		}
 	}
 
+	async chrome(udid: string): Promise<{ meta: SimulatorChrome; png: Buffer } | undefined> {
+		try {
+			const r = await this.ask("chrome", { udid }, 15_000);
+			if (!r?.chrome || typeof r.chrome !== "object" || typeof r.base64 !== "string") return undefined;
+			const png = Buffer.from(r.base64, "base64");
+			if (png.length < 16 || png[0] !== 0x89 || png[1] !== 0x50 || png[2] !== 0x4e || png[3] !== 0x47) return undefined;
+			return { meta: r.chrome as SimulatorChrome, png };
+		} catch {
+			return undefined;
+		}
+	}
+
 	async pointer(udid: string, phase: "down" | "move" | "up", xRatio: number, yRatio: number, orientation: SimulatorOrientation = "portrait"): Promise<void> {
 		await this.ask("pointer", { udid, phase, x: xRatio, y: yRatio, orientation: ORIENTATION_INDEX[orientation] }, 10_000);
 	}
@@ -382,6 +394,9 @@ class SimulatorRuntime {
 
 	private frameCache?: { bytes: Buffer; mime: "image/jpeg" | "image/png"; width: number; height: number; at: number };
 	private frameInflight?: Promise<{ bytes: Buffer; mime: "image/jpeg" | "image/png"; width: number; height: number } | undefined>;
+	private chromeCache?: { deviceId: string; meta: SimulatorChrome; png: Buffer };
+	private chromeTriedFor?: string;
+	private chromeInflight?: Promise<void>;
 	private seq = 0;
 
 	constructor(opts: SimulatorOptions) {
@@ -394,7 +409,44 @@ class SimulatorRuntime {
 		this.frameCache = undefined;
 	}
 
+	private clearChrome(): void {
+		this.chromeCache = undefined;
+		this.chromeTriedFor = undefined;
+		this.chromeInflight = undefined;
+	}
+
+	/** Lazily composite Apple's installed `.devicechrome` once per active iOS simulator (never probes at startup). */
+	private async ensureChrome(dev: SimulatorDevice | undefined): Promise<void> {
+		if (!dev || dev.platform !== "ios") {
+			this.clearChrome();
+			return;
+		}
+		if (this.chromeCache?.deviceId === dev.id || this.chromeTriedFor === dev.id) return;
+		if (this.chromeInflight) return this.chromeInflight;
+		const id = dev.id;
+		this.chromeTriedFor = id;
+		this.chromeInflight = (async () => {
+			try {
+				const loaded = await this.ios.chrome(id);
+				if (this.active?.id === id && loaded) {
+					this.chromeCache = { deviceId: id, meta: loaded.meta, png: loaded.png };
+				}
+			} finally {
+				this.chromeInflight = undefined;
+			}
+		})();
+		return this.chromeInflight;
+	}
+
+	async chromePng(): Promise<Buffer | undefined> {
+		const dev = this.active;
+		if (!dev || dev.platform !== "ios") return undefined;
+		await this.ensureChrome(dev);
+		return this.chromeCache?.deviceId === dev.id ? this.chromeCache.png : undefined;
+	}
+
 	state(): SimulatorState {
+		const chrome = this.active && this.chromeCache?.deviceId === this.active.id ? this.chromeCache.meta : undefined;
 		return {
 			open: Boolean(this.active),
 			...(this.active ? { platform: this.active.platform, device: this.active } : {}),
@@ -402,6 +454,7 @@ class SimulatorRuntime {
 			...(this.frameCache?.width && this.frameCache?.height ? { width: this.frameCache.width, height: this.frameCache.height } : {}),
 			orientation: this.orientation,
 			hasFrame: Boolean(this.frameCache),
+			...(chrome ? { chrome } : {}),
 			seq: this.seq,
 			...(this.busy ? { busy: this.busy } : {}),
 			...(this.error ? { error: this.error } : {}),
@@ -482,8 +535,10 @@ class SimulatorRuntime {
 			this.active = dev;
 			this.orientation = "portrait";
 			this.invalidateFrame();
+			this.clearChrome();
 			await this.refreshDevices(dev.platform).catch(() => {});
 			this.active = dev;
+			if (dev.platform === "ios") await this.ensureChrome(dev);
 			return dev;
 		} catch (e) {
 			this.error = e instanceof Error ? e.message : String(e);
@@ -505,6 +560,7 @@ class SimulatorRuntime {
 			if (this.active?.id === target.id) {
 				this.active = undefined;
 				this.invalidateFrame();
+				this.clearChrome();
 			}
 			await this.refreshDevices(target.platform).catch(() => {});
 			return `Shut down ${target.name}.`;
@@ -698,6 +754,12 @@ function startSimulatorDoor(file: string, runtime: SimulatorRuntime): () => void
 				const frame = await runtime.capture(runtime.imageSize);
 				if (!frame) return void res.writeHead(204).end();
 				res.writeHead(200, { "content-type": frame.mime, "cache-control": "no-store" }).end(frame.bytes);
+				return;
+			}
+			if (req.method === "GET" && url.pathname === "/chrome") {
+				const png = await runtime.chromePng();
+				if (!png) return void res.writeHead(204).end();
+				res.writeHead(200, { "content-type": "image/png", "cache-control": "private, max-age=300" }).end(png);
 				return;
 			}
 			if (req.method === "POST" && url.pathname === "/input") {

@@ -1937,6 +1937,11 @@ export class AgentManager {
 		return this.simulatorViews.frame(this.browserOf(agentId, session));
 	}
 
+	/** Native device bezel PNG for the conversation's active simulator, when available. */
+	simulatorChrome(agentId: string, session: string): Promise<{ bytes: Buffer; mime: "image/png" } | undefined> {
+		return this.simulatorViews.chrome(this.browserOf(agentId, session));
+	}
+
 	/** Owner-driven simulator action (boot, select, shutdown, tap, swipe, key, text, button, open_url). */
 	async simulatorInput(agentId: string, session: string, op: Record<string, unknown>): Promise<SimulatorState> {
 		const perm = this.browserOf(agentId, session);
