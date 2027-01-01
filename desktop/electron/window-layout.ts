@@ -10,6 +10,8 @@ export interface WindowAttachment {
 	size: number;
 	data: string;
 	preview?: string;
+	/** A file or folder that goes with the message by its path. */
+	path?: string;
 }
 
 /** A quote carried in an unsent draft when moving a tab to a new window. */
@@ -941,17 +943,22 @@ export function cleanWindows(raw: unknown, hosts: string[]): WindowSnapshot[] {
 	return out;
 }
 
+/** A whole path of any system, of a length that one can have. */
+const isWholePath = (path: unknown): path is string => typeof path === "string" && path.length <= 4096 && /^(?:\/|[A-Za-z]:[\\/]|\\\\)[^\0]*$/.test(path);
+
 /** Sanitizes a single attachment carried in a transferred draft. */
 function cleanAttachment(raw: unknown): WindowAttachment | undefined {
 	if (!raw || typeof raw !== "object") return undefined;
 	const a = raw as Record<string, unknown>;
 	const size = Number(a.size);
 	if (typeof a.name !== "string" || typeof a.data !== "string" || !Number.isFinite(size) || size < 0) return undefined;
+	if (a.path !== undefined && !isWholePath(a.path)) return undefined;
 	return {
 		name: a.name,
 		size: Math.round(size),
 		data: a.data,
 		...(typeof a.preview === "string" ? { preview: a.preview } : {}),
+		...(a.path !== undefined ? { path: a.path } : {}),
 	};
 }
 

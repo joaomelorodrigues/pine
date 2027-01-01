@@ -1,4 +1,5 @@
 // Small things said in many places: how a duration, a size, a speed and a path are written.
+import { PATH_MENTION } from "../../src/attached.ts";
 import type { Stats, UndoResult } from "./api.ts";
 
 export const short = (text: string, n: number) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
@@ -479,8 +480,6 @@ export interface LinkSegment {
 	path?: string;
 }
 
-const PATH_MENTION = /(?<=^|[\s([{])@"((?:\/|[A-Za-z]:[\\/]|\\\\)[^"\n]*)"/g;
-
 /**
  * A file or folder of this computer as it is written into a message: `@"/Users/me/My files/"`. Always in quotes, so
  * that what is typed after it never runs into the path. A folder ends in a separator. A name that holds a quote or
@@ -491,9 +490,6 @@ export const pathMention = (path: string): string => (/["\n]/.test(path) ? path 
 /** A folder's path with the separator at its end that marks it as one. */
 export const folderPath = (path: string): string => (isFolderPath(path) ? path : path + (/^[A-Za-z]:\\|^\\\\/.test(path) ? "\\" : "/"));
 export const isFolderPath = (path = ""): boolean => /[\\/]$/.test(path);
-
-/** A message in one line of a list or a heading: its paths by their names alone. */
-export const pathNames = (text: string): string => splitPaths(text).map((seg) => (seg.path ? baseName(seg.path) : seg.text)).join("");
 
 /** Splits a draft into literal runs and the paths it names by their short names, `@My files` (`Tab.addPath`). */
 export function splitNamed(text: string, named: Array<{ name: string; path?: string }>): LinkSegment[] {
@@ -510,6 +506,17 @@ export function splitNamed(text: string, named: Array<{ name: string; path?: str
 	}
 	if (last < text.length) out.push({ text: text.slice(last) });
 	return out.length ? out : [{ text }];
+}
+
+/** A draft's text with its short names written out as the paths they stand for. */
+export const withPaths = (text: string, named: Array<{ name: string; path?: string }>): string =>
+	splitNamed(text, named).map((seg) => (seg.path ? pathMention(seg.path) : seg.text)).join("");
+
+/** The same as it is sent and kept: the paths that the text does not name stand at its end. */
+export function withAllPaths(text: string, attached: Array<{ name: string; path?: string }>): string {
+	const named = new Set(splitNamed(text, attached).map((seg) => seg.path));
+	const rest = attached.flatMap((a) => (a.path && !named.has(a.path) ? [pathMention(a.path)] : []));
+	return rest.length ? [withPaths(text, attached), ...rest].filter((s) => s.trim()).join(" ") : withPaths(text, attached);
 }
 
 /** Splits a message into literal runs and the paths named in it (`pathMention`). */

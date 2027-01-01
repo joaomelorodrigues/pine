@@ -41,7 +41,7 @@ import { type Attachment, attachmentMention, mentionOf, pinToDesignChip, PREVIEW
 import type { DesignWorkspaceInfo } from "../../src/design.ts";
 import { questionLabel } from "./questions.ts";
 import { heldDrag, isFolderDrag, takeDrag } from "./sidebar/drag.ts";
-import { enterInsertsNewline, folderPath, isFolderPath, macKeys, shortcut, size, splitNamed, submitsOnEnter, tilde } from "./text.ts";
+import { enterInsertsNewline, folderPath, isFolderPath, macKeys, shortcut, size, splitNamed, submitsOnEnter, tilde, withPaths } from "./text.ts";
 import { isUntrustedSession } from "../../src/references.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, slashTokenAt, suggestSkills } from "../../src/skill-suggest.ts";
 import { type BoardMentionItem, boardMentionToken, boardMentionValue, formatBoardItemMentionAbout, formatBoardMentionAbout, matchBoardItemsForMention, matchBoardsForMention, parseBoardMentionQuery } from "../../src/board-mentions.ts";
@@ -901,6 +901,8 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 
 	const paths = splitNamed(text, tab.attachments);
 	const hasPaths = paths.some((seg) => seg.path);
+	/** The paths that the text names go with it. */
+	const dropNamed = () => void (tab.attachments = tab.attachments.filter((a) => !a.path || !paths.some((seg) => seg.path === a.path)));
 	const syncScroll = () => {
 		for (const layer of [ghostRef.current, pathsRef.current]) if (layer && area.current) layer.scrollTop = area.current.scrollTop;
 	};
@@ -910,7 +912,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		const el = area.current;
 		const fromEnd = text.length - (el?.selectionStart ?? text.length);
 		if (tab.foldPaths() && el && document.activeElement === el) focusAt(el, tab.draft, Math.max(0, tab.draft.length - fromEnd));
-	}, [text]);
+	}, [text, tab.starting]);
 
 	const acceptGhost = (fromButton = false): boolean => {
 		const el = area.current;
@@ -1049,9 +1051,11 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			return store.flash("Paste the key into the card above. Text typed here is not saved.", "warn", 7000);
 		}
 		if (whenBusy === "btw" && canBtw) {
-			const question = value.replace(/^\/btw\b\s*/i, "").trim();
+			const whole = withPaths(value, tab.attachments);
+			const question = whole.replace(/^\/btw\b\s*/i, "").trim();
 			if (!question) return store.flash("Type a question to ask /btw.");
-			tab.inputs.push(value.startsWith("/btw") ? value : `/btw ${value}`);
+			tab.inputs.push(whole.startsWith("/btw") ? whole : `/btw ${whole}`);
+			dropNamed();
 			set("");
 			return store.askBtw(tab, question);
 		}
@@ -1061,8 +1065,9 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			return;
 		}
 		if (slash) {
-			const whole = tab.withPaths(value);
+			const whole = withPaths(value, tab.attachments);
 			tab.inputs.push(whole);
+			dropNamed();
 			set("");
 			await runSlash(whole.slice(1), tab);
 			return;
@@ -1178,7 +1183,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			if (e.key === "ArrowDown" && recall.current < 0) return;
 			e.preventDefault();
 			// The paths of the input shown until now go with it.
-			for (const seg of paths) if (seg.path) tab.attachments = tab.attachments.filter((a) => a.path !== seg.path);
+			dropNamed();
 			if (next >= tab.inputs.length) {
 				recall.current = -1;
 				return set("");
