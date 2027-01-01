@@ -26,14 +26,15 @@ export function FoldLine({ className, children, title, foldable = true, ...props
 }
 
 export function AgentLineActions({ id, folder, onMenu }: { id: string; folder?: string; onMenu: (where: MenuPoint) => void }) {
-	const label = `New conversation with ${id}`;
+	const effectiveFolder = folder ?? store.folderFilter;
+	const label = effectiveFolder ? `New conversation in ${store.projectName(effectiveFolder)}, with ${id}` : `New conversation with ${id}`;
 	const zoneId = useContext(ZoneId);
 	const draftZone = zoneId && zoneId !== "archive" ? zoneId : undefined;
 	return (
 		<>
 			<RowMore paired data-agent-action="more" title={id} onMenu={onMenu} />
 			<HoverTooltip>
-				<TooltipTrigger render={<SidebarMenuAction className={ROW_ACTION} data-agent-action="new" aria-label={label} onClick={() => void store.openDraft({ agent: id, folder, ...(draftZone ? { zone: draftZone } : {}) })} />}><PlusIcon /></TooltipTrigger>
+				<TooltipTrigger render={<SidebarMenuAction className={ROW_ACTION} data-agent-action="new" aria-label={label} onClick={() => void store.openDraft({ agent: id, folder: effectiveFolder, ...(draftZone ? { zone: draftZone } : {}) })} />}><PlusIcon /></TooltipTrigger>
 				<TooltipContent>{label}</TooltipContent>
 			</HoverTooltip>
 		</>

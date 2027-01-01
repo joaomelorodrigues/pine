@@ -8,8 +8,10 @@
 // release and "@pmndre/pine@next" the newest preview, and marked as a pre-release on GitHub.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fetchPrsMedia, formatReleaseNotesPrefix, prNumbersOf, repoSlugOf } from "./changelog.mjs";
+import { buildTimeline } from "./timeline.mjs";
 import { bumpOf, nextVersion, previewOf } from "./version.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -85,7 +87,26 @@ if (process.env.GITHUB_ACTIONS) {
 	if (!preview && link && !validTestflight) console.log(`TESTFLIGHT_LINK is not a TestFlight public link (https://testflight.apple.com/join/<code>); the notes leave it out.`);
 	const notesPrefix = formatReleaseNotesPrefix({ version: tag, testflightLink: validTestflight, prs });
 	const notes = notesPrefix ? ["--notes", notesPrefix] : [];
-	execFileSync("gh", ["release", "create", tag, "--target", process.env.GITHUB_SHA, "--title", tag, ...notes, "--generate-notes", ...since, ...(preview ? ["--prerelease"] : [])], { cwd: root, stdio: "inherit" });
+	let timelineDir;
+	const releaseAssets = [];
+	if (!preview) {
+		try {
+			const timeline = buildTimeline(root);
+			if (timeline) {
+				timelineDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-timeline-"));
+				const timelineFile = path.join(timelineDir, "timeline.json");
+				fs.writeFileSync(timelineFile, `${JSON.stringify(timeline)}\n`, "utf8");
+				releaseAssets.push(timelineFile);
+			}
+		} catch (e) {
+			console.log(`Could not generate timeline.json for ${tag}: ${e instanceof Error ? e.message : String(e)}`);
+		}
+	}
+	try {
+		execFileSync("gh", ["release", "create", tag, ...releaseAssets, "--target", process.env.GITHUB_SHA, "--title", tag, ...notes, "--generate-notes", ...since, ...(preview ? ["--prerelease"] : [])], { cwd: root, stdio: "inherit" });
+	} finally {
+		if (timelineDir) fs.rmSync(timelineDir, { recursive: true, force: true });
+	}
 	// For the jobs that follow in the workflow: the app is built for a release, with its version.
 	if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\nchannel=${preview ? "next" : "latest"}\n`);
 } else {

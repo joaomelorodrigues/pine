@@ -102,7 +102,7 @@ public struct MediaAnswer: Sendable {
 	public let body: MediaBody
 }
 
-private func plain(_ status: Int, _ text: String, _ extra: [String: String] = [:]) -> MediaAnswer {
+func plain(_ status: Int, _ text: String, _ extra: [String: String] = [:]) -> MediaAnswer {
 	MediaAnswer(status: status, headers: ["content-type": "text/plain; charset=utf-8"].merging(extra) { $1 }, body: .of(Array(text.utf8)))
 }
 
@@ -133,7 +133,7 @@ func byteRange(_ header: String, total: Int) -> Asked {
 }
 
 /** A `Range` header that is one plain range of bytes, as it is passed on to the daemon; nil for anything else, which is never written into a request. */
-private func plainRange(_ header: String?) -> String? {
+func plainRange(_ header: String?) -> String? {
 	guard let header else { return nil }
 	let trimmed = header.trimmingCharacters(in: .whitespaces)
 	return wholeMatch(#"bytes=[0-9]{0,15}-[0-9]{0,15}"#, trimmed) != nil && trimmed != "bytes=-" ? trimmed : nil
@@ -148,6 +148,9 @@ private func plainRange(_ header: String?) -> String? {
  * here then.
  */
 public func mediaFromDaemon(_ daemon: Daemon?, method: String, path: String, search: String, range: String? = nil) async -> MediaAnswer {
+	if let remote = daemon as? RemoteService, let native = remote.native {
+		return await native.media(method: method, path: path, search: search, range: range)
+	}
 	guard !Task.isCancelled, let daemon, mediaAsked(method: method, path: path, search: search) else { return plain(404, "not found") }
 	let conn: Duplex
 	do {

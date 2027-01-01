@@ -44,7 +44,7 @@ A release from `main` also gets the Pine app, attached to its GitHub release as 
 for each kind of Mac, with what the app updates itself from: the app zipped after notarisation
 (`Pine-<version>-<arch>.zip`) and its Squirrel.Mac feed (`Pine-<arch>.json`, made by
 `desktop/scripts/update-feed.ts`, tested in `desktop/test/update-feed.test.ts`). The jobs `app-arm64` and `app-x64` in
-`release.yml` (calling `release-mac.yml`, with `app-x64` waiting for `app-arm64` so Apple Silicon builds and uploads first): `desktop/scripts/pack.mjs --dmg`, then Apple's own check of the signed app, then the upload. The job does not start the app:
+`release.yml` (calling `release-mac.yml`, with `app-x64` waiting for `app-arm64` so Apple Silicon builds and uploads first) both run on `macos-15-intel` to avoid GitHub's hosted macOS arm64 runner starvation while keeping the arm64 pool free for TestFlight: `desktop/scripts/pack.mjs --dmg --arch <arch>`, then Mach-O architecture checks on the bundled single-arch binaries plus Apple's own check of the signed app (`spctl` and `stapler`), then the upload. On a manual rebuild without `replace=true`, `release-mac.yml` skips the build up front when all three assets for that architecture are already on the release. The job does not start the app:
 `smoke.mjs` drives its window, and a test that drives the window does not belong in a release,
 where a renamed part of the page holds back the disk images of an app that runs. Run it on a
 Mac of your own before a release that changed how the app is packed or its page is built
@@ -211,7 +211,12 @@ UI pull requests can include static captures under `## Evidence`
 up reels explicitly marked with `<!-- pr-reel -->` (linking a `preview.gif` thumbnail to its HD
 `.mp4` video); plain static screenshots stay in the PR body for review only. Add
 `<!-- changelog-ignore -->` on a reel line (or `<!-- changelog-ignore-pr -->` in the body) to opt
-a reel out of release notes.
+a reel out of release notes, `<!-- pr-reel-skip -->` to skip automated reel generation, or
+`<!-- pr-reel-standalone -->` to keep a stacked PR out of chain grouping. Maintainers and trusted
+collaborators can also add an optional `<!-- pr-reel-brief ... -->` key-value block (parsed via
+`.agents/skills/pr-reel/scripts/parse-pr-brief.mjs`) with bounded creative hints (`surface`,
+`device`, `mode`, `theme`, `audio`, `title`, `subtitle`, `focus`) without altering release-locked
+art direction.
 
 `scripts/changelog.mjs` extracts PR numbers from the commits entering a release, reads `pr-reel`
 embeds from those PR bodies via `gh api` (with retries), and renders a mobile-safe inline thumbnail

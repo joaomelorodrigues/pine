@@ -158,6 +158,12 @@ Found on Google Antigravity 1.5.2 (`agy_acp_server.par`):
   an announced call marked `refused` when it ends `failed` without entering `in_progress`, or on `antigravity*`
   harnesses when the post-`in_progress` failure carries Antigravity's permission-denied output, so a refused call
   is not re-noted as used or tainted while an ignored refusal that actually ran still is.
+- Native Antigravity CLI rejects nonexistent tool names (like a typo'd `mcp_pine_schedules` instead of
+  `mcp_pine_pine_schedules`) and schema-invalid `call_mcp_tool` or non-exec arguments before running anything.
+  Those arrive as `status: "failed"` with a plain-string `rawOutput` (`unknown tool: "<name>" — check spelling`
+  or bulleted `invalid arguments:\n- ...`). `isInvalidToolCallUpdate()` skips those unexecuted rejections on
+  `antigravity*` harnesses so pine doesn't inject a bogus "used a tool of its own" notice. Failed `execute` or
+  `fetch` tools, mismatched names, and refused calls still get reported.
 - Its Go toolbox builder validates every MCP tool's JSON Schema with RE2 and rejects the entire toolbox if any tool
   advertises an ECMAScript-only regex `pattern` or `patternProperties`, or nullable JSON Schema 2020-12 shapes it
   doesn't support. `sanitizeAcpSchema()` strips `pattern` and `patternProperties`, collapses `type: ["<T>", "null"]`

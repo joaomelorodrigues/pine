@@ -101,6 +101,12 @@ The server uses those for the cursor and the next input, including after a windo
 Changing window, display, capture size or menu offset invalidates the crop. On Mac the mask
 around attached menus follows the crop, so zooming in doesn't expose areas outside the app.
 
+## Live window preview & background steering
+
+On macOS, `mcp/computer.swift` advertises `background_open`, `insert`, `ax_hit`, and (on macOS 14+) `stream` in `status.capabilities`. `mcp/computer.ts` uses those to keep single-app steering in the background (`open -g`, background `AXMenuBar` press, `AXSelectedText` insert/replace, and window-scoped AX hit-testing) and automatically falls back to foreground activation + `ScreenGlow` when an app disables background menus or has no accessible control at a click target.
+
+For owner conversations (never leaf sub-agents), `src/agents.ts` passes `viewFile` (`<dataDir>/computer-views/<perm>.json`, mode `0600`, hidden by `homeSecret()` and cleared on startup). `mcp/computer.ts` opens a loopback HTTP door (`startComputerDoor`) mirroring `src/browser-view.ts`, and `src/computer-view.ts` proxies `GET /agents/:id/computer`, `GET /agents/:id/computer/frame`, and owner-only `POST /agents/:id/computer/focus`. On macOS 14+, `LiveWindowStream` runs `SCStream` (`SCContentFilter(desktopIndependentWindow:)`, 4 fps, max edge 960 px) on a background queue and atomically writes `live.jpg` inside the server's scratch folder only while a UI is actively polling `/frame` (auto-stopped after 5 s without polls or when idle). Other platforms serve the latest window screenshot or throttled on-demand shots.
+
 ## Verification
 
 `test/computer.test.ts` uses a stand-in even under `npm run test:live`. Check native input

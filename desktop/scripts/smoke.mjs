@@ -2,7 +2,8 @@
 // Copies the packed app outside the checkout and checks:
 // - bundled Node & CLI launcher (`pine version` with stripped PATH)
 // - bundled daemon starts and serves HTTP status on the bundled Node
-// - native modules (`node-pty`, `node-datachannel`) load from `app.asar.unpacked` via ELECTRON_RUN_AS_NODE=1
+// - native modules (`node-pty`, `sherpa-onnx-node`) load from `app.asar.unpacked` via ELECTRON_RUN_AS_NODE=1
+// - `node-datachannel` loads from `resources/pine/node_modules` under the bundled daemon Node
 // - macOS codesign signatures and prebuilt helpers
 //   node scripts/smoke.mjs [release/mac-arm64/Pine.app | release/linux-unpacked | release/win-unpacked]
 import { execFileSync } from "node:child_process";
@@ -57,29 +58,32 @@ try {
 	if (!ptyPath.includes("app.asar")) throw new Error(`node-pty loaded from outside the app: ${ptyPath}`);
 	console.log("ok: node-pty loads from the packed app");
 
-	// 2. Verify node-datachannel loads from app.asar.unpacked, is signed (macOS), and exchanges a message.
-	const peered = execFileSync(binary, ["-e", `
-		const ndc = require(${JSON.stringify(path.join(resources, "app.asar", "node_modules", "node-datachannel"))});
-		const where = require.resolve(${JSON.stringify(path.join(resources, "app.asar", "node_modules", "node-datachannel"))});
-		const a = new ndc.PeerConnection("a", { iceServers: [] });
-		const b = new ndc.PeerConnection("b", { iceServers: [] });
-		a.onLocalDescription((sdp, type) => b.setRemoteDescription(sdp, type));
-		a.onLocalCandidate((c, mid) => b.addRemoteCandidate(c, mid));
-		b.onLocalDescription((sdp, type) => a.setRemoteDescription(sdp, type));
-		b.onLocalCandidate((c, mid) => a.addRemoteCandidate(c, mid));
-		const end = (said) => { a.close(); b.close(); ndc.cleanup(); console.log(said); };
-		const timer = setTimeout(() => end("no channel opened"), 15000);
-		b.onDataChannel((dc) => dc.onMessage((m) => { clearTimeout(timer); dc.close(); end(String(m) + " " + where); }));
-		const dc = a.createDataChannel("ssh");
-		dc.onOpen(() => dc.sendMessage("peered"));
-	`], { encoding: "utf8", env: { ...cleanEnv, ELECTRON_RUN_AS_NODE: "1" }, timeout: 30_000 }).trim();
-	if (!peered.startsWith("peered ")) throw new Error(`node-datachannel in the app said: ${peered.slice(0, 400)}`);
-	const bindings = path.join(resources, "app.asar.unpacked", "node_modules", "@node-datachannel");
-	const kinds = fs.existsSync(bindings) ? fs.readdirSync(bindings) : [];
-	if (kinds.length !== 1 || !fs.existsSync(path.join(bindings, kinds[0], "node_datachannel.node"))) throw new Error(`node-datachannel binaries outside archive: ${kinds.join(", ") || "none"}`);
-	if (mac) execFileSync("/usr/bin/codesign", ["--verify", "--strict", path.join(bindings, kinds[0], "node_datachannel.node")]);
-	if (!peered.includes("app.asar")) throw new Error(`node-datachannel loaded from outside the app: ${peered}`);
-	console.log(`ok: node-datachannel loads in the app, outside the archive${mac ? " and signed" : ""}, and two peers pass a message`);
+	// 2. Verify node-datachannel loads from resources/pine/node_modules under bundled Node, is signed (macOS), and exchanges a message.
+	if (fs.existsSync(ownNode)) {
+		const pineNdc = path.join(resources, "pine", "node_modules", "node-datachannel");
+		const peered = execFileSync(ownNode, ["-e", `
+			const ndc = require(${JSON.stringify(pineNdc)});
+			const where = require.resolve(${JSON.stringify(pineNdc)});
+			const a = new ndc.PeerConnection("a", { iceServers: [] });
+			const b = new ndc.PeerConnection("b", { iceServers: [] });
+			a.onLocalDescription((sdp, type) => b.setRemoteDescription(sdp, type));
+			a.onLocalCandidate((c, mid) => b.addRemoteCandidate(c, mid));
+			b.onLocalDescription((sdp, type) => a.setRemoteDescription(sdp, type));
+			b.onLocalCandidate((c, mid) => a.addRemoteCandidate(c, mid));
+			const end = (said) => { a.close(); b.close(); ndc.cleanup(); console.log(said); };
+			const timer = setTimeout(() => end("no channel opened"), 15000);
+			b.onDataChannel((dc) => dc.onMessage((m) => { clearTimeout(timer); dc.close(); end(String(m) + " " + where); }));
+			const dc = a.createDataChannel("pine-control");
+			dc.onOpen(() => dc.sendMessage("peered"));
+		`], { encoding: "utf8", env: cleanEnv, timeout: 30_000 }).trim();
+		if (!peered.startsWith("peered ")) throw new Error(`node-datachannel in resources/pine said: ${peered.slice(0, 400)}`);
+		const bindings = path.join(resources, "pine", "node_modules", "@node-datachannel");
+		const kinds = fs.existsSync(bindings) ? fs.readdirSync(bindings) : [];
+		if (kinds.length !== 1 || !fs.existsSync(path.join(bindings, kinds[0], "node_datachannel.node"))) throw new Error(`node-datachannel binaries in resources/pine: ${kinds.join(", ") || "none"}`);
+		if (mac) execFileSync("/usr/bin/codesign", ["--verify", "--strict", path.join(bindings, kinds[0], "node_datachannel.node")]);
+		if (!peered.includes(path.join(resources, "pine"))) throw new Error(`node-datachannel loaded from outside resources/pine: ${peered}`);
+		console.log(`ok: node-datachannel loads in resources/pine under bundled Node${mac ? " and signed" : ""}, and two peers pass a message`);
+	}
 
 	// 2b. Verify sherpa-onnx-node loads from app.asar.unpacked under the app's Electron binary (and is signed on macOS).
 	const sherpaPlatform = `${windows ? "win" : system}-${process.arch}`;

@@ -38,9 +38,7 @@ The main conversation's welcome text is UI-only and never sent to the model ([de
 
 ## Instruction files
 
-An agent edits its four top-level workspace files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) itself as you guide it. `agents/<id>/AGENTS.md` holds owner-only rules the agent cannot modify. `MEMORY.md` is sent whole, so pine reminds the agent to trim it past 6,000 characters. To edit another agent's files, ask the main agent (`update_agent` with `instructions`, `soul`, or `tooling`).
-
-After a conversation reads outside content, pine asks you once in `safe` and `manual` mode before the agent may edit its own instruction files, memory, or workspace skill folders (sub-agents inherit that answer). `auto` and `bypass` do not ask ([security.md](security.md)).
+An agent edits its four top-level workspace files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) itself as you guide it. `agents/<id>/AGENTS.md` holds owner-only rules the agent cannot modify. `MEMORY.md` is sent whole, so pine reminds the agent to trim it past 6,000 characters. When an agent updates any workspace instruction file during an owner turn (or when `main` updates shared `AGENTS.md`, `TOOLS.md`, or `USER.md`), the UI shows an inline diff card below the reply. You can edit, undo, or restore the change right there, or jump to the full file in the Agent panel or Settings. To edit another agent's files, ask the main agent (`update_agent` with `instructions`, `soul`, or `tooling`). Untrusted `~u` runs cannot write any of these files ([security.md](security.md)).
 
 ### Shared files for all agents
 
@@ -102,7 +100,7 @@ Each family takes a selector key and that action's arguments. Most families use 
 
 | Family | Key | Actions |
 |---|---|---|
-| `pine_list` | `what` | All agents: `sources`, `schedules`, `mcp_servers`, `skills`, `models`, `routes`, `conversations`, `boards`. Main agent also gets `agents`, `settings`, `extensions`, `storage`. |
+| `pine_list` | `what` | All agents: `sources`, `schedules`, `mcp_servers`, `skills`, `models`, `peers`, `routes`, `conversations`, `boards`. Main agent also gets `agents`, `settings`, `extensions`, `storage`. |
 | `pine_sources` | `action` | `subscribe`, `unsubscribe`, `add_source`, `send`, `read_source`, `remove_source`, `publish_event`; main agent also gets `add_source_type`, `remove_source_type`. |
 | `pine_schedules` | `action` | `add_schedule`, `remove_schedule`. |
 | `pine_mcp` | `action` | `add_mcp_server`, `remove_mcp_server`, `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`; main agent also gets `sign_in_mcp_server`. |
@@ -110,7 +108,7 @@ Each family takes a selector key and that action's arguments. Most families use 
 | `pine_extensions` | `action` | Main agent only: `add_extension`, `update_extension`, `remove_extension`. |
 | `pine_agents` | `action` | Main agent only: `create_agent`, `update_agent`, `rename_agent`, `remove_agent`, `workspace_files`, `clean_workspace`. |
 | `pine_settings` | `action` | All agents: `add_route`, `remove_route` (own routes). Main agent also gets `set_setting`, `add_decision_model`, `remove_decision_model`, `add_model_server`, `remove_model_server`, `add_model`, `configure_model`, `remove_model`, `sign_in`, `sign_out`. |
-| `pine_board` | `action` | `board_read`, `board_post`, `board_claim`, `board_done`, `board_answer`, `board_remove` ([boards.md](boards.md)). |
+| `pine_board` | `action` | `board_read`, `board_post`, `board_claim`, `board_progress`, `board_done`, `board_answer`, `board_remove` ([boards.md](boards.md)). |
 | `pine_other` | `action` | `request_access`, `give_files`, `cleanup`, `release_files`, `set_notifications`, `stop_program`, `remove_worktree`, `state_get`, `state_set`, `events`. |
 | `pine_conversations` | `action` | All agents: `read_conversation`, `start_conversation`, `ask_conversation`. Main agent also gets `set_conversation`, `remove_conversation`. |
 | `browser` (and other MCP servers) | `tool` / `action` | One family per MCP server, named after the server (`mcp_<name>` if reserved). `browser` uses `tool` (e.g. `tool: "browser_navigate"`). |
@@ -180,7 +178,7 @@ In the Pine app, steered messages display "not read yet" or "read HH:MM". Until 
 
 | Tool | Behaviour |
 |---|---|
-| `question` | One question per call (optional `header` ≤ 12 chars, 2–6 `options` with labels/descriptions, `multiSelect`). Returns immediately; the agent ends its turn or continues independent work. |
+| `question` | One question per call (optional `header` ≤ 12 chars, optional shared reference `media` array of local image/video/audio paths, ≥2 `options` with labels, optional descriptions, and optional local `media` paths, `multiSelect`). Returns immediately; the agent ends its turn or continues independent work. |
 
 You answer with your next normal message (which settles all open questions in that conversation), by picking an option in the app, or individually via `POST /questions/<id>/answer` and `POST /questions/<id>/cancel` ([api.md](api.md#questions)). Open questions stay open across turns started by schedules, events, or other conversations until you settle them. A turn that calls `question` blocks a goal and puts a swarm into `waiting`.
 
@@ -189,14 +187,14 @@ You answer with your next normal message (which settles all open questions in th
 Zones organize conversations across agents into collapsible wells at the top of the sidebar. Pine ships with two built-in zones and supports custom zones:
 
 - **Pinned** (`pinned`): hidden at rest when empty and revealed as a drop target during drags. Pinned conversations never expire from inactivity. By default they stay in the main list too; enable **Only show in zone** in its menu (or use **Only show in zones** in the sidebar's global `≡` menu) to hide them below.
-- **Archive** (`archive`): hidden at rest when empty or when **Show Archive** is turned off in the sidebar's `≡` menu, and always revealed as a translucent Archive drop well (green check icon, green drag-over ring) during drags. When shown and populated, Archive appears as a subdued gray well with a green check icon; its conversations stay hidden from the main list and are deleted automatically after `cleanup.archiveDays` (default `7`; `0` keeps them forever, configurable globally or per agent in **Settings > Storage > Cleanup rules**).
+- **Archive** (`archive`): hidden at rest when empty or when **Hide → Archive** is checked in the sidebar's `≡` menu, and always revealed as a translucent Archive drop well (green check icon, green drag-over ring) during drags. When shown and populated, Archive appears as a subdued gray well with a green check icon; its conversations stay hidden from the main list and are deleted automatically after `cleanup.archiveDays` (default `7`; `0` keeps them forever, configurable globally or per agent in **Settings > Storage > Cleanup rules**).
 - **Custom zones**: hidden at rest when empty, revealed as drop targets during drags. Cross-agent, mutually exclusive with Pinned and Archive, and never expire from inactivity while in a zone. Default to **Only show in zone** (configurable independently per zone, or toggled across all zones at once via the tri-state **Only show in zones** master option in the sidebar's `≡` menu), support optional section colors, and can be renamed inline on double-click or from their menu. **Removing a zone leaves its conversations intact.**
 
 Zones follow **Global defaults** out of the box (mirroring the sidebar's global view, rails, and alignment) and adhere to sidebar search. Open any zone's `⋯` menu (or right-click its header) for per-zone **Group by**, **Sort by**, **Show**, **Layout**, and **Global defaults** (checked by default, greying out those four presentation options; uncheck it to customize that zone on its own), alongside an independent **Only show in zone** (omitted on Archive), rename, color, remove, or empty Archive. Reorder zones (including Pinned and Archive) by dragging their headers or pressing `Alt+↑`/`Alt+↓`.
 
 | Interface | Operations |
 |---|---|
-| Pine app | Drag onto Pinned, Archive, a custom zone, or `+ New zone` (creates a new zone on drop); right-click **Archive** or **Move to Zone**; reorder headers by drag or `Alt+↑`/`Alt+↓`; double-click to rename, or open `⋯` / right-click for per-zone **Group by**, **Sort by**, **Show**, **Layout**, **Global defaults**, **Only show in zone**, rename, color, remove, or empty Archive; use **Only show in zones**, **Show Archive**, and **Show Ephemeral** in the sidebar's `≡` menu ([desktop.md](desktop.md)) |
+| Pine app | Drag onto Pinned, Archive, a custom zone, or `+ New zone` (creates a new zone on drop); right-click **Archive** or **Move to Zone**; reorder headers by drag or `Alt+↑`/`Alt+↓`; double-click to rename, or open `⋯` / right-click for per-zone **Group by**, **Sort by**, **Show**, **Layout**, **Global defaults**, **Only show in zone**, rename, color, remove, or empty Archive; use **Only show in zones** and **Hide** (**Archive**, **Ephemeral**, and custom pattern rules) in the sidebar's `≡` menu ([desktop.md](desktop.md)) |
 | Control API | `GET /zones`, `POST /zones`, `POST /agents/<id>/pin` ([api.md](api.md)) |
 
 ## Branching a conversation
@@ -211,7 +209,7 @@ Fork a conversation from any of your completed messages (or the end) to explore 
 
 Unnamed branches become `<session>-branch`, `<session>-branch-2`, etc. With `worktree`, the branch runs on git branch `pine/<name>` in its own worktree ([coding.md](coding.md)).
 
-- **Copied:** history up to `at`, task records and tool media, outside-content mark (`taint`) and own-file write allowance (`keep`) as of that turn, frozen instruction prefix, opened folder, per-conversation `model`, `thinking` and persisted `mode`, remapped bookmarks, and branch back-reference.
+- **Copied:** history up to `at`, task records and tool media, frozen instruction prefix, opened folder, per-conversation `model`, `thinking` and persisted `mode`, remapped bookmarks, and branch back-reference.
 - **Not copied:** tool/path/network grants, ephemeral modes (`bypass`/`plan`), conversation-scoped setup (sources, MCP servers, skills, schedules), goal, swarm, pin, or `/undo` file snapshots (`/undo` only covers the branch's own turns).
 - **Refused on:** working conversations, pending/running messages, `~u` sessions, or stricter-mode (`~`) threads.
 
@@ -226,8 +224,8 @@ Hand an existing conversation to another agent; owner-only (no agent tool).
 
 Moving copies the conversation to the target agent and removes the original. Moving `main` generates a fresh key (`s<timestamp>`); colliding keys get `-2`, `-3`, etc.
 
-- **Copied:** full history (including tool outputs), task records and tool media, outside-content mark, opened folder (if the target agent may work there; otherwise target's workspace), per-conversation `model` and `thinking` (when different from target defaults), remapped bookmarks, display name, and pin.
-- **Not copied:** per-conversation `mode`, grants and own-file allowance (`keep`), frozen instruction prefix (target loads its own instructions), conversation-scoped setup (sources, MCP servers, skills, schedules — removed with the original), goal, swarm, or `/undo` history.
+- **Copied:** full history (including tool outputs), task records and tool media, opened folder (if the target agent may work there; otherwise target's workspace), per-conversation `model` and `thinking` (when different from target defaults), remapped bookmarks, display name, and pin.
+- **Not copied:** per-conversation `mode`, grants, frozen instruction prefix (target loads its own instructions), conversation-scoped setup (sources, MCP servers, skills, schedules — removed with the original), goal, swarm, or `/undo` history.
 - **Refused on:** working or pending conversations, conversations in a worktree (merge or discard first), `~u` sessions, or stricter-mode (`~`) threads.
 
 ## Handing work to another agent
@@ -241,7 +239,7 @@ Moving copies the conversation to the target agent and removes the original. Mov
 - **Threads:** omit `thread` for a fresh run (on the conversation's board when in a swarm); pass `thread: "<any text>"` to continue a named thread with that agent.
 - **Async (`wait: false`):** returns immediately; the answer arrives later as a message (also when a daemon restart cut the task off).
 - **Worktrees (`worktree`):** `true` or `"<name>"` (owner conversations with a folder; incompatible with `thread`) runs in a dedicated sub-task worktree. Worktrees with edits or a moved `HEAD` stay open with no auto-commit (manage via `remove_worktree`). When the task ends, pine removes a new, untouched worktree only if it can verify that the base already includes its commit. Works with `wait: false` (the answer carries the worktree status, including after a daemon restart).
-- **Mode & taint:** the target runs in the stricter of its mode and the caller's (`manual` < `safe` < `auto` < `bypass`; a tainted `bypass` caller passes `auto`). A `thread` held to a stricter mode runs in `<thread>~<mode>`, which is read/removed like any session and continued only via `delegate` with the same `thread`. After outside content, delegation asks for approval and taints the target.
+- **Mode:** the target runs in the stricter of its mode and the caller's (`manual` < `safe` < `auto` < `bypass`). A `thread` held to a stricter mode runs in `<thread>~<mode>`, which is read/removed like any session and continued only via `delegate` with the same `thread`.
 - **Roster blurb:** callers see the first non-heading paragraph of the target's `workspace/AGENTS.md` (up to 240 characters; falls back to `description` in `agent.json`).
 
 ### Files between agents
@@ -251,7 +249,7 @@ Workspaces are mutually isolated; pine copies files across boundaries on demand:
 | Tool | Direction and destination |
 |---|---|
 | `delegate` / `start_conversation` / `ask_conversation` (`files`) | Caller -> receiver: copies land in receiver's `inbox/from-<caller>-<stamp>/`. Omit `files` when calling another conversation of the same agent. |
-| `give_files` (`files`) | Receiver -> caller (only during a delegated or cross-agent `start_conversation` / `ask_conversation` task): copies land in caller's `inbox/from-<agent>-<stamp>/` and are listed in the answer (or the follow-up message if `wait: false`). |
+| `give_files` (`files`) | In a direct owner conversation, registers local files **or folders** zero-copy on disk as deliverable cards under the turn and in **Files → Shared data** (no size cap, no duplicate copy). During a delegated or cross-agent `start_conversation` / `ask_conversation` task, copies land in caller's `inbox/from-<agent>-<stamp>/`. In shared rooms / A2A tasks, stages immutable file artifacts for remote participants. |
 
 Limits: max **20 files** per call, **20 MB** per file, **60 MB** total; files only (no directories). Filenames matching instruction files (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `SYSTEM.md`, `SKILL.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`, `USER.md`) are renamed `copy-of-<name>`. Copies are independent of originals. Untrusted runs and sub-agents cannot send or return files.
 
@@ -262,7 +260,7 @@ Owner conversations (not sub-agents or untrusted runs) can inspect, start, or me
 | Tool | Family | Purpose |
 |---|---|---|
 | `conversations` | `pine_list` | List reachable conversations with name, key, tab/pin/zone/archived/working status, folder or worktree, and expiry. |
-| `read_conversation` | `pine_conversations` | Read messages and answers without waking the target (`last`: default `10`, max `30`; `before`: paginate backwards). Shows tool names/subjects, not tool outputs. Reading a tainted conversation taints the caller. |
+| `read_conversation` | `pine_conversations` | Read messages and answers without waking the target (`last`: default `10`, max `30`; `before`: paginate backwards). Shows tool names/subjects, not tool outputs. |
 | `start_conversation` | `pine_conversations` | `start_conversation(name, message, agent?, wait?, files?)` — starts a new, persistent conversation with its first message and returns its reply. Runs in that agent's default workspace, stays in its conversation list (reachable later via `ask_conversation` and `read_conversation`), and does not open a UI tab. Refuses names that already exist. |
 | `ask_conversation` | `pine_conversations` | `ask_conversation(name, message, agent?, wait?, files?)` — sends a self-contained message into an existing conversation. Runs with that conversation's history, folder/worktree, model, grants and tools; queues behind active work instead of interrupting. Refuses names that do not exist. |
 
@@ -280,8 +278,8 @@ Owner conversations (not sub-agents or untrusted runs) can inspect, start, or me
   - **Names, duplicates & cleanup:** `start_conversation` refuses reserved names (`main`, `new`, names containing `~`) and any name already used by an existing conversation or open tab. Neither `start_conversation` nor `ask_conversation` sets a folder, worktree, or goal; unpinned conversations started by agents expire under `cleanup.conversationDays`.
   - **Deadlocks & depth:** wait cycles (`A` -> `B` -> `A`) are rejected immediately (reply directly or use `wait: false`). Chains stop at `limits.maxDelegationDepth` (`3`). Self-messaging is rejected.
   - **Mode boundaries:** a stricter-mode caller (`manual` or `safe`, including a conversation with a stricter per-conversation mode override) cannot start or message a wider-mode conversation (`auto` or `bypass`); use `read_conversation` or `delegate` instead.
-  - **Taint & restricted sessions:** taint flows both ways (a tainted caller asks approval and marks the target tainted; a tainted target taints the caller on reply). `~u` sessions and stricter-mode (`~`) threads cannot be messaged.
-- **Conversation references:** when you attach a conversation reference to a message (desktop composer or `references` in `POST /agents/<id>/prompt`), pine sends only the pointer (not the transcript) and grants that specific conversation read-only `read_conversation` access to that specific target conversation — even across agents not in `delegates`. The grant does not widen `start_conversation` or `ask_conversation`, does not carry to other conversations, persists across restarts, and is revoked when either conversation is removed. Taint still carries over when reading a tainted target; `~u` (incognito) and self-references are rejected.
+  - **Restricted sessions:** `~u` sessions and stricter-mode (`~`) threads cannot be messaged.
+- **Conversation references:** when you attach a conversation reference to a message (desktop composer or `references` in `POST /agents/<id>/prompt`), pine sends only the pointer (not the transcript) and grants that specific conversation read-only `read_conversation` access to that specific target conversation — even across agents not in `delegates`. The grant does not widen `start_conversation` or `ask_conversation`, does not carry to other conversations, persists across restarts, and is revoked when either conversation is removed. `~u` (incognito) and self-references are rejected.
 
 ## Sub-agents
 
@@ -322,7 +320,7 @@ Owner conversations (not sub-agents or untrusted runs) can inspect, start, or me
 | `limits.goalJudgeTimeout` | `90s` — timeout for each judge call. |
 | `defaults.judge` | Judge model (`provider/id`); falls back to conversation model, then agent model. Set a separate model on 1-slot llama.cpp servers to avoid evicting the conversation. |
 
-**Stop conditions:** `MET` or `BLOCKED` stops the goal; a turn calling `question` stops as `blocked` without calling the judge; missing/unparseable verdict, owner message (including Telegram reply-expecting messages), round failure, cancel, daemon restart, or rename during judging pauses it; session reset or removal clears it. Mode and approvals still apply ([security.md](security.md)).
+**Stop conditions:** `MET` or `BLOCKED` stops the goal; a turn calling `question` stops as `blocked` without calling the judge; missing/unparseable verdict, owner message (including Telegram reply-expecting messages), round failure, manual cancel, or rename during judging pauses it; active goals resume automatically after a daemon restart (unless `plan` mode or a protected folder needing `bypass` reset); session reset or removal clears it. Mode and approvals still apply ([security.md](security.md)).
 
 **Side questions (`/btw <question>`):** Ask a quick question about the current conversation without steering the active turn, pausing a goal or swarm, queuing behind running work, calling tools, or writing to history. Reads a bounded snapshot of the conversation plus live status (active goal/swarm, in-flight tools, running sub-tasks, background programs, and step list) in a single toolless model call. Owner-only; API: `POST /agents/<id>/btw` ([api.md](api.md)).
 
@@ -354,7 +352,7 @@ Each agent has a `notify` setting in `agent.json` (default `true`, so existing h
 
 | Who | How |
 |---|---|
-| Agent (for itself) | `set_notifications` (`pine_other`): pass `enabled: false` to mute or `enabled: true` to turn back on; omit `enabled` to check current state. Applies immediately in clean non-`manual` owner turns; asks confirmation in `manual` mode or after outside content ([setup.md](setup.md)). |
+| Agent (for itself) | `set_notifications` (`pine_other`): pass `enabled: false` to mute or `enabled: true` to turn back on; omit `enabled` to check current state. Applies immediately in non-`manual` owner turns; asks confirmation in `manual` mode ([setup.md](setup.md)). |
 | Main agent (for any agent) | `create_agent` (`notify: false`) or `update_agent` (`notify: false \| true`). |
 | Owner | Pine app sidebar agent menu (**Mute Notifications** / **Turn On Notifications**), **Settings > Agents > [agent] > Overview > Notifications**, `pine agent add` / `pine agent update <id>` (`--no-notify` / `--notify`), Control API (`POST /agents` / `POST /agents/<id>/update`), or `"notify": false` in `agents/<id>/agent.json`. |
 
@@ -368,8 +366,8 @@ A skill is a folder with a `SKILL.md` containing YAML frontmatter (`name`, `desc
 
 | Tool / Kind | Storage | Editable by agent? | Notes |
 |---|---|---|---|
-| `add_skill` (`name`, `description`, `instructions`, `files?`) | pine's home (`skills/<name>/`, `agents/<id>/skills/<name>/`, or `conversations/<session>/skills/<name>/`) | No (replace by re-calling `add_skill` with same `name`) | Default for stable procedures. Scope: side conversation -> local (no prompt); main conversation or "for you as an agent" -> agent (asks from side conversation); "for all agents" -> global (main agent only; always asks). Always asks in `manual` mode or after outside content. |
-| `add_skill` (`folder`) | Subfolder inside agent's workspace, added to `skills` in `agent.json` | Yes (ordinary workspace files) | Agent-scoped only; always confirms on setup. Rejects paths outside workspace, hidden/`node_modules` dirs, nested skill folders, or name collisions. Cannot combine `folder` with `instructions`/`files`. After outside content, edits trigger the once-per-conversation confirmation in `safe` and `manual` mode; untrusted runs cannot write there. |
+| `add_skill` (`name`, `description`, `instructions`, `files?`) | pine's home (`skills/<name>/`, `agents/<id>/skills/<name>/`, or `conversations/<session>/skills/<name>/`) | No (replace by re-calling `add_skill` with same `name`) | Default for stable procedures. Scope: side conversation -> local (no prompt); main conversation or "for you as an agent" -> agent (asks from side conversation in `safe`/`manual`); "for all agents" -> global (main agent only; asks in `safe`/`manual`). Always asks in `manual` mode. |
+| `add_skill` (`folder`) | Subfolder inside agent's workspace, added to `skills` in `agent.json` | Yes (ordinary workspace files) | Agent-scoped only; confirms on setup in `safe`/`manual`. Rejects paths outside workspace, hidden/`node_modules` dirs, nested skill folders, or name collisions. Cannot combine `folder` with `instructions`/`files`. Untrusted `~u` runs cannot write there. |
 | `remove_skill` | By `name` (deletes managed skill) or `folder` (unregisters folder; files remain) | — | Managed skills cannot overwrite/remove owner-configured `skills` entries or other scopes. |
 
 **By hand:** drop `<name>/SKILL.md` into `~/.pine/skills/` (all agents) or `~/.pine/agents/<id>/skills/` (one agent), or list external directories under `skills` in `pine.json` / `agent.json` (read-only unless inside the agent's workspace).

@@ -37,6 +37,9 @@
 		{"name": "a space in front", "input": " https://pine-main.drcmda.workers.dev/#pair=EKN2VkO6uLv7SOTEAyIGDru_1I_cTOGadqwTlLFm-qs.a1B2c3D4e5F6g7H8i9-_Jk", "expect": false},
 		{"name": "a character that is not ASCII", "input": "https://piné.example.com/#pair=EKN2VkO6uLv7SOTEAyIGDru_1I_cTOGadqwTlLFm-qs.a1B2c3D4e5F6g7H8i9-_Jk", "expect": false},
 		{"name": "a character that is not ASCII in the pairing", "input": "https://pine-main.drcmda.workers.dev/#pair=EKN2VkO6uLv7SOTEAyIGDru_1I_cTOGadqwTlLFm-qs.a1B2c3D4e5F6g7H8i9-_Jké", "expect": false},
-		{"name": "a character that is not ASCII in the app's own address", "input": "pine://pair?service=https%3A%2F%2Fpine-main.drcmda.workers.dev&id=EKN2VkO6uLv7SOTEAyIGDru_1I_cTOGadqwTlLFm-qs&code=a1B2c3D4e5F6g7H8i9-_Jké", "expect": false}
+		{"name": "a character that is not ASCII in the app's own address", "input": "pine://pair?service=https%3A%2F%2Fpine-main.drcmda.workers.dev&id=EKN2VkO6uLv7SOTEAyIGDru_1I_cTOGadqwTlLFm-qs&code=a1B2c3D4e5F6g7H8i9-_Jké", "expect": false},
+		{"name": "a conversation link on Pine's own service", "input": "https://pine-main.drcmda.workers.dev/#conversation=dev/smy50ydzo", "expect": {"android": true, "ios": false}},
+		{"name": "a conversation link in the app's own scheme", "input": "pine://conversation/dev/smy50ydzo", "expect": {"android": false, "ios": true}},
+		{"name": "a conversation link in the app's own scheme with nothing after the slash", "input": "pine://conversation/", "expect": false}
 	]
 }

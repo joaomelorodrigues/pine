@@ -1,7 +1,8 @@
 // The bridge between the page and the main process: a short list of things the page may ask
 // for, each by name. The page has no Node, no token and no other way out.
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import type { AccessChange, AccessState } from "./access/control.ts";
+import type { AccessChange, AccessState } from "../../src/access/prefs.ts";
+import type { BrowserAudioMap } from "./browser-host.ts";
 import type { NotifyOptions } from "./notifications.ts";
 import type { OutgoingShare, ShareOutcome } from "./share.ts";
 import type { LocalDaemon } from "./service.ts";
@@ -11,6 +12,15 @@ import type { NewWindowOptions, TabDrag, TabDragEnd, WindowLayout } from "./wind
 const windowIdArg = process.argv.find((a) => a.startsWith("--pine-window-id="));
 const windowId = windowIdArg ? windowIdArg.slice("--pine-window-id=".length) : "";
 const mediaBase = windowId ? `pine-media://window-${windowId}` : "pine-media://daemon";
+
+/** Still snapshot of the embedded browser tab with its exact CSS-pixel rectangle in the renderer window. */
+export interface BrowserPicture {
+	url: string;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
 
 const on = (channel: string) => (fn: (...args: any[]) => void) => {
 	const listener = (_e: unknown, ...args: any[]) => fn(...args);
@@ -129,6 +139,8 @@ const bridge = {
 	wslInstall: (distro: string) => ipcRenderer.invoke("pine:wsl-install", distro),
 	/** The owner's terminal of a conversation: started in `cwd` when it does not run yet; what it printed so far comes back. */
 	termOpen: (id: string, cwd: string | undefined, cols: number, rows: number) => ipcRenderer.invoke("pine:term-open", id, cwd, cols, rows) as Promise<{ kept: string; cwd: string; fresh: boolean }>,
+	/** Running terminal tabs for a conversation prefix (`agent:session`), e.g. after moving a conversation to another window. */
+	termList: (prefix: string) => ipcRenderer.invoke("pine:term-list", prefix) as Promise<Array<{ id: string; cwd: string }>>,
 	termWrite: (id: string, data: string) => ipcRenderer.invoke("pine:term-write", id, data),
 	/** A code block of an answer, run with its button: typed into the terminal and followed until it ends. `reports`: whether the shell says how it went. */
 	termRun: (id: string, code: string) => ipcRenderer.invoke("pine:term-run", id, code) as Promise<{ reports: boolean }>,
@@ -147,10 +159,16 @@ const bridge = {
 	browserShow: (room: string | undefined, index: number, bounds?: { x: number; y: number; width: number; height: number }) => ipcRenderer.invoke("pine:browser-show", room, index, bounds) as Promise<boolean>,
 	/** The keys go to the page in the panel. */
 	browserFocus: () => ipcRenderer.invoke("pine:browser-focus") as Promise<void>,
-	/** A still picture of the page laid over the panel (a data: address), for while something of the app's own covers that place. */
-	browserPicture: () => ipcRenderer.invoke("pine:browser-picture") as Promise<string | undefined>,
+	/** A still picture of the page laid over the panel (lossless PNG data URL + exact CSS-pixel rect), for while something of the app's own covers that place. */
+	browserPicture: () => ipcRenderer.invoke("pine:browser-picture") as Promise<BrowserPicture | undefined>,
+	/** Current audible/muted state for every conversation's embedded browser tabs. */
+	browserAudio: () => ipcRenderer.invoke("pine:browser-audio") as Promise<BrowserAudioMap>,
+	/** Mute or unmute one embedded browser tab (`index`), or all tabs of a conversation (`index` omitted). */
+	browserMute: (room: string, muted: boolean, index?: number) => ipcRenderer.invoke("pine:browser-mute", room, muted, index) as Promise<BrowserAudioMap>,
 	/** Pushed when another window claims the embedded browser tab this window was showing, so it can switch cleanly to canvas fallback. */
 	onBrowserPreempted: on("pine:browser-preempted") as (fn: () => void) => () => void,
+	/** Pushed whenever any conversation's embedded browser audible or muted state changes. */
+	onBrowserAudio: on("pine:browser-audio") as (fn: (audio: BrowserAudioMap) => void) => () => void,
 	/** Browser access (Settings > Browser access): its state, as access/control.ts gives it. */
 	access: () => ipcRenderer.invoke("pine:access") as Promise<AccessState>,
 	/** Turns it on or off, names the service's address (empty: the official one), sets open at login. What comes back is the state now. */

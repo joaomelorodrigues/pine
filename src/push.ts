@@ -319,6 +319,8 @@ export class PushService {
 	private hostKeys: PushHostKeys;
 	private devices = new Map<string, PushDevice>();
 	private machineId?: string;
+	/** SSH-only homes have no access host. Their push identity can route taps, never relay actions. */
+	private readonly sshId: string;
 	private serviceOrigin: string;
 
 	/** Desktop UI client focus timestamps (clientId -> { focused, at }). */
@@ -357,6 +359,7 @@ export class PushService {
 		this.hostFile = path.join(this.cfg.dataDir, "push-host.json");
 		this.devicesFile = path.join(this.cfg.dataDir, "push-devices.json");
 		this.hostKeys = this.loadOrCreateHostKeys();
+		this.sshId = "ssh-" + crypto.createHash("sha256").update(this.hostKeys.ed25519Public).digest("base64url");
 		this.loadDevices();
 	}
 
@@ -402,7 +405,7 @@ export class PushService {
 				updatedAt: d.updatedAt,
 			}));
 		return {
-			...(this.machineId ? { machineId: this.machineId } : {}),
+			machineId: this.machineId ?? this.sshId,
 			hostPushKey: this.hostKeys.x25519Public,
 			service: this.serviceOrigin,
 			devices,
@@ -507,7 +510,7 @@ export class PushService {
 		}
 
 		return {
-			...(this.machineId ? { machineId: this.machineId } : {}),
+			machineId: this.machineId ?? this.sshId,
 			hostPushKey: this.hostKeys.x25519Public,
 			service: rec.service ?? this.serviceOrigin,
 		};
@@ -576,7 +579,7 @@ export class PushService {
 			title: "Pine notifications active",
 			body: "End-to-end encrypted push notifications are working on this device.",
 			badge: this.attentionBadge(),
-			...(this.machineId ? { machineId: this.machineId } : {}),
+			machineId: this.machineId ?? this.sshId,
 			ts: this.now(),
 		};
 		let sent = 0;
@@ -781,7 +784,7 @@ export class PushService {
 			approvalId: req.id,
 			...(formatted.options.actions?.length ? { actions: formatted.options.actions } : {}),
 			badge: this.attentionBadge(),
-			...(this.machineId ? { machineId: this.machineId } : {}),
+			machineId: this.machineId ?? this.sshId,
 			ts: this.now(),
 		};
 
@@ -825,7 +828,7 @@ export class PushService {
 			...(choices ? { choices } : {}),
 			quickReply: true,
 			badge: this.attentionBadge(),
-			...(this.machineId ? { machineId: this.machineId } : {}),
+			machineId: this.machineId ?? this.sshId,
 			ts: this.now(),
 		};
 
@@ -865,7 +868,7 @@ export class PushService {
 			kind: "dismiss",
 			id: alertId,
 			badge: this.attentionBadge(),
-			...(this.machineId ? { machineId: this.machineId } : {}),
+			machineId: this.machineId ?? this.sshId,
 			ts: this.now(),
 		};
 		for (const dev of this.devices.values()) {
@@ -1073,18 +1076,18 @@ export class PushService {
 			body: formatted.body,
 			quickReply: true,
 			badge: this.attentionBadge(),
-			...(this.machineId ? { machineId: this.machineId } : {}),
+			machineId: this.machineId ?? this.sshId,
 			ts: this.now(),
 		};
 		this.sendAlertNow(alertId, payload, "normal");
 	}
 
 	private liveId(): string {
-		return this.machineId ? `live:${this.machineId.slice(0, 56)}` : "live:active";
+		return `live:${(this.machineId ?? this.sshId).slice(0, 56)}`;
 	}
 
 	private liveKey(): string {
-		return this.machineId ? `active:${this.machineId.slice(0, 56)}` : "active";
+		return `active:${(this.machineId ?? this.sshId).slice(0, 56)}`;
 	}
 
 	private updateLiveRunStatus(key: string, status: "approval" | "question", detail?: string): void {
@@ -1232,7 +1235,7 @@ export class PushService {
 				...(runs ? { runs } : {}),
 				quietCount,
 				...(quietItems ? { quietRuns: quietItems } : {}),
-				...(this.machineId ? { machineId: this.machineId } : {}),
+				machineId: this.machineId ?? this.sshId,
 				ts: now,
 			};
 			void this.deliverSealed(dev, payload, "live", opts.androidPriority, liveId);
@@ -1385,7 +1388,7 @@ export class PushService {
 					activeCount: 0,
 					promoted: false,
 					quietCount: 0,
-					...(this.machineId ? { machineId: this.machineId } : {}),
+					machineId: this.machineId ?? this.sshId,
 					ts: now,
 				};
 				// Wake Doze promptly when all runs finish so the live card clears on time.

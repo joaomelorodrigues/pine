@@ -107,19 +107,19 @@ The agent selects the source type, asks you to confirm, and reacts whenever pine
 
 ## Safety
 
-Agents reading web pages or email process untrusted text. pine enforces trust by origin, not by a reviewer model: owner messages run with full tools, outside events run restricted or taint the conversation, and tainted conversations require your approval before sending anything out.
+Agents reading web pages or email process untrusted text. pine enforces trust by origin, not by a reviewer model: owner conversations run under the agent's mode with Hard Red Lines and saved permission rules, while outside events run in isolated `~u` sessions that stay sandboxed with restricted tools and never prompt.
 
 Each agent runs in one of five modes:
 
 | Mode | Sandbox | Prompts you |
 |---|---|---|
-| `auto` (default for `main`) | None (your user account) | Critical actions (`sudo`, force push, etc.) |
-| `safe` (default for other agents on macOS/Linux) | Agent's own folders (+ opened folder) | Before reaching outside the sandbox |
+| `auto` (default) | None (your user account) | Hard Red Lines (`sudo`, force push, etc.), high-risk setup, LAN browser hosts, and app control |
+| `safe` | Agent's own folders (+ opened folder) | Same as `auto`, plus reaching outside the sandbox |
 | `manual` | Same as `safe` | Every action that modifies or sends |
 | `bypass` | None | Never |
 | `plan` | Same as previous mode | Never; anything beyond reading is refused |
 
-Sandboxing uses `sandbox-exec` on macOS and bubblewrap (`bwrap`) on Linux. Native Windows has no OS sandbox (unconfigured agents default to `auto`; explicit `safe` agents get no shell), so the Pine desktop app installs pine into WSL to use Linux's sandbox. In Docker, the container is the boundary unless started with sandbox privileges ([operations.md](docs/references/operations.md)). See [security.md](docs/references/security.md) for every layer and known limits.
+Sandboxing uses `sandbox-exec` on macOS and bubblewrap (`bwrap`) on Linux. Native Windows has no OS sandbox (explicit `safe` agents get no shell), so the Pine desktop app installs pine into WSL to use Linux's sandbox. In Docker, the container is the boundary unless started with sandbox privileges ([operations.md](docs/references/operations.md)). See [security.md](docs/references/security.md) for every layer and known limits.
 
 ## Documentation
 
@@ -128,7 +128,7 @@ Manual index: [docs/SKILL.md](docs/SKILL.md).
 | Part | Chapters |
 |---|---|
 | Start here | [How pine works](docs/references/overview.md), [Install and run](docs/references/operations.md) |
-| Where you talk to pine | [The Pine app](docs/references/desktop.md), [Design](docs/references/design.md), [Views for the Pine app](docs/references/views.md), [The terminal UI](docs/references/tui.md), [The phone app](docs/references/mobile.md), [The web client](docs/references/web.md) |
+| Where you talk to pine | [The Pine app](docs/references/desktop.md), [Design](docs/references/design.md), [Canvas](docs/references/canvas.md), [Views for the Pine app](docs/references/views.md), [The terminal UI](docs/references/tui.md), [The phone app](docs/references/mobile.md), [The web client](docs/references/web.md) |
 | Agents | [Agents](docs/references/agents.md), [Extensions](docs/references/extensions.md), [Teams of agents: boards and swarms](docs/references/boards.md), [Pine-to-Pine peers](docs/references/peers.md), [Working on code](docs/references/coding.md), [Cleanup and storage](docs/references/cleanup.md), [Agent Client Protocol](docs/references/acp.md), [MCP servers, web search and the browser](docs/references/mcp.md), [Operating apps on the computer](docs/references/computer.md) |
 | Reacting to the world | [Event sources and subscriptions](docs/references/sources.md), [Source types](docs/references/source-types.md), [Schedules and routes](docs/references/events.md), [Recipe: a page as an agent's control panel](docs/references/interfaces.md) |
 | Setting pine up | [Setup by asking an agent](docs/references/setup.md), [Configuration files](docs/references/configuration.md), [Security and its limits](docs/references/security.md) |

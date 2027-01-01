@@ -13,7 +13,7 @@ export function formatJoinNotice(p: ChatParticipantMeta): { label: string; body:
 	return {
 		label: "share: peer joined",
 		body: p.name,
-		meta: [p.role === "viewer" ? "view only" : "can chat"],
+		meta: [p.role === "collaborator" ? "collaborator" : p.role === "viewer" ? "view only" : "can chat"],
 	};
 }
 

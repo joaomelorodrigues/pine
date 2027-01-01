@@ -116,7 +116,7 @@ test("sources: idle until subscribed, wakes subscriber, throttles bursts, persis
 test("sources: per-agent visibility, subscribe scope approval in safe vs silent in auto, and invalid config rejection", async () => {
 	const feed = { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true };
 	const h = await harness({
-		pine: { sources: { shared: { type: "command", run: "true", every: "1h" }, legal: { type: "command", run: "true", every: "1h", agents: ["gonzo"] } } },
+		pine: { defaults: { mode: "safe" }, sources: { shared: { type: "command", run: "true", every: "1h" }, legal: { type: "command", run: "true", every: "1h", agents: ["gonzo"] } } },
 		agents: { main: { agent: { mcp: { feed } } }, gonzo: { agent: { sources: { inbox: { type: "command", run: "true", every: "1h", description: "gonzo check" } }, subscribe: ["inbox"] } } },
 	});
 	const names = (agent: string) => h.pine.sources.available(agent).map((s) => s.name).sort();
@@ -446,7 +446,7 @@ const BEEP = `export default function (source) {
 
 test("sources: local, agent and global subscription scopes, approvals, removal and close/reset cleanup", async () => {
 	const h = await harness({
-		pine: { http: { port: 0 }, sources: { beep: { use: "./sources/beep.ts", word: "hello", trust: "owner", description: "says a word" }, clock: { type: "command", run: "true", every: "1h" } } },
+		pine: { defaults: { mode: "safe" }, http: { port: 0 }, sources: { beep: { use: "./sources/beep.ts", word: "hello", trust: "owner", description: "says a word" }, clock: { type: "command", run: "true", every: "1h" } } },
 		files: { "sources/beep.ts": BEEP },
 		agents: { main: {}, gonzo: {} },
 	});
@@ -572,7 +572,7 @@ export default function (source) {
 test("sources: custom source type schema, mask filter, secret redaction in .env, and clean removal", async () => {
 	assert.deepEqual(["a.pdf", "A.PDF", "a.pdf.txt", "x.png", "x.jpeg", "report-07.csv", "report-7.csv"].map((f) => maskTest("*.pdf, *.{png,jpg}, report-??.csv").test(f)), [true, true, false, true, false, true, false]);
 
-	const h = await harness({ pine: { main: "main", sourceTypes: { bell: "./sources/bell.ts", mute: "./sources/mute.ts" } }, files: { "sources/bell.ts": BELL, "sources/mute.ts": "export default function () {}\n" }, agents: { main: {} } });
+	const h = await harness({ pine: { main: "main", defaults: { mode: "safe" }, sourceTypes: { bell: "./sources/bell.ts", mute: "./sources/mute.ts" } }, files: { "sources/bell.ts": BELL, "sources/mute.ts": "export default function () {}\n" }, agents: { main: {} } });
 	const asked: any[] = [];
 	h.pine.bus.subscribe("approval/requested", (e) => {
 		asked.push(e.payload);

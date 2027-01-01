@@ -3,8 +3,9 @@
  * Cloudflare R2 media uploader for Pine PR reels and release compilations.
  *
  * Uses `wrangler r2 object put --remote` for objects below Wrangler's 300 MiB single-request
- * cap, and automatically switches to zero-dependency AWS SigV4 S3 Multipart Upload (50 MiB
- * parts, up to 5 TiB) when uploading larger compilations (requires `R2_ACCESS_KEY_ID` and
+ * cap, and automatically switches to zero-dependency AWS SigV4 S3 Multipart Upload (8 MiB
+ * parts with per-part retries, up to ~80 GiB) when uploading larger files, when `--s3` is
+ * passed, or if `wrangler` fails on a slow/flaky uplink (requires `R2_ACCESS_KEY_ID` and
  * `R2_SECRET_ACCESS_KEY` in env or `~/.config/pine-social/.env`).
  *
  * Usage:
@@ -24,7 +25,8 @@ export const DEFAULT_R2_ACCOUNT_ID = "f1f62e2e13ad729f2ffaa4d0b54ee89a";
 export const DEFAULT_R2_BUCKET = "pine-reels";
 export const DEFAULT_R2_PUBLIC_URL = "https://pub-d782ee841ac9486b80ecdb057ab918db.r2.dev";
 export const WRANGLER_MAX_BYTES = 290 * 1024 * 1024;
-export const S3_PART_BYTES = 50 * 1024 * 1024;
+export const S3_MIN_PART_BYTES = 5 * 1024 * 1024;
+export const S3_PART_BYTES = 8 * 1024 * 1024;
 
 const MIME_BY_EXT = {
 	".mp4": "video/mp4",
@@ -175,8 +177,63 @@ export function signS3Request({
 	};
 }
 
+function isRetryableStatus(status) {
+	return status === 408 || status === 429 || (status >= 500 && status <= 599);
+}
+
+async function sleep(ms) {
+	if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function s3FetchWithRetry({
+	method,
+	url,
+	headers = {},
+	payloadHash = "UNSIGNED-PAYLOAD",
+	body = undefined,
+	accessKeyId,
+	secretAccessKey,
+	timeoutMs = 180_000,
+	maxAttempts = 5,
+	retryDelayMs = 1500,
+	label = "R2 S3 request",
+}) {
+	let lastErr = null;
+	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+		const signedHeaders = signS3Request({
+			method,
+			url,
+			headers,
+			payloadHash,
+			accessKeyId,
+			secretAccessKey,
+			now: new Date(),
+		});
+		try {
+			const res = await fetch(url, {
+				method,
+				headers: signedHeaders,
+				...(body !== undefined ? { body } : {}),
+				signal: AbortSignal.timeout(timeoutMs),
+			});
+			if (res.ok || !isRetryableStatus(res.status) || attempt === maxAttempts) {
+				return res;
+			}
+			const errSnippet = (await res.text().catch(() => "")).slice(0, 200);
+			lastErr = new Error(`${label} HTTP ${res.status}: ${errSnippet}`);
+		} catch (err) {
+			lastErr = err;
+			if (attempt === maxAttempts) throw err;
+		}
+		const delay = Math.min(retryDelayMs * 2 ** (attempt - 1), 15_000);
+		await sleep(delay);
+	}
+	throw lastErr || new Error(`${label} failed after ${maxAttempts} attempts`);
+}
+
 /**
- * Uploads an arbitrarily large file (up to 5 TiB) via R2's S3-compatible Multipart Upload API.
+ * Uploads an arbitrarily large file via R2's S3-compatible Multipart Upload API.
+ * Uses small chunks (default 8 MiB) with per-part retries so slow/flaky uplinks succeed reliably.
  */
 async function uploadViaS3Multipart({
 	filePath,
@@ -186,6 +243,9 @@ async function uploadViaS3Multipart({
 	accountId,
 	bucket,
 	creds,
+	partBytes = S3_PART_BYTES,
+	retryDelayMs = 1500,
+	partTimeoutMs = 180_000,
 }) {
 	const encodedKey = key
 		.replace(/^\/+/, "")
@@ -194,10 +254,11 @@ async function uploadViaS3Multipart({
 		.join("/");
 	const baseUrl = `https://${accountId}.r2.cloudflarestorage.com/${encodeURIComponent(bucket)}/${encodedKey}`;
 	const stat = fs.statSync(filePath);
+	const effectivePartBytes = Math.max(1, Number(partBytes) || S3_PART_BYTES);
 
 	// Initiate multipart upload
 	const initUrl = `${baseUrl}?uploads=`;
-	const initHeaders = signS3Request({
+	const initRes = await s3FetchWithRetry({
 		method: "POST",
 		url: initUrl,
 		headers: {
@@ -207,8 +268,11 @@ async function uploadViaS3Multipart({
 		payloadHash: sha256Hex(""),
 		accessKeyId: creds.accessKeyId,
 		secretAccessKey: creds.secretAccessKey,
+		timeoutMs: 60_000,
+		maxAttempts: 3,
+		retryDelayMs,
+		label: "R2 S3 initiate multipart",
 	});
-	const initRes = await fetch(initUrl, { method: "POST", headers: initHeaders, signal: AbortSignal.timeout(60_000) });
 	const initXml = await initRes.text();
 	if (!initRes.ok) {
 		throw new Error(`R2 S3 initiate multipart failed (${initRes.status}): ${initXml.slice(0, 300)}`);
@@ -220,10 +284,10 @@ async function uploadViaS3Multipart({
 	const parts = [];
 	const fd = fs.openSync(filePath, "r");
 	try {
-		const totalParts = Math.max(1, Math.ceil(stat.size / S3_PART_BYTES));
+		const totalParts = Math.max(1, Math.ceil(stat.size / effectivePartBytes));
 		for (let partNumber = 1; partNumber <= totalParts; partNumber++) {
-			const offset = (partNumber - 1) * S3_PART_BYTES;
-			const length = Math.min(S3_PART_BYTES, stat.size - offset);
+			const offset = (partNumber - 1) * effectivePartBytes;
+			const length = Math.min(effectivePartBytes, stat.size - offset);
 			const buf = Buffer.allocUnsafe(length);
 			let read = 0;
 			while (read < length) {
@@ -233,19 +297,18 @@ async function uploadViaS3Multipart({
 			}
 			const chunk = read === length ? buf : buf.subarray(0, read);
 			const partUrl = `${baseUrl}?partNumber=${partNumber}&uploadId=${encodeURIComponent(uploadId)}`;
-			const partHeaders = signS3Request({
+			const partRes = await s3FetchWithRetry({
 				method: "PUT",
 				url: partUrl,
 				headers: { "content-length": String(chunk.length) },
 				payloadHash: "UNSIGNED-PAYLOAD",
+				body: chunk,
 				accessKeyId: creds.accessKeyId,
 				secretAccessKey: creds.secretAccessKey,
-			});
-			const partRes = await fetch(partUrl, {
-				method: "PUT",
-				headers: partHeaders,
-				body: chunk,
-				signal: AbortSignal.timeout(300_000),
+				timeoutMs: partTimeoutMs,
+				maxAttempts: 5,
+				retryDelayMs,
+				label: `R2 S3 part ${partNumber}/${totalParts}`,
 			});
 			if (!partRes.ok) {
 				const errText = await partRes.text();
@@ -278,19 +341,18 @@ async function uploadViaS3Multipart({
 		parts.map((p) => `<Part><PartNumber>${p.partNumber}</PartNumber><ETag>${p.etag}</ETag></Part>`).join("") +
 		`</CompleteMultipartUpload>`;
 	const completeUrl = `${baseUrl}?uploadId=${encodeURIComponent(uploadId)}`;
-	const completeHeaders = signS3Request({
+	const completeRes = await s3FetchWithRetry({
 		method: "POST",
 		url: completeUrl,
 		headers: { "content-type": "application/xml" },
 		payloadHash: sha256Hex(completeXml),
+		body: completeXml,
 		accessKeyId: creds.accessKeyId,
 		secretAccessKey: creds.secretAccessKey,
-	});
-	const completeRes = await fetch(completeUrl, {
-		method: "POST",
-		headers: completeHeaders,
-		body: completeXml,
-		signal: AbortSignal.timeout(60_000),
+		timeoutMs: 60_000,
+		maxAttempts: 3,
+		retryDelayMs,
+		label: "R2 S3 complete multipart",
 	});
 	const completeBody = await completeRes.text();
 	if (!completeRes.ok || completeBody.includes("<Error>")) {
@@ -310,6 +372,9 @@ export async function uploadFileToR2({
 	contentType = null,
 	cacheControl = "public, max-age=31536000, immutable",
 	forceS3 = false,
+	partBytes = S3_PART_BYTES,
+	retryDelayMs = 1500,
+	partTimeoutMs = 180_000,
 	env = process.env,
 }) {
 	const resolved = path.resolve(filePath);
@@ -334,6 +399,9 @@ export async function uploadFileToR2({
 			accountId,
 			bucket,
 			creds,
+			partBytes,
+			retryDelayMs,
+			partTimeoutMs,
 		});
 		return {
 			file: path.basename(resolved),
@@ -357,19 +425,44 @@ export async function uploadFileToR2({
 		...(cacheControl ? ["--cache-control", cacheControl] : []),
 		"--remote",
 	];
-	execFileSync("wrangler", args, {
-		env: { ...env, CLOUDFLARE_ACCOUNT_ID: accountId },
-		stdio: ["ignore", "pipe", "pipe"],
-		timeout: 300_000,
-	});
-	return {
-		file: path.basename(resolved),
-		key: cleanKey,
-		url: buildPublicUrl(cleanKey, publicUrl),
-		bytes: stat.size,
-		contentType: ct,
-		method: "wrangler",
-	};
+	try {
+		execFileSync("wrangler", args, {
+			env: { ...env, CLOUDFLARE_ACCOUNT_ID: accountId },
+			stdio: ["ignore", "pipe", "pipe"],
+			timeout: 300_000,
+		});
+		return {
+			file: path.basename(resolved),
+			key: cleanKey,
+			url: buildPublicUrl(cleanKey, publicUrl),
+			bytes: stat.size,
+			contentType: ct,
+			method: "wrangler",
+		};
+	} catch (wranglerErr) {
+		const creds = loadR2S3Credentials(env);
+		if (!creds) throw wranglerErr;
+		await uploadViaS3Multipart({
+			filePath: resolved,
+			key: cleanKey,
+			contentType: ct,
+			cacheControl,
+			accountId,
+			bucket,
+			creds,
+			partBytes,
+			retryDelayMs,
+			partTimeoutMs,
+		});
+		return {
+			file: path.basename(resolved),
+			key: cleanKey,
+			url: buildPublicUrl(cleanKey, publicUrl),
+			bytes: stat.size,
+			contentType: ct,
+			method: "s3-multipart",
+		};
+	}
 }
 
 /**
@@ -412,6 +505,8 @@ async function runCli() {
 	const publicUrl = argValue(args, "--public-url") || process.env.PINE_R2_PUBLIC_URL || DEFAULT_R2_PUBLIC_URL;
 	const cacheControl = argValue(args, "--cache-control") ?? "public, max-age=31536000, immutable";
 	const forceS3 = args.includes("--s3");
+	const partMbRaw = argValue(args, "--part-mb");
+	const partBytes = partMbRaw ? Math.max(S3_MIN_PART_BYTES, Math.round(Number(partMbRaw) * 1024 * 1024)) : S3_PART_BYTES;
 
 	const singleFile = argValue(args, "--file");
 	const singleKey = argValue(args, "--key");
@@ -425,6 +520,7 @@ async function runCli() {
 			publicUrl,
 			cacheControl,
 			forceS3,
+			partBytes,
 		});
 		console.log(JSON.stringify(buildUploadManifest({ bucket, publicUrl, uploaded: [res] }), null, 2));
 		return;
@@ -459,6 +555,7 @@ async function runCli() {
 			publicUrl,
 			cacheControl,
 			forceS3,
+			partBytes,
 		});
 		uploaded.push(res);
 	}

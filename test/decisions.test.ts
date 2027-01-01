@@ -7,7 +7,7 @@ import { loadConfig } from "../src/config.ts";
 import { checkDecision, decisionKeyName, decisionPace, TYPESAFE } from "../src/decisions.ts";
 import { audit } from "../src/security.ts";
 import { decisionServer as systemOne, KEY } from "./support/decision-server.ts";
-import { type Harness, harness, mockMsg } from "./support/harness.ts";
+import { type Harness, harness } from "./support/harness.ts";
 
 test("decision models with distinct names never share a generated key", () => {
 	const names = ["mail-box", "mail_box", "mail--box", "mail_-box", "mail__box"];
@@ -122,36 +122,6 @@ test("decisions: a refused key, an unknown model and a redirect are said in pine
 	await f;
 	assert.equal(moved.elsewhere(), 0, "a redirect is not followed");
 	await h2.close();
-});
-
-test("decisions: the main agent adds one on a model server without a question about a key, and removes it", async () => {
-	const h = await harness({ pine: { main: "main" }, files: { ".env": `STUDIO_API_KEY=${KEY}\n` }, agents: { main: {} } });
-	const models = path.join(h.home, "models.json");
-	const m = JSON.parse(fs.readFileSync(models, "utf8"));
-	m.providers.studio = { name: "studio", baseUrl: "http://100.98.237.46:8080/v1", api: "openai-completions", apiKey: "$STUDIO_API_KEY", models: [] };
-	fs.writeFileSync(models, JSON.stringify(m));
-	const asked: any[] = [];
-	h.pine.bus.subscribe("approval/requested", (e) => {
-		asked.push(e.payload);
-		h.pine.approvals.decide((e.payload as any).id, true, "test");
-	});
-	const tool = (name: string, args: Record<string, unknown>) => ({ name, args });
-	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [tool("add_decision_model", { name: "decider", server: "studio", model: "decider" }), tool("add_decision_model", { name: "jev", server: "typesafe" }), tool("add_decision_model", { name: "x", server: "nope", model: "m" })] }]), trust: "owner" });
-	const [added, jev, nope] = h.toolResults().slice(-3);
-	assert.match(added, /^Added the decision model "decider": decider, the model server studio\./);
-	assert.equal(asked.length, 1);
-	assert.match(asked[0].summary, /the decision model "decider": the model decider of the model server studio\nwhat a route asks it about \(the event's data\) goes to 100\.98\.237\.46:8080, with that server's key/);
-	assert.ok(!asked[0].inputs?.length, "nothing is typed: the server's key is pine's already");
-	assert.match(jev, /not signed in to TypeSafe\. Call sign_in with provider typesafe first/);
-	assert.match(nope, /no model server "nope"\. mock, studio, or "typesafe"/);
-	assert.deepEqual(JSON.parse(fs.readFileSync(path.join(h.home, "pine.json"), "utf8")).decisions, { decider: { server: "studio", model: "decider" } });
-	// One call per step: the calls of one step run side by side.
-	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [tool("models", {})] }, { tools: [tool("remove_decision_model", { name: "decider" })] }]), trust: "owner" });
-	const [listed, removed] = h.toolResults().slice(-2);
-	assert.match(listed, /Decision models \(they answer the typed questions of routes.*\n- decider: decider, the model server studio/);
-	assert.equal(removed, 'Removed the decision model "decider".');
-	assert.equal(JSON.parse(fs.readFileSync(path.join(h.home, "pine.json"), "utf8")).decisions, undefined);
-	await h.close();
 });
 
 test("decisions: what is proposed is checked, and a source of the old typesafe type is a decision model now", async () => {

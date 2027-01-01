@@ -249,11 +249,15 @@ export function PairPage({
 			(e: unknown) => setAccessError(errText(e)),
 		);
 
-	const turnAccess = (on: boolean) => {
-		if (!accessState) return;
-		const first = accessState.devices.length === 0 && !accessState.openAtLogin;
-		if (on && first) setTurningOnAccess(true);
-		else void changeAccess({ enabled: on });
+	const setRemoteEnabled = async (enabled: boolean) => {
+		if (enabled && accessState && accessState.status === "off" && accessState.devices.length === 0 && !accessState.openAtLogin) {
+			setTurningOnAccess(true);
+			return;
+		}
+		await Promise.all([
+			setPeerSetting({ enabled }),
+			accessState ? changeAccess({ enabled }) : Promise.resolve(),
+		]);
 	};
 
 	const setVisibleOnNetwork = async (visible: boolean) => {
@@ -272,7 +276,7 @@ export function PairPage({
 			if (accessState && serviceUrl.trim() !== accessState.service) {
 				await changeAccess({ service: serviceUrl.trim() });
 			}
-			toast.add({ title: "Signaling service saved" });
+			toast.add({ title: "Connection service saved" });
 		} finally {
 			setSavingService(false);
 		}
@@ -341,8 +345,11 @@ export function PairPage({
 
 	const pairPhoneDirect = async () => {
 		if (!accessState) return;
-		if (accessState.status === "off") {
-			await changeAccess({ enabled: true });
+		if (accessState.status === "off" || (status && !status.enabled)) {
+			await Promise.all([
+				accessState.status === "off" ? changeAccess({ enabled: true }) : Promise.resolve(),
+				status && !status.enabled ? setPeerSetting({ enabled: true }) : Promise.resolve(),
+			]);
 		}
 		access.actions.add();
 	};
@@ -357,7 +364,8 @@ export function PairPage({
 	const unaddedDistros = distros.filter((d) => !s.prefs.hosts.includes(`wsl:${d}`));
 	const pairedDevices = hasAccess ? (accessState?.devices ?? []) : [];
 
-	const visibleChecked = Boolean(status?.visible ?? true);
+	const remoteEnabled = Boolean((status?.enabled ?? true) || (accessState ? accessState.status !== "off" : false));
+	const visibleChecked = Boolean((status?.visible ?? true) && !accessState?.paused);
 	const serviceChanged =
 		serviceUrl.trim() !== (status?.service ?? OFFICIAL_SERVICE) ||
 		Boolean(accessState && serviceUrl.trim() !== accessState.service);
@@ -366,8 +374,7 @@ export function PairPage({
 	const advancedOpen = Boolean(
 		find &&
 			(find.includes("access") ||
-				find.includes("peers-service") ||
-				find.includes("machine-needs")),
+				find.includes("peers-service")),
 	);
 
 	// Flatten all device rows into one unified Devices list so separators stay exact with zero gaps.
@@ -566,7 +573,7 @@ export function PairPage({
 					</DropdownMenuItem>
 					<DropdownMenuItem onClick={() => setPairOpen(true)}>
 						<LaptopIcon />
-						Computer (link or SSH)
+						Another computer
 					</DropdownMenuItem>
 				</DropdownMenuGroup>
 			</DropdownMenuContent>
@@ -581,7 +588,7 @@ export function PairPage({
 	return (
 		<Page
 			title="Pair"
-			lead="Connect your other computers, phones, and browsers. Switch computers from the bottom of the sidebar."
+			lead="Connect your phones, browsers, and other computers. Everything stays end-to-end encrypted."
 			actions={pairAction}
 		>
 			{error ? <Failed error={error} /> : null}
@@ -645,42 +652,29 @@ export function PairPage({
 				/>
 			) : null}
 
-			<Section data-setting="peers-this">
-				<Field orientation="horizontal">
-					<FieldContent className="min-w-0">
-						<FieldLabel htmlFor={`${field}-visible`}>Visible on this network</FieldLabel>
-						<FieldDescription>
-							Let your other devices find this {computer} on the same Wi-Fi without a link.
-							{status && visibleChecked ? <> Shown to other devices as <span className="font-mono text-xs">Pine {status.shortId}</span>.</> : null}
-						</FieldDescription>
-					</FieldContent>
-					<Switch
-						id={`${field}-visible`}
-						checked={visibleChecked}
-						onCheckedChange={(v) => void setVisibleOnNetwork(v)}
-					/>
-				</Field>
-			</Section>
-
-			<Disclosure
-				title="Advanced"
-				about="Startup, connection switches, signaling service, TURN relay, and SSH requirements."
-				badge={
-					accessState?.testServices ? (
-						<Badge variant="destructive" className="h-4">test services on</Badge>
-					) : accessState?.relay?.address ? (
-						<Badge variant="secondary" className="h-4">relay set</Badge>
-					) : undefined
-				}
-				openWhen={advancedOpen}
-			>
+			<Section title={`This ${computer}`} data-setting="peers-this">
 				<SettingsRows>
+					<Field orientation="horizontal">
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-visible`}>Visible on this network</FieldLabel>
+							<FieldDescription>
+								{accessState?.paused
+									? `Paused until ${new Date(accessState.paused).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })} because 3 pairing requests were turned down. Turn this back on to unpause it now.`
+									: `Let your other devices find this ${computer} on the same Wi-Fi without a link.`}
+							</FieldDescription>
+						</FieldContent>
+						<Switch
+							id={`${field}-visible`}
+							checked={visibleChecked}
+							onCheckedChange={(v) => void setVisibleOnNetwork(v)}
+						/>
+					</Field>
 					{accessState ? (
-						<Field orientation="horizontal">
+						<Field orientation="horizontal" data-setting="access-login">
 							<FieldContent className="min-w-0">
 								<FieldLabel htmlFor={`${field}-login`}>Open Pine at login</FieldLabel>
 								<FieldDescription>
-									Start Pine automatically when you sign in so this {computer} stays reachable.
+									Start Pine when you sign in so this {computer} stays reachable.
 								</FieldDescription>
 							</FieldContent>
 							<Switch
@@ -691,49 +685,45 @@ export function PairPage({
 							/>
 						</Field>
 					) : null}
+				</SettingsRows>
+			</Section>
 
-					<Field orientation="horizontal">
+			<Disclosure
+				title="Advanced"
+				about="Remote connections, connection service, and preview testing."
+				badge={accessState?.testServices ? <Badge variant="destructive" className="h-4">test services on</Badge> : undefined}
+				openWhen={advancedOpen}
+			>
+				<SettingsRows>
+					<Field orientation="horizontal" data-setting={accessState ? "access" : "peers-enabled"}>
 						<FieldContent className="min-w-0">
-							<FieldLabel htmlFor={`${field}-p2p-enabled`}>Computer-to-computer (P2P)</FieldLabel>
-							<FieldDescription>
-								Allow paired computers to connect directly to this {computer}.
-							</FieldDescription>
-						</FieldContent>
-						<Switch
-							id={`${field}-p2p-enabled`}
-							checked={status?.enabled ?? true}
-							onCheckedChange={(enabled) => void setPeerSetting({ enabled })}
-						/>
-					</Field>
-
-					{accessState ? (
-						<Field orientation="horizontal" data-setting="access">
-							<FieldContent className="min-w-0">
-								<FieldLabel htmlFor={`${field}-access-enabled`} className="flex items-center gap-2">
-									<span>Phones &amp; browsers</span>
+							<FieldLabel htmlFor={`${field}-remote-enabled`} className="flex items-center gap-2">
+								<span>Allow remote connections</span>
+								{accessState ? (
 									<Badge variant={ACCESS_STATUS[accessState.status].variant} data-slot="access-status">
 										{ACCESS_STATUS[accessState.status].text}
 									</Badge>
-								</FieldLabel>
-								<FieldDescription>
-									Keep this {computer} reachable from paired phones and browsers while Pine is open.
-								</FieldDescription>
-							</FieldContent>
-							<Switch
-								id={`${field}-access-enabled`}
-								data-slot="access-enabled"
-								checked={accessState.status !== "off"}
-								onCheckedChange={turnAccess}
-							/>
-						</Field>
-					) : null}
+								) : null}
+							</FieldLabel>
+							<FieldDescription>
+								Keep this {computer} reachable from your paired computers, phones, and browsers while Pine is open. Connects directly when possible, or through an end-to-end encrypted relay otherwise.
+							</FieldDescription>
+						</FieldContent>
+						<Switch
+							id={`${field}-remote-enabled`}
+							data-slot={accessState ? "access-enabled" : undefined}
+							checked={remoteEnabled}
+							disabled={accessState?.problem?.kind === "keychain"}
+							onCheckedChange={(enabled) => void setRemoteEnabled(enabled)}
+						/>
+					</Field>
 
 					<Field data-setting="peers-service">
-						<FieldLabel htmlFor={`${field}-service`}>Signaling service</FieldLabel>
+						<FieldLabel htmlFor={`${field}-service`}>Connection service</FieldLabel>
 						<InputGroup>
 							<InputGroupInput
 								id={`${field}-service`}
-								className="font-mono"
+								className="font-mono text-xs"
 								value={serviceUrl}
 								onChange={(e) => setServiceUrl(e.target.value)}
 								onKeyDown={(e) => e.key === "Enter" && serviceChanged && void saveUnifiedService()}
@@ -749,7 +739,7 @@ export function PairPage({
 							</InputGroupAddon>
 						</InputGroup>
 						<FieldDescription>
-							WebRTC meeting service used to establish direct connections with other computers, phones, and browsers.
+							Helps your devices find this {computer} and relays encrypted traffic when a direct link isn't possible. Changing it requires pairing devices again.
 						</FieldDescription>
 					</Field>
 
@@ -762,11 +752,6 @@ export function PairPage({
 							hideService
 						/>
 					) : null}
-
-					<Field data-find="machine-needs">
-						<FieldLabel>SSH requirements</FieldLabel>
-						{machineNeeds}
-					</Field>
 				</SettingsRows>
 			</Disclosure>
 
@@ -786,7 +771,10 @@ export function PairPage({
 					computer={computer}
 					onConfirm={(openAtLogin) => {
 						setTurningOnAccess(false);
-						void changeAccess({ enabled: true, openAtLogin });
+						void Promise.all([
+							setPeerSetting({ enabled: true }),
+							changeAccess({ enabled: true, openAtLogin }),
+						]);
 					}}
 				/>
 			) : null}

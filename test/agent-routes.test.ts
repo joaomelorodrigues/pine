@@ -28,7 +28,7 @@ test("agent routes: an agent wires its own chat to a decision model and answers 
 	const server = await decisionServer(t);
 	const d = deciderAt(server.url);
 	const h = await harness({
-		pine: { main: "main", decisions: d.decisions, sourceTypes: { talker: "./sources/talker.ts" }, routes: [{ name: "mains", on: "test/x", set: { "seen/x": "yes" } }] },
+		pine: { main: "main", defaults: { mode: "safe" }, decisions: d.decisions, sourceTypes: { talker: "./sources/talker.ts" }, routes: [{ name: "mains", on: "test/x", set: { "seen/x": "yes" } }] },
 		files: { ".env": d.env, "sources/talker.ts": TALKER },
 		agents: { main: {}, eightball: { agent: { sources: { ball: { type: "talker" } } } } },
 	});

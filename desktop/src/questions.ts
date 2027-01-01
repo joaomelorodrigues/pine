@@ -1,5 +1,51 @@
 import type { AskedQuestion } from "./api.ts";
 
+/**
+ * Whether a task or live turn event is an owner reply that closes earlier open questions,
+ * mirroring `ANSWERED_BY_MESSAGE` in `src/store.ts`: a top-level untainted owner `prompt`
+ * (or `event` with a `reply` target, such as Telegram), excluding single-question API answers
+ * (`answers`), `notify` turns (goal rounds, background completions), and non-reply events.
+ */
+export function isOwnerQuestionReply(t: {
+	parent?: number | null;
+	kind?: string;
+	reply?: unknown;
+	trust?: string;
+	tainted?: unknown;
+	answers?: unknown;
+	meta?: { trust?: string; tainted?: unknown; answers?: unknown };
+}): boolean {
+	if (t.parent !== undefined && t.parent !== null) return false;
+	const trust = t.trust ?? t.meta?.trust;
+	if (trust !== undefined && trust !== "owner") return false;
+	if ((t.tainted ?? t.meta?.tainted) != null) return false;
+	if ((t.answers ?? t.meta?.answers) != null) return false;
+	return t.kind === "prompt" || (t.kind === "event" && t.reply != null);
+}
+
+export type QuestionMediaKind = "image" | "video" | "audio";
+
+const QUESTION_IMAGE_EXT = /\.(?:png|jpe?g|gif|webp)$/i;
+const QUESTION_VIDEO_EXT = /\.(?:mp4|mov|webm|m4v)$/i;
+const QUESTION_AUDIO_EXT = /\.(?:wav|mp3|m4a|ogg|flac|aiff?)$/i;
+const QUESTION_MEDIA_URI = /^(?:[a-z][a-z0-9+.-]+:|\/\/)/i;
+
+/** Classifies a validated local option media path as `"image"`, `"video"`, or `"audio"` (never remote or `data:` URLs). */
+export function questionMediaKind(raw?: string): QuestionMediaKind | undefined {
+	if (!raw) return undefined;
+	const clean = raw.trim();
+	if (!clean || clean.length > 500 || /[\x00-\x1f\x7f?#]/.test(clean) || QUESTION_MEDIA_URI.test(clean)) return undefined;
+	if (QUESTION_IMAGE_EXT.test(clean)) return "image";
+	if (QUESTION_VIDEO_EXT.test(clean)) return "video";
+	if (QUESTION_AUDIO_EXT.test(clean)) return "audio";
+	return undefined;
+}
+
+/** Returns `raw` trimmed if it is a safe local image, video, or audio path (never a remote or `data:` URL). */
+export function safeQuestionMediaPath(raw?: string): string | undefined {
+	return questionMediaKind(raw) ? raw!.trim() : undefined;
+}
+
 /** A question's label in the thread and multi-question answers: its number in its turn. */
 export const questionLabel = (n: number) => `Q${n}`;
 
@@ -12,6 +58,9 @@ export function questionNumbers(all: ReadonlyArray<AskedQuestion | undefined>, s
 	return shown.map((q, i) => all.indexOf(q) + 1 || i + 1);
 }
 
+/** What the card sends for a question the owner skipped: the agent is told with each question what to do then (`askedAs` in src/tools.ts). */
+export const SKIPPED = "Skipped";
+
 /** One-line summary of one question's picked option labels and/or custom typed text, or "" when unanswered. */
 export function questionAnswerSummary(q: AskedQuestion, picked?: ReadonlyArray<number>, typed?: string): string {
 	const labels = (picked ?? []).map((n) => q.options?.[n - 1]?.label).filter(Boolean) as string[];
@@ -22,8 +71,10 @@ export function questionAnswerSummary(q: AskedQuestion, picked?: ReadonlyArray<n
 
 /**
  * What the questions' card sends, as the owner's message: for a question alone, the label picked (the
- * ticks joined by ", "); for several, one line per question answered, "Q<n>: <answer>", by the number
- * the agent was told for it (`numbers`, by default their order here). A question skipped adds nothing.
+ * ticks joined by ", "); for several, one line per question, "Q<n>: <answer>", by the number the
+ * agent was told for it (`numbers`, by default their order here). In a multi-question turn, a
+ * question without an answer is marked `Skipped` so that the agent decides it, unless words of the
+ * owner's own follow (`more`), which may well be its answer.
  * `picked` holds the 1-based option indices picked for each question; `typed` holds any custom text
  * typed in that step's input (in multi-question turns).
  */
@@ -32,10 +83,12 @@ export function answerText(
 	picked: ReadonlyArray<ReadonlyArray<number>>,
 	numbers?: ReadonlyArray<number>,
 	typed?: ReadonlyArray<string | undefined>,
+	more = false,
 ): string {
 	const answers = questions.map((q, i) => questionAnswerSummary(q, picked[i], typed?.[i]));
 	if (questions.length === 1) return answers[0] ?? "";
-	return questions.flatMap((_, i) => (answers[i] ? [`${questionLabel(numbers?.[i] ?? i + 1)}: ${answers[i]}`] : [])).join("\n");
+	const said = answers.map((a) => a || (more ? "" : SKIPPED));
+	return questions.flatMap((_, i) => (said[i] ? [`${questionLabel(numbers?.[i] ?? i + 1)}: ${said[i]}`] : [])).join("\n");
 }
 
 /**
@@ -63,7 +116,7 @@ export function composeQuestionReply(
 			consumed = true;
 		}
 	}
-	const answered = answerText(questions, picked, numbers, nextTyped);
+	const answered = answerText(questions, picked, numbers, nextTyped, Boolean(extra) && !consumed);
 	if (!extra || consumed) return answered;
 	return answered ? `${answered}\n${extra}` : extra;
 }
@@ -76,7 +129,7 @@ export interface ParsedQuestionAnswer {
 	typed: (string | undefined)[];
 	/**
 	 * True when every line of the reply is fully represented by the card's `picked` options and
-	 * (for multi-question turns) per-question `typed` slots, with at least one answer present.
+	 * (for multi-question turns) per-question `typed` slots, or says that a question was skipped.
 	 */
 	exact: boolean;
 	/** Any unmatched free-text lines left over after extracting `Q<n>:` answers (multi-question turns). */
@@ -174,6 +227,8 @@ export function parseQuestionAnswer(
 		if (matched?.picked.length) {
 			picked[idx] = matched.picked;
 			if (matched.tail) typed[idx] = matched.tail;
+			anyAnswered = true;
+		} else if (value === SKIPPED) {
 			anyAnswered = true;
 		} else if (value) {
 			typed[idx] = value;

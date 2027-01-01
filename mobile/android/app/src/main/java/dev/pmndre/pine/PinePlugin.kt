@@ -168,13 +168,16 @@ class PinePlugin : Plugin() {
 			override fun connection(up: Boolean) = notifyListeners("connection", JSObject().put("connected", up))
 		})
 		browser = NearbyBrowser(context) { list -> notifyListeners("nearby", JSObject().put("computers", list.getJSONArray("computers"))) }
-		// When Wi-Fi, cellular, or VPN returns while the app is open, check/reconnect at once instead of waiting out backoff.
+		// When Wi-Fi, cellular, or VPN switches while the app is open, preempt any stale dial and reconnect at once.
 		val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 		if (cm != null) {
+			var lastNetwork: Network? = null
 			val cb = object : ConnectivityManager.NetworkCallback() {
 				override fun onAvailable(network: Network) {
+					val changed = lastNetwork != null && lastNetwork != network
+					lastNetwork = network
 					if (!resumed || !::pines.isInitialized) return
-					work.execute { runCatching { pines.check() } }
+					work.execute { runCatching { pines.check(networkChanged = changed) } }
 				}
 			}
 			runCatching {

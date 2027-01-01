@@ -102,11 +102,11 @@ class PairingTest {
 		val http = okhttp3.OkHttpClient()
 		var opened = 0
 		val open = {
-			val stream = openPeer(computer.service, link.id, http, LibDataChannelRtc, 20_000)
-			if (++opened <= cut) stream.close()
-			stream
+			val pair = openNativePeer(computer.service, link.id, http, LibDataChannelRtc, 20_000)
+			if (++opened <= cut) pair.close()
+			pair
 		}
-		val pairing = startPairing(link, "Pine on Pixel 9", { told.add(it) }, key, open, client = { net.schmizz.sshj.SSHClient(net.schmizz.sshj.DefaultConfig()) })
+		val pairing = startPairing(link, "Pine on Pixel 9", { told.add(it) }, key, open)
 		return pairing.result(30_000) to opened
 	}
 

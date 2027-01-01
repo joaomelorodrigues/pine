@@ -8,7 +8,7 @@
 // questions. Until a
 // model answers, what the owner types in the composer here is matched against the card on screen
 // (`Setup.type`), and nothing is sent: there is nobody to send it to.
-import { CpuIcon } from "lucide-react";
+import { ModelIcon } from "@/components/model-icon";
 import { Fragment, useEffect } from "react";
 import { COMPOSER_QUESTION_CARD_SCROLL, DockedCardScroll, type HostedCard, QuestionCard, QuestionCardHost, type QuestionCardHostValue, QuestionTrace, useHostedCard } from "@/components/question-card";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -241,7 +241,7 @@ export function SetupScript({ tab }: { tab: Tab }) {
 				<div data-slot="setup-model" data-model={facts.main.model}>
 					<Marker className="select-text">
 						<MarkerIcon className="self-start translate-y-0.5">
-							<CpuIcon />
+							<ModelIcon model={facts.main.model} />
 						</MarkerIcon>
 						<MarkerContent>
 							Your agents now run on <b className="font-mono">{facts.main.model}</b>.

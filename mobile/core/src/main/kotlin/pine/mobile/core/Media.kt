@@ -26,13 +26,13 @@ val MEDIA: List<Regex> = listOf(
 class MediaAnswer(val status: Int, val headers: Map<String, String>, val body: InputStream)
 
 /** What is drawn or played. */
-private val SHOWN = Regex("^(image|video|audio)/")
+internal val SHOWN = Regex("^(image|video|audio)/")
 
-private val RANGE_PARTS = Regex("^bytes=([0-9]{0,15})-([0-9]{0,15})$")
+internal val RANGE_PARTS = Regex("^bytes=([0-9]{0,15})-([0-9]{0,15})$")
 private val CONTENT_RANGE_PART = Regex("^bytes [0-9]{1,15}-[0-9]{1,15}/[0-9]{1,15}$")
 private val CONTENT_RANGE_NONE = Regex("^bytes \\*/[0-9]{1,15}$")
 
-private fun plain(status: Int, text: String, extra: Map<String, String> = emptyMap()) =
+internal fun plain(status: Int, text: String, extra: Map<String, String> = emptyMap()) =
 	MediaAnswer(status, mapOf("content-type" to "text/plain; charset=utf-8") + extra, ByteArrayInputStream(text.toByteArray()))
 
 /** What a `Range` header asks of a body of `total` bytes. */
@@ -63,7 +63,7 @@ internal fun byteRange(header: String, total: Long): Asked {
 }
 
 /** A `Range` header that is one plain range of bytes, as it is passed on to the daemon; null for anything else, which is never written into a request. */
-private fun plainRange(header: String?): String? {
+internal fun plainRange(header: String?): String? {
 	val trimmed = header?.trim() ?: return null
 	return trimmed.takeIf { RANGE_PARTS.matches(it) && it != "bytes=-" }
 }
@@ -114,6 +114,7 @@ private fun cutStream(stream: InputStream, first: Long, last: Long): InputStream
  * older daemon answers 200 with the whole: the part is cut here then.
  */
 fun mediaFromDaemon(daemon: Daemon?, method: String, path: String, search: String, range: String? = null): MediaAnswer {
+	if (daemon is RemoteService && daemon.native != null) return daemon.media(method, path, search, range)
 	val target = path + search
 	if (daemon == null || method != "GET" || !MEDIA.any { it.matches(path) } || (search.isNotEmpty() && !search.startsWith("?")) || target.any { it.isWhitespace() || it.isISOControl() }) return plain(404, "not found")
 	val conn = try {

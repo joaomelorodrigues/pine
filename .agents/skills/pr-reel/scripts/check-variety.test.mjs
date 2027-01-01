@@ -958,3 +958,52 @@ test("formatPrReelCommand emits only real SKILL.md flags and CLI returns command
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
 });
+
+test("look enforces 3-release cooldown and rotates cleanly across the 4 canonical @pmndre/brand looks", () => {
+	const history = [
+		makeEntry({ pr: 700, release: "v0.102.0", direction: "swiss-flat", palette: "pmndre", look: "paper", surface: "matte-warm-paper-slab", backdrop: "swiss-paper-studio-plane", lighting: "swiss-industrial-tabletop", camera: "cooke-s4-vision3", device: "google-pixel-9-pro", theme: "tokyo-night" }),
+		makeEntry({ pr: 710, release: "v0.103.0", direction: "swiss-flat", palette: "pmndre", look: "slate", surface: "matte-dark-slate-slab", backdrop: "swiss-slate-studio-plane", lighting: "darkfield-rim-hero", camera: "leica-apo-75", device: "macbook-pro-16", theme: "nord" }),
+		makeEntry({ pr: 720, release: "v0.105.0", direction: "swiss-flat", palette: "pmndre", look: "alabaster", surface: "matte-warm-alabaster-slab", backdrop: "swiss-alabaster-studio-plane", lighting: "layered-gradient-scrim", camera: "hasselblad-xcd-120-macro", device: "iphone-17-pro", theme: "dracula" }),
+		makeEntry({ pr: 730, release: "v0.106.0", direction: "swiss-flat", palette: "pmndre", look: "basalt", surface: "matte-dark-basalt-slab", backdrop: "swiss-basalt-studio-plane", lighting: "architectural-chiaroscuro", camera: "alexa35-master-macro", device: "dell-xps-laptop", theme: "catppuccin-mocha" }),
+	];
+
+	// On v0.108.0, the 3 most recent releases used basalt, alabaster, and slate — all 3 are on cooldown,
+	// while paper (used 4 releases ago on v0.102.0) is off cooldown and unblocked.
+	const blockedSlate = evaluateVariety(
+		history,
+		makeEntry({
+			release: "v0.108.0",
+			direction: "swiss-flat",
+			palette: "pmndre",
+			look: "slate",
+			surface: "matte-warm-paper-slab",
+			backdrop: "swiss-paper-studio-plane",
+			lighting: "darkfield-rim-hero",
+			camera: "cooke-s4-vision3",
+			device: "galaxy-s25-ultra",
+			theme: "gruvbox-dark",
+		}),
+		{ release: "v0.108.0" },
+	);
+	assert.equal(blockedSlate.ok, false);
+	assert.ok(blockedSlate.violations.some((v) => v.param === "look" && v.rule === "cooldown 3 release(s)"));
+
+	const allowedPaper = evaluateVariety(
+		history,
+		makeEntry({
+			release: "v0.108.0",
+			direction: "swiss-flat",
+			palette: "pmndre",
+			look: "paper",
+			surface: "matte-warm-paper-slab",
+			backdrop: "swiss-paper-studio-plane",
+			lighting: "swiss-industrial-tabletop",
+			camera: "cooke-s4-vision3",
+			device: "galaxy-s25-ultra",
+			theme: "gruvbox-dark",
+		}),
+		{ release: "v0.108.0" },
+	);
+	assert.equal(allowedPaper.ok, true, `paper should rotate back cleanly on release 5: ${JSON.stringify(allowedPaper.violations)}`);
+});
+

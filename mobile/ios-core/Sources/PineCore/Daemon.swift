@@ -3,6 +3,7 @@
 // token; the page never does. The request goes through a channel of the SSH session to the daemon's
 // loopback port on the other machine: no port is bound on the phone, where every app could reach it.
 import Foundation
+import zlib
 
 /** What a call of the control API comes back as: JSON, or a picture as `{mime, base64}`. The same shape as `CallResult` in desktop/electron/daemon.ts. */
 public struct CallResult: @unchecked Sendable {
@@ -37,6 +38,9 @@ func unsafeText(_ text: String) -> Bool {
  */
 public func callDaemon(_ daemon: Daemon?, method: String, url: String, body: Any? = nil) async -> CallResult {
 	guard let daemon else { return refusal(503, "pine is not running yet") }
+	if let remote = daemon as? RemoteService, let native = remote.native {
+		return await native.call(method: method, url: url, body: body)
+	}
 	if (method != "GET" && method != "POST") || !url.hasPrefix("/") || url.hasPrefix("//") || unsafeText(url) { return refusal(400, "not a call of the control API") }
 	var payload: [UInt8]?
 	if let body {
@@ -54,13 +58,19 @@ public func callDaemon(_ daemon: Daemon?, method: String, url: String, body: Any
 	}
 	defer { conn.close() }
 	do {
-		try await send(daemon, conn, method: method, url: url, payload: payload)
+		try await send(daemon, conn, method: method, url: url, payload: payload, acceptGzip: true)
 		let res = try await readResponse(Reader(conn))
 		let type = res.headers["content-type"] ?? ""
 		let ok = (200...299).contains(res.status)
-		if type.hasPrefix("application/json") { return CallResult(ok: ok, status: res.status, data: parsed(res.body)) }
+		let body: [UInt8]
+		if res.headers["content-encoding"]?.lowercased().contains("gzip") == true, !res.body.isEmpty {
+			body = try gunzipBounded(res.body, max: MAX_BODY_BYTES)
+		} else {
+			body = res.body
+		}
+		if type.hasPrefix("application/json") { return CallResult(ok: ok, status: res.status, data: parsed(body)) }
 		// A picture: bytes and their kind.
-		return CallResult(ok: ok, status: res.status, data: ["mime": type, "base64": Data(res.body).base64EncodedString()])
+		return CallResult(ok: ok, status: res.status, data: ["mime": type, "base64": Data(body).base64EncodedString()])
 	} catch {
 		return refusal(0, "pine does not answer (\(error))")
 	}
@@ -71,10 +81,12 @@ public func callDaemon(_ daemon: Daemon?, method: String, url: String, body: Any
  * never an `Origin` or `Sec-Fetch-Site` (the daemon refuses what a web page sends). `url` was
  * checked to hold no space or control character by the caller.
  */
-func send(_ daemon: Daemon, _ conn: Duplex, method: String, url: String, payload: [UInt8]? = nil, authorized: Bool = true, range: String? = nil) async throws {
+func send(_ daemon: Daemon, _ conn: Duplex, method: String, url: String, payload: [UInt8]? = nil, authorized: Bool = true, range: String? = nil, acceptGzip: Bool = false, lastEventId: String? = nil) async throws {
 	var head = "\(method) \(url) HTTP/1.1\r\nHost: \(daemon.end.hostHeader)\r\n"
 	if authorized { head += "Authorization: Bearer \(daemon.token)\r\n" }
 	head += "Connection: close\r\n"
+	if acceptGzip { head += "Accept-Encoding: gzip\r\n" }
+	if let lastEventId { head += "Last-Event-ID: \(lastEventId)\r\n" }
 	if let range { head += "Range: \(range)\r\n" }
 	if let payload { head += "Content-Type: application/json\r\nContent-Length: \(payload.count)\r\n" }
 	head += "\r\n"
@@ -82,7 +94,7 @@ func send(_ daemon: Daemon, _ conn: Duplex, method: String, url: String, payload
 }
 
 /** The answer's JSON, or `{}` when it is none, as `res.json().catch(() => ({}))`. */
-private func parsed(_ bytes: [UInt8]) -> Any {
+func parsed(_ bytes: [UInt8]) -> Any {
 	(try? JSONSerialization.jsonObject(with: Data(bytes), options: [.fragmentsAllowed])) ?? [String: Any]()
 }
 
@@ -259,6 +271,36 @@ struct Response {
 	let status: Int
 	let headers: [String: String]
 	let body: [UInt8]
+}
+
+/** Decompresses a gzip response body with a hard output size bound. */
+func gunzipBounded(_ input: [UInt8], max: Int) throws -> [UInt8] {
+	var stream = z_stream()
+	let initStatus = inflateInit2_(&stream, MAX_WBITS + 16, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+	guard initStatus == Z_OK else { throw HTTPTrouble("gzip init failed") }
+	defer { inflateEnd(&stream) }
+	var out: [UInt8] = []
+	var chunk = [UInt8](repeating: 0, count: 16 * 1024)
+	let status: Int32 = try input.withUnsafeBufferPointer { src in
+		stream.next_in = UnsafeMutablePointer(mutating: src.baseAddress)
+		stream.avail_in = uInt(src.count)
+		var rc: Int32 = Z_OK
+		while rc == Z_OK {
+			rc = chunk.withUnsafeMutableBufferPointer { dst in
+				stream.next_out = dst.baseAddress
+				stream.avail_out = uInt(dst.count)
+				return inflate(&stream, Z_NO_FLUSH)
+			}
+			let produced = chunk.count - Int(stream.avail_out)
+			if produced > 0 {
+				if out.count + produced > max { throw HTTPTrouble("response body too large") }
+				out.append(contentsOf: chunk[0..<produced])
+			}
+		}
+		return rc
+	}
+	guard status == Z_STREAM_END else { throw HTTPTrouble("invalid gzip response") }
+	return out
 }
 
 /** Reads an HTTP/1.1 answer to a request sent with `Connection: close`. */

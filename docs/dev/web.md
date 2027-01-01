@@ -1,7 +1,8 @@
 # The web client: how it is built, deployed and tested
 
 For contributors. What an owner needs is in [references/web.md](../references/web.md); why it is
-built so is in [ADR 0003](../adr/0003-web-client.md) and [ADR 0004](../adr/0004-browser-access.md).
+built so is in [ADR 0003](../adr/0003-web-client.md), [ADR 0004](../adr/0004-browser-access.md),
+and [ADR 0014](../adr/0014-native-webrtc-access.md).
 
 `web/` is a package of its own, not part of what goes to npm. `web/relay/` is the Cloudflare
 Worker that serves the build, the SSH relay and the meeting service.
@@ -13,8 +14,8 @@ Worker that serves the build, the SSH relay and the meeting service.
 | The web bridge | The top-level document (`web/src/bridge-main.ts`, `host.ts`). It holds the browser's key (a non-extractable WebCrypto key in IndexedDB), the machines and trusted host keys, the SSH connection and the daemon's token, and makes every call to the control API: the part `desktop/electron/main.ts` plays in the desktop app |
 | The page | The desktop page (`desktop/src`), built for the browser, in an iframe sandboxed with scripts only, under an opaque origin. It asks the bridge by message; the bridge answers only that iframe, only a method of the fixed list (`web/src/protocol.ts`), with each argument checked. It carries the desktop page's content security policy. With no Web Storage of its own, what it keeps there (panel widths, what is folded) is kept by the bridge (`storage` in its prefs) and handed back at the next start |
 | The relay | `/ssh` (`web/relay/src/relay.ts`): bytes between the browser's WebSocket and a TCP connection, nothing else. The browser has to open with `SSH-2.0-`, the server answer with `SSH-` within a few seconds. Public addresses only (no private, loopback, link-local or Cloudflare ones, checked after the name is looked up); to a Tailscale Funnel name (`.ts.net`, ports 443, 8443, 10000) it connects by that name through TLS and checks the certificate. 20 connections a minute per client address (the `LIMITER` binding, shared with the meeting routes and by all channels through one `namespace_id`). No state, no logs |
-| The meeting service | Routes under `/meet/` (`web/relay/src/meet.ts`; one Durable Object per machine id in `meet-object.ts`). The computer waits under its key's fingerprint after signing a challenge with that key; a browser asks for that fingerprint; at most 64 messages of 16 KiB each cross within 30 seconds. No storage (its state is the open sockets), no logs |
-| The peer transport | A WebRTC data channel between the web bridge and the Pine app (`web/src/peer.ts`; the computer's end is `desktop/electron/access/`), carrying SSH bytes as the relay's WebSocket does, in the top-level document, never in the iframe. STUN servers come from `GET /meet/config`. The service hands on each server's `urls` alone, so a TURN entry there is useless, and the Pine app drops it; the owner's own relay is set in the Pine app |
+| The meeting service | Routes under `/meet/` (`web/relay/src/meet.ts`; one Durable Object per machine id in `meet-object.ts`). The computer waits under its key's fingerprint after signing a challenge with that key and advertises `relay: true`; a client asks for that fingerprint; at most 64 signaling messages of 16 KiB each cross within 30 seconds. When direct WebRTC fails, the client sends `{ t: "relay" }`, the DO issues a single-use token, asks the host to open `/meet/relay?id=<id>&r=<token>`, sends `relay_ready` to both, and forwards opaque binary frames (max 128 KiB) verbatim in memory with zero storage and full hibernation |
+| The peer transport | Two channels (`pine-control` + `pine-bulk`) between the web/mobile bridge and the Pine daemon (`web/src/peer.ts` + `web/src/relay-tunnel.ts` + `web/src/native-access.ts`; the computer's end is `src/access/` and `src/peer-transport.ts`). Direct WebRTC tries first using STUN servers from `GET /meet/config` (TURN entries are dropped). If WebRTC doesn't open in time or fails, the client automatically upgrades to `pine-relay-v1` over `/meet/relay` (`src/access/relay-codec.ts`, `src/access/relay-tunnel.ts`): ephemeral X25519 ECDH signed by the host's pinned Ed25519 key (`SHA-256(hostBlob) === machineId`), HKDF-SHA256 directional AES-256-GCM keys, and strictly monotonic per-direction record counters carrying both `pine-control` (ch 0) and `pine-bulk` (ch 1) |
 
 Over SSH the bridge runs `pine service` as `src/remote.ts` does (`web/src/remote-command.ts`, the
 login shell's PATH) and reaches the daemon through a direct-tcpip channel to the server's loopback
@@ -23,10 +24,11 @@ bridge through the same tunnel under the desktop app's rules (`MEDIA` in
 `desktop/electron/daemon.ts`) and handed to the page as bytes. Addresses are opened by the bridge,
 `http(s)` only, in a new tab with `noopener`.
 
-A paired computer is reached the same way over its data channel: the Pine app's access server
-answers that same command with its own daemon's line, opens a direct-tcpip channel to that
-daemon's loopback port, and refuses everything else (a shell, file transfer, another command,
-another port). It accepts only keys allowed at that computer.
+A paired computer is reached natively over `pine-control` + `pine-bulk` (`pine-access-v2`,
+ADR 0014) for both pairing and paired sessions: the daemon's access host authenticates Ed25519 keys
+against `<home>/data/access/access.json` (`0600`), serves control-API calls and live `Bus` events
+in-process without exposing the daemon bearer token, and blocks local-only routes
+(`/access/migrate`). Direct `user@host` machines continue to use SSH over the WebSocket relay.
 
 ## Deploying it
 

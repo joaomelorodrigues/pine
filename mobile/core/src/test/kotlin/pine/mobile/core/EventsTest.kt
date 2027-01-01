@@ -57,7 +57,7 @@ class EventsTest {
 		assertEquals(1, batches.size, "events that come together are handed on together")
 		assertEquals(listOf(true), ups.toList())
 		val seen = rig.daemon.seen.single()
-		assertEquals("/events/stream?topic=%23", seen.url)
+		assertEquals("/events/stream?topic=%23&ids=1", seen.url)
 		assertEquals("Bearer secret-token", seen.header("authorization"))
 		assertNull(seen.header("origin"))
 	}

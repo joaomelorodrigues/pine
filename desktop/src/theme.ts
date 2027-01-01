@@ -128,6 +128,7 @@ function controlColors(c: Look["colors"]): Record<string, string> {
 		roles["on-warn"] = readable(c.bg, c.warn);
 		roles["warn-ink"] = readable(c.warn, mix(raised, c.warn, 0.16));
 	}
+	if (c.merged) roles["on-merged"] = readable(c.bg, c.merged);
 	// Check the strongest neutral press, so the label and icon stay readable on hover too.
 	const pressed = mix(raised, c.text, 0.26);
 	roles["active-ink"] = readable(c.text, pressed);

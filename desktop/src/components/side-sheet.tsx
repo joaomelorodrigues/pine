@@ -3,7 +3,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 
 /** What in a sheet takes Escape for itself: the editor (its search), a field, the page in the browser, fullscreen Design. */
-export const ESCAPE_KEEPERS = ".cm-editor, input, textarea, [contenteditable], [data-slot=browser] canvas, [data-slot=design-panel][data-fullscreen]";
+export const ESCAPE_KEEPERS = ".cm-editor, input, textarea, [contenteditable], [data-slot=browser] canvas, [data-slot=design-panel][data-fullscreen], [data-slot=canvas][data-fullscreen]";
 
 /**
  * A pane of the window (the side panel, the view): a bar on top and a body under it. Where the window has room it is

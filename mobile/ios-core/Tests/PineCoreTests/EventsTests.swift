@@ -55,7 +55,7 @@ struct EventsTests {
 			#expect(heard.ups == [true])
 			let seen = try #require(rig.daemon.seen.first)
 			#expect(rig.daemon.seen.count == 1)
-			#expect(seen.url == "/events/stream?topic=%23")
+			#expect(seen.url == "/events/stream?topic=%23&ids=1")
 			#expect(seen.header("authorization") == "Bearer secret-token")
 			#expect(seen.header("origin") == nil)
 		}

@@ -26,7 +26,7 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle }
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { Approval, AskedQuestion } from "./api.ts";
+import { type Approval, type AskedQuestion, media } from "./api.ts";
 import { APPROVAL_HOSTED, ApprovalInlineContent, type ApprovalDecisionHandler, keyboardFree } from "./ApprovalDialog.tsx";
 import { approvalHeadline, resolveApprovalDetails } from "./approval-view.ts";
 import { type ComposerDockItem, type Tab, store, useModel } from "./model.ts";
@@ -134,9 +134,11 @@ export interface RailEntry {
 	questions?: {
 		task: number;
 		agent: string;
+		session?: string;
 		asked: AskedQuestion[];
 		numbers: number[];
 		outside?: boolean;
+		resolveMedia?: (path: string) => string | undefined;
 		draft?: { picked: number[][]; typed: (string | undefined)[]; item: number; focusCard?: boolean; nonce: number };
 	};
 }
@@ -276,6 +278,7 @@ export function ComposerRailView({
 							initialPicked={q.draft?.picked}
 							initialTyped={q.draft?.typed}
 							initialItem={q.draft?.item}
+							resolveMedia={q.resolveMedia ?? ((file) => media.workspace(q.agent, file, q.session))}
 							fold={
 								hideFold ? undefined : (
 									<FoldButton
@@ -458,6 +461,7 @@ export function ComposerRailView({
 												initialPicked={q.draft?.picked}
 												initialTyped={q.draft?.typed}
 												initialItem={q.draft?.item}
+												resolveMedia={q.resolveMedia ?? ((file) => media.workspace(q.agent, file, q.session))}
 												onDraftChange={(picked, typed, step) => onDraftChange?.(q.task, picked, typed, step)}
 												onSend={(text) => onSendQuestions?.(text)}
 											/>
@@ -620,6 +624,7 @@ export function ComposerDock({ tab, scroller }: { tab: Tab; scroller?: RefObject
 				questions: {
 					task: d.item.task,
 					agent: d.item.agent,
+					session: tab.session,
 					asked,
 					numbers: questionNumbers(turn?.t === "questions" ? turn.asked : d.item.asked, asked),
 					outside: s.taints.has(`${tab.agent}:${tab.session}`),

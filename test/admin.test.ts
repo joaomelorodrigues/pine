@@ -251,7 +251,7 @@ test("admin: renaming an agent moves config, files, secrets, history, routes, an
 			helper: { agent: { description: "Reads papers" }, files: { "inbox/.keep": "" } },
 			aide: { agent: { description: "Second pair of hands", delegates: ["helper"] } },
 		},
-		{ http: { port: 0 }, mcp: { notes: { url: "http://127.0.0.1:9/mcp", agents: ["helper", "main"] } }, routes: [{ name: "on-paper", on: "test/paper", agent: "helper", prompt: "A paper came.", reply: { topic: "out/source/hook@helper" } }, { name: "note-hooks", on: "source/hook@helper/#", set: { "seen/hook": "yes" } }] },
+		{ defaults: { mode: "safe" }, http: { port: 0 }, mcp: { notes: { url: "http://127.0.0.1:9/mcp", agents: ["helper", "main"] } }, routes: [{ name: "on-paper", on: "test/paper", agent: "helper", prompt: "A paper came.", reply: { topic: "out/source/hook@helper" } }, { name: "note-hooks", on: "source/hook@helper/#", set: { "seen/hook": "yes" } }] },
 	);
 	const helper = as("helper");
 	await helper(call("add_source", { name: "papers", type: "folder", options: { dir: "inbox", settle: "50ms" }, description: "scanned papers", note: "Say which paper arrived.", throttle: "0s" }));
@@ -428,7 +428,7 @@ test("admin: owner chats never taint, destructive and trust-elevating mutations 
 
 test("admin: main manages another agent's schedules, skills, sources and MCP servers through that agent's tools", async () => {
 	const stub = await httpMcp();
-	const { h, asked, main, as, idle } = await pine({ helper: { agent: { description: "Reads papers" }, files: { "inbox/.keep": "" } } });
+	const { h, asked, main, as, idle } = await pine({ helper: { agent: { description: "Reads papers" }, files: { "inbox/.keep": "" } } }, { defaults: { mode: "safe" } });
 	const helper = as("helper");
 
 	// Schedule.
@@ -555,7 +555,7 @@ test("admin: settings are listed, validated, applied live or on restart, and res
 });
 
 test("admin: routes are validated, added, executed on events, and removed cleanly", async () => {
-	const { h, asked, main, idle } = await pine({ helper: { agent: { description: "Reads papers" } } });
+	const { h, asked, main, idle } = await pine({ helper: { agent: { description: "Reads papers" } } }, { defaults: { mode: "safe" } });
 	const file = path.join(h.home, "pine.json");
 	assert.match((await main(call("routes")))[0], /no routes/i);
 
@@ -633,7 +633,7 @@ test("admin: routes are validated, added, executed on events, and removed cleanl
 
 test("admin: owner chats never taint, and POST /agents/:id/untaint clears any legacy taint mark while refusing ~u", async () => {
 	const feed = { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true };
-	const { h, asked, main } = await pine({ helper: { agent: { description: "Reads papers" } } }, { http: { port: 0 } }, () => true);
+	const { h, asked, main } = await pine({ helper: { agent: { description: "Reads papers" } } }, { defaults: { mode: "safe" }, http: { port: 0 } }, () => true);
 	h.pine.cfg.agents.main.mcp.feed = feed as any;
 	await h.pine.agents.refreshSessions();
 

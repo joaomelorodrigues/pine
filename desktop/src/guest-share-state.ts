@@ -10,6 +10,7 @@ export function applyGuestShareEvent(snapshot: GuestShareSnapshot, ev: GuestShar
 					entries: t.entries.map((e) => ({ ...e })),
 					images: [...t.images],
 					...(t.answerImages ? { answerImages: [...t.answerImages] } : {}),
+					...(t.artifacts ? { artifacts: [...t.artifacts] } : {}),
 				}
 			: t,
 	);
@@ -138,6 +139,7 @@ export function applyGuestShareEvent(snapshot: GuestShareSnapshot, ev: GuestShar
 			turn.status = "done";
 			if (ev.text !== undefined) turn.answer = ev.text;
 			if (ev.answerImages?.length) turn.answerImages = [...ev.answerImages];
+			if (ev.artifacts?.length) turn.artifacts = [...ev.artifacts];
 			if (ev.responder && !turn.responder) turn.responder = ev.responder;
 			running = turns.some((t) => (t.status === "running" || t.status === "queued") && !t.silentStart);
 			break;

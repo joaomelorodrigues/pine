@@ -197,8 +197,31 @@ function readJson(file: string): any {
 	}
 }
 
-/** What a file or a folder says about itself: its package.json (or .claude-plugin/plugin.json), or the comment a file begins with. */
-function describe(at: string): { name?: string; version?: string; description?: string } {
+export const AGENT_PLUGIN_SCHEMA_1_0 = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
+export const AGENT_PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json";
+export const AGENT_PLUGIN_SCHEMAS: ReadonlySet<string> = new Set([AGENT_PLUGIN_SCHEMA_1_0, AGENT_PLUGIN_SCHEMA]);
+
+export const AGENT_PLUGIN_MCP_SCHEMA_1_0 = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
+export const AGENT_PLUGIN_MCP_SCHEMA = "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json";
+export const AGENT_PLUGIN_MCP_SCHEMAS: ReadonlySet<string> = new Set([AGENT_PLUGIN_MCP_SCHEMA_1_0, AGENT_PLUGIN_MCP_SCHEMA]);
+
+export function isAgentPluginSchema(value: unknown): value is string {
+	return typeof value === "string" && AGENT_PLUGIN_SCHEMAS.has(value);
+}
+
+export function isAgentPluginMcpSchema(value: unknown): value is string {
+	return typeof value === "string" && AGENT_PLUGIN_MCP_SCHEMAS.has(value);
+}
+
+const AGENT_PLUGIN_SCHEMA_VER_RE = /^https:\/\/agent-plugins\.org\/schemas\/(\d+\.\d+)(?:\.\d+)?\/(?:plugin|mcp)\.schema\.json$/;
+
+export function agentPluginSchemaMajorMinor(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	return AGENT_PLUGIN_SCHEMA_VER_RE.exec(value)?.[1];
+}
+
+/** What a file or a folder says about itself: its package.json, root plugin.json (Agent Plugins 1.0.0/1.1.0), or .claude-plugin/plugin.json, or the comment a file begins with. */
+export function describe(at: string): { name?: string; version?: string; description?: string } {
 	try {
 		if (fs.statSync(at).isFile()) {
 			const head = fs.readFileSync(at, "utf8").slice(0, 4000);
@@ -207,9 +230,20 @@ function describe(at: string): { name?: string; version?: string; description?: 
 			const first = lines?.split(/\n\s*\n/)[0];
 			return first?.trim() ? { description: clean(first) } : {};
 		}
+		const root = realish(at);
 		const pkg = readJson(path.join(at, "package.json"));
-		const plugin = readJson(path.join(at, ".claude-plugin", "plugin.json"));
-		const pick = (key: string) => (typeof pkg?.[key] === "string" ? pkg[key] : typeof plugin?.[key] === "string" ? plugin[key] : undefined);
+		const rootPluginFile = path.join(at, "plugin.json");
+		const rawRootPlugin = isInside(root, realish(rootPluginFile)) ? readJson(rootPluginFile) : undefined;
+		const agentPlugin = rawRootPlugin && typeof rawRootPlugin === "object" && !Array.isArray(rawRootPlugin) && isAgentPluginSchema(rawRootPlugin.$schema) ? rawRootPlugin : undefined;
+		const claudePlugin = readJson(path.join(at, ".claude-plugin", "plugin.json"));
+		const pick = (key: string) =>
+			typeof pkg?.[key] === "string"
+				? pkg[key]
+				: typeof agentPlugin?.[key] === "string"
+					? agentPlugin[key]
+					: typeof claudePlugin?.[key] === "string"
+						? claudePlugin[key]
+						: undefined;
 		const name = pick("name");
 		const version = pick("version");
 		const description = pick("description");
@@ -221,6 +255,31 @@ function describe(at: string): { name?: string; version?: string; description?: 
 	} catch {
 		return {};
 	}
+}
+
+/**
+ * Skill folders carried by an Agent Plugins 1.0.0/1.1.0 bundle (`plugin.json` at root, `skills/<name>/SKILL.md`)
+ * when the package has no `pi` manifest in `package.json`. Every resolved path must stay inside the package root.
+ */
+function agentPluginSkills(at: string): string[] | undefined {
+	if (!fs.existsSync(at) || !fs.statSync(at).isDirectory()) return undefined;
+	const pkg = readJson(path.join(at, "package.json"));
+	if (pkg && typeof pkg === "object" && "pi" in pkg) return undefined;
+	const root = realish(at);
+	const manifestPath = path.join(at, "plugin.json");
+	if (!isInside(root, realish(manifestPath))) return undefined;
+	const plugin = readJson(manifestPath);
+	if (!plugin || typeof plugin !== "object" || Array.isArray(plugin) || !isAgentPluginSchema(plugin.$schema)) return undefined;
+	const skillsDir = path.join(at, "skills");
+	if (!fs.existsSync(skillsDir)) return [];
+	const realSkills = realish(skillsDir);
+	if (!isInside(root, realSkills) || !fs.statSync(realSkills).isDirectory()) return [];
+	const out: string[] = [];
+	for (const sk of loadSkillsFromDir({ dir: realSkills, source: "package" }).skills) {
+		const dir = realish(sk.baseDir);
+		if (isInside(root, dir) && isInside(root, realish(sk.filePath))) out.push(dir);
+	}
+	return [...new Set(out)];
 }
 
 /**
@@ -341,7 +400,7 @@ async function lookInto(store: string, scope: "global" | "agent", agent?: string
 		const exts = rawExts.filter(insidePkg);
 		const escapedExts = rawExts.length - exts.length;
 		const piSkills = [...new Set(of(resolved.skills as any, source).map((p) => (path.basename(p) === "SKILL.md" ? path.dirname(p) : p)).filter(insidePkg))];
-		const skills = (there ? claudePluginSkills(at)?.filter(insidePkg) : undefined) ?? piSkills;
+		const skills = (there ? (agentPluginSkills(at) ?? claudePluginSkills(at))?.filter(insidePkg) : undefined) ?? piSkills;
 		const prompts = of(resolved.prompts as any, source).length;
 		const themes = of(resolved.themes as any, source).length;
 		const fallback = kind === "npm" ? npmSafe(source) : kind === "git" ? (source.split("@")[0].split("/").at(-1) ?? source) : path.basename(source).replace(/\.(ts|js|mjs)$/, "");

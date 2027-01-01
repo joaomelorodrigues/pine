@@ -192,7 +192,9 @@ describe("meeting push_action relay", () => {
 		let hostNote: Note = { k: "h1", role: "host", at: 1_700_000_000_000, nonce: "n", origin: "https://relay.test", id: "A".repeat(43), proven: true };
 		const sentToHost: string[] = [];
 		const hostPeer: Peer = {
-			send: (t) => sentToHost.push(t),
+			send: (t) => {
+				if (typeof t === "string") sentToHost.push(t);
+			},
 			close: () => {},
 			note: () => hostNote,
 			keep: (n) => void (hostNote = n),
