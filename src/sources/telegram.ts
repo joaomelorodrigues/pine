@@ -386,9 +386,13 @@ export default async function telegram(source: SourceApi): Promise<void> {
 			if (source.agent !== undefined && q.agent !== source.agent) return;
 			const chat = ownerChat();
 			if (chat === undefined) return;
-			const options: Array<{ label: string; description?: string }> = Array.isArray(q.options) ? q.options.slice(0, 6) : [];
-			const head = `${q.agent} asks${q.header ? ` (${truncate(String(q.header), 12)})` : ""}:\n${truncate(String(q.question), 1200)}`;
-			const list = options.map((x, i) => `${i + 1}. ${truncate(String(x.label), 80)}${x.description ? `: ${truncate(String(x.description), 200)}` : ""}`).join("\n");
+			const options: Array<{ label: string; description?: string; media?: string; image?: string }> = Array.isArray(q.options) ? q.options : [];
+			const mediaRefs: string[] = Array.isArray(q.media) ? q.media.filter((m: unknown): m is string => typeof m === "string" && Boolean(m.trim())) : [];
+			const head = `${q.agent} asks${q.header ? ` (${truncate(String(q.header), 12)})` : ""}:\n${truncate(String(q.question), 1200)}${mediaRefs.length ? `\n${mediaRefs.map((m) => `[${truncate(m, 60)}]`).join(" ")}` : ""}`;
+			const list = options.map((x, i) => {
+				const ref = x.media ?? x.image;
+				return `${i + 1}. ${truncate(String(x.label), 80)}${ref ? ` [${truncate(String(ref), 60)}]` : ""}${x.description ? `: ${truncate(String(x.description), 200)}` : ""}`;
+			}).join("\n");
 			// One option is picked with a tap. Where several may be picked, a tap would answer with the first: those are written.
 			const buttons = options.length > 0 && q.multiSelect !== true;
 			const how = buttons ? "Tap an option, or reply to this message to answer in your own words." : options.length ? "Reply to this message to answer: with a number for an option, or in your own words." : "Reply to this message to answer.";
@@ -544,7 +548,7 @@ export default async function telegram(source: SourceApi): Promise<void> {
 	const onCallback = async (c: any) => {
 		const userId = Number(c.from?.id);
 		// A tap on a question's option: the answer a reply with that number would be, to the question of the message the button hangs on.
-		const picked = String(c.data ?? "").match(/^q:([1-6])$/);
+		const picked = String(c.data ?? "").match(/^q:([1-9]\d*)$/);
 		if (picked && heard(userId) && userId === ownerChat() && Number(c.message?.chat?.id) === userId && o.approvals !== false) {
 			const question = questionOf(Number(c.message?.message_id));
 			const label = String(c.message?.reply_markup?.inline_keyboard?.[Number(picked[1]) - 1]?.[0]?.text ?? picked[1]);

@@ -3,7 +3,7 @@
 // A stand-in for the library: no multicast leaves the test.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createAnnouncer, flushed, isPairAddress, type Mdns, type MdnsService, NEARBY_PORT, NEARBY_TYPE, pairAddress, txtOf } from "../electron/access/nearby.ts";
+import { createAnnouncer, flushed, isPairAddress, type Mdns, type MdnsService, NEARBY_PORT, NEARBY_TYPE, pairAddress, txtOf } from "../../src/access/nearby.ts";
 import { isTestServiceHost, testServiceOf } from "../src/machines.ts";
 
 const ID = "A".repeat(43);

@@ -30,6 +30,8 @@ export interface BrowserState {
 	error?: string;
 	/** The addresses the agent opened in this conversation, newest first: what a browser with no page open offers again. The daemon's own note, not the door's. */
 	visited?: string[];
+	/** False when the agent has no enabled built-in browser tool configured (omitted when available). */
+	available?: boolean;
 }
 
 const CLOSED: BrowserState = { open: false, tabs: [], current: 0, window: false, scale: 1 };

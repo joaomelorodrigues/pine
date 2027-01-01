@@ -27,11 +27,12 @@ Run `npm install` in `desktop/` once before running scripts directly in `desktop
 
 ## Layout
 
-- `electron/` — Main process (window, daemon token, `pine service`, `pine` CLI installer, updates, terminal PTY, embedded `WebContentsView` browser host).
-- `electron/access/` — Browser access (pure Node, no Electron): SSH server on `ssh2`, host key & paired devices, QR/code pairing, WebRTC data channel on `node-datachannel`, meeting host.
+- `electron/` — Main process (window, daemon token, `pine service`, `pine` CLI installer, updates, terminal PTY, embedded `WebContentsView` browser host; thin Remote Access proxy to daemon-hosted `src/access/`).
 - `src/` — Renderer page (React, Tailwind v4, shadcn on Base UI, Streamdown for markdown, lucide icons, `usehooks-ts`).
 - `test/` — `*.test.ts` (main/pure & renderer security unit tests). Read root [TESTS.md](../TESTS.md) first: do not add new tests unless explicitly asked or for a security boundary; no Electron window, browser, UI, or timing/promise-race tests.
 - `scripts/` — Build, test, preview, pack, smoke, update feed.
+
+When adding a daemon media or download route, register it in three places: daemon handler (`src/http.ts`), main-process allowlist (`electron/daemon.ts` `MEDIA` / `DOWNLOAD`), and renderer URL factory (`src/lib/media-urls.ts`, re-exported via `src/api.ts`). `test/daemon.test.ts` enforces `media.*` <-> `MEDIA` parity.
 
 ## Shared conversation surfaces
 

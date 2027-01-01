@@ -17,7 +17,7 @@ import kotlin.test.assertEquals
 /**
  * The WebRTC library the paired path runs on (libdatachannel, through tel.schich's binding) on the
  * JVM: two peers of this computer, no STUN server, the offer and the answer handed across by hand as
- * the meeting service would carry them, one channel labelled `ssh` as the web client opens it.
+ * the meeting service would carry them, one channel labelled `pine-control`.
  */
 class DataChannelTest {
 	@Test
@@ -49,17 +49,17 @@ class DataChannelTest {
 				}
 
 				val opened = CompletableFuture<Unit>()
-				val channel = offerer.createDataChannel("ssh")
+				val channel = offerer.createDataChannel(CONTROL_LABEL)
 				channel.onOpen.register { opened.complete(Unit) }
 				channel.onMessage.register(DataChannelCallback.Message.handleBinary { _, buffer ->
 					answeredWith.complete(String(ByteArray(buffer.remaining()).also { buffer.get(it) }))
 				})
 				opened.get(10, TimeUnit.SECONDS)
-				assertEquals("ssh", atAnswerer.get(10, TimeUnit.SECONDS).label())
+				assertEquals(CONTROL_LABEL, atAnswerer.get(10, TimeUnit.SECONDS).label())
 
-				val sent = "SSH-2.0-pine".toByteArray()
+				val sent = "pine-access-v2".toByteArray()
 				channel.sendMessage(direct(sent))
-				assertEquals("enip-0.2-HSS", answeredWith.get(10, TimeUnit.SECONDS))
+				assertEquals("2v-ssecca-enip", answeredWith.get(10, TimeUnit.SECONDS))
 				assertContentEquals(sent, synchronized(heard) { heard.toByteArray() })
 			}
 		}

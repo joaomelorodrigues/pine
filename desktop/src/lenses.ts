@@ -1,8 +1,28 @@
 import type { BoardBrief, Conversation, GoalInfo, Route, Schedule, SourceInfo, SwarmInfo, TodoEntry, WorkLists } from "./api.ts";
+import { matchesAllWords } from "./search.ts";
 import { type Standing, STANDING_WEIGHT } from "./standing.ts";
-import { DEFAULT_LENS, isLens, LENSES, type Lens } from "../electron/window-layout.ts";
+import { DEFAULT_LENS, DEFAULT_SESSION_DETAILS, isLens, LENSES, type Lens, SESSION_DETAILS, type SessionDetail } from "../electron/window-layout.ts";
 
-export { DEFAULT_LENS, isLens, LENSES, type Lens };
+export { DEFAULT_LENS, DEFAULT_SESSION_DETAILS, isLens, LENSES, type Lens, SESSION_DETAILS, type SessionDetail };
+
+export const SESSION_DETAIL_LABEL: Record<SessionDetail, string> = {
+	git: "Git",
+	model: "Model",
+	folder: "Folder",
+	mode: "Mode",
+	reasoning: "Reasoning",
+};
+
+/** Whether two ordered session-row detail lists match identically. */
+export function sameSessionDetails(a: readonly SessionDetail[], b: readonly SessionDetail[]): boolean {
+	return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/** Toggles a session-row detail on or off in display order. */
+export function toggleSessionDetailIn(current: readonly SessionDetail[], picked: SessionDetail): SessionDetail[] {
+	if (!(SESSION_DETAILS as readonly SessionDetail[]).includes(picked)) return [...current];
+	return current.includes(picked) ? current.filter((d) => d !== picked) : [...current, picked];
+}
 
 export const LENS_LABEL: Record<Lens, string> = {
 	all: "Conversations",
@@ -27,16 +47,16 @@ export type GroupBy = (typeof GROUP_BY)[Lens][number];
 
 const GROUP_BY_LABEL: Record<GroupBy, string> = { agent: "Agent", time: "Time", none: "None", folder: "Folder", kind: "Kind" };
 
-/** What each lens can be filtered by. Several at once: the state ones (unread, working) widen each other, the others narrow. */
+/** What each lens can be filtered by. Several at once: the state ones (unread, working, drafts) widen each other, the others narrow. */
 export const FILTERS = {
-	all: ["unread", "working", "pinned"],
+	all: ["unread", "working", "drafts", "pinned"],
 	work: ["active", "needs"],
 	automations: ["errors"],
 } as const satisfies Record<Lens, readonly string[]>;
 
 export type Filter = (typeof FILTERS)[Lens][number];
 
-export const FILTER_LABEL: Record<Filter, string> = { unread: "Unread", working: "Working", pinned: "Pinned", active: "Active", needs: "Needs you", errors: "With errors" };
+export const FILTER_LABEL: Record<Filter, string> = { unread: "Unread", working: "Working", drafts: "Drafts", pinned: "Pinned", active: "Active", needs: "Needs you", errors: "With errors" };
 
 /**
  * What each lens keeps of its own: the group-by the owner chose (none chosen means the default for the scope) and the
@@ -136,12 +156,16 @@ export const freshLensViews = (): Record<string, LensView> => ({
 });
 
 /**
- * The key a lens's view (group-by, sort, filters) is kept under: the lens alone for All agents (or several), and
- * `<lens>:<agent>` for one agent alone, so each agent keeps its own view apart from All agents and from other agents.
+ * The key a lens's view (group-by, sort, filters) is kept under: the lens alone for All agents (or several),
+ * `<lens>:<agent>` for one agent alone, and `<lens>:folder:<folder>` (or `<lens>:<agent>:folder:<folder>`) when
+ * scoped to a pinned folder, so each agent, folder, and All agents keeps its own view independently.
  */
-export const viewKey = (lens: Lens, scope: string[]): string => (scope.length === 1 ? `${lens}:${scope[0]}` : lens);
+export const viewKey = (lens: Lens, scope: string[], folder?: string): string => {
+	if (lens === "all" && folder) return scope.length === 1 ? `${lens}:${scope[0]}:folder:${folder}` : `${lens}:folder:${folder}`;
+	return scope.length === 1 ? `${lens}:${scope[0]}` : lens;
+};
 
-/** The lens a view key belongs to, or undefined when the key is neither a lens nor `<lens>:<agent>`. */
+/** The lens a view key belongs to, or undefined when the key is neither a lens nor a scoped view key. */
 export function viewKeyLens(key: string): Lens | undefined {
 	if (isLens(key)) return key;
 	const colon = key.indexOf(":");
@@ -150,11 +174,14 @@ export function viewKeyLens(key: string): Lens | undefined {
 	return isLens(lens) ? lens : undefined;
 }
 
-/** The agent id a per-agent view key belongs to, or undefined for an All-agents key. */
+/** The agent id a per-agent view key belongs to, or undefined for an All-agents or unscoped folder key. */
 export function viewKeyAgent(key: string): string | undefined {
 	const colon = key.indexOf(":");
-	if (colon <= 0 || colon === key.length - 1) return undefined;
-	return isLens(key.slice(0, colon)) ? key.slice(colon + 1) : undefined;
+	if (colon <= 0 || colon === key.length - 1 || !isLens(key.slice(0, colon))) return undefined;
+	const rest = key.slice(colon + 1);
+	if (rest.startsWith("folder:")) return undefined;
+	const folderIdx = rest.indexOf(":folder:");
+	return folderIdx >= 0 ? (folderIdx > 0 ? rest.slice(0, folderIdx) : undefined) : rest;
 }
 
 // ---- scope ----------------------------------------------------------------------------------------------
@@ -379,15 +406,20 @@ export function dayOf(ts: number, now: number): Day {
 }
 
 /**
- * Whether a conversation passes the filters. Unread and Working widen each other (a conversation that calls for
- * something other than work counts as unread); Pinned narrows. `pinned` is the row's own pin, or its project's.
+ * Whether a conversation passes the filters. Unread, Working, and Drafts widen each other (waits/failed/unread count
+ * as unread, working/queued count as working, and unsent drafts count as drafts regardless of higher live standing);
+ * Pinned narrows. `pinned` is the row's own pin, or its project's.
  */
-export function passes(filters: readonly Filter[], pinned: boolean, standing: Standing | undefined): boolean {
+export function passes(filters: readonly Filter[], pinned: boolean, standing: Standing | undefined, draft = false): boolean {
 	if (filters.includes("pinned") && !pinned) return false;
 	const unread = filters.includes("unread");
 	const working = filters.includes("working");
-	if (!unread && !working) return true;
-	return standing === "working" || standing === "queued" ? working : standing !== undefined && unread;
+	const drafts = filters.includes("drafts");
+	if (!unread && !working && !drafts) return true;
+	if (drafts && (draft || standing === "draft")) return true;
+	if (working && (standing === "working" || standing === "queued" || standing === "background")) return true;
+	if (unread && (standing === "waits" || standing === "failed" || standing === "unread")) return true;
+	return false;
 }
 
 /** A section of conversation rows across agents: Pinned, a day by time, or the one list. */
@@ -685,9 +717,9 @@ function pinnedFirst<T>(rows: T[], key: (row: T) => string, pins: ReadonlySet<st
  * The filters applied to a project's rows: a project stays while one of its rows passes.
  * Pinned keeps every row of a pinned project.
  */
-export function filterProjects(list: Project[], filters: readonly Filter[], standing: (e: Entry) => Standing | undefined, pins: ReadonlySet<string>): Project[] {
+export function filterProjects(list: Project[], filters: readonly Filter[], standing: (e: Entry) => Standing | undefined, pins: ReadonlySet<string>, hasDraft?: (e: Entry) => boolean): Project[] {
 	if (!filters.length) return list;
-	const keep = (e: Entry, held: boolean) => passes(filters, e.c.pinned || held, standing(e));
+	const keep = (e: Entry, held: boolean) => passes(filters, e.c.pinned || held, standing(e), hasDraft?.(e) ?? false);
 	return list.flatMap((p) => {
 		const held = pins.has(projectKey(p.folder));
 		const entries = p.entries.filter((e) => keep(e, held));
@@ -706,16 +738,16 @@ export interface FolderView {
  * their parent repository), pinned ones first, with the filters applied (`filterProjects`); then what works in no
  * folder and passes the filters, the newest first.
  */
-export function folderView(entries: Entry[], input: { filters: readonly Filter[]; standing: (e: Entry) => Standing | undefined; pins: ReadonlySet<string>; sort?: Sort; titleOf?: (e: Entry) => string; nameOf?: (folder: string) => string }): FolderView {
-	const { filters, standing, pins, sort = DEFAULT_SORT, titleOf = (e) => e.c.session, nameOf = (folder) => folder } = input;
+export function folderView(entries: Entry[], input: { filters: readonly Filter[]; standing: (e: Entry) => Standing | undefined; hasDraft?: (e: Entry) => boolean; pins: ReadonlySet<string>; sort?: Sort; titleOf?: (e: Entry) => string; nameOf?: (folder: string) => string }): FolderView {
+	const { filters, standing, hasDraft, pins, sort = DEFAULT_SORT, titleOf = (e) => e.c.session, nameOf = (folder) => folder } = input;
 	// The side bar's order, for the folders and the conversations in each; what is pinned still comes first.
 	const rows = compareBy<Entry>(sort, (e) => e.c.last, titleOf, (e) => standingWeight(standing(e)));
 	const folders = compareBy<Project>(sort, (p) => p.last, (p) => nameOf(p.folder), (p) => standingWeight(mostStanding(p.entries.map(standing))));
 	const trees = compareBy<WorktreeGroup>(sort, (w) => w.last, (w) => w.branch, (w) => standingWeight(mostStanding(w.entries.map(standing))));
-	const inOrder = filterProjects(projects(entries), filters, standing, pins)
+	const inOrder = filterProjects(projects(entries), filters, standing, pins, hasDraft)
 		.map((p) => ({ ...p, entries: [...p.entries].sort(rows), worktrees: [...p.worktrees].sort(trees).map((w) => ({ ...w, entries: [...w.entries].sort(rows) })) }))
 		.sort(folders);
-	const loose = entries.filter((e) => !e.c.folder && !e.c.worktree && passes(filters, e.c.pinned, standing(e))).sort(rows);
+	const loose = entries.filter((e) => !e.c.folder && !e.c.worktree && passes(filters, e.c.pinned, standing(e), hasDraft?.(e) ?? false)).sort(rows);
 	return { projects: pinnedFirst(inOrder, (p) => projectKey(p.folder), pins), loose };
 }
 
@@ -772,28 +804,29 @@ export interface AutomationSection {
 	children?: AutomationSection[];
 }
 
-/** Whether an automation's title or contents match a lower-case sidebar search query. */
+/** Whether an automation's title or contents match a sidebar search query (multi-word across fields). */
 export function matchesAutomation(a: Automation, q: string): boolean {
 	if (!q) return true;
-	const has = (text?: string) => Boolean(text && text.toLowerCase().includes(q));
 	if (a.kind === "source") {
 		const s = a.source;
-		return has(s.name) || has(s.description) || has(s.type) || has(s.topic) || has(s.error) || has(s.status);
+		return matchesAllWords(q, s.name, s.description, s.type, s.topic, s.error, s.status, s.scope);
 	}
 	if (a.kind === "schedule") {
 		const s = a.schedule;
-		return has(s.name) || has(s.task) || has(s.when);
+		return matchesAllWords(q, s.name, s.task, s.when, s.scope);
 	}
 	const r = a.route;
-	return (
-		has(r.name) ||
-		r.on.some((t) => has(t)) ||
-		has(r.prompt) ||
-		has(r.call?.prompt) ||
-		has(r.call?.system) ||
-		has(r.run?.command) ||
-		has(r.publish?.topic) ||
-		(r.ask ? Object.values(r.ask.questions).some((ask) => has(ask.question)) : false)
+	return matchesAllWords(
+		q,
+		r.name,
+		r.agent,
+		...r.on,
+		r.prompt,
+		r.call?.prompt,
+		r.call?.system,
+		r.run?.command,
+		r.publish?.topic,
+		...(r.ask ? Object.values(r.ask.questions).map((ask) => ask.question) : []),
 	);
 }
 
@@ -934,22 +967,21 @@ export interface WorkSection {
 	children?: WorkSection[];
 }
 
-/** Whether a work item's title or contents match a lower-case sidebar search query. */
+/** Whether a work item's title or contents match a sidebar search query (multi-word across fields). */
 export function matchesWorkItem(w: WorkItem, q: string, titleOf: (agent: string, session: string) => string): boolean {
 	if (!q) return true;
-	const has = (text?: string) => Boolean(text && text.toLowerCase().includes(q));
 	if (w.kind === "board") {
 		const b = w.board;
 		const title = b.name || (b.scope === "local" ? titleOf(b.agent, b.session) : b.scope === "global" ? EVERY : b.agent);
-		return has(b.name) || has(title) || (b.scope === "local" && has(titleOf(b.agent, b.session)));
+		return matchesAllWords(q, b.name, title, b.agent, b.scope === "local" ? titleOf(b.agent, b.session) : undefined);
 	}
 	if (w.kind === "todos") {
-		return has(titleOf(w.todos.agent, w.todos.session)) || w.todos.items.some((i) => has(i.text));
+		return matchesAllWords(q, w.todos.agent, titleOf(w.todos.agent, w.todos.session), ...w.todos.items.map((i) => i.text));
 	}
 	if (w.kind === "goal") {
-		return has(w.goal.objective) || has(w.goal.reason) || has(w.goal.note) || has(titleOf(w.goal.agent, w.goal.session));
+		return matchesAllWords(q, w.goal.agent, w.goal.objective, w.goal.reason, w.goal.note, titleOf(w.goal.agent, w.goal.session));
 	}
-	return has(w.swarm.objective) || has(w.swarm.note) || has(titleOf(w.swarm.agent, w.swarm.session));
+	return matchesAllWords(q, w.swarm.agent, w.swarm.objective, w.swarm.note, titleOf(w.swarm.agent, w.swarm.session));
 }
 
 /**

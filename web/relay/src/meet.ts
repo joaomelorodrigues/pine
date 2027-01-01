@@ -1,7 +1,9 @@
 // The meeting service: a computer waits under its machine id after it proved it owns the key, a
-// browser that names the id is put through, and a few small messages cross both ways (the
-// WebRTC offer, answer and candidates) until the two talk directly. The service never carries
-// the conversation, keeps nothing and logs nothing.
+// client that names the id is put through, and signaling messages cross both ways (the WebRTC
+// offer, answer and candidates) until the two talk directly. When direct WebRTC cannot punch
+// through (double CGNAT, strict 5G, UDP-blocked Wi-Fi), the client asks to switch into an
+// end-to-end encrypted binary relay tunnel (`pine-relay-v1`) paired inside the same room. The
+// service sees only opaque ciphertext bytes, keeps no storage, and logs nothing.
 //
 // Nothing of Cloudflare is in here. The meeting is driven by socket-like objects that keep a
 // small note each (`Peer`): a Durable Object with hibernating WebSockets keeps the note as the
@@ -30,26 +32,42 @@ export const CLOSE = {
 };
 
 export type Limits = {
-	/** The largest message, in UTF-8 bytes. */
+	/** The largest signaling message, in UTF-8 bytes. */
 	maxBytes: number;
 	/** How many signals a session may carry, both ways together. */
 	maxMessages: number;
-	/** How long a session lasts. */
+	/** How long a signaling session lasts before switching to WebRTC or relay. */
 	sessionMs: number;
 	/** How long a computer has to prove its key. */
 	proofMs: number;
+	/** Largest encrypted binary frame carried on a relay tunnel (bytes). */
+	maxRelayBytes: number;
+	/** How long a relay client waits for the proven host to attach `/meet/relay`. */
+	relayAttachMs: number;
+	/** Maximum simultaneous active or pending relay tunnels per machine id. */
+	maxRelays: number;
 };
 
-export const LIMITS: Limits = { maxBytes: 16 * 1024, maxMessages: 64, sessionMs: 30_000, proofMs: 10_000 };
+export const LIMITS: Limits = {
+	maxBytes: 16 * 1024,
+	maxMessages: 64,
+	sessionMs: 30_000,
+	proofMs: 10_000,
+	maxRelayBytes: 128 * 1024,
+	relayAttachMs: 15_000,
+	maxRelays: 16,
+};
 
 /** What the meeting keeps about a socket: everything it knows. Small, for a hibernating socket's attachment. */
 export type Note =
-	| { k: string; role: "host"; at: number; nonce: string; origin: string; id: string; proven: boolean; gone?: true }
-	| { k: string; role: "join"; at: number; s: string; n: number; gone?: true };
+	| { k: string; role: "host"; at: number; nonce: string; origin: string; id: string; proven: boolean; relay?: true; gone?: true }
+	| { k: string; role: "join"; at: number; s: string; n: number; gone?: true }
+	| { k: string; role: "relay_client"; at: number; r: string; paired: boolean; gone?: true }
+	| { k: string; role: "relay_host"; at: number; r: string; paired: boolean; gone?: true };
 
 /** A socket of one machine id's meeting, with the note that is kept with it. */
 export type Peer = {
-	send(text: string): void;
+	send(data: string | ArrayBuffer | Uint8Array): void;
 	close(code: number, reason: string): void;
 	note(): Note | null;
 	keep(note: Note): void;
@@ -65,11 +83,27 @@ export function isMachineId(id: unknown): id is string {
 	return typeof id === "string" && /^[A-Za-z0-9_-]{43}$/.test(id);
 }
 
-/** The route of a meeting request: `/meet/host?id=` for a computer, `/meet/join?id=` for a browser. */
-export function route(url: URL): { kind: "host" | "join"; id: string } | null {
-	const kind = url.pathname === "/meet/host" ? "host" : url.pathname === "/meet/join" ? "join" : null;
+/** A single-use relay attach token issued to the proven host (16 random bytes, base64url). */
+export function isRelayToken(token: unknown): token is string {
+	return typeof token === "string" && /^[A-Za-z0-9_-]{22}$/.test(token);
+}
+
+export type MeetRoute =
+	| { kind: "host"; id: string }
+	| { kind: "join"; id: string }
+	| { kind: "relay"; id: string; r: string };
+
+/** The route of a meeting request: `/meet/host?id=`, `/meet/join?id=`, or `/meet/relay?id=&r=`. */
+export function route(url: URL): MeetRoute | null {
 	const id = url.searchParams.get("id");
-	return kind && isMachineId(id) ? { kind, id } : null;
+	if (!isMachineId(id)) return null;
+	if (url.pathname === "/meet/host") return { kind: "host", id };
+	if (url.pathname === "/meet/join") return { kind: "join", id };
+	if (url.pathname === "/meet/relay") {
+		const r = url.searchParams.get("r");
+		return isRelayToken(r) ? { kind: "relay", id, r } : null;
+	}
+	return null;
 }
 
 export type IceServer = { urls: string | string[] };
@@ -166,6 +200,9 @@ export function meeting(room: Room, options: Options = {}) {
 	const byKey = (k: string) => find((n) => n.k === k);
 	const waiting = () => find((n) => n.role === "host" && n.proven);
 	const browser = (s: unknown) => find((n) => n.role === "join" && n.s === s);
+	const relayPartner = (role: "relay_client" | "relay_host", r: string) =>
+		find((n) => n.role === role && n.r === r && n.paired);
+	const pendingRelayClient = (r: string) => find((n) => n.role === "relay_client" && n.r === r && !n.paired);
 
 	// Timers keep the object awake. Drop each one as soon as its proof or meeting ends.
 	const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -197,9 +234,23 @@ export function meeting(room: Room, options: Options = {}) {
 	/** A protocol error ends the other half of a meeting just as a socket closing does. */
 	const departed = (note: Note) => {
 		if (note.role === "join") waiting()?.send(JSON.stringify({ t: "close", s: note.s }));
-		else if (note.proven) {
+		else if (note.role === "relay_client") {
+			if (note.paired) {
+				const partner = relayPartner("relay_host", note.r);
+				if (partner) leave(partner, 1000, "The other side left.");
+			}
+		} else if (note.role === "relay_host") {
+			if (note.paired) {
+				const partner = relayPartner("relay_client", note.r);
+				if (partner) leave(partner, 1000, "The other side left.");
+			}
+		} else if (note.proven) {
 			failPendingActions(503, "offline");
-			for (const { peer, note: other } of live()) if (other.role === "join") leave(peer, CLOSE.absent, "The computer left.");
+			for (const { peer, note: other } of live()) {
+				if (other.role === "join" || (other.role === "relay_client" && !other.paired)) {
+					leave(peer, CLOSE.absent, "The computer left.");
+				}
+			}
 		}
 	};
 	const end = (peer: Peer, code: number, reason: string) => {
@@ -231,19 +282,29 @@ export function meeting(room: Room, options: Options = {}) {
 		timer.unref?.();
 	};
 
-	/** Reap expired unproven hosts and joiners even if in-memory timers were dropped across DO hibernation. */
+	/** Reap expired unproven hosts, joiners, and unpaired relay clients even if in-memory timers were dropped across DO hibernation. */
 	const sweep = () => {
 		const t = now();
 		for (const { peer: p, note: n } of live()) {
 			if (n.role === "host" && !n.proven && t - n.at > limits.proofMs) leave(p, CLOSE.proof, "No proof in time.");
 			else if (n.role === "join" && t - n.at > limits.sessionMs) end(p, CLOSE.timeout, "The meeting took too long.");
+			else if (n.role === "relay_client" && !n.paired && t - n.at > limits.relayAttachMs) {
+				leave(p, CLOSE.timeout, "The computer did not attach the relay in time.");
+			}
 		}
 	};
 
 	const nextDeadline = (): number | undefined => {
 		let earliest: number | undefined;
 		for (const { note: n } of live()) {
-			const at = n.role === "host" && !n.proven ? n.at + limits.proofMs : n.role === "join" ? n.at + limits.sessionMs : undefined;
+			const at =
+				n.role === "host" && !n.proven
+					? n.at + limits.proofMs
+					: n.role === "join"
+						? n.at + limits.sessionMs
+						: n.role === "relay_client" && !n.paired
+							? n.at + limits.relayAttachMs
+							: undefined;
 			if (at !== undefined && (earliest === undefined || at < earliest)) earliest = at;
 		}
 		return earliest;
@@ -261,10 +322,10 @@ export function meeting(room: Room, options: Options = {}) {
 			cancel(note.k);
 			for (const { peer: other, note: n } of live()) {
 				if (n.k === note.k) continue;
-				if (n.role === "join") leave(other, CLOSE.absent, "The computer connected again; try again.");
-				else if (n.proven) leave(other, CLOSE.replaced, "A newer connection for this computer took this one's place.");
+				if (n.role === "join" || (n.role === "relay_client" && !n.paired)) leave(other, CLOSE.absent, "The computer connected again; try again.");
+				else if (n.role === "host" && n.proven) leave(other, CLOSE.replaced, "A newer connection for this computer took this one's place.");
 			}
-			peer.keep({ ...note, proven: true });
+			peer.keep({ ...note, proven: true, ...(message.relay === true ? { relay: true as const } : {}) });
 			peer.send(JSON.stringify({ t: "waiting" }));
 			return;
 		}
@@ -289,6 +350,29 @@ export function meeting(room: Room, options: Options = {}) {
 
 	function fromBrowser(peer: Peer, data: string, size: number) {
 		const message = parse(data);
+		if (message?.t === "relay") {
+			const note = peer.note();
+			if (note?.role !== "join") return;
+			const host = waiting();
+			const hostNote = host?.note();
+			if (!host || hostNote?.role !== "host") return leave(peer, CLOSE.absent, "The computer left.");
+			if (!hostNote.relay) return end(peer, CLOSE.bad, "This computer does not support relay fallback.");
+			let relayCount = 0;
+			for (const { note: n } of live()) {
+				if (n.role === "relay_client") relayCount++;
+			}
+			if (relayCount >= limits.maxRelays) return end(peer, CLOSE.limits, "Too many relayed connections.");
+			cancel(note.k);
+			const r = random(16);
+			peer.keep({ k: note.k, role: "relay_client", at: now(), r, paired: false });
+			host.send(JSON.stringify({ t: "relay", s: note.s, r }));
+			later(note.k, limits.relayAttachMs, () => {
+				const p = byKey(note.k);
+				const n = p?.note();
+				if (p && n?.role === "relay_client" && !n.paired) leave(p, CLOSE.timeout, "The computer did not attach the relay in time.");
+			});
+			return;
+		}
 		if (!message || message.t !== "signal" || !("d" in message)) return end(peer, CLOSE.bad, "Not a message of the meeting.");
 		if (!admit(peer, size)) return;
 		const host = waiting();
@@ -296,16 +380,36 @@ export function meeting(room: Room, options: Options = {}) {
 		host.send(JSON.stringify({ t: "signal", s: (peer.note() as Extract<Note, { role: "join" }>).s, d: message.d }));
 	}
 
+	function fromRelay(peer: Peer, note: Extract<Note, { role: "relay_client" | "relay_host" }>, data: unknown) {
+		if (!note.paired) return end(peer, CLOSE.bad, "Relay is not ready yet.");
+		let bytes: Uint8Array;
+		if (data instanceof ArrayBuffer) bytes = new Uint8Array(data);
+		else if (ArrayBuffer.isView(data)) bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+		else return end(peer, CLOSE.bad, "Relay carries binary frames only.");
+		if (bytes.byteLength === 0 || bytes.byteLength > limits.maxRelayBytes) {
+			return end(peer, CLOSE.limits, "A relay frame was too big.");
+		}
+		const partner = relayPartner(note.role === "relay_client" ? "relay_host" : "relay_client", note.r);
+		if (!partner) return leave(peer, 1000, "The other side left.");
+		partner.send(bytes);
+	}
+
 	/** Used both before a hibernating upgrade and when admitting a socket directly. */
-	function refusal(kind: "host" | "join"): { code: number; reason: string } | null {
+	function refusal(kind: "host" | "join" | "relay", relayToken?: string): { code: number; reason: string } | null {
 		sweep();
 		let unproven = 0;
 		let joiners = 0;
 		let present = false;
+		let matchingRelay = false;
 		for (const { note } of live()) {
 			if (note.role === "join") joiners++;
-			else if (note.proven) present = true;
-			else unproven++;
+			else if (note.role === "host" && note.proven) present = true;
+			else if (note.role === "host") unproven++;
+			else if (kind === "relay" && note.role === "relay_client" && !note.paired && note.r === relayToken) matchingRelay = true;
+		}
+		if (kind === "relay") {
+			if (!matchingRelay) return { code: CLOSE.absent, reason: "No relay session waits for that token." };
+			return null;
 		}
 		if (kind === "join") {
 			if (!present) return { code: CLOSE.absent, reason: "No computer waits under this id." };
@@ -344,21 +448,42 @@ export function meeting(room: Room, options: Options = {}) {
 			const no = refusal("join");
 			if (no) return leave(peer, no.code, no.reason);
 			const host = waiting()!;
+			const hostNote = host.note();
 			const s = random(16);
 			const k = random(12);
 			peer.keep({ k, role: "join", at: now(), s, n: 0 });
 			host.send(JSON.stringify({ t: "open", s }));
-			peer.send(JSON.stringify({ t: "ready" }));
+			peer.send(JSON.stringify(hostNote?.role === "host" && hostNote.relay ? { t: "ready", relay: true } : { t: "ready" }));
 			later(k, limits.sessionMs, () => {
 				const p = byKey(k);
-				if (p) end(p, CLOSE.timeout, "The meeting took too long.");
+				const n = p?.note();
+				if (p && n?.role === "join") end(p, CLOSE.timeout, "The meeting took too long.");
 			});
 		},
-		/** A message a socket sent: text, or anything else, which is refused. */
+		/** A proven host's dedicated relay socket attaching to a waiting `relay_client` by single-use token `r`. */
+		relay(peer: Peer, r: string) {
+			const no = refusal("relay", r);
+			if (no) return leave(peer, no.code, no.reason);
+			const client = pendingRelayClient(r);
+			const clientNote = client?.note();
+			if (!client || clientNote?.role !== "relay_client" || clientNote.paired) {
+				return leave(peer, CLOSE.absent, "No relay session waits for that token.");
+			}
+			cancel(clientNote.k);
+			client.keep({ ...clientNote, paired: true });
+			peer.keep({ k: random(12), role: "relay_host", at: now(), r, paired: true });
+			const ready = JSON.stringify({ t: "relay_ready" });
+			client.send(ready);
+			peer.send(ready);
+		},
+		/** A message a socket sent: signaling JSON text, or binary frames on a paired relay tunnel. */
 		async message(peer: Peer, data: unknown) {
 			sweep();
 			const note = peer.note();
 			if (!note || note.gone) return;
+			if (note.role === "relay_client" || note.role === "relay_host") {
+				return fromRelay(peer, note, data);
+			}
 			if (typeof data !== "string") return end(peer, CLOSE.bad, "Not a message of the meeting.");
 			// UTF-8 needs at least one byte per code unit. Don't encode an already oversized message.
 			const max = note.role === "host" && note.proven ? Math.max(limits.maxBytes * 2, 64 * 1024) : limits.maxBytes;
@@ -400,8 +525,8 @@ export function meeting(room: Room, options: Options = {}) {
 	};
 }
 
-/** A socket as a Node server holds it (the `ws` package's, or any other): text out, and a close. */
-export type Plain = { send(text: string): void; close(code: number, reason: string): void };
+/** A socket as a Node server holds it (the `ws` package's, or any other): text/binary out, and a close. */
+export type Plain = { send(data: string | ArrayBuffer | Uint8Array): void; close(code: number, reason: string): void };
 
 /** What a server tells the meeting about one socket: what it sent, and that it closed. */
 export type Connection = { message(data: unknown): Promise<void>; closed(): void };
@@ -409,7 +534,7 @@ export type Connection = { message(data: unknown): Promise<void>; closed(): void
 /**
  * Meetings for every machine id, with the notes kept in memory: the meeting service as a Node
  * process serves it (tests, and nothing deployed). A server routes each WebSocket with `route()`,
- * hands it to `connect()`, and passes on its messages (text as a string) and its close.
+ * hands it to `connect()`, and passes on its messages (text as a string, binary as Uint8Array/Buffer) and its close.
  */
 export function inMemory(options: Options = {}) {
 	const rooms = new Map<string, Set<{ peer: Peer }>>();
@@ -424,12 +549,12 @@ export function inMemory(options: Options = {}) {
 		return { entries: room, meet: meetings.get(id)! };
 	};
 	return {
-		connect(kind: "host" | "join", id: string, origin: string, socket: Plain): Connection {
+		connect(kind: "host" | "join" | "relay", id: string, origin: string, socket: Plain, relayToken?: string): Connection {
 			const { entries, meet } = of(id);
 			let kept: Note | null = null;
 			const entry = {
 				peer: {
-					send: (text: string) => socket.send(text),
+					send: (data: string | ArrayBuffer | Uint8Array) => socket.send(data),
 					close: (code: number, reason: string) => socket.close(code, reason),
 					note: () => kept,
 					keep: (note: Note) => void (kept = note),
@@ -437,6 +562,7 @@ export function inMemory(options: Options = {}) {
 			};
 			entries.add(entry);
 			if (kind === "host") meet.host(entry.peer, id, origin);
+			else if (kind === "relay") meet.relay(entry.peer, relayToken ?? "");
 			else meet.join(entry.peer);
 			return {
 				message: (data) => meet.message(entry.peer, data),

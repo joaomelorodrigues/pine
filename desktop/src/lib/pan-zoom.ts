@@ -159,6 +159,23 @@ export function stepZoom(zoom: number, steps: readonly number[], direction: "in"
 	return steps[0];
 }
 
+/**
+ * Move to the next discrete zoom step within `bounds`, falling back to a smooth multiplicative
+ * nudge when `zoom` sits outside the preset stop range so buttons never stall before the bound.
+ */
+export function stepZoomInBounds(zoom: number, steps: readonly number[], bounds: ZoomBounds, direction: "in" | "out"): number {
+	const eps = Math.max(0.005, zoom * 0.01);
+	if (direction === "in") {
+		const hit = steps.find((s) => s > zoom + eps && s <= bounds.max + 1e-4);
+		if (hit !== undefined) return clampZoom(hit, bounds);
+		return clampZoom(zoom * 1.25, bounds);
+	}
+	for (let i = steps.length - 1; i >= 0; i--) {
+		if (steps[i] < zoom - eps && steps[i] >= bounds.min - 1e-4) return clampZoom(steps[i], bounds);
+	}
+	return clampZoom(zoom * 0.8, bounds);
+}
+
 /** Resolve a normalized wheel event into either a focal zoom or a 2D pan action. */
 export function resolveWheelGesture(
 	w: WheelInput,
@@ -175,6 +192,11 @@ export function resolveWheelGesture(
 export interface PanZoomGestureHandlers {
 	/** Wheel event (trackpad 2-finger pan, Shift+wheel horizontal pan, Ctrl/Meta+wheel pinch zoom). */
 	onWheel: (input: WheelInput) => void;
+	/**
+	 * Optional predicate deciding whether a wheel event should be intercepted (`preventDefault` + `onWheel`).
+	 * Returning `false` lets native scrolling/2D trackpad pan proceed (used by scrollable document viewers like PDF).
+	 */
+	shouldHandleWheel?: (e: WheelEvent) => boolean;
 	/** Multiplicative zoom around a viewport-relative focal point (Safari trackpad gesture* & mobile 2-finger pinch). */
 	onZoom: (factor: number, focal: Point) => void;
 	/** Incremental viewport-space pan delta (mobile 2-finger pan during pinch). */
@@ -200,6 +222,7 @@ export function attachPanZoomGestures(el: HTMLElement, handlers: PanZoomGestureH
 	let lastTap: { x: number; y: number; at: number } | null = null;
 
 	const onWheel = (e: WheelEvent) => {
+		if (handlers.shouldHandleWheel && !handlers.shouldHandleWheel(e)) return;
 		e.preventDefault();
 		const rect = el.getBoundingClientRect();
 		handlers.onWheel({

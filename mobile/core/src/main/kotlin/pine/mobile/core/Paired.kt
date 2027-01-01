@@ -5,9 +5,6 @@
 // desktop/electron/access/store.ts) on the phone; mobile/cases holds both cores to them.
 package pine.mobile.core
 
-import net.schmizz.sshj.transport.verification.HostKeyVerifier
-import java.security.PublicKey
-
 /** How a computer paired by its link is written among the machines: `paired:` and its machine id. */
 const val PAIRED = "paired:"
 
@@ -87,44 +84,26 @@ private const val OPENED_LENGTH = 1024
 /**
  * An address the app was opened with (an App Link of Pine's meeting service, or a view intent
  * another app sends it by name), as the plugin hands it to the page; null when it drops it. Only
- * what comes as a pairing link of the web client comes: http or https with a host, the fragment
- * `pair=` and what follows, printable ASCII, at most 1024 characters. An http service and a
- * malformed pairing are let through on purpose: the page says why it refuses them, and the owner
- * sees that the link was read. Handing it on starts nothing: the page asks the owner, and `pair`
- * reads the link again with `pairLink`. iOS is opened with its own scheme instead (Paired.swift).
+ * what comes as a pairing link (`#pair=...`) or private conversation link (`#conversation=...`) of
+ * the web client comes: http or https with a host, printable ASCII, at most 1024 characters. An
+ * http service and a malformed pairing are let through on purpose: the page says why it refuses
+ * them, and the owner sees that the link was read. Handing it on starts nothing: the page asks the
+ * owner for pairings, or opens the conversation directly. iOS is opened with its own scheme instead
+ * (Paired.swift).
  */
 fun openedLink(value: String?): String? {
 	if (value.isNullOrEmpty() || value.length > OPENED_LENGTH) return null
 	if (value.any { it < '!' || it > '~' }) return null
 	if (!outside(value)) return null
 	val hash = value.indexOf('#')
-	if (hash < 0 || !value.startsWith("pair=", hash + 1)) return null
+	if (hash < 0) return null
+	if (!value.startsWith("pair=", hash + 1) && !value.startsWith("conversation=", hash + 1)) return null
 	return value
 }
 
 /** The host key fingerprint a machine id stands for, as OpenSSH prints it (`SHA256:` and base64); null for what is not a machine id. */
 fun pairedFingerprint(id: String): String? =
 	if (MACHINE_ID.matches(id)) "SHA256:" + id.replace('-', '+').replace('_', '/') else null
-
-/**
- * The host key check of a computer paired by its link: only the key its machine id stands for
- * (`trusted`, from `pairedFingerprint`) is taken, during key exchange, before the phone's key is
- * offered. `seen` is the other key it presented, if it presented one.
- */
-internal class PinnedKey(private val trusted: String) : HostKeyVerifier {
-	@Volatile
-	var seen: String? = null
-		private set
-
-	override fun verify(hostname: String, port: Int, key: PublicKey): Boolean {
-		val presented = fingerprint(key)
-		if (presented == trusted) return true
-		seen = presented
-		return false
-	}
-
-	override fun findExistingAlgorithms(hostname: String, port: Int): List<String> = emptyList()
-}
 
 /** The longest name the Pine app keeps for a device (`NAME_LENGTH`). */
 private const val NAME_LENGTH = 60

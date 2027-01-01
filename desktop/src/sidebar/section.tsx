@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronRightIcon, PlusIcon, RadioIcon } from "lucide-react";
-import { type ComponentProps, type ReactNode, useContext } from "react";
+import { type ComponentProps, type ReactNode, useContext, useRef } from "react";
 import { cn } from "cn";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenuAction, SidebarMenuButton } from "@/components/ui/sidebar";
@@ -12,6 +12,7 @@ import { StatusMark } from "@/components/status-mark";
 import type { Standing, TileStatus } from "@/standing";
 import { EVERY, sectionStanding } from "../lenses.ts";
 import { store } from "../model.ts";
+import { useStatusIndicator } from "../status-visibility.tsx";
 import { agentMenu } from "./agent-menu.ts";
 import { type MenuPoint, PAIR_ROOM, ROW_ACTION, RowMore, WideSlot, ZoneId } from "./rows.tsx";
 
@@ -25,14 +26,15 @@ export function FoldLine({ className, children, title, foldable = true, ...props
 }
 
 export function AgentLineActions({ id, folder, onMenu }: { id: string; folder?: string; onMenu: (where: MenuPoint) => void }) {
-	const label = `New conversation with ${id}`;
+	const effectiveFolder = folder ?? store.folderFilter;
+	const label = effectiveFolder ? `New conversation in ${store.projectName(effectiveFolder)}, with ${id}` : `New conversation with ${id}`;
 	const zoneId = useContext(ZoneId);
 	const draftZone = zoneId && zoneId !== "archive" ? zoneId : undefined;
 	return (
 		<>
 			<RowMore paired data-agent-action="more" title={id} onMenu={onMenu} />
 			<HoverTooltip>
-				<TooltipTrigger render={<SidebarMenuAction className={ROW_ACTION} data-agent-action="new" aria-label={label} onClick={() => void store.openDraft({ agent: id, folder, ...(draftZone ? { zone: draftZone } : {}) })} />}><PlusIcon /></TooltipTrigger>
+				<TooltipTrigger render={<SidebarMenuAction className={ROW_ACTION} data-agent-action="new" aria-label={label} onClick={() => void store.openDraft({ agent: id, folder: effectiveFolder, ...(draftZone ? { zone: draftZone } : {}) })} />}><PlusIcon /></TooltipTrigger>
 				<TooltipContent>{label}</TooltipContent>
 			</HoverTooltip>
 		</>
@@ -48,6 +50,8 @@ type LensSectionProps = {
 	folder?: string;
 	/** What the section's rows call for; shown when folded, or when one waits. */
 	standing?: Standing;
+	/** Conversation sessions represented by this agent section header, for on-screen status visibility tracking. */
+	statusSessions?: readonly string[];
 	/** True when rendered inside another grouping section: drops outer `SidebarGroup` padding and indents body rows. */
 	nested?: boolean;
 	/** True when rendered at root depth inside a sidebar zone well: drops outer `SidebarGroup` padding while keeping body rows flush with the zone's inner edge. */
@@ -63,11 +67,18 @@ type LensSectionProps = {
  * rows call for (`standing`); open, only that one waits, since its rows show the rest. Without a label (one list, one
  * agent's own) it is the group alone, which nothing folds.
  */
-export function LensSection({ name, label, agent, folder, standing, nested = false, inZone = false, children, className, ...props }: LensSectionProps) {
+export function LensSection({ name, label, agent, folder, standing, statusSessions, nested = false, inZone = false, children, className, ...props }: LensSectionProps) {
 	const s = store;
 	const zoneId = useContext(ZoneId);
 	const draftZone = zoneId && zoneId !== "archive" ? zoneId : undefined;
 	const bare = nested || inZone;
+	const headerRef = useRef<HTMLDivElement>(null);
+	const a = agent && agent !== EVERY ? s.sidebarAgent(agent) : undefined;
+	useStatusIndicator(headerRef, {
+		agent: a?.id ?? "",
+		sessions: statusSessions,
+		enabled: Boolean(label && a && standing && statusSessions?.length),
+	});
 	if (!label) {
 		if (bare) return <div data-slot="lens-section" data-section={name} className={cn("flex flex-col gap-1", className)} {...props}>{children}</div>;
 		return <SidebarGroup data-slot="lens-section" data-section={name} className={cn("gap-1 pt-0", className)} {...props}>{children}</SidebarGroup>;
@@ -75,7 +86,6 @@ export function LensSection({ name, label, agent, folder, standing, nested = fal
 	const searching = s.isSearching();
 	const open = searching || s.sectionOpen(name);
 	const mark = sectionStanding(standing, open);
-	const a = agent && agent !== EVERY ? s.sidebarAgent(agent) : undefined;
 	const heading = (
 		<SidebarGroupLabel render={searching ? undefined : <CollapsibleTrigger />} className={cn("w-full gap-1.5 text-left text-sidebar-section", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground", a && "group/tile overflow-visible pr-8", a && PAIR_ROOM)}>
 			{label}
@@ -89,7 +99,7 @@ export function LensSection({ name, label, agent, folder, standing, nested = fal
 	return (
 		<Collapsible open={open} onOpenChange={() => !searching && s.toggleSection(name)} render={container}>
 			{a ? (
-				<div className="group/menu-item relative" onContextMenu={(e) => (e.preventDefault(), void agentMenu(a, undefined, folder, draftZone))}>
+				<div ref={headerRef} className="group/menu-item relative" onContextMenu={(e) => (e.preventDefault(), void agentMenu(a, undefined, folder, draftZone))}>
 					{heading}
 					<AgentLineActions id={a.id} folder={folder} onMenu={(at) => void agentMenu(a, at, folder, draftZone)} />
 				</div>

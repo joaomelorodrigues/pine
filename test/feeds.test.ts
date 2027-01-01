@@ -1,15 +1,10 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import http from "node:http";
-import path from "node:path";
 import { test } from "node:test";
 import { parseCalendar } from "../src/sources/calendar.ts";
 import { parseFeed } from "../src/sources/feed.ts";
 import { numberOf, selected, selector } from "../src/watching.ts";
-import { harness, mockMsg, until } from "./support/harness.ts";
-
-const owner = { trust: "owner" as const };
-const call = (name: string, args: any) => ({ name, args });
+import { harness, until } from "./support/harness.ts";
 
 /** A web server whose answers the test decides, request by request. Every request is noted. */
 async function site(answer: (req: http.IncomingMessage, body: string, res: http.ServerResponse) => void) {
@@ -174,47 +169,6 @@ test("http: a POST, several values at once, one element of a page, an amount as 
 	state.level = 12;
 	await until(() => events(h, "level").length === 1, 4000, "the level's change");
 	assert.deepEqual(events(h, "level")[0].payload, { url: `${web.base}/level`, value: 12, previous: 41, number: 12, previousNumber: 41 });
-	await h.close();
-});
-
-test("http by asking: what the new options take, and what the owner is shown for a POST", async (t) => {
-	const web = await site((_req, _body, res) => void res.writeHead(200, { "content-type": "application/json" }).end("{}"));
-	t.after(() => web.close());
-	const h = await harness({ agents: { main: {} } });
-	t.after(() => h.close());
-	const asked: any[] = [];
-	h.pine.bus.subscribe("approval/requested", (e) => {
-		asked.push(e.payload);
-		h.pine.approvals.decide((e.payload as any).id, true, "test");
-	});
-	const url = `${web.base}/gql`;
-	const add = (name: string, options: any) => call("add_source", { name, type: "http", description: "x", options });
-	await h.pine.agents.run({
-		agent: "main",
-		prompt: mockMsg([
-			{
-				tools: [
-					add("a", { url, method: "DELETE" }),
-					add("b", { url, body: "{}" }),
-					add("c", { url, path: "a", values: { x: "b" } }),
-					add("d", { url, select: "li:first-child" }),
-					add("e", { url, attr: "content" }),
-					add("f", { url, values: {} }),
-					add("g", { url, values: { "bad name": "a.b" } }),
-					add("i", { url, select: ".price", match: "x" }),
-				],
-			},
-			{ tools: [add("gql", { url, method: "post", body: '{"query": "{ product { price } }"}', values: { price: "data.product.price" } }), add("tag", { url: `${web.base}/page`, select: "meta[property=og:price:amount]", attr: "content" })] },
-		]),
-		...owner,
-	});
-	const refused = h.toolResults(h.mock.state.requests[1]);
-	for (const [i, re] of [/GET.*POST/, /body.*POST/, /path.*values/, /select.*colon/, /attr.*select/, /values.*empty/, /values.*bad name/, /match.*select/].entries()) assert.match(refused[i], re);
-	assert.equal(asked.length, 2, "what cannot work is answered before the owner is asked anything");
-	assert.match(asked[0].summary, /POST[\s\S]*\{"query": "\{ product \{ price \} \}"\}[\s\S]*http:\/\/127\.0\.0\.1:\d+\/gql[\s\S]*5m[\s\S]*price \(data\.product\.price\)/);
-	assert.match(asked[1].summary, /attribute content[\s\S]*meta\[property=og:price:amount\]/);
-	const entry = JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).sources;
-	assert.equal(entry.gql.method, "POST");
 	await h.close();
 });
 
@@ -484,46 +438,5 @@ test("calendar: reports what is added, changed and removed, not what is far away
 	await until(() => /failing since/.test(info(h, "page").status ?? ""), 4000, "the page that is no calendar");
 	assert.match(info(h, "page").status!, /that address is a web page, not a calendar/);
 	assert.ok(!JSON.stringify(h.pine.bus.query({})).includes("calendar-token-s3cret"), "a token is in no event");
-	await h.close();
-});
-
-test("feed and calendar by asking: the type says what it will do, and what cannot work is said before the owner is asked", async (t) => {
-	const h = await harness({ agents: { main: {} } });
-	t.after(() => h.close());
-	const asked: any[] = [];
-	h.pine.bus.subscribe("approval/requested", (e) => {
-		asked.push(e.payload);
-		h.pine.approvals.decide((e.payload as any).id, true, "test");
-	});
-	const add = (name: string, type: string, options: any, more: any = {}) => call("add_source", { name, type, description: "x", options, ...more });
-	await h.pine.agents.run({
-		agent: "main",
-		prompt: mockMsg([
-			{
-				tools: [
-					add("a", "feed", { url: "https://example.com/feed", every: "10s" }),
-					add("b", "feed", { url: "feed://example.com/feed" }),
-					add("c", "feed", { url: "https://example.com/feed", match: "(" }),
-					add("d", "feed", { url: "https://user:pw@example.com/feed" }),
-					add("e", "feed", { url: "https://example.com/feed", headers: { Cookie: "a=b" } }),
-					add("f", "calendar", { url: "https://example.com/cal.ics", ahead: "5m" }),
-					add("g", "calendar", { url: "ftp://example.com/cal.ics" }),
-					add("i", "calendar", {}),
-				],
-			},
-			{ tools: [add("releases", "feed", { url: "https://github.com/pmndre/pine/releases.atom", match: "^v" }), add("family", "calendar", { url: "webcal://127.0.0.1:9/family.ics", ahead: "14d" })] },
-		]),
-		...owner,
-	});
-	const refused = h.toolResults(h.mock.state.requests[1]);
-	for (const [i, re] of [/1m/, /https?:\/\//, /match.*regular expression/i, /password/i, /Cookie.*tokenHeader.*cookie/i, /1h/, /https?:\/\//, /url/i].entries()) assert.match(refused[i], re);
-	assert.equal(asked.length, 2);
-	assert.match(asked[0].summary, /https:\/\/github\.com\/pmndre\/pine\/releases\.atom[\s\S]*15m[\s\S]*\/\^v\//);
-	assert.match(asked[1].summary, /https:\/\/127\.0\.0\.1:9\/family\.ics[\s\S]*15m[\s\S]*14d/);
-	const done = h.toolResults().slice(-2);
-	assert.match(done[0], /Added the event source "releases" \(feed\)/);
-	assert.match(done[1], /add_schedule/);
-	const entry = JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).sources;
-	assert.equal(entry.family.url, "https://127.0.0.1:9/family.ics", "webcal is the same address over https");
 	await h.close();
 });

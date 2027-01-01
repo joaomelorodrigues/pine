@@ -1,5 +1,5 @@
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
-import { EllipsisIcon, GitBranchIcon, Link2Icon, type LucideIcon, MessageSquareIcon, RadioIcon, StarIcon, TimerIcon } from "lucide-react";
+import { EllipsisIcon, GitBranchIcon, Link2Icon, type LucideIcon, MessageSquareIcon, PencilIcon, RadioIcon, StarIcon, TimerIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
 import { type ComponentProps, createContext, type CSSProperties, memo, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
@@ -10,16 +10,19 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
+import { ModelIcon } from "@/components/model-icon";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
 import type { Conversation as Conv } from "../api.ts";
 import { bridge, type SidebarLayout } from "../bridge.ts";
 import { SHOW_IN } from "../FileActions.tsx";
-import { conversationKey, type Entry, isEphemeral } from "../lenses.ts";
+import { conversationKey, type Entry, isEphemeral, type SessionDetail } from "../lenses.ts";
+import { EFFORT_SHORT } from "../model-effort.ts";
 import { canShareText, shareConversation } from "../share.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
-import { type ActiveSubtask, type LoadedWorktree, store } from "../model.ts";
+import { type ActiveSubtask, BROWSER_AUDIO, type LoadedWorktree, store, useModel } from "../model.ts";
 import type { Standing } from "../standing.ts";
+import { useStatusIndicator } from "../status-visibility.tsx";
 import { childKind, ephemeralTooltip, macKeys, plural, queuePlace, shortAgo, shortElapsed, until } from "../text.ts";
 import { parseWorktreeAction, worktreeMenuEntries } from "../worktree-actions.ts";
 import { useTick } from "../use-load.ts";
@@ -291,6 +294,7 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 	const activeChat = store.active?.kind === "chat" ? store.active : undefined;
 	const canRefHere = Boolean(shareable && activeChat && !(activeChat.agent === agent && activeChat.session === c.session));
 	const canShare = Boolean(agent && c.tasks && canShareText());
+	const hasDraft = Boolean(agent && store.hasDraft(agent, c.session));
 	const hasCopySection = Boolean(dir || branch || shareable || canShare);
 	return [
 		{ id: "open", label: "Open" },
@@ -307,12 +311,14 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 		...(!store.remote && dir ? [{ id: "reveal", label: showIn }] : []),
 		...(hasCopySection ? [{ id: "sep-manage", label: "", separator: true }] : []),
 		{ id: "rename", label: "Rename…" },
+		...(c.tasks && !c.session.endsWith("~u") && !c.session.startsWith("_t") ? [{ id: "regenerate-title", label: "Regenerate Title" }] : []),
 		...(agent ? [{ id: "zone", label: "Move to Zone", items: zoneEntries(zoneId, c.pinned, archived) }] : []),
 		...(agent && !c.session.endsWith("~u") && otherAgents(agent).length ? [{ id: "to-agent", label: "Move to Agent", items: otherAgents(agent) }] : []),
 		...(store.selectable(c.session) ? [{ id: "select", label: "Select" }] : []),
 		{ id: "sep", label: "", separator: true },
 		{ id: "pin", label: c.pinned ? "Unpin" : "Pin", warn: !c.pinned },
 		...(agent ? [{ id: "archive", label: archived ? "Unarchive" : "Archive", positive: !archived }] : []),
+		...(hasDraft ? [{ id: "discard-draft", label: "Discard Draft", danger: true }] : []),
 		{ id: "remove", label: "Remove…", danger: true },
 	];
 }
@@ -347,7 +353,9 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 		const to = await s.pick({ title: `Rename ${s.titleOf(agent, c.session)}`, items: [], free: true, placeholder: "New name" });
 		if (to?.trim()) await s.rename(agent, c.session, to.trim());
 	}
+	if (picked === "regenerate-title") await s.regenerateConversationTitle(agent, c.session);
 	if (picked === "archive") await s.archiveMany([{ agent, session: c.session }], !s.isArchived(agent, c.session));
+	if (picked === "discard-draft") s.discardDraft(agent, c.session);
 	if (picked === "remove") {
 		const sure = await s.pick({ title: `Remove the conversation ${s.titleOf(agent, c.session)} with ${agent}?`, items: [{ value: "yes", label: "Remove permanently", about: "This deletes the messages, the permissions you gave the agent here, the conversation's subscriptions, and anything set up only for this conversation.", tone: "bad" }, { value: "no", label: "Cancel" }] });
 		if (sure === "yes") await s.removeConversation(agent, c.session);
@@ -429,10 +437,26 @@ export function SubtaskRow({ sub, depth = 0, last = true, layout }: { sub: Activ
 /** A conversation's row in the side bar; with `skeleton`, a row of its shape while the conversations load. */
 export function ConversationRow(props: ConversationRowProps) {
 	const layout = useSidebarLayout();
+	useModel(BROWSER_AUDIO);
 	if (props.skeleton) return <SidebarMenuItem role="none" className={nest(props.depth ?? 0, layout, props.last ?? true)}><RowSkeleton width={(props.depth ?? 0) % 2 ? "60%" : "75%"} /></SidebarMenuItem>;
 	const shareLive = store.sessionLiveCount(props.agent, props.c.session);
 	const shareActive = store.sessionHasShared(props.agent, props.c.session);
-	return <Row {...props} layout={layout} shareLive={shareLive} shareActive={shareActive} />;
+	const browserAudio = store.browserAudioOf(props.agent, props.c.session);
+	const agentInfo = store.sidebarAgent(props.agent);
+	return (
+		<Row
+			{...props}
+			layout={layout}
+			shareLive={shareLive}
+			shareActive={shareActive}
+			browserAudioAudible={Boolean(browserAudio?.audible)}
+			browserAudioMuted={Boolean(browserAudio?.muted)}
+			sessionDetails={store.sessionDetails}
+			agentModel={agentInfo?.model}
+			agentMode={agentInfo?.mode}
+			agentThinking={agentInfo?.thinking}
+		/>
+	);
 }
 
 /** Live elapsed timer for a running turn: shares one app-wide 1s interval only while active. */
@@ -480,7 +504,7 @@ function ConversationNameInput({ title, onDone }: { title: string; onDone: (to: 
 	);
 }
 
-const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, inPinned = false, layout, shareLive = 0, shareActive = false }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; inPinned?: boolean; layout: SidebarLayout; shareLive?: number; shareActive?: boolean }) {
+const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, inPinned = false, layout, shareLive = 0, shareActive = false, browserAudioAudible = false, browserAudioMuted = false, sessionDetails, agentModel, agentMode, agentThinking }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; inPinned?: boolean; layout: SidebarLayout; shareLive?: number; shareActive?: boolean; browserAudioAudible?: boolean; browserAudioMuted?: boolean; sessionDetails: readonly SessionDetail[]; agentModel?: string; agentMode?: Conv["mode"]; agentThinking?: string }) {
 	const s = store;
 	const wide = useContext(WideSlot);
 	const canHover = useCanHover();
@@ -513,37 +537,69 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	};
 	// A click with ⌘ (Ctrl elsewhere) adds the row to the selection or takes it out, one with Shift selects up to it;
 	// neither opens it. Caught on the way down, before the list takes the click for a pick.
-	const selects = (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; target: EventTarget }) => s.selectable(c.session) && (held(e) || e.shiftKey) && !(e.target as Element).closest?.("[data-action=more]");
+	const selects = (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; target: EventTarget }) => s.selectable(c.session) && (held(e) || e.shiftKey) && !(e.target as Element).closest?.("[data-action]");
 	const zoneKind = useContext(ZoneAppearance);
 	const inPinnedZone = inPinned || zoneKind === "pinned";
 	const inArchive = zoneKind === "archive" || c.archived !== undefined;
 	const ephemeral = isEphemeral(c);
 	const kept = c.archived !== undefined ? (c.expires ? `archived · removed ${until(c.expires)}` : "archived") : c.pinned ? "pinned" : ephemeral ? "ephemeral session" : c.open ? "open in a tab" : c.expires ? `removed ${until(c.expires)}` : "kept";
 	const standing = s.standing(agent, [c.session]);
+	const hasDraft = s.hasDraft(agent, c.session);
+	useStatusIndicator(item, { agent, sessions: [c.session], enabled: Boolean(standing) });
 	const on = Boolean(tab && tab === s.active);
 	const mutedRow = (ephemeral || inArchive) && !on;
 	const iconTone = mutedRow ? "text-faint/45 group-hover/menu-button:text-faint" : "text-faint";
 	const queued = standing === "queued" ? s.queuedOf(agent, c.session) : undefined;
-	const elapsed = useElapsed(standing === "working" ? s.workingSince(agent, c.session) : undefined);
+	const elapsed = useElapsed(
+		standing === "working"
+			? s.workingSince(agent, c.session)
+			: standing === "background"
+				? s.backgroundSince(agent, c.session)
+				: undefined,
+	);
+	const isRunningTurn = standing === "working" && Boolean(elapsed);
+	const isRunningBg = standing === "background" && Boolean(elapsed);
 	const time = elapsed ?? (queued ? `#${queued.position}` : c.tasks ? shortAgo(c.last) : undefined);
 	const git = c.worktree ? s.worktreeGit(agent, c.session) : undefined;
-	const showGit = hasGitCounts(git);
+	const showGit = sessionDetails.includes("git") && hasGitCounts(git);
 	const gitSummary = git ? gitTitle(git, "worktree") : "";
-	const pad = elapsed
-		? elapsed.length > 5
-			? showAgent
-				? "pr-24 group-has-data-[sidebar=menu-action]/menu-item:pr-24"
-				: "pr-18 group-has-data-[sidebar=menu-action]/menu-item:pr-18"
-			: showAgent
-				? "pr-20 group-has-data-[sidebar=menu-action]/menu-item:pr-20"
-				: "pr-14 group-has-data-[sidebar=menu-action]/menu-item:pr-14"
-		: time
-			? showAgent
-				? "pr-16 group-has-data-[sidebar=menu-action]/menu-item:pr-16"
-				: "pr-10 group-has-data-[sidebar=menu-action]/menu-item:pr-10"
-			: showAgent
-				? "pr-8"
-				: undefined;
+	const effectiveModel = c.model ?? agentModel;
+	const isModelOverride = Boolean(c.model && agentModel && c.model !== agentModel);
+	const effectiveMode = c.mode ?? agentMode;
+	const effectiveThinking = c.thinking ?? agentThinking;
+	const folderLabel = c.folder ? s.projectName(c.folder) : undefined;
+	const hasBrowserAudio = browserAudioAudible || browserAudioMuted;
+	const pad = hasBrowserAudio
+		? elapsed
+			? elapsed.length > 5
+				? showAgent
+					? "pr-30 group-has-data-[sidebar=menu-action]/menu-item:pr-30"
+					: "pr-24 group-has-data-[sidebar=menu-action]/menu-item:pr-24"
+				: showAgent
+					? "pr-26 group-has-data-[sidebar=menu-action]/menu-item:pr-26"
+					: "pr-20 group-has-data-[sidebar=menu-action]/menu-item:pr-20"
+			: time
+				? showAgent
+					? "pr-22 group-has-data-[sidebar=menu-action]/menu-item:pr-22"
+					: "pr-16 group-has-data-[sidebar=menu-action]/menu-item:pr-16"
+				: showAgent
+					? "pr-14 group-has-data-[sidebar=menu-action]/menu-item:pr-14"
+					: PAIR_ROOM
+		: elapsed
+			? elapsed.length > 5
+				? showAgent
+					? "pr-24 group-has-data-[sidebar=menu-action]/menu-item:pr-24"
+					: "pr-18 group-has-data-[sidebar=menu-action]/menu-item:pr-18"
+				: showAgent
+					? "pr-20 group-has-data-[sidebar=menu-action]/menu-item:pr-20"
+					: "pr-14 group-has-data-[sidebar=menu-action]/menu-item:pr-14"
+			: time
+				? showAgent
+					? "pr-16 group-has-data-[sidebar=menu-action]/menu-item:pr-16"
+					: "pr-10 group-has-data-[sidebar=menu-action]/menu-item:pr-10"
+				: showAgent
+					? "pr-8"
+					: undefined;
 	const subs = s.subtasksOf(agent, c.session);
 	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned && !inPinnedZone ? <StarIcon className="size-3! fill-current stroke-none text-warn" /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />}</span>;
 	const subRows = subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} />);
@@ -599,11 +655,22 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				onDragEnd={endDrag}
 			>
 				{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
-				<SidebarMenuButton isActive={on} aria-description={gitSummary || undefined} data-preview-trigger="sidebar" data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={canHover && s.hoverPreviews ? undefined : `${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
+				<SidebarMenuButton isActive={on} aria-description={gitSummary || undefined} data-preview-trigger="sidebar" data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} data-draft={hasDraft || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={canHover && s.hoverPreviews ? undefined : `${agent} · ${title} · ${kept}${hasDraft ? " · unsent draft" : ""}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
 					{mark}
 					{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className="hidden max-md:flex [@media(hover:none)]:flex" aria-label={agent} /> : null}
 					<span className="@container/details flex min-w-0 flex-1 items-center gap-2">
-						<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", mutedRow && "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground")}><Title agent={agent} session={c.session} /></span>
+						<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", mutedRow ? "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground" : hasDraft && "text-sidebar-accent-foreground")}><Title agent={agent} session={c.session} /></span>
+						{hasDraft ? (
+							<Badge
+								variant="secondary"
+								data-slot="row-draft"
+								aria-label="Unsent draft"
+								className="h-4 shrink-0 gap-0.5 rounded-[4px] bg-info/12 px-1.5 text-[10.5px] leading-4 font-medium text-info"
+							>
+								{standing !== "draft" ? <PencilIcon className="size-2.5! shrink-0" aria-hidden="true" /> : null}
+								<span>Draft</span>
+							</Badge>
+						) : null}
 						{shareLive > 0 ? (
 							<HoverTooltip>
 								<TooltipTrigger
@@ -654,25 +721,128 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 								<TooltipContent>{ephemeralTooltip(s.ephemeralOriginOf(agent, c.session), c.pinned)}</TooltipContent>
 							</HoverTooltip>
 						) : null}
-						{showGit && git ? (
-							<GitCounts
-								git={git}
-								showTitle={!(canHover && s.hoverPreviews)}
-								onOpenPr={(url) => void bridge.open(url)}
-								onOpenChanges={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }), void s.openChangesFromSidebar(agent, c.session))}
-							/>
-						) : null}
+						{sessionDetails.map((detail) => {
+							if (detail === "git") {
+								return showGit && git ? (
+									<GitCounts
+										key="git"
+										git={git}
+										showTitle={!(canHover && s.hoverPreviews)}
+										onOpenPr={(url) => void bridge.open(url)}
+										onOpenChanges={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }), void s.openChangesFromSidebar(agent, c.session))}
+									/>
+								) : null;
+							}
+							if (detail === "model") {
+								if (!effectiveModel) return null;
+								const tip = isModelOverride ? `${effectiveModel} (override)` : effectiveModel;
+								return (
+									<HoverTooltip key="model">
+										<TooltipTrigger
+											render={
+												<span
+													data-slot="row-model"
+													data-model={effectiveModel}
+													data-override={isModelOverride ? "" : undefined}
+													className={cn(
+														"inline-flex shrink-0 items-center",
+														mutedRow
+															? "opacity-55 group-hover/menu-button:opacity-100"
+															: isModelOverride
+																? "opacity-100"
+																: "opacity-80 group-hover/menu-button:opacity-100",
+													)}
+												/>
+											}
+										>
+											<ModelIcon model={effectiveModel} className="size-3!" />
+										</TooltipTrigger>
+										<TooltipContent>{tip}</TooltipContent>
+									</HoverTooltip>
+								);
+							}
+							if (detail === "folder") {
+								if (!folderLabel) return null;
+								return (
+									<span
+										key="folder"
+										data-slot="row-folder"
+										title={c.folder}
+										className="hidden max-w-20 shrink-0 truncate rounded bg-sidebar-accent/70 px-1 text-[10.5px] leading-4 text-muted-foreground @[130px]/details:inline"
+									>
+										{folderLabel}
+									</span>
+								);
+							}
+							if (detail === "mode") {
+								if (!effectiveMode) return null;
+								return (
+									<span
+										key="mode"
+										data-slot="row-mode"
+										className={cn(
+											"hidden shrink-0 rounded px-1 text-[10.5px] leading-4 font-medium @[130px]/details:inline",
+											effectiveMode === "bypass"
+												? "bg-del/14 text-del"
+												: effectiveMode === "plan"
+													? "bg-plan/14 text-plan"
+													: "bg-sidebar-accent/70 text-muted-foreground",
+										)}
+									>
+										{effectiveMode}
+									</span>
+								);
+							}
+							if (detail === "reasoning") {
+								if (!effectiveThinking) return null;
+								return (
+									<span
+										key="reasoning"
+										data-slot="row-reasoning"
+										className="hidden shrink-0 font-mono text-[10.5px] leading-4 text-faint @[130px]/details:inline"
+									>
+										{EFFORT_SHORT[effectiveThinking] ?? effectiveThinking}
+									</span>
+								);
+							}
+							return null;
+						})}
 					</span>
 				</SidebarMenuButton>
 				{/* More and the trailing avatar share one centre across both zones and the main list (16px from list/zone edge). */}
 				{time || showAgent ? (
-					<SidebarMenuBadge className="gap-2">
-						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !elapsed && !queued && mutedRow && "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
+					<SidebarMenuBadge className={cn("gap-2", hasBrowserAudio && "right-7")}>
+						{time ? <span data-slot="row-time" data-running={isRunningTurn ? "" : undefined} data-background={isRunningBg ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", isRunningTurn && "font-mono text-add", (isRunningBg || queued) && "font-mono text-muted-foreground", !elapsed && !queued && mutedRow && "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
 						{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
 					</SidebarMenuBadge>
 				) : null}
 				{/* The row's menu as a button: a stop of its own after the row (Tab from the list), shown with the pointer or the keyboard on the row; its keys are not the list's. */}
-				<RowMore title={title} tip="Pin, rename, branch, remove and more" data-action="more" onMenu={menu} />
+				<RowMore title={title} tip="Pin, rename, branch, remove and more" paired={hasBrowserAudio} data-action="more" onMenu={menu} />
+				{hasBrowserAudio ? (
+					<HoverTooltip>
+						<TooltipTrigger
+							render={
+								<SidebarMenuAction
+									className={cn(ROW_ACTION, browserAudioAudible ? "text-info hover:text-info peer-hover/menu-button:text-info peer-data-active/menu-button:text-info" : "text-muted-foreground")}
+									data-action="mute-browser"
+									data-muted={!browserAudioAudible || undefined}
+									aria-label={browserAudioAudible ? `Mute browser audio for ${title}` : `Unmute browser audio for ${title}`}
+									aria-pressed={!browserAudioAudible}
+									onKeyDown={(e) => e.stopPropagation()}
+									onPointerDown={(e) => e.stopPropagation()}
+									onMouseDown={(e) => e.stopPropagation()}
+									onClick={(e) => {
+										e.stopPropagation();
+										s.toggleConversationBrowserMute(agent, c.session);
+									}}
+								/>
+							}
+						>
+							{browserAudioAudible ? <Volume2Icon /> : <VolumeXIcon />}
+						</TooltipTrigger>
+						<TooltipContent>{browserAudioAudible ? "Mute browser audio" : "Unmute browser audio"}</TooltipContent>
+					</HoverTooltip>
+				) : null}
 			</SidebarMenuItem>
 			{subRows}
 		</>

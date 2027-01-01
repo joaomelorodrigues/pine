@@ -11,7 +11,7 @@ import { meeting, route, type Note, type Options, type Peer } from "./meet.ts";
 export type HibernatingSocket = {
 	/** Accepts the socket without hibernation: for one that is refused at once. */
 	accept(): void;
-	send(text: string): void;
+	send(data: string | ArrayBuffer | Uint8Array): void;
 	close(code?: number, reason?: string): void;
 	serializeAttachment(value: unknown): void;
 	deserializeAttachment(): unknown;
@@ -85,9 +85,9 @@ export class Meeting {
 		}
 		if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("A WebSocket upgrade is needed.\n", { status: 426 });
 		const where = route(url);
-		if (!where) return new Response("Name a machine id: /meet/host?id=<id> or /meet/join?id=<id>.\n", { status: 400 });
+		if (!where) return new Response("Name a machine id: /meet/host?id=<id>, /meet/join?id=<id>, or /meet/relay?id=<id>&r=<token>.\n", { status: 400 });
 		const { socket, response } = this.#upgrade();
-		const refused = this.#meet.refusal(where.kind);
+		const refused = this.#meet.refusal(where.kind, where.kind === "relay" ? where.r : undefined);
 		if (refused) {
 			// workerd never finishes the close of a hibernating socket closed before its upgrade
 			// was answered; a plain one is closed at once.
@@ -97,6 +97,7 @@ export class Meeting {
 		}
 		this.#state.acceptWebSocket(socket);
 		if (where.kind === "host") this.#meet.host(peer(socket), where.id, url.origin);
+		else if (where.kind === "relay") this.#meet.relay(peer(socket), where.r);
 		else this.#meet.join(peer(socket));
 		return response;
 	}

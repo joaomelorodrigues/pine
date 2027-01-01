@@ -29,8 +29,8 @@ const INPUT_HOSTED: HostedCard = { placeholder: "Fill in the field above, not he
 export const APPROVAL_HOSTED: HostedCard = { placeholder: "Approve or deny above, or queue a message…" };
 
 /** Scroll cap for an expanded inline approval or secret form inside the composer rail. */
-export const RAIL_APPROVAL_SCROLL = "flex max-h-[min(20rem,34dvh)] min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-y [@media(max-height:48rem)]:in-[[data-rail-item]]:max-h-none";
-const MIN_APPROVAL_CONTEXT = 144;
+export const RAIL_APPROVAL_SCROLL = "flex max-h-[min(20rem,34dvh)] min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-y [@media(max-height:48rem)]:in-[[data-rail-item]]:max-h-none";
+const MIN_APPROVAL_CONTEXT = 56;
 
 /**
  * Whether the keyboard is free to auto-focus a docked question card or secret input: nothing
@@ -275,19 +275,19 @@ export function ApprovalInlineContent({
 	const [values, setValues] = useState<Record<string, string>>({});
 	const [tried, setTried] = useState(false);
 	const first = useRef<HTMLInputElement>(null);
-	const missing = (name: string) => tried && !values[name]?.trim();
+	const missing = (name: string) => tried && !fields.find((f) => f.name === name)?.optional && !values[name]?.trim();
 
 	const send: ApprovalDecisionHandler = onDecide ?? ((id, allow, always, vals, persist) => void store.decide(id, allow, always, vals, false, persist));
 
 	const allow = (always = false, persist = false) => {
 		if (fields.length) {
 			setTried(true);
-			const empty = fields.find((f) => !values[f.name]?.trim());
+			const empty = fields.find((f) => !f.optional && !values[f.name]?.trim());
 			if (empty) {
 				document.getElementById(`ap-${req.id}-${empty.name}`)?.focus();
 				return;
 			}
-			send(req.id, true, false, Object.fromEntries(fields.map((f) => [f.name, values[f.name].trim()])), false);
+			send(req.id, true, false, Object.fromEntries(fields.map((f) => [f.name, (values[f.name] ?? "").trim()]).filter(([, v]) => v)), false);
 			return;
 		}
 		send(req.id, true, always, undefined, persist);
@@ -366,7 +366,7 @@ export function ApprovalInlineContent({
 		</CardFooter>
 	);
 	return (
-		<div ref={approval} className="flex min-h-0 flex-col" data-approval={req.id} data-tool={req.tool} data-inputs={fields.length || undefined}>
+		<div ref={approval} className="flex min-h-0 flex-1 flex-col" data-approval={req.id} data-tool={req.tool} data-inputs={fields.length || undefined}>
 			<ScrollArea className={RAIL_APPROVAL_SCROLL}>
 				<ScrollContent className="flex flex-col">
 					<ApprovalSections

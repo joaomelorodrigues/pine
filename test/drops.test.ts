@@ -4,11 +4,8 @@ import net from "node:net";
 import path from "node:path";
 import { test } from "node:test";
 import { parseLine } from "../src/sources/syslog.ts";
-import { harness, mockMsg, PATIENCE, sleep, until } from "./support/harness.ts";
+import { harness, PATIENCE, sleep, until } from "./support/harness.ts";
 import { png } from "./support/png.ts";
-
-const owner = { trust: "owner" as const };
-const call = (name: string, args: any) => ({ name, args });
 const crlf = (s: string) => s.replace(/\r?\n/g, "\r\n");
 const b64 = (s: string) => Buffer.from(s).toString("base64");
 
@@ -179,40 +176,6 @@ test("smtp: a drop that takes mail from the device that proves itself, for the r
 	await h.close();
 });
 
-test("smtp by asking: pine makes the password, says what to enter in the device, and a device without a login needs its address", async () => {
-	const port = await freePort();
-	const h = await harness({ agents: { main: {} } });
-	const asked: any[] = [];
-	h.pine.bus.subscribe("approval/requested", (e) => {
-		asked.push(e.payload);
-		h.pine.approvals.decide((e.payload as any).id, true, "test");
-	});
-	const add = (name: string, options: any) => call("add_source", { name, type: "smtp", description: "x", options });
-	const r = await h.pine.agents.run({
-		agent: "main",
-		prompt: mockMsg([
-			{ tools: [add("a", { port: 0 }), add("b", { port, password: "short" }), add("c", { port, allow: ["the printer"] }), add("d", { port, to: ["nobody"] }), add("e", { port, allow: ["192.168.1.40"], user: "x" })] },
-			{ tools: [add("nas", { port, host: "127.0.0.1", to: ["Alerts@pine.home"] }), add("printer", { port: port + 1, host: "127.0.0.1", allow: ["192.168.1.40"] })] },
-		]),
-		...owner,
-	});
-	assert.equal(r.status, "done");
-	const refused = h.toolResults(h.mock.state.requests[1]);
-	for (const [i, re] of [/"port" must be a port number, for example 2525/, /the password must have 8 characters or more/, /"the printer" in "allow" is not an address or the beginning of one/, /"nobody" in "to" is not an e-mail address/, /"user" without a "password" does nothing/].entries()) assert.match(refused[i], re);
-	assert.equal(asked.length, 2);
-	assert.match(asked[0].summary, new RegExp(`It will: open a mail server on port ${port} of this computer that accepts mail from the user "device" with a password made now, addressed to alerts@pine\\.home, and passes nothing on to anybody; speak plain SMTP as these devices do: the password and the mail cross your network unencrypted; treat every mail as outside content, whoever it says it is from\\.`));
-	assert.match(asked[1].summary, /accepts mail without a login from the addresses 192\.168\.1\.40, and passes nothing on to anybody; speak plain SMTP as these devices do: the mail cross your network unencrypted/);
-	const done = h.toolResults().slice(-2);
-	assert.match(done[0], new RegExp(`Added the event source "nas" \\(smtp\\)\\. In the device, enter this computer's address as the mail \\(SMTP\\) server, port ${port}, without encryption \\(no SSL, no TLS\\), and the user "device"\\. The password is in pine's \\.env file as PINE_SOURCE_NAS_MAIN_PASSWORD, where your owner reads it\\. The recipient must be alerts@pine\\.home; the sender address can be anything\\.`));
-	assert.match(done[1], /and no login\. Any recipient address will do/);
-	const env = fs.readFileSync(path.join(h.home, ".env"), "utf8");
-	const made = /PINE_SOURCE_NAS_MAIN_PASSWORD=(\S+)/.exec(env)![1];
-	assert.ok(made.length >= 12 && !JSON.stringify(h.mock.state.requests).includes(made), "a password pine made never passes a model");
-	const sources = JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).sources;
-	assert.deepEqual([sources.nas.password, sources.nas.user, sources.printer.password, sources.printer.user], ["${PINE_SOURCE_NAS_MAIN_PASSWORD}", "device", undefined, undefined]);
-	await h.close();
-});
-
 test("syslog: the newer format, the older one, and a line that is neither", () => {
 	assert.deepEqual(parseLine('<34>1 2026-11-16T22:14:15.003Z fw.example.com su 4711 ID47 [exampleSDID@32473 iut="3" eventSource="App\\]lication"][x y="z"] ﻿\'su root\' failed for lonvick on /dev/pts/8'), { severity: "crit", facility: "auth", host: "fw.example.com", app: "su", message: "'su root' failed for lonvick on /dev/pts/8", time: "2026-11-16T22:14:15.003Z" });
 	assert.deepEqual(parseLine("<165>1 - - - - - - no time, no host, no program"), { severity: "notice", facility: "local4", host: undefined, app: undefined, message: "no time, no host, no program" });
@@ -224,34 +187,4 @@ test("syslog: the newer format, the older one, and a line that is neither", () =
 	assert.deepEqual(parseLine("not syslog at all"), { severity: "notice", facility: "user", message: "not syslog at all" });
 	assert.deepEqual(parseLine("<999>a number that is no priority"), { severity: "notice", facility: "user", message: "<999>a number that is no priority" });
 	assert.equal(parseLine(`<11>${"x".repeat(50_000)}`).message.length < 9000, true);
-});
-
-test("syslog by asking: without a list of addresses the owner is told that anyone can write lines", async () => {
-	const port = await freePort();
-	const h = await harness({ agents: { main: {} } });
-	const asked: any[] = [];
-	h.pine.bus.subscribe("approval/requested", (e) => {
-		asked.push(e.payload);
-		h.pine.approvals.decide((e.payload as any).id, true, "test");
-	});
-	const add = (name: string, options: any) => call("add_source", { name, type: "syslog", description: "x", options });
-	const r = await h.pine.agents.run({
-		agent: "main",
-		prompt: mockMsg([
-			{ tools: [add("a", { port: 70000 }), add("b", { port, protocol: "sctp" }), add("c", { port, severity: "loud" }), add("d", { port, match: "(" }), add("e", { port, perMinute: 0 }), add("f", { port, allow: ["router.lan"] })] },
-			{ tools: [add("open", { port, host: "127.0.0.1", severity: "Error" }), add("narrow", { port: port + 1, host: "127.0.0.1", protocol: "TCP", allow: ["192.168.1.1"], match: "link down", perMinute: 5 })] },
-		]),
-		...owner,
-	});
-	assert.equal(r.status, "done");
-	const refused = h.toolResults(h.mock.state.requests[1]);
-	for (const [i, re] of [/"port" must be a port number, for example 5514/, /"protocol" is "udp", "tcp" or "both"/, /"severity" is one of emerg, alert, crit, err, warning, notice, info, debug/, /"match" is not a regular expression/, /"perMinute" is a whole number from 1 to 600/, /"router\.lan" in "allow" is not an address or the beginning of one/].entries()) assert.match(refused[i], re);
-	assert.equal(asked.length, 2);
-	assert.match(asked[0].summary, new RegExp(`It will: listen on port ${port} \\(UDP\\) of this computer for the log lines devices send \\(syslog\\), and report those of severity "err" or worse; take lines from ANYONE who can reach the port, under any name: syslog has no login\\. "allow" with the device's address narrows it; report at most 20 lines a minute; what comes on top is counted and dropped\\.`));
-	assert.match(asked[1].summary, /\(TCP\) of this computer for the log lines devices send \(syslog\), from the addresses 192\.168\.1\.1, and report those of severity "warning" or worse in which \/link down\/ finds something; report at most 5 lines a minute/);
-	assert.ok(!/ANYONE/.test(asked[1].summary));
-	assert.match(h.toolResults().at(-2)!, new RegExp(`Added the event source "open" \\(syslog\\)\\. In the device, enter this computer's address as the remote log \\(syslog\\) server, port ${port}, protocol UDP\\.`));
-	const sources = JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).sources;
-	assert.deepEqual([sources.open.severity, sources.narrow.protocol, sources.narrow.severity], ["err", "tcp", "warning"]);
-	await h.close();
 });

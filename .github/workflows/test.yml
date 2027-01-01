@@ -47,7 +47,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'main' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "windows-latest"]') }}
+        # macos-15 (arm64) frequently fails runner acquisition at 15 min under GitHub's arm64 capacity
+        # limits; macos-15-intel runs the same macOS 15 OS and sandbox-exec without arm64 starvation.
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'main' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15-intel", "windows-latest"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -76,6 +78,13 @@ jobs:
       # A test that hangs fails after three minutes, instead of holding the job until its own limit.
       # The runners are slower than a computer at a desk: the tests' waits are four times as long.
       - run: node scripts/test.mjs --test-force-exit --test-timeout=180000 "test/*.test.ts"
+        env:
+          PINE_TEST_PATIENCE: "4"
+      # Run desktop pure-Node unit tests on the same macOS runner instead of requesting a second
+      # macos-15 runner in parallel (two concurrent macos-15 jobs often starve on hosted capacity).
+      - if: runner.os == 'macOS'
+        run: npm ci && npm run check && npm run test:unit
+        working-directory: desktop
         env:
           PINE_TEST_PATIENCE: "4"
 
@@ -107,7 +116,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'main' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15", "windows-latest"]') }}
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'main' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "windows-latest"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:

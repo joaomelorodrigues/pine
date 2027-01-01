@@ -260,6 +260,31 @@ if (carries && !prepackaged) {
 	// npm is a .cmd on Windows, which runs only through the shell there.
 	if (system === "win32") execFileSync(`npm ${install.join(" ")}`, { cwd: stage, stdio: "inherit", shell: true });
 	else run("npm", install, stage);
+	// node-datachannel lives in resources/pine (the daemon hosts Remote Access & P2P peers).
+	// When cross-packing macOS (e.g. x64 on arm64), fetch `@node-datachannel/darwin-${arch}` into
+	// stage/node_modules, and prune any other platform/arch bindings so only this target's ships.
+	const stageNdcPkg = path.join(stage, "node_modules", "node-datachannel", "package.json");
+	if (fs.existsSync(stageNdcPkg)) {
+		const ownNdcBinding = { darwin: `darwin-${arch}`, linux: `linux-${arch}-gnu`, win32: `win32-${arch}-msvc` }[system];
+		const stageNdcScope = path.join(stage, "node_modules", "@node-datachannel");
+		const targetNdcDir = path.join(stageNdcScope, ownNdcBinding);
+		if (system === "darwin" && !fs.existsSync(path.join(targetNdcDir, "node_datachannel.node"))) {
+			const version = JSON.parse(fs.readFileSync(stageNdcPkg, "utf8")).optionalDependencies?.[`@node-datachannel/${ownNdcBinding}`];
+			if (version) {
+				const into = path.join(root, ".stage", "datachannel");
+				fs.rmSync(into, { recursive: true, force: true });
+				fs.mkdirSync(into, { recursive: true });
+				const file = execFileSync("npm", ["pack", `@node-datachannel/${ownNdcBinding}@${version}`, "--pack-destination", into, "--silent"], { cwd: into, encoding: "utf8" }).trim().split("\n").pop();
+				fs.mkdirSync(targetNdcDir, { recursive: true });
+				run("/usr/bin/tar", ["-xzf", path.join(into, file), "--strip-components", "1", "-C", targetNdcDir], into);
+			}
+		}
+		if (fs.existsSync(stageNdcScope)) {
+			for (const entry of fs.readdirSync(stageNdcScope)) {
+				if (entry !== ownNdcBinding) fs.rmSync(path.join(stageNdcScope, entry), { recursive: true, force: true });
+			}
+		}
+	}
 	pruneBundledNodeModules(path.join(stage, "node_modules"));
 	// Its helpers, built: a Mac without Apple's developer tools could not build them itself. They are Mac programs only.
 	// (On Windows the C# ones, which the release then signs with the rest of the app.)
@@ -355,30 +380,9 @@ function sayVersion(exe) {
 	fs.writeFileSync(exe, Buffer.from(executable.generate()));
 }
 
-// node-datachannel, the peer connection of browser access, loads the binary of a package of its
-// own for each kind of Mac, and npm installs only this Mac's. (On Linux and Windows the app is
-// packed on a computer of its own kind, which has the right one.) For an app of the other kind the
-// other one is fetched here, at the version node-datachannel names, through npm, which checks it
-// against the registry's checksum, and put beside this Mac's.
-const datachannel = path.join(root, "node_modules", "@node-datachannel", `darwin-${arch}`);
-if (system === "darwin" && !fs.existsSync(path.join(datachannel, "node_datachannel.node"))) {
-	const version = JSON.parse(fs.readFileSync(path.join(root, "node_modules", "node-datachannel", "package.json"), "utf8")).optionalDependencies[`@node-datachannel/darwin-${arch}`];
-	const into = path.join(root, ".stage", "datachannel");
-	fs.rmSync(into, { recursive: true, force: true });
-	fs.mkdirSync(into, { recursive: true });
-	const file = execFileSync("npm", ["pack", `@node-datachannel/darwin-${arch}@${version}`, "--pack-destination", into, "--silent"], { cwd: into, encoding: "utf8" }).trim().split("\n").pop();
-	fs.mkdirSync(datachannel, { recursive: true });
-	run("/usr/bin/tar", ["-xzf", path.join(into, file), "--strip-components", "1", "-C", datachannel], into);
-}
-/** node-datachannel's binaries for other systems and processors than this app's, which the app leaves out. */
-const ownBinding = { darwin: `darwin-${arch}`, linux: `linux-${arch}-gnu`, win32: `win32-${arch}-msvc` }[system];
-const otherBindings = Object.keys(JSON.parse(fs.readFileSync(path.join(root, "node_modules", "node-datachannel", "package.json"), "utf8")).optionalDependencies ?? {})
-	.map((name) => name.replace("@node-datachannel/", ""))
-	.filter((name) => name !== ownBinding);
-
-// sherpa-onnx-node (on-device neural TTS) uses the same platform-package pattern as
-// node-datachannel: fetch the other Mac arch when cross-packing, and exclude every other platform
-// binding from the bundle so only this system/arch's native runtime ships inside app.asar.unpacked.
+// sherpa-onnx-node (on-device neural TTS) ships a platform package per OS/arch: fetch the other
+// Mac arch when cross-packing, and exclude every other platform binding from the bundle so only
+// this system/arch's native runtime ships inside app.asar.unpacked.
 const ownSherpaBinding = `${system === "win32" ? "win" : system}-${arch}`;
 const sherpaPkg = JSON.parse(fs.readFileSync(path.join(root, "node_modules", "sherpa-onnx-node", "package.json"), "utf8"));
 const sherpaDir = path.join(root, "node_modules", `sherpa-onnx-${ownSherpaBinding}`);
@@ -414,24 +418,16 @@ const made = await packApp({
 		// (A Linux package names where it comes from.)
 		extraMetadata: { version: pineVersion, homepage: "https://github.com/pmndre/pine" },
 		// Everything the app runs is in the two built folders: the page and the main process are bundles.
-		// The exceptions are node-pty, the terminal's pseudo-terminal, and node-datachannel, browser
-		// access's peer connection (dependencies of the app's, which the packer adds by itself):
-		// native, so they lie outside the archive, where they are signed with the app. Of
-		// node-datachannel's binaries only the one for this app's system and processor goes in (npm puts
-		// both of Linux's beside each other, for glibc and for musl; Electron is glibc). ssh2, the access
-		// server's SSH, is not bundled either (it is CommonJS that needs `__dirname`): it is added by
-		// the packer like them, inside the archive, without its native bindings (scripts/ssh2-pure.mjs).
+		// The exceptions are node-pty (terminal pseudo-terminal) and sherpa-onnx-node (on-device neural
+		// TTS): native addons unpacked outside the archive so they are signed with the app.
 		files: [
 			"dist/**",
 			"dist-electron/**",
 			"package.json",
-			...otherBindings.map((name) => `!node_modules/@node-datachannel/${name}/**`),
 			...otherSherpaBindings.map((name) => `!node_modules/sherpa-onnx-${name}/**`),
 		],
 		asarUnpack: [
 			"node_modules/node-pty/**",
-			"node_modules/node-datachannel/**",
-			"node_modules/@node-datachannel/**",
 			"node_modules/sherpa-onnx-node/**",
 			`node_modules/sherpa-onnx-${ownSherpaBinding}/**`,
 		],

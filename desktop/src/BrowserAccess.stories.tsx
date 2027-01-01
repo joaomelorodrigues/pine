@@ -96,63 +96,17 @@ export const VisibilityPaused: Story = {
 	},
 };
 
-/** With no relay configured, the form explains when a backup server helps. */
-export const NoRelay: Story = {
-	args: { state: waiting },
-	play: async ({ canvasElement }) => {
-		const canvas = within(canvasElement);
-		await userEvent.click(canvas.getByRole("button", { name: /Advanced network & testing/i }));
-		await expect(canvas.getByText("Relay server (TURN)")).toBeInTheDocument();
-		await expect(canvas.getByText(/direct link/)).toBeInTheDocument();
-		const address = canvas.getByLabelText("Address");
-		await userEvent.click(address);
-		await expect(address).toHaveValue("");
-		await expect(canvasElement.querySelector("[data-slot=relay-check]")).toBeNull();
-	},
-};
-
-const RELAY = { address: "turn:relay.example.com:3478", username: "pine" };
-
-/** A device is using the relay. The empty password field says a password is saved. */
-export const RelayUsable: Story = {
+/** A device connected through the automatic end-to-end encrypted relay shows "relayed" on its row. */
+export const Relayed: Story = {
 	args: {
 		state: {
 			...waiting,
 			devices: [{ ...devices[0], connected: { path: "relay" } }, devices[1]],
-			relay: { ...RELAY, password: true, check: { result: "usable", message: "This relay works. It gave this Mac an address." } },
 		},
 	},
 	play: async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
-		const password = canvas.getByLabelText("Password");
-		await userEvent.click(password);
-		await expect(password).toHaveValue("");
-		await expect(password).toHaveAttribute("placeholder", expect.stringMatching(/^Saved/));
 		await expect(canvas.getByText(/relayed/)).toBeInTheDocument();
-	},
-};
-
-/** Changing the relay address brings up a note below Password asking for it again. */
-export const RelayMoved: Story = {
-	args: { state: { ...waiting, relay: { ...RELAY, password: true } } },
-	play: async ({ canvasElement }) => {
-		const canvas = within(canvasElement);
-		const address = canvas.getByLabelText("Address");
-		await userEvent.clear(address);
-		await userEvent.type(address, "turn:other.example.com:3478");
-		const password = canvas.getByLabelText("Password");
-		await userEvent.click(password);
-		await expect(password).toHaveAccessibleDescription(/another address/);
-	},
-};
-
-/** A relay that refused the user name or password: it is kept, and the line under it says what to check. */
-export const RelayRefused: Story = {
-	args: {
-		state: { ...waiting, relay: { ...RELAY, password: true, check: { result: "failed", message: "Could not use this relay because it refused the user name or password. The relay is saved. Check both and save again." } } },
-	},
-	play: async ({ canvasElement }) => {
-		await expect(within(canvasElement).getByText(/refused the user name or password/)).toBeInTheDocument();
 	},
 };
 

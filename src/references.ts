@@ -16,7 +16,12 @@ export const MAX_REFERENCES = 10;
 const MAX_AGENT_CHARS = 120;
 const MAX_SESSION_CHARS = 200;
 const MAX_TITLE_CHARS = 200;
+const MAX_LINK_CHARS = 1024;
 const URL_PREFIX = "pine://conversation/";
+const HASH_PREFIX = "conversation=";
+
+/** Default Pine web client origin used for clickable conversation links when no custom service is configured. */
+export const DEFAULT_CONVERSATION_SERVICE = "https://pine-main.drcmda.workers.dev";
 
 export const sameReference = (a: { agent: string; session: string }, b: { agent: string; session: string }): boolean =>
 	a.agent === b.agent && a.session === b.session;
@@ -57,11 +62,28 @@ export function referenceUrl(ref: { agent: string; session: string }): string {
 	return `${URL_PREFIX}${encodeURIComponent(ref.agent)}/${encodeURIComponent(ref.session)}`;
 }
 
-export function parseReferenceUrl(text: string): { agent: string; session: string } | null {
-	const trimmed = text.trim();
-	if (!trimmed.startsWith(URL_PREFIX)) return null;
-	const rest = trimmed.slice(URL_PREFIX.length);
-	if (!rest || /\s/.test(rest)) return null;
+/**
+ * Clickable HTTPS link to a conversation (`https://<service>/#conversation=<agent>/<session>`).
+ * Uses the URL fragment so the target stays client-side and is never sent in HTTP requests,
+ * while remaining clickable in GitHub PRs, docs, and chat apps that strip custom `pine://` schemes.
+ */
+export function conversationLink(ref: { agent: string; session: string }, service?: string): string {
+	let origin = DEFAULT_CONVERSATION_SERVICE;
+	if (service) {
+		try {
+			const u = new URL(service.trim());
+			if ((u.protocol === "https:" || u.protocol === "http:") && u.hostname && !u.username && !u.password) {
+				origin = u.origin;
+			}
+		} catch {
+			// fall back to default service
+		}
+	}
+	return `${origin}/#${HASH_PREFIX}${encodeURIComponent(ref.agent)}/${encodeURIComponent(ref.session)}`;
+}
+
+function parseConversationPair(rest: string): { agent: string; session: string } | null {
+	if (!rest || /[\s\0-\x1f\x7f]/.test(rest)) return null;
 	const slash = rest.indexOf("/");
 	if (slash <= 0 || slash === rest.length - 1) return null;
 	const rawAgent = rest.slice(0, slash);
@@ -70,8 +92,37 @@ export function parseReferenceUrl(text: string): { agent: string; session: strin
 	try {
 		const agent = decodeURIComponent(rawAgent).trim();
 		const session = decodeURIComponent(rawSession).trim();
-		if (!agent || !session) return null;
+		if (!agent || !session || agent.length > MAX_AGENT_CHARS || session.length > MAX_SESSION_CHARS) return null;
 		return { agent, session };
+	} catch {
+		return null;
+	}
+}
+
+/** Parse a `pine://conversation/<agent>/<session>` custom-scheme URL strictly. */
+export function parseNativeReferenceUrl(text: string): { agent: string; session: string } | null {
+	const trimmed = text.trim();
+	if (!trimmed || trimmed.length > MAX_LINK_CHARS) return null;
+	if (!trimmed.toLowerCase().startsWith(URL_PREFIX)) return null;
+	return parseConversationPair(trimmed.slice(URL_PREFIX.length));
+}
+
+/**
+ * Parse a Pine conversation link in either custom-scheme form (`pine://conversation/<agent>/<session>`)
+ * or clickable HTTPS web form (`https://<service>/#conversation=<agent>/<session>`).
+ */
+export function parseReferenceUrl(text: string): { agent: string; session: string } | null {
+	const trimmed = text.trim();
+	if (!trimmed || trimmed.length > MAX_LINK_CHARS || /[\s\0-\x1f\x7f]/.test(trimmed)) return null;
+	const native = parseNativeReferenceUrl(trimmed);
+	if (native) return native;
+	if (!/^https?:\/\//i.test(trimmed)) return null;
+	try {
+		const u = new URL(trimmed);
+		if ((u.protocol !== "https:" && u.protocol !== "http:") || !u.hostname) return null;
+		const hash = u.hash.startsWith("#") ? u.hash.slice(1) : "";
+		if (!hash.startsWith(HASH_PREFIX)) return null;
+		return parseConversationPair(hash.slice(HASH_PREFIX.length));
 	} catch {
 		return null;
 	}

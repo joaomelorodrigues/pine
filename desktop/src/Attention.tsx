@@ -29,10 +29,12 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { MediaChoiceStrip, QuestionMediaStrip } from "@/components/question-card";
 import { ScrollContent } from "@/components/scroll-content";
 import { SideSheet } from "@/components/side-sheet";
 import { useAnimatedPresence } from "@/hooks/use-animated-presence";
-import type { Approval, KeptQuestion } from "./api.ts";
+import { type Approval, type KeptQuestion, media } from "./api.ts";
+import { safeQuestionMediaPath } from "./questions.ts";
 import { useTabStrip } from "@/hooks/use-tab-strip";
 import { ApprovalBody, labelParts, Why } from "./ApprovalDialog.tsx";
 import { approvalHeadline } from "./approval-view.ts";
@@ -149,19 +151,19 @@ function TokenBody({ req, onDone }: { req: Approval; onDone?: () => void }) {
 	const [sending, setSending] = useState(false);
 	const prefix = useId();
 	const firstRef = useRef<HTMLInputElement>(null);
-	const missing = (name: string) => tried && !values[name]?.trim();
+	const missing = (name: string) => tried && !fields.find((f) => f.name === name)?.optional && !values[name]?.trim();
 
 	const submit = async () => {
 		if (sending) return;
 		setTried(true);
-		const empty = fields.find((f) => !values[f.name]?.trim());
+		const empty = fields.find((f) => !f.optional && !values[f.name]?.trim());
 		if (empty) {
 			document.getElementById(`${prefix}-${empty.name}`)?.focus();
 			return;
 		}
 		setSending(true);
 		try {
-			await store.decide(req.id, true, false, Object.fromEntries(fields.map((f) => [f.name, values[f.name].trim()])));
+			await store.decide(req.id, true, false, Object.fromEntries(fields.map((f) => [f.name, (values[f.name] ?? "").trim()]).filter(([, v]) => v)));
 			onDone?.();
 		} finally {
 			setSending(false);
@@ -351,20 +353,34 @@ function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; ta
 				</div>
 			) : null}
 			<div id={questionId} className="text-sm font-medium text-foreground">{q.question}</div>
+			<QuestionMediaStrip media={q.media} resolveMedia={(file) => media.workspace(turn.agent, file, turn.session)} />
 			{q.options?.length ? (
 				<Questionnaire key={idx} onSubmit={(e) => e.preventDefault()}>
 					<QuestionnaireItem name="answer" multiple={q.multiSelect} aria-labelledby={questionId}>
-						<QuestionnaireChoices>
-							{q.options.map((opt, i) => (
-								<QuestionnaireChoice key={i} value={String(i)} checked={sel.includes(i)} onChange={() => toggleOption(i)}>
-									<span className="flex flex-wrap items-center justify-between gap-2">
-										<span className="min-w-0 font-medium">{opt.label}</span>
-										{i === 0 && !q.multiSelect ? <Badge variant="secondary">Recommended</Badge> : null}
-									</span>
-									{opt.description ? <QuestionnaireChoiceDescription>{opt.description}</QuestionnaireChoiceDescription> : null}
-								</QuestionnaireChoice>
-							))}
-						</QuestionnaireChoices>
+						{q.options.some((opt) => Boolean(safeQuestionMediaPath(opt.media ?? opt.image))) ? (
+							<MediaChoiceStrip
+								options={q.options}
+								multiSelect={q.multiSelect}
+								resolveMedia={(file) => media.workspace(turn.agent, file, turn.session)}
+								controlled
+								valueBase={0}
+								isSelected={(optIdx) => sel.includes(optIdx)}
+								onChoiceChange={(optIdx) => toggleOption(optIdx)}
+								onSelectFromPreview={(optIdx) => toggleOption(optIdx)}
+							/>
+						) : (
+							<QuestionnaireChoices>
+								{q.options.map((opt, i) => (
+									<QuestionnaireChoice key={i} value={String(i)} checked={sel.includes(i)} onChange={() => toggleOption(i)}>
+										<span className="flex flex-wrap items-center justify-between gap-2">
+											<span className="min-w-0 font-medium">{opt.label}</span>
+											{i === 0 && !q.multiSelect ? <Badge variant="secondary">Recommended</Badge> : null}
+										</span>
+										{opt.description ? <QuestionnaireChoiceDescription>{opt.description}</QuestionnaireChoiceDescription> : null}
+									</QuestionnaireChoice>
+								))}
+							</QuestionnaireChoices>
+						)}
 					</QuestionnaireItem>
 				</Questionnaire>
 			) : null}
@@ -895,7 +911,7 @@ export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = 
 			{visibleSummary.allPermIds.length > 0 ? (
 				<>
 					<Separator />
-					<div className="flex items-center gap-2 px-3 py-2.5" data-slot="attention-bulk-footer">
+					<div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-2.5" data-slot="attention-bulk-footer">
 						<div className="min-w-0 flex-1">
 							<div className="text-xs font-medium text-foreground">
 								{selectedIds.length

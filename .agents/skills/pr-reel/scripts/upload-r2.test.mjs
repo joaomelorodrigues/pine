@@ -10,7 +10,9 @@ import {
 	computeRevisionHash,
 	inferContentType,
 	loadR2S3Credentials,
+	S3_PART_BYTES,
 	signS3Request,
+	uploadFileToR2,
 } from "./upload-r2.mjs";
 
 test("inferContentType maps common reel media extensions", () => {
@@ -109,4 +111,72 @@ test("buildUploadManifest exposes urls keyed by filename alongside uploaded entr
 	});
 	assert.equal(manifest.prefix, "reels/pr-654/cd7ed6d2");
 	assert.equal(manifest.rev, "cd7ed6d2");
+});
+
+test("uploadFileToR2 S3 multipart defaults to 8 MiB parts and retries transient network and 5xx errors", async (t) => {
+	assert.equal(S3_PART_BYTES, 8 * 1024 * 1024);
+
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "r2-s3-retry-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const samplePath = path.join(dir, "sample.mp4");
+	fs.writeFileSync(samplePath, Buffer.alloc(25, 0x42));
+
+	let initAttempts = 0;
+	const partAttempts = new Map();
+	let completeAttempts = 0;
+
+	const originalFetch = globalThis.fetch;
+	globalThis.fetch = async (url, init) => {
+		const parsed = new URL(String(url));
+		const method = init?.method || "GET";
+		if (method === "POST" && parsed.searchParams.has("uploads")) {
+			initAttempts++;
+			return new Response("<InitiateMultipartUploadResult><UploadId>up-1</UploadId></InitiateMultipartUploadResult>", {
+				status: 200,
+			});
+		}
+		if (method === "PUT" && parsed.searchParams.has("partNumber")) {
+			const partNum = Number(parsed.searchParams.get("partNumber"));
+			const count = (partAttempts.get(partNum) || 0) + 1;
+			partAttempts.set(partNum, count);
+			if (partNum === 1 && count === 1) {
+				throw new TypeError("fetch failed", { cause: Object.assign(new Error("reset"), { code: "ECONNRESET" }) });
+			}
+			if (partNum === 2 && count === 1) {
+				return new Response("upstream busy", { status: 503 });
+			}
+			return new Response(null, { status: 200, headers: { etag: `"etag-${partNum}"` } });
+		}
+		if (method === "POST" && parsed.searchParams.has("uploadId")) {
+			completeAttempts++;
+			if (completeAttempts === 1) {
+				return new Response("try again", { status: 502 });
+			}
+			return new Response("<CompleteMultipartUploadResult></CompleteMultipartUploadResult>", { status: 200 });
+		}
+		throw new Error(`Unexpected request: ${method} ${url}`);
+	};
+	t.after(() => {
+		globalThis.fetch = originalFetch;
+	});
+
+	const res = await uploadFileToR2({
+		filePath: samplePath,
+		key: "compilations/next/test/sample.mp4",
+		accountId: "acct123",
+		bucket: "pine-reels",
+		publicUrl: "https://pub-demo.r2.dev",
+		forceS3: true,
+		partBytes: 10,
+		retryDelayMs: 1,
+		env: { R2_ACCESS_KEY_ID: "AK", R2_SECRET_ACCESS_KEY: "SK" },
+	});
+
+	assert.equal(res.method, "s3-multipart");
+	assert.equal(res.url, "https://pub-demo.r2.dev/compilations/next/test/sample.mp4");
+	assert.equal(initAttempts, 1);
+	assert.equal(partAttempts.get(1), 2);
+	assert.equal(partAttempts.get(2), 2);
+	assert.equal(partAttempts.get(3), 1);
+	assert.equal(completeAttempts, 2);
 });

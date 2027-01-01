@@ -30,18 +30,23 @@ interface Kind {
 	mac?: string;
 	/** Under ~/.config. */
 	linux?: string;
-	/** Under HKCU\Software in the registry, and under %LOCALAPPDATA%. */
+	/** Under %LOCALAPPDATA% (the browser's profile parent, holding `User Data`). */
 	win?: string;
+	/** Under HKCU\Software: registry subkeys the browser actually queries for NativeMessagingHosts on Windows. */
+	winKeys?: string[];
 }
 
+// On Windows, Chromium's launch_context_win.cc checks Software\Chromium (non-Google builds) and
+// unconditionally falls back to Software\Google\Chrome (never per-channel or vendor keys like
+// Chrome Beta, Chrome SxS, BraveSoftware\Brave-Browser, or Vivaldi); Edge checks Software\Microsoft\Edge.
 const KINDS: Kind[] = [
-	{ name: "Chrome", mac: "Google/Chrome", linux: "google-chrome", win: "Google\\Chrome" },
-	{ name: "Chrome Beta", mac: "Google/Chrome Beta", linux: "google-chrome-beta", win: "Google\\Chrome Beta" },
-	{ name: "Chrome Canary", mac: "Google/Chrome Canary", linux: "google-chrome-unstable", win: "Google\\Chrome SxS" },
-	{ name: "Chromium", mac: "Chromium", linux: "chromium", win: "Chromium" },
-	{ name: "Brave", mac: "BraveSoftware/Brave-Browser", linux: "BraveSoftware/Brave-Browser", win: "BraveSoftware\\Brave-Browser" },
-	{ name: "Edge", mac: "Microsoft Edge", linux: "microsoft-edge", win: "Microsoft\\Edge" },
-	{ name: "Vivaldi", mac: "Vivaldi", linux: "vivaldi", win: "Vivaldi" },
+	{ name: "Chrome", mac: "Google/Chrome", linux: "google-chrome", win: "Google\\Chrome", winKeys: ["Google\\Chrome"] },
+	{ name: "Chrome Beta", mac: "Google/Chrome Beta", linux: "google-chrome-beta", win: "Google\\Chrome Beta", winKeys: ["Google\\Chrome"] },
+	{ name: "Chrome Canary", mac: "Google/Chrome Canary", linux: "google-chrome-unstable", win: "Google\\Chrome SxS", winKeys: ["Google\\Chrome"] },
+	{ name: "Chromium", mac: "Chromium", linux: "chromium", win: "Chromium", winKeys: ["Chromium"] },
+	{ name: "Brave", mac: "BraveSoftware/Brave-Browser", linux: "BraveSoftware/Brave-Browser", win: "BraveSoftware\\Brave-Browser", winKeys: ["Google\\Chrome"] },
+	{ name: "Edge", mac: "Microsoft Edge", linux: "microsoft-edge", win: "Microsoft\\Edge", winKeys: ["Microsoft\\Edge"] },
+	{ name: "Vivaldi", mac: "Vivaldi", linux: "vivaldi", win: "Vivaldi", winKeys: ["Google\\Chrome"] },
 	{ name: "Arc", mac: "Arc/User Data" },
 ];
 
@@ -82,13 +87,21 @@ const platformOf = (w: ChromeWhere) => w.platform ?? process.platform;
 // (PINE_CHROME_STORE is for pine's own tests: the store page there would be once the extension is in a store.)
 const storeOf = () => process.env.PINE_CHROME_STORE || STORE;
 
-/** The browsers of this account, with the folder each looks for hosts in (macOS, Linux) or its registry key (Windows). */
-function found(w: ChromeWhere): Array<{ name: string; dir?: string; key?: string }> {
+interface FoundBrowser {
+	name: string;
+	dir?: string;
+	keys?: string[];
+}
+
+/** The browsers of this account, with the folder each looks for hosts in (macOS, Linux) or its registry keys (Windows). */
+function found(w: ChromeWhere): FoundBrowser[] {
 	const [account, platform] = [accountOf(w), platformOf(w)];
-	const list: Array<{ name: string; dir?: string; key?: string }> = [];
+	const list: FoundBrowser[] = [];
 	for (const kind of KINDS) {
 		if (platform === "win32") {
-			if (kind.win && fs.existsSync(path.join(account, "AppData", "Local", kind.win, "User Data"))) list.push({ name: kind.name, key: `HKCU\\Software\\${kind.win}\\NativeMessagingHosts\\${HOST_NAME}` });
+			if (kind.win && kind.winKeys?.length && fs.existsSync(path.join(account, "AppData", "Local", ...kind.win.split("\\"), "User Data"))) {
+				list.push({ name: kind.name, keys: kind.winKeys.map((sub) => `HKCU\\Software\\${sub}\\NativeMessagingHosts\\${HOST_NAME}`) });
+			}
 			continue;
 		}
 		const sub = platform === "darwin" ? kind.mac : kind.linux;
@@ -123,7 +136,19 @@ function put(file: string, content: string, mode: number): void {
 
 const reg = (args: string[]) => execFileSync(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "reg.exe"), args, { stdio: "ignore", windowsHide: true });
 
-function registered(w: ChromeWhere, browser: { dir?: string; key?: string }): boolean {
+function keyRegistered(key: string, cache?: Map<string, boolean>): boolean {
+	const cached = cache?.get(key);
+	if (cached !== undefined) return cached;
+	let ok = false;
+	try {
+		reg(["query", key, "/ve"]);
+		ok = true;
+	} catch {}
+	cache?.set(key, ok);
+	return ok;
+}
+
+function registered(w: ChromeWhere, browser: FoundBrowser, cache?: Map<string, boolean>): boolean {
 	if (browser.dir) {
 		try {
 			return JSON.parse(fs.readFileSync(path.join(browser.dir, `${HOST_NAME}.json`), "utf8")).path === launcherOf(w.home, platformOf(w));
@@ -131,12 +156,7 @@ function registered(w: ChromeWhere, browser: { dir?: string; key?: string }): bo
 			return false;
 		}
 	}
-	try {
-		reg(["query", browser.key!, "/ve"]);
-		return true;
-	} catch {
-		return false;
-	}
+	return Boolean(browser.keys?.length) && browser.keys!.every((key) => keyRegistered(key, cache));
 }
 
 /** The owner connected pine to this computer's browsers at some time. */
@@ -155,10 +175,28 @@ export function connectChrome(w: ChromeWhere): string[] {
 	const names: string[] = [];
 	const own = path.join(dirOf(w.home), `${HOST_NAME}.json`);
 	if (platform === "win32") put(own, manifest(w), 0o600);
+	// Multiple Chromium browsers share HKCU\Software\Google\Chrome; write each unique key once.
+	const done = new Map<string, boolean>();
 	for (const browser of found(w)) {
 		try {
 			if (browser.dir) put(path.join(browser.dir, `${HOST_NAME}.json`), manifest(w), 0o644);
-			else reg(["add", browser.key!, "/ve", "/t", "REG_SZ", "/d", own, "/f"]);
+			else {
+				let ok = Boolean(browser.keys?.length);
+				for (const key of browser.keys ?? []) {
+					let wrote = done.get(key);
+					if (wrote === undefined) {
+						try {
+							reg(["add", key, "/ve", "/t", "REG_SZ", "/d", own, "/f"]);
+							wrote = true;
+						} catch {
+							wrote = false;
+						}
+						done.set(key, wrote);
+					}
+					if (!wrote) ok = false;
+				}
+				if (!ok) continue;
+			}
 			names.push(browser.name);
 		} catch {
 			// A browser whose folder cannot be written is left out, and the others are not held up by it.
@@ -169,13 +207,22 @@ export function connectChrome(w: ChromeWhere): string[] {
 
 /** Takes back what connectChrome did: the browsers no longer know pine's host, and pine's home has none. */
 export function disconnectChrome(w: ChromeWhere): void {
+	const seen = new Set<string>();
 	for (const browser of found(w)) {
 		try {
 			if (browser.dir) {
 				const file = path.join(browser.dir, `${HOST_NAME}.json`);
 				// Only pine's own entry of this home: another home's stays.
 				if (registered(w, browser)) fs.rmSync(file, { force: true });
-			} else reg(["delete", browser.key!, "/f"]);
+			} else {
+				for (const key of browser.keys ?? []) {
+					if (seen.has(key)) continue;
+					seen.add(key);
+					try {
+						reg(["delete", key, "/f"]);
+					} catch {}
+				}
+			}
 		} catch {}
 	}
 	fs.rmSync(dirOf(w.home), { recursive: true, force: true });
@@ -202,5 +249,6 @@ export function chromeConnected(dataDir: string): ChromeState["connected"] {
 export function chromeState(w: ChromeWhere): ChromeState {
 	const connected = chromeConnected(w.dataDir);
 	const set = isSet(w);
-	return { set, browsers: found(w).map((b) => ({ name: b.name, registered: set && registered(w, b) })), ...(connected ? { connected } : {}), folder: set ? folderOf(w.home) : SOURCE, ...(storeOf() ? { store: storeOf() } : {}) };
+	const cache = new Map<string, boolean>();
+	return { set, browsers: found(w).map((b) => ({ name: b.name, registered: set && registered(w, b, cache) })), ...(connected ? { connected } : {}), folder: set ? folderOf(w.home) : SOURCE, ...(storeOf() ? { store: storeOf() } : {}) };
 }

@@ -24,6 +24,8 @@ test("compact stores the summary on the task, emits it on done, and serves it vi
 
 	const events: any[] = [];
 	h.pine.bus.subscribe("agent/main/done", (e) => void events.push(e.payload));
+	const contexts: any[] = [];
+	h.pine.bus.subscribe("agent/main/message", (e) => void contexts.push((e.payload as any).context));
 
 	const task = h.pine.agents.compact("main", "work");
 	await until(() => h.pine.tasks.get(task.id)?.status === "done", 5000, "compaction task finishes");
@@ -37,6 +39,14 @@ test("compact stores the summary on the task, emits it on done, and serves it vi
 	assert.ok(doneEv, "done event published");
 	assert.equal(doneEv.compact, true);
 	assert.equal(doneEv.compaction?.summary, stored.meta.compaction?.summary);
+
+	// How full the conversation is now is known at once, not only after the next answer.
+	const after = stored.meta.compaction?.tokensAfter;
+	assert.ok(after, "tokensAfter recorded");
+	assert.equal(contexts.at(-1)?.tokens, after);
+	assert.equal(contexts.at(-1)?.percent, Math.round((100 * after) / contexts.at(-1).window));
+	assert.deepEqual(doneEv.stats?.context, contexts.at(-1));
+	assert.deepEqual(h.pine.agents.status().sessions.find((s: any) => s.session === "work")?.context, contexts.at(-1));
 
 	const tr = h.pine.agents.transcript(task.id);
 	assert.ok(tr, "transcript exists for compact task");
@@ -136,4 +146,18 @@ test("repeated compaction consolidates and clamps growing summaries via session_
 	assert.ok(secondSummary.length <= COMPACTION_SUMMARY_MAX_CHARS, `second summary clamped (${secondSummary.length} <= ${COMPACTION_SUMMARY_MAX_CHARS})`);
 	assert.ok(secondSummary.includes("Build widget"), "preserved goal");
 	assert.ok(secondSummary.includes("Finish widget."), "preserved next steps");
+});
+
+test("when pi shortens the conversation by itself after an answer, the turn says how full it is now, not how full it was", async (t) => {
+	const WINDOW = 100_000;
+	const full = (body: any): number => (JSON.stringify(body.messages?.at(-1) ?? "").includes("fill it up") ? 95_000 : 1000);
+	const h = await harness({ agents: { main: {} }, model: { contextWindow: WINDOW }, mockOptions: { promptTokens: full } });
+	t.after(() => h.close());
+	await h.pine.agents.run({ agent: "main", session: "auto", prompt: mockMsg([{ text: big("first-reply") }], big("first-turn")), ...owner });
+	await h.pine.agents.run({ agent: "main", session: "auto", prompt: mockMsg([{ text: big("second-reply") }], big("second-turn")), ...owner });
+	const task = await h.pine.agents.run({ agent: "main", session: "auto", prompt: mockMsg([{ text: "full" }], "fill it up"), ...owner });
+	const context = h.pine.tasks.get(task.id)?.meta.stats?.context;
+	// The model server counted 95,000; the first turn is a summary now, the second and the instructions are still there.
+	assert.ok(context?.tokens && context.tokens < 90_000, `what is left after the compaction, not ${context?.tokens}`);
+	assert.equal(context.percent, Math.round((100 * context.tokens) / WINDOW));
 });

@@ -32,7 +32,7 @@ import type { McpServerConfig } from "./config.ts";
 export const FIND_TOOLS = "find_tools";
 
 /** Tools that stay declared by themselves: what almost every conversation uses. */
-export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "design", "open_file", "manual", "download", FIND_TOOLS];
+export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "design", "canvas", "open_file", "manual", "download", FIND_TOOLS];
 /** Of pine's bundled MCP servers, those whose tools stay declared by themselves (by the `pine` name of the server). */
 export const DECLARED_SERVERS = ["web"];
 
@@ -57,7 +57,7 @@ const GROUPS: Array<[id: string, name: string, about: string, tools: string[]]> 
 	["mcp", "pine_mcp", "MCP servers: connect, remove, sign in, and read resources.", ["add_mcp_server", "remove_mcp_server", "sign_in_mcp_server", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"]],
 	["skills", "pine_skills", "Skills: reusable procedures stored by pine or in a workspace skill folder.", ["add_skill", "remove_skill"]],
 	["extensions", "pine_extensions", "Extensions: install, update, or remove pi extensions/packages.", ["add_extension", "update_extension", "remove_extension"]],
-	["agents", "pine_agents", "Agents: create, update, rename, remove, and tidy agent workspaces.", ["create_agent", "update_agent", "rename_agent", "remove_agent", "workspace_files", "clean_workspace"]],
+	["agents", "pine_agents", "Agents: create, update, rename, remove, export, import, and tidy agent workspaces.", ["create_agent", "update_agent", "rename_agent", "remove_agent", "export_agent", "import_agent", "workspace_files", "clean_workspace"]],
 	[
 		"settings",
 		"pine_settings",
@@ -70,7 +70,7 @@ const GROUPS: Array<[id: string, name: string, about: string, tools: string[]]> 
 		"Boards: shared task queue across you, sub-agents, or other agents (pine_list: boards).",
 		["board_read", "board_post", "board_claim", "board_progress", "board_done", "board_answer", "board_remove"],
 	],
-	["other", "pine_other", "Other pine actions (access requests, file handoff, cleanup, programs, worktrees, shared state, event log).", ["request_access", "give_files", "cleanup", "release_files", "set_notifications", "stop_program", "remove_worktree", "state_get", "state_set", "events"]],
+	["other", "pine_other", "Other pine actions (access requests, file handoff, cleanup, programs, worktrees, shared state, event log, catalog sync).", ["request_access", "give_files", "cleanup", "release_files", "set_notifications", "catalog_sync", "stop_program", "remove_worktree", "state_get", "state_set", "events"]],
 	[
 		"conversations",
 		"pine_conversations",
@@ -123,11 +123,14 @@ const BRIEF: Record<string, string> = {
 	update_agent: 'update an agent (color, scroll, notify, instructions, model, reasoning, mode, tools, delegates, reach, subagentWait); pass only changes',
 	rename_agent: "rename an agent id",
 	remove_agent: "delete an agent and its folders",
+	export_agent: "export an agent as a secret-free Agent Plugins 1.1.0 bundle directory (excludes .env, USER.md, MEMORY.md by default)",
+	import_agent: "import an agent from a git URL or local Agent Plugins 1.1.0 bundle (dryRun previews; owner confirms)",
 	workspace_files: 'list files in an agent workspace with sizes/ages ("ask": true asks the agent first; untrusted output)',
 	clean_workspace: "move released files from an agent workspace to pine's trash (dry previews)",
 	cleanup: 'inspect/configure retention days, protect paths, trash workspace files (remove), or run now; main can pass agent or review',
 	release_files: 'mark own workspace files to remove or keep for later cleanup',
 	set_notifications: "check or toggle background OS/bell alerts (false for silent/external-channel agents)",
+	catalog_sync: '3-way sync with an agent\'s catalog origin (op: "status", "advance_base", or "stage_upstream")',
 	storage: "pine disk usage per agent and idle worktrees",
 	settings: "current pine settings",
 	set_setting: "change a pine setting by key (e.g. defaults.model, defaults.bashTimeoutSec)",
@@ -144,7 +147,7 @@ const BRIEF: Record<string, string> = {
 	sign_in: "sign in to a model provider, web search (brave, keenable), or typesafe (owner enters secrets in dialog)",
 	sign_out: "remove a provider, web search, or typesafe sign-in",
 	request_access: "ask owner for a folder outside your workspace or shell network access",
-	give_files: "copy workspace files to the calling agent's workspace (it cannot read your paths)",
+	give_files: "deliver finished downloads, files, or folders as cards to your owner (zero-copy locally), to a shared room, or as copies to the calling agent",
 	stop_program: "stop a running/background program by id, or list running programs if id omitted",
 	remove_worktree: "list or remove an open sub-task worktree from this conversation",
 	boards: "available boards and open/taken/done counts",
@@ -186,7 +189,7 @@ const BROWSER_BRIEF: Record<string, string> = {
 	browser_find: "search the page text for words or a regular expression",
 	browser_wait_for: "wait for text to appear or to go, or for a number of seconds",
 	browser_navigate_back: "go back one page",
-	browser_tabs: "list, open, close or select a tab",
+	browser_tabs: 'list, open, close or select a tab (in Pine in Chrome, action "new" with newWindow: true opens a new foreground browser window when your owner asks for a separate window)',
 	browser_take_screenshot: "a picture of the page or of one element",
 	browser_console_messages: "what the page wrote to the console",
 	browser_handle_dialog: "answer a dialog the page opened",
@@ -195,7 +198,7 @@ const BROWSER_BRIEF: Record<string, string> = {
 	browser_close: "close the page, when your owner asks for that (a page you have read can stay open)",
 	browser_show: "show the browser as a window on your owner's screen",
 	browser_hide: "take the browser's window off your owner's screen again",
-	browser_to_chrome: 'switch to Pine in Chrome: opens a "pine" tab group inside your owner\'s real browser (Chrome, Brave or Edge) where all their logins and auth are already present. When Pine in Chrome is connected and not already active (see <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals, logins/auth) — or when your owner says "my browser", "Chrome", "Brave", "your tab group" or "the extension"',
+	browser_to_chrome: 'switch to Pine in Chrome: opens a "pine" tab group inside your owner\'s real browser (Chrome, Brave or Edge) where all their logins and auth are already present. When Pine in Chrome is connected and not already active (see <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals, logins/auth) — or when your owner says "my browser", "Chrome", "Brave", "your tab group" or "the extension". Pass newWindow: true only when your owner explicitly asks for a new or separate browser window',
 	browser_to_pine: "switch back to Pine's built-in Playwright browser (isolated, no personal logins): ALWAYS call this before browser_navigate for localhost, 127.0.0.1, dev servers, app debugging, and local MCP/preview services when currently in Pine in Chrome",
 };
 
@@ -270,6 +273,21 @@ const ARG_HINT: Record<string, string> = {
 	"update_agent.subagentWait": 'whether it waits for its sub-agents: agent (it decides), always, never; "default" for the setting defaults.subagentWait',
 	"rename_agent.to": "the new id: lowercase letters, digits, - and _",
 	"remove_agent.keep_files": "true to keep the agent's folder",
+	"export_agent.outDir": "output directory path; leave out for <workspace>/<id>.pine-agent",
+	"export_agent.include": "extra workspace-relative paths to include (never .env, USER.md, keys, or sessions)",
+	"export_agent.includeMemory": "true to include MEMORY.md (default false)",
+	"export_agent.version": 'semver bundle version (default "1.0.0")',
+	"import_agent.source": 'git URL ("https://...", "git:github.com/owner/repo") or local bundle folder path',
+	"import_agent.dryRun": "true to preview skills, MCP servers, disabled automations, and requiredEnv without writing",
+	"catalog_sync.op": '"status" (3-way diff), "advance_base" (update origin-base/ after approved pull), or "stage_upstream" (build secret-free bundle for PR)',
+	"catalog_sync.agent": "target catalog-installed agent id (defaults to yourself; only main may target another agent)",
+	"catalog_sync.refresh": "true to fetch latest upstream commit from the catalog source first",
+	"catalog_sync.diff": "true to include unified diffs (base -> local and base -> upstream) in status",
+	"catalog_sync.contents": "true to include full base/local/upstream contents for 3-way merging",
+	"catalog_sync.files": 'optional sync paths to inspect or overlay (e.g. ["AGENTS.md", "files/runbook.md"])',
+	"catalog_sync.outDir": "destination directory for stage_upstream (defaults to <workspace>/<plugin>-upstream)",
+	"catalog_sync.includeLocal": "for stage_upstream: overlay local changes onto origin-base/ (default true)",
+	"catalog_sync.syncSkills": "for advance_base: also reinstall updated upstream skills/ into the agent",
 	"set_setting.value": 'as text; "default" removes the entry',
 	"add_route.on": "the topic it listens to, as sources shows it",
 	"add_route.when": "JSON filter on the event",
@@ -308,8 +326,12 @@ const ARG_HINT: Record<string, string> = {
 	"board_remove.id": "one task or note, to remove only that",
 	"board_post.on": "for a note: the task it is about",
 	"board_post.scope": "needed for a new board with a name: whom it is for",
+	"board_post.files": "workspace file paths to attach as artifacts (conversation/room boards only)",
+	"board_post.artifacts": "existing conversation/room artifact IDs to attach",
 	"board_answer.all": "true: for every task that has or will have the same question",
 	"board_done.result": "the result, why it failed, or the question",
+	"board_done.files": "workspace file paths to attach as artifacts (conversation/room boards only)",
+	"board_done.artifacts": "existing conversation/room artifact IDs to attach",
 	"board_progress.id": "the task's number (must be held by you)",
 	"board_progress.current": "completed or current count (>= 0)",
 	"board_progress.total": "optional target total (> 0)",
@@ -405,14 +427,15 @@ export function helpOf(tool: Tool, short: string, via?: { name: string; key: str
 
 /** Short descriptions of the built-in tools and pine's everyday ones: enough to make the first call right. */
 const SHORT: Record<string, string> = {
-	read: "Read a text file (up to 2000 lines or 50KB; use offset/limit for more) or an image (jpg, png, gif, webp, bmp), returned with its path.",
+	read: "Read a text file (up to 2000 lines or 50KB; use offset/limit for more), an image (jpg, png, gif, webp, bmp), or a video (mp4, mov, webm, mkv), returned with its path.",
 	bash: "Run a bash command in a fresh shell in the current folder (cd does not carry over); returns stdout and stderr. Stopped after 300s unless timeout (seconds) is passed; background jobs (nohup CMD > /tmp/name.log 2>&1 &) keep running. Long output keeps 1/3 head and 2/3 tail, with the full output saved to a file.",
 	edit: "Edit a file by exact text replacement; batch changes to one file in one call. Each edits[].oldText must match uniquely. Returns the changed lines.",
 	delegate: 'Hand a self-contained task to another agent (not sub-agents: use subagent). Pass needed files via "files" and ask for returned files via give_files. Preserve the owner\'s wording and board task ids. For several agents, call delegate for each of them in the same message.',
 	subagent: 'Run independent sub-tasks in parallel using copies of yourself (empty context, self-contained tasks; list paths first, one piece per task — never one task for the whole job). Optional "model" (provider/model) and "worktree" (isolated git checkout; remove with remove_worktree).',
 	todo: "Maintain a short step list for multi-step tasks; send the full list each update (pending, in_progress, done) or empty to clear.",
-	question: "Ask your owner one blocking question (2–6 options with recommended first, optional multiSelect). End your turn to wait for their reply. Not for permissions.",
+	question: "Ask your owner a clarifying, confirmation, or choice question with clickable options (recommended first, optional multiSelect) instead of plain text; attach local image/video/audio paths via `media` (shared gallery) or `options[].media` (per option) instead of Markdown embeds. One call per question; end your turn to wait. Not for permissions.",
 	design: 'Manage Design pane artboards (scope: "session" default, or "agent" for reusable assets). Actions: open, status, list, export (pdf/png), move, handoff, clear_pins, close.',
+	canvas: 'Build and run live interactive HTML apps in the Canvas tab (read manual "canvas" for `window.pine` bridge API). Actions: list, create, write, edit, read, sync, state, patch_state, cursor, errors, run, open, close, delete.',
 	open_file: "Open a workspace file in pine's side-panel viewer (Markdown renders formatted); call after writing a plan, spec, or report.",
 	manual: 'Search pine\'s manual ("search": short plain words; "read": part ids in full). Search first, then read matching parts.',
 };
@@ -463,6 +486,11 @@ function leanSchema(s: any, texts: "all" | "first" | "none", depth = 0): any {
 		delete rest.oneOf;
 		if (real.length && consts.every((c) => typeof c === "string")) return leanSchema({ ...rest, type: "string", enum: consts }, texts, depth);
 		if (real.length === 1) return leanSchema({ ...rest, ...real[0] }, texts, depth);
+		// An object-or-shorthand union (such as `question.options`: `{ label, description } | string`) collapses to the
+		// structured object branch so strict schema adapters (Gemini/ACP) keep `properties` instead of dropping to `{}`.
+		const objects = real.filter((v) => v?.type === "object" && v?.properties);
+		const primitives = real.filter((v) => typeof v?.type === "string" && ["string", "number", "integer", "boolean"].includes(v.type));
+		if (objects.length === 1 && objects.length + primitives.length === real.length) return leanSchema({ ...rest, ...objects[0] }, texts, depth);
 	}
 	const out: any = {};
 	for (const [k, v] of Object.entries(s)) {
@@ -508,7 +536,7 @@ export function shortTool(name: string, description: string, parameters: any): {
 }
 
 /** The order tools are declared in: see shortDeclarations. */
-const FIRST = ["read", "bash", "edit", "write", "grep", "find", "ls", "download", "manual", "question", "todo", "design", "open_file", FIND_TOOLS];
+const FIRST = ["read", "bash", "edit", "write", "grep", "find", "ls", "download", "manual", "question", "todo", "design", "canvas", "open_file", FIND_TOOLS];
 const LAST = ["pine_list", "pine_other", "pine_mcp", "pine_skills", "pine_extensions", "pine_sources", "pine_schedules", "pine_board", "subagent", "delegate", "pine_agents", "pine_settings", "pine_conversations"];
 
 /**
@@ -660,6 +688,14 @@ export function easeCodingArgs(name: string, raw: unknown): unknown {
 		aliasKeys(args, { ...PATH_ALIASES, contents: "content", text: "content", data: "content" });
 	} else if (name === "edit") {
 		aliasKeys(args, { ...PATH_ALIASES, ...EDIT_ITEM_ALIASES });
+		if (typeof args.edits === "string") {
+			try {
+				const parsed = JSON.parse(args.edits);
+				if (Array.isArray(parsed)) args.edits = parsed;
+			} catch {
+				// let schema validation report malformed JSON
+			}
+		}
 		if (Array.isArray(args.edits)) {
 			args.edits = args.edits.map((item: unknown) => {
 				if (!item || typeof item !== "object" || Array.isArray(item)) return item;
@@ -891,6 +927,7 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 	const byName = new Map([...fams.values()].map((f) => [f.name, f]));
 	const names = new Set(byName.keys());
 	let known: Tool[] = [];
+	let standalone: Tool[] = [];
 
 	/** An argument as the family declares it: its type and choices, and a few words where they are needed. */
 	const argOf = (f: Family, t: Tool, k: string, v: any): any => {
@@ -996,10 +1033,12 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 		const declared = loadout.declared as Tool[];
 		f.members = [];
 		known = [];
+		standalone = [];
 		for (const t of declared) {
 			if (names.has(t.name)) continue;
 			const family = familyOf(t);
 			if (family) known.push(t);
+			else if (t.name !== FIND_TOOLS) standalone.push(t);
 			if (family === f) f.members.push(t);
 		}
 		f.guide = f.prefix && !f.kind && f.members.length ? guideOf(loadout.getNamespace?.(f.members[0].name)?.instructions) : undefined;
@@ -1102,6 +1141,7 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 				const fam = [...fams.values()].find((f) => f.name === n || f.id === n || f.id === `server:${n}`);
 				// (a family by its name, by pine's word for the group, or by the server's name)
 				const hits = fam ? fam.members : known.filter((t) => t.name === n || plain(t.name).endsWith(plain(n)));
+				if (!hits.length) hits.push(...standalone.filter((t) => t.name === n));
 				if (!hits.length) missing.push(n);
 				for (const t of hits) {
 					const f = familyOf(t);

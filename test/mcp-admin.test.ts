@@ -167,7 +167,7 @@ test("a server's timeout sets how long one of its calls may take", async (t) => 
 test("a server that only one conversation has: the agent is told where it is, and makes it its own with the owner's yes", async (t) => {
 	const stub = await httpMcp();
 	t.after(() => stub.close());
-	const h = await harness({ pine: { main: "main" }, agents: { main: {} } });
+	const h = await harness({ pine: { main: "main", defaults: { mode: "safe" } }, agents: { main: {} } });
 	const asked: any[] = [];
 	h.pine.bus.subscribe("approval/requested", (e) => {
 		asked.push(e.payload);
@@ -224,7 +224,7 @@ test("setup by tool call: for the conversation by default, for the agent when as
 	t.after(() => stub.close());
 	const project = fs.mkdtempSync(path.join(fs.realpathSync(os.homedir()), ".pine-test-setup-"));
 	t.after(() => fs.rmSync(project, { recursive: true, force: true }));
-	const h = await harness({ pine: { main: "main" }, agents: { main: {}, gonzo: {} } });
+	const h = await harness({ pine: { main: "main", defaults: { mode: "safe" } }, agents: { main: {}, gonzo: {} } });
 	const asked: any[] = [];
 	h.pine.bus.subscribe("approval/requested", (e) => {
 		asked.push(e.payload);
@@ -293,7 +293,7 @@ test("setup by tool call: for the conversation by default, for the agent when as
 });
 
 test("the main agent creates an agent by tool call: the owner confirms, it exists at once, and its file holds only what was asked", async () => {
-	const h = await harness({ pine: { main: "main" }, agents: { main: {} } });
+	const h = await harness({ pine: { main: "main", defaults: { mode: "safe" } }, agents: { main: {} } });
 	const asked: any[] = [];
 	let allow = false;
 	h.pine.bus.subscribe("approval/requested", (e) => {
