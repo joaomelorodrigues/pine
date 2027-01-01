@@ -524,6 +524,56 @@ export interface SessionSurfaceFacts {
 	programs?: number;
 }
 
+export interface SessionDesignFrameImpression {
+	workspace: string;
+	scope: DesignScope;
+	file: string;
+	frameKind: "html" | "image";
+	label?: string;
+	mtime?: number;
+}
+
+export interface SessionCanvasImpression {
+	id: string;
+	title: string;
+	version: number;
+	updatedAt: number;
+}
+
+export interface SessionImageImpression {
+	kind: "tool" | "task" | "artifact" | "share";
+	id?: string;
+	taskId?: number;
+	index?: number;
+	label?: string;
+}
+
+export interface SessionVisitedSite {
+	host: string;
+	path?: string;
+	url: string;
+}
+
+/** Persistent visual impressions & surface metadata for one conversation (`GET /agents/:id/impressions`). */
+export interface SessionImpressions {
+	design?: {
+		workspace: string;
+		scope: DesignScope;
+		total: number;
+		frames: SessionDesignFrameImpression[];
+	};
+	canvas?: {
+		total: number;
+		items: SessionCanvasImpression[];
+	};
+	images?: {
+		total: number;
+		items: SessionImageImpression[];
+	};
+	sites?: SessionVisitedSite[];
+	tools?: string[];
+}
+
 /** Ongoing work across every agent: boards, step lists, goals, swarms, and active surfaces. */
 export interface WorkLists {
 	boards: Array<BoardBrief & { runs?: number[] }>;
@@ -1680,6 +1730,7 @@ export const api = {
 	simulatorDevices: (agent: string, session: string) => get<SimulatorState>(`${a(agent)}/simulator/devices${s(session)}`),
 	simulatorInput: (agent: string, session: string, op: Record<string, unknown>) => post<SimulatorState>(`${a(agent)}/simulator/input`, { session, op }),
 	design: (agent: string, session: string) => get<DesignState>(`${a(agent)}/design${s(session)}`),
+	impressions: (agent: string, session: string) => get<SessionImpressions>(`${a(agent)}/impressions${s(session)}`),
 	canvasList: (agent: string, session: string) => get<{ state: CanvasSessionState; cursors: SurfaceCursor[] }>(`${a(agent)}/canvas${s(session)}`),
 	canvasDoc: (agent: string, session: string, id: string, version?: number) =>
 		get<{ doc: CanvasDoc; cursors: SurfaceCursor[] }>(`${a(agent)}/canvas/doc?session=${e(session)}&id=${e(id)}${version !== undefined ? `&version=${version}` : ""}`),

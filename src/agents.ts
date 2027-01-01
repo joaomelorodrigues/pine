@@ -13631,6 +13631,185 @@ export class AgentManager {
 		};
 	}
 
+	/**
+	 * Lightweight persistent visual impressions and surface summary for one conversation,
+	 * used by the built-in Overview view to render contact-sheet grids (Design, Canvas, images)
+	 * and web/tool signatures even after a session settles into Idle.
+	 */
+	sessionImpressions(agentId: string, session: string): {
+		design?: {
+			workspace: string;
+			scope: DesignScope;
+			total: number;
+			frames: Array<{ workspace: string; scope: DesignScope; file: string; frameKind: "html" | "image"; label?: string; mtime?: number }>;
+		};
+		canvas?: {
+			total: number;
+			items: Array<{ id: string; title: string; version: number; updatedAt: number }>;
+		};
+		images?: {
+			total: number;
+			items: Array<{ kind: "tool" | "task" | "artifact" | "share"; id?: string; taskId?: number; index?: number; label?: string }>;
+		};
+		sites?: Array<{ host: string; path?: string; url: string }>;
+		tools?: string[];
+	} {
+		if (!this.cfg.agents[agentId]) return {};
+		const key = sessionKey(session);
+		const perm = `${agentId}:${key}`;
+		const out: ReturnType<AgentManager["sessionImpressions"]> = {};
+
+		// 1. Design frames: prefer active workspace in KV, else most recent session-scoped workspace.
+		const st = this.designOf(agentId, key);
+		const sessRoot = this.designsDir(agentId, key, "session");
+		const agentRoot = this.designsDir(agentId, undefined, "agent");
+		let designScope: DesignScope | undefined;
+		let designWs: ReturnType<typeof readDesignWorkspace>;
+		if (st.workspace) {
+			const preferred: DesignScope = st.scope === "session" ? "session" : "agent";
+			const firstRoot = preferred === "session" ? sessRoot : agentRoot;
+			const secondRoot = preferred === "session" ? agentRoot : sessRoot;
+			const first = firstRoot ? readDesignWorkspace(firstRoot, st.workspace) : undefined;
+			if (first?.frames.length) {
+				designScope = preferred;
+				designWs = first;
+			} else {
+				const second = secondRoot ? readDesignWorkspace(secondRoot, st.workspace) : undefined;
+				if (second?.frames.length) {
+					designScope = preferred === "session" ? "agent" : "session";
+					designWs = second;
+				}
+			}
+		} else if (sessRoot) {
+			const list = listDesignWorkspaces(sessRoot, "session").filter((w) => w.frames.length > 0);
+			if (list.length) {
+				list.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+				designScope = "session";
+				designWs = list[0];
+			}
+		}
+		if (designWs && designScope && designWs.frames.length > 0) {
+			const ordered = [...designWs.frames];
+			if (st.files.length) {
+				const rank = new Map(st.files.map((f, i) => [f, i]));
+				ordered.sort((a, b) => {
+					const ra = rank.get(a.file) ?? 9999;
+					const rb = rank.get(b.file) ?? 9999;
+					return ra - rb;
+				});
+			}
+			out.design = {
+				workspace: designWs.slug,
+				scope: designScope,
+				total: ordered.length,
+				frames: ordered.slice(0, 4).map((f) => ({
+					workspace: designWs!.slug,
+					scope: designScope!,
+					file: f.file,
+					frameKind: f.kind,
+					...(f.label ? { label: f.label } : {}),
+					...(designWs!.updatedAt ? { mtime: designWs!.updatedAt } : {}),
+				})),
+			};
+		}
+
+		// 2. Canvas playgrounds (newest updated first).
+		const canvasState = this.canvas.sessionState(agentId, key);
+		if (canvasState.items.length > 0) {
+			out.canvas = {
+				total: canvasState.items.length,
+				items: canvasState.items.slice(0, 4).map((it) => ({
+					id: it.id,
+					title: it.title,
+					version: it.version,
+					updatedAt: it.updatedAt,
+				})),
+			};
+		}
+
+		// 3. Images & recent tools across the session's recent turns (bounded SQLite read, zero disk scan).
+		const recentTasks = this.tasks.list({ agent: agentId, session: key, limit: 24 });
+		const images: Array<{ kind: "tool" | "task" | "artifact" | "share"; id?: string; taskId?: number; index?: number; label?: string }> = [];
+		const seenImg = new Set<string>();
+		const tools: string[] = [];
+		const seenTools = new Set<string>();
+		for (const t of recentTasks) {
+			if (Array.isArray(t.meta?.toolImages)) {
+				for (const id of t.meta.toolImages) {
+					if (typeof id !== "string" || !id) continue;
+					const k = `tool:${id}`;
+					if (seenImg.has(k)) continue;
+					seenImg.add(k);
+					images.push({ kind: "tool", id });
+				}
+			}
+			if (Array.isArray(t.meta?.artifacts)) {
+				for (const art of t.meta.artifacts) {
+					if (!art || art.kind === "folder" || typeof art.id !== "string" || !art.mediaType?.startsWith("image/")) continue;
+					const k = `artifact:${art.id}`;
+					if (seenImg.has(k)) continue;
+					seenImg.add(k);
+					images.push({ kind: "artifact", id: art.id, ...(art.name ? { label: art.name } : {}) });
+				}
+			}
+			if (Array.isArray(t.meta?.images)) {
+				for (let i = 0; i < t.meta.images.length; i++) {
+					const k = `task:${t.id}:${i}`;
+					if (seenImg.has(k)) continue;
+					seenImg.add(k);
+					images.push({ kind: "task", taskId: t.id, index: i });
+				}
+			}
+			if (Array.isArray(t.meta?.shareMedia)) {
+				for (const file of t.meta.shareMedia) {
+					if (typeof file !== "string" || !file) continue;
+					const k = `share:${file}`;
+					if (seenImg.has(k)) continue;
+					seenImg.add(k);
+					images.push({ kind: "share", id: file });
+				}
+			}
+			if (Array.isArray(t.meta?.stats?.tools)) {
+				for (const name of t.meta.stats.tools) {
+					if (typeof name !== "string" || !name || seenTools.has(name)) continue;
+					seenTools.add(name);
+					if (tools.length < 10) tools.push(name);
+				}
+			}
+		}
+		if (images.length > 0) {
+			out.images = { total: images.length, items: images.slice(0, 4) };
+		}
+		if (tools.length > 0) {
+			out.tools = tools;
+		}
+
+		// 4. Visited web hosts (newest first, deduplicated by host+path).
+		const visited = this.visitedOf(perm);
+		if (visited.length > 0) {
+			const sites: Array<{ host: string; path?: string; url: string }> = [];
+			const seenHosts = new Set<string>();
+			for (const raw of visited) {
+				try {
+					const u = new URL(raw);
+					if (u.protocol !== "http:" && u.protocol !== "https:") continue;
+					const host = u.hostname.replace(/^www\./, "");
+					const cleanPath = u.pathname && u.pathname !== "/" ? u.pathname.replace(/\/+$/, "").slice(0, 36) : undefined;
+					const dedupe = `${host}${cleanPath ?? ""}`;
+					if (seenHosts.has(dedupe)) continue;
+					seenHosts.add(dedupe);
+					sites.push({ host, ...(cleanPath ? { path: cleanPath } : {}), url: raw });
+					if (sites.length >= 4) break;
+				} catch {
+					// Ignore malformed URLs in visited history.
+				}
+			}
+			if (sites.length > 0) out.sites = sites;
+		}
+
+		return out;
+	}
+
 	private todos(perm: string): Todo[] {
 		const kept = this.kv.get<Todo[]>(`todos:${perm}`);
 		return Array.isArray(kept) ? kept : [];

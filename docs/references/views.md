@@ -8,7 +8,7 @@ tools, MCP servers, skills, sources, schedules, conversations, boards, and pendi
 
 | View | Description |
 |---|---|
-| `overview` | Default. Built-in internal view: live grid of active and recent sessions with visual previews (browser, app control, Design frames, code diffs, terminal/test output, chat excerpts), status, elapsed time, and segmented completion bars. Rendered directly in the app (desktop, web, and mobile). |
+| `overview` | Default. Built-in internal view: live grid of active and recent sessions. While working, cards show live tooling (browser, app control, diffs, terminal/test output, and progress bars). When idle, cards switch to visual impression grids (Design artboards, Canvas playgrounds, session images), PR/code summaries, visited site strips, terminal receipts, and a unique geometric sigil and short ID per session. Rendered directly in the app (desktop, web, and mobile). |
 | `agents` | Built-in internal view: live agent operations and topology view with full task/tool/conversation context, active delegation & sub-agent trees, triggers (sources & schedules), live boards with task text, and MCP/skill wiring. Rendered directly in the app (desktop, web, and mobile). |
 | `office` | User-folder script (`~/.pine/views/office.ts`). Pixel-art tower house with a room and color-coded robot per agent (main under the roof), day/night sky, and animated hand-offs. |
 | `workshop` | User-folder script (`~/.pine/views/workshop.ts`). North Pole workshop: main agent is Santa, other agents are elves. |

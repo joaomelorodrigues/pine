@@ -2,8 +2,27 @@
 // previews (browser, app control, Design frames, code diffs, terminal/test output, chat excerpts),
 // plain-language status, elapsed timers, and segmented completion bars. Rendered directly inside
 // Pine's View panel so third-party custom view scripts stay strictly sandboxed and content-free.
-import { AppWindowIcon, ArrowUpRightIcon, CheckIcon, FrameIcon, GlobeIcon, LayersIcon, LayoutGridIcon, LayoutTemplateIcon, MessageSquareTextIcon, RadioIcon, ShieldAlertIcon, TerminalIcon, XIcon } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import {
+	AppWindowIcon,
+	ArrowUpRightIcon,
+	CheckIcon,
+	FrameIcon,
+	GitBranchIcon,
+	GitMergeIcon,
+	GitPullRequestIcon,
+	GlobeIcon,
+	ImageIcon,
+	LayersIcon,
+	LayoutGridIcon,
+	LayoutTemplateIcon,
+	MessageSquareTextIcon,
+	RadioIcon,
+	ShieldAlertIcon,
+	TerminalIcon,
+	XIcon,
+} from "lucide-react";
+import { memo, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { instrumentHtml } from "../../src/design.ts";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { DesignFrameThumbnail } from "@/components/design-chip";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -15,19 +34,23 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "cn";
-import { api, type GoalInfo, media, type SessionSurfaceFacts, type SwarmInfo, type Todo } from "./api.ts";
+import { api, type GoalInfo, media, mediaSrcSet, mediaVariant, type SessionSurfaceFacts, type SwarmInfo, type Todo } from "./api.ts";
 import { PREVIEWS, store, useModel } from "./model.ts";
 import {
 	buildSessionCards,
 	formatElapsed,
+	type ImpressionTile,
 	type SessionCardData,
 	type SessionFilter,
+	type SessionIdentity,
 	type SessionPreview,
 	type SessionSegmentTone,
+	type SessionSigilTone,
 	type SessionSnapshot,
 	type SessionSurface,
 	type SessionsStats,
 } from "./sessions-view.ts";
+import { ago } from "./text.ts";
 import type { World } from "./view-world.ts";
 
 const MAX_FETCH_CARDS = 16;
@@ -205,12 +228,523 @@ function ActivityStage({ preview, hasChips }: { preview: Extract<SessionPreview,
 	);
 }
 
-function ChatStage({ preview, hasChips }: { preview: Extract<SessionPreview, { kind: "chat" }>; hasChips?: boolean }) {
+const SIGIL_TONE_CLASS: Record<SessionSigilTone, string> = {
+	brand: "text-primary",
+	info: "text-info",
+	merged: "text-merged",
+	plan: "text-(--plan)",
+	muted: "text-muted-foreground",
+};
+
+/** Deterministic 3×3 geometric micro-sigil rendered inline in the card footer and subtly watermarked on text cards. */
+function SessionSigil({ bits, tone, size = 12, className }: { bits: number; tone: SessionSigilTone; size?: number; className?: string }) {
 	return (
-		<div className={cn("flex size-full flex-col justify-between gap-1.5 overflow-hidden bg-muted/65 px-2.5 py-2", hasChips && "pt-7")}>
-			<p className={cn("line-clamp-4 text-[10.5px] leading-snug", preview.live ? "text-foreground" : "text-muted-foreground")}>{preview.text}</p>
+		<svg aria-hidden width={size} height={size} viewBox="0 0 12 12" className={cn("shrink-0", SIGIL_TONE_CLASS[tone], className)}>
+			{Array.from({ length: 9 }, (_, i) => {
+				if (((bits >>> i) & 1) === 0) return null;
+				const row = Math.floor(i / 3);
+				const col = i % 3;
+				const isEdge = (row === 1) !== (col === 1);
+				return (
+					<rect
+						key={i}
+						x={1 + col * 3.5}
+						y={1 + row * 3.5}
+						width="3"
+						height="3"
+						rx="0.7"
+						fill="currentColor"
+						opacity={isEdge ? 0.58 : 1}
+					/>
+				);
+			})}
+		</svg>
+	);
+}
+
+/** Lazy visibility hook so offscreen impression tiles never fetch bundles or mount iframes. */
+function useInView(ref: RefObject<Element | null>): boolean {
+	const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+	useEffect(() => {
+		if (visible || typeof IntersectionObserver === "undefined") return;
+		const el = ref.current;
+		if (!el) return;
+		const obs = new IntersectionObserver(
+			(entries) => {
+				if (entries.some((e) => e.isIntersecting)) {
+					setVisible(true);
+					obs.disconnect();
+				}
+			},
+			{ rootMargin: "120px" },
+		);
+		obs.observe(el);
+		return () => obs.disconnect();
+	}, [ref, visible]);
+	return visible;
+}
+
+const MAX_CANVAS_THUMB_CACHE = 24;
+const canvasThumbCache = new Map<string, { html: string; width: number; height: number }>();
+
+function setCanvasThumbCache(key: string, val: { html: string; width: number; height: number }) {
+	if (canvasThumbCache.has(key)) canvasThumbCache.delete(key);
+	canvasThumbCache.set(key, val);
+	if (canvasThumbCache.size > MAX_CANVAS_THUMB_CACHE) {
+		const oldest = canvasThumbCache.keys().next().value;
+		if (oldest !== undefined) canvasThumbCache.delete(oldest);
+	}
+}
+
+/** Static sandboxed miniature preview of a Canvas playground (`stripScripts: true`, bounded cache). */
+function CanvasThumbnailTile({
+	agent,
+	session,
+	tile,
+}: {
+	agent: string;
+	session: string;
+	tile: Extract<ImpressionTile, { kind: "canvas" }>;
+}) {
+	const boxRef = useRef<HTMLDivElement | null>(null);
+	const inView = useInView(boxRef);
+	const cacheKey = `${agent}\0${session}\0${tile.id}\0${tile.version ?? 0}`;
+	const [docHtml, setDocHtml] = useState<{ html: string; width: number; height: number } | undefined>(() => canvasThumbCache.get(cacheKey));
+	const [rendered, setRendered] = useState(false);
+	const [measured, setMeasured] = useState<{ w: number; h: number }>({ w: 140, h: 120 });
+	const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+	useEffect(() => {
+		const el = boxRef.current;
+		if (!el || typeof ResizeObserver === "undefined") return;
+		const sync = () => {
+			const r = el.getBoundingClientRect();
+			if (r.width > 0 && r.height > 0) setMeasured({ w: Math.round(r.width), h: Math.round(r.height) });
+		};
+		sync();
+		const obs = new ResizeObserver(sync);
+		obs.observe(el);
+		return () => obs.disconnect();
+	}, []);
+
+	useEffect(() => {
+		if (tile.previewSrc || !inView) return;
+		const hit = canvasThumbCache.get(cacheKey);
+		if (hit) {
+			setDocHtml(hit);
+			return;
+		}
+		let cancelled = false;
+		void api
+			.canvasDoc(agent, session, tile.id)
+			.then((res) => {
+				if (cancelled || !res.doc?.html) return;
+				const inst = instrumentHtml(res.doc.html, { baseFile: "index.html", stripScripts: true });
+				const built = { html: inst.html, width: inst.meta.width ?? 960, height: inst.meta.height ?? 640 };
+				setCanvasThumbCache(cacheKey, built);
+				setDocHtml(built);
+			})
+			.catch(() => undefined);
+		return () => {
+			cancelled = true;
+		};
+	}, [agent, session, tile.id, tile.previewSrc, cacheKey, inView]);
+
+	useEffect(() => {
+		if (tile.previewSrc || !docHtml) return;
+		const iframe = iframeRef.current;
+		if (!iframe) return;
+		let port: MessagePort | null = null;
+		let closed = false;
+		const onMessage = (e: MessageEvent) => {
+			if (closed || e.source !== iframe.contentWindow) return;
+			if (!e.data || typeof e.data !== "object" || e.data.type !== "booted") return;
+			const ch = new MessageChannel();
+			port = ch.port1;
+			port.onmessage = (pe: MessageEvent) => {
+				if (closed || !pe.data || typeof pe.data !== "object") return;
+				if (pe.data.type === "port-ready") {
+					port?.postMessage({ type: "render", file: "index.html", html: docHtml.html, assets: {}, mode: "preview" });
+				} else if (pe.data.type === "rendered") {
+					setRendered(true);
+				}
+			};
+			port.start();
+			iframe.contentWindow?.postMessage({ type: "init-port" }, "*", [ch.port2]);
+		};
+		window.addEventListener("message", onMessage);
+		return () => {
+			closed = true;
+			window.removeEventListener("message", onMessage);
+			if (port) {
+				port.onmessage = null;
+				port.close();
+			}
+		};
+	}, [tile.previewSrc, docHtml]);
+
+	if (tile.previewSrc) {
+		return (
+			<div ref={boxRef} className="relative size-full overflow-hidden bg-muted/60">
+				<img src={tile.previewSrc} alt={tile.title} loading="lazy" decoding="async" className="size-full object-cover object-top" />
+				<span className="pointer-events-none absolute right-1 bottom-1 left-1 truncate rounded-sm bg-background/75 px-1 py-0.5 font-mono text-[8.5px] text-muted-foreground backdrop-blur-xs">
+					{tile.title}
+				</span>
+			</div>
+		);
+	}
+
+	const scale = docHtml ? Math.max(measured.w / docHtml.width, measured.h / docHtml.height) : 0.2;
+
+	return (
+		<div ref={boxRef} className="relative size-full overflow-hidden bg-muted/70">
+			{docHtml ? (
+				<iframe
+					ref={iframeRef}
+					src="design.html"
+					sandbox="allow-scripts"
+					title={`${tile.title} preview`}
+					tabIndex={-1}
+					aria-hidden
+					style={{
+						width: docHtml.width,
+						height: docHtml.height,
+						transform: `scale(${scale})`,
+						transformOrigin: "top left",
+					}}
+					className={cn("pointer-events-none absolute top-0 left-0 border-0 transition-opacity duration-150", rendered ? "opacity-100" : "opacity-0")}
+				/>
+			) : null}
+			{!rendered ? (
+				<div className="flex size-full flex-col items-start justify-between p-2 text-muted-foreground">
+					<FrameIcon className="size-3.5 text-info" />
+					<div className="flex min-w-0 w-full flex-col gap-0.5">
+						<span className="truncate text-[10px] font-medium text-foreground">{tile.title}</span>
+						{tile.version ? <span className="font-mono text-[8.5px] text-faint">v{tile.version}</span> : null}
+					</div>
+				</div>
+			) : (
+				<span className="pointer-events-none absolute right-1 bottom-1 left-1 truncate rounded-sm bg-background/75 px-1 py-0.5 font-mono text-[8.5px] text-muted-foreground backdrop-blur-xs">
+					{tile.title}
+				</span>
+			)}
+		</div>
+	);
+}
+
+function ImageImpressionTile({ tile }: { tile: Extract<ImpressionTile, { kind: "image" }> }) {
+	const [failed, setFailed] = useState(false);
+	const rawUrl =
+		tile.previewSrc ??
+		(tile.imageKind === "tool" && tile.id
+			? media.tool(tile.id)
+			: tile.imageKind === "task" && tile.taskId !== undefined && tile.index !== undefined
+				? media.task(tile.taskId, tile.index)
+				: tile.imageKind === "artifact" && tile.id
+					? media.artifact(tile.id, true)
+					: tile.imageKind === "share" && tile.id
+						? media.share(tile.id)
+						: undefined);
+
+	const src = rawUrl ? (tile.previewSrc ? rawUrl : mediaVariant(rawUrl, 320)) : undefined;
+	const srcSet = rawUrl && !tile.previewSrc ? mediaSrcSet(rawUrl) : undefined;
+
+	if (!src || failed) {
+		return (
+			<div className="flex size-full items-center justify-center bg-muted/60 text-faint">
+				<ImageIcon className="size-4" />
+			</div>
+		);
+	}
+
+	return (
+		<img
+			src={src}
+			srcSet={srcSet}
+			sizes="180px"
+			alt={tile.label || "Session image"}
+			loading="lazy"
+			decoding="async"
+			onError={() => setFailed(true)}
+			className="size-full object-cover"
+		/>
+	);
+}
+
+function DesignImpressionTile({
+	agent,
+	session,
+	tile,
+}: {
+	agent: string;
+	session: string;
+	tile: Extract<ImpressionTile, { kind: "design" }>;
+}) {
+	const boxRef = useRef<HTMLDivElement | null>(null);
+	const inView = useInView(boxRef);
+	return (
+		<div ref={boxRef} className="size-full">
+			{inView || tile.previewSrc ? (
+				<DesignFrameThumbnail
+					agent={agent}
+					session={session}
+					workspace={tile.workspace}
+					scope={tile.scope}
+					file={tile.file}
+					title={tile.title}
+					frameKind={tile.frameKind}
+					version={tile.version}
+					previewSrc={tile.previewSrc}
+					fit="smart"
+				/>
+			) : (
+				<div className="flex size-full items-center justify-center bg-muted/50 text-faint">
+					<LayoutTemplateIcon className="size-4" />
+				</div>
+			)}
+		</div>
+	);
+}
+
+/** Adaptive 1 / 2 / 3-bento / 2×2 contact-sheet impression grid for Design, Canvas, and session images. */
+function ImpressionsStage({
+	preview,
+	agent,
+	session,
+}: {
+	preview: Extract<SessionPreview, { kind: "impressions" }>;
+	agent: string;
+	session: string;
+}) {
+	const tiles = preview.items.slice(0, 4);
+	const count = tiles.length;
+	const overflow = Math.max(0, preview.total - count);
+
+	if (count === 1) {
+		const tile = tiles[0];
+		return (
+			<div className="relative size-full overflow-hidden bg-muted/50">
+				{tile.kind === "design" ? (
+					<DesignImpressionTile agent={agent} session={session} tile={tile} />
+				) : tile.kind === "canvas" ? (
+					<CanvasThumbnailTile agent={agent} session={session} tile={tile} />
+				) : (
+					<ImageImpressionTile tile={tile} />
+				)}
+			</div>
+		);
+	}
+
+	const gridClass =
+		count === 2
+			? "grid-cols-2"
+			: count === 3
+				? "grid-cols-[1.35fr_1fr] grid-rows-2"
+				: "grid-cols-2 grid-rows-2";
+
+	return (
+		<div className={cn("grid size-full gap-0.5 bg-background/70 p-0.5", gridClass)}>
+			{tiles.map((tile, idx) => {
+				const isLast = idx === count - 1;
+				return (
+					<div
+						key={idx}
+						className={cn(
+							"relative min-h-0 min-w-0 overflow-hidden rounded-[4px] border border-line-soft/80 bg-muted/60",
+							count === 3 && idx === 0 && "row-span-2",
+						)}
+					>
+						{tile.kind === "design" ? (
+							<DesignImpressionTile agent={agent} session={session} tile={tile} />
+						) : tile.kind === "canvas" ? (
+							<CanvasThumbnailTile agent={agent} session={session} tile={tile} />
+						) : (
+							<ImageImpressionTile tile={tile} />
+						)}
+						{isLast && overflow > 0 ? (
+							<span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background/65 text-xs font-semibold text-foreground tabular-nums backdrop-blur-[1px]">
+								+{overflow}
+							</span>
+						) : null}
+					</div>
+				);
+			})}
+		</div>
+	);
+}
+
+/** Settled Code / PR / Worktree signature stage (PR badge, proportional diff bar, touched files or mini diff). */
+function CodeStage({ preview, hasChips }: { preview: Extract<SessionPreview, { kind: "code" }>; hasChips?: boolean }) {
+	const added = preview.added ?? 0;
+	const removed = preview.removed ?? 0;
+	const totalDelta = added + removed;
+	const addPct = totalDelta > 0 ? Math.max(8, Math.round((added / totalDelta) * 100)) : 0;
+	const delPct = totalDelta > 0 ? Math.max(0, 100 - addPct) : 0;
+
+	const prPill = preview.pr
+		? preview.pr.state === "merged"
+			? { label: "Merged", cls: "border-merged/30 bg-merged/12 text-merged" }
+			: preview.pr.state === "open"
+				? { label: preview.pr.ci === "pass" ? "Open · CI ✓" : preview.pr.ci === "fail" ? "Open · CI ✗" : "Open", cls: preview.pr.ci === "fail" ? "border-destructive/30 bg-destructive/12 text-destructive" : "border-add/30 bg-add/12 text-add" }
+				: preview.pr.state === "draft"
+					? { label: "Draft", cls: "border-border bg-secondary/70 text-muted-foreground" }
+					: { label: "Closed", cls: "border-border bg-secondary/60 text-faint" }
+		: undefined;
+
+	return (
+		<div className={cn("flex size-full flex-col justify-between gap-1.5 overflow-hidden bg-muted/70 px-2.5 py-2", hasChips && !preview.pr && "pt-7")}>
+			<div className="flex min-w-0 items-center justify-between gap-2">
+				{preview.pr ? (
+					<span className="inline-flex min-w-0 items-center gap-1 font-mono text-[11px] font-semibold text-foreground tabular-nums">
+						{preview.pr.state === "merged" ? (
+							<GitMergeIcon className="size-3 shrink-0 text-merged" />
+						) : (
+							<GitPullRequestIcon className="size-3 shrink-0 text-add" />
+						)}
+						<span className="truncate">PR #{preview.pr.number}</span>
+					</span>
+				) : (
+					<span className="inline-flex min-w-0 items-center gap-1 font-mono text-[10px] font-medium text-foreground">
+						<GitBranchIcon className="size-3 shrink-0 text-faint" />
+						<span className="truncate">{preview.branch || preview.repo || "code"}</span>
+					</span>
+				)}
+				{prPill ? (
+					<span className={cn("inline-flex h-4.5 shrink-0 items-center rounded-full border px-1.5 text-[9.5px] font-medium leading-none", prPill.cls)}>
+						{prPill.label}
+					</span>
+				) : null}
+			</div>
+
+			{totalDelta > 0 ? (
+				<div className="flex items-center gap-1.5 font-mono text-[9.5px] tabular-nums">
+					{added > 0 ? <span className="text-add">+{added}</span> : null}
+					{removed > 0 ? <span className="text-del">−{removed}</span> : null}
+					<div className="flex h-1 flex-1 gap-px overflow-hidden rounded-full bg-border/60">
+						{added > 0 ? <span style={{ width: `${addPct}%` }} className="h-full bg-add" /> : null}
+						{removed > 0 ? <span style={{ width: `${delPct}%` }} className="h-full bg-del" /> : null}
+					</div>
+				</div>
+			) : null}
+
+			{preview.files && preview.files.length > 0 ? (
+				<div className="flex min-h-0 flex-1 flex-col justify-center gap-0.5 font-mono text-[9.5px]">
+					{preview.files.slice(0, 3).map((f, i) => (
+						<div key={i} className="flex min-w-0 items-center justify-between gap-2 text-muted-foreground">
+							<span className="min-w-0 flex-1 truncate">{f.path}</span>
+							{f.added || f.removed ? (
+								<span className="shrink-0 text-[9px] text-faint tabular-nums">
+									{f.added ? `+${f.added}` : ""}
+									{f.added && f.removed ? " " : ""}
+									{f.removed ? `−${f.removed}` : ""}
+								</span>
+							) : null}
+						</div>
+					))}
+				</div>
+			) : preview.diff && preview.diff.length > 0 ? (
+				<div className="flex min-h-0 flex-1 flex-col justify-center gap-px overflow-hidden font-mono text-[9px] leading-[1.45]">
+					{preview.diff.slice(0, 3).map((line, i) => (
+						<div
+							key={i}
+							className={cn(
+								"truncate rounded-[2px] px-1 whitespace-pre",
+								line.op === "+" && "bg-add/14 text-add",
+								line.op === "-" && "bg-del/14 text-del",
+								line.op === " " && "text-muted-foreground",
+							)}
+						>
+							{line.op === " " ? `  ${line.text}` : `${line.op} ${line.text}`}
+						</div>
+					))}
+				</div>
+			) : preview.summary ? (
+				<p className="line-clamp-2 text-[10px] leading-snug text-muted-foreground">{preview.summary}</p>
+			) : null}
+
+			{preview.branch || preview.dirty ? (
+				<div className="flex items-center justify-between gap-2 font-mono text-[9px] text-faint">
+					<span className="min-w-0 truncate">{preview.branch ? `⎇ ${preview.branch}` : preview.repo}</span>
+					{preview.dirty ? <span className="shrink-0 tabular-nums">{preview.dirty} modified</span> : null}
+				</div>
+			) : null}
+		</div>
+	);
+}
+
+function siteMonogram(host: string): string {
+	if (/reddit\.com$/i.test(host)) return "r/";
+	if (/^(?:x|twitter)\.com$/i.test(host)) return "X";
+	if (/ycombinator\.com$/i.test(host)) return "Y";
+	if (/github\.com$/i.test(host)) return "GH";
+	return host.slice(0, 1).toUpperCase();
+}
+
+/** Settled Web / Chrome signature showing recent visited domains + concise outcome note. */
+function WebStage({ preview, hasChips }: { preview: Extract<SessionPreview, { kind: "web" }>; hasChips?: boolean }) {
+	return (
+		<div className={cn("flex size-full flex-col justify-between gap-1.5 overflow-hidden bg-muted/70 px-2.5 py-2", hasChips && "pt-7")}>
+			<div className="flex flex-col gap-1">
+				{preview.sites.slice(0, 3).map((site, i) => (
+					<div key={i} className="flex min-w-0 items-center gap-1.5 rounded-[4px] border border-line-soft bg-secondary/75 px-1.5 py-1 text-[10px]">
+						<span className="flex size-3.5 shrink-0 items-center justify-center rounded-[3px] border border-border bg-card font-mono text-[8px] font-semibold text-info">
+							{siteMonogram(site.host)}
+						</span>
+						<span className="shrink-0 font-medium text-foreground">{site.host}</span>
+						{site.path ? <span className="min-w-0 flex-1 truncate font-mono text-[9px] text-faint">{site.path}</span> : null}
+					</div>
+				))}
+			</div>
+			{preview.summary ? <p className="line-clamp-2 text-[9.5px] leading-snug text-muted-foreground">{preview.summary}</p> : null}
+		</div>
+	);
+}
+
+/** Settled Ops / Terminal receipt stage with optional headline metric + compact command summary. */
+function OpsStage({ preview, hasChips }: { preview: Extract<SessionPreview, { kind: "ops" }>; hasChips?: boolean }) {
+	return (
+		<div className={cn("flex size-full flex-col justify-between gap-1 overflow-hidden bg-(--term-bg) px-2.5 py-2 font-mono text-[9.5px] leading-[1.45] text-(--term-fg)", hasChips && "pt-7")}>
+			{preview.metric ? (
+				<div className="flex items-baseline gap-1.5 font-sans">
+					<span className="text-[17px] leading-none font-semibold tracking-tight text-add tabular-nums">{preview.metric.value}</span>
+					{preview.metric.unit ? <span className="text-[10.5px] text-muted-foreground">{preview.metric.unit}</span> : null}
+				</div>
+			) : null}
+			<div className="flex flex-col gap-0.5 overflow-hidden">
+				{preview.command ? (
+					<div className="truncate text-(--term-15)">
+						<span className="me-1 text-(--term-8)">$</span>
+						{preview.command}
+					</div>
+				) : null}
+				{preview.lines.slice(0, preview.metric ? 2 : 4).map((line, i) => (
+					<div
+						key={i}
+						className={cn(
+							"truncate",
+							line.tone === "ok" && "text-(--term-2)",
+							line.tone === "fail" && "text-(--term-1)",
+							line.tone === "warn" && "text-(--term-3)",
+							line.tone === "dim" && "text-(--term-8)",
+						)}
+					>
+						{line.text}
+					</div>
+				))}
+			</div>
+		</div>
+	);
+}
+
+function ChatStage({ preview, hasChips, identity }: { preview: Extract<SessionPreview, { kind: "chat" }>; hasChips?: boolean; identity?: SessionIdentity }) {
+	return (
+		<div className={cn("relative flex size-full flex-col justify-between gap-1.5 overflow-hidden bg-muted/65 px-2.5 py-2", hasChips && "pt-7")}>
+			{!preview.live && identity ? (
+				<SessionSigil bits={identity.bits} tone={identity.tone} size={76} className="pointer-events-none absolute -right-2 -bottom-2.5 opacity-[0.07]" />
+			) : null}
+			<p className={cn("relative line-clamp-4 text-[10.5px] leading-snug", preview.live ? "text-foreground" : "text-muted-foreground")}>{preview.text}</p>
 			{preview.footer ? (
-				<span className={cn("truncate font-mono text-[9px]", preview.live ? "text-info" : "text-faint")}>{preview.footer}</span>
+				<span className={cn("relative truncate font-mono text-[9px]", preview.live ? "text-info" : "text-faint")}>{preview.footer}</span>
 			) : null}
 		</div>
 	);
@@ -238,6 +772,8 @@ function SurfaceIcon({ s }: { s: SessionSurface }) {
 			return <LayersIcon className={c} />;
 		case "outside":
 			return <ShieldAlertIcon className={c} />;
+		case "images":
+			return <ImageIcon className={c} />;
 	}
 }
 
@@ -390,6 +926,14 @@ const SessionCard = memo(function SessionCard({
 						previewSrc={staticPreviewSrc}
 						fit="smart"
 					/>
+				) : card.preview.kind === "impressions" ? (
+					<ImpressionsStage preview={card.preview} agent={card.agent} session={card.session} />
+				) : card.preview.kind === "code" ? (
+					<CodeStage preview={card.preview} hasChips={hasChips} />
+				) : card.preview.kind === "web" ? (
+					<WebStage preview={card.preview} hasChips={hasChips} />
+				) : card.preview.kind === "ops" ? (
+					<OpsStage preview={card.preview} hasChips={hasChips} />
 				) : card.preview.kind === "diff" ? (
 					<DiffStage preview={card.preview} hasChips={hasChips} />
 				) : card.preview.kind === "terminal" ? (
@@ -397,7 +941,7 @@ const SessionCard = memo(function SessionCard({
 				) : card.preview.kind === "activity" ? (
 					<ActivityStage preview={card.preview} hasChips={hasChips} />
 				) : (
-					<ChatStage preview={card.preview} hasChips={hasChips} />
+					<ChatStage preview={card.preview} hasChips={hasChips} identity={card.identity} />
 				)}
 
 				<StageChips badge={card.badge} surfaces={card.surfaces} />
@@ -454,16 +998,30 @@ const SessionCard = memo(function SessionCard({
 					<span className={cn("min-w-0 truncate", STATUS_TONE_CLASS[card.statusTone])} title={card.statusText}>
 						{card.statusText}
 					</span>
-					{elapsed !== undefined ? <span className="shrink-0 text-[11px] text-faint tabular-nums">{formatElapsed(elapsed)}</span> : null}
+					{elapsed !== undefined ? (
+						<span className="shrink-0 text-[11px] text-faint tabular-nums">{formatElapsed(elapsed)}</span>
+					) : card.lastAt > 0 ? (
+						<span className="shrink-0 text-[11px] text-faint tabular-nums">{ago(card.lastAt, now)}</span>
+					) : null}
 				</div>
 			</div>
 
-			{/* Segmented completion bar */}
-			<div data-slot="session-segments" aria-hidden className="flex h-1 w-full gap-0.5 px-0.5">
-				{card.segments.map((tone, i) => (
-					<span key={i} className={cn("flex-1 rounded-full transition-colors", SEGMENT_CLASS[tone])} />
-				))}
-			</div>
+			{/* Active/multi-step cards show the segmented completion bar; settled idle cards show their unique sigil + short ID */}
+			{card.showSegments !== false ? (
+				<div data-slot="session-segments" aria-hidden className="flex h-1 w-full gap-0.5 px-0.5">
+					{card.segments.map((tone, i) => (
+						<span key={i} className={cn("flex-1 rounded-full transition-colors", SEGMENT_CLASS[tone])} />
+					))}
+				</div>
+			) : card.identity ? (
+				<div data-slot="session-identity" className="flex items-center justify-between gap-2 border-t border-line-soft px-0.5 pt-1 text-[10px] text-faint">
+					<span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[9.5px] tracking-wider">
+						<SessionSigil bits={card.identity.bits} tone={card.identity.tone} />
+						<span>{card.identity.code}</span>
+					</span>
+					{card.identity.kindLabel ? <span className="min-w-0 truncate">{card.identity.kindLabel}</span> : null}
+				</div>
+			) : null}
 		</article>
 	);
 });
@@ -862,12 +1420,14 @@ export function SessionsView({
 			goalsByKey,
 			swarmsByKey,
 			daemonSurfacesByKey: surfacesByKey,
+			gitWorktrees: s.gitWorktrees,
+			gitFolders: s.gitFolders,
 			snapshots: mergedSnapshots,
 			isSharedOf: (a, sess) => s.isShared(a, sess),
 			liveShareCountOf: (a, sess) => s.sessionLiveCount(a, sess),
 			backgroundCountOf: (a, sess) => s.backgrounds.get(`${a}:${sess}`)?.length ?? 0,
 		});
-	}, [world, worldVersion, now, s.agents, s.conversations, s.tabs, s.shares, s.backgrounds, colorOf, todosByKey, goalsByKey, swarmsByKey, surfacesByKey, snapshots, PREVIEWS.v]);
+	}, [world, worldVersion, now, s.agents, s.conversations, s.tabs, s.shares, s.backgrounds, s.gitWorktrees, s.gitFolders, colorOf, todosByKey, goalsByKey, swarmsByKey, surfacesByKey, snapshots, PREVIEWS.v]);
 
 	// Tick elapsed timers once per second only while at least one session is actively running.
 	const anyRunning = stats.active > 0;
@@ -893,7 +1453,7 @@ export function SessionsView({
 	const openChatKeys = useMemo(() => new Set(s.tabs.filter((t) => t.kind === "chat").map((t) => `${t.agent}:${t.session}`)), [s.tabs]);
 	const hydrateSignature = cards
 		.slice(0, MAX_FETCH_CARDS)
-		.map((c) => `${c.key}|${c.hints.taskStamp ?? ""}|${c.hints.wantsBrowser ? "b" : ""}|${c.hints.wantsComputer ? "c" : ""}`)
+		.map((c) => `${c.key}|${c.hints.taskStamp ?? ""}|${c.lastAt}|${c.hints.wantsBrowser ? "b" : ""}|${c.hints.wantsComputer ? "c" : ""}|${c.hints.wantsImpressions ? "i" : ""}`)
 		.join("\n");
 
 	useEffect(() => {
@@ -901,7 +1461,7 @@ export function SessionsView({
 		const targets = cards.slice(0, MAX_FETCH_CARDS);
 
 		for (const card of targets) {
-			const { taskId, taskStamp, wantsBrowser, wantsComputer } = card.hints;
+			const { taskId, taskStamp, wantsBrowser, wantsComputer, wantsImpressions } = card.hints;
 			const isOpenTab = openChatKeys.has(card.key);
 
 			// 1. Fetch latest task transcript when not already live in an open tab and stamp changed.
@@ -934,6 +1494,32 @@ export function SessionsView({
 				// No recent job in `world` (older idle session): warm Pine's existing conversation preview cache once.
 				fetchedStamp.current.set(`p:${card.key}`, "1");
 				void s.loadConversationPreview(card.agent, card.session);
+			}
+
+			// 1b. Fetch lightweight persistent visual impressions (Design frames, Canvas docs, images, visited sites).
+			if (wantsImpressions) {
+				const surf = surfacesByKey.get(card.key);
+				const iStamp = `${taskStamp ?? ""}:${card.lastAt}:${surf?.design ? "d" : ""}:${surf?.canvas ?? 0}:${surf?.browser ? "b" : ""}`;
+				const iKey = `i:${card.key}`;
+				if (fetchedStamp.current.get(iKey) !== iStamp && !inFlight.current.has(iKey)) {
+					inFlight.current.add(iKey);
+					void api
+						.impressions(card.agent, card.session)
+						.then((impressions) => {
+							if (gone) return;
+							fetchedStamp.current.set(iKey, iStamp);
+							setSnapshots((prev) => {
+								const next = new Map(prev);
+								next.set(card.key, { ...(next.get(card.key) ?? {}), impressions });
+								return next;
+							});
+						})
+						.catch(() => {
+							// Older daemon without /impressions: mark stamp settled so we don't retry on every render.
+							fetchedStamp.current.set(iKey, iStamp);
+						})
+						.finally(() => inFlight.current.delete(iKey));
+				}
 			}
 
 			// 2. Fetch BrowserState only for sessions that actually touched browser tools.
@@ -984,7 +1570,7 @@ export function SessionsView({
 		return () => {
 			gone = true;
 		};
-	}, [hydrateSignature, frameTick, openChatKeys]);
+	}, [hydrateSignature, frameTick, openChatKeys, surfacesByKey]);
 
 	// Keep selection in sync when the inspector selects a job externally.
 	const activeSelectedKey = useMemo(() => {

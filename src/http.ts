@@ -625,6 +625,7 @@ export class HttpServer {
 						if (sub === "nudge") return send(200, { nudge: this.manager.worktreeNudgeOf(needAgent(), session) });
 						if (sub === "bookmarks") return send(200, this.manager.bookmarksOf(needAgent(), session));
 						if (sub === "design") return send(200, this.manager.designOf(needAgent(), session));
+						if (sub === "impressions") return send(200, this.manager.sessionImpressions(needAgent(), session));
 						if (sub === "canvas") {
 							const aId = needAgent();
 							const state = this.manager.canvas.sessionState(aId, session);

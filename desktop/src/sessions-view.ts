@@ -4,7 +4,19 @@
 import type { DesignScope, DesignTouch } from "../../src/design.ts";
 import type { ToolEditDiff } from "../../src/memory-diff.ts";
 import { dedentDiffHunks, parseDiffLines } from "./lib/diff-lines.ts";
-import type { BrowserState, ComputerState, Conversation, GoalInfo, SessionSurfaceFacts, SwarmInfo, Todo, TranscriptEntry } from "./api.ts";
+import type {
+	BrowserState,
+	ComputerState,
+	Conversation,
+	GitBrief,
+	GitPrBrief,
+	GoalInfo,
+	SessionImpressions,
+	SessionSurfaceFacts,
+	SwarmInfo,
+	Todo,
+	TranscriptEntry,
+} from "./api.ts";
 import type { Tab } from "./model.ts";
 import { baseName, oneLine, short, stripMarkdown } from "./text.ts";
 import { type BoardRow, ENDED, type Job, type World } from "./view-world.ts";
@@ -30,8 +42,24 @@ export interface ActivityPreviewItem {
 	status: "run" | "ok" | "fail";
 }
 
+export type SessionSigilTone = "brand" | "info" | "merged" | "plan" | "muted";
+
+/** Deterministic visual marker for a session card (3×3 symmetric glyph + short ID + kind label). */
+export interface SessionIdentity {
+	code: string;
+	/** 9-bit bitmask for a 3×3 symmetric geometric sigil (bit = row * 3 + col). */
+	bits: number;
+	tone: SessionSigilTone;
+	kindLabel?: string;
+}
+
+export type ImpressionTile =
+	| { kind: "design"; workspace: string; scope?: DesignScope; file: string; title: string; frameKind?: "html" | "image"; version?: number; previewSrc?: string }
+	| { kind: "canvas"; id: string; title: string; version?: number; previewSrc?: string }
+	| { kind: "image"; imageKind: "tool" | "task" | "artifact" | "share"; id?: string; taskId?: number; index?: number; label?: string; previewSrc?: string };
+
 export interface SessionSurface {
-	kind: "share" | "browser" | "terminal" | "design" | "canvas" | "computer" | "swarm" | "outside";
+	kind: "share" | "browser" | "terminal" | "design" | "canvas" | "computer" | "swarm" | "outside" | "images";
 	/** Crisp short chip label shown in the preview's top-right overlay. */
 	label: string;
 	/** Detailed tooltip explanation shown on hover. */
@@ -44,6 +72,21 @@ export type SessionPreview =
 	| { kind: "browser"; url?: string; title?: string; own?: boolean; hasFrame?: boolean; hostLabel?: string }
 	| { kind: "computer"; app: string; window?: string; hasFrame?: boolean; pointer?: { x: number; y: number } }
 	| { kind: "design"; workspace: string; scope?: DesignScope; file?: string; title: string; frameKind?: "html" | "image"; version?: number }
+	| { kind: "impressions"; source: "design" | "canvas" | "images" | "mixed"; items: ImpressionTile[]; total: number }
+	| {
+			kind: "code";
+			pr?: { number: number; state: GitPrBrief["state"]; ci?: GitPrBrief["ci"]; title?: string };
+			branch?: string;
+			repo?: string;
+			added?: number;
+			removed?: number;
+			dirty?: number;
+			files?: Array<{ path: string; added?: number; removed?: number }>;
+			diff?: DiffPreviewLine[];
+			summary?: string;
+	  }
+	| { kind: "web"; sites: Array<{ host: string; path?: string; url?: string }>; summary?: string; own?: boolean }
+	| { kind: "ops"; command?: string; metric?: { value: string; unit?: string }; lines: TerminalPreviewLine[] }
 	| { kind: "diff"; file: string; added: number; removed: number; lines: DiffPreviewLine[] }
 	| { kind: "terminal"; command: string; lines: TerminalPreviewLine[]; failed?: boolean; testSummary?: string }
 	| { kind: "activity"; items: ActivityPreviewItem[] }
@@ -80,6 +123,10 @@ export interface SessionCardData {
 	swarm?: { status: string; round: number; until: number; checking: boolean };
 	goal?: { status: string; round: number; until: number };
 	segments: SessionSegmentTone[];
+	/** Show the segmented progress bar (active, multi-step, or attention cards); idle cards show the identity sigil footer. */
+	showSegments?: boolean;
+	/** Deterministic geometric sigil + short ID marker so every card is recognizable at a glance. */
+	identity?: SessionIdentity;
 	badge?: { label: string; tone?: SessionStatusTone };
 	preview: SessionPreview;
 	/** Active or attached surfaces in this session (live share, browser, terminal, design, canvas, worktree, ...). */
@@ -91,6 +138,7 @@ export interface SessionCardData {
 	hints: {
 		wantsBrowser: boolean;
 		wantsComputer: boolean;
+		wantsImpressions?: boolean;
 		taskId?: number;
 		taskStamp?: string;
 	};
@@ -103,6 +151,7 @@ export interface SessionSnapshot {
 	designTouches?: DesignTouch[];
 	browser?: BrowserState;
 	computer?: ComputerState;
+	impressions?: SessionImpressions;
 	excerpt?: string;
 }
 
@@ -122,6 +171,92 @@ const BASH_TOOL = /^(bash|mcp_pine_bash)$/;
 const DESIGN_TOOL = /^(design|mcp_pine_design)$/;
 const CANVAS_TOOL = /(^|__|_)canvas(_|$)/;
 const MAX_SEGMENTS = 8;
+
+const SIGIL_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+/** Deterministic FNV-1a 32-bit hash for stable per-session identity markers. */
+function hashSession(key: string): number {
+	let h = 0x811c9dc5;
+	for (let i = 0; i < key.length; i++) {
+		h ^= key.charCodeAt(i);
+		h = Math.imul(h, 0x01000193);
+	}
+	return h >>> 0;
+}
+
+/**
+ * Generates a deterministic 3×3 symmetric geometric sigil bitmask + short 4-character ID
+ * for any `(agent, session)` so every card has a unique, calm visual marker.
+ */
+export function sessionIdentity(
+	agent: string,
+	session: string,
+	opts?: { tone?: SessionSigilTone; kindLabel?: string },
+): SessionIdentity {
+	const h = hashSession(`${agent}:${session}`);
+	const alnum = session.replace(/[^a-z0-9]/gi, "").toUpperCase();
+	let code: string;
+	if (session !== "main" && alnum.length >= 6) {
+		code = alnum.slice(-4);
+	} else {
+		let v = h;
+		let built = "";
+		for (let i = 0; i < 4; i++) {
+			built += SIGIL_ALPHABET[v % SIGIL_ALPHABET.length];
+			v = Math.floor(v / SIGIL_ALPHABET.length);
+		}
+		code = built;
+	}
+	// Mirror col 0 onto col 2 across 3 rows (6 independent bits) for balanced geometric symmetry.
+	let bits = 0;
+	let lit = 0;
+	for (let row = 0; row < 3; row++) {
+		const left = ((h >>> (row * 2)) & 1) === 1;
+		const mid = ((h >>> (row * 2 + 1)) & 1) === 1;
+		if (left) {
+			bits |= (1 << (row * 3 + 0)) | (1 << (row * 3 + 2));
+			lit += 2;
+		}
+		if (mid) {
+			bits |= 1 << (row * 3 + 1);
+			lit += 1;
+		}
+	}
+	// Guarantee a distinct silhouette (never empty or a solid 3×3 block).
+	if (lit < 3) bits |= (1 << 0) | (1 << 2) | (1 << 4);
+	if (lit >= 8) bits &= ~(1 << 4);
+	return {
+		code,
+		bits,
+		tone: opts?.tone ?? "muted",
+		...(opts?.kindLabel ? { kindLabel: opts.kindLabel } : {}),
+	};
+}
+
+/** Extract a concise headline metric from an ops/cleanup summary when clearly stated (e.g. "27.5 GB freed"). */
+function extractOpsMetric(text: string): { value: string; unit?: string } | undefined {
+	const freed = /freed\s+~?(\d+(?:\.\d+)?\s*(?:TB|GB|MB|KB))\b/i.exec(text) ?? /~?(\d+(?:\.\d+)?\s*(?:TB|GB|MB|KB))\s+(?:freed|removed|reclaimed)/i.exec(text);
+	if (freed) return { value: freed[1].replace(/\s+/g, " "), unit: "freed" };
+	const tests = /(\d+\s*\/\s*\d+|\d+)\s+(?:tests?|specs?)\s+(?:pass(?:ed|ing)?)/i.exec(text);
+	if (tests) return { value: tests[1].replace(/\s+/g, ""), unit: "tests passed" };
+	return undefined;
+}
+
+/** Lightweight PR detection from settled text when a merged PR's worktree was already cleaned up. */
+function parsePrFromText(text: string): { number: number; state: GitPrBrief["state"] } | undefined {
+	const m = /(?:pull\/|PR\s*#)(\d{1,7})\b/i.exec(text);
+	if (!m) return undefined;
+	const number = Number(m[1]);
+	if (!Number.isFinite(number) || number <= 0) return undefined;
+	const state: GitPrBrief["state"] = /\b(?:squash-?merged|merged)\b/i.test(text)
+		? "merged"
+		: /\bclosed\b/i.test(text)
+			? "closed"
+			: /\bdraft\b/i.test(text)
+				? "draft"
+				: "open";
+	return { number, state };
+}
 
 /** Crisp tabular elapsed formatting: `0:04`, `4:15`, `1h 12m`. */
 export function formatElapsed(ms: number): string {
@@ -343,10 +478,12 @@ function cleanToolName(name: string): string {
 function resolvePreview(opts: {
 	job?: Job;
 	running: boolean;
+	failed: boolean;
 	tab?: Tab;
 	snapshot?: SessionSnapshot;
 	fallbackText: string;
 	conv?: Conversation;
+	git?: GitBrief;
 	daemonSurfaces?: SessionSurfaceFacts;
 	isShared: boolean;
 	liveShareCount: number;
@@ -361,8 +498,10 @@ function resolvePreview(opts: {
 	surfaces: SessionSurface[];
 	wantsBrowser: boolean;
 	wantsComputer: boolean;
+	sigilTone: SessionSigilTone;
+	kindLabel?: string;
 } {
-	const { job, running, tab, snapshot, fallbackText, conv, daemonSurfaces, isShared, liveShareCount, programCount, subagents, swarm, outside } = opts;
+	const { job, running, failed, tab, snapshot, fallbackText, conv, git, daemonSurfaces, isShared, liveShareCount, programCount, subagents, swarm, outside } = opts;
 
 	// Live parts from the CURRENT turn (for open tabs) or entries from the LATEST task (for fetched snapshots).
 	const liveParts = tab?.work?.parts ?? [];
@@ -425,9 +564,14 @@ function resolvePreview(opts: {
 	}
 	const currentTurnDesign = [...currentTaskTouches].filter(isFrameTouch).sort((a, b) => b.at - a.at)[0];
 
-	// Session-wide surface presence (merged from live turn + open tab + daemon `/work` surfaces — never hijacking the stage).
+	const impressions = snapshot?.impressions;
+	const designFrameCount = impressions?.design?.total ?? 0;
+	const imageCount = impressions?.images?.total ?? 0;
+
+	// Session-wide surface presence (merged from live turn + open tab + daemon `/work` surfaces + impressions).
 	const hasAnyDesign = Boolean(
 		currentTurnDesign ||
+			designFrameCount > 0 ||
 			daemonSurfaces?.design ||
 			tab?.design?.open ||
 			tab?.design?.workspace ||
@@ -436,7 +580,7 @@ function resolvePreview(opts: {
 	);
 	const designActive = Boolean(DESIGN_TOOL.test(currentTool) || currentTurnDesign || tab?.design?.open || daemonSurfaces?.designOpen);
 
-	const canvasCount = Math.max(tab?.canvas?.items?.length ?? 0, daemonSurfaces?.canvas ?? 0);
+	const canvasCount = Math.max(tab?.canvas?.items?.length ?? 0, daemonSurfaces?.canvas ?? 0, impressions?.canvas?.total ?? 0);
 	const hasAnyCanvas = Boolean(usedCanvasThisTurn || canvasCount > 0);
 	const canvasActive = Boolean(CANVAS_TOOL.test(currentTool) || tab?.canvas?.open || daemonSurfaces?.canvasOpen);
 
@@ -445,6 +589,7 @@ function resolvePreview(opts: {
 			snapshot?.browser?.open ||
 			tab?.browserState?.open ||
 			(tab?.browserState?.visited?.length ?? 0) > 0 ||
+			(impressions?.sites?.length ?? 0) > 0 ||
 			daemonSurfaces?.browser,
 	);
 	const browserOwn = Boolean(snapshot?.browser?.own ?? tab?.browserState?.own ?? daemonSurfaces?.browserOwn);
@@ -498,9 +643,10 @@ function resolvePreview(opts: {
 	if (hasAnyDesign) {
 		surfaces.push({
 			kind: "design",
-			label: "Design",
-			title: designActive ? "Design workspace open" : "Has Design workspace",
+			label: designFrameCount > 1 ? `Design · ${designFrameCount}` : "Design",
+			title: designFrameCount > 1 ? `${designFrameCount} Design artboards` : designActive ? "Design workspace open" : "Has Design workspace",
 			active: designActive,
+			count: designFrameCount > 1 ? designFrameCount : undefined,
 		});
 	}
 	if (hasAnyCanvas) {
@@ -510,6 +656,14 @@ function resolvePreview(opts: {
 			title: canvasCount > 1 ? `${canvasCount} Canvas playgrounds` : canvasActive ? "Canvas open" : "Has Canvas playground",
 			active: canvasActive,
 			count: canvasCount > 1 ? canvasCount : undefined,
+		});
+	}
+	if (imageCount > 0 && !hasAnyDesign && !hasAnyCanvas) {
+		surfaces.push({
+			kind: "images",
+			label: imageCount > 1 ? `Images · ${imageCount}` : "Image",
+			title: `${imageCount} ${imageCount === 1 ? "image" : "images"} in this session`,
+			count: imageCount > 1 ? imageCount : undefined,
 		});
 	}
 	if (programCount > 0 || usedBashThisTurn) {
@@ -601,14 +755,33 @@ function resolvePreview(opts: {
 			surfaces,
 			wantsBrowser,
 			wantsComputer,
+			sigilTone: "brand",
+			kindLabel: "Approval",
 		};
 	}
 
 	// 2. Active tool IN FLIGHT right now: mirror the exact live surface being used.
 	if (running && currentTool) {
-		if (BROWSER_TOOL.test(currentTool)) return { ...makeBrowser(), surfaces, wantsBrowser: true, wantsComputer };
-		if (COMPUTER_TOOL.test(currentTool)) return { ...makeComputer(), surfaces, wantsBrowser, wantsComputer: true };
-		if (DESIGN_TOOL.test(currentTool) && currentTurnDesign) return { ...makeDesign(currentTurnDesign), surfaces, wantsBrowser, wantsComputer };
+		if (BROWSER_TOOL.test(currentTool)) return { ...makeBrowser(), surfaces, wantsBrowser: true, wantsComputer, sigilTone: "plan", kindLabel: browserOwn ? "Chrome" : "Browser" };
+		if (COMPUTER_TOOL.test(currentTool)) return { ...makeComputer(), surfaces, wantsBrowser, wantsComputer: true, sigilTone: "info", kindLabel: "App" };
+		if (DESIGN_TOOL.test(currentTool) && currentTurnDesign) return { ...makeDesign(currentTurnDesign), surfaces, wantsBrowser, wantsComputer, sigilTone: "info", kindLabel: "Design" };
+		if (CANVAS_TOOL.test(currentTool) && (impressions?.canvas?.items.length || tab?.canvas?.items?.length)) {
+			const cItems = impressions?.canvas?.items ?? tab?.canvas?.items ?? [];
+			return {
+				preview: {
+					kind: "impressions",
+					source: "canvas",
+					items: cItems.slice(0, 4).map((it) => ({ kind: "canvas", id: it.id, title: it.title, version: it.version })),
+					total: impressions?.canvas?.total ?? cItems.length,
+				},
+				statusHint: cItems[0] ? `Updating ${cItems[0].title}` : "Updating Canvas",
+				surfaces,
+				wantsBrowser,
+				wantsComputer,
+				sigilTone: "brand",
+				kindLabel: "Canvas",
+			};
+		}
 		if (BASH_TOOL.test(currentTool)) {
 			const lastBash = [...currentTurnTools].reverse().find((t) => BASH_TOOL.test(t.tool));
 			const termPrev = parseTerminalPreview(lastBash?.subject || job?.subject || "bash", lastBash?.output, lastBash?.status === "fail");
@@ -618,6 +791,8 @@ function resolvePreview(opts: {
 				surfaces,
 				wantsBrowser,
 				wantsComputer,
+				sigilTone: "brand",
+				kindLabel: "Terminal",
 			};
 		}
 		if (EDIT_TOOL.test(currentTool)) {
@@ -629,6 +804,8 @@ function resolvePreview(opts: {
 					surfaces,
 					wantsBrowser,
 					wantsComputer,
+					sigilTone: "brand",
+					kindLabel: "Code",
 				};
 			}
 			const file = job?.subject || "file";
@@ -638,11 +815,13 @@ function resolvePreview(opts: {
 				surfaces,
 				wantsBrowser,
 				wantsComputer,
+				sigilTone: "brand",
+				kindLabel: "Code",
 			};
 		}
 		// Any other active tool (read, grep, find, web_search, etc.): show live tool stream of THIS turn!
 		const act = makeActivity();
-		if (act) return { preview: act, surfaces, wantsBrowser, wantsComputer };
+		if (act) return { preview: act, surfaces, wantsBrowser, wantsComputer, sigilTone: "info", kindLabel: "Working" };
 	}
 
 	// 3. Actively streaming a written reply right now: show the live text being written!
@@ -655,54 +834,56 @@ function resolvePreview(opts: {
 				surfaces,
 				wantsBrowser,
 				wantsComputer,
+				sigilTone: "info",
+				kindLabel: "Writing",
 			};
 		}
 	}
 
-	// 4. Walk THIS turn's tool history from NEWEST to OLDEST so the most recent real output wins.
-	for (let i = currentTurnTools.length - 1; i >= 0; i--) {
-		const t = currentTurnTools[i];
-		if (t.diff) {
-			return {
-				preview: parseDiffPreview(t.diff, t.subject),
-				surfaces,
-				wantsBrowser,
-				wantsComputer,
-			};
+	// 4. While running or failed: walk THIS turn's tool history newest-to-oldest so live tooling wins.
+	if (running || failed) {
+		for (let i = currentTurnTools.length - 1; i >= 0; i--) {
+			const t = currentTurnTools[i];
+			if (t.diff) {
+				return {
+					preview: parseDiffPreview(t.diff, t.subject),
+					surfaces,
+					wantsBrowser,
+					wantsComputer,
+					sigilTone: "brand",
+					kindLabel: "Code",
+				};
+			}
+			if (BASH_TOOL.test(t.tool)) {
+				const termPrev = parseTerminalPreview(t.subject || "bash", t.output, t.status === "fail");
+				return {
+					preview: termPrev,
+					statusHint: termPrev.testSummary,
+					surfaces,
+					wantsBrowser,
+					wantsComputer,
+					sigilTone: "brand",
+					kindLabel: "Terminal",
+				};
+			}
+			if (DESIGN_TOOL.test(t.tool) && currentTurnDesign) {
+				return { ...makeDesign(currentTurnDesign), surfaces, wantsBrowser, wantsComputer, sigilTone: "info", kindLabel: "Design" };
+			}
+			if (BROWSER_TOOL.test(t.tool) && snapshot?.browser?.open) {
+				return { ...makeBrowser(), surfaces, wantsBrowser: true, wantsComputer, sigilTone: "plan", kindLabel: browserOwn ? "Chrome" : "Browser" };
+			}
+			if (COMPUTER_TOOL.test(t.tool) && (tab?.computerUse || snapshot?.computer?.hasFrame)) {
+				return { ...makeComputer(), surfaces, wantsBrowser, wantsComputer: true, sigilTone: "info", kindLabel: "App" };
+			}
 		}
-		if (BASH_TOOL.test(t.tool)) {
-			const termPrev = parseTerminalPreview(t.subject || "bash", t.output, t.status === "fail");
-			return {
-				preview: termPrev,
-				statusHint: termPrev.testSummary,
-				surfaces,
-				wantsBrowser,
-				wantsComputer,
-			};
-		}
-		if (DESIGN_TOOL.test(t.tool) && currentTurnDesign) {
-			return { ...makeDesign(currentTurnDesign), surfaces, wantsBrowser, wantsComputer };
-		}
-		if (BROWSER_TOOL.test(t.tool) && snapshot?.browser?.open) {
-			return { ...makeBrowser(), surfaces, wantsBrowser: true, wantsComputer };
-		}
-		if (COMPUTER_TOOL.test(t.tool) && (tab?.computerUse || snapshot?.computer?.hasFrame)) {
-			return { ...makeComputer(), surfaces, wantsBrowser, wantsComputer: true };
+		if (running) {
+			const act = makeActivity();
+			if (act) return { preview: act, surfaces, wantsBrowser, wantsComputer, sigilTone: "info", kindLabel: "Working" };
 		}
 	}
 
-	// 5. If running and thinking after read/search tools, show the live tool stream of THIS turn.
-	if (running) {
-		const act = makeActivity();
-		if (act) return { preview: act, surfaces, wantsBrowser, wantsComputer };
-	}
-
-	// 6. Current-turn design touch (if the latest turn created/updated a frame without a subsequent tool).
-	if (currentTurnDesign) {
-		return { ...makeDesign(currentTurnDesign), surfaces, wantsBrowser, wantsComputer };
-	}
-
-	// 7. Chat / assistant reply excerpt fallback (latest text of the session).
+	// ---- Settled / Idle Session Signatures (Draft A) -------------------------------------------
+	// Pull latest assistant/user text once so settled signatures can use concise context where helpful.
 	let text = "";
 	if (tab) {
 		for (let i = tab.items.length - 1; i >= 0; i--) {
@@ -727,17 +908,225 @@ function resolvePreview(opts: {
 		}
 	}
 	if (!text) text = stripMarkdown(snapshot?.excerpt || fallbackText || "");
+	const flatText = oneLine(text);
 
+	// 5a. Impressions Grid — Design artboards (persisted across turns!).
+	if (impressions?.design?.frames.length) {
+		const frames = impressions.design.frames;
+		const tiles: Array<Extract<ImpressionTile, { kind: "design" }>> = frames.slice(0, 4).map((f) => ({
+			kind: "design",
+			workspace: f.workspace,
+			scope: f.scope,
+			file: f.file,
+			title: f.label || baseName(f.file).replace(/\.html?$/i, "") || f.workspace,
+			frameKind: f.frameKind,
+			version: f.mtime,
+		}));
+		const total = impressions.design.total;
+		const secondary = hasAnyBrowser ? (browserOwn ? "Chrome" : "Browser") : undefined;
+		return {
+			preview: { kind: "impressions", source: "design", items: tiles, total },
+			statusHint: total > 1 ? `${total} artboards` : tiles[0]?.title,
+			surfaces,
+			wantsBrowser,
+			wantsComputer,
+			sigilTone: "info",
+			kindLabel: secondary ? `Design · ${secondary}` : "Design",
+		};
+	}
+
+	// 5b. Current-turn single Design touch (before impressions hydrate).
+	if (currentTurnDesign) {
+		return { ...makeDesign(currentTurnDesign), surfaces, wantsBrowser, wantsComputer, sigilTone: "info", kindLabel: "Design" };
+	}
+
+	// 5c. Impressions Grid — Canvas playgrounds.
+	const canvasItems = impressions?.canvas?.items?.length ? impressions.canvas.items : tab?.canvas?.items;
+	if (canvasItems?.length) {
+		const total = impressions?.canvas?.total ?? canvasItems.length;
+		const tiles: Array<Extract<ImpressionTile, { kind: "canvas" }>> = canvasItems.slice(0, 4).map((it) => ({
+			kind: "canvas",
+			id: it.id,
+			title: it.title,
+			version: it.version,
+		}));
+		const secondary = conv?.worktree?.branch ? short(conv.worktree.branch, 16) : undefined;
+		return {
+			preview: { kind: "impressions", source: "canvas", items: tiles, total },
+			statusHint: total > 1 ? `${total} interactive canvases` : tiles[0]?.title,
+			surfaces,
+			wantsBrowser,
+			wantsComputer,
+			sigilTone: "brand",
+			kindLabel: secondary ? `Canvas · ${secondary}` : "Canvas",
+		};
+	}
+
+	// 5d. Impressions Grid — Session images & visual artifacts.
+	if (impressions?.images?.items.length) {
+		const total = impressions.images.total;
+		const tiles: ImpressionTile[] = impressions.images.items.slice(0, 4).map((img) => ({
+			kind: "image",
+			imageKind: img.kind,
+			id: img.id,
+			taskId: img.taskId,
+			index: img.index,
+			label: img.label,
+		}));
+		const textPr = git?.pr ?? parsePrFromText(flatText);
+		const secondary = textPr ? `PR #${textPr.number}` : hasAnyBrowser ? (browserOwn ? "Chrome" : "Browser") : undefined;
+		return {
+			preview: { kind: "impressions", source: "images", items: tiles, total },
+			statusHint: textPr?.state === "merged" ? `PR #${textPr.number} merged · ${total} ${total === 1 ? "image" : "images"}` : `${total} ${total === 1 ? "image" : "images"}`,
+			surfaces,
+			wantsBrowser,
+			wantsComputer,
+			sigilTone: "info",
+			kindLabel: secondary ? `Images · ${secondary}` : "Images",
+		};
+	}
+
+	// 5e. Code / PR / Worktree signature.
+	const diffMap = new Map<string, { path: string; added: number; removed: number; lines: DiffPreviewLine[] }>();
+	for (const t of currentTurnTools) {
+		if (!t.diff) continue;
+		const parsed = parseDiffPreview(t.diff, t.subject, 4);
+		const prev = diffMap.get(parsed.file);
+		if (prev) {
+			prev.added += parsed.added;
+			prev.removed += parsed.removed;
+			prev.lines = parsed.lines;
+		} else {
+			diffMap.set(parsed.file, { path: parsed.file, added: parsed.added, removed: parsed.removed, lines: parsed.lines });
+		}
+	}
+	const touchedFiles = [...diffMap.values()];
+	const textPr = git?.pr ?? (conv?.worktree || conv?.repo || touchedFiles.length > 0 ? parsePrFromText(flatText) : undefined) ?? parsePrFromText(flatText);
+	const isCodeSession = Boolean(textPr || git?.pr || conv?.worktree || touchedFiles.length > 0 || (git && ((git.added ?? 0) > 0 || (git.removed ?? 0) > 0 || git.dirty > 0)));
+	if (isCodeSession) {
+		const added = git?.added ?? (touchedFiles.reduce((s, f) => s + f.added, 0) || undefined);
+		const removed = git?.removed ?? (touchedFiles.reduce((s, f) => s + f.removed, 0) || undefined);
+		const branch = git?.branch ?? conv?.worktree?.branch;
+		const repo = conv?.folder ? baseName(conv.folder) : undefined;
+		const files = touchedFiles.slice(0, 3).map((f) => ({ path: f.path, added: f.added, removed: f.removed }));
+		const singleDiff = touchedFiles.length === 1 && touchedFiles[0].lines.length > 0 ? touchedFiles[0].lines.slice(0, 3) : undefined;
+		const pr = textPr
+			? {
+					number: textPr.number,
+					state: textPr.state,
+					ci: git?.pr?.ci,
+					title: git?.pr?.title,
+				}
+			: undefined;
+		const sigilTone: SessionSigilTone = pr?.state === "merged" ? "merged" : "brand";
+		const kindPart = files.length > 0 ? `${files.length} ${files.length === 1 ? "file" : "files"}` : hasAnyBrowser ? (browserOwn ? "Chrome" : "Browser") : repo;
+		return {
+			preview: {
+				kind: "code",
+				pr,
+				branch,
+				repo,
+				added,
+				removed,
+				dirty: git?.dirty,
+				files: files.length > 1 ? files : !singleDiff && files.length === 1 ? files : undefined,
+				diff: singleDiff,
+				summary: !files.length && !singleDiff && flatText ? short(flatText, 120) : undefined,
+			},
+			statusHint:
+				pr?.state === "merged"
+					? `Merged PR #${pr.number}`
+					: pr?.state === "open"
+						? pr.ci === "pass"
+							? `PR #${pr.number} · CI passing`
+							: `PR #${pr.number} open`
+						: undefined,
+			surfaces: pr ? surfaces.filter((sf) => sf.kind !== "terminal") : surfaces,
+			wantsBrowser,
+			wantsComputer,
+			sigilTone,
+			kindLabel: kindPart ? `Code · ${kindPart}` : "Code",
+		};
+	}
+
+	// 5f. Web / Chrome visited domains signature.
+	const sites: Array<{ host: string; path?: string; url?: string }> = [];
+	if (impressions?.sites?.length) {
+		for (const s of impressions.sites.slice(0, 3)) sites.push(s);
+	} else if (tab?.browserState?.visited?.length) {
+		const seen = new Set<string>();
+		for (const raw of tab.browserState.visited) {
+			try {
+				const u = new URL(raw);
+				const host = u.hostname.replace(/^www\./, "");
+				const p = u.pathname && u.pathname !== "/" ? u.pathname.replace(/\/+$/, "").slice(0, 32) : undefined;
+				const k = `${host}${p ?? ""}`;
+				if (seen.has(k)) continue;
+				seen.add(k);
+				sites.push({ host, path: p, url: raw });
+				if (sites.length >= 3) break;
+			} catch {
+				// Ignore malformed URLs.
+			}
+		}
+	}
+	if (sites.length > 0) {
+		return {
+			preview: {
+				kind: "web",
+				sites,
+				summary: flatText ? short(flatText, 110) : undefined,
+				own: browserOwn,
+			},
+			statusHint: sites.length === 1 ? sites[0].host : `${sites.length} sites visited`,
+			surfaces,
+			wantsBrowser,
+			wantsComputer,
+			sigilTone: "plan",
+			kindLabel: browserOwn ? "Web · Chrome" : "Web · Browser",
+		};
+	}
+
+	// 5g. Ops / Terminal receipt signature (bash-focused settled sessions).
+	const lastBashTool = [...currentTurnTools].reverse().find((t) => BASH_TOOL.test(t.tool));
+	const usedBashInSession = Boolean(lastBashTool || impressions?.tools?.some((t) => BASH_TOOL.test(t)));
+	const metric = extractOpsMetric(flatText);
+	if (lastBashTool || (usedBashInSession && metric)) {
+		const termPrev = lastBashTool ? parseTerminalPreview(lastBashTool.subject || "bash", lastBashTool.output, lastBashTool.status === "fail", 3) : undefined;
+		const lines: TerminalPreviewLine[] = termPrev?.lines.length
+			? termPrev.lines
+			: flatText
+				? [{ tone: "plain", text: short(flatText, 64) }]
+				: [];
+		return {
+			preview: {
+				kind: "ops",
+				command: termPrev?.command,
+				metric,
+				lines,
+			},
+			statusHint: metric ? `${metric.value}${metric.unit ? ` ${metric.unit}` : ""}` : termPrev?.testSummary,
+			surfaces,
+			wantsBrowser,
+			wantsComputer,
+			sigilTone: "brand",
+			kindLabel: "Terminal",
+		};
+	}
+
+	// 6. Distilled Note / Chat fallback (still paired with a unique geometric watermark & sigil footer).
 	const footerParts = [
 		currentTool ? cleanToolName(currentTool) : lastCalls.at(-1)?.tool ? cleanToolName(lastCalls.at(-1)!.tool) : undefined,
 		conv?.worktree?.branch ? `branch ${conv.worktree.branch}` : conv?.folder ? baseName(conv.folder) : undefined,
 	].filter(Boolean);
 
 	return {
-		preview: { kind: "chat", text: short(oneLine(text) || "Ready for a message.", 180), footer: footerParts.join(" · ") || undefined },
+		preview: { kind: "chat", text: short(flatText || "Ready for a message.", 180), footer: footerParts.join(" · ") || undefined },
 		surfaces,
 		wantsBrowser,
 		wantsComputer,
+		sigilTone: "muted",
+		kindLabel: conv?.folder ? baseName(conv.folder) : "Note",
 	};
 }
 
@@ -796,6 +1185,8 @@ export interface BuildSessionsInput {
 	goalsByKey: ReadonlyMap<string, GoalInfo>;
 	swarmsByKey: ReadonlyMap<string, SwarmInfo>;
 	daemonSurfacesByKey?: ReadonlyMap<string, SessionSurfaceFacts>;
+	gitWorktrees?: ReadonlyMap<string, GitBrief>;
+	gitFolders?: ReadonlyMap<string, GitBrief>;
 	snapshots: ReadonlyMap<string, SessionSnapshot>;
 	isSharedOf?: (agent: string, session: string) => boolean;
 	liveShareCountOf?: (agent: string, session: string) => number;
@@ -807,7 +1198,7 @@ export interface BuildSessionsInput {
  * Builds the sorted list of session cards and header stats from live world state + conversations + snapshots.
  */
 export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCardData[]; stats: SessionsStats } {
-	const { world, now, agents, colorOf, conversations, titleOf, tabs, todosByKey, goalsByKey, swarmsByKey, daemonSurfacesByKey, snapshots, isSharedOf, liveShareCountOf, backgroundCountOf, maxDone = 16 } = input;
+	const { world, now, agents, colorOf, conversations, titleOf, tabs, todosByKey, goalsByKey, swarmsByKey, daemonSurfacesByKey, gitWorktrees, gitFolders, snapshots, isSharedOf, liveShareCountOf, backgroundCountOf, maxDone = 16 } = input;
 	const agentMap = new Map(agents.map((a) => [a.id, a]));
 	const tabMap = new Map<string, Tab>();
 	for (const t of tabs) if (t.kind === "chat") tabMap.set(`${t.agent}:${t.session}`, t);
@@ -922,13 +1313,17 @@ export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCa
 			daemonSurfaces?.programs ?? 0,
 		);
 
-		const { preview, badge: previewBadge, statusHint, surfaces, wantsBrowser, wantsComputer } = resolvePreview({
+		const git = gitWorktrees?.get(key) ?? (conv?.folder ? gitFolders?.get(conv.folder) : undefined);
+
+		const { preview, badge: previewBadge, statusHint, surfaces, wantsBrowser, wantsComputer, sigilTone, kindLabel } = resolvePreview({
 			job,
 			running,
+			failed,
 			tab,
 			snapshot: snap,
 			fallbackText: job?.label ?? conv?.topic ?? "",
 			conv,
+			git,
 			daemonSurfaces,
 			isShared,
 			liveShareCount,
@@ -960,10 +1355,13 @@ export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCa
 			needsAttention: needsApproval || needsQuestion,
 			failed,
 		});
+		const hasOpenSteps = Boolean(todos?.some((t) => t.status !== "done") || (board && board.tasks.some((t) => t.state !== "done")) || goal?.status === "active" || swarm?.status === "active");
+		const showSegments = Boolean(running || needsAttention || hasOpenSteps);
+		const identity = sessionIdentity(agent, session, { tone: sigilTone, kindLabel });
 
 		let badge = previewBadge;
 		if (!badge && checking && running && !surfaces.length) badge = { label: "Checking", tone: "info" };
-		else if (!badge && !running && job?.doing === "done" && !surfaces.length) badge = { label: "Done", tone: "good" };
+		else if (!badge && !running && job?.doing === "done" && !surfaces.length && preview.kind === "chat") badge = { label: "Done", tone: "good" };
 
 		const startedAt = job ? job.started - world.skew : undefined;
 		const elapsedMs = job
@@ -1001,6 +1399,8 @@ export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCa
 			swarm,
 			goal,
 			segments,
+			showSegments,
+			identity,
 			badge,
 			preview,
 			surfaces,
@@ -1014,6 +1414,7 @@ export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCa
 			hints: {
 				wantsBrowser,
 				wantsComputer,
+				wantsImpressions: !running || Boolean(daemonSurfaces?.design || daemonSurfaces?.canvas),
 				taskId: job?.id,
 				taskStamp,
 			},
