@@ -403,7 +403,6 @@ export function createDemoBackend(emit: (event: string, value: unknown) => void,
 						thinking: { thinking: ag.thinking },
 						mode: { mode: ag.mode, level: ag.mode },
 						worktree: null,
-						bookmarks: [],
 						todos: [],
 						programs: [],
 						boards: [],
@@ -418,7 +417,7 @@ export function createDemoBackend(emit: (event: string, value: unknown) => void,
 				if (sub === "nudge") return ok({ nudge: null });
 				if (sub === "goal" || sub === "swarm" || sub === "quota" || sub === "design" || sub === "canvas") return ok({});
 				if (sub === "live") return ok({ events: [], running: [] });
-				if (sub === "bookmarks" || sub === "todos" || sub === "boards" || sub === "sources" || sub === "folders" || sub === "shares" || sub === "artifacts" || sub === "files") return ok([]);
+				if (sub === "pinned-messages" || sub === "todos" || sub === "boards" || sub === "sources" || sub === "folders" || sub === "shares" || sub === "artifacts" || sub === "files") return ok([]);
 			}
 			return ok({});
 		}
