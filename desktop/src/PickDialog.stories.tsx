@@ -32,8 +32,11 @@ export const PickDialogLong: Story = {
 	args: { p: { title: "New conversation with", done: () => {}, items: ["main", "scout", "books", "home", "mail", "notes", "news", "garden"].map((id) => ({ value: id, label: id, about: `the agent ${id}` })) } },
 };
 
-/** A name of the owner's own: no list under the title, Cancel and Save under the field. */
-export const PickDialogFree: Story = { args: { p: { title: "Rename the conversation", placeholder: "New name", free: true, items: [], initial: "Rename the conversation", selected: "Rename the conversation".length, done: () => {} } } };
+/** A name of the owner's own, taken with Enter: no list under the title. */
+export const PickDialogFree: Story = { args: { p: { title: "A new zone", placeholder: "Zone name", free: true, items: [], done: () => {} } } };
+
+/** A name to change: it starts with the one there is, selected, with Cancel and Save under the field. */
+export const PickDialogRename: Story = { args: { p: { title: "Rename Plan the release", placeholder: "New name", free: true, rename: true, items: [], initial: "Plan the release", selected: "Plan the release".length, done: () => {} } } };
 
 /** A choice that cannot be taken back makes it an alert dialog, drawn like the others. */
 export const PickDialogRemoving: Story = {

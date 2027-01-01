@@ -20,13 +20,12 @@ export function PickDialog({ p }: { p: Picker }) {
 	const shown = useMemo(() => (p.free ? p.items : narrow(query, p.items)), [query, p]);
 	// In a removal picker both the action and its consequences have to be readable in full.
 	const removal = p.items.some((i) => i.tone === "bad");
-	// A name of the owner's own, with no list under it: Save and Cancel, so a phone does not need Enter.
-	const named = Boolean(p.free && !p.loading && p.items.length === 0);
 	const line = useNamedLine(query, p.current, !p.loading);
-	const description = named ? "Type a name, then Save." : p.free ? "Type a name and press Enter." : "Type to narrow the list, or choose with the arrows and Enter.";
+	const description = p.rename ? "Type a name, then Save." : p.free ? "Type a name and press Enter." : "Type to narrow the list, or choose with the arrows and Enter.";
 	const save = () => {
-		const name = query.trim();
-		if (name) p.done(name);
+		const typed = query.trim();
+		// A name left as it was is no rename: it may be only the title shown for a conversation that has none.
+		if (typed) p.done(p.rename && typed === p.initial?.trim() ? undefined : typed);
 	};
 	const list = (
 		<Command
@@ -35,7 +34,7 @@ export function PickDialog({ p }: { p: Picker }) {
 			loop
 			onKeyDown={(e) => {
 				// Words of the owner's own count before the list where both are possible.
-				if (e.key === "Enter" && p.free && query.trim()) (e.preventDefault(), p.done(query.trim()));
+				if (e.key === "Enter" && p.free && query.trim()) (e.preventDefault(), save());
 			}}
 		>
 			<CommandInput ref={select} placeholder={p.placeholder ?? "Type to narrow the list"} value={query} onValueChange={setQuery} />
@@ -97,9 +96,9 @@ export function PickDialog({ p }: { p: Picker }) {
 				<DialogTitle>{p.title}</DialogTitle>
 				<DialogDescription>{description}</DialogDescription>
 			</DialogHeader>
-			<DialogContent ref={popup} initialFocus={initialFocus} showCloseButton={false} className={cn("translate-y-0 grid-cols-1 overflow-hidden p-0 sm:max-w-xl", named ? "gap-0" : "command-dialog-fit")}>
+			<DialogContent ref={popup} initialFocus={initialFocus} showCloseButton={false} className={cn("grid-cols-1 overflow-hidden p-0 sm:max-w-xl", p.rename ? "gap-0" : "command-dialog-fit translate-y-0")}>
 				{list}
-				{named ? (
+				{p.rename ? (
 					<DialogFooter className="mx-0 mb-0">
 						<DialogClose render={<Button variant="ghost" />}>Cancel</DialogClose>
 						<Button disabled={!query.trim()} onClick={save}>
