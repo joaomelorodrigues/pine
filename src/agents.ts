@@ -2812,7 +2812,8 @@ export class AgentManager {
 		}
 		const kind = o.kind ?? (o.event ? "event" : "prompt");
 		// A conversation that the owner begins by a name ("/new Saúde") keeps it as written: its key takes only plain letters.
-		if (trust === "owner" && kind === "prompt" && !o.parent && !/[~:]/.test(wanted) && session !== wanted && session === sessionKey(wanted) && !this.nameOf(agent.id, session) && !this.tasks.hasSession(agent.id, session)) {
+		// A name without any of them ("修复登录") comes to "main", which is not that conversation's to name.
+		if (trust === "owner" && kind === "prompt" && !o.parent && !/[~:]/.test(wanted) && session !== "main" && session !== wanted && session === sessionKey(wanted) && !this.nameOf(agent.id, session) && !this.tasks.hasSession(agent.id, session)) {
 			this.nameSession(agent.id, session, wanted);
 		}
 		const isBg = isBgEvent(kind, o.reply, o.answers);
@@ -6641,7 +6642,7 @@ export class AgentManager {
 			const slug = sessionKey(name);
 			if (slug !== "main") {
 				const root = path.join(agent.dir, "sessions");
-				const clash = fs.existsSync(path.join(root, slug)) || fs.existsSync(path.join(root, `${slug}~u`)) || this.tasks.sessions(agentId).some((s) => s.session.replace(/~u$/, "") === slug);
+				const clash = Boolean(this.kv.get(`ensure:${agentId}:${slug}`)) || fs.existsSync(path.join(root, slug)) || fs.existsSync(path.join(root, `${slug}~u`)) || this.tasks.sessions(agentId).some((s) => s.session.replace(/~u$/, "") === slug);
 				if (clash && !this.nameOf(agentId, slug)) throw new Error(`${agentId} already has a conversation called ${slug}`);
 			}
 			this.nameSession(agentId, "main", name);
@@ -6653,7 +6654,6 @@ export class AgentManager {
 		const named = () => {
 			this.nameSession(agentId, b, name);
 			// One without a message yet is in no list by its tasks: kept by itself, so that a UI finds the name it was given.
-			if (a !== b) this.kv.set(`ensure:${agentId}:${a}`, null);
 			if (!this.tasks.hasSession(agentId, b)) this.ensureConversation(agentId, b);
 			return { session: b, ...(this.nameOf(agentId, b) ? { name } : {}) };
 		};
@@ -6675,7 +6675,7 @@ export class AgentManager {
 			if (!waits.length) break;
 			await Promise.allSettled(waits);
 		}
-		if (b === "main" || b === "new" || fs.existsSync(path.join(root, b)) || fs.existsSync(path.join(root, `${b}~u`)) || this.tasks.sessions(agentId).some((s) => s.session.replace(/~u$/, "") === b)) throw new Error(`${agentId} already has a conversation called ${this.nameOf(agentId, b) ?? b}`);
+		if (b === "main" || b === "new" || this.kv.get(`ensure:${agentId}:${b}`) || fs.existsSync(path.join(root, b)) || fs.existsSync(path.join(root, `${b}~u`)) || this.tasks.sessions(agentId).some((s) => s.session.replace(/~u$/, "") === b)) throw new Error(`${agentId} already has a conversation called ${this.nameOf(agentId, b) ?? b}`);
 		for (const end of ["", "~u"]) {
 			const was = `${agentId}:${a}${end}`;
 			const now = `${agentId}:${b}${end}`;
@@ -6730,7 +6730,7 @@ export class AgentManager {
 			this.turns.rename(agentId, `${a}${end}`, `${b}${end}`);
 		}
 		// Per-conversation overrides and worktree keep their values under the new session key.
-		for (const mark of ["folder", "model", "thinking", "mode", "worktree", "chrome"]) {
+		for (const mark of ["folder", "model", "thinking", "mode", "worktree", "chrome", "ensure"]) {
 			const v = mark === "worktree" ? this.worktreeOf(agentId, a) : this.kv.get(`${mark}:${agentId}:${a}`);
 			this.kv.set(`${mark}:${agentId}:${a}`, null);
 			if (v) this.kv.set(`${mark}:${agentId}:${b}`, v);
@@ -6804,11 +6804,12 @@ export class AgentManager {
 		const own = this.kv.get(`branch:${agentId}:${a}`);
 		this.kv.set(`branch:${agentId}:${a}`, null);
 		if (own) this.kv.set(`branch:${agentId}:${b}`, own);
+		const done = named();
 		this.log.info(`the conversation ${from} of ${agentId} is now called ${b}`);
 		// A tab that shows it, in whichever UI, goes on under the new name.
 		this.conversationChanged("rename", agentId, from, b);
 		if (zoneChanged) this.conversationChanged("zone", agentId, b);
-		return named();
+		return done;
 	}
 
 	/**
