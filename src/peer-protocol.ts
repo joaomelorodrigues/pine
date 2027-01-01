@@ -182,9 +182,11 @@ export function encodeFrame(msg: unknown): Buffer {
 	return Buffer.concat([header, body]);
 }
 
-/** Incremental length-prefixed frame reader over a readable stream. */
+/** Incremental O(n) length-prefixed frame reader over a readable stream (chunk queue, no per-chunk Buffer.concat). */
 export class FrameReader {
-	private buf: Buffer = Buffer.alloc(0);
+	private chunks: Buffer[] = [];
+	private headOffset = 0;
+	private buffered = 0;
 	private queue: unknown[] = [];
 	private waiters: Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void }> = [];
 	private ended = false;
@@ -194,7 +196,9 @@ export class FrameReader {
 		stream.on("data", (chunk: Buffer | string) => {
 			if (this.ended || this.failure) return;
 			const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-			this.buf = this.buf.length ? Buffer.concat([this.buf, part]) : part;
+			if (part.length === 0) return;
+			this.chunks.push(part);
+			this.buffered += part.length;
 			this.drain();
 		});
 		stream.on("error", (err: Error) => this.fail(err));
@@ -202,16 +206,90 @@ export class FrameReader {
 		stream.on("end", () => this.finish());
 	}
 
+	private peekUInt32BE(): number {
+		const head = this.chunks[0];
+		if (head && head.length - this.headOffset >= 4) {
+			return head.readUInt32BE(this.headOffset);
+		}
+		let val = 0;
+		let need = 4;
+		let idx = 0;
+		let off = this.headOffset;
+		while (need > 0) {
+			const c = this.chunks[idx];
+			const avail = c.length - off;
+			const take = Math.min(need, avail);
+			for (let i = 0; i < take; i++) {
+				val = (val * 256) + c[off + i];
+			}
+			need -= take;
+			idx++;
+			off = 0;
+		}
+		return val >>> 0;
+	}
+
+	private skip(n: number): void {
+		let rem = n;
+		this.buffered -= n;
+		while (rem > 0) {
+			const head = this.chunks[0];
+			const avail = head.length - this.headOffset;
+			if (rem < avail) {
+				this.headOffset += rem;
+				return;
+			}
+			rem -= avail;
+			this.chunks.shift();
+			this.headOffset = 0;
+		}
+	}
+
+	private consume(n: number): Buffer {
+		this.buffered -= n;
+		const head = this.chunks[0];
+		const avail = head.length - this.headOffset;
+		if (avail >= n) {
+			const slice =
+				this.headOffset === 0 && head.length === n
+					? head
+					: head.subarray(this.headOffset, this.headOffset + n);
+			if (avail === n) {
+				this.chunks.shift();
+				this.headOffset = 0;
+			} else {
+				this.headOffset += n;
+			}
+			return slice;
+		}
+		const out = Buffer.allocUnsafe(n);
+		let written = 0;
+		while (written < n) {
+			const c = this.chunks[0];
+			const cAvail = c.length - this.headOffset;
+			const take = Math.min(n - written, cAvail);
+			c.copy(out, written, this.headOffset, this.headOffset + take);
+			written += take;
+			if (take === cAvail) {
+				this.chunks.shift();
+				this.headOffset = 0;
+			} else {
+				this.headOffset += take;
+			}
+		}
+		return out;
+	}
+
 	private drain(): void {
-		while (this.buf.length >= 4) {
-			const len = this.buf.readUInt32BE(0);
+		while (this.buffered >= 4) {
+			const len = this.peekUInt32BE();
 			if (len === 0 || len > MAX_FRAME_BYTES) {
 				this.fail(new PeerError("bad_request", `invalid frame length: ${len}`));
 				return;
 			}
-			if (this.buf.length < 4 + len) return;
-			const raw = this.buf.subarray(4, 4 + len);
-			this.buf = this.buf.subarray(4 + len);
+			if (this.buffered < 4 + len) return;
+			this.skip(4);
+			const raw = this.consume(len);
 			let parsed: unknown;
 			try {
 				parsed = JSON.parse(raw.toString("utf8"));
@@ -228,12 +306,18 @@ export class FrameReader {
 	private fail(err: Error): void {
 		if (this.failure || this.ended) return;
 		this.failure = err;
+		this.chunks = [];
+		this.headOffset = 0;
+		this.buffered = 0;
 		while (this.waiters.length) this.waiters.shift()!.reject(err);
 	}
 
 	private finish(): void {
 		if (this.ended || this.failure) return;
 		this.ended = true;
+		this.chunks = [];
+		this.headOffset = 0;
+		this.buffered = 0;
 		const err = new PeerError("offline", "peer connection closed");
 		while (this.waiters.length) this.waiters.shift()!.reject(err);
 	}

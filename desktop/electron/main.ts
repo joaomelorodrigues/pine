@@ -2310,10 +2310,22 @@ function wire(): void {
 			const height = Math.floor((place.y + place.height) * zoom + 0.01) - y;
 			if (width >= 1 && height >= 1) scaled = { x, y, width, height };
 		}
-		return browsers.show(w.win, typeof key === "string" && !w.host && w.service ? key : undefined, fine(index, 99) ? index : 0, scaled);
+		const tabIndex = index === -1 && !scaled ? -1 : fine(index, 99) ? index : 0;
+		return browsers.show(w.win, typeof key === "string" && !w.host && w.service ? key : undefined, tabIndex, scaled);
 	});
 	handle("pine:browser-focus", (w) => browsers.focus(w.win));
-	handle("pine:browser-picture", (w) => browsers.picture(w.win));
+	handle("pine:browser-picture", async (w) => {
+		const shot = await browsers.picture(w.win);
+		if (!shot) return undefined;
+		const zoom = w.win.webContents.getZoomFactor() || 1;
+		return {
+			url: shot.url,
+			x: shot.bounds.x / zoom,
+			y: shot.bounds.y / zoom,
+			width: shot.bounds.width / zoom,
+			height: shot.bounds.height / zoom,
+		};
+	});
 	handle("pine:browser-audio", (w) => (!w.host && w.service ? browsers.audioState() : {}));
 	handle("pine:browser-mute", (w, key: unknown, muted: unknown, index?: unknown) => {
 		if (w.host || !w.service) return {};

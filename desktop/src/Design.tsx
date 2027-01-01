@@ -251,9 +251,12 @@ const ImageFrameStage = memo(function ImageFrameStage({
 	);
 });
 
-export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
+export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { tab: Tab; active?: boolean }) {
 	const { agent, design, focusSeq, agentTick, codeTick } = useTabDesignState(tab);
-	const fullscreen = useSyncExternalStore(store.subscribe, () => store.designFullscreen);
+	const rawFullscreen = useSyncExternalStore(store.subscribe, () => store.designFullscreen && store.codeView === "design");
+	const fullscreen = active && rawFullscreen;
+	const activeRef = useRef(active);
+	activeRef.current = active;
 	const designCursors = useSyncExternalStore(
 		store.subscribe,
 		() => store.roomCursorsOf(`${tab.agent}:${tab.session}`),
@@ -297,7 +300,10 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 	useEffect(() => {
 		if (!panelEl) return;
-		const update = () => setInspectorWide(panelEl.clientWidth >= INSPECTOR_WIDE_AT);
+		const update = () => {
+			if (!panelEl.clientWidth) return;
+			setInspectorWide(panelEl.clientWidth >= INSPECTOR_WIDE_AT);
+		};
 		update();
 		const ro = new ResizeObserver(update);
 		ro.observe(panelEl);
@@ -1091,6 +1097,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	useLayoutEffect(() => {
 		if (!canvasEl) return;
 		const resize = () => {
+			if (!canvasEl.clientWidth || !canvasEl.clientHeight) return;
 			canvasSize.current = { width: canvasEl.clientWidth, height: canvasEl.clientHeight };
 			if (autoFit.current) fitAllFrames(true);
 			else schedulePaint(DIRTY_SELECTION | DIRTY_HOVER);
@@ -1100,6 +1107,18 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		ro.observe(canvasEl);
 		return () => ro.disconnect();
 	}, [canvasEl, workspace?.slug, fitAllFrames, schedulePaint]);
+
+	// Release Space-pan if hidden while held, and refresh screen-space overlays when shown again.
+	useEffect(() => {
+		if (!active) {
+			if (spaceHeldRef.current) {
+				spaceHeldRef.current = false;
+				syncShieldState();
+			}
+			return;
+		}
+		schedulePaint(DIRTY_SELECTION | DIRTY_HOVER);
+	}, [active, schedulePaint, syncShieldState]);
 
 	// Jump to & pulse a workspace, frame, or element when clicked in Composer chips, OwnerTurn, Notes tab, or assistant deliverables.
 	const handledFocusSeqRef = useRef(0);
@@ -2007,6 +2026,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		const OPEN_OVERLAY =
 			"[data-slot=popover-content]:not([data-closed]), [data-slot=dropdown-menu-content]:not([data-closed]), [data-slot=dialog-content]:not([data-closed]), [data-slot=alert-dialog-content]:not([data-closed]), [data-slot=select-content]:not([data-closed]), [data-slot=context-menu-content]:not([data-closed])";
 		const onKeyDown = (e: KeyboardEvent) => {
+			if (!activeRef.current) return;
 			if (inlineEditingRef.current || isEditable(e.target)) return;
 			if (e.code === "Space" && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
 				spaceHeldRef.current = true;

@@ -5,7 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import { Duplex } from "node:stream";
 import { describe, it } from "node:test";
-import { ArtifactStore } from "../src/artifacts.ts";
+import {
+	ArtifactUploadManager,
+	DEFAULT_A2A_ARTIFACT_COLLABORATOR_READ_RATE,
+	DEFAULT_A2A_ARTIFACT_COLLABORATOR_WRITE_RATE,
+	MAX_SHARED_BOARD_ARTIFACT_BYTES,
+} from "../src/a2a-artifacts.ts";
+import { applySetting, checkSetting } from "../src/admin.ts";
+import { ArtifactStore, DEFAULT_ARTIFACT_QUOTA_BYTES } from "../src/artifacts.ts";
 import {
 	Boards,
 	MAX_BOARD_ITEM_ARTIFACTS,
@@ -13,8 +20,17 @@ import {
 	normalizeBoardArtifacts,
 	projectBoardArtifacts,
 } from "../src/boards.ts";
+import { loadConfig } from "../src/config.ts";
 import { parseLiveShareLink } from "../src/live-links.ts";
-import { authenticateChannel, generatePeerIdentity, PeerChannel, PeerError } from "../src/peer-protocol.ts";
+import {
+	authenticateChannel,
+	encodeFrame,
+	FrameReader,
+	generatePeerIdentity,
+	MAX_FRAME_BYTES,
+	PeerChannel,
+	PeerError,
+} from "../src/peer-protocol.ts";
 import { RemoteShareManager } from "../src/remote-shares.ts";
 import { ShareManager } from "../src/shares.ts";
 import { openDb } from "../src/store.ts";
@@ -117,22 +133,20 @@ describe("Board item artifacts security invariants (Tier 1)", () => {
 		}));
 		assert.equal(normalizeBoardArtifacts(many)?.length, MAX_BOARD_ITEM_ARTIFACTS);
 
-		// Scope boundary: agent and global boards must refuse artifacts
+		// Scope boundary: local and agent boards allow artifacts; global boards must refuse them
 		const agentBoard = boards.ensure("agent", "dev", "", "shared");
 		const globalBoard = boards.ensure("global", "main", "", "team");
-		assert.throws(
-			() => boards.post(agentBoard, { kind: "task", text: "t", by: "dev", trust: "owner", artifacts: [normalized![2]] }),
-			/scope: "local"/,
-		);
+		const agentPosted = boards.post(agentBoard, { kind: "task", text: "t", by: "dev", trust: "owner", artifacts: [normalized![2]] });
+		assert.equal(agentPosted.artifacts?.length, 1);
 		assert.throws(
 			() => boards.post(globalBoard, { kind: "note", text: "n", by: "main", trust: "owner", artifacts: [normalized![2]] }),
-			/scope: "local"/,
+			/scope: "local" or "agent"/,
 		);
 		const globalTask = boards.post(globalBoard, { kind: "task", text: "t2", by: "main", trust: "owner" });
 		boards.claim(globalBoard, { id: globalTask.id, holder: "main", run: 1 });
 		assert.throws(
 			() => boards.settle(globalTask.id, "done", "ok", { run: 1, artifacts: [normalized![2]] }),
-			/scope: "local"/,
+			/scope: "local" or "agent"/,
 		);
 
 		// Local board persists, merges without duplicating IDs, and projects expiry
@@ -295,6 +309,220 @@ describe("Board item artifacts security invariants (Tier 1)", () => {
 		await assert.rejects(
 			() => remoteShares.fetchArtifact(redeemed.id, roomArt.id),
 			(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+		);
+	});
+
+	it("reassembles fragmented & large FrameReader frames in O(n) and rejects oversize frames", async () => {
+		const [writer, readerStream] = duplexPair();
+		const reader = new FrameReader(readerStream);
+
+		const small = encodeFrame({ type: "hello", n: 1 });
+		for (let i = 0; i < small.length; i++) writer.write(small.subarray(i, i + 1));
+		assert.deepEqual(await reader.next(), { type: "hello", n: 1 });
+
+		writer.write(Buffer.concat([encodeFrame({ seq: 1 }), encodeFrame({ seq: 2 }), encodeFrame({ seq: 3 })]));
+		assert.deepEqual(await reader.next(), { seq: 1 });
+		assert.deepEqual(await reader.next(), { seq: 2 });
+		assert.deepEqual(await reader.next(), { seq: 3 });
+
+		const bigFrame = encodeFrame({ chunk: "A".repeat(256 * 1024) });
+		for (let off = 0; off < bigFrame.length; off += 4096) {
+			writer.write(bigFrame.subarray(off, Math.min(off + 4096, bigFrame.length)));
+		}
+		assert.equal(((await reader.next()) as { chunk: string }).chunk.length, 256 * 1024);
+
+		const badHeader = Buffer.allocUnsafe(4);
+		badHeader.writeUInt32BE(MAX_FRAME_BYTES + 1, 0);
+		writer.write(badHeader);
+		await assert.rejects(
+			() => reader.next(),
+			(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+		);
+	});
+
+	it("isolates agent-board artifacts, enforces cleanup.artifactsMb live quota, and rejects tampered or >256 MiB uploads", (t) => {
+		assert.equal(DEFAULT_ARTIFACT_QUOTA_BYTES, 4096 * 1024 * 1024);
+		assert.equal(MAX_SHARED_BOARD_ARTIFACT_BYTES, 256 * 1024 * 1024);
+		assert.equal(DEFAULT_A2A_ARTIFACT_COLLABORATOR_READ_RATE, 8192);
+		assert.equal(DEFAULT_A2A_ARTIFACT_COLLABORATOR_WRITE_RATE, 8192);
+
+		const makeMp4 = (bytes: number) => {
+			const buf = Buffer.alloc(bytes, 0x5a);
+			Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]).copy(buf, 0);
+			return buf;
+		};
+
+		const dir = makeTempDir("pine-art-scope-");
+		t.after(() => rmDir(dir));
+
+		// cleanup.artifactsMb default (4096), live applySetting, and invalid 0 rejection
+		fs.mkdirSync(path.join(dir, "agents", "main"), { recursive: true });
+		fs.writeFileSync(path.join(dir, "agents", "main", "agent.json"), JSON.stringify({ model: "mock/m" }));
+		fs.writeFileSync(path.join(dir, "pine.json"), JSON.stringify({ models: { mock: { api: "openai-completions", baseUrl: "http://127.0.0.1:1/v1", models: [{ id: "m" }] } } }));
+		const cfg = loadConfig(dir);
+		assert.equal(cfg.cleanup.artifactsMb, 4096);
+		applySetting(cfg, checkSetting(cfg, "cleanup.artifactsMb", "2048", []));
+		assert.equal(cfg.cleanup.artifactsMb, 2048);
+
+		const badHome = makeTempDir("pine-art-badcfg-");
+		t.after(() => rmDir(badHome));
+		fs.mkdirSync(path.join(badHome, "agents", "main"), { recursive: true });
+		fs.writeFileSync(path.join(badHome, "agents", "main", "agent.json"), JSON.stringify({ model: "mock/m" }));
+		fs.writeFileSync(path.join(badHome, "pine.json"), JSON.stringify({ models: { mock: { api: "openai-completions", baseUrl: "http://127.0.0.1:1/v1", models: [{ id: "m" }] } }, cleanup: { artifactsMb: 0 } }));
+		assert.throws(() => loadConfig(badHome), /cleanup\.artifactsMb/);
+
+		// agent-board scope isolation, dynamic quota LRU eviction, and removeAgentBoard cleanup
+		let now = 1_000_000;
+		const store = new ArtifactStore({ dir: path.join(dir, "artifacts"), quotaBytes: 100 * 1024, now: () => (now += 1000) });
+		const a1 = store.stageFromBuffer(makeMp4(32 * 1024), {
+			name: "reel-1.mp4",
+			scope: { kind: "agent-board", agent: "social", board: "pr-reels" },
+		});
+		const a2 = store.stageFromBuffer(makeMp4(32 * 1024), {
+			name: "reel-2.mp4",
+			scope: { kind: "agent-board", agent: "social", board: "other-board" },
+		});
+		assert.equal(a1.mediaType, "video/mp4");
+		assert.equal(store.canRead(a1.id, { agentBoards: [{ agent: "social", board: "pr-reels" }] }), true);
+		assert.equal(store.canRead(a1.id, { agentBoards: [{ agent: "social", board: "other-board" }] }), false);
+		assert.equal(store.canRead(a1.id, { agentBoards: [{ agent: "dev", board: "pr-reels" }] }), false);
+		assert.equal(store.canRead(a1.id, { conversation: { agent: "social", session: "main" } }), false);
+
+		const a3 = store.stageFromBuffer(makeMp4(32 * 1024), {
+			name: "reel-3.mp4",
+			scope: { kind: "agent-board", agent: "social", board: "pr-reels" },
+		});
+		assert.equal(store.setQuotaBytes(64 * 1024), 1);
+		assert.equal(store.get(a1.id), undefined);
+		assert.equal(store.removeAgentBoard("social", "pr-reels"), 1);
+		assert.equal(fs.existsSync(store.blobPath(a3.id)), false);
+		assert.ok(store.get(a2.id));
+
+		// ArtifactUploadManager rejects >256 MiB and tampered SHA-256 without leaving temp files
+		const mgr = new ArtifactUploadManager(store);
+		assert.throws(
+			() =>
+				mgr.begin(
+					"g1",
+					{ name: "huge.mp4", bytes: MAX_SHARED_BOARD_ARTIFACT_BYTES + 1, sha256: "a".repeat(64) },
+					{ scope: { kind: "agent-board", agent: "social", board: "pr-reels" } },
+				),
+			(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+		);
+		const payload = makeMp4(4096);
+		const began = mgr.begin(
+			"g1",
+			{ name: "tampered.mp4", bytes: payload.length, sha256: "0".repeat(64) },
+			{ scope: { kind: "agent-board", agent: "social", board: "pr-reels" } },
+		);
+		mgr.chunk("g1", { uploadId: began.uploadId, offset: 0, dataBase64: payload.toString("base64") });
+		assert.throws(
+			() => mgr.commit("g1", { uploadId: began.uploadId }),
+			(err: unknown) => err instanceof PeerError && err.code === "bad_request" && /sha256/i.test(err.message),
+		);
+		assert.deepEqual(fs.readdirSync(store.dir).filter((f) => f.startsWith(".tmp-")), []);
+	});
+
+	it("streams multi-chunk video upload/pull on exposed agent boards and enforces viewer & unexpose 403 boundaries", async (t) => {
+		const hostDir = makeTempDir("pine-stream-host-");
+		const collabDir = makeTempDir("pine-stream-collab-");
+		const viewerDir = makeTempDir("pine-stream-viewer-");
+		const db = openDb(path.join(hostDir, "pine.db"));
+		const boards = new Boards(db);
+		const artifacts = new ArtifactStore({ dir: path.join(hostDir, "artifacts") });
+		const hostId = generatePeerIdentity();
+		const collabId = generatePeerIdentity();
+		const viewerId = generatePeerIdentity();
+
+		const prReels = boards.ensure("agent", "social", "", "pr-reels");
+		boards.post(prReels, { kind: "task", text: "upload reel", by: "owner", trust: "owner" });
+
+		const shares = new ShareManager({
+			dataDir: hostDir,
+			artifacts,
+			provider: {
+				hasAgent: (id) => id === "social",
+				conversationInfo: (a, s) => (a === "social" && s === "main" ? { session: "main" } : undefined),
+				listTasks: () => [],
+				transcript: () => undefined,
+				liveEvents: () => ({ events: [], running: [] }),
+				taskImage: () => undefined,
+				toolImage: () => undefined,
+				boards,
+				peerTrust: () => ({ owner: false }),
+			},
+		});
+		shares.setRoomExposedBoards("social", "main", ["pr-reels"]);
+
+		const connectRemote = async (dir: string, identity: ReturnType<typeof generatePeerIdentity>, role: "collaborator" | "viewer") => {
+			const inv = shares.createInvite("social", "main", { service: "https://pine.example", peerId: hostId.peerId, role });
+			const [guestStream, hostStream] = duplexPair();
+			const mgr = new RemoteShareManager({ dataDir: dir, identity, dial: async () => guestStream });
+			const serverReady = (async () => {
+				const auth = await authenticateChannel(hostStream, hostId, (ri) => shares.prepareGuestAuth(ri));
+				const grant = shares.commitGuestAuth(auth.meta);
+				shares.attachGuestChannel(grant, hostStream, auth.reader);
+			})();
+			const redeemed = await mgr.redeem(inv.link);
+			await serverReady;
+			return { mgr, shareId: redeemed.id };
+		};
+
+		const collab = await connectRemote(collabDir, collabId, "collaborator");
+		const viewer = await connectRemote(viewerDir, viewerId, "viewer");
+		t.after(() => {
+			collab.mgr.stop();
+			viewer.mgr.stop();
+			shares.stop();
+			db.close();
+			rmDir(hostDir);
+			rmDir(collabDir);
+			rmDir(viewerDir);
+		});
+
+		// Synthesize a > 512 KiB multi-chunk MP4 (3 x 256 KiB chunks) and stream disk-to-disk
+		const videoBuf = crypto.randomBytes(600 * 1024);
+		Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]).copy(videoBuf, 0);
+		const videoPath = path.join(collabDir, "pr-reel.mp4");
+		fs.writeFileSync(videoPath, videoBuf);
+		const expectedSha = crypto.createHash("sha256").update(videoBuf).digest("hex");
+
+		// Viewer must be forbidden from uploading to exposed board
+		await assert.rejects(
+			() => viewer.mgr.uploadBoardFile(viewer.shareId, videoPath, { board: "pr-reels", scope: "agent" }),
+			(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+		);
+
+		// Collaborator streams multi-chunk MP4, attaches it, and pulls it back with exact SHA-256
+		const uploaded = await collab.mgr.uploadBoardFile(collab.shareId, videoPath, { board: "pr-reels", scope: "agent" });
+		assert.equal(uploaded.mediaType, "video/mp4");
+		assert.equal(uploaded.bytes, videoBuf.length);
+		assert.equal(uploaded.sha256, expectedSha);
+
+		const posted = await collab.mgr.boardPost(collab.shareId, {
+			board: "pr-reels",
+			scope: "agent",
+			kind: "task",
+			text: "publish reel",
+			artifactIds: [uploaded.id],
+		});
+		assert.equal(posted.item?.artifacts?.[0]?.id, uploaded.id);
+
+		await collab.mgr.boardRead(collab.shareId, { board: "pr-reels", scope: "agent" });
+		const pulled = await collab.mgr.fetchArtifact(collab.shareId, uploaded.id);
+		assert.equal(pulled.sha256, expectedSha);
+		assert.deepEqual(fs.readFileSync(collab.mgr.artifacts.blobPath(pulled.id)), videoBuf);
+
+		// Unexposing pr-reels immediately blocks both upload and uncached artifact download (forbidden)
+		shares.setRoomExposedBoards("social", "main", []);
+		await assert.rejects(
+			() => collab.mgr.uploadBoardFile(collab.shareId, videoPath, { board: "pr-reels", scope: "agent" }),
+			(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+		);
+		collab.mgr.artifacts.remove(uploaded.id);
+		await assert.rejects(
+			() => collab.mgr.fetchArtifact(collab.shareId, uploaded.id),
+			(err: unknown) => err instanceof PeerError && err.code === "forbidden",
 		);
 	});
 });

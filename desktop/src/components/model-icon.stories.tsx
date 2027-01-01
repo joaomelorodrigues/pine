@@ -1,4 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { ChevronDownIcon, ShieldIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { ModelIcon as Icon } from "./model-icon.tsx";
 
 const meta = { title: "Components/ModelIcon", component: Icon, args: { model: "acp-antigravity-acp/gemini-4-neon" } } satisfies Meta<typeof Icon>;
@@ -55,6 +57,40 @@ export const Brands: Story = {
 					<Icon model={s.model} provider={s.provider} local={s.local} className="size-4" />
 					<span className="truncate">{s.label}</span>
 				</span>
+			))}
+		</div>
+	),
+};
+
+const FOOTER_SAMPLES = [
+	{ model: "qwen/qwen4-35b-a3b", label: "qwen4-35b-a3b", thinking: "medium" },
+	{ model: "anthropic/claude-opus-5", label: "claude-opus-5", thinking: "high" },
+	{ model: "moonshotai/kimi-k2", label: "kimi-k2", thinking: "medium" },
+	{ model: "openai-codex/gpt-5.4", label: "gpt-5.4", thinking: "high" },
+	{ model: "acp-antigravity-acp/gemini-4-neon", label: "gemini-4-neon", thinking: "medium" },
+	{ model: "pinecone/default", label: "default", thinking: "medium" },
+	{ model: "vercel/v0-1.5-md", label: "v0-1.5-md", thinking: "medium" },
+	{ model: "custom/local-model", label: "local-model", thinking: "medium" },
+] as const;
+
+/** Footer-sized xs triggers beside a Lucide ShieldIcon peer to check optical sizing and vertical centering. */
+export const FooterAlignment: Story = {
+	render: () => (
+		<div className="flex flex-col gap-1">
+			{FOOTER_SAMPLES.map((s) => (
+				<div key={s.model} className="flex h-6 items-center gap-1 text-muted-foreground">
+					<Button variant="ghost" size="xs" className="text-muted-foreground hover:text-foreground">
+						<Icon model={s.model} data-icon="inline-start" />
+						<span className="font-medium text-foreground">{s.label}</span>
+						<span className="text-muted-foreground">{s.thinking}</span>
+						<ChevronDownIcon data-icon="inline-end" />
+					</Button>
+					<Button variant="ghost" size="xs" className="text-muted-foreground hover:text-foreground">
+						<ShieldIcon data-icon="inline-start" />
+						<span>Auto</span>
+						<ChevronDownIcon data-icon="inline-end" />
+					</Button>
+				</div>
 			))}
 		</div>
 	),
