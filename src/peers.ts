@@ -2035,6 +2035,7 @@ export class PeerManager {
 		const inflight = this.artifactInFlight.get(key);
 		if (inflight) return inflight;
 		const { channel } = await this.ensureChannel(peerName);
+		if (!meta.sha256) throw new Error("remote artifact metadata is missing sha256");
 		const run = pullArtifactFromChannel(
 			this.artifacts,
 			channel,

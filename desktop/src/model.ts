@@ -9,8 +9,9 @@ import { type ToolCallsMode, transcriptItems } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationArtifactMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type InstructionScope, instructionUpdateKey, type KeptQuestion, type MemoryUpdate, normalizeInstructionUpdates, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type ToolEditDiff, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo } from "./api.ts";
+import { isShareRole, shareRoleCanBoard, shareRoleCanChat } from "../../src/live-links.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
-import { bridge, orderShareAgents, type AppState, type BrowserAudioMap, type BrowserRoomAudio, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { bridge, orderShareAgents, type AppState, type BrowserAudioMap, type BrowserRoomAudio, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type OpenLinks, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
 import {
 	parseLiveShareLink,
@@ -23,8 +24,8 @@ import {
 } from "../../src/live-links.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatLateScheduleNotification, formatQuestionNotification, lateSchedule } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
-import { cleanEnvSidebar, cleanFavorites, cleanSessionDetails, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
-import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, isRestartContinue, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
+import { cleanEnvSidebar, cleanFavorites, cleanSessionDetails, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeTabName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
+import { addPrinted, aggregateSpeed, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, isRestartContinue, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { matchesAllWords, snippetAround } from "./search.ts";
 import { runnable } from "./runnable.ts";
 import { attachedFiles } from "../../src/attached.ts";
@@ -39,6 +40,7 @@ import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, i
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
 import { agentSectionKey, clampSectionColor, zoneSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
+import { codeTabOf, defaultCodeDock, focusCodeTab, mergeCodeGroup as mergeCodeDockGroup, moveCodeTab, resizeCodeDock, restoreCodeDock, saveCodeDock, splitCodeOuter as splitCodeDockOuter, splitCodeTab, unsplitCodeDock, visibleCodeTabs } from "./code-dock.ts";
 import { EMPTY_TILE_STATUS, isWorkingBackground, STANDING_WEIGHT, type Standing, type TileStatus } from "./standing.ts";
 import { cleanHideRules, compileHideRules, matchesHidePattern, MAX_HIDE_RULES, parseHidePattern, type HideRule } from "./hide-rules.ts";
 import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewDraft, type PreviewMetadata } from "./conversation-preview.ts";
@@ -226,7 +228,7 @@ export type Item = Base &
 		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer; /** Owner message sent only to guests in a shared room without waking the local agent. */ roomOnly?: boolean }
 		| { t: "guest"; task: number; text: string; name: string; grantId?: string; at?: number; images?: Array<{ name: string; url: string }> }
 		| { t: "join"; task: number; participant: ChatParticipantMeta; at?: number }
-		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** Participant metadata when an invited local or remote agent answered in this thread. */ responder?: ChatParticipantMeta; /** Tool-returned images forwarded from an invited local agent turn. */ images?: Array<{ name: string; url: string }>; /** File artifacts published or delivered during this turn. */ artifacts?: ConversationArtifactMeta[]; /** Design artboards/zones/exports touched by this turn. */ designTouches?: DesignTouch[]; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
+		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** Participant metadata when an invited local or remote agent answered in this thread. */ responder?: ChatParticipantMeta; /** Tool-returned images forwarded from an invited local agent turn. */ images?: Array<{ name: string; url: string }>; /** File artifacts published or delivered during this turn. */ artifacts?: ConversationArtifactMeta[]; /** Design artboards/zones/exports touched by this turn. */ designTouches?: DesignTouch[]; /** Turn duration, token usage, and timing once settled. */ stats?: Stats; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; openGroups?: Record<string, boolean>; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
 		| { t: "compact"; task: number; status: "running" | "done" | "failed" | "cancelled"; text: string; summary?: string; tokensBefore?: number; tokensAfter?: number; /** True when a summary can be expanded (inline or fetched lazily via `/tasks/:id/transcript` for older compactions). */ hasSummary?: boolean; /** Set when a lazy fetch found no stored summary on disk. */ missing?: boolean; error?: string }
@@ -421,9 +423,18 @@ function nonChatTabsIn(kept: unknown, activeItem?: ActiveTabRef): NonChatTab[] {
 const CODE_SHARE = 0.36;
 /** Where a page without the desktop app's main process keeps its arrangement. */
 const DOCK_KEY = "pine.dock";
+const CODE_DOCK_KEY = "pine.codeDock";
 const localDock = (): unknown => {
 	try {
 		const raw = localStorage.getItem(DOCK_KEY);
+		return raw ? JSON.parse(raw) : undefined;
+	} catch {
+		return undefined;
+	}
+};
+const localCodeDock = (): unknown => {
+	try {
+		const raw = localStorage.getItem(CODE_DOCK_KEY);
 		return raw ? JSON.parse(raw) : undefined;
 	} catch {
 		return undefined;
@@ -481,6 +492,8 @@ export interface DraftSetup {
 	loop?: DraftLoop;
 	/** Optional target zone (`"pinned"` or custom zone id) when opened from inside a zone so the draft stays in that zone and persists there on first prompt. */
 	zone?: string;
+	/** True once the owner opened a page in this draft's built-in browser before sending the first prompt. */
+	browserUsed?: boolean;
 }
 
 export interface DraftOptions {
@@ -606,7 +619,7 @@ export class Tab extends Model {
 	tools = new Map<string, Extract<Part, { p: "tool" }>>();
 	thoughts = new Map<number, Extract<Part, { p: "thought" }>>();
 	lastThought?: { task: number; part: Extract<Part, { p: "thought" }> };
-	children = new Map<number, { agent: string; kind: string; label: string; running: boolean; part?: Extract<Part, { p: "child" }>; calls: Set<string> }>();
+	children = new Map<number, { agent: string; kind: string; label: string; running: boolean; parent?: number; speed?: Speed; part?: Extract<Part, { p: "child" }>; calls: Set<string> }>();
 	approvals = new Map<string, Of<"approval">>();
 	steps?: Of<"steps">;
 	/** The turn whose questions' card the owner folded away (the chevron in the card's corner, `FoldButton`). The page's alone, not kept. */
@@ -636,6 +649,14 @@ export class Tab extends Model {
 	quota?: Quota;
 	cacheShare?: number;
 	speed?: Speed;
+	/** Live throughput for the status line: sums active leaf sub-tasks while running, otherwise this tab's own speed. */
+	get liveSpeed(): Speed | undefined {
+		if (!this.children.size) return this.speed;
+		return aggregateSpeed(
+			this.busy ? this.speed : undefined,
+			[...this.children.entries()].map(([task, c]) => ({ task, parent: c.parent, running: c.running, speed: c.speed })),
+		);
+	}
 	lastAnswer?: string;
 	/** Pre-drafted follow-up reply suggested for the latest completed turn (shown as ghost text in the composer). */
 	suggestedReply?: string;
@@ -1147,7 +1168,7 @@ export class Store extends Model {
 	/** Conversations still to be read, behind the one in front (`readRest`). */
 	private toRead = new Map<Tab, () => Promise<unknown>>();
 	private readingRest = false;
-	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true };
+	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true, openLinks: "pine" };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
 	themes: ThemeEntry[] = [];
 	/** Whether `refreshThemes` has answered once, read or not: Settings draws skeletons until then. */
@@ -1407,8 +1428,16 @@ export class Store extends Model {
 	})();
 	/** Ephemeral folder scope filter set when activating a folder or folder-scoped view from the favorites rail. */
 	folderFilter?: string;
+	/** Ephemeral sidebar view override while a saved view (`kind: "view"`) favorite is active, kept apart from per-agent/folder/All-agents `lensViews`. */
+	private activeViewOverride?: { favId: string; lens: Lens; scope: string[]; folder?: string; view: LensView };
 	/** Which part of the side panel is in front (its files, the browser, the terminal...). */
 	codeView: CodeView = "files";
+	/** Sub-view of the Files tab ("files" for Workspace, "artifacts" for Shared data), kept independent when split. */
+	filesView: "files" | "artifacts" = "files";
+	/** Internal split layout of the Code pane's own tool tabs (dock.ts). Kept with the window. */
+	codeDock: dock.Node = defaultCodeDock("files");
+	/** Focused split group inside the Code pane. */
+	codeFocus?: string;
 	/** Whether the Design canvas fills the entire window (ephemeral, never persisted). */
 	designFullscreen = false;
 	/** Monotonic focus request so AgentView jumps straight to a specific instruction file tab (e.g. `MEMORY.md`). */
@@ -1863,6 +1892,7 @@ export class Store extends Model {
 		this.zoneViews = this.loadZoneViews(saved?.zoneViews);
 		this.favorites = saved?.favorites !== undefined ? cleanFavorites(saved.favorites) : undefined;
 		this.folderFilter = undefined;
+		this.activeViewOverride = undefined;
 	}
 
 	private syncFlatSidebarStorage(): void {
@@ -2215,8 +2245,10 @@ export class Store extends Model {
 			this.widths = { ...chrome.widths };
 			this.applySidebar(first.windowLayout ? sidebarOf(first.windowLayout) : (this.envSidebars.get(initialEnv) ?? sidebarOf(chrome)));
 			if (chrome.codeView && isCodeView(chrome.codeView)) this.codeView = chrome.codeView;
+			if (this.codeView === "files" || this.codeView === "artifacts") this.filesView = this.codeView;
 			if (chrome.changesRange && isChangesRange(chrome.changesRange)) this.lastChangesRange = chrome.changesRange;
 			else if (isChangesRange(this.codeView)) this.lastChangesRange = this.codeView;
+			this.applyCodeDock(chrome.codeDock);
 		} else if (this.envSidebars.has(initialEnv)) {
 			this.applySidebar(this.envSidebars.get(initialEnv));
 		}
@@ -2273,12 +2305,14 @@ export class Store extends Model {
 	async showInBrowser(tab: Tab, url: string): Promise<void> {
 		const before = { open: this.isOpen("code"), view: this.codeView };
 		const seq = ++tab.browserOpenSeq;
+		const isDraft = Boolean(tab.draftSetup);
+		if (tab.draftSetup) tab.draftSetup.browserUsed = true;
 		tab.browserOpening = url;
 		this.setCodeView("browser");
 		this.open("code");
 		tab.touch();
 		this.touch();
-		const state = await api.browserOpen(tab.agent, tab.session, url).catch(() => undefined);
+		const state = await api.browserOpen(tab.agent, tab.session, url, isDraft).catch(() => undefined);
 		if (tab.browserOpenSeq === seq) tab.browserOpening = undefined;
 		if (state?.open) {
 			if (state.error) this.flash(state.error, "warn", 6000);
@@ -2777,6 +2811,7 @@ export class Store extends Model {
 	askToPair(text: string): string | undefined {
 		if (!this.canPasteLink) return undefined;
 		const trimmed = text.trim();
+		if (bridge.tryDemo?.(trimmed) === true) return undefined;
 		if (/^pine:\/\/peer#/i.test(trimmed) || /#peer=/i.test(trimmed)) {
 			return "That's a computer-to-computer invite link. For a phone or browser, open Pine on your computer and choose Pine > Add a device.";
 		}
@@ -3607,8 +3642,10 @@ export class Store extends Model {
 				panes = { code: false, view: false };
 			} else if (initialLayout) {
 				if (initialLayout.codeView && isCodeView(initialLayout.codeView)) this.codeView = initialLayout.codeView;
+				if (this.codeView === "files" || this.codeView === "artifacts") this.filesView = this.codeView;
 				if (initialLayout.changesRange && isChangesRange(initialLayout.changesRange)) this.lastChangesRange = initialLayout.changesRange;
 				else if (isChangesRange(this.codeView)) this.lastChangesRange = this.codeView;
+				this.applyCodeDock(initialLayout.codeDock);
 				if (initialLayout.codeFiles) this.codeFiles = new Map(Object.entries(initialLayout.codeFiles));
 				if (initialLayout.scroll) this.scrolls = new Map(Object.entries(initialLayout.scroll));
 				if (initialLayout.settings?.section) this.section = initialLayout.settings.section;
@@ -3650,7 +3687,10 @@ export class Store extends Model {
 				const saved = (await earlyTabs) ?? await api.tabs().catch(() => ({ tabs: [] as Array<{ agent: string; session: string; title?: string }>, active: 0, code: false, titled: false }));
 				if (epoch !== this.loadEpoch) return;
 				// The page of the web client and the mobile app keeps its arrangement itself: the daemon keeps the tabs.
-				if (typeof bridge.windowLayout !== "function") kept = localDock();
+				if (typeof bridge.windowLayout !== "function") {
+					kept = localDock();
+					this.applyCodeDock(localCodeDock());
+				}
 				const again = saved.tabs.filter((t) => this.agents.some((a) => a.id === t.agent));
 				for (const t of again) {
 					const key = `${t.agent}:${t.session}`;
@@ -4200,18 +4240,18 @@ export class Store extends Model {
 			if (r.snapshot && !this.liveShareSnapshots.has(r.id)) {
 				this.liveShareSnapshots.set(r.id, r.snapshot);
 			}
-			if (r.ownerRoom && r.role === "chat" && !r.revoked && Array.isArray(r.snapshot?.boards) && !this.liveShareBoards.has(r.id)) {
+			if (this.canLiveShareBoard(r) && Array.isArray(r.snapshot?.boards) && !this.liveShareBoards.has(r.id)) {
 				this.seedLiveShareBoards(r.id, r.snapshot.boards);
 			}
 		}
 		for (const id of [...this.liveShareSnapshots.keys()]) {
 			if (!liveIds.has(id)) this.liveShareSnapshots.delete(id);
 		}
-		const ownerBoardIds = new Set(
-			nextRemote.filter((r) => r.ownerRoom && r.role === "chat" && !r.revoked).map((r) => r.id),
+		const boardShareIds = new Set(
+			nextRemote.filter((r) => this.canLiveShareBoard(r)).map((r) => r.id),
 		);
 		for (const id of [...this.liveShareBoards.keys()]) {
-			if (!ownerBoardIds.has(id)) {
+			if (!boardShareIds.has(id)) {
 				this.liveShareBoards.delete(id);
 				this.liveShareBoardTick.set(id, (this.liveShareBoardTick.get(id) ?? 0) + 1);
 			}
@@ -4271,7 +4311,7 @@ export class Store extends Model {
 	hasChatGuests(agent: string, session: string): boolean {
 		const s = this.shares.get(`${agent}:${session}`);
 		if (!s) return false;
-		return s.grants.some((g) => g.role === "chat");
+		return s.grants.some((g) => shareRoleCanChat(g.role));
 	}
 
 	/** Guest-brought remote agents participating in `(agent, session)` (symmetric room sharing). */
@@ -4281,11 +4321,23 @@ export class Store extends Model {
 	}
 
 	liveRooms(): RemoteShareSummary[] {
-		return this.remoteShares.filter((r) => r.role === "viewer" || r.role === "chat");
+		return this.remoteShares.filter((r) => isShareRole(r.role));
 	}
 
 	remoteShareOf(id: string): RemoteShareSummary | undefined {
 		return this.remoteShares.find((r) => r.id === id);
+	}
+
+	liveShareBoardAccessOf(share: RemoteShareSummary | undefined): "owner" | "collaborator" | "none" {
+		if (!share || share.revoked) return "none";
+		if (share.boardAccess) return share.boardAccess;
+		if ((share.ownerPeer || share.ownerRoom) && shareRoleCanChat(share.role)) return "owner";
+		if (shareRoleCanBoard(share.role)) return "collaborator";
+		return "none";
+	}
+
+	canLiveShareBoard(share: RemoteShareSummary | undefined): boolean {
+		return this.liveShareBoardAccessOf(share) !== "none";
 	}
 
 	hasLiveShareBoards(id: string): boolean {
@@ -4304,7 +4356,7 @@ export class Store extends Model {
 			id,
 			boards.map((b) => ({
 				id: b.id,
-				scope: "local" as const,
+				scope: (b.scope === "agent" ? "agent" : "local") as "local" | "agent",
 				agent: "",
 				session: "",
 				name: b.name,
@@ -4320,7 +4372,7 @@ export class Store extends Model {
 
 	async refreshLiveShareBoards(id: string): Promise<void> {
 		const share = this.remoteShareOf(id);
-		if (!share || !share.ownerRoom || share.role !== "chat" || share.revoked) {
+		if (!this.canLiveShareBoard(share)) {
 			if (this.liveShareBoards.delete(id)) {
 				this.liveShareBoardTick.set(id, (this.liveShareBoardTick.get(id) ?? 0) + 1);
 				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
@@ -4329,13 +4381,12 @@ export class Store extends Model {
 			}
 			return;
 		}
-		if (!share.online) return;
 		try {
 			const res = await api.remoteShareBoards(id);
 			const next: BoardBrief[] = Array.isArray(res?.boards)
 				? res.boards.map((b) => ({
 						id: b.id,
-						scope: "local" as const,
+						scope: (b.scope === "agent" ? "agent" : "local") as "local" | "agent",
 						agent: "",
 						session: "",
 						name: b.name,
@@ -4605,15 +4656,23 @@ export class Store extends Model {
 				() => false,
 			);
 			void this.refreshShares();
-			if (role === "chat") void this.followMode(agent, session);
+			if (shareRoleCanChat(role)) void this.followMode(agent, session);
 			const title = this.titleOf(agent, session);
 			const roleDesc =
-				role === "chat"
-					? "Reusable · chat & @ agents in this room · expires in 24 h"
-					: "Reusable · read-only · expires in 24 h";
+				role === "collaborator"
+					? "Reusable · chat, shared boards & artifacts · expires in 24 h"
+					: role === "chat"
+						? "Reusable · chat & @ agents in this room · expires in 24 h"
+						: "Reusable · read-only · expires in 24 h";
 			const canShare = Boolean(this.shareSupport && typeof bridge.share === "function");
 			toast.add({
-				title: copied ? "Chat link copied" : "Chat link created",
+				title: copied
+					? role === "collaborator"
+						? "Collaborator link copied"
+						: "Chat link copied"
+					: role === "collaborator"
+						? "Collaborator link created"
+						: "Chat link created",
 				description: roleDesc,
 				type: "success",
 				timeout: 6000,
@@ -4686,7 +4745,7 @@ export class Store extends Model {
 			if (redeemed.snapshot) {
 				this.liveShareSnapshots.set(redeemed.id, redeemed.snapshot);
 				this.seedLiveSharePresence(redeemed.id, redeemed.snapshot);
-				if (redeemed.ownerRoom && redeemed.role === "chat" && Array.isArray(redeemed.snapshot.boards)) {
+				if (this.canLiveShareBoard(redeemed) && Array.isArray(redeemed.snapshot.boards)) {
 					this.seedLiveShareBoards(redeemed.id, redeemed.snapshot.boards);
 				}
 			}
@@ -4707,7 +4766,12 @@ export class Store extends Model {
 			this.revealLiveShare(redeemed.id);
 			toast.add({
 				title: `Joined ${redeemed.hostName}'s chat`,
-				description: redeemed.role === "chat" ? "Live chat · type @ to ask or invite agents" : "Live read-only view",
+				description:
+					redeemed.role === "collaborator"
+						? "Collaborator · live chat, shared boards & artifacts"
+						: shareRoleCanChat(redeemed.role)
+							? "Live chat · type @ to ask or invite agents"
+							: "Live read-only view",
 				type: "success",
 				timeout: 4500,
 			});
@@ -4776,7 +4840,7 @@ export class Store extends Model {
 			if (updated.snapshot) {
 				this.liveShareSnapshots.set(id, updated.snapshot);
 				this.seedLiveSharePresence(id, updated.snapshot);
-				if (updated.ownerRoom && updated.role === "chat" && Array.isArray(updated.snapshot.boards)) {
+				if (this.canLiveShareBoard(updated) && Array.isArray(updated.snapshot.boards)) {
 					this.seedLiveShareBoards(id, updated.snapshot.boards);
 				}
 			}
@@ -4891,6 +4955,47 @@ export class Store extends Model {
 		await this.attempt(async () => {
 			await api.shareRevokeGrant(id);
 			await this.refreshShares();
+		});
+	}
+
+	async updateShareGrantRole(id: string, role: ShareRole): Promise<void> {
+		await this.attempt(async () => {
+			await api.shareUpdateGrant(id, role);
+			await this.refreshShares();
+		});
+	}
+
+	async setRoomExposedBoards(agent: string, session: string, boards: string[]): Promise<void> {
+		await this.attempt(async () => {
+			await api.shareSetRoomBoards(agent, session, boards);
+			await this.refreshShares();
+		});
+	}
+
+	async takeOverRemoteBoard(shareId: string, opts?: { board?: string; scope?: "local" | "agent"; agent?: string }): Promise<void> {
+		await this.attempt(async () => {
+			const res = await api.remoteShareBoardTakeOver(shareId, opts);
+			const copiedLink = res.inviteLink
+				? await navigator.clipboard.writeText(res.inviteLink).then(
+						() => true,
+						() => false,
+					)
+				: false;
+			await this.refreshShares();
+			await this.openTab(res.agent, res.session);
+			const parts = [
+				`${res.copiedTasks} task${res.copiedTasks === 1 ? "" : "s"}`,
+				`${res.copiedNotes} note${res.copiedNotes === 1 ? "" : "s"}`,
+				...(res.copiedArtifacts ? [`${res.copiedArtifacts} file${res.copiedArtifacts === 1 ? "" : "s"}`] : []),
+				...(res.missingArtifacts ? [`${res.missingArtifacts} missing`] : []),
+				...(copiedLink ? ["collaborator link copied"] : []),
+			];
+			toast.add({
+				title: res.offline ? "Took over board from offline cache" : "Took over board as host",
+				description: parts.join(" · "),
+				type: res.missingArtifacts ? "warning" : "success",
+				timeout: 6500,
+			});
 		});
 	}
 
@@ -5768,6 +5873,7 @@ export class Store extends Model {
 
 	setLens(lens: Lens): void {
 		if (lens === this.lens) return;
+		this.activeViewOverride = undefined;
 		this.lens = lens;
 		this.selected = new Set();
 		this.keepSidebar();
@@ -5889,13 +5995,29 @@ export class Store extends Model {
 		};
 	}
 
-	/** The view (group-by, sort, filters) for a lens and scope: each single agent keeps its own apart from All agents. */
-	lensView(lens: Lens = this.lens, scope: string[] = this.scope): LensView {
-		return this.lensViews[viewKey(lens, scope)] ?? { filters: [] };
+	private matchesOverride(lens: Lens, scope: string[], folder?: string): boolean {
+		const ov = this.activeViewOverride;
+		if (!ov) return false;
+		return ov.lens === lens && ov.folder === folder && ov.scope.length === scope.length && ov.scope.every((id, i) => id === scope[i]);
 	}
 
-	private patchLens(lens: Lens, patch: Partial<LensView>, scope: string[] = this.scope): void {
-		const key = viewKey(lens, scope);
+	/** The view (group-by, sort, filters) for a lens and scope: each single agent, pinned folder, and All agents keeps its own independently. */
+	lensView(lens: Lens = this.lens, scope: string[] = this.scope, folder: string | undefined = this.folderFilter): LensView {
+		if (this.matchesOverride(lens, scope, folder)) return this.activeViewOverride!.view;
+		return this.lensViews[viewKey(lens, scope, folder)] ?? { filters: [] };
+	}
+
+	private patchLens(lens: Lens, patch: Partial<LensView>, scope: string[] = this.scope, folder: string | undefined = this.folderFilter): void {
+		if (this.matchesOverride(lens, scope, folder)) {
+			this.activeViewOverride = {
+				...this.activeViewOverride!,
+				view: { ...this.activeViewOverride!.view, ...patch },
+			};
+			if ("filters" in patch) this.selected = new Set();
+			this.touch();
+			return;
+		}
+		const key = viewKey(lens, scope, folder);
 		const next: LensView = { ...(this.lensViews[key] ?? { filters: [] }), ...patch };
 		const empty = !next.group && !next.sort && next.filters.length === 0;
 		if (empty && !isLens(key)) {
@@ -5911,6 +6033,7 @@ export class Store extends Model {
 
 	/** The agents the side bar shows across every lens (all of them for an empty list): the picker's "All agents", or one agent alone for a click on its row. Each agent keeps its own view. */
 	setScope(scope: string[]): void {
+		this.activeViewOverride = undefined;
 		this.scope = [...new Set(scope)];
 		// Switching agent scope leaves any ephemeral folder-scoped favorite view behind.
 		this.folderFilter = undefined;
@@ -5962,10 +6085,12 @@ export class Store extends Model {
 
 	/** The list as a window first shows it: default grouping, order, filters, layout, and sidebar toggles. The agents shown stay. */
 	resetView(lens: Lens = this.lens): void {
+		const hadFolder = Boolean(this.folderFilter);
 		this.patchLens(lens, { group: undefined, sort: undefined, filters: [] });
 		let changed = false;
-		if (this.folderFilter) {
+		if (hadFolder) {
 			this.folderFilter = undefined;
+			this.activeViewOverride = undefined;
 			changed = true;
 		}
 		if (lens === "all") {
@@ -6070,7 +6195,8 @@ export class Store extends Model {
 		for (const [key, view] of Object.entries(this.lensViews)) {
 			const agent = viewKeyAgent(key);
 			const lens = viewKeyLens(key);
-			next[agent === from && lens ? `${lens}:${to}` : key] = view;
+			const renamed = agent === from && lens ? `${lens}:${to}${key.slice(`${lens}:${from}`.length)}` : key;
+			next[renamed] = view;
 		}
 		this.lensViews = next;
 	}
@@ -6081,6 +6207,7 @@ export class Store extends Model {
 		const live = this.scope.filter(known);
 		const prunedViews = this.agents.length > 0 && this.dropAgentViews((id) => !known(id));
 		if (live.length === this.scope.length && !prunedViews) return;
+		if (live.length !== this.scope.length) this.activeViewOverride = undefined;
 		this.scope = live;
 		this.keepSideView();
 	}
@@ -6787,8 +6914,10 @@ export class Store extends Model {
 	/** A project brought into view: the Agents lens by folder, every agent, no filter, its line unfolded and scrolled to. */
 	showProject(folder: string): void {
 		this.sidebar = true;
+		this.activeViewOverride = undefined;
+		this.folderFilter = undefined;
 		this.scope = [];
-		this.lensViews = { ...this.lensViews, all: { ...this.lensView("all", []), group: ["folder"], filters: [] } };
+		this.lensViews = { ...this.lensViews, all: { ...this.lensView("all", [], undefined), group: ["folder"], filters: [] } };
 		this.folded.delete(sectionFold("all", projectKey(folder)));
 		this.keepSideView(true);
 		this.pendingProjectReveal = folder;
@@ -8164,6 +8293,7 @@ export class Store extends Model {
 	revealConversation(agent: string, session: string, silent = false): void {
 		if (this.emptyingArchive > 0 && this.isArchived(agent, session)) return;
 		if (this.scope.length && !this.scope.includes(agent)) {
+			this.activeViewOverride = undefined;
 			this.scope = this.scope.length === 1 ? [agent] : [...this.scope, agent];
 			this.keepSideView();
 		}
@@ -8214,6 +8344,7 @@ export class Store extends Model {
 	/** Shows a live shared room in the side bar's `Live · Shared with you` section and scrolls it into view. */
 	revealLiveShare(id: string, silent = false): void {
 		if (this.lens !== "all") {
+			this.activeViewOverride = undefined;
 			this.lens = "all";
 			this.selected = new Set();
 			this.keepSidebar();
@@ -8232,16 +8363,139 @@ export class Store extends Model {
 	/** The last save of the tabs, so that what needs the daemon to know a tab (a group for a new conversation) can wait for it. */
 	private tabsSaved: Promise<unknown> = Promise.resolve();
 
+	/** Restores `codeDock` from a persisted snapshot and aligns its focus with `codeView`. */
+	private applyCodeDock(raw: unknown): void {
+		const tab = codeTabOf(this.codeView);
+		const restored = restoreCodeDock(raw, tab);
+		this.codeDock = focusCodeTab(restored, tab);
+		this.codeFocus = dock.groupHolding(this.codeDock, tab)?.id ?? dock.groupsOf(this.codeDock)[0]?.id;
+	}
+
+	/** Maps a top-level Code pane tab back to its remembered `CodeView` (Changes range or Files sub-view). */
+	codeViewForTab(tab: CodeTabName): CodeView {
+		if (tab === "changes") return this.lastChangesRange;
+		if (tab === "files") return this.filesView;
+		return tab;
+	}
+
+	/** Whether a Code pane tool tab is currently drawn (in front of any split group, or active in sheet mode). */
+	isCodeTabVisible(tab: CodeTabName): boolean {
+		if (!this.shown("code")) return false;
+		if (this.sheets) return codeTabOf(this.codeView) === tab;
+		return visibleCodeTabs(this.codeDock).includes(tab) || codeTabOf(this.codeView) === tab;
+	}
+
 	/** Sets the active view of the side panel and persists it with the window layout. */
 	setCodeView(view: CodeView): void {
 		if (view !== "design" && view !== "canvas" && this.designFullscreen) this.designFullscreen = false;
 		const changedRange = isChangesRange(view) && this.lastChangesRange !== view;
 		if (isChangesRange(view)) this.lastChangesRange = view;
-		if (this.codeView === view && !changedRange) return;
+		const changedFiles = (view === "files" || view === "artifacts") && this.filesView !== view;
+		if (view === "files" || view === "artifacts") this.filesView = view;
+		const tab = codeTabOf(view);
+		const nextDock = focusCodeTab(this.codeDock, tab);
+		const nextFocus = dock.groupHolding(nextDock, tab)?.id ?? dock.groupsOf(nextDock)[0]?.id;
+		const changedDock = nextDock !== this.codeDock || nextFocus !== this.codeFocus;
+		if (this.codeView === view && !changedRange && !changedFiles && !changedDock) return;
+		this.codeDock = nextDock;
+		this.codeFocus = nextFocus;
 		this.codeView = view;
 		if (view === "running" && this.shown("code")) void this.pollPrograms();
 		if (view === "design" && this.shown("code") && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
 		this.saveTabs();
+		this.touch();
+	}
+
+	/** Focuses a split group inside the Code pane and syncs `codeView` to its active tab. */
+	focusCodeGroup(groupId: string, front?: CodeTabName): void {
+		const g = dock.findGroup(this.codeDock, groupId);
+		const tab = front ?? (g?.front ? codeTabOf(g.front as CodeView) : undefined);
+		const nextView = tab ? this.codeViewForTab(tab) : this.codeView;
+		if (this.codeFocus === groupId && this.codeView === nextView) return;
+		this.codeFocus = groupId;
+		if (nextView !== this.codeView) {
+			if (nextView !== "design" && nextView !== "canvas" && this.designFullscreen) this.designFullscreen = false;
+			this.codeView = nextView;
+			this.saveTabs();
+		}
+		this.touch();
+	}
+
+	/** Moves `tab` into a new split on `edge` of `groupId` inside the Code pane (never duplicates). */
+	splitCodeGroup(tab: CodeTabName, groupId: string, edge: dock.Edge, available?: readonly CodeTabName[]): void {
+		const nextDock = splitCodeTab(this.codeDock, groupId, edge, tab, available);
+		if (nextDock === this.codeDock) return;
+		this.codeDock = nextDock;
+		this.codeFocus = dock.groupHolding(nextDock, tab)?.id ?? this.codeFocus;
+		const nextView = this.codeViewForTab(tab);
+		if (nextView !== "design" && nextView !== "canvas" && this.designFullscreen) this.designFullscreen = false;
+		this.codeView = nextView;
+		if (tab === "running" && this.shown("code")) void this.pollPrograms();
+		if (tab === "design" && this.shown("code") && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+		this.saveTabs();
+		this.touch();
+	}
+
+	/** Moves `tab` into a new split along an outer edge of the Code pane. */
+	splitCodeOuter(tab: CodeTabName, edge: dock.Edge): void {
+		const nextDock = splitCodeDockOuter(this.codeDock, edge, tab);
+		if (nextDock === this.codeDock) return;
+		this.codeDock = nextDock;
+		this.codeFocus = dock.groupHolding(nextDock, tab)?.id ?? this.codeFocus;
+		const nextView = this.codeViewForTab(tab);
+		if (nextView !== "design" && nextView !== "canvas" && this.designFullscreen) this.designFullscreen = false;
+		this.codeView = nextView;
+		if (tab === "running" && this.shown("code")) void this.pollPrograms();
+		if (tab === "design" && this.shown("code") && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+		this.saveTabs();
+		this.touch();
+	}
+
+	/** Moves `tab` into `groupId` (before `before`, or at the end) inside the Code pane. */
+	putCodeTab(tab: CodeTabName, groupId: string, before?: CodeTabName): void {
+		if (before === tab) return;
+		const nextDock = moveCodeTab(this.codeDock, groupId, tab, before);
+		this.codeDock = nextDock;
+		this.codeFocus = dock.groupHolding(nextDock, tab)?.id ?? this.codeFocus;
+		const nextView = this.codeViewForTab(tab);
+		if (nextView !== "design" && nextView !== "canvas" && this.designFullscreen) this.designFullscreen = false;
+		this.codeView = nextView;
+		if (tab === "running" && this.shown("code")) void this.pollPrograms();
+		if (tab === "design" && this.shown("code") && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+		this.saveTabs();
+		this.touch();
+	}
+
+	/** Closes one split group inside the Code pane by merging its tabs into an adjacent group. */
+	mergeCodeGroup(groupId: string): void {
+		const nextDock = mergeCodeDockGroup(this.codeDock, groupId);
+		if (nextDock === this.codeDock) return;
+		this.codeDock = nextDock;
+		const activeGroup = (this.codeFocus && dock.findGroup(nextDock, this.codeFocus)) || dock.groupsOf(nextDock)[0];
+		this.codeFocus = activeGroup?.id;
+		if (activeGroup?.front) {
+			const nextView = this.codeViewForTab(codeTabOf(activeGroup.front as CodeView));
+			if (nextView !== "design" && nextView !== "canvas" && this.designFullscreen) this.designFullscreen = false;
+			this.codeView = nextView;
+		}
+		this.saveTabs();
+		this.touch();
+	}
+
+	/** Collapses all Code pane splits back into a single group, keeping the active tool in front. */
+	unsplitCode(): void {
+		const front = codeTabOf(this.codeView);
+		const nextDock = unsplitCodeDock(this.codeDock, front);
+		this.codeDock = nextDock;
+		this.codeFocus = dock.groupsOf(nextDock)[0]?.id;
+		this.saveTabs();
+		this.touch();
+	}
+
+	/** Resizes a split inside the Code pane. */
+	resizeCodeSplit(splitId: string, visibleChildIds: readonly string[], sizes: readonly number[], done: boolean): void {
+		this.codeDock = resizeCodeDock(this.codeDock, splitId, visibleChildIds, sizes);
+		if (done) this.saveTabs();
 		this.touch();
 	}
 
@@ -8631,6 +8885,7 @@ export class Store extends Model {
 				...(this.favoritesRail ? { favoritesRail: true } : {}),
 				code: this.hasPane("code"),
 				codeView: this.codeView,
+				codeDock: saveCodeDock(this.codeDock),
 				changesRange: this.lastChangesRange,
 				...(this.codeFiles.size ? { codeFiles: Object.fromEntries(this.codeFiles) } : {}),
 				...(settings ? { settings } : {}),
@@ -8659,6 +8914,7 @@ export class Store extends Model {
 			this.tabsSaved = api.saveTabs(chats.map((t) => ({ agent: t.agent, session: t.session })), activeIndex, this.hasPane("code")).catch(() => {});
 			try {
 				localStorage.setItem(DOCK_KEY, JSON.stringify(arranged));
+				localStorage.setItem(CODE_DOCK_KEY, JSON.stringify(saveCodeDock(this.codeDock)));
 			} catch {
 				// no storage here (a private window): the arrangement is not kept
 			}
@@ -9499,7 +9755,7 @@ export class Store extends Model {
 			}
 			if (t.result && !silent(t.result)) tab.lastAnswer = t.result;
 			const answerText = silent(t.result) ? "" : t.result || (toolImages.length || artifacts.length ? "" : "(no answer)");
-			tab.add({ t: "answer", task: t.id, agent: t.meta?.responder?.name ?? t.agent, text: answerText, live: false, ...(t.meta?.responder ? { responder: t.meta.responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(artifacts.length ? { artifacts } : {}), ...(t.meta?.designTouches?.length ? { designTouches: t.meta.designTouches } : {}), at: t.finished ?? t.created });
+			tab.add({ t: "answer", task: t.id, agent: t.meta?.responder?.name ?? t.agent, text: answerText, live: false, ...(t.meta?.responder ? { responder: t.meta.responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(artifacts.length ? { artifacts } : {}), ...(t.meta?.designTouches?.length ? { designTouches: t.meta.designTouches } : {}), ...(t.meta?.stats ? { stats: t.meta.stats } : {}), at: t.finished ?? t.created });
 			for (const update of instructionUpdates) tab.add({ t: "memory", task: t.id, agent: t.agent, update });
 		} else {
 			tab.suggestedReply = undefined;
@@ -9552,6 +9808,7 @@ export class Store extends Model {
 		// waits below that work (`waits`) so pre-steer work lands above it.
 		const waits = t.status === "pending" || (steeredInto !== undefined && (!t.meta?.read || replayedRead) && tab.running.has(steeredInto)) ? { waits: t.id } : {};
 		if (t.meta?.compact) {
+			tab.suggestedReply = undefined;
 			const status = t.status === "done" ? "done" : t.status === "cancelled" ? "cancelled" : t.status === "failed" ? "failed" : "running";
 			const c = t.meta.compaction;
 			const parsed = !c && status === "done" ? parseCompactionTokens(t.result) : undefined;
@@ -9595,6 +9852,7 @@ export class Store extends Model {
 			return;
 		}
 		if (t.kind === "guest") {
+			tab.suggestedReply = undefined;
 			tab.add({
 				t: "guest",
 				task: t.id,
@@ -9607,6 +9865,7 @@ export class Store extends Model {
 			return;
 		}
 		if (t.kind === "room") {
+			tab.suggestedReply = undefined;
 			tab.add({ t: "user", text: t.prompt, roomOnly: true, ...(shareMediaItems.length ? { images: shareMediaItems } : {}), task: t.id, at: t.created });
 			return;
 		}
@@ -9716,10 +9975,12 @@ export class Store extends Model {
 					tab.said = { task: id, item: lastAnswer };
 					tab.streamed.add(id);
 				}
+			} else if (lastAnswer && task.meta.stats) {
+				lastAnswer.stats = task.meta.stats;
 			}
 		} else {
 			tab.add({ t: "user", text: task.prompt, from: "task" });
-			if (task.result && !silent(task.result)) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false, at: task.finished ?? task.created });
+			if (task.result && !silent(task.result)) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false, ...(task.meta.stats ? { stats: task.meta.stats } : {}), at: task.finished ?? task.created });
 		}
 		if (live) {
 			tab.running.add(id);
@@ -10293,6 +10554,9 @@ export class Store extends Model {
 			if (tab.kind !== "chat") continue;
 			if (!detach) {
 				if (tab.draftSetup) {
+					if (tab.draftSetup.browserUsed || tab.design.pins.length > 0 || tab.design.selection) {
+						void api.browserClose(tab.agent, tab.session).catch(() => {});
+					}
 					this.navHistory.removeSession(tab.agent, tab.session);
 					continue;
 				}
@@ -10432,6 +10696,7 @@ export class Store extends Model {
 		if (opts.reuse !== false) {
 			const matches = (t: Tab): boolean => {
 				if (t.kind !== "chat" || !t.draftSetup || t.starting || t.drafted || t.items.length > 0 || t.busy) return false;
+				if (t.draftSetup.browserUsed || t.design.pins.length > 0 || t.design.selection) return false;
 				if (t.agent !== id) return false;
 				if ((t.draftSetup.folder ?? undefined) !== folder) return false;
 				if ((t.draftSetup.loop ?? undefined) !== loop) return false;
@@ -10484,6 +10749,13 @@ export class Store extends Model {
 		if (!info || tab.agent === agentId) return;
 		const oldAgent = tab.agent;
 		const oldSession = tab.session;
+		if (tab.draftSetup.browserUsed || tab.design.pins.length > 0 || tab.design.selection) {
+			void api.browserClose(oldAgent, oldSession).catch(() => {});
+			tab.draftSetup.browserUsed = false;
+			tab.browserOpening = undefined;
+			tab.browserState = undefined;
+			tab.design = EMPTY_DESIGN;
+		}
 		tab.agent = agentId;
 		tab.workspace = info.workspace;
 		tab.model = undefined;
@@ -11385,7 +11657,7 @@ export class Store extends Model {
 	private tickPrograms(): void {
 		const t = this.active;
 		if (!t || t.kind !== "chat" || this.service.status !== "ready" || this.programReads.get(t)?.pending) return;
-		if (!t.programsRead || t.programs.length || t.busy || this.backgrounds.has(`${t.agent}:${t.session}`) || Date.now() < t.programsWatchUntil || (this.shown("code") && this.codeView === "running")) void this.pollPrograms();
+		if (!t.programsRead || t.programs.length || t.busy || this.backgrounds.has(`${t.agent}:${t.session}`) || Date.now() < t.programsWatchUntil || this.isCodeTabVisible("running")) void this.pollPrograms();
 	}
 
 	private async pollPrograms(): Promise<void> {
@@ -11407,7 +11679,7 @@ export class Store extends Model {
 			if (t.steps) t.steps.v++;
 			this.touch();
 		}
-		if (changed || (list.length > 0 && this.shown("code") && this.codeView === "running")) t.touch();
+		if (changed || (list.length > 0 && this.isCodeTabVisible("running"))) t.touch();
 	}
 
 	// ---- what the owner does in a conversation -----------------------------------------------------
@@ -13034,6 +13306,20 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/** Where clicked web links in conversations open by default (Settings > General, default "pine"). */
+	get openLinks(): OpenLinks {
+		return this.prefs.openLinks === "browser" ? "browser" : "pine";
+	}
+
+	/** Change where clicked web links in conversations open by default. */
+	async setOpenLinks(openLinks: OpenLinks): Promise<void> {
+		if (this.openLinks === openLinks) return;
+		this.prefs = { ...this.prefs, openLinks };
+		this.touch();
+		this.prefs = await bridge.prefs({ openLinks }).catch(() => this.prefs);
+		this.touch();
+	}
+
 	/** The open questions whose card stands above the composer: those the owner did not fold away. */
 	shownQuestions(tab: Tab): Of<"questions"> | undefined {
 		const open = this.openQuestions(tab);
@@ -13751,6 +14037,7 @@ export class Store extends Model {
 	setFolderFilter(folder?: string): void {
 		const next = folder?.trim() || undefined;
 		if (next === this.folderFilter) return;
+		this.activeViewOverride = undefined;
 		this.folderFilter = next;
 		this.selected = new Set();
 		this.touch();
@@ -13800,13 +14087,14 @@ export class Store extends Model {
 		this.quickAsk = false;
 		// Switch the sidebar to main with no filters (same as picking the main agent tile, even if unpinned)
 		// so the new conversation is immediately visible instead of hidden behind an unrelated folder or filter.
+		this.activeViewOverride = undefined;
 		this.lens = "all";
 		this.scope = [main.id];
 		this.folderFilter = undefined;
 		this.searchOpen = false;
 		this.searchQuery = "";
 		this.selected = new Set();
-		this.patchLens("all", { filters: [] }, [main.id]);
+		this.patchLens("all", { filters: [] }, [main.id], undefined);
 		const tab = await this.openDraft({ agent: main.id, folder: "", reuse: false });
 		if (!tab) return false;
 		await this.submit(tab, text, "steer", true);
@@ -13914,20 +14202,22 @@ export class Store extends Model {
 		this.saveFavorites();
 	}
 
-	/** Snapshot of the current sidebar view (lens, scope, folder filter, group-by, filters) for one-click saving in the `+` popover. */
-	currentViewSnapshot(): { lens: Lens; scope: string[]; folder?: string; group?: GroupBy[]; filters: Filter[]; summary: string; defaultLabel: string } {
+	/** Snapshot of the current sidebar view (lens, scope, folder filter, group-by, sort, filters) for one-click saving in the `+` popover. */
+	currentViewSnapshot(): { lens: Lens; scope: string[]; folder?: string; group?: GroupBy[]; sort?: string; filters: Filter[]; summary: string; defaultLabel: string } {
 		const lens = this.lens;
 		const scope = [...this.scope];
 		const folder = this.folderFilter;
-		const view = this.lensView(lens, scope);
-		const group = view.group?.length ? [...view.group] : undefined;
+		const view = this.lensView(lens);
+		const group = [...this.groupBys(lens)];
+		const nonDefaultGroup = !sameGroupBy(group, [defaultGroupBy(lens, scope)]);
+		const sort = lens === "all" && !sameSort(this.sort(), DEFAULT_SORT) ? formatSort(this.sort()) : undefined;
 		const filters = [...view.filters];
 		const parts: string[] = [];
 		if (lens !== "all") parts.push(lens === "work" ? "Work" : "Automations");
 		if (scope.length === 1) parts.push(scope[0]);
 		else if (scope.length > 1) parts.push(`${scope.length} agents`);
 		if (folder) parts.push(this.projectName(folder));
-		if (group?.length) parts.push(`By ${group.join(" / ")}`);
+		if (nonDefaultGroup) parts.push(`By ${group.join(" / ")}`);
 		if (filters.length) parts.push(filters.join(" + "));
 		const summary = parts.length ? parts.join(" · ") : "All conversations";
 		const defaultLabel = folder
@@ -13941,34 +14231,54 @@ export class Store extends Model {
 						: lens === "automations"
 							? "Automations"
 							: "Saved view";
-		return { lens, scope, ...(folder ? { folder } : {}), ...(group ? { group } : {}), filters, summary, defaultLabel };
+		return { lens, scope, ...(folder ? { folder } : {}), ...(group.length ? { group } : {}), ...(sort ? { sort } : {}), filters, summary, defaultLabel };
 	}
 
 	/** Which favorite tile currently matches the active sidebar state, if any. */
 	activeFavoriteId(): string | undefined {
 		const list = this.resolvedFavorites();
-		const curFilters = [...this.lensView(this.lens).filters].sort().join(",");
+		const curView = this.lensView(this.lens);
+		const curFilters = [...curView.filters].sort().join(",");
 		const curScope = [...this.scope].sort().join(",");
-		const curGroup = this.lensView(this.lens).group?.join(",") ?? "";
-		// Check specific views first so a scoped view wins over a plain agent/folder pin.
-		for (const f of list) {
-			if (f.kind !== "view") continue;
-			if (f.lens !== this.lens) continue;
-			if ((f.folder ?? undefined) !== this.folderFilter) continue;
+		const curGroup = this.groupBys(this.lens).join(",");
+		const curSort = formatSort(this.sort());
+		const override = this.matchesOverride(this.lens, this.scope, this.folderFilter) ? this.activeViewOverride : undefined;
+
+		const matchesSavedView = (f: Extract<SidebarFavorite, { kind: "view" }>): boolean => {
+			if (f.lens !== this.lens) return false;
+			if ((f.folder ?? undefined) !== this.folderFilter) return false;
 			const fScope = [...(f.scope ?? [])].sort().join(",");
-			if (fScope !== curScope) continue;
+			if (fScope !== curScope) return false;
 			const fFilters = [...(f.filters ?? [])].sort().join(",");
-			if (fFilters !== curFilters) continue;
-			if (f.group?.length && f.group.join(",") !== curGroup) continue;
-			return f.id;
+			if (fFilters !== curFilters) return false;
+			if (f.group?.length) {
+				const fGroup = groupBysOf(f.lens, f.scope ?? [], f.group as GroupBy[]).join(",");
+				if (fGroup !== curGroup) return false;
+			}
+			if (f.sort && f.lens === "all") {
+				const parsed = parseSort(f.sort);
+				if (parsed && formatSort(parsed) !== curSort) return false;
+			}
+			return true;
+		};
+
+		if (override) {
+			const own = list.find((f): f is Extract<SidebarFavorite, { kind: "view" }> => f.kind === "view" && f.id === override.favId);
+			if (own && matchesSavedView(own)) return own.id;
+			for (const f of list) if (f.kind === "view" && matchesSavedView(f)) return f.id;
+			return undefined;
 		}
-		if (this.lens === "all" && this.folderFilter && this.scope.length === 0 && !curFilters) {
+
+		if (this.lens === "all" && this.folderFilter && this.scope.length === 0) {
 			const hit = list.find((f) => f.kind === "folder" && f.folder === this.folderFilter);
 			if (hit) return hit.id;
 		}
-		if (this.lens === "all" && !this.folderFilter && this.scope.length === 1 && !curFilters) {
+		if (this.lens === "all" && !this.folderFilter && this.scope.length === 1) {
 			const hit = list.find((f) => f.kind === "agent" && f.agent === this.scope[0]);
 			if (hit) return hit.id;
+		}
+		if (this.lens !== "all") {
+			for (const f of list) if (f.kind === "view" && matchesSavedView(f)) return f.id;
 		}
 		return undefined;
 	}
@@ -14059,17 +14369,18 @@ export class Store extends Model {
 		}
 		const already = !wasClosed && this.activeFavoriteId() === fav.id;
 		if (already) {
+			this.activeViewOverride = undefined;
 			this.lens = "all";
 			this.scope = [];
 			this.folderFilter = undefined;
-			this.patchLens("all", { filters: [] }, []);
 			this.selected = new Set();
-			this.keepSidebar();
+			this.keepSideView();
 			this.touch();
 			this.autoSelectRecentInView();
 			return;
 		}
 		if (fav.kind === "agent") {
+			this.activeViewOverride = undefined;
 			this.lens = "all";
 			this.folderFilter = undefined;
 			this.scope = [fav.agent];
@@ -14080,6 +14391,7 @@ export class Store extends Model {
 			return;
 		}
 		if (fav.kind === "folder") {
+			this.activeViewOverride = undefined;
 			this.lens = "all";
 			this.scope = [];
 			this.folderFilter = fav.folder;
@@ -14093,19 +14405,18 @@ export class Store extends Model {
 		this.scope = [...(fav.scope ?? [])];
 		this.folderFilter = fav.folder;
 		const validGroup = fav.group?.length ? normalizeGroupBy(fav.lens, fav.group as GroupBy[]) : undefined;
+		const validSort = fav.lens === "all" ? parseSort(fav.sort) : undefined;
 		const validFilters = (fav.filters ?? []).filter((f): f is Filter => (FILTERS[fav.lens] as readonly string[]).includes(f));
-		const key = viewKey(fav.lens, this.scope);
-		const prev = this.lensViews[key] ?? { filters: [] };
+		const base = this.lensViews[viewKey(fav.lens, this.scope, fav.folder)] ?? { filters: [] };
 		const def = [defaultGroupBy(fav.lens, this.scope)];
 		const nextGroup = validGroup?.length && !sameGroupBy(validGroup, def) ? validGroup : undefined;
-		this.lensViews = {
-			...this.lensViews,
-			[key]: {
-				...(nextGroup ? { group: nextGroup } : prev.group && !fav.group ? { group: prev.group } : {}),
-				...(prev.sort ? { sort: prev.sort } : {}),
-				filters: validFilters,
-			},
+		const nextSort = validSort && !sameSort(validSort, DEFAULT_SORT) ? validSort : undefined;
+		const overrideView: LensView = {
+			...(nextGroup ? { group: nextGroup } : base.group && !fav.group?.length ? { group: base.group } : {}),
+			...(nextSort ? { sort: nextSort } : base.sort && !fav.sort ? { sort: base.sort } : {}),
+			filters: validFilters,
 		};
+		this.activeViewOverride = { favId: fav.id, lens: fav.lens, scope: [...this.scope], folder: fav.folder, view: overrideView };
 		this.selected = new Set();
 		this.keepSidebar(true, false);
 		this.touch();
@@ -14187,16 +14498,16 @@ export class Store extends Model {
 		if (this.sheets) {
 			this.sheet = which;
 			if (which === "code" && !wasShown) {
-				if (this.codeView === "running") void this.pollPrograms();
-				if (this.codeView === "design" && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+				if (this.isCodeTabVisible("running")) void this.pollPrograms();
+				if (this.isCodeTabVisible("design") && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
 			}
 			return this.touch();
 		}
 		const item = PANE[which];
 		this.dock = this.hasPane(which) ? dock.setFront(this.dock, item) : dock.splitWindow(this.dock, "right", item, CODE_SHARE);
 		if (which === "code" && !wasShown) {
-			if (this.codeView === "running") void this.pollPrograms();
-			if (this.codeView === "design" && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+			if (this.isCodeTabVisible("running")) void this.pollPrograms();
+			if (this.isCodeTabVisible("design") && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
 		}
 		this.saveTabs();
 		this.touch();
@@ -14911,19 +15222,29 @@ export class Store extends Model {
 				return;
 			}
 			if (p.kind === "meta") {
-				if (p.ownerRoom === false) {
+				const rawRole = isShareRole(p.role) ? p.role : undefined;
+				const boardsVal = Array.isArray(p.boards)
+					? (p.boards as NonNullable<GuestShareSnapshot["boards"]>)
+					: p.boards === null
+						? null
+						: undefined;
+				if (boardsVal === null) {
 					this.liveShareBoards.delete(id);
 					this.liveShareBoardTick.set(id, (this.liveShareBoardTick.get(id) ?? 0) + 1);
+				} else if (Array.isArray(boardsVal)) {
+					this.seedLiveShareBoards(id, boardsVal);
 				}
 				if (cur) {
 					const next = {
 						...cur,
 						...(typeof p.title === "string" && p.title ? { title: p.title } : {}),
+						...(rawRole ? { role: rawRole } : {}),
 						...(Array.isArray(p.agents) ? { agents: p.agents as import("./api.ts").RoomAgentInfo[] } : {}),
-						...(p.ownerRoom === false ? { boards: undefined } : {}),
+						...(boardsVal === null ? { boards: undefined } : Array.isArray(boardsVal) ? { boards: boardsVal } : {}),
 					};
 					this.liveShareSnapshots.set(id, next);
 				}
+				void this.refreshShares();
 				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
 				if (open) this.dirty.add(open);
 				this.dirty.add(this);
@@ -15947,7 +16268,36 @@ export class Store extends Model {
 	/** One live event of a task in a tab. `depth` is counted from what the tab shows: 0 is its own task. */
 	private live(tab: Tab, kind: string, p: any, depth: number, opts?: { replay?: boolean; ts?: number }): void {
 		// Child prose is visible only in its own tab. Don't invalidate the parent on every token.
-		if (depth > 0 && (kind === "delta" || kind === "thinking" || kind === "message" || kind === "todos")) return;
+		if (depth > 0 && (kind === "delta" || kind === "thinking" || kind === "todos")) return;
+		if (kind === "speed") {
+			const s = p.speed as Speed | undefined;
+			if (!s || (!s.read && !s.write)) return;
+			if (depth > 0) {
+				const child = tab.children.get(p.task);
+				if (child) {
+					child.speed = { ...child.speed, ...(s.read ? { read: s.read } : {}), ...(s.write ? { write: s.write } : {}) };
+					this.dirty.add(tab);
+					this.dirty.add(this);
+				}
+			} else {
+				tab.speed = { ...tab.speed, ...(s.read ? { read: s.read } : {}), ...(s.write ? { write: s.write } : {}) };
+				this.dirty.add(tab);
+				this.dirty.add(this);
+			}
+			return;
+		}
+		if (depth > 0 && kind === "message") {
+			const child = tab.children.get(p.task);
+			if (child && p.speed && (p.speed.read || p.speed.write)) {
+				child.speed = {
+					...(p.speed.read ? { read: p.speed.read } : child.speed?.read ? { read: child.speed.read } : {}),
+					...(p.speed.write ? { write: p.speed.write } : child.speed?.write ? { write: child.speed.write } : {}),
+				};
+				this.dirty.add(tab);
+				this.dirty.add(this);
+			}
+			return;
+		}
 		const replay = opts?.replay === true;
 		const at = opts?.ts ?? Date.now();
 		// Fast path: steady-state streaming text deltas only touch `tab.streamModel` (frame-coalesced) so only the single active row re-renders.
@@ -16010,7 +16360,7 @@ export class Store extends Model {
 					tools: 0,
 					failed: 0,
 				};
-				tab.children.set(p.task, { agent: p.agent, kind: p.kind, label: short(oneLine(String(p.label ?? p.prompt ?? "")), 60), running: true, part, calls: new Set() });
+				tab.children.set(p.task, { agent: p.agent, kind: p.kind, label: short(oneLine(String(p.label ?? p.prompt ?? "")), 60), running: true, parent: typeof p.parent === "number" ? p.parent : undefined, part, calls: new Set() });
 				if (tab.steps) tab.steps.v++;
 				this.did(tab, part, at);
 				break;
@@ -16211,7 +16561,9 @@ export class Store extends Model {
 					const child = tab.children.get(p.task);
 					if (child) {
 						child.running = false;
+						child.speed = undefined;
 						child.calls.clear();
+						this.dirty.add(this);
 						// AgentView shows the last eight. Older completed rows already live in the transcript.
 						let older = tab.children.size - 8;
 						for (const [id, entry] of tab.children) {
@@ -16290,6 +16642,7 @@ export class Store extends Model {
 					} else {
 						tab.add({ t: "compact", task: p.task, status, text, summary: c?.summary, tokensBefore, tokensAfter, hasSummary, error: typeof p.error === "string" ? p.error : undefined });
 					}
+					tab.suggestedReply = undefined;
 				} else if (p.status === "done") {
 					// Streaming normally showed the answer already; this covers a missed stream.
 					const touches = Array.isArray(p.designTouches) && p.designTouches.length
@@ -16312,18 +16665,19 @@ export class Store extends Model {
 						if (touches?.length) targetAnswer.designTouches = touches;
 						if (toolImages.length) targetAnswer.images = toolImages;
 						if (artifacts.length) targetAnswer.artifacts = artifacts;
+						if (p.stats) targetAnswer.stats = p.stats;
 						if (responder) {
 							targetAnswer.responder = responder;
 							targetAnswer.agent = responder.name;
 						}
-						if (touches?.length || responder || toolImages.length || artifacts.length) {
+						if (touches?.length || responder || toolImages.length || artifacts.length || p.stats) {
 							targetAnswer.v++;
 							this.dirty.add(tab);
 						}
 					}
 					const hasText = Boolean(p.text && !silent(p.text));
 					if (!targetAnswer && !tab.streamed.has(p.task) && (hasText || toolImages.length > 0 || artifacts.length > 0)) {
-						tab.add({ t: "answer", task: p.task, agent: responder?.name ?? p.agent ?? tab.agent, text: hasText ? p.text : "", live: false, ...(responder ? { responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(artifacts.length ? { artifacts } : {}), ...(touches?.length ? { designTouches: touches } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
+						tab.add({ t: "answer", task: p.task, agent: responder?.name ?? p.agent ?? tab.agent, text: hasText ? p.text : "", live: false, ...(responder ? { responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(artifacts.length ? { artifacts } : {}), ...(touches?.length ? { designTouches: touches } : {}), ...(p.stats ? { stats: p.stats } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
 						if (!replay && depth === 0 && hasText) this.readAloudHooks?.onDelta(tab, p.task, p.text);
 					}
 					const settledUpdates =
@@ -16333,10 +16687,10 @@ export class Store extends Model {
 								? [p.memoryUpdate as MemoryUpdate]
 								: tab.memoryUpdatesByTask.get(p.task)) ?? [];
 					if (settledUpdates.length) this.applyInstructionUpdates(tab, p.task, p.agent ?? tab.agent, settledUpdates, true);
-					if (!tab.busy) tab.suggestedReply = typeof p.suggestedReply === "string" && p.suggestedReply ? p.suggestedReply : undefined;
+					tab.suggestedReply = !tab.busy && !tab.isQueued && typeof p.suggestedReply === "string" && p.suggestedReply ? p.suggestedReply : undefined;
 				} else if (p.status === "cancelled") {
 					tab.designTouchesByTask.delete(p.task);
-					if (!tab.busy) tab.suggestedReply = undefined;
+					tab.suggestedReply = undefined;
 					tab.note("Stopped");
 					const settledUpdates =
 						(Array.isArray(p.instructionUpdates) && p.instructionUpdates.length
@@ -16347,7 +16701,7 @@ export class Store extends Model {
 					if (settledUpdates.length) this.applyInstructionUpdates(tab, p.task, p.agent ?? tab.agent, settledUpdates, true);
 				} else if (p.status === "failed") {
 					tab.designTouchesByTask.delete(p.task);
-					if (!tab.busy) tab.suggestedReply = undefined;
+					tab.suggestedReply = undefined;
 					if (p.willResume) tab.note("Interrupted by restart — continuing…", "muted");
 					else this.failed(tab, p.error);
 					const settledUpdates =
@@ -16360,7 +16714,7 @@ export class Store extends Model {
 				} else {
 					tab.designTouchesByTask.delete(p.task);
 					tab.memoryUpdatesByTask.delete(p.task);
-					if (!tab.busy) tab.suggestedReply = undefined;
+					tab.suggestedReply = undefined;
 					tab.note(`${p.status}${p.error && p.error !== p.status ? `: ${p.error}` : ""}`, "bad");
 				}
 				// A message steered into that work and not read is not waiting on that turn any more: its line goes,

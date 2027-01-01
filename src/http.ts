@@ -56,7 +56,7 @@ import type { DaemonAccess } from "./access/daemon.ts";
 import { parseAccessChange } from "./access/prefs.ts";
 import { resolveMeetService } from "./peer-pairing.ts";
 import { webrtcAvailable } from "./peer-transport.ts";
-import { ARTIFACT_ID_RE, artifactHttpHeaders, type ArtifactStore, type StagedArtifactRecord } from "./artifacts.ts";
+import { ARTIFACT_ID_RE, artifactHttpHeaders, type ArtifactStore, type ConversationArtifactMeta, type LocalArtifactRecord, safeLocalArtifactEntryPath, sniffArtifactMime, type StagedArtifactRecord } from "./artifacts.ts";
 import type { ShareManager } from "./shares.ts";
 import type { RemoteShareManager } from "./remote-shares.ts";
 import { extractMentionedHandles, isShareRole, matchRoomAgent, parseAddressedMention, type PromptTarget } from "./live-links.ts";
@@ -492,7 +492,10 @@ export class HttpServer {
 						return { id: a.id, main: a.id === mainId, description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, model: a.model ?? this.cfg.defaults.model, ...(a.model ? { ownModel: true } : {}), ...(a.id === mainId && onboarded ? { onboarded: true } : {}), thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(subs?.count ? { subscriptions: subs.count } : {}), ...(scheds ? { schedules: scheds } : {}), ...(subs?.paused || a.subscriptionsPaused ? { subscriptionsPaused: true } : {}), ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) };
 					}));
 				}
-				if (url.pathname === "/tasks") return send(200, this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, after: num("after"), before: num("before"), limit: num("limit") }));
+				if (url.pathname === "/tasks") {
+					const list = this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, after: num("after"), before: num("before"), limit: num("limit") });
+					return send(200, this.annotateLocalArtifacts(list));
+				}
 				if (url.pathname === "/tasks/search") return send(200, this.tasks.search((q.get("q") ?? "").slice(0, 200), { agent: q.get("agent") ?? undefined, limit: num("limit") }));
 				if (url.pathname === "/models") return send(200, q.get("all") === "1" ? await this.manager.catalogModels() : await this.manager.availableModels());
 				// Agent Client Protocol: the programs installed, and what the registry offers (read only when asked).
@@ -544,10 +547,16 @@ export class HttpServer {
 					const artifactId = parts[1];
 					if (!ARTIFACT_ID_RE.test(artifactId)) throw new HttpError(400, "invalid artifactId");
 					const rec = this.artifacts.get(artifactId);
-					if (!rec) throw new HttpError(404, "artifact not found");
-					this.artifacts.touch(rec.id);
+					if (rec) {
+						this.artifacts.touch(rec.id);
+						res.setTimeout(0);
+						return await this.sendArtifactFile(req, res, rec, this.artifacts.blobPath(rec.id), q.get("inline") === "1");
+					}
+					const localRec = this.artifacts.getLocal(artifactId);
+					if (!localRec) throw new HttpError(404, "artifact not found");
+					this.artifacts.touchLocal(localRec.id);
 					res.setTimeout(0);
-					return await this.sendArtifactFile(req, res, rec, this.artifacts.blobPath(rec.id), q.get("inline") === "1");
+					return await this.sendLocalArtifact(req, res, localRec, q.get("entry") ?? undefined, q.get("inline") === "1");
 				}
 				if (parts[0] === "tasks" && parts[2] === "images" && parts.length === 4) return sendPicture(this.manager.taskImage(Number(parts[1]), Number(parts[3])), q.get("w"));
 				if (parts[0] === "agents" && parts.length >= 3) {
@@ -562,20 +571,32 @@ export class HttpServer {
 					if (parts.length === 3) {
 						if (sub === "sources") return send(200, this.sources?.available(needAgent(), session) ?? []);
 						if (sub === "artifacts") {
-							const list = this.artifacts?.listConversation(needAgent(), session) ?? [];
-							return send(
-								200,
-								list.map((r) => ({
-									id: r.id,
-									name: r.name,
-									mediaType: r.mediaType,
-									bytes: r.bytes,
-									sha256: r.sha256,
-									createdAt: r.createdAt,
-									...(r.scope.kind === "conversation" && r.scope.fromAgent ? { fromAgent: r.scope.fromAgent } : {}),
-									...(r.scope.kind === "conversation" && r.scope.fromPeer ? { fromPeer: r.scope.fromPeer } : {}),
-								})),
-							);
+							const aId = needAgent();
+							const staged = (this.artifacts?.listConversation(aId, session) ?? []).map((r) => ({
+								id: r.id,
+								name: r.name,
+								mediaType: r.mediaType,
+								bytes: r.bytes,
+								sha256: r.sha256,
+								createdAt: r.createdAt,
+								...(r.scope.kind === "conversation" && r.scope.fromAgent ? { fromAgent: r.scope.fromAgent } : {}),
+								...(r.scope.kind === "conversation" && r.scope.fromPeer ? { fromPeer: r.scope.fromPeer } : {}),
+							}));
+							const locals = (this.artifacts?.listLocalConversation(aId, session) ?? []).map((r) => ({
+								id: r.id,
+								name: r.name,
+								mediaType: r.mediaType,
+								bytes: r.bytes,
+								createdAt: r.createdAt,
+								localPath: r.localPath,
+								kind: r.kind,
+								storage: "local" as const,
+								...(typeof r.fileCount === "number" ? { fileCount: r.fileCount } : {}),
+								...(r.entries?.length ? { entries: r.entries } : {}),
+								...(r.fromAgent ? { fromAgent: r.fromAgent } : {}),
+								...(!this.localArtifactExists(r) ? { missing: true } : {}),
+							}));
+							return send(200, [...staged, ...locals].sort((a, b) => a.createdAt - b.createdAt));
 						}
 						if (sub === "sessions") return send(200, this.manager.conversations(needAgent(), { ephemeral: q.get("ephemeral") === "1", generatedTitles: true }));
 						if (sub === "open") return send(200, await this.manager.openConversation(needAgent(), session));
@@ -905,6 +926,8 @@ export class HttpServer {
 					if (parts.length === 5 && parts[3] === "boards" && parts[4] === "read") {
 						res.setTimeout(0);
 						const boardParam = q.get("board");
+						const scopeParam = q.get("scope");
+						const boardScope = scopeParam === "local" || scopeParam === "agent" ? scopeParam : undefined;
 						const idParam = q.get("id");
 						const parsedId = idParam !== null && idParam.trim() !== "" ? Number(idParam) : undefined;
 						if (parsedId !== undefined && (!Number.isInteger(parsedId) || parsedId <= 0)) {
@@ -915,6 +938,7 @@ export class HttpServer {
 								200,
 								await this.remoteShares.boardRead(parts[2], {
 									...(boardParam !== null ? { board: boardParam } : {}),
+									...(boardScope ? { scope: boardScope } : {}),
 									...(parsedId !== undefined ? { id: parsedId } : {}),
 								}),
 							);
@@ -1628,6 +1652,7 @@ export class HttpServer {
 						...(imported.version ? { version: imported.version } : {}),
 						workspace: imported.workspace,
 						skills: imported.skills,
+						...(imported.lockedSkills?.length ? { lockedSkills: imported.lockedSkills } : {}),
 						mcpServers: imported.mcpServers,
 						requiredEnv: imported.requiredEnv,
 						missingEnv: imported.missingEnv,
@@ -2081,13 +2106,14 @@ export class HttpServer {
 			}
 			// What the owner does in a conversation's browser, in a UI that shows it: clicks and keys, or an address.
 			// Only here: no agent has a tool for it, and the browser's own server checks every piece.
-			if (parts[0] === "agents" && parts[2] === "browser" && (parts[3] === "input" || parts[3] === "open" || parts[3] === "inspect") && parts.length === 4) {
+			if (parts[0] === "agents" && parts[2] === "browser" && (parts[3] === "input" || parts[3] === "open" || parts[3] === "inspect" || parts[3] === "close") && parts.length === 4) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				const session = String(body.session ?? "main");
 				if (parts[3] === "input") return send(200, await this.manager.browserInput(parts[1], session, body.ops));
 				if (parts[3] === "inspect") return send(200, { element: (await this.manager.browserInspect(parts[1], session, body.x, body.y)) ?? null });
+				if (parts[3] === "close") return send(200, { closed: await this.manager.browserClose(parts[1], session) });
 				if (typeof body.url !== "string" || !body.url.trim()) throw new HttpError(400, "url required");
-				return send(200, await this.manager.browserOpen(parts[1], session, body.url));
+				return send(200, await this.manager.browserOpen(parts[1], session, body.url, body.draft === true));
 			}
 			// Owner-only: bring the currently previewed app window to the front on the host computer.
 			if (parts[0] === "agents" && parts[2] === "computer" && parts[3] === "focus" && parts.length === 4) {
@@ -2491,13 +2517,28 @@ export class HttpServer {
 				try {
 					if (url.pathname === "/shares/invite") {
 						const role = body.role === undefined ? "viewer" : isShareRole(body.role) ? body.role : undefined;
-						if (!role) throw new HttpError(400, 'role must be "viewer" or "chat"');
+						if (!role) throw new HttpError(400, 'role must be "viewer", "chat", or "collaborator"');
 						if (typeof body.agent !== "string" || !body.agent) throw new HttpError(400, "agent required");
 						const session = typeof body.session === "string" ? body.session : "";
 						if (!session) throw new HttpError(400, "session required");
 						const host = this.peers.ensureMeetHostForShares();
 						const invite = this.shares.createInvite(body.agent, session, { ...host, role, create: true });
 						return send(200, invite);
+					}
+					if (url.pathname === "/shares/grant/update") {
+						if (typeof body.id !== "string" || !body.id) throw new HttpError(400, "id required");
+						const role = isShareRole(body.role) ? body.role : undefined;
+						if (!role) throw new HttpError(400, 'role must be "viewer", "chat", or "collaborator"');
+						return send(200, { ok: true, grant: this.shares.updateGrantRole(body.id, role) });
+					}
+					if (url.pathname === "/shares/room/boards") {
+						if (typeof body.agent !== "string" || !body.agent || typeof body.session !== "string" || !body.session) {
+							throw new HttpError(400, "agent and session required");
+						}
+						if (!Array.isArray(body.boards)) throw new HttpError(400, "boards array required");
+						const boardNames = body.boards.filter((b: unknown): b is string => typeof b === "string");
+						const exposedBoards = this.shares.setRoomExposedBoards(body.agent, body.session, boardNames);
+						return send(200, { ok: true, exposedBoards });
 					}
 					if (url.pathname === "/shares/agent/remove") {
 						if (typeof body.agent !== "string" || typeof body.session !== "string" || typeof body.targetAgent !== "string") {
@@ -2688,16 +2729,51 @@ export class HttpServer {
 						const kind = body.kind === "note" ? "note" : "task";
 						res.setTimeout(0);
 						try {
+							const artifactIds = Array.isArray(body.artifactIds)
+								? body.artifactIds.filter((x: unknown): x is string => typeof x === "string" && x.trim().length > 0)
+								: undefined;
 							return send(
 								200,
 								await this.remoteShares.boardPost(body.shareId, {
 									...(typeof body.board === "string" ? { board: body.board } : {}),
+									...(body.scope === "local" || body.scope === "agent" ? { scope: body.scope } : {}),
 									...(body.create === true ? { create: true } : {}),
+									...(artifactIds?.length ? { artifactIds } : {}),
 									kind,
 									text: body.text,
 								}),
 							);
 						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
+					if (url.pathname === "/shares/remote/boards/upload") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.shareId !== "string" || !body.shareId || typeof body.path !== "string" || !body.path.trim()) {
+							throw new HttpError(400, "shareId and path required");
+						}
+						const scope = body.scope === "local" || body.scope === "agent" ? body.scope : undefined;
+						res.setTimeout(0);
+						const gone = new AbortController();
+						const onClose = () => {
+							if (!res.writableEnded) gone.abort();
+						};
+						res.once("close", onClose);
+						try {
+							const artifact = await this.remoteShares.uploadBoardFile(body.shareId, body.path.trim(), {
+								...(typeof body.board === "string" ? { board: body.board } : {}),
+								...(scope ? { scope } : {}),
+								...(typeof body.name === "string" && body.name.trim() ? { name: body.name.trim() } : {}),
+								signal: gone.signal,
+							});
+							res.off("close", onClose);
+							return send(200, { artifact });
+						} catch (err) {
+							res.off("close", onClose);
 							if (err instanceof PeerError) {
 								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
 								throw new HttpError(status, err.message);
@@ -2720,6 +2796,28 @@ export class HttpServer {
 									id: itemId,
 									action,
 									...(typeof body.text === "string" ? { text: body.text } : {}),
+								}),
+							);
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
+					if (url.pathname === "/shares/remote/boards/takeover") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.shareId !== "string" || !body.shareId) throw new HttpError(400, "shareId required");
+						const scope = body.scope === "local" || body.scope === "agent" ? body.scope : undefined;
+						res.setTimeout(0);
+						try {
+							return send(
+								200,
+								await this.remoteShares.takeOverAsHost(body.shareId, {
+									...(typeof body.board === "string" ? { board: body.board } : {}),
+									...(scope ? { scope } : {}),
+									...(typeof body.agent === "string" && body.agent.trim() ? { agent: body.agent.trim() } : {}),
 								}),
 							);
 						} catch (err) {
@@ -3185,11 +3283,108 @@ export class HttpServer {
 		});
 	}
 
-	/** Stream a staged artifact with strict security headers and HTTP Range support for video/audio scrubbing. */
+	/** Check that a resolved local artifact target never points into pine's own closed config/data (outside the owning agent's workspace). */
+	private isSafeLocalArtifactPath(realTarget: string, agentId: string): boolean {
+		const home = realish(this.cfg.home);
+		if (!isInside(home, realTarget)) return true;
+		const ws = this.cfg.agents[agentId]?.workspace;
+		return Boolean(ws && isInside(realish(ws), realTarget));
+	}
+
+	/** Check whether a daemon-recorded local deliverable path still exists on disk with its expected kind. */
+	private localArtifactExists(rec: LocalArtifactRecord): boolean {
+		try {
+			const real = fs.realpathSync(rec.localPath);
+			if (!this.isSafeLocalArtifactPath(real, rec.agent)) return false;
+			const st = fs.statSync(real);
+			return rec.kind === "folder" ? st.isDirectory() : st.isFile();
+		} catch {
+			return false;
+		}
+	}
+
+	/** Annotate `missing: true` on host-local deliverables whose disk path has been moved or removed. */
+	private annotateLocalArtifacts<T extends { meta?: { artifacts?: ConversationArtifactMeta[] } }>(tasks: T[]): T[] {
+		if (!this.artifacts) return tasks;
+		return tasks.map((t) => {
+			const arts = t.meta?.artifacts;
+			if (!Array.isArray(arts) || !arts.some((a) => a?.storage === "local")) return t;
+			let changed = false;
+			const nextArts = arts.map((a) => {
+				if (a?.storage !== "local") return a;
+				const rec = this.artifacts!.getLocal(a.id);
+				const missing = !rec || rec.localPath !== a.localPath || !this.localArtifactExists(rec);
+				if (Boolean(a.missing) === missing) return a;
+				changed = true;
+				return missing ? { ...a, missing: true } : { ...a, missing: undefined };
+			});
+			if (!changed) return t;
+			return { ...t, meta: { ...t.meta, artifacts: nextArts } };
+		});
+	}
+
+	/** Stream a host-only zero-copy local deliverable (regular file, or `?entry=` file inside a folder deliverable). */
+	private async sendLocalArtifact(
+		req: http.IncomingMessage,
+		res: http.ServerResponse,
+		rec: LocalArtifactRecord,
+		entry: string | undefined,
+		inline: boolean,
+	): Promise<void> {
+		let targetFile: string;
+		let displayName: string;
+		try {
+			const realRoot = fs.realpathSync(rec.localPath);
+			if (!this.isSafeLocalArtifactPath(realRoot, rec.agent)) {
+				throw new HttpError(403, "local artifact path is closed");
+			}
+			const rootStat = fs.statSync(realRoot);
+			if (rec.kind === "folder") {
+				if (!rootStat.isDirectory()) throw new HttpError(404, "local folder missing");
+				const safeEntry = safeLocalArtifactEntryPath(entry);
+				if (!safeEntry) throw new HttpError(400, "invalid folder entry");
+				const candidate = path.resolve(realRoot, safeEntry);
+				const realFile = fs.realpathSync(candidate);
+				if (!isInside(realRoot, realFile) || !this.isSafeLocalArtifactPath(realFile, rec.agent)) {
+					throw new HttpError(403, "entry escapes folder");
+				}
+				const fileStat = fs.statSync(realFile);
+				if (!fileStat.isFile()) throw new HttpError(404, "entry not found");
+				targetFile = realFile;
+				displayName = path.basename(safeEntry);
+			} else {
+				if (!rootStat.isFile()) throw new HttpError(404, "local file missing");
+				targetFile = realRoot;
+				displayName = rec.name;
+			}
+		} catch (err) {
+			if (err instanceof HttpError) throw err;
+			throw new HttpError(404, "local artifact missing");
+		}
+		// Always re-sniff magic bytes from disk so active content (HTML/SVG/JS) can never render inline.
+		let head = Buffer.alloc(0);
+		try {
+			const fd = fs.openSync(targetFile, "r");
+			try {
+				const buf = Buffer.alloc(64);
+				const n = fs.readSync(fd, buf, 0, 64, 0);
+				head = buf.subarray(0, n);
+			} finally {
+				fs.closeSync(fd);
+			}
+		} catch {
+			throw new HttpError(404, "local artifact unreadable");
+		}
+		const mediaType = sniffArtifactMime(head, displayName);
+		const st = fs.statSync(targetFile);
+		await this.sendArtifactFile(req, res, { name: displayName, mediaType, bytes: st.size }, targetFile, inline);
+	}
+
+	/** Stream a staged or local artifact with strict security headers and HTTP Range support for video/audio scrubbing. */
 	private async sendArtifactFile(
 		req: http.IncomingMessage,
 		res: http.ServerResponse,
-		rec: StagedArtifactRecord,
+		rec: Pick<StagedArtifactRecord, "name" | "mediaType" | "bytes">,
 		blobPath: string,
 		inline: boolean,
 	): Promise<void> {

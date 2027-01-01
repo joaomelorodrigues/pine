@@ -155,6 +155,21 @@ export const PdfPreview: Story = {
 
 const SAMPLE_SHARED_FILES: ConversationArtifactMeta[] = [
 	{
+		id: "art_local_folder_01",
+		name: "Studio_Rushs_4K",
+		mediaType: "inode/directory",
+		bytes: 5_916_317_696,
+		fromAgent: "foo",
+		localPath: "/Users/me/Documents/Media/Studio_Rushs_4K",
+		kind: "folder",
+		storage: "local",
+		fileCount: 8,
+		entries: [
+			{ name: "rush-01-intro-4k.mp4", bytes: 882_900_992, mediaType: "video/mp4" },
+			{ name: "rush-02-atelier.mp4", bytes: 643_825_664, mediaType: "video/mp4" },
+		],
+	},
+	{
 		id: "art_preview_01",
 		name: "pine-artifact-demo.png",
 		mediaType: "image/png",
@@ -170,6 +185,17 @@ const SAMPLE_SHARED_FILES: ConversationArtifactMeta[] = [
 		sha256: "4a3e4615986e945139a95357c411a6206cb39aa6ecda2007088383fb766806f6",
 		fromAgent: "dev",
 		fromPeer: "studio",
+	},
+	{
+		id: "art_local_missing_03",
+		name: "archive-temp-raw.zip",
+		mediaType: "application/zip",
+		bytes: 1_331_439_861,
+		fromAgent: "foo",
+		localPath: "/Users/me/Downloads/archive-temp-raw.zip",
+		kind: "file",
+		storage: "local",
+		missing: true,
 	},
 ];
 
@@ -198,7 +224,10 @@ export const FilesWorkspaceAndShared: Story = {
 				{view === "artifacts" ? (
 					<ArtifactsPanel
 						artifacts={SAMPLE_SHARED_FILES}
-						resolveUrl={(id, inline) => (inline && id === "art_preview_01" ? SAMPLE_PNG_DATA_URL : `#${id}`)}
+						resolveUrl={(id, inline, entry) =>
+							inline && id === "art_preview_01" ? SAMPLE_PNG_DATA_URL : `#${id}${entry ? `/${entry}` : ""}`
+						}
+						onReveal={() => {}}
 						showHeader={false}
 					/>
 				) : (

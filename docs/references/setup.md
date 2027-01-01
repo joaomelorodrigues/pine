@@ -107,6 +107,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `cleanup.worktreeDays` | Days before abandoned git worktrees are folded (`0` = manual only) |
 | `cleanup.eventDays` | Days of event log, tool media, and reset backups to keep |
 | `cleanup.logMb` | Max pine log size in MB |
+| `cleanup.artifactsMb` | Max staged artifacts disk quota in MB (default `4096`) |
 | `security.askAccess` | Boolean; prompt automatically when a sandboxed agent hits a blocked path or network |
 | `security.approvalTimeout` | Approval timeout (e.g. `5m`) before auto-denying *(restart)* |
 | `ui.theme` | Pine app theme name from `themes/` |
@@ -229,7 +230,7 @@ Built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) are selec
 | `set_conversation` | Main | `name`, [`agent`], [`pinned`], [`tab`], [`rename`]. Pins, opens/closes tab (new name + `tab: true` opens an empty tab for the owner), or renames |
 | `remove_conversation` | Main | `name`, [`agent`]. Deletes a conversation and its `local` setup |
 | `delegate` | Any with `delegates` | `agent`, `task`, [`wait`], [`thread`], [`worktree`], [`files`]. Hands a task and optional file copies to another agent ([agents.md](agents.md)) |
-| `give_files` | Any (delegated/thread) | `files`. Copies files (≤20 files, ≤20 MB each, ≤60 MB total) back to the requesting agent ([agents.md](agents.md)) |
+| `give_files` | Any (owner chat, shared room, or delegated/thread) | `files`. In a direct owner chat, registers local files or folders zero-copy as deliverable cards (Show in Finder, folder contents, preview/download); in shared rooms/A2A stages file artifacts; in delegated tasks copies files back to the requesting agent ([agents.md](agents.md)) |
 | `subagent` | Any | `tasks` / `stages` / `ids`, [`pool`], [`note`], [`check`], [`verify`], [`model`], [`thinking`], [`worktree`], [`wait`]. Runs parallel sub-agents or board pools ([agents.md](agents.md), [boards.md](boards.md)) |
 | `boards` | Any | Lists accessible boards and task/note counts ([boards.md](boards.md)) |
 | `board_read` | Any | [`board`], [`id`]. Reads a board or one item in full |

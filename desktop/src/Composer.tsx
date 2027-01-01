@@ -850,7 +850,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 	// The combobox can still report the previous list's highlight just after a query changed.
 	const currentItem = (item?: Suggestion) => item && items.includes(item) ? item : undefined;
 	const activeSuggestion = kind === "slash" || kind === "skill" ? currentItem(activeItem) ?? items[0] : undefined;
-	const replyCandidate = store.replySuggestions && !tab.busy && !tab.draftSetup?.loop && !questionChips.length && !(card?.type || card?.secret) ? tab.suggestedReply : undefined;
+	const replyCandidate = store.replySuggestions && !tab.busy && !tab.isQueued && !tab.draftSetup?.loop && !questionChips.length && !(card?.type || card?.secret) ? tab.suggestedReply : undefined;
 	const ghost =
 		atEnd && voice === "off" && !card?.secret && dismissedFor !== text && kind !== "file"
 			? ghostSuggestion({
@@ -858,7 +858,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					skills: activeSkills,
 					commands: COMMANDS.filter((c) => !c.available || c.available()),
 					activeSuggestion,
-					history: text && !activeSuggestion && !text.includes("\n") ? [...tab.items.flatMap((i) => (i.t === "user" && !i.from ? [i.text] : [])), ...tab.inputs] : undefined,
+					history: text.startsWith("/") && !activeSuggestion && !text.includes("\n") ? [...tab.items.flatMap((i) => (i.t === "user" && !i.from ? [i.text] : [])), ...tab.inputs] : undefined,
 					suggestedReply: replyCandidate,
 				})
 			: undefined;

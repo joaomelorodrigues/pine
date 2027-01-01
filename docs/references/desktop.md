@@ -414,7 +414,8 @@ update) back to the conversation.
 ## The browser
 
 The Code panel's **Browser** tab (`⇧⌘B`, `/browser`) shares pages and logins with the agent's
-browser tools without spawning a separate window.
+browser tools without spawning a separate window. You can open it in a new draft before sending your
+first prompt to browse, sign in, or inspect elements; the agent inherits the live tab once you send.
 
 - **Local vs remote**: Renders the live page locally; on remote pines, mobile, or web it streams
   frames (no upload/download/IME in picture mode).
@@ -423,9 +424,13 @@ browser tools without spawning a separate window.
 - **Guard**: URLs you type pass pine's guard; typing a local address (`localhost:3000`) or a
   private-resolving hostname (`dashboard.example-tailnet.ts.net`) allows it for that conversation
   while keeping cloud metadata, loopback rebinding, and pine's control port closed.
-- **Lifecycle**: Closes after 15 idle minutes or daemon restart (logins persist). When empty, lists
-  running conversation ports and the agent's last 12 non-refused URLs. Pages receive no browser
-  permissions and cannot keep downloads; logins stay separate from headless runs.
+- **Lifecycle & storage**: Closes after 15 idle minutes or daemon restart. Built-in browser cookies
+  and storage belong to that conversation and stay in memory while Pine Desktop is open (they
+  survive an idle shutdown or daemon restart, not a new conversation or quitting Pine Desktop). If
+  you want logins that persist across conversations and app restarts, use **Pine in Chrome**
+  (`defaults.browser: "chrome"`). When empty, lists running conversation ports and the agent's last
+  12 non-refused URLs. Pages receive no browser permissions and can't keep downloads; logins stay
+  separate from headless runs.
 
 ## The view
 
@@ -465,7 +470,7 @@ The daemon validates and saves changes. Settings that need a restart are marked 
 | Capabilities | `Skills` | **Standard skills** (`defaults.standardSkills` for `~/.agents/skills` and project `.agents/skills` / `.claude/skills`), shared skills (create/edit/delete), and **Agents' own** links. |
 | Capabilities | `Extensions` | Installed extensions (check updates, install from npm/git/path, remove) and **In pi** migration list ([extensions.md](extensions.md)). |
 | Capabilities | `Events` | Sub-tabs for shared **Sources** (typed forms + secret fields, subscribe/remove), **Schedules**, and **Routes** (read-only if using advanced features). |
-| System | `General` | **Appearance**: theme, window blur/backdrop and background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), **Speech language**, **Speech voice** (downloadable Supertonic 2 / 3 on-device neural packs, up to 300 MB total), **Wake word** (opt-in `"Hey Pine"` / `"Pine"` on-device spotter on macOS/Linux), notifications, worktree default, `ui.toolCalls`, `defaults.replySuggestions` (press Tab to accept a suggested reply), `defaults.chatTitles` (zero-turn conversation titles). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. **App & pine**: updates, daemon status and restart, Keep pine running, and **System & CLI** for the `pine` command and home folder. |
+| System | `General` | **Appearance**: theme, window blur/backdrop and background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), **Open links in** (`Pine's browser`/`Your browser`), **Speech language**, **Speech voice** (downloadable Supertonic 2 / 3 on-device neural packs, up to 300 MB total), **Wake word** (opt-in `"Hey Pine"` / `"Pine"` on-device spotter on macOS/Linux), notifications, worktree default, `ui.toolCalls`, `defaults.replySuggestions` (press Tab to accept a suggested reply), `defaults.chatTitles` (zero-turn conversation titles). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. **App & pine**: updates, daemon status and restart, Keep pine running, and **System & CLI** for the `pine` command and home folder. |
 | System | `Safety & Limits` | **Security & approvals** (`security.*`), **Saved permissions** (global and per-agent ordered `allow`/`ask`/`deny` rules), **Limits & timeouts** (`limits.*`, `defaults.bashTimeoutSec`, `defaults.taskTimeoutSec`), and **More agent defaults** (`defaults.subagentWait`, `defaults.introduce`, goal/swarm judges). |
 | System | `Storage` | **Disk usage**: per-agent breakdown (conversations, sub-agent history, workspace, **designs**, temp, caches, trash) with **Clear** (incl. Designs), **Tidy now**, **Review workspaces**, pine DB/log, and abandoned worktrees (Fold/Discard). **Trash**: inspect/restore/delete `~/.pine/trash/<agent>`. **Cleanup rules**: global `cleanup.*` rules including `cleanup.designDays` ([cleanup.md](cleanup.md)). |
 | System | `Pair` | Paired phones, browsers, other computers (invite links, nearby LAN, SSH/WSL), `Visible on this network`, `Open Pine at login`, and `Advanced` connection service settings. |
@@ -559,7 +564,7 @@ When strict carrier NATs or firewalls block a direct WebRTC connection (such as 
 |---|---|
 | Daemon token isolation | Token stays in Electron's main process; the renderer page has no token and no direct filesystem/process access. |
 | Markdown sanitization | Strips scripts, styles, forms, frames, raw `<svg>`, media tags, and `javascript:` URLs. Small `data:` images (png/jpeg/gif/webp) and sanitized Mermaid SVGs render safely. |
-| Visible links | Prints the destination URL beside any link whose label differs; only `http`/`https` open. Web links open in the conversation browser, local links in your browser (`⌘`/`⌥`-click opens any link externally). |
+| Visible links | Prints the destination URL beside any link whose label differs; only `http`/`https` open. Web links follow **Settings > General > Open links in** (default Pine's browser; `⌘`/`Ctrl`/`⌥`-click opens in the other browser), while local links always open in your browser unless you pick Pine's browser from the right-click menu. |
 | Zero auto-fetch | Remote images, videos, and audio never auto-load; clicking fetches through the daemon's private-network SSRF guard. |
 | Electron permissions | `pagePermits` allows only **`clipboard-sanitized-write`** (Copy buttons/terminal) and user-gesture **`fullscreen`** (inline `<video>` fullscreen), strictly for the app's own main frame at its own origin. Camera, microphone, geolocation, clipboard read, `automatic-fullscreen`, notifications, iframes, and browser tabs are all refused. |
 | Notifications | Only shown when no Pine window is focused; stripped of control/bidi characters and markdown; action buttons attach only to plain pending approvals (never inputs, sign-ins, or Always-here on critical/tainted actions). |

@@ -1029,7 +1029,7 @@ function LiveRoomsSection({ rooms }: { rooms: RemoteShareSummary[] }) {
 				<SidebarMenu>
 					{rooms.map((r) => {
 						const active = activeId === r.id;
-						const roleText = r.role === "chat" ? "Chat" : "Read";
+						const roleText = r.role === "collaborator" ? "Collab" : r.role === "chat" ? "Chat" : "Read";
 						return (
 							<SidebarMenuItem key={r.id} data-live-share={r.id}>
 								<SidebarMenuButton

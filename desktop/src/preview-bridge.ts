@@ -30,7 +30,7 @@ function standIn(): Omit<Bridge, "mediaBase" | AccessCalls | UpdateCalls | Brows
 	const on = (set: Set<Listener>) => (fn: Listener) => (set.add(fn), () => void set.delete(fn));
 	const never = () => () => undefined;
 	const tell = (set: Set<Listener>, ...args: unknown[]) => set.forEach((fn) => fn(...args));
-	let prefs: Record<string, unknown> = { keepRunning: false, hosts: [], notify: false, updates: false, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true };
+	let prefs: Record<string, unknown> = { keepRunning: false, hosts: [], notify: false, updates: false, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true, openLinks: "pine" };
 
 	const service = async () => {
 		const res = await fetch("/__pine/state");
@@ -76,7 +76,13 @@ function standIn(): Omit<Bridge, "mediaBase" | AccessCalls | UpdateCalls | Brows
 		init: async () => 1,
 		browserInstall: async () => 1,
 		// Kept in memory while the page is open; a theme made safe as the app's main process makes it.
-		prefs: async (change: Record<string, unknown>) => (prefs = { ...prefs, ...change, ...("look" in change ? { look: cleanLook(change.look) } : {}) }),
+		prefs: async (change: Record<string, unknown>) =>
+			(prefs = {
+				...prefs,
+				...change,
+				...("openLinks" in change ? { openLinks: change.openLinks === "pine" || change.openLinks === "browser" ? change.openLinks : prefs.openLinks } : {}),
+				...("look" in change ? { look: cleanLook(change.look) } : {}),
+			}),
 		use: async (host?: string) => {
 			if (host) throw new Error("Other machines are in the Pine app only.");
 		},

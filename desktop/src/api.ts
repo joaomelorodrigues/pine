@@ -211,16 +211,27 @@ export interface CompactionMeta {
 	tokensAfter?: number;
 }
 
+export interface ArtifactFolderEntry {
+	name: string;
+	bytes: number;
+	mediaType?: string;
+}
+
 export interface ConversationArtifactMeta {
 	id: string;
 	name: string;
 	mediaType: string;
 	bytes: number;
-	sha256: string;
+	sha256?: string;
 	fromAgent?: string;
 	fromPeer?: string;
 	taskId?: string;
 	localPath?: string;
+	kind?: "file" | "folder";
+	storage?: "staged" | "local";
+	fileCount?: number;
+	entries?: ArtifactFolderEntry[];
+	missing?: boolean;
 }
 
 export interface Task {
@@ -692,12 +703,22 @@ export interface AgentImportAutomations {
 	schedules: string[];
 }
 
+export interface LockedSkillSummary {
+	name: string;
+	source: string;
+	sourceType: "github" | "gitlab" | "git";
+	skillPath?: string;
+	ref?: string;
+	commit?: string;
+}
+
 export interface AgentImportResult {
 	id: string;
 	description?: string;
 	version?: string;
 	workspace: string;
 	skills: string[];
+	lockedSkills?: LockedSkillSummary[];
 	mcpServers: string[];
 	requiredEnv: string[];
 	missingEnv: string[];
@@ -929,6 +950,7 @@ export interface CatalogAttachPluginResult {
 	version?: string;
 	description?: string;
 	skills: string[];
+	lockedSkills?: LockedSkillSummary[];
 	mcpServers: string[];
 	requiredEnv: string[];
 	missingEnv: string[];
@@ -1639,7 +1661,8 @@ export const api = {
 	/** The browser of a conversation, for the panel beside it: where it is, what the owner does in it, an address the owner opens. */
 	browser: (agent: string, session: string) => get<BrowserState>(`${a(agent)}/browser${s(session)}`),
 	browserInput: (agent: string, session: string, ops: unknown[]) => post<BrowserState>(`${a(agent)}/browser/input`, { session, ops }),
-	browserOpen: (agent: string, session: string, url: string) => post<BrowserState>(`${a(agent)}/browser/open`, { session, url }),
+	browserOpen: (agent: string, session: string, url: string, draft?: boolean) => post<BrowserState>(`${a(agent)}/browser/open`, draft ? { session, url, draft: true } : { session, url }),
+	browserClose: (agent: string, session: string) => post<{ closed: boolean }>(`${a(agent)}/browser/close`, { session }),
 	browserInspect: (agent: string, session: string, x: number, y: number) => post<{ element: (Omit<DesignSelection, "file"> & { url: string }) | null }>(`${a(agent)}/browser/inspect`, { session, x, y }),
 	/** Live app-control preview state and owner-only window focus for a conversation. */
 	computer: (agent: string, session: string) => get<ComputerState>(`${a(agent)}/computer${s(session)}`),
@@ -2109,6 +2132,8 @@ export const api = {
 	peersDeleteChat: (peer: string, agent: string, session: string) => post<{ deleted: boolean }>("/peers/chat/delete", { peer, agent, session }),
 	shares: () => get<SharesResponse>("/shares"),
 	shareInvite: (agent: string, session: string, role: ShareRole = "viewer") => post<CreatedShareInvite>("/shares/invite", { agent, session, role }),
+	shareUpdateGrant: (id: string, role: ShareRole) => post<{ ok: boolean; grant: ShareGrantSummary }>("/shares/grant/update", { id, role }),
+	shareSetRoomBoards: (agent: string, session: string, boards: string[]) => post<{ ok: boolean; exposedBoards: string[] }>("/shares/room/boards", { agent, session, boards }),
 	shareRevokeInvite: (id: string) => post<{ ok: boolean }>("/shares/invite/revoke", { id }),
 	shareRevokeGrant: (id: string) => post<{ ok: boolean }>("/shares/grant/revoke", { id }),
 	shareRemoveAgent: (agent: string, session: string, targetAgent: string, grantId?: string) =>
@@ -2161,17 +2186,22 @@ export const api = {
 			boards: Array<{
 				id: number;
 				name: string;
+				scope?: "local" | "agent";
 				counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
 			}>;
 		}>(`/shares/remote/${e(id)}/boards`),
-	remoteShareBoardRead: (id: string, opts?: { board?: string; id?: number }) => {
+	remoteShareBoardRead: (id: string, opts?: { board?: string; scope?: "local" | "agent"; id?: number }) => {
 		const params = new URLSearchParams();
 		if (opts?.board !== undefined) params.set("board", opts.board);
+		if (opts?.scope !== undefined) params.set("scope", opts.scope);
 		if (opts?.id !== undefined) params.set("id", String(opts.id));
 		const qs = params.toString();
 		return get<{
 			boardId?: number;
 			boardName?: string;
+			boardScope?: "local" | "agent";
+			cached?: boolean;
+			cachedAt?: number;
 			counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
 			items: Array<{
 				id: number;
@@ -2197,7 +2227,7 @@ export const api = {
 	},
 	remoteShareBoardPost: (
 		shareId: string,
-		body: { board?: string; create?: boolean; kind?: "task" | "note"; text: string },
+		body: { board?: string; scope?: "local" | "agent"; create?: boolean; kind?: "task" | "note"; text: string },
 	) =>
 		post<{
 			boardId: number;
@@ -2215,6 +2245,19 @@ export const api = {
 			boardName?: string;
 			counts?: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
 		}>("/shares/remote/boards/remove", { shareId, ...body }),
+	remoteShareBoardTakeOver: (shareId: string, body?: { board?: string; scope?: "local" | "agent"; agent?: string }) =>
+		post<{
+			agent: string;
+			session: string;
+			boardId: number;
+			boardName: string;
+			inviteLink: string;
+			copiedTasks: number;
+			copiedNotes: number;
+			copiedArtifacts: number;
+			missingArtifacts: number;
+			offline: boolean;
+		}>("/shares/remote/boards/takeover", { shareId, ...(body ?? {}) }),
 	remoteShareLeave: (id: string) => post<{ ok: boolean }>("/shares/remote/leave", { id }),
 	remoteShareProfile: (displayName: string) => post<{ displayName: string }>("/shares/remote/profile", { displayName }),
 	remoteShareA2ACards: (id: string, agent?: string) =>
@@ -2361,7 +2404,16 @@ export interface ShareGrantSummary {
 	createdAt: number;
 	lastSeenAt: number;
 	online: boolean;
+	/** True when this grant belongs to a paired `trust: "owner"` peer (read-only Owner peer badge). */
+	ownerPeer?: boolean;
 	broughtAgents?: GuestBroughtAgent[];
+}
+
+export interface RoomBoardBrief {
+	id: number;
+	name: string;
+	scope?: "local" | "agent";
+	counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
 }
 
 export interface ConversationShareSummary {
@@ -2371,6 +2423,10 @@ export interface ConversationShareSummary {
 	grants: ShareGrantSummary[];
 	onlineCount: number;
 	roomAgents?: RoomAgentInfo[];
+	/** `scope: "agent"` boards explicitly exposed in this shared room. */
+	exposedBoards?: string[];
+	/** All `scope: "agent"` boards owned by this room's host agent. */
+	availableAgentBoards?: RoomBoardBrief[];
 }
 
 export interface RemoteShareSummary {
@@ -2390,6 +2446,12 @@ export interface RemoteShareSummary {
 	revoked?: boolean;
 	/** True when this room is verified locally and on host as an owner-peer-only room. */
 	ownerRoom?: boolean;
+	/** True when this specific grant is verified as a paired owner peer. */
+	ownerPeer?: boolean;
+	/** Effective board access level for this remote share. */
+	boardAccess?: "owner" | "collaborator" | "none";
+	/** `scope: "agent"` boards exposed in this room by the host. */
+	exposedBoards?: string[];
 	snapshot?: GuestShareSnapshot;
 }
 
@@ -2446,6 +2508,8 @@ export interface BrowserState {
 	error?: string;
 	/** The addresses the agent opened in this conversation, newest first. */
 	visited?: string[];
+	/** False when the agent does not have the built-in browser tool configured (omitted when available). */
+	available?: boolean;
 }
 
 export type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState };

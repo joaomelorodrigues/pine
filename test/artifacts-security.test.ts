@@ -11,6 +11,7 @@ import {
 	publicArtifactMeta,
 	requiresLargeArtifactApproval,
 	safeArtifactFilename,
+	safeLocalArtifactEntryPath,
 	safePreviewKindForMime,
 	sanitizeArtifactMetaList,
 	sniffArtifactMime,
@@ -214,5 +215,74 @@ describe("handover placeStagedFiles invariants (Rule 15)", () => {
 			rmDir(outsideDir);
 			rmDir(home);
 		}
+	});
+});
+
+describe("host-local zero-copy artifact isolation (Rule 2 / Rule 15)", () => {
+	it("localRefs stay invisible to staged get()/canRead()/publicArtifactMeta()/sanitizeArtifactMetaList() and never unlink owner files", () => {
+		const storeDir = makeTempDir("pine-local-ref-store-");
+		const ownerDir = makeTempDir("pine-local-ref-owner-");
+		try {
+			const ownerFile = path.join(ownerDir, "archive.mp4");
+			fs.writeFileSync(ownerFile, Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]));
+
+			let clock = 1_000_000;
+			const store = new ArtifactStore({ dir: storeDir, now: () => clock });
+			const rec = store.registerLocal({
+				name: "Studio_Rushs_4K",
+				kind: "folder",
+				localPath: ownerDir,
+				mediaType: "inode/directory",
+				bytes: 5_900_000_000,
+				fileCount: 8,
+				entries: [{ name: "archive.mp4", bytes: 12, mediaType: "video/mp4" }],
+				agent: "foo",
+				session: "covrflow-26257",
+				fromAgent: "foo",
+			});
+
+			// Host-only lookup sees it; staged P2P/room lookups MUST NOT.
+			assert.equal(store.getLocal(rec.id)?.localPath, ownerDir);
+			assert.equal(store.get(rec.id), undefined);
+			assert.equal(store.canRead(rec.id, { conversation: { agent: "foo", session: "covrflow-26257" } }), false);
+			assert.equal(store.totalBytes(), 0);
+
+			// Sanitization for guest/remote shares drops local deliverables and strips localPath.
+			const sanitized = sanitizeArtifactMetaList([
+				{ id: rec.id, name: rec.name, mediaType: rec.mediaType, bytes: rec.bytes, storage: "local", localPath: ownerDir },
+			]);
+			assert.deepEqual(sanitized, []);
+			const pub = publicArtifactMeta({
+				id: rec.id,
+				name: rec.name,
+				mediaType: rec.mediaType,
+				bytes: rec.bytes,
+				storage: "local",
+				localPath: ownerDir,
+			});
+			assert.equal("localPath" in pub, false);
+
+			// Persists across reload, and removeConversation drops only metadata — never owner files on disk.
+			const reloaded = new ArtifactStore({ dir: storeDir, now: () => clock });
+			assert.equal(reloaded.getLocal(rec.id)?.localPath, ownerDir);
+			assert.equal(reloaded.removeConversation("foo", "covrflow-26257"), 1);
+			assert.equal(reloaded.getLocal(rec.id), undefined);
+			assert.equal(fs.existsSync(ownerFile), true);
+		} finally {
+			rmDir(storeDir);
+			rmDir(ownerDir);
+		}
+	});
+
+	it("safeLocalArtifactEntryPath rejects traversal, absolute paths, backslashes, and NUL bytes", () => {
+		assert.equal(safeLocalArtifactEntryPath("clip-01.mp4"), "clip-01.mp4");
+		assert.equal(safeLocalArtifactEntryPath("sub/clip-01.mp4"), "sub/clip-01.mp4");
+		assert.equal(safeLocalArtifactEntryPath("../secret.txt"), undefined);
+		assert.equal(safeLocalArtifactEntryPath("sub/../../secret.txt"), undefined);
+		assert.equal(safeLocalArtifactEntryPath("/etc/passwd"), undefined);
+		assert.equal(safeLocalArtifactEntryPath("sub\\clip.mp4"), undefined);
+		assert.equal(safeLocalArtifactEntryPath("clip\u0000.mp4"), undefined);
+		assert.equal(safeLocalArtifactEntryPath("./clip.mp4"), undefined);
+		assert.equal(safeLocalArtifactEntryPath(""), undefined);
 	});
 });

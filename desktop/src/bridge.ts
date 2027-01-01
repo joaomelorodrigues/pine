@@ -54,6 +54,9 @@ export type ServiceState = {
 /** How the sidebar indents rows under folders and agents: flush-left for wider titles, or along a subtle tree rail. */
 export type SidebarLayout = "curved" | "tree" | "flush";
 
+/** Where clicked web links in conversations open by default: Pine's conversation browser or the owner's own browser. */
+export type OpenLinks = "pine" | "browser";
+
 export interface Prefs {
 	home?: string;
 	keepRunning: boolean;
@@ -74,6 +77,8 @@ export interface Prefs {
 	sidebarLayout?: SidebarLayout;
 	/** Whether hovering a conversation in the sidebar opens a preview card. Absent: on. */
 	hoverPreviews?: boolean;
+	/** Where clicked web links in conversations open by default ("pine" for Pine's browser, or "browser" for your browser). Absent: "pine". */
+	openLinks?: OpenLinks;
 	/** Optional BCP-47 speech language override for dictation and Read Aloud (unset = OS default / Android 14+ auto-switch). */
 	voiceLanguage?: string;
 	/** Whether the app downloads a newer release and installs it on a restart or a quit (the desktop app's own; the others leave it out). */
@@ -193,6 +198,7 @@ export interface GuestShareSnapshot {
 	boards?: Array<{
 		id: number;
 		name: string;
+		scope?: "local" | "agent";
 		counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
 	}>;
 	cursors?: SurfaceCursor[];
@@ -208,7 +214,7 @@ export type GuestShareState =
 export type GuestShareUpdate =
 	| { kind: "state"; state: GuestShareState }
 	| { kind: "event"; event: GuestShareStreamEvent }
-	| { kind: "meta"; title?: string; agent?: string; session?: string; agents?: RoomAgentInfo[] }
+	| { kind: "meta"; title?: string; agent?: string; session?: string; role?: ShareRole; agents?: RoomAgentInfo[] }
 	| { kind: "presence"; presence: SharePresenceEvent }
 	| { kind: "canvas"; canvas: CanvasUpdateEvent }
 	| { kind: "design"; snapshot: SharedDesignSnapshot | null };
@@ -589,6 +595,11 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "ter
 	 * which offers it where it says `canOpenApp`.
 	 */
 	openApp?: () => Promise<void>;
+	/**
+	 * Android-only: open the local offline review workspace when the Play review link is submitted in
+	 * the existing pairing link field. Absent on desktop, web, and iOS.
+	 */
+	tryDemo?: (text: string) => boolean;
 	/**
 	 * The first `AppState` when the bridge read it before the page mounted (the web client's
 	 * `page-install.ts` and the mobile app's `install.ts`, which read `state()` up front): hydrated
