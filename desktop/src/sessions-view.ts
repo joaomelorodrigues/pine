@@ -141,6 +141,8 @@ export interface SessionCardData {
 		wantsImpressions?: boolean;
 		taskId?: number;
 		taskStamp?: string;
+		/** Daemon-clock-stable revision key (never affected by `world.skew` jitter). */
+		revision?: string;
 	};
 }
 
@@ -1370,6 +1372,7 @@ export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCa
 		const lastAt = Math.max(conv?.last ?? 0, job ? (job.finished ?? job.heard) - world.skew : 0);
 
 		const taskStamp = job ? `${job.id}:${job.tools}:${job.doing}:${job.finished ?? 0}` : undefined;
+		const revision = taskStamp ? `j:${taskStamp}` : `c:${conv?.tasks ?? 0}:${conv?.last ?? 0}`;
 
 		allCards.push({
 			key,
@@ -1417,6 +1420,7 @@ export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCa
 				wantsImpressions: !running || Boolean(daemonSurfaces?.design || daemonSurfaces?.canvas),
 				taskId: job?.id,
 				taskStamp,
+				revision,
 			},
 		});
 	}
@@ -1457,4 +1461,234 @@ export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCa
 	};
 
 	return { cards: kept, stats };
+}
+
+// ---- Persistent bounded LRU cache with rolling cleanup ----------------------------------------
+
+export const SESSION_CACHE_MAX_ENTRIES = 64;
+export const SESSION_CACHE_TTL_MS = 30 * 60 * 1000;
+
+export type SessionStampKind = "transcript" | "preview" | "impressions" | "browser" | "computer";
+
+export interface CachedSessionEntry {
+	snapshot: SessionSnapshot;
+	stamps: Partial<Record<SessionStampKind, string>>;
+	touchedAt: number;
+	updatedAt: number;
+}
+
+export interface CachedWorkState {
+	loaded: boolean;
+	fetchedAt: number;
+	signature: string;
+	todos: Map<string, readonly Todo[]>;
+	goals: Map<string, GoalInfo>;
+	swarms: Map<string, SwarmInfo>;
+	surfaces: Map<string, SessionSurfaceFacts>;
+}
+
+function emptyWorkState(): CachedWorkState {
+	return {
+		loaded: false,
+		fetchedAt: 0,
+		signature: "",
+		todos: new Map(),
+		goals: new Map(),
+		swarms: new Map(),
+		surfaces: new Map(),
+	};
+}
+
+/**
+ * Bounded LRU + TTL snapshot and `/work` cache that outlives `SessionsView` tab unmounts so
+ * switching back to Overview renders immediately with zero re-crawl, while rolling cleanup
+ * evicts stale or least-recently-used sessions automatically.
+ */
+export class SessionsCache {
+	private scope = "";
+	private maxEntries: number;
+	private ttlMs: number;
+	private entries = new Map<string, CachedSessionEntry>();
+	private snapshotMap: Map<string, SessionSnapshot> = new Map();
+	private snapshotMapVersion = -1;
+	private listeners = new Set<() => void>();
+	readonly inFlight = new Set<string>();
+	work: CachedWorkState = emptyWorkState();
+	version = 0;
+
+	constructor(opts?: { maxEntries?: number; ttlMs?: number }) {
+		this.maxEntries = opts?.maxEntries ?? SESSION_CACHE_MAX_ENTRIES;
+		this.ttlMs = opts?.ttlMs ?? SESSION_CACHE_TTL_MS;
+	}
+
+	/** Reset cache if the active Pine host or home changes. */
+	ensureScope(scope: string, silent = false): boolean {
+		if (this.scope === scope) return false;
+		this.scope = scope;
+		this.entries.clear();
+		this.inFlight.clear();
+		this.work = emptyWorkState();
+		if (silent) this.version++;
+		else this.bump();
+		return true;
+	}
+
+	currentScope(): string {
+		return this.scope;
+	}
+
+	subscribe(fn: () => void): () => void {
+		this.listeners.add(fn);
+		return () => this.listeners.delete(fn);
+	}
+
+	private bump(): void {
+		this.version++;
+		for (const fn of this.listeners) fn();
+	}
+
+	/** Stable read-only snapshot map (rebuilt only when `version` advances). */
+	snapshots(): ReadonlyMap<string, SessionSnapshot> {
+		if (this.snapshotMapVersion !== this.version) {
+			const next = new Map<string, SessionSnapshot>();
+			for (const [k, e] of this.entries) next.set(k, e.snapshot);
+			this.snapshotMap = next;
+			this.snapshotMapVersion = this.version;
+		}
+		return this.snapshotMap;
+	}
+
+	getStamp(key: string, kind: SessionStampKind): string | undefined {
+		return this.entries.get(key)?.stamps[kind];
+	}
+
+	/** Mark a key recently used in LRU order without triggering a re-render. */
+	touch(key: string, now = Date.now()): void {
+		const existing = this.entries.get(key);
+		if (!existing) return;
+		existing.touchedAt = now;
+		this.entries.delete(key);
+		this.entries.set(key, existing);
+	}
+
+	/** Record a settled stamp without changing snapshot fields (e.g. older daemon 404). */
+	setStamp(key: string, kind: SessionStampKind, stamp: string, now = Date.now()): void {
+		const existing = this.entries.get(key);
+		if (existing) {
+			existing.stamps[kind] = stamp;
+			existing.touchedAt = now;
+			this.entries.delete(key);
+			this.entries.set(key, existing);
+		} else {
+			this.entries.set(key, {
+				snapshot: {},
+				stamps: { [kind]: stamp },
+				touchedAt: now,
+				updatedAt: now,
+			});
+		}
+		this.prune(now);
+	}
+
+	/** Merge fetched snapshot fields, update its stamp, refresh LRU position, and run rolling cleanup. */
+	mergeSnapshot(
+		key: string,
+		patch: Partial<SessionSnapshot>,
+		opts?: { kind?: SessionStampKind; stamp?: string; now?: number; scope?: string },
+	): void {
+		if (opts?.scope !== undefined && opts.scope !== this.scope) return;
+		const now = opts?.now ?? Date.now();
+		const prev = this.entries.get(key);
+		const nextSnapshot: SessionSnapshot = { ...(prev?.snapshot ?? {}), ...patch };
+		const nextStamps = { ...(prev?.stamps ?? {}) };
+		if (opts?.kind && opts.stamp !== undefined) nextStamps[opts.kind] = opts.stamp;
+		if (prev) this.entries.delete(key);
+		this.entries.set(key, {
+			snapshot: nextSnapshot,
+			stamps: nextStamps,
+			touchedAt: now,
+			updatedAt: now,
+		});
+		this.prune(now);
+		this.bump();
+	}
+
+	/** Update cached `/work` lists; returns true only when data actually changed. */
+	setWork(
+		w: {
+			todos: ReadonlyArray<{ agent: string; session: string; items: Todo[] }>;
+			goals: ReadonlyArray<GoalInfo>;
+			swarms: ReadonlyArray<SwarmInfo>;
+			surfaces?: Record<string, SessionSurfaceFacts>;
+		},
+		opts?: { now?: number; scope?: string },
+	): boolean {
+		if (opts?.scope !== undefined && opts.scope !== this.scope) return false;
+		const now = opts?.now ?? Date.now();
+		const signature = JSON.stringify({
+			todos: w.todos,
+			goals: w.goals,
+			swarms: w.swarms,
+			surfaces: w.surfaces ?? null,
+		});
+		this.work.fetchedAt = now;
+		if (this.work.loaded && this.work.signature === signature) return false;
+
+		const todos = new Map<string, readonly Todo[]>();
+		for (const entry of w.todos) todos.set(`${entry.agent}:${entry.session}`, entry.items);
+		const goals = new Map<string, GoalInfo>();
+		for (const g of w.goals) goals.set(`${g.agent}:${g.session}`, g);
+		const swarms = new Map<string, SwarmInfo>();
+		for (const sw of w.swarms) swarms.set(`${sw.agent}:${sw.session}`, sw);
+		const surfaces = new Map<string, SessionSurfaceFacts>();
+		if (w.surfaces) {
+			for (const [k, v] of Object.entries(w.surfaces)) surfaces.set(k, v);
+		}
+		this.work = {
+			loaded: true,
+			fetchedAt: now,
+			signature,
+			todos,
+			goals,
+			swarms,
+			surfaces,
+		};
+		this.bump();
+		return true;
+	}
+
+	/**
+	 * Rolling cleanup: evict entries past TTL (unless actively pinned in `keepKeys`) and
+	 * trim least-recently-used entries down to `maxEntries`.
+	 */
+	prune(now = Date.now(), keepKeys?: ReadonlySet<string>): number {
+		let removed = 0;
+		for (const [k, entry] of this.entries) {
+			if (keepKeys?.has(k)) continue;
+			if (now - entry.touchedAt > this.ttlMs) {
+				this.entries.delete(k);
+				removed++;
+			}
+		}
+		if (this.entries.size > this.maxEntries) {
+			for (const k of this.entries.keys()) {
+				if (this.entries.size <= this.maxEntries) break;
+				if (keepKeys?.has(k)) continue;
+				this.entries.delete(k);
+				removed++;
+			}
+			// Hard cap even if `keepKeys` somehow exceeded `maxEntries`.
+			for (const k of this.entries.keys()) {
+				if (this.entries.size <= this.maxEntries) break;
+				this.entries.delete(k);
+				removed++;
+			}
+		}
+		if (removed > 0) this.bump();
+		return removed;
+	}
+
+	get size(): number {
+		return this.entries.size;
+	}
 }

@@ -21,7 +21,7 @@ import {
 	SquareTerminalIcon,
 	XIcon,
 } from "lucide-react";
-import { memo, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type RefObject, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { instrumentHtml } from "../../src/design.ts";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { DesignFrameThumbnail } from "@/components/design-chip";
@@ -34,7 +34,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "cn";
-import { api, type GoalInfo, media, mediaSrcSet, mediaVariant, type SessionSurfaceFacts, type SwarmInfo, type Todo } from "./api.ts";
+import { api, media, mediaSrcSet, mediaVariant } from "./api.ts";
 import { PREVIEWS, store, useModel } from "./model.ts";
 import {
 	buildSessionCards,
@@ -46,8 +46,8 @@ import {
 	type SessionPreview,
 	type SessionSegmentTone,
 	type SessionSigilTone,
-	type SessionSnapshot,
 	type SessionSurface,
+	SessionsCache,
 	type SessionsStats,
 } from "./sessions-view.ts";
 import { ago } from "./text.ts";
@@ -1298,6 +1298,12 @@ export function SessionsGrid({
 
 // ---- Connected live Sessions View -------------------------------------------------------------
 
+const WORK_FRESH_MS = 5_000;
+const PRUNE_INTERVAL_MS = 60_000;
+const sessionsCache = new SessionsCache();
+const subscribeCache = (fn: () => void) => sessionsCache.subscribe(fn);
+const getCacheVersion = () => sessionsCache.version;
+
 export function SessionsView({
 	world,
 	worldVersion,
@@ -1317,6 +1323,11 @@ export function SessionsView({
 }) {
 	const s = useModel(store);
 	useModel(PREVIEWS);
+	const cacheScope = `${s.service.host ?? "local"}\0${s.home ?? ""}`;
+	// Synchronously align cache scope on home/host switch before reading cached snapshots.
+	if (sessionsCache.currentScope() !== cacheScope) sessionsCache.ensureScope(cacheScope, true);
+	const cacheVersion = useSyncExternalStore(subscribeCache, getCacheVersion, getCacheVersion);
+
 	const [filter, setFilterState] = useState<SessionFilter>(loadSessionFilter);
 	const [agentFilter, setAgentFilterState] = useState<string>(loadAgentFilter);
 	const [selectedKey, setSelectedKey] = useState<string>();
@@ -1338,62 +1349,46 @@ export function SessionsView({
 			// Storage may be unavailable in private browsing.
 		}
 	};
-	const [todosByKey, setTodosByKey] = useState<Map<string, readonly Todo[]>>(() => new Map());
-	const [goalsByKey, setGoalsByKey] = useState<Map<string, GoalInfo>>(() => new Map());
-	const [swarmsByKey, setSwarmsByKey] = useState<Map<string, SwarmInfo>>(() => new Map());
-	const [surfacesByKey, setSurfacesByKey] = useState<Map<string, SessionSurfaceFacts>>(() => new Map());
-	const [snapshots, setSnapshots] = useState<Map<string, SessionSnapshot>>(() => new Map());
 	const [now, setNow] = useState(() => Date.now());
 	const [frameTick, setFrameTick] = useState(0);
-	const inFlight = useRef(new Set<string>());
-	const fetchedStamp = useRef(new Map<string, string>());
 
-	// Fetch cross-agent work lists (todos, goals, swarms, surfaces) on mount and whenever world updates (throttled).
+	const work = sessionsCache.work;
+	const snapshots = sessionsCache.snapshots();
+
+	// Fetch cross-agent work lists (todos, goals, swarms, surfaces) into the persistent cache (throttled & diffed).
 	useEffect(() => {
-		let gone = false;
 		let pending: number | undefined;
-		let lastFetch = 0;
+		const scopeAtStart = cacheScope;
 
 		const loadWork = () => {
-			lastFetch = Date.now();
-			void api.work().then(
-				(w) => {
-					if (gone) return;
-					const nextTodos = new Map<string, readonly Todo[]>();
-					for (const entry of w.todos) nextTodos.set(`${entry.agent}:${entry.session}`, entry.items);
-					const nextGoals = new Map<string, GoalInfo>();
-					for (const g of w.goals) nextGoals.set(`${g.agent}:${g.session}`, g);
-					const nextSwarms = new Map<string, SwarmInfo>();
-					for (const sw of w.swarms) nextSwarms.set(`${sw.agent}:${sw.session}`, sw);
-					const nextSurfaces = new Map<string, SessionSurfaceFacts>();
-					if (w.surfaces) {
-						for (const [k, v] of Object.entries(w.surfaces)) nextSurfaces.set(k, v);
-					}
-					setTodosByKey(nextTodos);
-					setGoalsByKey(nextGoals);
-					setSwarmsByKey(nextSwarms);
-					setSurfacesByKey(nextSurfaces);
-				},
-				() => undefined,
-			);
+			if (sessionsCache.inFlight.has("work")) return;
+			sessionsCache.inFlight.add("work");
+			void api
+				.work()
+				.then(
+					(w) => {
+						sessionsCache.setWork(w, { scope: scopeAtStart });
+					},
+					() => undefined,
+				)
+				.finally(() => sessionsCache.inFlight.delete("work"));
 		};
 
-		const elapsed = Date.now() - lastFetch;
-		if (elapsed >= 2000) loadWork();
-		else pending = window.setTimeout(loadWork, 2000 - elapsed);
+		const elapsed = Date.now() - sessionsCache.work.fetchedAt;
+		if (!sessionsCache.work.loaded || elapsed >= WORK_FRESH_MS) loadWork();
+		else pending = window.setTimeout(loadWork, WORK_FRESH_MS - elapsed);
 
 		const poll = window.setInterval(() => {
 			if (!document.hidden && store.focused) loadWork();
 		}, 6000);
 
 		return () => {
-			gone = true;
 			if (pending !== undefined) window.clearTimeout(pending);
 			window.clearInterval(poll);
 		};
-	}, [worldVersion, s.home, s.service.host]);
+	}, [worldVersion, cacheScope]);
 
-	// Build cards from live world, conversations, tabs, work lists, and cached snapshots.
+	// Build cards from live world, conversations, tabs, cached work lists, and cached snapshots.
 	const { cards, stats } = useMemo(() => {
 		// Merge any already-loaded conversation preview excerpts into snapshots without mutating state.
 		const mergedSnapshots = new Map(snapshots);
@@ -1416,10 +1411,10 @@ export function SessionsView({
 			conversations: s.conversations,
 			titleOf: (a, sess) => s.titleOf(a, sess),
 			tabs: s.tabs,
-			todosByKey,
-			goalsByKey,
-			swarmsByKey,
-			daemonSurfacesByKey: surfacesByKey,
+			todosByKey: work.todos,
+			goalsByKey: work.goals,
+			swarmsByKey: work.swarms,
+			daemonSurfacesByKey: work.surfaces,
 			gitWorktrees: s.gitWorktrees,
 			gitFolders: s.gitFolders,
 			snapshots: mergedSnapshots,
@@ -1427,7 +1422,7 @@ export function SessionsView({
 			liveShareCountOf: (a, sess) => s.sessionLiveCount(a, sess),
 			backgroundCountOf: (a, sess) => s.backgrounds.get(`${a}:${sess}`)?.length ?? 0,
 		});
-	}, [world, worldVersion, now, s.agents, s.conversations, s.tabs, s.shares, s.backgrounds, s.gitWorktrees, s.gitFolders, colorOf, todosByKey, goalsByKey, swarmsByKey, surfacesByKey, snapshots, PREVIEWS.v]);
+	}, [world, worldVersion, now, s.agents, s.conversations, s.tabs, s.shares, s.backgrounds, s.gitWorktrees, s.gitFolders, colorOf, work, snapshots, cacheVersion, PREVIEWS.v]);
 
 	// Tick elapsed timers once per second only while at least one session is actively running.
 	const anyRunning = stats.active > 0;
@@ -1449,128 +1444,130 @@ export function SessionsView({
 		return () => window.clearInterval(id);
 	}, [anyLiveVisual, s.focused]);
 
-	// Lazily hydrate lightweight transcript/browser/computer snapshots for top visible cards not already open in a tab.
-	const openChatKeys = useMemo(() => new Set(s.tabs.filter((t) => t.kind === "chat").map((t) => `${t.agent}:${t.session}`)), [s.tabs]);
+	// Rolling cleanup while Overview stays open: evict expired/LRU cache entries outside the active card set.
+	const visibleKeysRef = useRef<Set<string>>(new Set());
+	visibleKeysRef.current = new Set(cards.slice(0, MAX_FETCH_CARDS).map((c) => c.key));
+	useEffect(() => {
+		sessionsCache.prune(Date.now(), visibleKeysRef.current);
+		const id = window.setInterval(() => {
+			sessionsCache.prune(Date.now(), visibleKeysRef.current);
+		}, PRUNE_INTERVAL_MS);
+		return () => window.clearInterval(id);
+	}, [cacheScope]);
+
+	// Lazily hydrate lightweight transcript/impressions/browser/computer snapshots into the persistent LRU cache.
+	// Uses daemon-clock-stable `revision` (never `world.skew`-adjusted `lastAt`) so unchanged cards never re-fetch.
+	const openChatKeys = useMemo(() => {
+		const list = s.tabs.filter((t) => t.kind === "chat").map((t) => `${t.agent}:${t.session}`);
+		list.sort();
+		return list;
+	}, [s.tabs]);
+	const openChatSig = openChatKeys.join("\0");
+	const workLoaded = work.loaded;
 	const hydrateSignature = cards
 		.slice(0, MAX_FETCH_CARDS)
-		.map((c) => `${c.key}|${c.hints.taskStamp ?? ""}|${c.lastAt}|${c.hints.wantsBrowser ? "b" : ""}|${c.hints.wantsComputer ? "c" : ""}|${c.hints.wantsImpressions ? "i" : ""}`)
+		.map((c) => {
+			const surf = work.surfaces.get(c.key);
+			const surfTag = surf ? `${surf.design ? "d" : ""}${surf.canvas ?? 0}${surf.browser ? "b" : ""}` : "";
+			return `${c.key}|${c.hints.revision ?? ""}|${surfTag}|${c.hints.wantsBrowser ? "b" : ""}|${c.hints.wantsComputer ? "c" : ""}|${c.hints.wantsImpressions ? "i" : ""}`;
+		})
 		.join("\n");
 
 	useEffect(() => {
-		let gone = false;
+		const scopeAtStart = cacheScope;
+		const openSet = new Set(openChatSig ? openChatSig.split("\0") : []);
 		const targets = cards.slice(0, MAX_FETCH_CARDS);
+		const ts = Date.now();
 
 		for (const card of targets) {
-			const { taskId, taskStamp, wantsBrowser, wantsComputer, wantsImpressions } = card.hints;
-			const isOpenTab = openChatKeys.has(card.key);
+			sessionsCache.touch(card.key, ts);
+			const { taskId, taskStamp, revision, wantsBrowser, wantsComputer, wantsImpressions } = card.hints;
+			const isOpenTab = openSet.has(card.key);
 
 			// 1. Fetch latest task transcript when not already live in an open tab and stamp changed.
-			if (taskId !== undefined && taskStamp && !isOpenTab && fetchedStamp.current.get(`t:${card.key}`) !== taskStamp) {
+			if (taskId !== undefined && taskStamp && !isOpenTab && sessionsCache.getStamp(card.key, "transcript") !== taskStamp) {
 				const flightKey = `t:${card.key}:${taskStamp}`;
-				if (!inFlight.current.has(flightKey)) {
-					inFlight.current.add(flightKey);
+				if (!sessionsCache.inFlight.has(flightKey)) {
+					sessionsCache.inFlight.add(flightKey);
 					void api
 						.transcript(taskId, false)
 						.then((res) => {
-							if (gone) return;
-							fetchedStamp.current.set(`t:${card.key}`, taskStamp);
-							setSnapshots((prev) => {
-								const next = new Map(prev);
-								const cur = next.get(card.key) ?? {};
-								next.set(card.key, {
-									...cur,
-									taskId,
-									stamp: taskStamp,
-									entries: res.entries,
-									designTouches: res.task.meta.designTouches,
-								});
-								return next;
-							});
+							sessionsCache.mergeSnapshot(
+								card.key,
+								{ taskId, stamp: taskStamp, entries: res.entries, designTouches: res.task.meta.designTouches },
+								{ kind: "transcript", stamp: taskStamp, scope: scopeAtStart },
+							);
 						})
 						.catch(() => undefined)
-						.finally(() => inFlight.current.delete(flightKey));
+						.finally(() => sessionsCache.inFlight.delete(flightKey));
 				}
-			} else if (taskId === undefined && !isOpenTab && !s.conversationPreview(card.agent, card.session) && !fetchedStamp.current.has(`p:${card.key}`)) {
-				// No recent job in `world` (older idle session): warm Pine's existing conversation preview cache once.
-				fetchedStamp.current.set(`p:${card.key}`, "1");
+			} else if (taskId === undefined && !isOpenTab && !s.conversationPreview(card.agent, card.session) && sessionsCache.getStamp(card.key, "preview") !== (revision ?? "1")) {
+				// No recent job in `world` (older idle session): warm Pine's existing conversation preview cache once per revision.
+				sessionsCache.setStamp(card.key, "preview", revision ?? "1", ts);
 				void s.loadConversationPreview(card.agent, card.session);
 			}
 
-			// 1b. Fetch lightweight persistent visual impressions (Design frames, Canvas docs, images, visited sites).
-			if (wantsImpressions) {
-				const surf = surfacesByKey.get(card.key);
-				const iStamp = `${taskStamp ?? ""}:${card.lastAt}:${surf?.design ? "d" : ""}:${surf?.canvas ?? 0}:${surf?.browser ? "b" : ""}`;
-				const iKey = `i:${card.key}`;
-				if (fetchedStamp.current.get(iKey) !== iStamp && !inFlight.current.has(iKey)) {
-					inFlight.current.add(iKey);
-					void api
-						.impressions(card.agent, card.session)
-						.then((impressions) => {
-							if (gone) return;
-							fetchedStamp.current.set(iKey, iStamp);
-							setSnapshots((prev) => {
-								const next = new Map(prev);
-								next.set(card.key, { ...(next.get(card.key) ?? {}), impressions });
-								return next;
-							});
-						})
-						.catch(() => {
-							// Older daemon without /impressions: mark stamp settled so we don't retry on every render.
-							fetchedStamp.current.set(iKey, iStamp);
-						})
-						.finally(() => inFlight.current.delete(iKey));
+			// 1b. Fetch lightweight persistent visual impressions once `/work` has loaded so surfaces never trigger a double fetch.
+			if (wantsImpressions && workLoaded) {
+				const surf = work.surfaces.get(card.key);
+				const iStamp = `${revision ?? ""}:${surf?.design ? "d" : ""}:${surf?.canvas ?? 0}:${surf?.browser ? "b" : ""}`;
+				if (sessionsCache.getStamp(card.key, "impressions") !== iStamp) {
+					const flightKey = `i:${card.key}:${iStamp}`;
+					if (!sessionsCache.inFlight.has(flightKey)) {
+						sessionsCache.inFlight.add(flightKey);
+						void api
+							.impressions(card.agent, card.session)
+							.then((impressions) => {
+								sessionsCache.mergeSnapshot(card.key, { impressions }, { kind: "impressions", stamp: iStamp, scope: scopeAtStart });
+							})
+							.catch(() => {
+								// Older daemon without /impressions: record stamp so we don't retry on every render.
+								if (sessionsCache.currentScope() === scopeAtStart) {
+									sessionsCache.setStamp(card.key, "impressions", iStamp);
+								}
+							})
+							.finally(() => sessionsCache.inFlight.delete(flightKey));
+					}
 				}
 			}
 
 			// 2. Fetch BrowserState only for sessions that actually touched browser tools.
 			if (wantsBrowser) {
 				const bStamp = `${card.running ? frameTick : "settled"}:${taskStamp ?? ""}`;
-				const bKey = `b:${card.key}`;
-				if (fetchedStamp.current.get(bKey) !== bStamp && !inFlight.current.has(bKey)) {
-					inFlight.current.add(bKey);
-					void api
-						.browser(card.agent, card.session)
-						.then((browser) => {
-							if (gone) return;
-							fetchedStamp.current.set(bKey, bStamp);
-							setSnapshots((prev) => {
-								const next = new Map(prev);
-								next.set(card.key, { ...(next.get(card.key) ?? {}), browser });
-								return next;
-							});
-						})
-						.catch(() => undefined)
-						.finally(() => inFlight.current.delete(bKey));
+				if (sessionsCache.getStamp(card.key, "browser") !== bStamp) {
+					const flightKey = `b:${card.key}:${bStamp}`;
+					if (!sessionsCache.inFlight.has(flightKey)) {
+						sessionsCache.inFlight.add(flightKey);
+						void api
+							.browser(card.agent, card.session)
+							.then((browser) => {
+								sessionsCache.mergeSnapshot(card.key, { browser }, { kind: "browser", stamp: bStamp, scope: scopeAtStart });
+							})
+							.catch(() => undefined)
+							.finally(() => sessionsCache.inFlight.delete(flightKey));
+					}
 				}
 			}
 
 			// 3. Fetch ComputerState only for sessions that actually touched app-control tools.
 			if (wantsComputer) {
 				const cStamp = `${card.running ? frameTick : "settled"}:${taskStamp ?? ""}`;
-				const cKey = `c:${card.key}`;
-				if (fetchedStamp.current.get(cKey) !== cStamp && !inFlight.current.has(cKey)) {
-					inFlight.current.add(cKey);
-					void api
-						.computer(card.agent, card.session)
-						.then((computer) => {
-							if (gone) return;
-							fetchedStamp.current.set(cKey, cStamp);
-							setSnapshots((prev) => {
-								const next = new Map(prev);
-								next.set(card.key, { ...(next.get(card.key) ?? {}), computer });
-								return next;
-							});
-						})
-						.catch(() => undefined)
-						.finally(() => inFlight.current.delete(cKey));
+				if (sessionsCache.getStamp(card.key, "computer") !== cStamp) {
+					const flightKey = `c:${card.key}:${cStamp}`;
+					if (!sessionsCache.inFlight.has(flightKey)) {
+						sessionsCache.inFlight.add(flightKey);
+						void api
+							.computer(card.agent, card.session)
+							.then((computer) => {
+								sessionsCache.mergeSnapshot(card.key, { computer }, { kind: "computer", stamp: cStamp, scope: scopeAtStart });
+							})
+							.catch(() => undefined)
+							.finally(() => sessionsCache.inFlight.delete(flightKey));
+					}
 				}
 			}
 		}
-
-		return () => {
-			gone = true;
-		};
-	}, [hydrateSignature, frameTick, openChatKeys, surfacesByKey]);
+	}, [hydrateSignature, frameTick, openChatSig, workLoaded, cacheScope]);
 
 	// Keep selection in sync when the inspector selects a job externally.
 	const activeSelectedKey = useMemo(() => {
