@@ -1,8 +1,32 @@
 import { FileCodeIcon } from "lucide-react";
 import { memo, type ReactNode, useMemo } from "react";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockFooter, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block";
-import { parseDiffLines } from "@/lib/diff-lines";
+import { type DiffLine, parseDiffLines } from "@/lib/diff-lines";
 import { cn } from "@/lib/utils";
+
+function renderDiffLine(line: DiffLine): ReactNode {
+	if (!line.clippedStart && !line.spans) return line.text;
+	return (
+		<>
+			{line.clippedStart ? (
+				<span data-diff-ellipsis="" aria-hidden="true">
+					…
+				</span>
+			) : null}
+			{line.spans
+				? line.spans.map((span, j) =>
+						span.changed ? (
+							<span key={j} data-diff-change="">
+								{span.text}
+							</span>
+						) : (
+							span.text
+						),
+					)
+				: line.text}
+		</>
+	);
+}
 
 /**
  * A unified diff in pine's colors, shared by the Changes panel, chat markdown blocks, memory
@@ -17,6 +41,9 @@ export const DiffBlock = memo(function DiffBlock({
 	title,
 	actions,
 	footer,
+	size = "default",
+	hideActions = false,
+	truncateLines = false,
 	wrap,
 	className,
 	headerClassName,
@@ -29,15 +56,26 @@ export const DiffBlock = memo(function DiffBlock({
 	title?: ReactNode;
 	actions?: ReactNode;
 	footer?: ReactNode;
+	size?: "default" | "sm";
+	hideActions?: boolean;
+	truncateLines?: boolean;
 	wrap?: boolean;
 	className?: string;
 	headerClassName?: string;
 	contentClassName?: string;
 } & Omit<React.ComponentProps<"div">, "title">) {
-	const lines = useMemo(() => parseDiffLines(text), [text]);
+	const lines = useMemo(() => parseDiffLines(text, { focusChanges: truncateLines }), [text, truncateLines]);
 	const headed = Boolean(title || actions || file || language);
 	return (
-		<CodeBlock data-diff="" data-language={language || undefined} className={cn("select-text", className)} {...props}>
+		<CodeBlock
+			data-diff=""
+			data-truncate={truncateLines ? "" : undefined}
+			data-language={language || undefined}
+			size={size}
+			className={cn("select-text", className)}
+			{...props}
+			data-slot="code-block"
+		>
 			{headed ? (
 				<CodeBlockHeader className={headerClassName}>
 					{title ? (
@@ -52,21 +90,21 @@ export const DiffBlock = memo(function DiffBlock({
 					) : null}
 					<CodeBlockActions>{actions ?? <CodeBlockCopyButton value={text} />}</CodeBlockActions>
 				</CodeBlockHeader>
-			) : (
+			) : !hideActions ? (
 				<CodeBlockActions>
 					<CodeBlockCopyButton value={text} />
 				</CodeBlockActions>
-			)}
-			<CodeBlockContent wrap={wrap} className={cn("leading-normal", contentClassName)}>
+			) : null}
+			<CodeBlockContent wrap={truncateLines ? false : wrap} className={cn("leading-normal", contentClassName)}>
 				{lines.map((line, i) => {
 					if (line.kind === "hunk") return <CodeBlockLine key={i} variant="highlighted">{line.text}</CodeBlockLine>;
-					if (line.kind === "added") return <CodeBlockLine key={i} variant="added">{line.text}</CodeBlockLine>;
-					if (line.kind === "removed") return <CodeBlockLine key={i} variant="removed">{line.text}</CodeBlockLine>;
+					if (line.kind === "added") return <CodeBlockLine key={i} variant="added">{renderDiffLine(line)}</CodeBlockLine>;
+					if (line.kind === "removed") return <CodeBlockLine key={i} variant="removed">{renderDiffLine(line)}</CodeBlockLine>;
 					if (line.kind === "file" || line.kind === "meta") return <CodeBlockLine key={i} data-diff-kind={line.kind}>{line.text}</CodeBlockLine>;
 					return <CodeBlockLine key={i}>{line.text}</CodeBlockLine>;
 				})}
 			</CodeBlockContent>
-			{footer ? <CodeBlockFooter className="flex-wrap justify-between border-t border-border/60 pt-2.5">{footer}</CodeBlockFooter> : null}
+			{footer ? <CodeBlockFooter className={cn("flex-wrap justify-between border-t border-border/60", size === "sm" ? "py-1.5" : "pt-2.5")}>{footer}</CodeBlockFooter> : null}
 		</CodeBlock>
 	);
 });

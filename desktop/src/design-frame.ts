@@ -3,7 +3,7 @@
 // `connect-src 'none'`). All communication with Design.tsx flows over a private MessageChannel
 // port transferred on boot before any design script runs, so design JavaScript can never spoof
 // host messages or trigger file writes.
-import { type DesignTokenMode, rewriteCssUrls } from "../../src/design.ts";
+import { type DesignTokenMode, resolveRelativeAsset, rewriteCssUrls } from "../../src/design.ts";
 import { applyCanvasOps, type CanvasActor, type CanvasStateOp, type SurfaceCursor } from "../../src/canvas.ts";
 
 type ToolMode = "select" | "annotate" | "preview";
@@ -50,6 +50,7 @@ type InMsg =
 			id: string;
 			version: number;
 			html: string;
+			assets?: Record<string, { mime: string; data: string }>;
 			state: Record<string, unknown>;
 			rev: number;
 			me: { id: string; name: string; color: string; kind: "host" | "guest" | "agent"; role: "owner" | "chat" | "viewer" };
@@ -59,6 +60,7 @@ type InMsg =
 	| { type: "canvas-state"; id: string; rev: number; state: Record<string, unknown>; by?: CanvasActor }
 	| { type: "canvas-presence-update"; id: string; entries: SurfaceCursor[] }
 	| { type: "canvas-send-result"; reqId: string; ok: boolean; error?: string }
+	| { type: "canvas-asset-result"; reqId: string; ok: boolean; path?: string; mime?: string; data?: string; error?: string }
 	| { type: "canvas-run"; runId: string; code: string };
 
 interface BoxRect {
@@ -412,7 +414,7 @@ document.addEventListener(
 			}
 			return;
 		}
-		if (e.code === "Space" && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
+		if (!canvasMode && e.code === "Space" && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
 			const tag = (e.target instanceof Element ? e.target.tagName : "").toLowerCase();
 			if (tag !== "input" && tag !== "textarea" && !(e.target instanceof HTMLElement && e.target.isContentEditable)) {
 				e.preventDefault();
@@ -426,7 +428,7 @@ document.addEventListener(
 document.addEventListener(
 	"keyup",
 	(e) => {
-		if (e.code === "Space") tell({ type: "space", held: false });
+		if (!canvasMode && e.code === "Space") tell({ type: "space", held: false });
 	},
 	true,
 );
@@ -457,8 +459,28 @@ window.addEventListener(
 	{ passive: true },
 );
 
-function canScrollInner(dx: number, dy: number): boolean {
+function canScrollElement(el: Element, dx: number, dy: number): boolean {
+	const cs = window.getComputedStyle(el);
+	const allowY = cs.overflowY === "auto" || cs.overflowY === "scroll" || cs.overflowY === "overlay";
+	const allowX = cs.overflowX === "auto" || cs.overflowX === "scroll" || cs.overflowX === "overlay";
+	const canY =
+		allowY &&
+		((dy > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1) ||
+			(dy < 0 && el.scrollTop > 1));
+	const canX =
+		allowX &&
+		((dx > 0 && el.scrollLeft + el.clientWidth < el.scrollWidth - 1) ||
+			(dx < 0 && el.scrollLeft > 1));
+	return canY || canX;
+}
+
+function canScrollInner(target: EventTarget | null, dx: number, dy: number): boolean {
+	let node: Element | null = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
 	const root = document.scrollingElement ?? document.documentElement;
+	while (node && node !== root && node !== document.body) {
+		if (canScrollElement(node, dx, dy)) return true;
+		node = node.parentElement;
+	}
 	if (!root) return false;
 	const canY =
 		(dy > 0 && root.scrollTop + root.clientHeight < root.scrollHeight - 1) ||
@@ -472,8 +494,9 @@ function canScrollInner(dx: number, dy: number): boolean {
 window.addEventListener(
 	"wheel",
 	(e) => {
+		if (canvasMode) return;
 		const zoomGesture = e.ctrlKey || e.metaKey;
-		if (!zoomGesture && mode === "preview" && canScrollInner(e.deltaX, e.deltaY)) return;
+		if (!zoomGesture && mode === "preview" && canScrollInner(e.target, e.deltaX, e.deltaY)) return;
 		e.preventDefault();
 		tell({
 			type: "wheel",
@@ -494,6 +517,7 @@ let lastGestureScale = 1;
 window.addEventListener(
 	"gesturestart",
 	(e) => {
+		if (canvasMode) return;
 		e.preventDefault();
 		const ge = e as Event & { scale?: number };
 		lastGestureScale = typeof ge.scale === "number" && ge.scale > 0 ? ge.scale : 1;
@@ -503,6 +527,7 @@ window.addEventListener(
 window.addEventListener(
 	"gesturechange",
 	(e) => {
+		if (canvasMode) return;
 		e.preventDefault();
 		const ge = e as Event & { scale?: number; clientX?: number; clientY?: number };
 		const scale = typeof ge.scale === "number" && ge.scale > 0 ? ge.scale : 1;
@@ -522,6 +547,7 @@ window.addEventListener(
 window.addEventListener(
 	"gestureend",
 	(e) => {
+		if (canvasMode) return;
 		e.preventDefault();
 		lastGestureScale = 1;
 	},
@@ -537,6 +563,17 @@ function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
 	return out;
 }
 
+function rewriteJsModuleImports(js: string, baseFile: string, assetMap: Record<string, string>): string {
+	return js.replace(
+		/((?:\bfrom\s*|\bimport\s*|\bimport\s*\(\s*))(['"])(\.{1,2}\/[^'"]+)\2/g,
+		(full, prefix: string, q: string, spec: string) => {
+			const resolved = resolveRelativeAsset(baseFile, spec);
+			if (!resolved || !Object.hasOwn(assetMap, resolved)) return full;
+			return `${prefix}${q}${assetMap[resolved]}${q}`;
+		},
+	);
+}
+
 function buildAssetUrls(assets: Record<string, { mime: string; data: string }>): Record<string, string> {
 	for (const [rel, cached] of blobCache) {
 		if (!(rel in assets)) {
@@ -546,8 +583,9 @@ function buildAssetUrls(assets: Record<string, { mime: string; data: string }>):
 	}
 	const map: Record<string, string> = {};
 	const nonCssParts: string[] = [];
+	const isJs = (rel: string) => /\.(?:m?js)$/i.test(rel);
 	for (const [rel, info] of Object.entries(assets)) {
-		if (rel.toLowerCase().endsWith(".css")) continue;
+		if (rel.toLowerCase().endsWith(".css") || isJs(rel)) continue;
 		const prev = blobCache.get(rel);
 		if (prev && prev.data === info.data && prev.mime === info.mime) {
 			map[rel] = prev.url;
@@ -580,6 +618,29 @@ function buildAssetUrls(assets: Record<string, { mime: string; data: string }>):
 		const url = URL.createObjectURL(new Blob([rewritten], { type: "text/css; charset=utf-8" }));
 		blobCache.set(rel, { mime: "text/css; charset=utf-8", data: rewritten, url, rawData: info.data, depsSig });
 		map[rel] = url;
+	}
+	// Two-pass JS/MJS blob URLs so static relative ES module imports resolve to sibling blob URLs.
+	const jsEntries = Object.entries(assets).filter(([rel]) => isJs(rel));
+	if (jsEntries.length) {
+		const rawJs = new Map<string, string>();
+		for (const [rel, info] of jsEntries) {
+			const code = new TextDecoder().decode(base64ToBytes(info.data));
+			rawJs.set(rel, code);
+			const prev = blobCache.get(rel);
+			if (prev) URL.revokeObjectURL(prev.url);
+			const url = URL.createObjectURL(new Blob([code], { type: "text/javascript; charset=utf-8" }));
+			blobCache.set(rel, { mime: "text/javascript; charset=utf-8", data: code, url, rawData: info.data });
+			map[rel] = url;
+		}
+		for (const [rel, code] of rawJs) {
+			const rewritten = rewriteJsModuleImports(code, rel, map);
+			if (rewritten === code) continue;
+			const prev = blobCache.get(rel);
+			if (prev) URL.revokeObjectURL(prev.url);
+			const url = URL.createObjectURL(new Blob([rewritten], { type: "text/javascript; charset=utf-8" }));
+			blobCache.set(rel, { mime: "text/javascript; charset=utf-8", data: rewritten, url, rawData: assets[rel]?.data });
+			map[rel] = url;
+		}
 	}
 	return map;
 }
@@ -1217,6 +1278,23 @@ function handleMessage(m: InMsg) {
 		}
 		return;
 	}
+	if (m.type === "canvas-asset-result") {
+		const pending = canvasAssetPending.get(m.reqId);
+		if (pending) {
+			canvasAssetPending.delete(m.reqId);
+			if (m.ok && typeof m.path === "string" && typeof m.mime === "string" && typeof m.data === "string") {
+				const prev = blobCache.get(m.path);
+				if (prev) URL.revokeObjectURL(prev.url);
+				const url = URL.createObjectURL(new Blob([base64ToBytes(m.data)], { type: m.mime }));
+				blobCache.set(m.path, { mime: m.mime, data: m.data, url });
+				currentAssetMap[m.path] = url;
+				pending.resolve(url);
+			} else {
+				pending.reject(new Error(m.error || "Failed to load canvas asset"));
+			}
+		}
+		return;
+	}
 	if (m.type === "canvas-run") {
 		void runCanvasScript(m.runId, m.code);
 	}
@@ -1241,6 +1319,7 @@ let canvasPresenceList: SurfaceCursor[] = [];
 const canvasStateWatchers = new Set<(state: Record<string, unknown>, meta: { rev: number; by?: CanvasActor }) => void>();
 const canvasPresenceWatchers = new Set<(entries: SurfaceCursor[]) => void>();
 const canvasSendPending = new Map<string, { resolve: (v: { ok: true }) => void; reject: (e: Error) => void }>();
+const canvasAssetPending = new Map<string, { resolve: (url: string) => void; reject: (e: Error) => void }>();
 let canvasErrorBuffer: Array<{ kind: "console" | "uncaught" | "blocked"; text: string }> = [];
 let canvasErrorTimer: number | undefined;
 let canvasHooksInstalled = false;
@@ -1346,6 +1425,45 @@ function installCanvasHooksOnce() {
 		},
 		{ passive: true },
 	);
+
+	// The canvas iframe intentionally stays `sandbox="allow-scripts"` (no `allow-forms`, `form-action 'none'`),
+	// which causes browsers to suppress native `<form>` submit events silently. Bridge submit-button clicks and
+	// Enter presses in form inputs into a JS `submit` event so `<form onsubmit>` handlers work while real form
+	// navigation remains impossible.
+	const dispatchFormSubmit = (form: HTMLFormElement, submitter: HTMLElement | null) => {
+		const skipValid = form.noValidate || (submitter as HTMLButtonElement | HTMLInputElement | null)?.formNoValidate === true;
+		if (!skipValid && typeof form.checkValidity === "function" && !form.checkValidity()) {
+			form.reportValidity?.();
+			return;
+		}
+		const subEv =
+			typeof SubmitEvent === "function"
+				? new SubmitEvent("submit", { bubbles: true, cancelable: true, ...(submitter ? { submitter } : {}) })
+				: new Event("submit", { bubbles: true, cancelable: true });
+		form.dispatchEvent(subEv);
+	};
+	document.addEventListener("click", (ev) => {
+		if (!canvasMode || ev.defaultPrevented) return;
+		const target = ev.target as Element | null;
+		const btn = target?.closest?.("button, input[type='submit'], input[type='image']") as HTMLButtonElement | HTMLInputElement | null;
+		if (!btn || btn.disabled) return;
+		if (btn.tagName === "BUTTON" && btn.type !== "submit") return;
+		const form = btn.form ?? btn.closest("form");
+		if (!form) return;
+		ev.preventDefault();
+		dispatchFormSubmit(form, btn);
+	});
+	document.addEventListener("keydown", (ev) => {
+		if (!canvasMode || ev.defaultPrevented || ev.key !== "Enter" || ev.isComposing || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+		const el = ev.target as HTMLInputElement | null;
+		if (!el || el.tagName !== "INPUT") return;
+		if (/^(?:button|submit|reset|image|checkbox|radio|file|color|range)$/i.test(el.type || "")) return;
+		const form = el.form ?? el.closest("form");
+		if (!form) return;
+		ev.preventDefault();
+		const submitter = form.querySelector<HTMLElement>("button:not([type]):not(:disabled), button[type='submit']:not(:disabled), input[type='submit']:not(:disabled)");
+		dispatchFormSubmit(form, submitter);
+	});
 }
 
 function installWindowPine() {
@@ -1465,6 +1583,21 @@ function installWindowPine() {
 				});
 			});
 		},
+		asset(relPath: string): string | undefined {
+			const clean = resolveRelativeAsset("index.html", String(relPath || ""));
+			if (!clean) return undefined;
+			return currentAssetMap[clean];
+		},
+		loadAsset(relPath: string): Promise<string> {
+			const clean = resolveRelativeAsset("index.html", String(relPath || ""));
+			if (!clean) return Promise.reject(new Error("Invalid relative asset path."));
+			if (currentAssetMap[clean]) return Promise.resolve(currentAssetMap[clean]);
+			const reqId = `a_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+			return new Promise<string>((resolve, reject) => {
+				canvasAssetPending.set(reqId, { resolve, reject });
+				tell({ type: "canvas-load-asset", id: canvasId, reqId, path: clean });
+			});
+		},
 		async download(blobOrText: Blob | string, filename = "canvas-export.txt"): Promise<boolean> {
 			const blob = blobOrText instanceof Blob ? blobOrText : new Blob([String(blobOrText)], { type: "text/plain;charset=utf-8" });
 			const buf = await blob.arrayBuffer();
@@ -1518,7 +1651,7 @@ async function renderCanvasDocument(msg: Extract<InMsg, { type: "canvas-render" 
 		type: "render",
 		file: `canvas:${msg.id}@v${msg.version}`,
 		html: msg.html,
-		assets: {},
+		assets: msg.assets ?? {},
 		mode: "preview",
 	});
 	if (seq === renderSeq) {

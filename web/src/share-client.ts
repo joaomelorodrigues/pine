@@ -45,6 +45,8 @@ export type GuestShareBridgeDeps = {
 	shareLink?: ShareLink;
 	shareProblem?: string;
 	sharedId?: string;
+	/** Ask whether to open a fresh `#share=` link in the Pine app or continue in this browser before dialing. */
+	chooseShare?(link: ShareLink): Promise<void>;
 	onShareId?: (shareId: string) => void;
 	userAgent?: string;
 	serviceHost?: string;
@@ -271,7 +273,7 @@ function rejectAuthMessage(code: unknown, error: unknown): ShareAuthError {
 	}
 	return new ShareAuthError(
 		"invalid",
-		"Share links are single-use and expire after 24 hours. Ask the owner for a new link.",
+		"This share link is invalid, expired, or has been revoked. Ask the owner for a new link.",
 	);
 }
 
@@ -461,6 +463,10 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 
 	const run = async () => {
 		if (state.status === "invalid" || state.status === "revoked") return;
+		if (pendingInvite && deps.chooseShare) {
+			await deps.chooseShare(pendingInvite);
+			if (stopped) return;
+		}
 		const identity = await ensureGuestKey(deps.store);
 
 		if (!pendingInvite && deps.sharedId) {
@@ -485,7 +491,7 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			if (!peerId) {
 				emitState({
 					status: "invalid",
-					message: "Share links are single-use and expire after 24 hours. Ask the owner for a new link.",
+					message: "This share link is invalid, expired, or has been revoked. Ask the owner for a new link.",
 				});
 				return;
 			}
@@ -801,6 +807,11 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 		async guestShareCanvasGet(id: string): Promise<{ doc: any; cursors: any[] }> {
 			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared conversation is offline.");
 			return channel.call("share.canvas_get", { id });
+		},
+		async guestShareCanvasAsset(id: string, file: string): Promise<{ path: string; mime: string; hash: string; data: string }> {
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared conversation is offline.");
+			const res = await channel.call<{ path: string; mime: string; hash: string; dataBase64: string }>("share.canvas_asset", { id, file });
+			return { path: res.path, mime: res.mime, hash: res.hash, data: res.dataBase64 };
 		},
 		async guestShareCanvasPatch(id: string, ops: unknown[], name?: string): Promise<{ id: string; rev: number; state: Record<string, unknown> }> {
 			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") throw new Error("This shared conversation is read-only.");

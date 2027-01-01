@@ -1,13 +1,15 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Agent, type Dispatcher, getGlobalDispatcher, Pool, setGlobalDispatcher } from "undici";
 import { A2AWebRTCHost } from "./a2a-webrtc.ts";
 import { AgentManager, NO_MODEL } from "./agents.ts";
 import { AwakeClock } from "./awake.ts";
 import { DaemonAccess } from "./access/daemon.ts";
-import { Boards } from "./boards.ts";
-import { loadConfig, PINE_ROOT, type PineConfig, purposeOf, sharedFiles } from "./config.ts";
+import { type BoardArtifactRef, Boards, normalizeBoardArtifacts } from "./boards.ts";
+import { loadConfig, mainAgentId, PINE_ROOT, type PineConfig, purposeOf, sharedFiles } from "./config.ts";
+import { shareRoleCanChat } from "./live-links.ts";
 import { seedBundledMcp } from "./mcp-config.ts";
 import { modelOrigins } from "./models.ts";
 import { HttpServer } from "./http.ts";
@@ -15,6 +17,7 @@ import { MediaThumbs } from "./media-thumbs.ts";
 import { settleModel } from "./owner.ts";
 import { PeerManager } from "./peers.ts";
 import { PushService } from "./push.ts";
+import { ArtifactStore } from "./artifacts.ts";
 import { RemoteShareManager } from "./remote-shares.ts";
 import { ShareManager } from "./shares.ts";
 import type { CompleteOptions } from "./router.ts";
@@ -41,6 +44,7 @@ export interface Pine {
 	sources: SourceHost;
 	schedules: Scheduler;
 	peers: PeerManager;
+	artifacts: ArtifactStore;
 	push: PushService;
 	access?: DaemonAccess;
 	shares: ShareManager;
@@ -184,8 +188,11 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const approvals = new Approvals(bus, log.child("approvals"), cfg.security.approvalTimeoutMs);
 	const awake = new AwakeClock();
 	startup.defer(() => awake.stop());
-	const peers = new PeerManager({ cfg, bus, log: log.child("peers") });
+	const artifactQuota = () => cfg.cleanup.artifactsMb * 1024 * 1024;
+	const artifacts = new ArtifactStore({ dir: path.join(cfg.dataDir, "artifacts"), quotaBytes: artifactQuota });
+	const peers = new PeerManager({ cfg, bus, log: log.child("peers"), artifacts });
 	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents"), awake });
+	agents.artifacts = artifacts;
 	const push = new PushService({ cfg, bus, approvals, agents, log: log.child("push") });
 	startup.defer(() => agents.stop());
 	startup.defer(() => peers.stop());
@@ -228,12 +235,15 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		peerId: peers.identity.peerId,
 		redact: (text) => redactor.text(text),
 		log: log.child("a2a"),
+		artifacts,
 	});
+	agents.a2aHost = a2aHost;
 	startup.defer(() => a2aHost.stop());
 	const shares = new ShareManager({
 		dataDir: cfg.dataDir,
 		bus,
 		log: log.child("shares"),
+		artifacts,
 		provider: {
 			hasAgent: (agentId) => Boolean(cfg.agents[agentId]),
 			agentMeta: (agentId) => {
@@ -274,6 +284,11 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 				return (pic, width) => thumbs.variant(pic, width);
 			})(),
 			redact: (text) => redactor.text(text),
+			boards,
+			boardAct: (itemId, action, text) => {
+				agents.boardAct(itemId, action, text);
+			},
+			boardRemove: (id) => agents.boardRemove(id).removed,
 			roomHostAgents: (agentId, session) => agents.roomHostAgents(agentId, session),
 			roomContext: (agentId, session) => agents.roomContextForGuest(agentId, session),
 			roomImageRefs: (agentId, session, o) => agents.recentRoomImageRefs(agentId, session, o),
@@ -292,13 +307,13 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			postRoomAgentTurn: (o) => agents.postRoomAgentTurn(o),
 			onInviteCreated: (invite, info) => {
 				if (invite.session) {
-					const switchedToSafe = invite.role === "chat" && info?.firstChat ? agents.ensureSafeModeForShare(invite.agent, invite.session) : false;
+					const switchedToSafe = shareRoleCanChat(invite.role) && info?.firstChat ? agents.ensureSafeModeForShare(invite.agent, invite.session) : false;
 					agents.recordNotice({
 						agent: invite.agent,
 						session: invite.session,
 						label: "share: chat shared",
-						body: invite.role === "chat" ? "Can chat" : "View only",
-						meta: ["single-use", "24h", ...(switchedToSafe ? ["safe mode"] : [])],
+						body: invite.role === "collaborator" ? "Collaborator" : invite.role === "chat" ? "Can chat" : "View only",
+						meta: ["reusable", "24h", ...(switchedToSafe ? ["safe mode"] : [])],
 					});
 				}
 			},
@@ -331,6 +346,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			askGuestAgent: (o) => agents.askGuestAgent(o),
 			canvasState: (agentId, session) => agents.canvas.sessionState(agentId, session),
 			canvasGet: (agentId, session, id) => agents.canvas.get(agentId, session, id),
+			canvasAsset: (agentId, session, id, file) => agents.canvas.readAsset(agentId, session, id, file),
 			canvasWrite: (agentId, session, opts) =>
 				opts.edits?.length
 					? agents.canvas.edit(agentId, session, { id: opts.id ?? "", edits: opts.edits, title: opts.title, open: opts.open, actor: opts.actor, source: "shares" })
@@ -341,6 +357,22 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			canvasListCursors: (agentId, session) => agents.canvas.listCursors(agentId, session),
 			designSnapshot: (agentId, session) => agents.sharedDesignSnapshot(agentId, session),
 			a2a: a2aHost,
+			peerTrust: (peerId, agentId) => peers.ownerPeerTrust(peerId, agentId),
+			approveLargeArtifact: (o) =>
+				agents.approveLargeArtifactTransfer({
+					direction: "receive",
+					peerName: `${o.remoteAgent}@${o.peerName}`,
+					agentId: o.agent,
+					session: o.session,
+					files: o.files.map((f) => ({ filename: f.name, bytes: f.bytes })),
+					totalBytes: o.totalBytes,
+					reason: "large incoming room file transfer",
+					signal: o.signal,
+				}),
+			sessionLevel: (agentId, session) => {
+				const a = cfg.agents[agentId];
+				return a ? agents.sessionLevel(a, session) : undefined;
+			},
 		},
 	});
 	startup.defer(() => shares.stop());
@@ -349,6 +381,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		identity: peers.identity,
 		bus,
 		log: log.child("remote-shares"),
+		artifacts: new ArtifactStore({ dir: path.join(cfg.dataDir, "shares", "remote-artifacts"), quotaBytes: artifactQuota }),
 		provider: {
 			hasAgent: (agentId) => Boolean(cfg.agents[agentId]),
 			canSee: (agentId) => agents.agentCanSee(agentId),
@@ -380,6 +413,146 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 				}),
 			runLocalAgentInRoom: (o) => agents.runLocalAgentInRoom(o),
 			onLeft: (shareId) => void agents.cleanupRemoteShareSessions(shareId),
+			a2a: a2aHost,
+			peerTrust: (peerId, agentId) => peers.ownerPeerTrust(peerId, agentId),
+			approveLargeArtifact: (o) => agents.approveLargeArtifactTransfer(o),
+			materializeArtifactsForAgent: (o) => agents.materializeArtifactsForAgent(o),
+			createTakeOverHost: async (o) => {
+				const agentId =
+					o.agent && cfg.agents[o.agent]
+						? o.agent
+						: cfg.agents[mainAgentId(cfg)]
+							? mainAgentId(cfg)
+							: Object.keys(cfg.agents)[0];
+				if (!agentId) throw new Error("no local agent configured to host takeover board");
+				const slug = (o.boardName || o.sourceTitle || "board")
+					.toLowerCase()
+					.replace(/[^a-z0-9]+/g, "-")
+					.replace(/^-|-$/g, "")
+					.slice(0, 28) || "board";
+				const session = `takeover-${slug}-${crypto.randomBytes(3).toString("hex")}`;
+				const board = boards.ensure("local", agentId, session, o.boardName);
+				const stagedByOldId = new Map<string, BoardArtifactRef>();
+				for (const [oldId, file] of o.artifactFiles) {
+					try {
+						const tmp = path.join(os.tmpdir(), `pine-takeover-${crypto.randomBytes(6).toString("hex")}.bin`);
+						fs.copyFileSync(file.path, tmp);
+						const rec = artifacts.stageFromTempFile(tmp, {
+							name: file.name,
+							mediaType: file.mediaType,
+							bytes: file.bytes,
+							sha256: file.sha256,
+							scope: { kind: "conversation", agent: agentId, session },
+						});
+						stagedByOldId.set(oldId, {
+							id: rec.id,
+							name: rec.name,
+							mediaType: rec.mediaType,
+							bytes: rec.bytes,
+							sha256: rec.sha256,
+						});
+					} catch {
+						// Missing/corrupt cached file; counted below as missing.
+					}
+				}
+				const sorted = [...o.items].sort((a, b) => a.id - b.id);
+				const idMap = new Map<number, number>();
+				const copiedArtIds = new Set<string>();
+				const missingArtIds = new Set<string>();
+				const mapArtifacts = (raw: readonly BoardArtifactRef[] | undefined): BoardArtifactRef[] | undefined => {
+					const list = normalizeBoardArtifacts(raw);
+					if (!list?.length) return undefined;
+					const mapped: BoardArtifactRef[] = [];
+					for (const art of list) {
+						const staged = stagedByOldId.get(art.id);
+						if (staged) {
+							copiedArtIds.add(art.id);
+							mapped.push(staged);
+						} else if (!art.expired) {
+							missingArtIds.add(art.id);
+							mapped.push({ ...art, expired: true });
+						} else {
+							mapped.push(art);
+						}
+					}
+					return mapped;
+				};
+				let copiedTasks = 0;
+				let copiedNotes = 0;
+				for (const item of sorted) {
+					if (item.kind !== "task") continue;
+					const after = item.after
+						.map((dep) => idMap.get(dep))
+						.filter((n): n is number => n !== undefined);
+					const created = boards.post(board, {
+						kind: "task",
+						text: item.text,
+						...(item.data ? { data: item.data } : {}),
+						by: item.by,
+						trust: item.trust,
+						...(item.tainted ? { tainted: item.tainted } : {}),
+						...(after.length ? { after } : {}),
+						artifacts: mapArtifacts(item.artifacts),
+						long: true,
+					});
+					idMap.set(item.id, created.id);
+					if (item.state === "blocked" && item.result) {
+						boards.settle(created.id, "blocked", item.result, {
+							untrusted: item.trust === "untrusted",
+							...(item.tainted ? { tainted: item.tainted } : {}),
+						});
+					}
+					copiedTasks++;
+				}
+				for (const item of sorted) {
+					if (item.kind !== "note") continue;
+					const about = item.about !== undefined ? idMap.get(item.about) : undefined;
+					boards.post(board, {
+						kind: "note",
+						text: item.text,
+						...(item.data ? { data: item.data } : {}),
+						by: item.by,
+						trust: item.trust,
+						...(item.tainted ? { tainted: item.tainted } : {}),
+						...(about !== undefined ? { about } : {}),
+						artifacts: mapArtifacts(item.artifacts),
+						long: true,
+					});
+					copiedNotes++;
+				}
+				let inviteLink = "";
+				try {
+					const host = peers.ensureMeetHostForShares();
+					const invite = shares.createInvite(agentId, session, { ...host, role: "collaborator", create: true });
+					inviteLink = invite.link;
+				} catch {
+					// Keep local takeover usable even if WebRTC/peers are currently disabled.
+				}
+				agents.recordNotice({
+					agent: agentId,
+					session,
+					label: "board: taken over as host",
+					body: `${o.boardName ? `Board "${o.boardName}"` : "Room board"} forked from ${o.sourceTitle} (${o.sourceHostName})`,
+					meta: [
+						o.offline ? "offline cache" : "clean handoff",
+						`${copiedTasks} task${copiedTasks === 1 ? "" : "s"}`,
+						`${copiedNotes} note${copiedNotes === 1 ? "" : "s"}`,
+						...(missingArtIds.size ? [`${missingArtIds.size} missing file${missingArtIds.size === 1 ? "" : "s"}`] : []),
+					],
+				});
+				return {
+					agent: agentId,
+					session,
+					boardId: board.id,
+					boardName: board.name,
+					inviteLink,
+					copiedTasks,
+					copiedNotes,
+					copiedArtifacts: copiedArtIds.size,
+					missingArtifacts: missingArtIds.size,
+					offline: o.offline,
+				};
+			},
 		},
 	});
 	startup.defer(() => remoteShares.stop());
@@ -424,6 +597,9 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		if (prunedShares.expiredInvites || prunedShares.orphanGrants) {
 			log.info(`pruned ${prunedShares.expiredInvites} expired share link(s) and ${prunedShares.orphanGrants} orphaned share grant(s)`);
 		}
+		const artifactWindow = Math.max(1, cfg.cleanup.receivedDays) * 86_400_000;
+		const prunedArtifacts = artifacts.prune({ maxAgeMs: artifactWindow }) + remoteShares.artifacts.prune({ maxAgeMs: artifactWindow });
+		if (prunedArtifacts) log.info(`pruned ${prunedArtifacts} expired conversation/room artifact(s)`);
 		const compacted = compact(db);
 		if (compacted) log.info("the database was compacted");
 		const said = [
@@ -460,7 +636,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		};
 		access = new DaemonAccess({ dataDir: cfg.dataDir, bus, push, log: log.child("access"), daemon: daemonLine });
 		agents.accessService = () => access!.service();
-		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, access, shares, remoteShares, log: log.child("http"), token, notices, tidy: runTidy });
+		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, artifacts, push, access, shares, remoteShares, log: log.child("http"), token, notices, tidy: runTidy });
 		await http.start();
 		const activePort = http.port || cfg.http.port;
 		peers.setControlTarget({ base: `http://${loopbackHost}:${activePort}`, token, home: cfg.home, version: pineVersion() });
@@ -485,7 +661,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const running = startup.move();
 	let stopped: Promise<void> | undefined;
 	return {
-		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, push, access, shares, remoteShares, notices, http, token, warnings, complete,
+		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, artifacts, push, access, shares, remoteShares, notices, http, token, warnings, complete,
 		stop: () => (stopped ??= running.disposeAsync()),
 	};
 }

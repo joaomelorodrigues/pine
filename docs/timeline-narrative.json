@@ -1,6 +1,6 @@
 {
 	"v": 1,
-	"lastSha": "3ff664c",
+	"lastSha": "1c7d3f35",
 	"ages": [
 		{
 			"id": "I",
@@ -68,11 +68,41 @@
 			"label": "A2A & ARD",
 			"pr": 780,
 			"author": "Antoine Bernier"
+		},
+		{
+			"date": "2026-12-29",
+			"label": "HTML Canvas",
+			"pr": 841,
+			"author": "Paul Henschel"
+		},
+		{
+			"date": "2026-12-30",
+			"label": "File Artifacts",
+			"pr": 870,
+			"author": "Antoine Bernier"
+		},
+		{
+			"date": "2026-12-30",
+			"label": "Built-in Views",
+			"pr": 882,
+			"author": "Paul Henschel"
+		},
+		{
+			"date": "2026-12-30",
+			"label": "Split Code Pane",
+			"pr": 910,
+			"author": "Paul Henschel"
+		},
+		{
+			"date": "2026-12-31",
+			"label": "Shared Boards",
+			"pr": 919,
+			"author": "Antoine Bernier"
 		}
 	],
 	"focus": {
-		"Paul Henschel": "Local OS, Security, CUA, Swarms, Live Share",
-		"Antoine Bernier": "WebRTC Pairing, Mobile/Web, Share, Voice, A2A/ARD",
+		"Paul Henschel": "Local OS, Security, CUA, Swarms, Live Share, Canvas, Views",
+		"Antoine Bernier": "WebRTC Pairing, Mobile/Web, Share, Voice, A2A/ARD, Artifacts",
 		"Community": "Tests, local ACP, targeted fixes"
 	},
 	"aliases": {

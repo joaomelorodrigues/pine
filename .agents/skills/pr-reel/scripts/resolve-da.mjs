@@ -60,6 +60,18 @@ export function resolveDaBundle(
 	}
 	const reelLooksDir = da.lookDir || (da.lookFile ? path.dirname(da.lookFile) : null);
 	const reelLooksEnv = reelLooksDir ? buildReelLooksEnv(reelLooksDir, existingReelLooks) : existingReelLooks;
+	let storyboardCss = null;
+	let storyboardMark = null;
+	try {
+		const resolvedBrandDir = resolveBrandDir(brandDir);
+		const cssCandidate = path.join(resolvedBrandDir, "storyboard", "storyboard.css");
+		if (fs.existsSync(cssCandidate)) storyboardCss = cssCandidate;
+		const polarityKey = da.polarity === "light" ? "light" : "dark";
+		const markCandidate = path.join(resolvedBrandDir, "logos", `pine-mark-${polarityKey}.svg`);
+		if (fs.existsSync(markCandidate)) storyboardMark = markCandidate;
+	} catch {
+		// Brand assets are optional when resolving a standalone local direction directory.
+	}
 	return {
 		slug: da.slug,
 		name: da.name,
@@ -71,6 +83,8 @@ export function resolveDaBundle(
 		looks: da.looks || (da.look ? [da.look] : []),
 		defaultLook: da.defaultLook || da.look || null,
 		stylesheet: da.cssPath,
+		storyboardCss,
+		storyboardMark,
 		cardRenderer: da.rendererPath,
 		look: da.look,
 		lookDir: da.lookDir || null,
@@ -470,6 +484,9 @@ export function formatDaEnv(bundle) {
 	if (bundle.reelLooksDir) {
 		lines.push(`export REEL_LOOKS=${shellQuote(bundle.reelLooksEnv)}`);
 	}
+	if (bundle.polarity) lines.push(`export PINE_DA_POLARITY=${shellQuote(bundle.polarity)}`);
+	if (bundle.storyboardCss) lines.push(`export PINE_DA_STORYBOARD_CSS=${shellQuote(bundle.storyboardCss)}`);
+	if (bundle.storyboardMark) lines.push(`export PINE_DA_STORYBOARD_MARK=${shellQuote(bundle.storyboardMark)}`);
 	if (bundle.look) lines.push(`export PINE_DA_LOOK=${shellQuote(bundle.look)}`);
 	if (bundle.lookDir) lines.push(`export PINE_DA_LOOK_DIR=${shellQuote(bundle.lookDir)}`);
 	if (bundle.lookJsonPath) lines.push(`export PINE_DA_LOOK_JSON=${shellQuote(bundle.lookJsonPath)}`);

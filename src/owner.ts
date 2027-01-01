@@ -367,7 +367,7 @@ export class OwnerApi {
 		// its types taken away. The daemon runs none of it: the app runs it in a sandboxed frame.
 		if (at === "views") {
 			const entries = listViews(cfg.home);
-			const views = entries.map((v) => ("problem" in v ? { id: v.id, problem: v.problem } : { id: v.id }));
+			const views = entries.map((v) => ("native" in v ? { id: v.id, native: true } : "problem" in v ? { id: v.id, problem: v.problem } : { id: v.id }));
 			return { view: viewInForce(cfg.ui.view, entries) ?? null, chosen: cfg.ui.view ?? null, views };
 		}
 		if (parts[0] === "views" && parts.length === 2) return viewCode(cfg.home, parts[1]);
@@ -379,11 +379,16 @@ export class OwnerApi {
 				const session = q.get("session") || "main";
 				const untrusted = session.endsWith("~u");
 				let folder = untrusted ? undefined : this.manager.folderOf(agent.id, session);
+				let ref: string | undefined;
 				if (!folder && !untrusted) {
 					const candidate = q.get("folder");
-					if (candidate) folder = this.manager.previewFolder(agent.id, session, candidate);
+					if (candidate) {
+						folder = this.manager.previewFolder(agent.id, session, candidate);
+						const wantedRef = q.get("ref")?.trim();
+						if (folder && wantedRef) ref = wantedRef;
+					}
 				}
-				return await conversationSkills(cfg, agent, session, folder);
+				return await conversationSkills(cfg, agent, session, folder, ref);
 			}
 			return (await allSkillsWithExtensions(cfg)).map((s) => ({ ...s, instructions: skillBody(s.dir) }));
 		}
@@ -935,11 +940,19 @@ export class OwnerApi {
 			if (!Number.isInteger(taskId) || taskId <= 0) throw new Refusal(400, "task required: positive task id");
 			const action = String(body.action ?? "");
 			if (action !== "edit" && action !== "revert" && action !== "restore") throw new Refusal(400, 'action must be "edit", "revert", or "restore"');
+			const file = body.file !== undefined ? String(body.file) : undefined;
+			const scopeRaw = body.scope !== undefined ? String(body.scope) : undefined;
+			if (scopeRaw !== undefined && scopeRaw !== "workspace" && scopeRaw !== "shared") throw new Refusal(400, 'scope must be "workspace" or "shared"');
 			if (action === "edit") {
 				if (typeof body.text !== "string") throw new Refusal(400, "text required when action is edit");
-				if (body.text.length > MAX_TEXT) throw new Refusal(400, `that is too long for MEMORY.md (${body.text.length} characters, at most ${MAX_TEXT})`);
+				if (body.text.length > MAX_TEXT) throw new Refusal(400, `that is too long for ${file ?? "MEMORY.md"} (${body.text.length} characters, at most ${MAX_TEXT})`);
 			}
-			return manager.mutateMemoryUpdate(parts[1], taskId, { action, text: typeof body.text === "string" ? body.text : undefined });
+			return manager.mutateMemoryUpdate(parts[1], taskId, {
+				action,
+				text: typeof body.text === "string" ? body.text : undefined,
+				...(file ? { file } : {}),
+				...(scopeRaw ? { scope: scopeRaw } : {}),
+			});
 		}
 
 		if (parts[0] === "agents" && parts[2] === "view" && (parts[3] === "write" || parts[3] === "files")) {

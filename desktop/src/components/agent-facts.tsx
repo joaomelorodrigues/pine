@@ -1,6 +1,7 @@
-import { CpuIcon, ShieldIcon, SparkleIcon } from "lucide-react";
+import { ShieldIcon, SparkleIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { ModelIcon } from "@/components/model-icon";
 import { Badge } from "@/components/ui/badge";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { MODES } from "../text.ts";
@@ -39,7 +40,7 @@ export function AgentFacts({ agent, mainId, pick }: { agent: AgentFactsOf; /** T
 	);
 	return (
 		<>
-			{fact("The model this agent runs on", pick?.model, <><CpuIcon data-icon="inline-start" /><b className="truncate">{agent.model || "no model"}</b></>)}
+			{fact("The model this agent runs on", pick?.model, <><ModelIcon model={agent.model} data-icon="inline-start" /><b className="truncate">{agent.model || "no model"}</b></>)}
 			{fact("How long the model thinks before answering", pick?.reasoning, <><SparkleIcon data-icon="inline-start" />{"reasoning "}<b>{agent.thinking}</b></>)}
 			{fact(MODES.find((m) => m.value === agent.mode)?.about ?? "How often the agent asks you, and what it can reach", pick?.mode, <><ShieldIcon data-icon="inline-start" /><b>{agent.mode}</b>{wide ? " your account, no sandbox" : " in a sandbox"}</>)}
 			{agent.main ? fact("Creates and changes other agents and pine's settings when you ask", undefined, "administers pine") : null}

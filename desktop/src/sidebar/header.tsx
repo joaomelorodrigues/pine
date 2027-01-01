@@ -14,11 +14,11 @@ import { AgentPicker } from "@/components/agent-picker";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { LensBar } from "@/components/lens-bar";
 import { contextMenu } from "@/components/page-menu";
-import { SubscriptionPill } from "@/components/subscription-pill";
+import { SubscriptionButton } from "@/components/subscription-pill";
 import { ViewMenu } from "@/components/view-menu";
 import type { AgentInfo } from "../api.ts";
 import type { SidebarLayout } from "../bridge.ts";
-import { FILTER_LABEL, FILTERS, type GroupBy, groupByOptions, SORT_BY, SORT_LABEL } from "../lenses.ts";
+import { FILTER_LABEL, FILTERS, type GroupBy, groupByOptions, SESSION_DETAIL_LABEL, SESSION_DETAILS, SORT_BY, SORT_LABEL } from "../lenses.ts";
 import { store } from "../model.ts";
 import { type AgentEdit, agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
 import { LENS_VIEW } from "./index.tsx";
@@ -149,7 +149,7 @@ function LensToolbar() {
 	return (
 		<SidebarMenu>
 			<SidebarMenuItem data-slot="lens-toolbar" className={cn("flex items-center gap-0.5", waiting && "pointer-events-none opacity-50")} inert={waiting || undefined}>
-				<div ref={box} className="@container/scope relative flex min-w-0 flex-1 items-center">
+				<div ref={box} className="@container/scope relative flex min-w-0 flex-1 items-center gap-0.5">
 					{edited && edit?.what === "color" ? <AgentAvatarPicker agent={edited} open onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => void s.colorAgent(edited.id, c)} onInitials={(i) => void s.initialsAgent(edited.id, i)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-12 size-6" />} /> : null}
 					{edited && renaming ? (
 						<div className="flex h-8 min-w-0 flex-1 items-center gap-1.5">
@@ -182,14 +182,14 @@ function LensToolbar() {
 						</ButtonGroup>
 					)}
 					{(sole?.subscriptions || sole?.schedules) && !renaming ? (
-						<SubscriptionPill
+						<SubscriptionButton
 							agent={sole.id}
 							count={sole.subscriptions ?? 0}
 							schedules={sole.schedules ?? 0}
 							paused={Boolean(sole.subscriptionsPaused)}
 							disabled={s.pausingSubscriptions.has(sole.id)}
 							onToggle={() => void s.setSubscriptionsPaused(sole.id, !sole.subscriptionsPaused)}
-							className={cn("mr-0.5 ml-1", sole.subscriptionsPaused ? "@max-[180px]/scope:hidden" : "@max-[148px]/scope:hidden")}
+							className="@max-[148px]/scope:hidden"
 						/>
 					) : null}
 				</div>
@@ -231,6 +231,16 @@ function LensToolbar() {
 									onAddRule: (pattern) => s.addHideRule(pattern),
 									onRemoveRule: (pattern) => s.removeHideRule(pattern),
 									preview: (raw) => s.previewHidePattern(raw),
+								}
+							: undefined
+					}
+					sessions={
+						lens === "all"
+							? {
+									options: SESSION_DETAILS.map((d) => ({ value: d, label: SESSION_DETAIL_LABEL[d] })),
+									active: s.sessionDetails,
+									onToggle: (d) => s.toggleSessionDetail(d),
+									onReorder: (order) => s.setSessionDetails(order),
 								}
 							: undefined
 					}

@@ -6,6 +6,7 @@
 import {
 	AlertTriangleIcon,
 	CodeIcon,
+	FolderInputIcon,
 	LayersIcon,
 	Maximize2Icon,
 	Minimize2Icon,
@@ -29,6 +30,8 @@ import {
 	type SharedDesignSnapshot,
 	type SurfaceCursor,
 } from "../../src/canvas.ts";
+import { instrumentHtml } from "../../src/design.ts";
+import { shareRoleCanChat, type ShareRole } from "../../src/live-links.ts";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CursorOverlay } from "@/components/cursor-overlay";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -53,7 +56,10 @@ export interface CanvasTransport {
 	me: { id: string; name: string; color: string; kind: "host" | "guest" | "agent"; role: "owner" | "chat" | "viewer" };
 	list: () => Promise<{ state: CanvasSessionState; cursors: SurfaceCursor[] }>;
 	getDoc: (id: string) => Promise<{ doc: CanvasDoc; cursors: SurfaceCursor[] }>;
+	getAsset?: (id: string, file: string) => Promise<{ path: string; mime: string; hash: string; data: string }>;
 	write?: (opts: { id?: string; title?: string; html?: string; open?: boolean }) => Promise<{ doc: CanvasDoc }>;
+	sync?: (id: string) => Promise<{ doc: CanvasDoc; changed: boolean }>;
+	importFolder?: (sourceDir: string) => Promise<{ doc: CanvasDoc }>;
 	patchState?: (id: string, ops: CanvasStateOp[]) => Promise<{ id: string; rev: number; state: Record<string, unknown> }>;
 	deleteCanvas?: (id: string) => Promise<{ state: CanvasSessionState }>;
 	setOpen?: (patch: { open?: boolean; activeId?: string }) => Promise<{ state: CanvasSessionState }>;
@@ -103,6 +109,7 @@ export function CanvasSurface({
 	fullscreen?: boolean;
 	onToggleFullscreen?: () => void;
 }) {
+	const followHost = transport.mode !== "owner";
 	const [sessionState, setSessionState] = useState<CanvasSessionState>(externalState ?? EMPTY_CANVAS_STATE);
 	const [selectedId, setSelectedId] = useState<string | undefined>(externalState?.activeId);
 	const [doc, setDoc] = useState<CanvasDoc | null>(null);
@@ -121,6 +128,8 @@ export function CanvasSurface({
 	const portReadyRef = useRef(false);
 	const docRef = useRef<CanvasDoc | null>(null);
 	const renderedKeyRef = useRef<string>("");
+	const renderSeqRef = useRef(0);
+	const assetCacheRef = useRef<Map<string, { mime: string; hash: string; data: string }>>(new Map());
 	const transportRef = useRef(transport);
 	transportRef.current = transport;
 	docRef.current = doc;
@@ -129,8 +138,12 @@ export function CanvasSurface({
 	useEffect(() => {
 		if (!externalState) return;
 		setSessionState(externalState);
-		if (externalState.activeId) setSelectedId((prev) => prev ?? externalState.activeId);
-	}, [externalState]);
+		if (followHost) {
+			setSelectedId(externalState.activeId ?? externalState.items[0]?.id);
+		} else if (externalState.activeId) {
+			setSelectedId((prev) => prev ?? externalState.activeId);
+		}
+	}, [externalState, followHost]);
 
 	useEffect(() => {
 		if (!externalCursors) return;
@@ -143,6 +156,7 @@ export function CanvasSurface({
 			setSessionState(res.state);
 			if (res.cursors?.length) setCursors(res.cursors);
 			setSelectedId((prev) => {
+				if (followHost) return res.state.activeId ?? res.state.items[0]?.id;
 				if (prev && res.state.items.some((i) => i.id === prev)) return prev;
 				return res.state.activeId ?? res.state.items[0]?.id;
 			});
@@ -152,13 +166,15 @@ export function CanvasSurface({
 		} finally {
 			setLoading(false);
 		}
-	}, []);
+	}, [followHost]);
 
 	useEffect(() => {
 		void loadList();
 	}, [loadList]);
 
-	const activeId = selectedId && sessionState.items.some((i) => i.id === selectedId) ? selectedId : sessionState.activeId ?? sessionState.items[0]?.id;
+	const activeId = followHost
+		? (sessionState.activeId ?? sessionState.items[0]?.id)
+		: (selectedId && sessionState.items.some((i) => i.id === selectedId) ? selectedId : sessionState.activeId ?? sessionState.items[0]?.id);
 
 	const loadDoc = useCallback(async (id: string) => {
 		try {
@@ -191,7 +207,11 @@ export function CanvasSurface({
 		const ev = externalDocEvent.event;
 		if (ev.kind === "list" || ev.kind === "delete") {
 			setSessionState(ev.state);
-			if (ev.kind === "delete" && docRef.current?.id === ev.id) {
+			if (followHost) {
+				const hostActive = ev.state.activeId ?? ev.state.items[0]?.id;
+				setSelectedId(hostActive);
+				if (!hostActive || (ev.kind === "delete" && docRef.current?.id === ev.id)) setDoc(null);
+			} else if (ev.kind === "delete" && docRef.current?.id === ev.id) {
 				setDoc(null);
 				setSelectedId(ev.state.activeId ?? ev.state.items[0]?.id);
 			} else if (ev.kind === "list" && ev.state.activeId && ev.state.open) {
@@ -201,7 +221,14 @@ export function CanvasSurface({
 		}
 		if (ev.kind === "doc") {
 			if (ev.sessionState) setSessionState(ev.sessionState);
-			if (ev.open !== false || docRef.current?.id === ev.doc.id || !docRef.current) {
+			const nextActive = ev.sessionState?.activeId ?? ev.doc.id;
+			if (followHost) {
+				setSelectedId(nextActive);
+				if (nextActive === ev.doc.id) {
+					setDoc(ev.doc);
+					setCodeDraft(ev.doc.html);
+				}
+			} else if (ev.open !== false || docRef.current?.id === ev.doc.id || !docRef.current) {
 				setSelectedId(ev.doc.id);
 				setDoc(ev.doc);
 				setCodeDraft(ev.doc.html);
@@ -245,24 +272,60 @@ export function CanvasSurface({
 		portRef.current.postMessage({ type: "canvas-presence-update", id: activeId, entries: activeCursors });
 	}, [activeId, activeCursors]);
 
-	// Send HTML + state into the sandboxed iframe whenever doc id/version changes or port becomes ready.
+	// Send HTML + referenced disk assets + state into the sandboxed iframe whenever doc id/version changes or port becomes ready.
 	const pushRenderToFrame = useCallback(
 		(targetDoc: CanvasDoc, force = false) => {
 			if (!portRef.current || !portReadyRef.current) return;
 			const key = `${targetDoc.id}@v${targetDoc.version}:${reloadKey}`;
 			if (!force && renderedKeyRef.current === key) return;
 			renderedKeyRef.current = key;
-			portRef.current.postMessage({
-				type: "canvas-render",
-				id: targetDoc.id,
-				version: targetDoc.version,
-				html: targetDoc.html,
-				state: targetDoc.state,
-				rev: targetDoc.rev,
-				me: transportRef.current.me,
-				presence: activeCursors,
-				readOnly: transportRef.current.readOnly,
-			});
+			const seq = ++renderSeqRef.current;
+
+			const run = async () => {
+				const assetEntries = targetDoc.assets ?? [];
+				const toPreload = assetEntries.filter((a) => a.referenced || a.size <= 2 * 1024 * 1024);
+				const assets: Record<string, { mime: string; data: string }> = {};
+				const placeholderMap: Record<string, string> = {};
+				const fetchAsset = transportRef.current.getAsset;
+
+				if (toPreload.length && fetchAsset) {
+					await Promise.all(
+						toPreload.map(async (entry) => {
+							const cacheKey = `${targetDoc.id}:${entry.path}`;
+							const cached = assetCacheRef.current.get(cacheKey);
+							if (cached && cached.hash === entry.hash) {
+								assets[entry.path] = { mime: cached.mime, data: cached.data };
+								placeholderMap[entry.path] = `pine-asset://${entry.path}`;
+								return;
+							}
+							try {
+								const loaded = await fetchAsset(targetDoc.id, entry.path);
+								assetCacheRef.current.set(cacheKey, { mime: loaded.mime, hash: loaded.hash, data: loaded.data });
+								assets[entry.path] = { mime: loaded.mime, data: loaded.data };
+								placeholderMap[entry.path] = `pine-asset://${entry.path}`;
+							} catch {}
+						}),
+					);
+				}
+
+				if (seq !== renderSeqRef.current || !portRef.current || !portReadyRef.current) return;
+				const html = Object.keys(placeholderMap).length
+					? instrumentHtml(targetDoc.html, { baseFile: "index.html", assetMap: placeholderMap, stripScripts: false }).html
+					: targetDoc.html;
+				portRef.current.postMessage({
+					type: "canvas-render",
+					id: targetDoc.id,
+					version: targetDoc.version,
+					html,
+					assets,
+					state: targetDoc.state,
+					rev: targetDoc.rev,
+					me: transportRef.current.me,
+					presence: activeCursors,
+					readOnly: transportRef.current.readOnly,
+				});
+			};
+			void run();
 		},
 		[activeCursors, reloadKey],
 	);
@@ -327,6 +390,27 @@ export function CanvasSurface({
 					.catch((e) => channel.port1.postMessage({ type: "canvas-send-result", reqId: m.reqId, ok: false, error: errText(e) }));
 				return;
 			}
+			if (m.type === "canvas-load-asset" && typeof m.id === "string" && typeof m.reqId === "string" && typeof m.path === "string") {
+				const fetchAsset = transportRef.current.getAsset;
+				if (!fetchAsset) {
+					channel.port1.postMessage({ type: "canvas-asset-result", reqId: m.reqId, ok: false, error: "Canvas assets unavailable." });
+					return;
+				}
+				const cacheKey = `${m.id}:${m.path}`;
+				const entry = docRef.current?.assets?.find((a) => a.path === m.path);
+				const cached = assetCacheRef.current.get(cacheKey);
+				if (cached && (!entry || cached.hash === entry.hash)) {
+					channel.port1.postMessage({ type: "canvas-asset-result", reqId: m.reqId, ok: true, path: m.path, mime: cached.mime, data: cached.data });
+					return;
+				}
+				void fetchAsset(m.id, m.path)
+					.then((loaded) => {
+						assetCacheRef.current.set(cacheKey, { mime: loaded.mime, hash: loaded.hash, data: loaded.data });
+						channel.port1.postMessage({ type: "canvas-asset-result", reqId: m.reqId, ok: true, path: loaded.path, mime: loaded.mime, data: loaded.data });
+					})
+					.catch((e) => channel.port1.postMessage({ type: "canvas-asset-result", reqId: m.reqId, ok: false, error: errText(e) }));
+				return;
+			}
 			if (m.type === "canvas-download" && typeof m.filename === "string" && typeof m.dataBase64 === "string") {
 				const approxBytes = Math.floor((m.dataBase64.length * 3) / 4);
 				setPendingDownload({ filename: m.filename, dataBase64: m.dataBase64, bytes: approxBytes });
@@ -368,6 +452,32 @@ export function CanvasSurface({
 		}
 	};
 
+	const handleImportFolder = async () => {
+		if (!transport.importFolder) return;
+		try {
+			const dir = await store.chooseFolder("Import an HTML folder into Canvas");
+			if (!dir) return;
+			const res = await transport.importFolder(dir);
+			setDoc(res.doc);
+			setCodeDraft(res.doc.html);
+			setSelectedId(res.doc.id);
+			await loadList();
+		} catch (e) {
+			setError(errText(e));
+		}
+	};
+
+	const handleReload = async () => {
+		if (doc && transport.sync) {
+			try {
+				const res = await transport.sync(doc.id);
+				setDoc(res.doc);
+				setCodeDraft(res.doc.html);
+			} catch {}
+		}
+		setReloadKey((k) => k + 1);
+	};
+
 	const handleSaveCode = async () => {
 		if (!doc || !transport.write || savingCode) return;
 		setSavingCode(true);
@@ -402,6 +512,13 @@ export function CanvasSurface({
 		}
 		return [...seen.values()];
 	}, [activeCursors, transport.me.id]);
+
+	const selectItems = useMemo(
+		() => sessionState.items.map((item) => ({ value: item.id, label: item.title })),
+		[sessionState.items],
+	);
+	const activeItem = sessionState.items.find((i) => i.id === activeId);
+	const activeTitle = doc?.title ?? activeItem?.title ?? "Canvas";
 
 	useEffect(() => {
 		if (!fullscreen || !onToggleFullscreen) return;
@@ -445,8 +562,9 @@ export function CanvasSurface({
 					],
 				)}
 			>
-				{sessionState.items.length > 0 ? (
+				{sessionState.items.length > 0 && !followHost ? (
 					<Select
+						items={selectItems}
 						value={activeId ?? ""}
 						onValueChange={(v) => {
 							if (!v) return;
@@ -454,30 +572,47 @@ export function CanvasSurface({
 							void transport.setOpen?.({ open: true, activeId: v }).catch(() => {});
 						}}
 					>
-						<SelectTrigger size="sm" className="h-7 max-w-48 text-xs">
-							<SelectValue placeholder="Select canvas" />
+						<SelectTrigger size="sm" aria-label="Which canvas" title={activeTitle} className="min-w-0 max-w-48">
+							<SelectValue className="min-w-0" placeholder="Select canvas">
+								<span className="truncate">{activeItem?.title ?? doc?.title ?? "Select canvas"}</span>
+							</SelectValue>
 						</SelectTrigger>
-						<SelectContent>
+						<SelectContent
+							alignItemWithTrigger={false}
+							align="start"
+							className="w-auto min-w-(--anchor-width) max-w-[min(24rem,var(--available-width))]"
+						>
 							<SelectGroup>
 								{sessionState.items.map((item) => (
 									<SelectItem key={item.id} value={item.id}>
-										<span className="truncate">{item.title}</span>
-										<span className="ml-1.5 text-muted-foreground">v{item.version}</span>
+										<span className="min-w-0 flex-1 wrap-anywhere whitespace-normal">{item.title}</span>
+										<span className="shrink-0 self-start text-xs leading-5 text-muted-foreground tabular-nums">v{item.version}</span>
 									</SelectItem>
 								))}
 							</SelectGroup>
 						</SelectContent>
 					</Select>
 				) : (
-					<span className="px-1 text-xs font-medium text-muted-foreground">Canvas</span>
+					<span className="min-w-0 max-w-48 truncate px-1 text-xs font-medium text-foreground/90" title={activeTitle}>
+						{activeTitle}
+					</span>
 				)}
 
-				{!transport.readOnly && transport.write ? (
+				{!followHost && !transport.readOnly && transport.write ? (
 					<HoverTooltip>
 						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void handleCreateNew()} aria-label="New canvas" />}>
 							<PlusIcon />
 						</TooltipTrigger>
 						<TooltipContent>New interactive playground</TooltipContent>
+					</HoverTooltip>
+				) : null}
+
+				{!followHost && transport.importFolder ? (
+					<HoverTooltip>
+						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void handleImportFolder()} aria-label="Import HTML folder" />}>
+							<FolderInputIcon />
+						</TooltipTrigger>
+						<TooltipContent>Import HTML folder…</TooltipContent>
 					</HoverTooltip>
 				) : null}
 
@@ -566,7 +701,7 @@ export function CanvasSurface({
 							<TooltipContent>{showCode ? "Back to live canvas" : "View / edit HTML"}</TooltipContent>
 						</HoverTooltip>
 						<HoverTooltip>
-							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => setReloadKey((k) => k + 1)} aria-label="Reload canvas" />}>
+							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void handleReload()} aria-label="Reload canvas" />}>
 								<RefreshCwIcon />
 							</TooltipTrigger>
 							<TooltipContent>Reload canvas</TooltipContent>
@@ -611,15 +746,25 @@ export function CanvasSurface({
 						</EmptyMedia>
 						<EmptyTitle>Canvas playground</EmptyTitle>
 						<EmptyDescription>
-							Ask any agent in this conversation to build a live app, drawing board, game, todo list, or interactive tool — everyone in the session sees and operates it together.
+							{followHost
+								? "Waiting for the host or an agent to open a canvas in this shared room."
+								: "Ask any agent in this conversation to build a live app, drawing board, game, todo list, or interactive tool — everyone in the session sees and operates it together."}
 						</EmptyDescription>
 					</EmptyHeader>
-					{!transport.readOnly && transport.write ? (
+					{!followHost && !transport.readOnly && transport.write ? (
 						<EmptyContent>
-							<Button size="sm" onClick={() => void handleCreateNew()}>
-								<PlusIcon data-icon="inline-start" />
-								New playground
-							</Button>
+							<div className="flex flex-wrap items-center justify-center gap-2">
+								<Button size="sm" onClick={() => void handleCreateNew()}>
+									<PlusIcon data-icon="inline-start" />
+									New playground
+								</Button>
+								{transport.importFolder ? (
+									<Button size="sm" variant="outline" onClick={() => void handleImportFolder()}>
+										<FolderInputIcon data-icon="inline-start" />
+										Import folder…
+									</Button>
+								) : null}
+							</div>
 						</EmptyContent>
 					) : null}
 				</Empty>
@@ -709,7 +854,7 @@ export function CanvasSurface({
 }
 
 /** Owner or Pine LiveShare tab wrapper used directly by CodePanel.tsx. */
-export function CanvasPanel({ tab }: { tab: Tab }) {
+export function CanvasPanel({ tab, active = true }: { tab: Tab; active?: boolean }) {
 	useModel(tab);
 	useModel(store);
 
@@ -723,7 +868,7 @@ export function CanvasPanel({ tab }: { tab: Tab }) {
 
 	const transport = useMemo<CanvasTransport>(() => {
 		if (isLiveShare && shareId) {
-			const readOnly = snap?.role !== "chat";
+			const readOnly = !shareRoleCanChat(snap?.role);
 			const guestName = store.remoteShareDisplayName || "Guest";
 			const actorId = `guest:${snap?.shareId ?? shareId}`;
 			return {
@@ -738,6 +883,7 @@ export function CanvasPanel({ tab }: { tab: Tab }) {
 				},
 				list: () => api.remoteShareCanvasList(shareId),
 				getDoc: (id) => api.remoteShareCanvasDoc(shareId, id),
+				getAsset: (id, file) => api.remoteShareCanvasAsset(shareId, id, file),
 				write: readOnly ? undefined : (opts) => api.remoteShareCanvasWrite(shareId, opts),
 				patchState: readOnly ? undefined : (id, ops) => api.remoteShareCanvasPatch(shareId, id, ops),
 				reportErrors: readOnly ? undefined : (id, version, errors) => void api.remoteShareCanvasErrors(shareId, id, version, errors).catch(() => {}),
@@ -757,7 +903,10 @@ export function CanvasPanel({ tab }: { tab: Tab }) {
 			},
 			list: () => api.canvasList(tab.agent, tab.session),
 			getDoc: (id) => api.canvasDoc(tab.agent, tab.session, id),
+			getAsset: (id, file) => api.canvasAsset(tab.agent, tab.session, id, file),
 			write: (opts) => api.canvasWrite(tab.agent, tab.session, opts),
+			sync: (id) => api.canvasSync(tab.agent, tab.session, id),
+			importFolder: (sourceDir) => api.canvasImportFolder(tab.agent, tab.session, sourceDir),
 			patchState: (id, ops) => api.canvasPatch(tab.agent, tab.session, id, ops),
 			deleteCanvas: (id) => api.canvasDelete(tab.agent, tab.session, id),
 			setOpen: (patch) => api.canvasOpen(tab.agent, tab.session, patch),
@@ -775,7 +924,7 @@ export function CanvasPanel({ tab }: { tab: Tab }) {
 			externalDocEvent={docEvent}
 			externalCursors={cursors}
 			externalRun={runEvent}
-			fullscreen={store.designFullscreen && store.codeView === "canvas"}
+			fullscreen={active && store.designFullscreen && store.codeView === "canvas"}
 			onToggleFullscreen={() => store.setCanvasFullscreen(!store.designFullscreen)}
 		/>
 	);
@@ -796,7 +945,6 @@ export function SharedDesignView({
 	myActorId: string;
 }) {
 	const [snapshot, setSnapshot] = useState<SharedDesignSnapshot | null>(externalSnapshot ?? null);
-	const [activeFile, setActiveFile] = useState<string | undefined>(externalSnapshot?.activeFile);
 	const [loading, setLoading] = useState(externalSnapshot === undefined);
 	const iframeRef = useRef<HTMLIFrameElement | null>(null);
 	const portRef = useRef<MessagePort | null>(null);
@@ -815,7 +963,6 @@ export function SharedDesignView({
 		try {
 			const res = await fetchDesign();
 			setSnapshot(res.snapshot);
-			if (res.snapshot?.activeFile) setActiveFile(res.snapshot.activeFile);
 		} finally {
 			setLoading(false);
 		}
@@ -827,8 +974,9 @@ export function SharedDesignView({
 
 	const frame: SharedDesignFrame | undefined = useMemo(() => {
 		if (!snapshot?.frames.length) return undefined;
-		return snapshot.frames.find((f) => f.file === activeFile) ?? snapshot.frames.find((f) => f.file === snapshot.activeFile) ?? snapshot.frames[0];
-	}, [snapshot, activeFile]);
+		// Always follow the owner's focused Design frame rather than letting guests switch away.
+		return snapshot.frames.find((f) => f.file === snapshot.activeFile) ?? snapshot.frames[0];
+	}, [snapshot]);
 
 	useEffect(() => {
 		if (!frame || frame.kind !== "html" || !frame.html || !portRef.current || !portReadyRef.current) return;
@@ -900,26 +1048,9 @@ export function SharedDesignView({
 		<div className="flex min-h-0 flex-1 flex-col overflow-hidden text-sm">
 			<div className="flex h-10 shrink-0 items-center gap-2 border-b px-2.5">
 				<span className="truncate text-xs font-medium">{snapshot.name}</span>
-				{snapshot.frames.length > 1 ? (
-					<Select value={frame.file} onValueChange={(v) => v && setActiveFile(v)}>
-						<SelectTrigger size="sm" className="h-7 max-w-48 text-xs">
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectGroup>
-								{snapshot.frames.map((f) => (
-									<SelectItem key={f.file} value={f.file}>
-										{f.label || f.file}
-									</SelectItem>
-								))}
-							</SelectGroup>
-						</SelectContent>
-					</Select>
-				) : (
-					<Badge variant="secondary" className="h-5 text-[10px]">
-						{frame.label || frame.file}
-					</Badge>
-				)}
+				<Badge variant="secondary" className="h-5 text-[10px]">
+					{frame.label || frame.file}
+				</Badge>
 				<Badge variant="outline" className="h-5 text-[10px]">
 					Shared
 				</Badge>
@@ -994,10 +1125,10 @@ export function LiveShareDesignPanel({ tab }: { tab: Tab }) {
 /** Convenience factory for Web browser GuestConversation.tsx. */
 export function createWebGuestCanvasTransport(opts: {
 	shareId: string;
-	role: "viewer" | "chat";
+	role: ShareRole;
 	guestName: string;
 }): CanvasTransport {
-	const readOnly = opts.role !== "chat";
+	const readOnly = !shareRoleCanChat(opts.role);
 	const actorId = `guest:${opts.shareId}`;
 	return {
 		mode: "web-guest",
@@ -1007,12 +1138,16 @@ export function createWebGuestCanvasTransport(opts: {
 			name: opts.guestName || "Guest",
 			color: actorColorFor(actorId),
 			kind: "guest",
-			role: opts.role,
+			role: readOnly ? "viewer" : "chat",
 		},
 		list: () => bridge.guestShareCanvasList?.() ?? Promise.resolve({ state: EMPTY_CANVAS_STATE, cursors: [] }),
 		getDoc: (id) => {
 			if (!bridge.guestShareCanvasGet) return Promise.reject(new Error("Canvas unavailable"));
 			return bridge.guestShareCanvasGet(id);
+		},
+		getAsset: (id, file) => {
+			if (!bridge.guestShareCanvasAsset) return Promise.reject(new Error("Canvas assets unavailable"));
+			return bridge.guestShareCanvasAsset(id, file);
 		},
 		write: readOnly || !bridge.guestShareCanvasWrite ? undefined : (p) => bridge.guestShareCanvasWrite!({ ...p, name: opts.guestName }),
 		patchState: readOnly || !bridge.guestShareCanvasPatch ? undefined : (id, ops) => bridge.guestShareCanvasPatch!(id, ops, opts.guestName),

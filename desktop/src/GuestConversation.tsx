@@ -7,7 +7,6 @@ import {
 	BrainIcon,
 	CheckCheckIcon,
 	CheckIcon,
-	CpuIcon,
 	FilmIcon,
 	FolderIcon,
 	GitBranchIcon,
@@ -26,7 +25,9 @@ import {
 	XIcon,
 } from "lucide-react";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { shareRoleCanChat } from "../../src/live-links.ts";
 import { AgentAvatar } from "@/components/agent-avatar";
+import { ModelIcon } from "@/components/model-icon";
 import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport } from "@/components/chat-scroll";
 import { EventRow } from "@/components/event-row";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -691,7 +692,7 @@ function GuestDisabledComposer({ snapshot }: { snapshot: GuestShareSnapshot }) {
 							className="min-w-0 shrink text-muted-foreground disabled:opacity-65 @max-xs/footer:size-6 @max-xs/footer:px-0!"
 							aria-label={`Model: ${snapshot.model}`}
 						>
-							<CpuIcon data-icon="inline-start" />
+							<ModelIcon model={snapshot.model} data-icon="inline-start" />
 							<span className="min-w-0 truncate @max-xs/footer:hidden">{modelLabel}</span>
 						</Button>
 					) : null}
@@ -1191,7 +1192,7 @@ function GuestComposer({
 							className="min-w-0 shrink text-muted-foreground disabled:opacity-65 @max-xs/footer:size-6 @max-xs/footer:px-0!"
 							aria-label={`Model: ${snapshot.model}`}
 						>
-							<CpuIcon data-icon="inline-start" />
+							<ModelIcon model={snapshot.model} data-icon="inline-start" />
 							<span className="min-w-0 truncate @max-xs/footer:hidden">{modelLabel}</span>
 						</Button>
 					) : null}
@@ -1293,7 +1294,7 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 				setCanvasEvent({ seq: ++canvasSeqRef.current, event: ev });
 				if ((ev.kind === "list" || ev.kind === "delete") && ev.state) setCanvasState(ev.state);
 				else if (ev.kind === "doc" && ev.sessionState) setCanvasState(ev.sessionState);
-				if (ev.kind === "doc" && ev.open !== false) setSidePane("canvas");
+				if ((ev.kind === "doc" && ev.open !== false) || (ev.kind === "list" && ev.state.open && ev.state.activeId)) setSidePane("canvas");
 				return;
 			}
 			if (update.kind === "design") {
@@ -1346,6 +1347,7 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 					const nextSnap: GuestShareSnapshot = {
 						...prev.snapshot,
 						...(update.title !== undefined ? { title: update.title } : {}),
+						...(update.role !== undefined ? { role: update.role } : {}),
 						...(update.agent !== undefined ? { agent: { id: update.agent } } : {}),
 						...(update.session !== undefined ? { session: update.session } : {}),
 						...(update.agents !== undefined ? { agents: update.agents } : {}),
@@ -1371,11 +1373,13 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 	const snapshot = "snapshot" in state ? state.snapshot : undefined;
 	const latestTaskId = snapshot ? snapshot.turns.reduce((m, t) => (t.taskId > m ? t.taskId : m), 0) : 0;
 
+	const canChat = shareRoleCanChat(snapshot?.role);
+
 	useEffect(() => {
-		if (state.status !== "live" || snapshot?.role !== "chat" || latestTaskId <= lastSeenSentRef.current) return;
+		if (state.status !== "live" || !canChat || latestTaskId <= lastSeenSentRef.current) return;
 		lastSeenSentRef.current = latestTaskId;
 		bridge.guestShareSeen?.(latestTaskId, guestNameRef.current);
-	}, [state.status, snapshot?.role, latestTaskId]);
+	}, [state.status, canChat, latestTaskId]);
 
 	const lastMyTaskId = snapshot
 		? (() => {
@@ -1405,7 +1409,7 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 			snapshot
 				? createWebGuestCanvasTransport({
 						shareId: snapshot.shareId,
-						role: snapshot.role === "chat" ? "chat" : "viewer",
+						role: snapshot.role ?? "viewer",
 						guestName: guestNameRef.current,
 					})
 				: undefined,
@@ -1479,7 +1483,7 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 							</EmptyMedia>
 							<EmptyTitle>This link is no longer valid</EmptyTitle>
 							<EmptyDescription>
-								{state.message || "Share links are single-use and expire after 24 hours. Ask the owner for a new link."}
+								{state.message || "This share link is invalid, expired, or has been revoked. Ask the owner for a new link."}
 							</EmptyDescription>
 						</EmptyHeader>
 					</Empty>
@@ -1554,9 +1558,9 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 														myShareId={snapshot.shareId}
 														hostName={snapshot.hostName}
 														agentInfo={snapshot.agent}
-														canChat={snapshot.role === "chat"}
+														canChat={canChat}
 														seenReceipt={
-															snapshot.role === "chat" && turn.taskId === lastMyTaskId
+															canChat && turn.taskId === lastMyTaskId
 																? { seenBy: otherSeenList.filter((s) => s.taskId >= turn.taskId).map((s) => s.who) }
 																: undefined
 														}
@@ -1569,7 +1573,7 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 								</ChatScrollArea>
 							</LightboxGalleryProvider>
 						</ChatScrollProvider>
-						{snapshot.role === "chat" && typeof bridge.guestSharePost === "function" ? (
+						{canChat && typeof bridge.guestSharePost === "function" ? (
 							<GuestComposer
 								snapshot={snapshot}
 								online={state.status === "live"}

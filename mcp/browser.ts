@@ -103,6 +103,16 @@ interface BrowserOptions {
 	 * moved out of the temporary scratch directory so the agent can read them.
 	 */
 	downloadDir?: string | null;
+	/**
+	 * Set by pine, not by the owner: run in pre-prompt standby mode for a draft conversation,
+	 * accepting a single authenticated loopback handoff when the conversation's session starts.
+	 */
+	standby?: boolean;
+	/**
+	 * Set by pine, not by the owner: path to an existing standby browser's view door file to
+	 * attach to instead of launching a fresh browser (falls back to normal startup if unavailable).
+	 */
+	attachFile?: string | null;
 	browser?: string;
 	executablePath?: string;
 	caps?: string;
@@ -823,8 +833,12 @@ const OWNER_INSPECT = `async (page) => {
  * pine's home where no agent reads, and whoever does not say the word gets nothing. The browser
  * itself cannot come here either: its guard refuses the loopback.
  */
-export async function startViewDoor(view: BrowserView, file: string): Promise<{ port: number; token: string; close(): void }> {
-	const token = crypto.randomBytes(32).toString("hex");
+export async function startViewDoor(
+	view: BrowserView,
+	file: string,
+	extra?: { token?: string; mcpPort?: number },
+): Promise<{ port: number; token: string; close(): void }> {
+	const token = extra?.token && /^[0-9a-f]{64}$/.test(extra.token) ? extra.token : crypto.randomBytes(32).toString("hex");
 	const allowed = (said: string | undefined) => {
 		const [a, b] = [Buffer.from(said ?? ""), Buffer.from(`Bearer ${token}`)];
 		return a.length === b.length && crypto.timingSafeEqual(a, b);
@@ -877,7 +891,7 @@ export async function startViewDoor(view: BrowserView, file: string): Promise<{ 
 	try {
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		// Whole or not at all: the daemon may be reading at this moment.
-		fs.writeFileSync(tmp, JSON.stringify({ port, token, pid: process.pid }), { mode: 0o600 });
+		fs.writeFileSync(tmp, JSON.stringify({ port, token, pid: process.pid, ...(extra?.mcpPort ? { mcpPort: extra.mcpPort } : {}) }), { mode: 0o600 });
 		fs.renameSync(tmp, file);
 	} catch (e) {
 		server.close();
@@ -897,6 +911,182 @@ export async function startViewDoor(view: BrowserView, file: string): Promise<{ 
 			} catch {}
 		},
 	};
+}
+
+/**
+ * Single-use loopback handoff door for a pre-prompt draft browser. Accepts one client that
+ * authenticates with `token` on line 1 (JSON `{"auth":"<hex>"}`), then bridges newline-delimited
+ * MCP JSON-RPC traffic to the already-running browser relay. Rejects HTTP/unauthenticated traffic.
+ */
+export async function startMcpDoor(
+	token: string,
+	onLine: (line: string) => void,
+	onAttach: (send: (msg: unknown) => void) => void,
+	onDetach: () => void,
+): Promise<{ port: number; close(): void }> {
+	let adopted = false;
+	let attached: net.Socket | undefined;
+	const expected = Buffer.from(token);
+	const server = net.createServer((socket) => {
+		if (adopted) {
+			socket.destroy();
+			return;
+		}
+		socket.setEncoding("utf8");
+		let authed = false;
+		let buf = "";
+		const authTimer = setTimeout(() => {
+			if (!authed) socket.destroy();
+		}, 5000);
+		authTimer.unref?.();
+		const done = () => {
+			clearTimeout(authTimer);
+			if (attached === socket) {
+				attached = undefined;
+				onDetach();
+			}
+		};
+		socket.on("error", () => {});
+		socket.on("close", done);
+		socket.on("data", (chunk: string) => {
+			buf += chunk;
+			while (true) {
+				const nl = buf.indexOf("\n");
+				if (nl < 0) {
+					if (!authed && buf.length > 256) socket.destroy();
+					return;
+				}
+				const line = buf.slice(0, nl).replace(/\r$/, "");
+				buf = buf.slice(nl + 1);
+				if (!authed) {
+					if (adopted || line.length > 256) {
+						socket.destroy();
+						return;
+					}
+					let parsed: { auth?: unknown };
+					try {
+						parsed = JSON.parse(line);
+					} catch {
+						socket.destroy();
+						return;
+					}
+					const said = typeof parsed?.auth === "string" ? Buffer.from(parsed.auth) : undefined;
+					if (!said || said.length !== expected.length || !crypto.timingSafeEqual(said, expected)) {
+						socket.destroy();
+						return;
+					}
+					authed = true;
+					adopted = true;
+					attached = socket;
+					clearTimeout(authTimer);
+					// Single-use handoff: stop accepting any further connections once adopted.
+					server.close();
+					socket.write('{"ok":true}\n');
+					onAttach((msg) => {
+						if (!socket.destroyed && socket.writable) socket.write(`${JSON.stringify(msg)}\n`);
+					});
+					continue;
+				}
+				onLine(line);
+			}
+		});
+	});
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", () => {
+			server.off("error", reject);
+			resolve();
+		});
+	});
+	const port = (server.address() as net.AddressInfo).port;
+	return {
+		port,
+		close: () => {
+			if (attached) {
+				const s = attached;
+				attached = undefined;
+				s.destroy();
+			}
+			server.close();
+		},
+	};
+}
+
+/**
+ * Connect to a standby draft browser's `startMcpDoor` and bridge stdio <-> socket.
+ * Returns `false` without consuming `process.stdin` if the door is missing or unreachable
+ * so the caller can fall back cleanly to launching a fresh browser.
+ */
+async function tryAttach(attachFile: string): Promise<boolean> {
+	let mcpPort: number;
+	let token: string;
+	try {
+		const said = JSON.parse(fs.readFileSync(attachFile, "utf8"));
+		if (!Number.isInteger(said?.mcpPort) || said.mcpPort < 1 || said.mcpPort > 65535 || typeof said?.token !== "string" || !/^[0-9a-f]{64}$/.test(said.token)) {
+			return false;
+		}
+		mcpPort = said.mcpPort;
+		token = said.token;
+	} catch {
+		return false;
+	}
+	return new Promise<boolean>((resolve) => {
+		let settled = false;
+		let buf = Buffer.alloc(0);
+		const socket = net.createConnection({ host: "127.0.0.1", port: mcpPort });
+		const timer = setTimeout(() => fail(), 3000);
+		timer.unref?.();
+		const fail = () => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			socket.destroy();
+			resolve(false);
+		};
+		const onHandshakeData = (chunk: Buffer) => {
+			buf = Buffer.concat([buf, chunk]);
+			const nl = buf.indexOf(0x0a);
+			if (nl < 0) {
+				if (buf.length > 256) fail();
+				return;
+			}
+			const first = buf.subarray(0, nl).toString("utf8").trim();
+			const rest = buf.subarray(nl + 1);
+			let ack: { ok?: unknown };
+			try {
+				ack = JSON.parse(first);
+			} catch {
+				return fail();
+			}
+			if (ack?.ok !== true) return fail();
+			settled = true;
+			clearTimeout(timer);
+			socket.off("data", onHandshakeData);
+			socket.off("error", fail);
+			socket.off("close", fail);
+			const end = () => {
+				socket.destroy();
+				process.exit(0);
+			};
+			socket.on("error", end);
+			socket.on("close", end);
+			process.stdout.on("error", end);
+			process.on("SIGTERM", end);
+			process.on("SIGINT", end);
+			if (rest.length > 0) process.stdout.write(rest);
+			socket.pipe(process.stdout);
+			process.stdin.pipe(socket);
+			process.stdin.on("end", () => socket.end());
+			process.stdin.on("close", () => socket.end());
+			resolve(true);
+		};
+		socket.on("error", fail);
+		socket.on("close", fail);
+		socket.on("data", onHandshakeData);
+		socket.once("connect", () => {
+			socket.write(`${JSON.stringify({ auth: token })}\n`);
+		});
+	});
 }
 
 export interface BrowserServer {
@@ -1040,6 +1230,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	let closing = false;
 	let recentExits: number[] = [];
 	let child: ChildProcess | undefined;
+	let childInitialized = false;
 	let starting: { promise: Promise<ChildProcess>; token: { cancelled: boolean } } | undefined;
 
 	const failOwn = (forChild: ChildProcess, message = "the browser ended") => {
@@ -1064,7 +1255,10 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	};
 	const retireChild = (target = child): void => {
 		if (!target) return;
-		if (child === target) child = undefined;
+		if (child === target) {
+			child = undefined;
+			childInitialized = false;
+		}
 		retired.add(target);
 		failOwn(target);
 		try {
@@ -1116,8 +1310,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		c.once("close", () => {
 			failOwn(c);
 			if (retired.delete(c)) return;
-			if (child === c) { child = undefined; playing = undefined; }
-			if (closing || !hello) return io.ended();
+			if (child === c) { child = undefined; childInitialized = false; playing = undefined; }
+			if (closing || (!hello && !o.standby)) return io.ended();
 			const now = Date.now();
 			recentExits = recentExits.filter((t) => now - t < 10_000);
 			recentExits.push(now);
@@ -1149,12 +1343,15 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		}
 		const c = start();
 		child = c;
+		childInitialized = false;
 		try {
-			if (hello) {
-				const init = await ask("initialize", hello.params, 15_000);
+			const initParams = hello?.params ?? (o.standby ? { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "pine", version: "1.0.0" } } : undefined);
+			if (initParams) {
+				const init = await ask("initialize", initParams, 15_000);
 				if (init?.error) throw new Error(String(init.error.message ?? "initialize failed"));
 				if (closing || token?.cancelled || child !== c) throw new Error("the browser ended");
 				write({ jsonrpc: "2.0", method: "notifications/initialized" });
+				childInitialized = true;
 			}
 			return c;
 		} catch (e) {
@@ -1939,7 +2136,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			if (!msg || closing) return;
 			if (msg.method === "initialize") {
 				hello = msg;
-				if (!child && !starting) {
+				if ((!child && !starting) || childInitialized || o.standby) {
 					const reqVer = typeof msg.params?.protocolVersion === "string" ? msg.params.protocolVersion : undefined;
 					return io.send({
 						jsonrpc: "2.0",
@@ -1948,8 +2145,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					});
 				}
 			}
-			if (msg.method === "notifications/initialized" && !child && !starting) return;
-			if (msg.method === "ping" && !child && !starting) return io.send({ jsonrpc: "2.0", id: msg.id, result: {} });
+			if (msg.method === "notifications/initialized" && ((!child && !starting) || childInitialized || o.standby)) return;
+			if (msg.method === "ping" && ((!child && !starting) || childInitialized || o.standby)) return io.send({ jsonrpc: "2.0", id: msg.id, result: {} });
 			if (msg.method === "tools/list") {
 				if (!child || starting) {
 					const cached = readToolsCache(io.toolsCache);
@@ -2161,6 +2358,9 @@ async function startChromeDownloadHook(cdpDownloads: string): Promise<{ url: str
 
 if (import.meta.main) {
 	const o = options<BrowserOptions>();
+	if (typeof o.attachFile === "string" && o.attachFile && (await tryAttach(o.attachFile))) {
+		// Attached to an existing standby draft browser; stdio is bridged until either side closes.
+	} else {
 	const cli = path.join(path.dirname(createRequire(import.meta.url).resolve("@playwright/mcp")), "cli.js");
 	const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "pine-browser-"));
 	// Playwright's CDP mode sets downloadsPath = <output-dir>/traces and sends noDefaults: true
@@ -2204,7 +2404,12 @@ if (import.meta.main) {
 		...(o.viewport ? ["--viewport-size", o.viewport] : []),
 	];
 	let door: { close(): void } | undefined;
+	let mcpDoor: { port: number; close(): void } | undefined;
+	let adopted = false;
+	const standby = o.standby === true && Boolean(o.viewFile && o.window);
+	let sendOut: (msg: unknown) => void = standby ? () => {} : (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
 	const stop = () => {
+		mcpDoor?.close();
 		door?.close();
 		dlHook?.close();
 		server.child()?.kill();
@@ -2225,7 +2430,7 @@ if (import.meta.main) {
 	const initialHost = initialChrome ?? (hostFn ? await hostFn() : undefined);
 	const server = relay(o, {
 		launch: (headed, host) => spawn(process.execPath, args(headed, host), { cwd: scratch, stdio: ["pipe", "pipe", "inherit", "ipc"] }),
-		send: (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`),
+		send: (msg) => sendOut(msg),
 		scratch,
 		refused: proxy.refused,
 		ended: () => stop(),
@@ -2270,9 +2475,31 @@ if (import.meta.main) {
 				}
 			: undefined,
 	});
-	process.stdout.on("error", stop);
+	if (!standby) process.stdout.on("error", stop);
 	process.on("SIGTERM", stop);
 	process.on("SIGINT", stop);
-	if (o.viewFile && o.window) door = await startViewDoor(server.view, o.viewFile).catch(() => undefined);
-	onLines(process.stdin, (line) => server.line(line), () => server.close());
+	if (standby) {
+		const token = crypto.randomBytes(32).toString("hex");
+		mcpDoor = await startMcpDoor(
+			token,
+			(line) => server.line(line),
+			(send) => {
+				adopted = true;
+				sendOut = send;
+			},
+			() => server.close(),
+		);
+		door = await startViewDoor(server.view, o.viewFile!, { token, mcpPort: mcpDoor.port }).catch(() => undefined);
+		process.stdin.resume();
+		process.stdin.on("end", () => {
+			if (!adopted) server.close();
+		});
+		process.stdin.on("close", () => {
+			if (!adopted) server.close();
+		});
+	} else {
+		if (o.viewFile && o.window) door = await startViewDoor(server.view, o.viewFile).catch(() => undefined);
+		onLines(process.stdin, (line) => server.line(line), () => server.close());
+	}
+	}
 }

@@ -412,11 +412,17 @@ test("swarm: only the owner starts one, through the control API; it is paused, r
 	assert.equal(swarms.get("main", "job"), undefined);
 	assert.equal((await api("POST", "/agents/main/swarm", { session: "job", action: "clear" })).body.cleared, false);
 
-	// A swarm that is at work when pine stops waits for the owner's word after the restart; a conversation that is reset loses it.
+	// A swarm that is at work when pine stops auto-continues after the restart; a conversation that is reset loses it.
 	swarms.set("main", "keep", "the job @@REF:lead@@");
 	await until(() => h.pine.tasks.list({ agent: "main", session: "keep", limit: 10 }).some((t) => t.status === "running"), 5000, "the lead to start");
 	await h.restart();
-	assert.deepEqual([h.pine.agents.swarms.get("main", "keep")!.status, h.pine.agents.swarms.get("main", "keep")!.task], ["paused", undefined]);
+	const resumed = h.pine.agents.swarms.get("main", "keep")!;
+	assert.equal(resumed.status, "active");
+	assert.ok(resumed.task !== undefined, "resumed swarm has an active round task");
+	h.pine.agents.swarms.pause("main", "keep");
+	h.pine.agents.cancel(resumed.task);
+	releaseLead = true;
+	await h.pine.agents.wait(resumed.task);
 	await h.pine.agents.resetSession("main", "keep");
 	assert.equal(h.pine.agents.swarms.get("main", "keep"), undefined);
 });

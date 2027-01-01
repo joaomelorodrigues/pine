@@ -108,6 +108,8 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 		guestShareSeen: (taskId: number, name?: string) => void ask("guestShareSeen", taskId, name).catch(() => undefined),
 		guestShareCanvasList: () => ask<{ state: any; cursors: any[] }>("guestShareCanvasList"),
 		guestShareCanvasGet: (id: string) => ask<{ doc: any; cursors: any[] }>("guestShareCanvasGet", id),
+		guestShareCanvasAsset: (id: string, file: string) =>
+			ask<{ path: string; mime: string; hash: string; data: string }>("guestShareCanvasAsset", id, file),
 		guestShareCanvasPatch: (id: string, ops: unknown[], name?: string) =>
 			ask<{ id: string; rev: number; state: Record<string, unknown> }>("guestShareCanvasPatch", id, ops, name),
 		guestShareCanvasWrite: (payload: Record<string, unknown>) => ask<{ doc: any }>("guestShareCanvasWrite", payload),

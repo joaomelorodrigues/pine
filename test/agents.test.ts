@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { harness, mockMsg, notesOf, textOf, until } from "./support/harness.ts";
+import { steeredMessageMatches } from "../src/agents.ts";
 import { sandboxAvailable } from "../src/security.ts";
 
 const users = (req: any) => req.body.messages.filter((m: any) => m.role === "user").map((m: any) => textOf(m.content));
@@ -1162,7 +1163,7 @@ test("cancelling a run drops unread steered background events while keeping owne
 			tainted: 'an event from the source "alerts"',
 		});
 	}
-	h.pine.agents.submit({ agent: "main", session: "s", kind: "prompt", prompt: mockMsg([{ text: "OWNER-AFTER-CANCEL" }]), whenBusy: "steer", ...owner });
+	const steeredOwner = h.pine.agents.submit({ agent: "main", session: "s", kind: "prompt", prompt: mockMsg([{ text: "OWNER-AFTER-CANCEL" }]), shown: "shown body", via: "app", whenBusy: "steer", ...owner });
 
 	assert.equal(h.pine.agents.cancel(first.id), true);
 	release = true;
@@ -1171,8 +1172,24 @@ test("cancelling a run drops unread steered background events while keeping owne
 
 	const requeued = h.pine.tasks.list({ agent: "main", limit: 30 }).filter((t) => t.meta.requeued);
 	assert.equal(requeued.filter((t) => t.kind === "event").length, 0, "steered background events were dropped on cancel");
-	assert.equal(requeued.filter((t) => t.kind === "prompt").length, 1, "steered owner prompt was still requeued");
+	const requeuedPrompts = requeued.filter((t) => t.kind === "prompt");
+	assert.equal(requeuedPrompts.length, 1, "steered owner prompt was still requeued");
+	assert.equal(requeuedPrompts[0].meta.requeuedFrom, steeredOwner.id, "requeued turn records the superseded steered task id");
+	assert.equal(requeuedPrompts[0].meta.body, "shown body", "structured body metadata survives requeue");
+	assert.equal(requeuedPrompts[0].meta.via, "app", "app origin survives requeue");
+	assert.equal(h.pine.tasks.get(steeredOwner.id), undefined, "superseded unread steered placeholder is removed so history does not double the message");
 	await h.close();
+});
+
+test("steeredMessageMatches matches exact text and pi's appended [Image ...] normalization hints only when images are attached", () => {
+	const said = "<pine-note>\nYour owner wrote this while you work.\n</pine-note>\n\ncheck this";
+	assert.equal(steeredMessageMatches(said, said, false), true);
+	assert.equal(steeredMessageMatches(said, said, true), true);
+	const resized = `${said}\n\n[Image: original 2256x1976, displayed at 2000x1752. Multiply coordinates by 1.13 to map to original image.]\n[Image converted from image/tiff to image/png.]`;
+	assert.equal(steeredMessageMatches(said, resized, true), true);
+	assert.equal(steeredMessageMatches(said, resized, false), false, "hint suffix is ignored when the steered message had no images");
+	assert.equal(steeredMessageMatches(said, `${said}\n\nmore user text`, true), false, "arbitrary trailing text must not match");
+	assert.equal(steeredMessageMatches(said, `${said}\n\n[Image: resized]\nnot a hint`, true), false, "mixed hint and plain text must not match");
 });
 
 test("an error turn clears steered background events so pi does not loop draining stale alerts", async () => {

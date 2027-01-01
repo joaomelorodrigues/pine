@@ -123,6 +123,14 @@ export const METHODS = {
 		(args[1] === undefined || (typeof args[1] === "string" && args[1].length <= 60)),
 	guestShareCanvasList: (args: unknown[]) => args.length === 0,
 	guestShareCanvasGet: (args: unknown[]) => args.length === 1 && typeof args[0] === "string" && args[0].length > 0 && args[0].length <= 64,
+	guestShareCanvasAsset: (args: unknown[]) =>
+		args.length === 2 &&
+		typeof args[0] === "string" &&
+		args[0].length > 0 &&
+		args[0].length <= 64 &&
+		typeof args[1] === "string" &&
+		args[1].length > 0 &&
+		args[1].length <= 512,
 	guestShareCanvasPatch: (args: unknown[]) =>
 		args.length >= 2 &&
 		args.length <= 3 &&

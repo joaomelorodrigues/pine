@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { a2aCardIsExportable } from "../../../src/a2a-sanitize.ts";
+import { shareRoleCanChat } from "../../../src/live-links.ts";
 import { type A2AAgentCard, api, type RemoteShareSummary, type RoomAgentInfo } from "../api.ts";
 import type { GuestShareSnapshot } from "../bridge.ts";
 import { store, type Tab, useModel } from "../model.ts";
@@ -57,12 +58,13 @@ export function buildLiveShareParticipants(opts: BuildLiveShareParticipantsOptio
 		hostLabel: hostName,
 	};
 
+	const myRole = snapshot?.role ?? share.role;
 	const myProfile: ParticipantProfile = {
 		id: `guest:${share.grantId ?? "me"}`,
 		name: displayName,
 		avatar: { id: displayName, neutral: true },
 		online: !share.revoked,
-		roleLabel: canChat ? "You · Can chat" : "You · View only",
+		roleLabel: myRole === "collaborator" ? "You · Collaborator" : canChat ? "You · Can chat" : "You · View only",
 		actions: canChat
 			? [
 					{
@@ -276,7 +278,7 @@ function LiveShareParticipantsView({ tab }: { tab: Tab }) {
 	}
 
 	const online = share.online && !share.revoked;
-	const canChat = share.role === "chat" && !share.revoked;
+	const canChat = shareRoleCanChat(snapshot?.role ?? share.role) && !share.revoked;
 	const displayName = s.guestDisplayName || "Guest";
 	const workingAgents = snapshot?.workingAgents ?? [];
 

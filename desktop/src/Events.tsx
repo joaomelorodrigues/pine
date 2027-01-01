@@ -12,16 +12,17 @@ import { Printed } from "@/components/printed";
 import { useEffect, useState } from "react";
 import type { PineEvent } from "./api.ts";
 import { store, type Tab, useModel } from "./model.ts";
+import { matchesAllWords } from "./search.ts";
 import { short } from "./text.ts";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
-/** "agent/#" fits every topic under agent; "+" fits one level; a word without either is looked for anywhere. */
+/** "agent/#" fits every topic under agent; "+" fits one level; plain words match case-insensitively across topic, source, and payload. */
 function fits(pattern: string, e: PineEvent): boolean {
 	const p = pattern.trim();
 	if (!p) return true;
-	if (!/[#+/]/.test(p)) return e.topic.includes(p) || e.source.includes(p) || JSON.stringify(e.payload ?? "").includes(p);
+	if (!/[#+/]/.test(p)) return matchesAllWords(p, e.topic, e.source, JSON.stringify(e.payload ?? ""));
 	const want = p.split("/");
 	const have = e.topic.split("/");
 	for (let i = 0; i < want.length; i++) {

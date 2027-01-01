@@ -118,7 +118,7 @@ export const MixedAttachments: Story = { args: { files: true, images: true, quot
 /** Every composer chip kind together: question answer, design selection/pin/artboard, quote, conversation reference, image, and file. */
 export const AllChips: Story = { args: { draft: "Check", questions: true, designs: true, quotes: true, references: true, images: true, files: true } };
 
-/** Image chips in the composer: clicking the chip opens the lightbox slideshow (saving annotations replaces the attachment in place); the `@` action inserts its @mention. */
+/** Image chips in the composer: clicking a thumbnail opens the lightbox slideshow (saving annotations replaces the attachment in place); clicking the text inserts its @mention. */
 export const ImageAttachments: Story = { args: { draft: "Check the spacing on these two screens", images: true, files: true } };
 
 export const Replying: Story = { args: { draft: "And file the rest.", quotes: true, replying: true } };

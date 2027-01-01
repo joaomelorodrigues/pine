@@ -1,4 +1,4 @@
-import { AtSignIcon, MessageSquareIcon, XIcon } from "lucide-react";
+import { MessageSquareIcon, XIcon } from "lucide-react";
 import type { MouseEvent } from "react";
 import { ConversationPreview, PREVIEW_POPOVER_CLASS } from "@/components/conversation-preview";
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
@@ -24,10 +24,6 @@ export interface ConversationChipProps {
 	metadata?: PreviewMetadata;
 	/** Called when the hover card opens so the caller can lazily fetch the conversation preview. */
 	onPreview?: () => void;
-	/** Composer callout action: adds an `@` button in `AttachmentActions` that inserts a mention into the prompt. */
-	onCallout?: (event: MouseEvent<HTMLButtonElement>) => void;
-	/** Display token inserted by `onCallout` (for accessible labeling and tooltip). */
-	calloutToken?: string;
 	/** Click action: opens the referenced conversation in a tab. */
 	onOpen?: (event: MouseEvent<HTMLButtonElement>) => void;
 	/** Remove action (shown in composer, omitted in sent transcript messages). */
@@ -50,8 +46,6 @@ export function ConversationChip({
 	attention,
 	metadata,
 	onPreview,
-	onCallout,
-	calloutToken,
 	onOpen,
 	onRemove,
 	showPreview = true,
@@ -65,6 +59,7 @@ export function ConversationChip({
 
 	const trigger = (
 		<AttachmentTrigger
+			onMouseDown={(e) => e.preventDefault()}
 			onClick={onOpen}
 			data-action="open"
 			aria-label={onOpen ? `Open referenced conversation: ${label} (${meta})` : `Referenced conversation: ${label} (${meta})`}
@@ -105,31 +100,12 @@ export function ConversationChip({
 				<AttachmentTitle>{label}</AttachmentTitle>
 				<AttachmentDescription>{meta}</AttachmentDescription>
 			</AttachmentContent>
-			{onCallout || onRemove ? (
+			{onRemove ? (
 				<AttachmentActions>
-					{onCallout ? (
-						<HoverTooltip>
-							<TooltipTrigger
-								render={
-									<AttachmentAction
-										onMouseDown={(e) => e.preventDefault()}
-										onClick={onCallout}
-										data-action="callout"
-										aria-label={`Mention ${calloutToken || label} in the message`}
-									/>
-								}
-							>
-								<AtSignIcon />
-							</TooltipTrigger>
-							<TooltipContent>Insert {calloutToken || label} into the message</TooltipContent>
-						</HoverTooltip>
-					) : null}
-					{onRemove ? (
-						<HoverTooltip>
-							<TooltipTrigger render={<AttachmentAction onClick={onRemove} data-action="remove" aria-label={`Remove reference ${label}`} />}><XIcon /></TooltipTrigger>
-							<TooltipContent>Remove reference</TooltipContent>
-						</HoverTooltip>
-					) : null}
+					<HoverTooltip>
+						<TooltipTrigger render={<AttachmentAction onClick={onRemove} data-action="remove" aria-label={`Remove reference ${label}`} />}><XIcon /></TooltipTrigger>
+						<TooltipContent>Remove reference</TooltipContent>
+					</HoverTooltip>
 				</AttachmentActions>
 			) : null}
 		</Attachment>

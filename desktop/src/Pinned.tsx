@@ -82,10 +82,10 @@ export function PinnedList({ agent, pins, titleOf, onOpen, onUnpin }: { agent: s
 	);
 }
 
-export function Pinned({ agent }: { agent: string }) {
+export function Pinned({ agent, active }: { agent: string; active: boolean }) {
 	useModel(store);
-	// Read again each time the tab opens: a chat may be gone since, or a message pinned on another device.
-	const read = useLoad(() => store.loadPins(agent), [agent]);
+	// Read again each time the tab comes to the front (it stays mounted behind): a chat may be gone since, or a message pinned on another device.
+	const read = useLoad(async () => (active ? store.loadPins(agent) : undefined), [agent, active]);
 	const pins = store.pinsOf(agent);
 	if (!pins.length && read.loading) return null;
 	return (

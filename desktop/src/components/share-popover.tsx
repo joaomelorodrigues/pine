@@ -1,35 +1,43 @@
 // Single-room live-reference sharing controls, split into two distinct jobs with zero duplication:
-// - `ComposerShareButton` (next to `+` in the composer): create a link to this chat ("View only" or "Can chat").
+// - `ComposerShareButton` (next to `+` in the composer): create a link to this chat ("View only", "Can chat", or "Collaborator").
 // - `ConversationShareControl` (header chip): view and manage who is participating in this chat.
-import { CheckIcon, ClockIcon, CopyIcon, EyeIcon, Link2Icon, Link2OffIcon, MessageSquareIcon, RadioIcon, Trash2Icon, XIcon } from "lucide-react";
+import { CheckIcon, ClipboardListIcon, ClockIcon, CopyIcon, EyeIcon, Link2Icon, Link2OffIcon, MessageSquareIcon, RadioIcon, Trash2Icon, XIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "cn";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { ParticipantAvatar, ParticipantHovercard, type ParticipantProfile } from "@/components/participant-hovercard";
 import { Avatar, AvatarBadge, AvatarFallback } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { InputGroupButton } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { shareRoleCanChat } from "../../../src/live-links.ts";
 import type { ConversationShareSummary, ShareRole } from "../api.ts";
 import { store, type Tab, useModel } from "../model.ts";
 import { anchorOf, canShareText, shareIcon, shareUrl } from "../share.ts";
 import { ago, plural, until } from "../text.ts";
 
 function roleLabel(role: ShareRole): string {
-	return role === "chat" ? "Can chat" : "View only";
+	return role === "collaborator" ? "Collaborator" : role === "chat" ? "Can chat" : "View only";
+}
+
+function shortRoleLabel(role: ShareRole): string {
+	return role === "collaborator" ? "Collaborator" : role === "chat" ? "Chat" : "Viewer";
 }
 
 function inviteLabel(role: ShareRole): string {
-	return role === "chat" ? "Chat link" : "View-only link";
+	return role === "collaborator" ? "Collaborator link" : role === "chat" ? "Chat link" : "View-only link";
 }
 
-/** Composer Share popover body: create a single-use P2P link to this chat ("View only" or "Can chat"). */
+/** Composer Share popover body: create a reusable P2P link to this chat ("View only", "Can chat", or "Collaborator"). */
 function ShareCreateBody({
 	agent,
 	session,
@@ -42,11 +50,16 @@ function ShareCreateBody({
 	share?: ConversationShareSummary;
 }) {
 	const [chatMode, setChatMode] = useState<ShareRole>(() =>
-		share?.grants.some((g) => g.role === "viewer") && !share?.grants.some((g) => g.role === "chat") ? "viewer" : "chat",
+		share?.grants.some((g) => g.role === "collaborator")
+			? "collaborator"
+			: share?.grants.some((g) => g.role === "viewer") && !share?.grants.some((g) => shareRoleCanChat(g.role))
+				? "viewer"
+				: "chat",
 	);
 	const [creating, setCreating] = useState(false);
 	const canNativeShare = canShareText();
 	const ShareGlyph = shareIcon();
+	const exposedBoards = share?.exposedBoards ?? [];
 
 	const createLink = async () => {
 		if (creating) return;
@@ -84,7 +97,20 @@ function ShareCreateBody({
 			desc: "Chat here and bring agents into the room (sandboxed)",
 			icon: MessageSquareIcon,
 		},
+		{
+			mode: "collaborator",
+			title: "Collaborator",
+			desc: "Chat, shared boards & artifacts",
+			icon: ClipboardListIcon,
+		},
 	];
+
+	const ctaLabel =
+		chatMode === "collaborator"
+			? "Copy collaborator link"
+			: chatMode === "chat"
+				? "Copy chat link"
+				: "Copy view link";
 
 	return (
 		<div className="flex flex-col text-sm">
@@ -122,6 +148,12 @@ function ShareCreateBody({
 				})}
 			</div>
 
+			{chatMode === "collaborator" && exposedBoards.length > 0 ? (
+				<div className="px-3.5 pb-2 text-[11px] text-muted-foreground">
+					Exposed boards: {exposedBoards.join(", ")}
+				</div>
+			) : null}
+
 			<div className="flex items-center gap-1.5 px-3.5 pb-3">
 				<Button
 					size="sm"
@@ -131,7 +163,7 @@ function ShareCreateBody({
 					onClick={() => void createLink()}
 				>
 					{creating ? <Spinner data-icon="inline-start" /> : <Link2Icon data-icon="inline-start" />}
-					Copy chat link
+					{ctaLabel}
 				</Button>
 				{canNativeShare ? (
 					<HoverTooltip>
@@ -207,6 +239,41 @@ export function ParticipantsBody({
 			setBusyId(undefined);
 		}
 	};
+
+	const updateGrantRole = async (id: string, role: ShareRole) => {
+		setBusyId(`role:${id}`);
+		try {
+			await store.updateShareGrantRole(id, role);
+		} finally {
+			setBusyId(undefined);
+		}
+	};
+
+	const toggleExposedBoard = async (boardName: string, checked: boolean) => {
+		const current = share?.exposedBoards ?? [];
+		const next = checked
+			? [...new Set([...current, boardName])]
+			: current.filter((b) => b !== boardName);
+		setBusyId(`board:${boardName}`);
+		try {
+			await store.setRoomExposedBoards(agent, session, next);
+		} finally {
+			setBusyId(undefined);
+		}
+	};
+
+	const exposedBoards = share?.exposedBoards ?? [];
+	const availableBoardNames = [
+		...new Set([
+			...(share?.availableAgentBoards ?? []).map((b) => b.name).filter(Boolean),
+			...exposedBoards,
+		]),
+	];
+	const roleOptions: Array<{ value: ShareRole; label: string }> = [
+		{ value: "viewer", label: "Viewer" },
+		{ value: "chat", label: "Chat" },
+		{ value: "collaborator", label: "Collaborator" },
+	];
 
 	const revokeInvite = async (id: string) => {
 		setBusyId(id);
@@ -369,12 +436,13 @@ export function ParticipantsBody({
 
 					{/* Connected human guests */}
 					{grants.map((g) => {
+						const roleText = g.ownerPeer ? "Owner peer" : roleLabel(g.role);
 						const guestProfile: ParticipantProfile = {
 							id: `guest:${g.id}`,
 							name: g.device,
 							avatar: { id: g.device, neutral: true },
 							online: g.online,
-							roleLabel: `${roleLabel(g.role)} · ${g.online ? "Live now" : `Last seen ${ago(g.lastSeenAt)}`}`,
+							roleLabel: `${roleText} · ${g.online ? "Live now" : `Last seen ${ago(g.lastSeenAt)}`}`,
 							actions: [
 								{
 									label: "Revoke",
@@ -385,7 +453,7 @@ export function ParticipantsBody({
 							],
 						};
 						return (
-							<div key={g.id} className="flex items-center gap-2.5">
+							<div key={g.id} className="flex items-center gap-2">
 								<ParticipantHovercard profile={guestProfile} side="left" align="start">
 									<Avatar size="default" className="rounded-lg after:rounded-lg">
 										<AvatarFallback className="rounded-lg bg-secondary text-xs font-semibold text-secondary-foreground">
@@ -400,18 +468,55 @@ export function ParticipantsBody({
 								<div className="min-w-0 flex-1">
 									<div className="truncate text-xs leading-4 font-medium text-foreground">{g.device}</div>
 									<div className="truncate text-[11px] leading-4 text-muted-foreground">
-										{roleLabel(g.role)} · {g.online ? "Live now" : `Last seen ${ago(g.lastSeenAt)}`}
+										{g.online ? "Live now" : `Last seen ${ago(g.lastSeenAt)}`}
 									</div>
 								</div>
-								<Button
-									variant="ghost"
-									size="xs"
-									disabled={busyId === g.id}
-									className="w-16 shrink-0 justify-start text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
-									onClick={() => void revokeGrant(g.id)}
-								>
-									{busyId === g.id ? <Spinner /> : "Revoke"}
-								</Button>
+								{g.ownerPeer ? (
+									<Badge variant="secondary" className="shrink-0">
+										Owner peer
+									</Badge>
+								) : (
+									<Select
+										items={roleOptions}
+										value={g.role}
+										disabled={busyId === `role:${g.id}` || busyId === g.id}
+										onValueChange={(v) => {
+											if (v === "viewer" || v === "chat" || v === "collaborator") {
+												void updateGrantRole(g.id, v);
+											}
+										}}
+									>
+										<SelectTrigger size="sm" aria-label={`Role for ${g.device}`} className="h-7 shrink-0 text-xs">
+											<SelectValue>{shortRoleLabel(g.role)}</SelectValue>
+										</SelectTrigger>
+										<SelectContent align="end" alignItemWithTrigger={false}>
+											<SelectGroup>
+												{roleOptions.map((o) => (
+													<SelectItem key={o.value} value={o.value}>
+														{o.label}
+													</SelectItem>
+												))}
+											</SelectGroup>
+										</SelectContent>
+									</Select>
+								)}
+								<HoverTooltip>
+									<TooltipTrigger
+										render={
+											<Button
+												variant="ghost"
+												size="icon-xs"
+												disabled={busyId === g.id || busyId === `role:${g.id}`}
+												aria-label={`Revoke ${g.device}`}
+												className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+												onClick={() => void revokeGrant(g.id)}
+											/>
+										}
+									>
+										{busyId === g.id ? <Spinner /> : <XIcon />}
+									</TooltipTrigger>
+									<TooltipContent>Revoke</TooltipContent>
+								</HoverTooltip>
 							</div>
 						);
 					})}
@@ -424,12 +529,45 @@ export function ParticipantsBody({
 				</div>
 			</div>
 
+			{availableBoardNames.length > 0 ? (
+				<>
+					<Separator />
+					<div className="flex flex-col gap-1.5 px-3.5 py-2.5" data-slot="exposed-boards">
+						<div className="text-xs font-medium text-muted-foreground">
+							Exposed boards
+						</div>
+						<div className="flex flex-col gap-1.5 pt-0.5">
+							{availableBoardNames.map((boardName) => {
+								const checked = exposedBoards.includes(boardName);
+								const busy = busyId === `board:${boardName}`;
+								return (
+									<label
+										key={boardName}
+										className="flex cursor-pointer items-center gap-2 rounded-md py-0.5 text-xs text-foreground"
+									>
+										<Checkbox
+											checked={checked}
+											disabled={busy}
+											onCheckedChange={(v) => void toggleExposedBoard(boardName, Boolean(v))}
+										/>
+										<span className="min-w-0 flex-1 truncate">{boardName}</span>
+										<Badge variant="outline" className="shrink-0 text-[10px]">
+											agent
+										</Badge>
+									</label>
+								);
+							})}
+						</div>
+					</div>
+				</>
+			) : null}
+
 			{invites.length > 0 ? (
 				<>
 					<Separator />
 					<div className="flex flex-col gap-1 px-3.5 py-2.5">
 						<div className="text-xs font-medium text-muted-foreground">
-							{plural(invites.length, "unused invite link")}
+							{plural(invites.length, "active share link")}
 						</div>
 						<div className="flex max-h-36 flex-col gap-2 overflow-y-auto pt-1">
 							{invites.map((inv) => {
@@ -444,7 +582,7 @@ export function ParticipantsBody({
 												{inviteLabel(inv.role)}
 											</div>
 											<div className="truncate text-[11px] leading-4 text-muted-foreground">
-												Not opened yet · expires {until(inv.expiresAt)}
+												{inv.uses ? `${plural(inv.uses, "join")} · expires ${until(inv.expiresAt)}` : `Expires ${until(inv.expiresAt)}`}
 											</div>
 										</div>
 										{cachedLink ? (
@@ -471,7 +609,7 @@ export function ParticipantsBody({
 														variant="ghost"
 														size="icon-xs"
 														disabled={busyId === inv.id}
-														aria-label="Cancel unused invite link"
+														aria-label="Revoke share link"
 														className="text-muted-foreground hover:text-destructive"
 														onClick={() => void revokeInvite(inv.id)}
 													/>
@@ -479,7 +617,7 @@ export function ParticipantsBody({
 											>
 												{busyId === inv.id ? <Spinner /> : <XIcon />}
 											</TooltipTrigger>
-											<TooltipContent>Cancel</TooltipContent>
+											<TooltipContent>Revoke</TooltipContent>
 										</HoverTooltip>
 									</div>
 								);
@@ -598,7 +736,7 @@ export function ConversationShareControl({ agent, session }: { agent: string; se
 			: "Link pending";
 	const totalCount = grants.length + guestAgents.length || share?.invites.length || 0;
 	const hostAgentInfo = s.agent(agent) ?? { id: agent };
-	const panelActive = s.shown("code") && s.codeView === "participants";
+	const panelActive = s.isCodeTabVisible("participants");
 
 	return (
 		<Button

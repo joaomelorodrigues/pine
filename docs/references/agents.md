@@ -38,7 +38,7 @@ The main conversation's welcome text is UI-only and never sent to the model ([de
 
 ## Instruction files
 
-An agent edits its four top-level workspace files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) itself as you guide it. `agents/<id>/AGENTS.md` holds owner-only rules the agent cannot modify. `MEMORY.md` is sent whole, so pine reminds the agent to trim it past 6,000 characters; when updated during an owner turn, the UI surfaces an inline diff card where you can edit or undo/restore the change directly (and you can also edit the full file in the Agent panel or Settings). To edit another agent's files, ask the main agent (`update_agent` with `instructions`, `soul`, or `tooling`). Untrusted `~u` runs cannot write any of these files ([security.md](security.md)).
+An agent edits its four top-level workspace files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) itself as you guide it. `agents/<id>/AGENTS.md` holds owner-only rules the agent cannot modify. `MEMORY.md` is sent whole, so pine reminds the agent to trim it past 6,000 characters. When an agent updates any workspace instruction file during an owner turn (or when `main` updates shared `AGENTS.md`, `TOOLS.md`, or `USER.md`), the UI shows an inline diff card below the reply. You can edit, undo, or restore the change right there, or jump to the full file in the Agent panel or Settings. To edit another agent's files, ask the main agent (`update_agent` with `instructions`, `soul`, or `tooling`). Untrusted `~u` runs cannot write any of these files ([security.md](security.md)).
 
 ### Shared files for all agents
 
@@ -249,7 +249,7 @@ Workspaces are mutually isolated; pine copies files across boundaries on demand:
 | Tool | Direction and destination |
 |---|---|
 | `delegate` / `start_conversation` / `ask_conversation` (`files`) | Caller -> receiver: copies land in receiver's `inbox/from-<caller>-<stamp>/`. Omit `files` when calling another conversation of the same agent. |
-| `give_files` (`files`) | Receiver -> caller (only during a delegated or cross-agent `start_conversation` / `ask_conversation` task): copies land in caller's `inbox/from-<agent>-<stamp>/` and are listed in the answer (or the follow-up message if `wait: false`). |
+| `give_files` (`files`) | In a direct owner conversation, registers local files **or folders** zero-copy on disk as deliverable cards under the turn and in **Files → Shared data** (no size cap, no duplicate copy). During a delegated or cross-agent `start_conversation` / `ask_conversation` task, copies land in caller's `inbox/from-<agent>-<stamp>/`. In shared rooms / A2A tasks, stages immutable file artifacts for remote participants. |
 
 Limits: max **20 files** per call, **20 MB** per file, **60 MB** total; files only (no directories). Filenames matching instruction files (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `SYSTEM.md`, `SKILL.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`, `USER.md`) are renamed `copy-of-<name>`. Copies are independent of originals. Untrusted runs and sub-agents cannot send or return files.
 
@@ -320,7 +320,7 @@ Owner conversations (not sub-agents or untrusted runs) can inspect, start, or me
 | `limits.goalJudgeTimeout` | `90s` — timeout for each judge call. |
 | `defaults.judge` | Judge model (`provider/id`); falls back to conversation model, then agent model. Set a separate model on 1-slot llama.cpp servers to avoid evicting the conversation. |
 
-**Stop conditions:** `MET` or `BLOCKED` stops the goal; a turn calling `question` stops as `blocked` without calling the judge; missing/unparseable verdict, owner message (including Telegram reply-expecting messages), round failure, cancel, daemon restart, or rename during judging pauses it; session reset or removal clears it. Mode and approvals still apply ([security.md](security.md)).
+**Stop conditions:** `MET` or `BLOCKED` stops the goal; a turn calling `question` stops as `blocked` without calling the judge; missing/unparseable verdict, owner message (including Telegram reply-expecting messages), round failure, manual cancel, or rename during judging pauses it; active goals resume automatically after a daemon restart (unless `plan` mode or a protected folder needing `bypass` reset); session reset or removal clears it. Mode and approvals still apply ([security.md](security.md)).
 
 **Side questions (`/btw <question>`):** Ask a quick question about the current conversation without steering the active turn, pausing a goal or swarm, queuing behind running work, calling tools, or writing to history. Reads a bounded snapshot of the conversation plus live status (active goal/swarm, in-flight tools, running sub-tasks, background programs, and step list) in a single toolless model call. Owner-only; API: `POST /agents/<id>/btw` ([api.md](api.md)).
 

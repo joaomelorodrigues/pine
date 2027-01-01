@@ -4,7 +4,8 @@
 import { type ComponentProps, type MouseEvent, type ReactNode, type RefObject, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "cn";
-import { ChevronDownIcon, CpuIcon, RotateCcwIcon, TriangleAlertIcon } from "lucide-react";
+import { ChevronDownIcon, RotateCcwIcon, TriangleAlertIcon } from "lucide-react";
+import { ModelIcon } from "@/components/model-icon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -160,7 +161,7 @@ export function ModelEffortPicker({
 						/>
 					}
 				>
-					<CpuIcon data-icon="inline-start" />
+					<ModelIcon model={model} data-icon="inline-start" />
 					<span className="min-w-0 truncate font-medium text-foreground @max-[240px]/footer:hidden">{shortModel}</span>
 					<span className="shrink-0 text-muted-foreground @max-md/footer:hidden">{thinking}</span>
 				</TooltipTrigger>
@@ -189,7 +190,7 @@ export function ModelEffortPicker({
 						/>
 					}
 				>
-					{modelProblem ? <TriangleAlertIcon data-icon="inline-start" className="text-warn!" /> : <CpuIcon data-icon="inline-start" />}
+					{modelProblem ? <TriangleAlertIcon data-icon="inline-start" className="text-warn!" /> : <ModelIcon model={model} data-icon="inline-start" />}
 					<span className="min-w-0 truncate font-medium text-foreground @max-[240px]/footer:hidden">{shortModel}</span>
 					<span className="shrink-0 text-muted-foreground @max-md/footer:hidden">{thinking}</span>
 					<ChevronDownIcon data-icon="inline-end" className="@max-[240px]/footer:hidden" />
@@ -341,6 +342,7 @@ function ModelEffortBody({
 														data-status={item.status}
 														onSelect={() => (unavailable ? onManageProvider?.(item.provider) : pickModel(item.value))}
 													>
+														<ModelIcon model={item.value} className={unavailable ? "opacity-60" : undefined} />
 														<span className={cn("min-w-0 flex-1", unavailable && "text-muted-foreground")}>{item.label}</span>
 														{item.status === "hidden" ? (
 															<Badge variant="secondary" className="shrink-0">hidden</Badge>

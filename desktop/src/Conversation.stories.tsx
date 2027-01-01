@@ -23,6 +23,7 @@ function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at 
 	const openQTask = store.openQuestions(tab)?.task;
 	const { answers: qAnswers, absorbedInto } = resolveQuestionAnswers(tab.items, tab, openQTask);
 	const silentEvents = resolveSilentEventGroups(tab.items, tab.running);
+	const lastAnswerId = tab.items.findLast((it) => it.t === "answer" && !it.live)?.id;
 	return (
 		<div className="flex h-160 w-full max-w-160 flex-col">
 			<MessageScrollerProvider defaultScrollPosition="start">
@@ -36,7 +37,7 @@ function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at 
 								const silentGroup = item.t === "event" ? silentEvents.groups.get(item.id) : undefined;
 								return (
 									<MessageScrollerItem key={item.id} messageId={String(item.id)}>
-										<Row item={item} v={item.v} tab={tab} openQuestions={item.t === "questions" && item.task === openQTask} answer={match?.answer} answerV={match?.answer.v} absorbed={match?.absorbed} silentGroup={silentGroup} silentGroupSig={silentGroup?.sig} />
+										<Row item={item} v={item.v} tab={tab} lastAnswer={item.t === "answer" && !item.live && item.id === lastAnswerId} openQuestions={item.t === "questions" && item.task === openQTask} answer={match?.answer} answerV={match?.answer.v} absorbed={match?.absorbed} silentGroup={silentGroup} silentGroupSig={silentGroup?.sig} />
 									</MessageScrollerItem>
 								);
 							})}
@@ -68,7 +69,7 @@ const conversation: Made[] = [
 		],
 	},
 	{ t: "steps", task: 1, items: [{ text: "Read the notes", status: "done" }, { text: "Sum them up", status: "in_progress" }, { text: "Say what is missing", status: "pending" }] },
-	{ t: "answer", task: 1, agent: "main", live: false, at: now, text: "The notes say **first line**.\n\n```ts\nconst a = 1;\n```\n\n[the docs](https://example.com/docs)" },
+	{ t: "answer", task: 1, agent: "main", live: false, at: now, stats: { input: 2400, cached: 18_600, output: 1420, turns: 2, tools: ["read", "bash"], ms: 4200, timing: { readTokens: 2400, readMs: 920, writeTokens: 1420, writeMs: 6200 } }, text: "The notes say **first line**.\n\n```ts\nconst a = 1;\n```\n\n[the docs](https://example.com/docs)" },
 ];
 
 const approval: Approval = { id: "a1", agent: "main", task: 1, tool: "bash", summary: "echo hello", why: "You listed bash under approve: it asks in every mode.", expires: 0, remember: "bash" };
@@ -440,8 +441,8 @@ function StatusLineAtWidths() {
 	workingTab.running.add(1);
 	workingTab.startedAt = Date.now() - (21 * 60 + 53) * 1000;
 	workingTab.toolCalls = 36;
-	workingTab.children.set(2, { agent: "dev", kind: "subagent", label: "reel 1", running: true, calls: new Set() });
-	workingTab.children.set(3, { agent: "dev", kind: "subagent", label: "reel 2", running: true, calls: new Set() });
+	workingTab.children.set(2, { agent: "dev", kind: "subagent", label: "reel 1", running: true, speed: { read: 2400, write: 105 }, calls: new Set() });
+	workingTab.children.set(3, { agent: "dev", kind: "subagent", label: "reel 2", running: true, speed: { read: 2100, write: 98 }, calls: new Set() });
 	workingTab.speed = { read: 4200 };
 
 	const queuedTab = new Tab("chat", "dev", "story-status-queued");

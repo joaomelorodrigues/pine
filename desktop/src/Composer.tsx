@@ -1,55 +1,53 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ArrowUpRightIcon, AtSignIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, ListEndIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ArrowUpRightIcon, ClockIcon, EyeIcon, ListEndIcon, MessageCircleQuestionIcon, MessageSquareIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Combobox, ComboboxContent, ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxList, ComboboxSeparator, useComboboxAnchor } from "@/components/ui/combobox";
+import { Combobox, useComboboxAnchor } from "@/components/ui/combobox";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
-import { Pulse } from "@/components/pulse";
 import { Spinner } from "@/components/ui/spinner";
-import { AgentAvatar } from "@/components/agent-avatar";
+import { ComposerSuggestionContent, type ComposerListKeyEvent, type ComposerSuggestion, focusTextareaAt } from "@/components/composer-combobox";
 import { ComposerFooterBar, DraftLoopStrip } from "@/components/composer-footer-bar";
+import { DictationMicButton, useDictation } from "@/components/dictation-control";
 import { ComposerShareButton } from "@/components/share-popover";
 import { ConversationChip } from "@/components/conversation-chip";
 import { DesignChip, sentDesignChipProps } from "@/components/design-chip";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
-import { INLINE_BAR_COUNT, InlineSoundBars, ZERO_INLINE_BARS } from "@/components/inline-meter";
 import { LightboxDialog, type LightboxSlideEntry } from "@/components/image-lightbox";
-import { opening, QuoteChip, QuoteReply } from "@/components/quote-chip";
+import { QuoteChip, QuoteReply } from "@/components/quote-chip";
 import { ReadAloudComposerButton } from "@/components/read-aloud-control";
+import { RoomPresenceBar, useTypingRelay } from "@/components/room-presence-bar";
 import { ScrollContent } from "@/components/scroll-content";
 import { StashChip } from "@/components/stash-chip";
-import { DictationStrip, getDictationBars, pushDictationBars, resetDictationMeter, subscribeDictationBars } from "@/components/voice-strip";
+import { DictationStrip } from "@/components/voice-strip";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ComposerCardSlot } from "@/components/question-card";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "@/lib/utils";
 import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { COMMANDS, findSlash, runSlash } from "./commands.ts";
+import { findAtMention, replaceAtMention } from "./composer-mentions.ts";
 import { copyPngBlob } from "./image-copy.ts";
-import { type Attachment, attachmentMention, chipMention, pinToDesignChip, PREVIEWS, selectionToDesignChip, type SentDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
+import { type Attachment, attachmentMention, pinToDesignChip, PREVIEWS, selectionToDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
 import type { DesignWorkspaceInfo } from "../../src/design.ts";
 import { questionLabel } from "./questions.ts";
-import { readAloud, supportsSpeech } from "./read-aloud.ts";
-import { downsampleBars } from "./voice-speech.ts";
 import { heldDrag, isFolderDrag, takeDrag } from "./sidebar/drag.ts";
-import { enterInsertsNewline, errText, macKeys, shortcut, size, submitsOnEnter } from "./text.ts";
+import { enterInsertsNewline, macKeys, shortcut, size, submitsOnEnter } from "./text.ts";
 import { isUntrustedSession } from "../../src/references.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, slashTokenAt, suggestSkills } from "../../src/skill-suggest.ts";
+import { type BoardMentionItem, boardMentionToken, boardMentionValue, formatBoardItemMentionAbout, formatBoardMentionAbout, matchBoardItemsForMention, matchBoardsForMention, parseBoardMentionQuery } from "../../src/board-mentions.ts";
 
-const PTT_HOLD_MS = 300;
 const QUEUE_HOLD_MS = 100;
 const BTW_HOLD_MS = 160;
-const REAL_MIC_BAR_PLATFORMS = new Set(["darwin", "android", "ios"]);
 
 type SendMode = "send" | "queue" | "btw";
 type ModifierState = { altKey: boolean; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean };
@@ -99,112 +97,32 @@ function plainAbout(raw: string | undefined): string {
 function SharedRoomPresenceBar({ tab, draft }: { tab: Tab; draft: string }) {
 	useModel(store);
 	const hasGuests = tab.kind === "chat" && !tab.isDraft && store.hasChatGuests(tab.agent, tab.session);
-	const idleTimer = useRef<number | undefined>(undefined);
-	const wasTyping = useRef(false);
-
-	useEffect(() => {
-		if (!hasGuests) {
-			if (wasTyping.current) {
-				wasTyping.current = false;
-				store.sendHostTyping(tab.agent, tab.session, false);
-			}
-			return;
-		}
-		if (idleTimer.current !== undefined) window.clearTimeout(idleTimer.current);
-		if (draft.trim()) {
-			wasTyping.current = true;
-			store.sendHostTyping(tab.agent, tab.session, true);
-			idleTimer.current = window.setTimeout(() => {
-				idleTimer.current = undefined;
-				wasTyping.current = false;
-				store.sendHostTyping(tab.agent, tab.session, false);
-			}, 3200);
-		} else if (wasTyping.current) {
-			wasTyping.current = false;
-			store.sendHostTyping(tab.agent, tab.session, false);
-		}
-		return () => {
-			if (idleTimer.current !== undefined) {
-				window.clearTimeout(idleTimer.current);
-				idleTimer.current = undefined;
-			}
-		};
-	}, [hasGuests, tab.agent, tab.session, draft]);
-
-	useEffect(
-		() => () => {
-			if (wasTyping.current) {
-				wasTyping.current = false;
-				store.sendHostTyping(tab.agent, tab.session, false);
-			}
-		},
-		[tab.agent, tab.session],
-	);
+	useTypingRelay({
+		enabled: hasGuests,
+		targetKey: `${tab.agent}:${tab.session}`,
+		draft,
+		send: (typing) => store.sendHostTyping(tab.agent, tab.session, typing),
+	});
 
 	if (tab.kind !== "chat" || tab.isDraft) return null;
 	const typers = store.typingInRoom(tab.key).filter((t) => Boolean(t.grantId));
 	const working = store.workingAgentsInRoom(tab.key);
-	if (!typers.length && !working.length) return null;
-	const typingLabel =
-		typers.length === 1
-			? `${typers[0].who} is typing…`
-			: typers.length > 1
-				? `${typers.map((t) => t.who).join(", ")} are typing…`
-				: undefined;
-	return (
-		<div
-			data-slot="room-presence"
-			className="flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
-		>
-			{working.map((w) => (
-				<span key={`${w.grantId ?? "host"}:${w.agent}`} className="inline-flex items-center gap-1.5">
-					<span className="grid size-3.5 shrink-0 place-items-center" aria-hidden="true">
-						<Pulse className="size-1.5" />
-					</span>
-					<span>
-						<span className="font-medium text-foreground/85">{w.agent}</span>
-						{w.ownerName ? ` (${w.ownerName})` : ""} is working…
-					</span>
-				</span>
-			))}
-			{typingLabel ? (
-				<span className="inline-flex items-center gap-1.5">
-					<span className="grid size-3.5 shrink-0 place-items-center" aria-hidden="true">
-						<span className="size-1.5 animate-pulse rounded-full bg-info" />
-					</span>
-					<span>{typingLabel}</span>
-				</span>
-			) : null}
-		</div>
-	);
-}
-
-type MicHoldState = { pointerId: number; startedAt: number; wasActive: boolean; isPtt: boolean; timer?: ReturnType<typeof setTimeout> };
-
-/** Live 6-bar meter inside the Mic button, subscribed directly to the dictation bar store so Composer never re-renders at 10 Hz. */
-function DictationMicBars({ active, stopOnHover }: { active: boolean; stopOnHover: boolean }) {
-	const raw = useSyncExternalStore(subscribeDictationBars, getDictationBars);
-	const bars = raw ? downsampleBars(raw, INLINE_BAR_COUNT) : REAL_MIC_BAR_PLATFORMS.has(store.platform) ? ZERO_INLINE_BARS : null;
-	return <InlineSoundBars bars={bars} loading={!active} stopOnHover={stopOnHover} />;
+	return <RoomPresenceBar typers={typers} working={working} />;
 }
 
 /** Narrow wrapper so loading a referenced conversation's preview only re-renders this chip, not the whole composer. */
-function ComposerReferenceChip({ reference, onCallout, onOpen, onRemove }: { reference: SentReference; onCallout: (token: string) => void; onOpen: () => void; onRemove: () => void }) {
+function ComposerReferenceChip({ reference, onOpen, onRemove }: { reference: SentReference; onOpen: () => void; onRemove: () => void }) {
 	useModel(PREVIEWS);
 	const liveConv = store.conversations.get(reference.agent)?.find((c) => c.session === reference.session);
-	const title = liveConv ? store.titleOf(reference.agent, reference.session) : reference.title;
-	const token = chipMention(title?.trim() || reference.session);
 	return (
 		<ConversationChip
 			reference={reference}
-			title={title}
+			title={liveConv ? store.titleOf(reference.agent, reference.session) : reference.title}
 			last={liveConv?.last ?? reference.last}
 			preview={store.conversationPreview(reference.agent, reference.session)}
 			attention={store.previewAttention(reference.agent, reference.session)}
 			metadata={store.previewMetadata(reference.agent, reference.session, { hideContextLabel: true })}
 			onPreview={() => void store.loadConversationPreview(reference.agent, reference.session)}
-			calloutToken={token}
-			onCallout={() => onCallout(token)}
 			onOpen={onOpen}
 			onRemove={onRemove}
 		/>
@@ -216,8 +134,6 @@ const NOTICE_ACTIONS = "static col-start-2 flex items-center gap-1 pt-1 @md/noti
 
 const MAX_FILE = 20 * 1024 * 1024;
 const MAX_FILES = 10;
-// The bridge has one recogniser per window. Starting in another split replaces it without a done event.
-let dictating: { tab: Tab; release: () => void } | undefined;
 /** For a composer with no card host (a story). */
 const noSubscribe = () => () => {};
 const noLooks = () => "";
@@ -323,26 +239,8 @@ export async function replaceAttachment(tab: Tab, target: Attachment, file: File
 	tab.touchDraft();
 }
 
-interface Suggestion {
-	value: string;
-	label: string;
-	about?: string;
-	/** Namespace step ending in `:` (`/skill:`, `/skill:<pack>:`): inserts without a trailing space and opens the next level. */
-	submenu?: boolean;
-	/** `@` completion group: `"agent"`, `"design"`, `"conversation"`, or `"file"`. */
-	group?: "agent" | "design" | "conversation" | "file";
-	/** Target participant agent when `group === "agent"`. */
-	agentItem?: { id: string; handle?: string; color?: string; initials?: string; main?: boolean; remote?: boolean; grantId?: string; hostName?: string; online?: boolean };
-	/** Target reference when `group === "conversation"`. */
-	ref?: SentReference;
-	/** Target Design frame when `group === "design"`. */
-	designRef?: SentDesignChip;
-	/** Disabled suggestion (e.g. incognito `~u` conversation). */
-	disabled?: boolean;
-}
-
-/** A key event that went through Base UI: `preventBaseUIHandler` keeps the combobox's own handling out of it. */
-type ListKeyEvent = React.KeyboardEvent<HTMLTextAreaElement> & { preventBaseUIHandler: () => void };
+type Suggestion = ComposerSuggestion;
+type ListKeyEvent = ComposerListKeyEvent;
 
 /** `host`: what the card above the composer says (`HostedCard`): whether it takes what is typed, and how. */
 export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCardSlot; fileDrop?: boolean }) {
@@ -425,21 +323,6 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		setDismissedFor(undefined);
 	}, [tab.id, tab.suggestedReply]);
 	const recall = useRef(-1);
-	// Dictating: what is heard is put after what was typed, and is text in the input and nothing
-	// more. It is never sent by itself.
-	const [voice, setVoice] = useState<"off" | "starting" | "listening">("off");
-	const [voiceNote, setVoiceNote] = useState("");
-	const [canUndoVoice, setCanUndoVoice] = useState(false);
-	const [canRedoVoice, setCanRedoVoice] = useState(false);
-	const voiceCheckpoints = useRef<string[]>([]);
-	const voiceRedoStack = useRef<string[]>([]);
-	const voicePauseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-	const voiceUndoRef = useRef<(() => void) | undefined>(undefined);
-	const voiceRedoRef = useRef<(() => void) | undefined>(undefined);
-	const voiceRestarting = useRef(false);
-	const [dictateMode, setDictateMode] = useState<"tap" | "ptt">("tap");
-	const micHold = useRef<MicHoldState | null>(null);
-	const typed = useRef("");
 	const text = tab.draft;
 	const isPeer = tab.kind === "peer-chat";
 	const questionChips = store.questionAnswerChips(tab);
@@ -524,219 +407,10 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		}
 	}, [tab.id, touch]);
 
-	const heard = (said: string) => `${typed.current}${typed.current && !/\s$/.test(typed.current) && said ? " " : ""}${said}`;
-	/** `cancel`: nothing more is put into the input. Otherwise "that was all": the last words still arrive. */
-	const endVoice = (cancel: boolean) => {
-		if (dictating?.tab !== tab) return;
-		const hard = cancel || voiceRestarting.current;
-		if (hard) dictating.release();
-		void bridge.voiceStop(hard);
-	};
-	const clearMicHold = () => {
-		if (micHold.current?.timer) clearTimeout(micHold.current.timer);
-		micHold.current = null;
-	};
-	const dictate = async (startOnly = false) => {
-		if (dictating?.tab === tab) return startOnly ? undefined : endVoice(false);
-		if (!supportsSpeech(store.platform)) return store.flash("Voice input needs the Pine app on macOS, Windows, Linux, Android or iOS, which recognise speech on the device itself.");
-		// Silence active Read Aloud playback immediately without disarming continuous mode in the header.
-		readAloud.interrupt();
-		dictating?.release();
-		typed.current = tab.draft;
-		voiceCheckpoints.current = [tab.draft];
-		voiceRedoStack.current = [];
-		clearTimeout(voicePauseTimer.current);
-		voicePauseTimer.current = undefined;
-		setCanUndoVoice(false);
-		setCanRedoVoice(false);
-		setDictateMode("tap");
-		resetDictationMeter();
-		setVoice("starting");
-		let ignoringNative = false;
-		let restartSeq = 0;
-		const release = () => {
-			clearTimeout(voicePauseTimer.current);
-			voicePauseTimer.current = undefined;
-			voiceCheckpoints.current = [];
-			voiceRedoStack.current = [];
-			voiceUndoRef.current = undefined;
-			voiceRedoRef.current = undefined;
-			voiceRestarting.current = false;
-			setCanUndoVoice(false);
-			setCanRedoVoice(false);
-			unsubscribe();
-			dictating = undefined;
-			resetDictationMeter();
-			setDictateMode("tap");
-			setVoice("off");
-			setVoiceNote("");
-		};
-		const scheduleCheckpoint = (draft: string) => {
-			clearTimeout(voicePauseTimer.current);
-			voicePauseTimer.current = setTimeout(() => {
-				voicePauseTimer.current = undefined;
-				if (dictating?.release !== release) return;
-				const last = voiceCheckpoints.current[voiceCheckpoints.current.length - 1];
-				if (draft !== last) {
-					voiceCheckpoints.current.push(draft);
-					setCanUndoVoice(voiceCheckpoints.current.length > 1);
-				}
-			}, 1100);
-		};
-		const restoreDraft = (target: string) => {
-			typed.current = target;
-			set(target);
-			setCanUndoVoice(voiceCheckpoints.current.length > 1 || target !== (voiceCheckpoints.current[0] ?? ""));
-			setCanRedoVoice(voiceRedoStack.current.length > 0);
-			// Quietly reset the native recogniser buffer so restored words never drift on the next partial.
-			const seq = ++restartSeq;
-			ignoringNative = true;
-			voiceRestarting.current = true;
-			void bridge
-				.voiceStop(true)
-				.catch(() => {})
-				.then(() => new Promise<void>((r) => setTimeout(r, 180)))
-				.then(async () => {
-					if (dictating?.release !== release || restartSeq !== seq) return;
-					ignoringNative = false;
-					voiceRestarting.current = false;
-					resetDictationMeter();
-					try {
-						await bridge.voiceStart(store.voiceLanguage);
-					} catch (e) {
-						if (dictating?.release !== release || restartSeq !== seq) return;
-						release();
-						store.flash(errText(e), "bad", 9000);
-					}
-				});
-		};
-		voiceUndoRef.current = () => {
-			if (dictating?.release !== release) return;
-			clearTimeout(voicePauseTimer.current);
-			voicePauseTimer.current = undefined;
-			const current = tab.draft;
-			const stack = voiceCheckpoints.current;
-			while (stack.length > 1 && stack[stack.length - 1] === current) stack.pop();
-			const target = stack[stack.length - 1] ?? "";
-			if (current !== target) voiceRedoStack.current.push(current);
-			restoreDraft(target);
-		};
-		voiceRedoRef.current = () => {
-			if (dictating?.release !== release || !voiceRedoStack.current.length) return;
-			clearTimeout(voicePauseTimer.current);
-			voicePauseTimer.current = undefined;
-			const current = tab.draft;
-			const target = voiceRedoStack.current.pop()!;
-			const stack = voiceCheckpoints.current;
-			if (stack[stack.length - 1] !== current) stack.push(current);
-			if (stack[stack.length - 1] !== target) stack.push(target);
-			restoreDraft(target);
-		};
-		const unsubscribe = bridge.onVoice((m: { type: string; text?: string; state?: string; error?: string; bars?: number[] }) => {
-			if (dictating?.release !== release || ignoringNative) return;
-			if (m.type === "ready") setVoice("listening");
-			else if (m.type === "bars" && Array.isArray(m.bars)) pushDictationBars(m.bars);
-			else if (m.type === "model") setVoiceNote(m.state === "downloading" ? "downloading the speech model for this language (only once)" : "");
-			else if (m.type === "partial") {
-				const next = heard(m.text ?? "");
-				set(next);
-				if (voiceRedoStack.current.length && next !== typed.current) {
-					voiceRedoStack.current = [];
-					setCanRedoVoice(false);
-				}
-				const base = voiceCheckpoints.current[0] ?? "";
-				setCanUndoVoice(next !== base || voiceCheckpoints.current.length > 1);
-				if ((m.text ?? "").trim()) {
-					scheduleCheckpoint(next);
-				}
-			} else if (m.type === "done") {
-				release();
-				if (m.text) set(heard(m.text));
-				if (m.error) store.flash(m.error, "bad", 8000);
-				if (!touch && store.active === tab) area.current?.focus();
-			}
-		});
-		dictating = { tab, release };
-		try {
-			await bridge.voiceStart(store.voiceLanguage);
-			if (dictating?.release === release) store.noteDictationUsed(tab.key);
-		} catch (e) {
-			if (dictating?.release !== release) return;
-			release();
-			store.flash(errText(e), "bad", 9000);
-		}
-	};
-	const onMicPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
-		if (e.pointerType === "mouse" && e.button !== 0) return;
-		try {
-			e.currentTarget.setPointerCapture(e.pointerId);
-		} catch {
-			// Synthetic or unsupported pointer capture
-		}
-		clearMicHold();
-		const wasActive = dictating?.tab === tab;
-		const state: MicHoldState = {
-			pointerId: e.pointerId,
-			startedAt: Date.now(),
-			wasActive,
-			isPtt: false,
-		};
-		micHold.current = state;
-		if (!wasActive) {
-			void dictate();
-			state.timer = setTimeout(() => {
-				if (micHold.current !== state) return;
-				state.isPtt = true;
-				state.timer = undefined;
-				setDictateMode("ptt");
-			}, PTT_HOLD_MS);
-		}
-	};
-	const onMicPointerEnd = (e: ReactPointerEvent<HTMLButtonElement>, cancelled: boolean) => {
-		const state = micHold.current;
-		if (!state || state.pointerId !== e.pointerId) return;
-		if (state.timer) {
-			clearTimeout(state.timer);
-			state.timer = undefined;
-		}
-		try {
-			if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
-		} catch {
-			// Capture already released
-		}
-		if (state.wasActive) {
-			if (!cancelled) endVoice(false);
-		} else {
-			const held = state.isPtt || Date.now() - state.startedAt >= PTT_HOLD_MS;
-			// Release in Push-to-Talk mode stops recording and leaves the text in the composer draft (never auto-sent).
-			if (held || cancelled) endVoice(false);
-		}
-		if (cancelled) {
-			micHold.current = null;
-		} else {
-			setTimeout(() => {
-				if (micHold.current === state) micHold.current = null;
-			}, 0);
-		}
-	};
-	const onMicClick = () => {
-		if (micHold.current) {
-			micHold.current = null;
-			return;
-		}
-		void dictate();
-	};
-	useEffect(() => () => {
-		clearMicHold();
-		endVoice(true);
-	}, [tab]);
+	const dictation = useDictation({ tab, setDraft: set, areaRef: area, touch });
+	const { voice, endVoice } = dictation;
 
 	// Signals reach every visible split. Only the active conversation takes the command.
-	useSignal("voice", () => { if (store.active === tab) void dictate(); });
-	useSignal("assist", () => { if (store.active === tab && store.takePendingAssist()) void dictate(true); });
-	useEffect(() => {
-		if (store.active === tab && store.takePendingAssist()) void dictate(true);
-	}, [tab, store.active]);
 	useSignal("attach", () => { if (store.active === tab) picker.current?.click(); });
 	useSignal("focus-input", () => { if (store.active === tab) area.current?.focus(); });
 	useSignal("focus-reply", () => { if (store.active === tab) replyArea.current?.focus(); });
@@ -796,6 +470,18 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		return matched.length ? { items: matched, kind: "skill" } : undefined;
 	};
 
+	useEffect(() => {
+		if (kind !== "slash" && kind !== "skill") return;
+		const el = area.current;
+		if (!el) return;
+		const before = el.value.slice(0, el.selectionStart);
+		const next = slashItemsFor(before, activeSkills);
+		if (next !== undefined) {
+			setKind(next.kind);
+			setItems(next.items);
+		}
+	}, [activeSkills]);
+
 	/** What is being typed right before the cursor: a `/` command at start, an inline `/skill:` or `/<skill>` anywhere, or a file/conversation after `@`. */
 	const suggest = async (value: string, cursor: number) => {
 		cancelFind();
@@ -853,10 +539,75 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			}, 60);
 			return;
 		}
-		const mention = /(?:^|\s)@([^\s@]*)$/.exec(before);
+		const mention = findAtMention(value, cursor);
 		if (mention) {
-			const query = mention[1].split("#")[0];
+			const rawAfterAt = mention.afterAt;
+			const parsedBoard = parseBoardMentionQuery(rawAfterAt);
+			const query = rawAfterAt.split("#")[0];
 			const q = query.toLowerCase();
+			const loadBoardItems = async (boards: typeof tab.boards, limitBoards: number): Promise<BoardMentionItem[]> => {
+				const slice = boards.slice(0, limitBoards);
+				if (!slice.length) return [];
+				const views = await Promise.all(slice.map((b) => api.board(b.id).catch(() => undefined)));
+				const out: BoardMentionItem[] = [];
+				for (const v of views) {
+					if (!v) continue;
+					for (const t of v.tasks) {
+						out.push({ id: t.id, boardId: v.board.id, boardName: v.board.name, kind: "task", text: t.text, state: t.state || undefined, holder: t.holder });
+					}
+					for (const n of v.notes) {
+						out.push({ id: n.id, boardId: v.board.id, boardName: v.board.name, kind: "note", text: n.text });
+					}
+				}
+				return out;
+			};
+			const toBoardSuggestion = (b: (typeof tab.boards)[number]): Suggestion => ({
+				value: `board:${b.id}:${boardMentionValue(b.name)}`,
+				label: boardMentionValue(b.name),
+				about: formatBoardMentionAbout(b),
+				group: "board",
+				boardToken: boardMentionToken(b.name),
+			});
+			const toBoardItemSuggestion = (it: BoardMentionItem, includeBoard: boolean): Suggestion => ({
+				value: `board-item:${it.boardId ?? 0}:${it.id}`,
+				label: boardMentionValue(it.boardName, it.id),
+				about: formatBoardItemMentionAbout(it, { includeBoard }),
+				group: "board-item",
+				boardItem: {
+					id: it.id,
+					boardName: it.boardName,
+					kind: it.kind,
+					state: it.state,
+					token: boardMentionToken(it.boardName, it.id),
+				},
+			});
+
+			// Explicit `#` board-item drill-down (`@renders#`, `@board:renders#12`, `@board#`, `@#`).
+			if (!isPeer && tab.kind === "chat" && parsedBoard.mode === "items") {
+				const matchedBoardsNow = matchBoardsForMention(tab.boards, parsedBoard);
+				const shouldHandleItems = matchedBoardsNow.length > 0 || parsedBoard.boardQuery === "" || parsedBoard.explicitBoardPrefix;
+				if (shouldHandleItems) {
+					const id = findId.current;
+					findTimer.current = setTimeout(async () => {
+						const boards = tab.boards.length ? tab.boards : await api.boards(tab.agent, tab.session).catch(() => []);
+						if (!wanted(id)) return;
+						const matched = matchBoardsForMention(boards, parsedBoard);
+						const rawItems = await loadBoardItems(matched, 6);
+						if (!wanted(id)) return;
+						const matchedItems = matchBoardItemsForMention(rawItems, parsedBoard, 10);
+						const includeBoard = matched.length > 1;
+						const suggestions = matchedItems.map((it) => toBoardItemSuggestion(it, includeBoard));
+						if (suggestions.length) {
+							setKind("file");
+							setItems(suggestions);
+						} else {
+							close();
+						}
+					}, 60);
+					return;
+				}
+			}
+
 			const agentSuggestions: Suggestion[] = [];
 			if (!isPeer && tab.kind === "chat") {
 				for (const r of store.roomGuestAgents(tab.agent, tab.session)) {
@@ -895,6 +646,10 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					});
 				}
 			}
+			const boardSuggestions: Suggestion[] =
+				!isPeer && tab.kind === "chat"
+					? matchBoardsForMention(tab.boards, parsedBoard).slice(0, 5).map(toBoardSuggestion)
+					: [];
 			const convs: Suggestion[] = store.referenceCandidates(tab, query).slice(0, 8).map((c) => ({
 				value: `conv:${c.agent}:${c.session}`,
 				label: c.title,
@@ -914,14 +669,26 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			}
 			const topAgents = agentSuggestions.slice(0, 6);
 			setKind("file");
-			setItems([...topAgents, ...attached, ...convs].slice(0, 14));
+			setItems([...topAgents, ...boardSuggestions, ...attached, ...convs].slice(0, 14));
 			const id = findId.current;
 			findTimer.current = setTimeout(async () => {
-				const [found, wsRes] = await Promise.all([
+				const [found, wsRes, freshBoards] = await Promise.all([
 					api.find(tab.agent, tab.session, query, tab.viewFolder).catch(() => ({ files: [] as string[] })),
 					api.designWorkspaces(tab.agent, tab.session).catch(() => ({ workspaces: [] as DesignWorkspaceInfo[] })),
+					!isPeer && tab.kind === "chat" && !tab.boards.length
+						? api.boards(tab.agent, tab.session).catch(() => [])
+						: Promise.resolve(tab.boards),
 				]);
 				if (!wanted(id)) return;
+				const activeBoards = !isPeer && tab.kind === "chat" ? freshBoards : [];
+				const resolvedBoardSuggestions = matchBoardsForMention(activeBoards, parsedBoard).slice(0, 4).map(toBoardSuggestion);
+				let boardItemSuggestions: Suggestion[] = [];
+				if (activeBoards.length && q) {
+					const rawItems = await loadBoardItems(activeBoards, 4);
+					if (!wanted(id)) return;
+					const matchedItems = matchBoardItemsForMention(rawItems, parsedBoard, 4);
+					boardItemSuggestions = matchedItems.map((it) => toBoardItemSuggestion(it, activeBoards.length > 1));
+				}
 				for (const f of found.files) tab.files.add(f);
 				const files: Suggestion[] = found.files.filter((f) => !seen.has(f)).map((f) => ({ value: f, label: f, group: "file" }));
 				const designs: Suggestion[] = [];
@@ -950,15 +717,19 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					if (designs.length >= 6) break;
 				}
 				const fileList = [...attached, ...files];
-				const keepAgents = Math.min(topAgents.length, 5);
-				const keepDesigns = Math.min(designs.length, 3);
-				const keepConvs = Math.min(convs.length, 4);
-				const takeFiles = Math.min(fileList.length, Math.max(0, 14 - keepAgents - keepDesigns - keepConvs));
+				const keepAgents = Math.min(topAgents.length, 4);
+				const keepBoards = Math.min(resolvedBoardSuggestions.length, 3);
+				const keepBoardItems = Math.min(boardItemSuggestions.length, 3);
+				const keepDesigns = Math.min(designs.length, 2);
+				const keepConvs = Math.min(convs.length, 3);
+				const takeFiles = Math.min(fileList.length, Math.max(0, 14 - keepAgents - keepBoards - keepBoardItems - keepDesigns - keepConvs));
 				const next = [
 					...topAgents.slice(0, keepAgents),
+					...resolvedBoardSuggestions.slice(0, keepBoards),
+					...boardItemSuggestions.slice(0, keepBoardItems),
 					...fileList.slice(0, takeFiles),
 					...designs.slice(0, keepDesigns),
-					...convs.slice(0, Math.max(0, 14 - keepAgents - takeFiles - keepDesigns)),
+					...convs.slice(0, Math.max(0, 14 - keepAgents - keepBoards - keepBoardItems - takeFiles - keepDesigns)),
 				];
 				if (next.length) {
 					setKind("file");
@@ -974,34 +745,18 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		close();
 	};
 
-	const focusAt = (el: HTMLTextAreaElement, whole: string, pos: number) => {
-		// The caret goes after what was inserted at once: a key typed before the next frame would land at the
-		// end, and the caret be put back in front of it. (React writes no value that the field already has.)
-		el.value = whole;
-		el.focus();
-		el.setSelectionRange(pos, pos);
-		setAtEnd(pos === whole.length);
-		// A closing popup or click target may still move it: put back once more, unless something was typed meanwhile.
-		requestAnimationFrame(() => {
-			if (el.value !== whole) return;
-			el.focus();
-			el.setSelectionRange(pos, pos);
-		});
-	};
+	const focusAt = (el: HTMLTextAreaElement, whole: string, pos: number) => focusTextareaAt(el, whole, pos, setAtEnd);
 
-	const calloutToken = (token: string) => {
-		if (!token) return;
+	const callout = (name: string) => {
 		if (voice !== "off") endVoice(true);
 		recall.current = -1;
 		close();
 		const el = area.current;
 		const start = el ? (el.selectionStart ?? tab.draft.length) : tab.draft.length;
 		const end = el ? (el.selectionEnd ?? start) : start;
-		const pos = tab.insertMention(token, start, end);
+		const pos = tab.mentionAttachment(name, start, end);
 		if (el) focusAt(el, tab.draft, pos);
 	};
-
-	const callout = (name: string) => calloutToken(attachmentMention(name));
 
 	const take = (s: Suggestion, forcedKind?: "slash" | "skill" | "file") => {
 		if (s.disabled) return;
@@ -1011,26 +766,37 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		const after = text.slice(cursor);
 		const activeKind = forcedKind ?? kind;
 		if (s.group === "agent" && s.agentItem) {
-			const lead = before.replace(/(?:^|\s)@[^\s@]*$/, (m) => (/^\s/.test(m) ? m[0] : ""));
-			const inserted = `${lead}@${s.agentItem.handle ?? s.agentItem.id} `;
-			const whole = inserted + after;
+			const { value: whole, caret } = replaceAtMention(text, cursor, `@${s.agentItem.handle ?? s.agentItem.id}`);
 			if (tab.replyTarget?.kind === "room") {
 				tab.replyTarget = undefined;
 				tab.touch();
 			}
 			set(whole);
 			close();
-			focusAt(el, whole, inserted.length);
+			focusAt(el, whole, caret);
+			return;
+		}
+		if (s.group === "board" && s.boardToken) {
+			const { value: whole, caret } = replaceAtMention(text, cursor, s.boardToken);
+			set(whole);
+			close();
+			focusAt(el, whole, caret);
+			return;
+		}
+		if (s.group === "board-item" && s.boardItem) {
+			const { value: whole, caret } = replaceAtMention(text, cursor, s.boardItem.token);
+			set(whole);
+			close();
+			focusAt(el, whole, caret);
 			return;
 		}
 		if ((s.group === "design" && s.designRef) || (s.group === "conversation" && s.ref)) {
 			if (s.group === "design" && s.designRef) tab.addDesignRef(s.designRef);
 			else if (s.ref) store.addReference(tab, s.ref);
-			const lead = before.replace(/(?:^|\s)@[^\s@]*$/, (m) => (/^\s/.test(m) ? m[0] : ""));
-			const whole = lead + after;
+			const { value: whole, caret } = replaceAtMention(text, cursor, "");
 			set(whole);
 			close();
-			focusAt(el, whole, lead.length);
+			focusAt(el, whole, caret);
 			return;
 		}
 		const isSlash = activeKind === "slash" || activeKind === "skill";
@@ -1071,11 +837,10 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			focusAt(el, whole, whole.length);
 			return;
 		}
-		const next = before.replace(/@[^\s@]*$/, () => `@${s.value} `);
-		const whole = next + after;
+		const { value: whole, caret } = replaceAtMention(text, cursor, `@${s.value}`);
 		set(whole);
 		close();
-		focusAt(el, whole, next.length);
+		focusAt(el, whole, caret);
 	};
 
 	// The card above, as it says itself (`HostedCard`): drawn again only when what the composer shows of it changes.
@@ -1085,7 +850,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 	// The combobox can still report the previous list's highlight just after a query changed.
 	const currentItem = (item?: Suggestion) => item && items.includes(item) ? item : undefined;
 	const activeSuggestion = kind === "slash" || kind === "skill" ? currentItem(activeItem) ?? items[0] : undefined;
-	const replyCandidate = store.replySuggestions && !tab.busy && !tab.draftSetup?.loop && !questionChips.length && !(card?.type || card?.secret) ? tab.suggestedReply : undefined;
+	const replyCandidate = store.replySuggestions && !tab.busy && !tab.isQueued && !tab.draftSetup?.loop && !questionChips.length && !(card?.type || card?.secret) ? tab.suggestedReply : undefined;
 	const ghost =
 		atEnd && voice === "off" && !card?.secret && dismissedFor !== text && kind !== "file"
 			? ghostSuggestion({
@@ -1093,7 +858,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					skills: activeSkills,
 					commands: COMMANDS.filter((c) => !c.available || c.available()),
 					activeSuggestion,
-					history: text && !activeSuggestion && !text.includes("\n") ? [...tab.items.flatMap((i) => (i.t === "user" && !i.from ? [i.text] : [])), ...tab.inputs] : undefined,
+					history: text.startsWith("/") && !activeSuggestion && !text.includes("\n") ? [...tab.items.flatMap((i) => (i.t === "user" && !i.from ? [i.text] : [])), ...tab.inputs] : undefined,
 					suggestedReply: replyCandidate,
 				})
 			: undefined;
@@ -1267,7 +1032,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		if (voice !== "off") {
 			// Enter says "that was all" and sends nothing; escape throws away what was heard.
 			if (e.key === "Enter") return (e.preventBaseUIHandler(), e.preventDefault(), endVoice(false));
-			if (e.key === "Escape") return (e.preventBaseUIHandler(), e.preventDefault(), endVoice(true), set(typed.current));
+			if (e.key === "Escape") return (e.preventBaseUIHandler(), e.preventDefault(), endVoice(true), set(dictation.typedBeforeVoice()));
 		}
 		// ArrowRight at the end of the input accepts an inline ghost completion (zsh-autosuggestions style).
 		if (e.key === "ArrowRight" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && acceptGhost()) {
@@ -1313,7 +1078,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 				setItems(slash.items);
 				return;
 			}
-			if (/(?:^|\s)@([^\s@]*)$/.test(before)) {
+			if (findAtMention(text, cursor)) {
 				e.preventBaseUIHandler();
 				e.preventDefault();
 				void suggest(text, cursor);
@@ -1516,11 +1281,11 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					{voice !== "off" ? (
 						<DictationStrip
 							phase={voice}
-							note={voiceNote}
-							canUndo={canUndoVoice}
-							canRedo={canRedoVoice}
-							onUndo={() => voiceUndoRef.current?.()}
-							onRedo={() => voiceRedoRef.current?.()}
+							note={dictation.voiceNote}
+							canUndo={dictation.canUndoVoice}
+							canRedo={dictation.canRedoVoice}
+							onUndo={dictation.undoVoice}
+							onRedo={dictation.redoVoice}
 							onStop={() => endVoice(false)}
 						/>
 					) : null}
@@ -1542,7 +1307,6 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 							>
 							{questionChips.map((chip) => {
 								const label = chip.several ? questionLabel(chip.num) : chip.header || "question";
-								const token = chipMention(chip.several ? questionLabel(chip.num) : chip.header || questionLabel(chip.num));
 								return (
 									<Chip size="sm" key={`q:${chip.task}:${chip.index}`} data-slot="question-answer-chip" data-question={chip.num}>
 										<HoverTooltip>
@@ -1556,33 +1320,15 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 												}
 											/>
 											<TooltipContent>
-												{chip.several ? `${questionLabel(chip.num)} · ` : ""}
-												{chip.question}
+												{chip.several ? `${questionLabel(chip.num)} · ` : ""}{chip.question} — click to edit
 											</TooltipContent>
 										</HoverTooltip>
-										<AttachmentMedia>
-											<MessageCircleQuestionIcon />
-										</AttachmentMedia>
+										<AttachmentMedia><MessageCircleQuestionIcon /></AttachmentMedia>
 										<AttachmentContent>
 											<AttachmentTitle>{chip.title}</AttachmentTitle>
 											<AttachmentDescription>{chip.answer}</AttachmentDescription>
 										</AttachmentContent>
 										<AttachmentActions>
-											<HoverTooltip>
-												<TooltipTrigger
-													render={
-														<AttachmentAction
-															onMouseDown={(e) => e.preventDefault()}
-															onClick={() => calloutToken(token)}
-															data-action="callout"
-															aria-label={`Mention ${token} in the message`}
-														/>
-													}
-												>
-													<AtSignIcon />
-												</TooltipTrigger>
-												<TooltipContent>Insert {token} into the message</TooltipContent>
-											</HoverTooltip>
 											<HoverTooltip>
 												<TooltipTrigger
 													render={
@@ -1600,83 +1346,60 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 									</Chip>
 								);
 							})}
-							{tab.design.open && tab.design.selection ? (() => {
-								const sel = tab.design.selection;
-								const chipProps = sentDesignChipProps(selectionToDesignChip(sel, tab.design.workspace, tab.design.scope));
-								const token = chipMention(chipProps.title);
-								return (
-									<DesignChip
-										agent={tab.agent}
-										session={tab.session}
-										data-chip="design-selection-chip"
-										{...chipProps}
-										calloutToken={token}
-										onCallout={() => calloutToken(token)}
-										onOpen={() => {
-											store.focusDesignTarget(tab, { workspace: tab.design.workspace, scope: tab.design.scope, file: sel.file, nodeId: sel.nodeId, selector: sel.selector, lines: sel.lines, source: sel.source });
-										}}
-										onRemove={() => void store.updateDesign(tab, { selection: null })}
-									/>
-								);
-							})() : null}
-							{tab.design.pins.map((pin, idx) => {
-								const token = `@pin#${idx + 1}`;
-								return (
-									<DesignChip
-										key={`pin:${pin.id}`}
-										agent={tab.agent}
-										session={tab.session}
-										data-chip="design-pin-chip"
-										{...sentDesignChipProps(pinToDesignChip(pin, tab.design.workspace, tab.design.scope), { index: idx })}
-										calloutToken={token}
-										onCallout={() => calloutToken(token)}
-										onOpen={() => store.focusDesignTarget(tab, { workspace: tab.design.workspace, scope: tab.design.scope, file: pin.file, nodeId: pin.nodeId, selector: pin.selector, lines: pin.lines, source: pin.source })}
-										onRemove={() => void store.removeDesignPin(tab, pin.id)}
-									/>
-								);
-							})}
-							{tab.designRefs.map((ref) => {
-								const chipProps = sentDesignChipProps(ref);
-								const token = chipMention(chipProps.title);
-								return (
-									<DesignChip
-										key={`design-ref:${ref.scope ?? "agent"}:${ref.workspace ?? ""}:${ref.file}`}
-										agent={tab.agent}
-										session={tab.session}
-										data-chip="design-ref-chip"
-										{...chipProps}
-										calloutToken={token}
-										onCallout={() => calloutToken(token)}
-										onOpen={() => store.focusDesignTarget(tab, { workspace: ref.workspace, scope: ref.scope, file: ref.file || undefined })}
-										onRemove={() => tab.removeDesignRef(ref.workspace, ref.file, ref.scope)}
-									/>
-								);
-							})}
-							{tab.quotes.map((q, i) => {
-								const token = chipMention(opening(q.text, 32));
-								return (
-									<QuoteChip
-										key={`quote:${q.id}`}
-										text={q.text}
-										reply={q.reply}
-										replying={q.id === tab.replying}
-										calloutToken={token}
-										onCallout={() => calloutToken(token)}
-										onOpen={q.source ? store.showQuote.bind(store, q.tab, q.source) : undefined}
-										onReply={() => openReply(q.id)}
-										onRemove={() => {
-											tab.quotes.splice(i, 1);
-											if (tab.replying === q.id) tab.replying = undefined;
-											tab.touchDraft();
-										}}
-									/>
-								);
-							})}
+							{tab.design.open && tab.design.selection ? (
+								<DesignChip
+									agent={tab.agent}
+									session={tab.session}
+									data-chip="design-selection-chip"
+									{...sentDesignChipProps(selectionToDesignChip(tab.design.selection, tab.design.workspace, tab.design.scope))}
+									onOpen={() => {
+										const sel = tab.design.selection!;
+										store.focusDesignTarget(tab, { workspace: tab.design.workspace, scope: tab.design.scope, file: sel.file, nodeId: sel.nodeId, selector: sel.selector, lines: sel.lines, source: sel.source });
+									}}
+									onRemove={() => void store.updateDesign(tab, { selection: null })}
+								/>
+							) : null}
+							{tab.design.pins.map((pin, idx) => (
+								<DesignChip
+									key={`pin:${pin.id}`}
+									agent={tab.agent}
+									session={tab.session}
+									data-chip="design-pin-chip"
+									{...sentDesignChipProps(pinToDesignChip(pin, tab.design.workspace, tab.design.scope), { index: idx })}
+									onOpen={() => store.focusDesignTarget(tab, { workspace: tab.design.workspace, scope: tab.design.scope, file: pin.file, nodeId: pin.nodeId, selector: pin.selector, lines: pin.lines, source: pin.source })}
+									onRemove={() => void store.removeDesignPin(tab, pin.id)}
+								/>
+							))}
+							{tab.designRefs.map((ref) => (
+								<DesignChip
+									key={`design-ref:${ref.scope ?? "agent"}:${ref.workspace ?? ""}:${ref.file}`}
+									agent={tab.agent}
+									session={tab.session}
+									data-chip="design-ref-chip"
+									{...sentDesignChipProps(ref)}
+									onOpen={() => store.focusDesignTarget(tab, { workspace: ref.workspace, scope: ref.scope, file: ref.file || undefined })}
+									onRemove={() => tab.removeDesignRef(ref.workspace, ref.file, ref.scope)}
+								/>
+							))}
+							{tab.quotes.map((q, i) => (
+								<QuoteChip
+									key={`quote:${q.id}`}
+									text={q.text}
+									reply={q.reply}
+									replying={q.id === tab.replying}
+									onOpen={q.source ? store.showQuote.bind(store, q.tab, q.source) : undefined}
+									onReply={() => openReply(q.id)}
+									onRemove={() => {
+										tab.quotes.splice(i, 1);
+										if (tab.replying === q.id) tab.replying = undefined;
+										tab.touchDraft();
+									}}
+								/>
+							))}
 							{tab.references.map((ref) => (
 								<ComposerReferenceChip
 									key={`ref:${ref.agent}:${ref.session}`}
 									reference={ref}
-									onCallout={calloutToken}
 									onOpen={() => void store.openTab(ref.agent, ref.session, true, true, undefined, false, true)}
 									onRemove={() => tab.removeReference(ref.agent, ref.session)}
 								/>
@@ -1689,24 +1412,31 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 									const slideIndex = f.preview ? imageIdx++ : -1;
 									return (
 										<Chip size="sm" key={`${f.name}:${i}`}>
+											<HoverTooltip>
+												<TooltipTrigger render={<AttachmentTrigger onMouseDown={(e) => e.preventDefault()} onClick={() => callout(f.name)} data-action="callout" aria-label={`Mention ${token} in the message`} />} />
+												<TooltipContent>Insert {token} into the message</TooltipContent>
+											</HoverTooltip>
 											{f.preview ? (
-												<HoverTooltip>
-													<TooltipTrigger
-														render={
-															<AttachmentTrigger
-																onClick={() => setLightbox({ tabKey: tab.key, index: slideIndex })}
-																data-action="preview"
-																className="cursor-zoom-in"
-																aria-label={`Preview ${f.name}`}
-															/>
-														}
-													/>
-													<TooltipContent>Preview {f.name}</TooltipContent>
-												</HoverTooltip>
-											) : null}
-											{f.preview ? (
-												<AttachmentMedia variant="image">
-													<img src={f.preview} alt="" draggable={false} className="size-full object-cover" />
+												<AttachmentMedia variant="image" className="z-20">
+													<HoverTooltip>
+														<TooltipTrigger
+															render={
+																<button
+																	type="button"
+																	data-action="preview"
+																	aria-label={`Preview ${f.name}`}
+																	className="block size-full cursor-zoom-in rounded-[inherit] outline-none transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+																	onClick={(e) => {
+																		e.stopPropagation();
+																		setLightbox({ tabKey: tab.key, index: slideIndex });
+																	}}
+																/>
+															}
+														>
+															<img src={f.preview} alt="" draggable={false} className="size-full object-cover" />
+														</TooltipTrigger>
+														<TooltipContent>Preview {f.name}</TooltipContent>
+													</HoverTooltip>
 												</AttachmentMedia>
 											) : (
 												<AttachmentMedia variant="icon"><Kind /></AttachmentMedia>
@@ -1716,21 +1446,6 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 												<AttachmentDescription>{size(f.size)}</AttachmentDescription>
 											</AttachmentContent>
 											<AttachmentActions>
-												<HoverTooltip>
-													<TooltipTrigger
-														render={
-															<AttachmentAction
-																onMouseDown={(e) => e.preventDefault()}
-																onClick={() => callout(f.name)}
-																data-action="callout"
-																aria-label={`Mention ${token} in the message`}
-															/>
-														}
-													>
-														<AtSignIcon />
-													</TooltipTrigger>
-													<TooltipContent>Insert {token} into the message</TooltipContent>
-												</HoverTooltip>
 												<HoverTooltip>
 													<TooltipTrigger render={<AttachmentAction onClick={() => {
 														const [removed] = tab.attachments.splice(i, 1);
@@ -1859,84 +1574,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 								}}
 							/>
 						</div>
-						<ComboboxContent side="top" anchor={anchor}>
-							<ComboboxList>
-								{kind === "file" ? (
-									(() => {
-										const agentItems = items.filter((s) => s.group === "agent");
-										const fileItems = items.filter((s) => s.group !== "agent" && s.group !== "conversation" && s.group !== "design");
-										const designItems = items.filter((s) => s.group === "design");
-										const convItems = items.filter((s) => s.group === "conversation");
-										let idx = 0;
-										return (
-											<>
-												{agentItems.length ? (
-													<ComboboxGroup data-group="agents">
-														<ComboboxLabel>Agents</ComboboxLabel>
-														{agentItems.map((s) => (
-															<ComboboxItem key={s.value} value={s} index={idx++} className="gap-2">
-																{s.agentItem ? <AgentAvatar agent={s.agentItem} size="xs" className={s.agentItem.remote ? "ring-1 ring-border/70" : undefined} /> : null}
-																{s.agentItem?.remote ? <span className="size-1.5 shrink-0 rounded-full bg-add" aria-hidden="true" /> : null}
-																<span data-part="label" className="shrink-0 whitespace-nowrap font-medium">@{s.label}</span>
-																{s.about ? <span className="min-w-0 flex-1 truncate text-muted-foreground">{s.about}</span> : null}
-															</ComboboxItem>
-														))}
-													</ComboboxGroup>
-												) : null}
-												{agentItems.length && (fileItems.length || designItems.length || convItems.length) ? <ComboboxSeparator /> : null}
-												{fileItems.length ? (
-													<ComboboxGroup data-group="files">
-														<ComboboxLabel>Files</ComboboxLabel>
-														{fileItems.map((s) => (
-															<ComboboxItem key={s.value} value={s} index={idx++}>
-																<span data-part="label" className="min-w-0 max-w-full shrink-0 font-mono wrap-anywhere">{s.label}</span>
-																{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
-															</ComboboxItem>
-														))}
-													</ComboboxGroup>
-												) : null}
-												{fileItems.length && (designItems.length || convItems.length) ? <ComboboxSeparator /> : null}
-												{designItems.length ? (
-													<ComboboxGroup data-group="designs">
-														<ComboboxLabel>Designs</ComboboxLabel>
-														{designItems.map((s) => (
-															<ComboboxItem key={s.value} value={s} index={idx++}>
-																<LayoutTemplateIcon className="size-3.5 shrink-0 text-primary" />
-																<span data-part="label" className="min-w-0 shrink truncate font-medium">{s.label}</span>
-																{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
-															</ComboboxItem>
-														))}
-													</ComboboxGroup>
-												) : null}
-												{designItems.length && convItems.length ? <ComboboxSeparator /> : null}
-												{convItems.length ? (
-													<ComboboxGroup data-group="conversations">
-														<ComboboxLabel>Conversations</ComboboxLabel>
-														{convItems.map((s) => (
-															<ComboboxItem key={s.value} value={s} index={idx++} disabled={s.disabled}>
-																<MessageSquareIcon className={cn("size-3.5 shrink-0", s.disabled ? "text-muted-foreground" : "text-info")} />
-																<span data-part="label" className="min-w-0 shrink truncate font-medium">{s.label}</span>
-																{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
-															</ComboboxItem>
-														))}
-													</ComboboxGroup>
-												) : null}
-											</>
-										);
-									})()
-								) : (
-									<ComboboxGroup>
-										{kind === "skill" ? <ComboboxLabel>Skills</ComboboxLabel> : null}
-										{items.map((s, i) => (
-											<ComboboxItem key={s.value} value={s} index={i}>
-												<span data-part="label" className="min-w-0 max-w-full shrink-0 font-mono wrap-anywhere">{s.label}</span>
-												{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
-											</ComboboxItem>
-										))}
-									</ComboboxGroup>
-								)}
-							</ComboboxList>
-						</ComboboxContent>
+						<ComposerSuggestionContent items={items} kind={kind} anchor={anchor} />
 					</Combobox>
 					<InputGroupAddon align="block-end" className="min-w-0 justify-between gap-2 @max-sm/bar:gap-1.5 @max-sm/bar:px-2">
 						<div className="flex min-w-0 flex-1 items-center gap-1 @max-sm/bar:gap-0.5">
@@ -2032,34 +1670,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 								</TooltipContent>
 							</HoverTooltip>
 							<ReadAloudComposerButton tab={tab} />
-							{supportsSpeech(store.platform) ? (
-								<HoverTooltip>
-									<TooltipTrigger
-										render={
-											<InputGroupButton
-												size="icon-sm"
-												className={cn("@max-sm/bar:size-7 touch-none select-none", voice !== "off" && "group/audio")}
-												variant={voice !== "off" ? "secondary" : "ghost"}
-												aria-pressed={voice !== "off"}
-												data-action="dictate"
-												data-mode={voice !== "off" ? dictateMode : undefined}
-												onPointerDown={onMicPointerDown}
-												onPointerUp={(e) => onMicPointerEnd(e, false)}
-												onPointerCancel={(e) => onMicPointerEnd(e, true)}
-												onContextMenu={(e) => e.preventDefault()}
-												onClick={onMicClick}
-												aria-label={voice === "off" ? "Dictate the message (tap or hold)" : dictateMode === "ptt" ? "Release to stop dictating" : "Stop listening"}
-											/>
-										}
-									>
-										{voice !== "off" ? <DictationMicBars active={voice === "listening"} stopOnHover={dictateMode === "tap"} /> : <MicIcon />}
-									</TooltipTrigger>
-									<TooltipContent side="top">
-										{voice === "off" ? "Tap to dictate, or hold to talk" : dictateMode === "ptt" ? "Release to stop" : "Stop listening"}
-										{voice === "off" ? <Kbd>{shortcut("⌃R")}</Kbd> : null}
-									</TooltipContent>
-								</HoverTooltip>
-							) : null}
+							<DictationMicButton dictation={dictation} />
 							{(tab.busy || tab.isQueued) && !hasMessage ? (
 								<HoverTooltip>
 									<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="destructive" className="rounded-full @max-sm/bar:size-7" onClick={() => void store.stop(tab)} data-action="stop" aria-label={tab.busy ? "Stop" : "Cancel queued"} />}><SquareIcon /></TooltipTrigger>

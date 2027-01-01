@@ -143,7 +143,9 @@ test("code view: changes, diffs, files and file text of a conversation's folder,
 	assert.deepEqual(names, ["src/", ".gitattributes", "blob.bin", "fresh.md"], "folders first; git's own folder and a link that leads out are left out");
 	assert.deepEqual((await client.tree("main", "proj", "src")).entries.map((e) => e.name), ["app.ts"]);
 	assert.equal((await client.file("main", "proj", "fresh.md")).text, "# new\n\ntext\n");
-	assert.deepEqual(await client.file("main", "proj", "blob.bin"), { size: 4, binary: true, truncated: false });
+	const blob = await client.file("main", "proj", "blob.bin");
+	assert.equal(typeof blob.mtime, "number");
+	assert.deepEqual({ size: blob.size, binary: blob.binary, truncated: blob.truncated }, { size: 4, binary: true, truncated: false });
 	for (const bad of ["leak.txt", "../notes.txt", path.join(outside, "notes.txt"), "src"]) await assert.rejects(client.file("main", "proj", bad), /nothing there|404/, bad);
 	await assert.rejects(client.tree("main", "proj", ".."), /nothing there|404/);
 

@@ -48,11 +48,20 @@ export function CursorOverlay({ cursors, excludeActorId, mode, camera }: CursorO
 						? `${Math.max(0, Math.min(1, c.y!)) * 100}%`
 						: `${c.y! * (camera?.zoom ?? 1) + (camera?.y ?? 0)}px`;
 
+				const posStyle =
+					mode === "normalized"
+						? { left, top }
+						: { transform: `translate3d(${left}, ${top}, 0)` };
+
 				return (
 					<div
 						key={c.actorId}
-						className="absolute top-0 left-0 will-change-transform transition-transform duration-75 ease-out"
-						style={{ transform: `translate3d(${left}, ${top}, 0)` }}
+						className={
+							mode === "normalized"
+								? "absolute transition-[left,top] duration-75 ease-out"
+								: "absolute top-0 left-0 will-change-transform transition-transform duration-75 ease-out"
+						}
+						style={posStyle}
 					>
 						<svg
 							width="16"

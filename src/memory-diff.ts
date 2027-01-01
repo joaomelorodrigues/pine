@@ -1,14 +1,21 @@
-/** Recorded `MEMORY.md` update attached to a top-level owner turn (Node-free, shared with UIs). */
+/** Where an agent instruction file lives: the agent's workspace or pine's shared home (`main` only). */
+export type InstructionScope = "workspace" | "shared";
+
+/** Recorded agent instruction-file update attached to a top-level owner turn (Node-free, shared with UIs). */
 export interface MemoryUpdate {
+	/** Instruction filename (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`, or shared `USER.md`). Defaults to `"MEMORY.md"`. */
+	file?: string;
+	/** Where the file lives (`"workspace"` or `"shared"`). Defaults to `"workspace"`. */
+	scope?: InstructionScope;
 	/** Compact unified diff lines (`+`/`-`, separated by `@@ ... @@` when multi-hunk) for `DiffBlock`. */
 	diff: string;
 	/** Count of added lines. */
 	added: number;
 	/** Count of removed lines. */
 	removed: number;
-	/** Normalized `MEMORY.md` text before this turn modified it. */
+	/** Normalized file text before this turn modified it. */
 	before: string;
-	/** Normalized `MEMORY.md` text after this turn (or after an owner inline edit). */
+	/** Normalized file text after this turn (or after an owner inline edit). */
 	after: string;
 	/** Original changed excerpt (empty on pure addition). */
 	snippetBefore: string;
@@ -18,12 +25,39 @@ export interface MemoryUpdate {
 	anchorBefore?: string;
 	/** True when changes span multiple hunks or created/replaced the entire file. */
 	wholeFile?: true;
-	/** Lifecycle state of this inline memory card. */
+	/** Lifecycle state of this inline update card. */
 	state: "applied" | "reverted" | "edited";
 	/** True once the owner has modified this update inline (preserved across undo/restore). */
 	edited?: boolean;
 	/** Timestamp (ms) of the last change. */
 	at: number;
+}
+
+/** Compact diff summary attached to `edit` / `write` tool calls for live and expanded tool rows (Node-free). */
+export interface ToolEditDiff {
+	/** Compact unified diff lines (`+`/`-`, separated by `@@ ... @@` when multi-hunk) for `DiffBlock`. */
+	diff: string;
+	/** Total added lines across the edit (before truncation). */
+	added: number;
+	/** Total removed lines across the edit (before truncation). */
+	removed: number;
+	/** Total diff lines before capping `diff` for transport. */
+	totalLines: number;
+	/** True when `diff` was truncated for transport. */
+	truncated?: true;
+	/** True when the edit targets an agent instruction `.md` file that surfaces its own top-level card. */
+	instruction?: true;
+}
+
+/** Stable key identifying an instruction-file update within a turn (`"workspace:MEMORY.md"`, `"shared:USER.md"`, ...). */
+export function instructionUpdateKey(update: Pick<MemoryUpdate, "file" | "scope">): string {
+	return `${update.scope ?? "workspace"}:${update.file ?? "MEMORY.md"}`;
+}
+
+/** Reads all instruction-file updates from task metadata, staying backward-compatible with legacy `memoryUpdate`. */
+export function normalizeInstructionUpdates(meta?: { memoryUpdate?: MemoryUpdate; instructionUpdates?: MemoryUpdate[] }): MemoryUpdate[] {
+	if (Array.isArray(meta?.instructionUpdates) && meta.instructionUpdates.length > 0) return meta.instructionUpdates;
+	return meta?.memoryUpdate ? [meta.memoryUpdate] : [];
 }
 
 const MAX_LCS_CELLS = 160_000;
@@ -132,13 +166,13 @@ function extractHunks(ops: Op[]): Hunk[] {
 }
 
 /**
- * Compute a structured inline `MemoryUpdate` describing how `MEMORY.md` changed from `before` to `after`.
+ * Compute a structured inline `MemoryUpdate` describing how an instruction file changed from `before` to `after`.
  * Returns `undefined` when the normalized contents are identical.
  */
 export function buildMemoryUpdate(
 	beforeRaw: string,
 	afterRaw: string,
-	opts: { state?: MemoryUpdate["state"]; at?: number } = {},
+	opts: { state?: MemoryUpdate["state"]; at?: number; file?: string; scope?: InstructionScope } = {},
 ): MemoryUpdate | undefined {
 	const before = normalize(beforeRaw);
 	const after = normalize(afterRaw);
@@ -189,6 +223,8 @@ export function buildMemoryUpdate(
 	}
 
 	return {
+		...(opts.file ? { file: opts.file } : {}),
+		...(opts.scope ? { scope: opts.scope } : {}),
 		diff: diffParts.join("\n"),
 		added,
 		removed,
@@ -261,13 +297,15 @@ function replaceLines(current: string, fromSnippet: string, toSnippet: string, a
 	return joinFile([...curLines, ...toLines]);
 }
 
-const CONFLICT = "MEMORY.md has changed since this update — open the full file to edit it.";
+function conflictMessage(update: Pick<MemoryUpdate, "file">): string {
+	return `${update.file ?? "MEMORY.md"} has changed since this update — open the full file to edit it.`;
+}
 
 export type MemoryMutationResult =
 	| { ok: true; nextText: string; nextUpdate: MemoryUpdate }
 	| { ok: false; error: string };
 
-/** Apply an inline owner edit to a memory update card against the current `MEMORY.md` on disk. */
+/** Apply an inline owner edit to an instruction-file update card against the current file on disk. */
 export function applyMemoryEdit(currentRaw: string, update: MemoryUpdate, nextSnippetRaw: string, at = Date.now()): MemoryMutationResult {
 	const current = normalize(currentRaw);
 	const nextSnippet = normalize(nextSnippetRaw).replace(/\n+$/, "");
@@ -283,7 +321,7 @@ export function applyMemoryEdit(currentRaw: string, update: MemoryUpdate, nextSn
 		nextText = replaceLines(current, update.snippetAfter, nextSnippet, update.anchorBefore);
 	}
 
-	if (nextText === undefined) return { ok: false, error: CONFLICT };
+	if (nextText === undefined) return { ok: false, error: conflictMessage(update) };
 
 	// If the owner edited the passage all the way back to the pre-turn state, treat it as reverted.
 	if (nextText === update.before) {
@@ -294,7 +332,7 @@ export function applyMemoryEdit(currentRaw: string, update: MemoryUpdate, nextSn
 		};
 	}
 
-	const rebuilt = buildMemoryUpdate(update.before, nextText, { state: "edited", at });
+	const rebuilt = buildMemoryUpdate(update.before, nextText, { state: "edited", at, file: update.file, scope: update.scope });
 	if (!rebuilt) {
 		return {
 			ok: true,
@@ -317,7 +355,7 @@ export function applyMemoryEdit(currentRaw: string, update: MemoryUpdate, nextSn
 	};
 }
 
-/** Undo a turn's memory update against the current `MEMORY.md` on disk. */
+/** Undo a turn's instruction-file update against the current file on disk. */
 export function revertMemoryUpdate(currentRaw: string, update: MemoryUpdate, at = Date.now()): MemoryMutationResult {
 	const current = normalize(currentRaw);
 	if (update.state === "reverted") return { ok: true, nextText: current, nextUpdate: update };
@@ -329,7 +367,7 @@ export function revertMemoryUpdate(currentRaw: string, update: MemoryUpdate, at 
 		nextText = replaceLines(current, update.snippetAfter, update.snippetBefore, update.anchorBefore);
 	}
 
-	if (nextText === undefined) return { ok: false, error: CONFLICT };
+	if (nextText === undefined) return { ok: false, error: conflictMessage(update) };
 	return {
 		ok: true,
 		nextText,
@@ -337,7 +375,7 @@ export function revertMemoryUpdate(currentRaw: string, update: MemoryUpdate, at 
 	};
 }
 
-/** Re-apply a previously undone memory update against the current `MEMORY.md` on disk. */
+/** Re-apply a previously undone instruction-file update against the current file on disk. */
 export function restoreMemoryUpdate(currentRaw: string, update: MemoryUpdate, at = Date.now()): MemoryMutationResult {
 	const current = normalize(currentRaw);
 	if (update.state !== "reverted") return { ok: true, nextText: current, nextUpdate: update };
@@ -349,10 +387,116 @@ export function restoreMemoryUpdate(currentRaw: string, update: MemoryUpdate, at
 		nextText = replaceLines(current, update.snippetBefore, update.snippetAfter, update.anchorBefore);
 	}
 
-	if (nextText === undefined) return { ok: false, error: CONFLICT };
+	if (nextText === undefined) return { ok: false, error: conflictMessage(update) };
 	return {
 		ok: true,
 		nextText,
 		nextUpdate: { ...update, state: update.edited ? "edited" : "applied", at },
+	};
+}
+
+const DEFAULT_TOOL_DIFF_LINES = 80;
+const DEFAULT_TOOL_DIFF_CHARS = 6000;
+
+function pickStr(obj: Record<string, unknown>, keys: string[]): string | undefined {
+	for (const k of keys) if (typeof obj[k] === "string") return obj[k] as string;
+	return undefined;
+}
+
+const OLD_TEXT_KEYS = ["oldText", "old_text", "old_string", "old_str", "search", "target", "Target"];
+const NEW_TEXT_KEYS = ["newText", "new_text", "new_string", "new_str", "replace", "replacement", "Replacement"];
+const CONTENT_KEYS = ["content", "contents", "text", "data"];
+
+/**
+ * Purely derive a compact `ToolEditDiff` from `edit` or `write` tool arguments (no filesystem reads).
+ * Returns `undefined` for non-edit tools or no-op changes.
+ */
+export function buildToolEditDiff(
+	toolName: string,
+	rawArgs: unknown,
+	opts: { maxLines?: number; maxChars?: number; instruction?: boolean } = {},
+): ToolEditDiff | undefined {
+	if (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) return undefined;
+	const base = toolName.replace(/^mcp_pine_/, "").replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "");
+	if (base !== "edit" && base !== "write") return undefined;
+
+	const args = rawArgs as Record<string, unknown>;
+	const maxLines = opts.maxLines ?? DEFAULT_TOOL_DIFF_LINES;
+	const maxChars = opts.maxChars ?? DEFAULT_TOOL_DIFF_CHARS;
+
+	const allDiffLines: string[] = [];
+	let added = 0;
+	let removed = 0;
+
+	if (base === "edit") {
+		let items: Array<{ oldText: string; newText: string }> = [];
+		const rawEdits = Array.isArray(args.edits) ? args.edits : Array.isArray(args.Edits) ? args.Edits : undefined;
+		if (rawEdits) {
+			for (const entry of rawEdits) {
+				if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+				const rec = entry as Record<string, unknown>;
+				const oldText = pickStr(rec, OLD_TEXT_KEYS);
+				const newText = pickStr(rec, NEW_TEXT_KEYS);
+				if (oldText !== undefined && newText !== undefined) items.push({ oldText, newText });
+			}
+		} else {
+			const oldText = pickStr(args, OLD_TEXT_KEYS);
+			const newText = pickStr(args, NEW_TEXT_KEYS);
+			if (oldText !== undefined && newText !== undefined) items.push({ oldText, newText });
+		}
+		if (!items.length) return undefined;
+
+		let hunkCount = 0;
+		for (const item of items) {
+			const before = normalize(item.oldText);
+			const after = normalize(item.newText);
+			if (before === after) continue;
+			const ops = diffLines(splitLines(before), splitLines(after));
+			const hunks = extractHunks(ops);
+			for (const h of hunks) {
+				if (hunkCount > 0) allDiffLines.push("@@ ... @@");
+				hunkCount++;
+				for (const line of h.removed) {
+					allDiffLines.push(`-${line}`);
+					removed++;
+				}
+				for (const line of h.added) {
+					allDiffLines.push(`+${line}`);
+					added++;
+				}
+			}
+		}
+	} else {
+		const content = pickStr(args, CONTENT_KEYS);
+		if (content === undefined) return undefined;
+		const lines = splitLines(content);
+		if (!lines.length) return undefined;
+		for (const line of lines) {
+			allDiffLines.push(`+${line}`);
+			added++;
+		}
+	}
+
+	if (!allDiffLines.length || (added === 0 && removed === 0)) return undefined;
+
+	const kept: string[] = [];
+	let chars = 0;
+	let truncated = false;
+	for (const line of allDiffLines) {
+		if (kept.length >= maxLines || (kept.length > 0 && chars + line.length + 1 > maxChars)) {
+			truncated = true;
+			break;
+		}
+		kept.push(line);
+		chars += line.length + 1;
+	}
+
+	return {
+		diff: kept.join("\n"),
+		added,
+		removed,
+		totalLines: allDiffLines.length,
+		...(truncated ? { truncated: true } : {}),
+		...(opts.instruction ? { instruction: true } : {}),
 	};
 }

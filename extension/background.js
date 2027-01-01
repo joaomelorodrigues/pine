@@ -227,27 +227,53 @@ async function enter(room, title) {
 	return found;
 }
 
-/** A new tab in the conversation's group, which is made with its first tab. Never in front unless newWindow is requested. */
+/** A normal browser window to open a tab in, or undefined when none exists. */
+async function normalWindowId() {
+	const focused = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => undefined);
+	if (focused?.type === "normal") return focused.id;
+	const all = await chrome.windows.getAll({ windowTypes: ["normal"] }).catch(() => []);
+	return all.find((w) => w.type === "normal")?.id;
+}
+
+/**
+ * Adds a tab to a group (creating one when groupId is undefined). Chrome can reject tabs.group
+ * with "Tabs can only be moved to and from normal windows." on a window that has never been
+ * focused or is still activating; focus the window and retry once.
+ */
+async function groupTab(tabId, groupId, windowId) {
+	const opts = groupId === undefined ? { tabIds: [tabId], createProperties: { windowId } } : { tabIds: [tabId], groupId };
+	try {
+		return await chrome.tabs.group(opts);
+	} catch (e) {
+		if (!/normal windows/i.test(text(e))) throw e;
+		await chrome.windows.update(windowId, { focused: true }).catch(() => {});
+		await new Promise((r) => setTimeout(r, 150));
+		return await chrome.tabs.group(opts);
+	}
+}
+
+/** A new tab in the conversation's group, which is made with its first tab. Never in front unless a new window is opened. */
 async function open(room, title, url, newWindow = false) {
 	const existing = await groupsOf(room);
 	let groupId = newWindow ? undefined : existing[0];
 	let windowId;
 	if (groupId !== undefined) windowId = (await chrome.tabGroups.get(groupId)).windowId;
-	else if (!newWindow) windowId = (await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => undefined))?.id;
+	else if (!newWindow) windowId = await normalWindowId();
 	let tab;
 	if (windowId === undefined) {
 		// Either a dedicated foreground window was requested, or no normal window exists at all (on a Mac, after the last one was closed).
-		const created = await chrome.windows.create({ url: "about:blank", focused: newWindow === true });
-		tab = created.tabs[0];
+		// Always focus a newly created window: Chrome rejects chrome.tabs.group() on a focused:false window until it has been activated.
+		const created = await chrome.windows.create({ url: "about:blank", type: "normal", focused: true });
 		windowId = created.id;
+		tab = created.tabs?.[0] ?? (await chrome.tabs.query({ windowId }))[0] ?? (await chrome.tabs.create({ windowId, url: "about:blank", active: false }));
 	} else tab = await chrome.tabs.create({ windowId, url: "about:blank", active: false });
 	pending.add(tab.id);
 	try {
 		if (groupId === undefined) {
-			groupId = await chrome.tabs.group({ tabIds: [tab.id], createProperties: { windowId } });
+			groupId = await groupTab(tab.id, undefined, windowId);
 			await chrome.tabGroups.update(groupId, { title, color: COLOR });
 			groups[room] = [...existing, groupId];
-		} else await chrome.tabs.group({ tabIds: [tab.id], groupId });
+		} else await groupTab(tab.id, groupId, windowId);
 		mine[tab.id] = room;
 		save();
 		const targetInfo = await attach(tab.id, room);

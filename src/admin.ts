@@ -596,7 +596,14 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 		for (const field of ["grouped", "sorted"] as const) {
 			const map = next[field];
 			if (!map) continue;
-			const kept = Object.fromEntries(Object.entries(map).filter(([k]) => !k.endsWith(`:${id}`)));
+			const kept = Object.fromEntries(
+				Object.entries(map).filter(([k]) => {
+					const colon = k.indexOf(":");
+					if (colon <= 0) return true;
+					const rest = k.slice(colon + 1);
+					return rest !== id && !rest.startsWith(`${id}:folder:`);
+				}),
+			);
 			if (Object.keys(kept).length !== Object.keys(map).length) {
 				if (Object.keys(kept).length) next[field] = kept;
 				else delete next[field];
@@ -827,12 +834,22 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 		for (const field of ["grouped", "sorted"] as const) {
 			const map = next[field];
 			if (!map) continue;
-			const suffix = `:${from}`;
 			const renamed = Object.fromEntries(
 				Object.entries(map).map(([k, v]) => {
-					const mapped = k.endsWith(suffix) ? `${k.slice(0, -suffix.length)}:${to}` : k;
-					if (mapped !== k) dirty = true;
-					return [mapped, v];
+					const colon = k.indexOf(":");
+					if (colon > 0) {
+						const lens = k.slice(0, colon);
+						const rest = k.slice(colon + 1);
+						if (rest === from) {
+							dirty = true;
+							return [`${lens}:${to}`, v];
+						}
+						if (rest.startsWith(`${from}:folder:`)) {
+							dirty = true;
+							return [`${lens}:${to}${rest.slice(from.length)}`, v];
+						}
+					}
+					return [k, v];
 				}),
 			);
 			next[field] = renamed;
@@ -1373,6 +1390,7 @@ export const SETTINGS: Record<string, Setting> = {
 	"cleanup.worktreeDays": { title: "Clean up abandoned worktrees", about: "How many days to keep an abandoned git worktree (a separate working folder made for a conversation that was deleted while it still had unmerged changes). After this many days, Pine saves any uncommitted changes to its branch, keeps the branch, and removes the folder. Worktrees that are already merged are cleaned up on the next sweep anyway. Set to 0 to leave abandoned worktrees until you remove them manually.", kind: { from: 0, to: 3650 }, now: (c) => String(c.cleanup.worktreeDays), live: true },
 	"cleanup.eventDays": { title: "Keep event log", about: "How many days of activity events to keep. Older events are deleted automatically, along with old pictures returned by tools and backup copies of reset conversations.", kind: { from: 1, to: 3650 }, now: (c) => String(c.cleanup.eventDays), live: true },
 	"cleanup.logMb": { title: "Log file size limit", about: "Maximum size of Pine's log file, in megabytes. When the log gets bigger than this, Pine deletes the older half to make room.", kind: { from: 1, to: 10_000 }, now: (c) => String(c.cleanup.logMb), live: true },
+	"cleanup.artifactsMb": { title: "Staged artifacts size limit", about: "Maximum megabytes of staged conversation, board, and remote-share artifacts Pine keeps on disk. When this limit is reached, Pine evicts the least-recently-used blobs first.", kind: { from: 1, to: 1_000_000 }, now: (c) => String(c.cleanup.artifactsMb), live: true },
 	"security.askAccess": { title: "Ask when an agent needs more", about: "When on, if a sandboxed agent hits a blocked file, folder, or the internet, Pine automatically pops up a permission prompt so you can allow it for this conversation. When off, Pine blocks the action silently without popping up a prompt, so the agent has to ask you directly instead.", kind: "boolean", now: (c) => String(c.security.askAccess), live: true },
 	"security.approvalTimeout": { title: "How long an approval waits", about: "How long an approval prompt waits for your answer (for example, 5m) before automatically saying no. Normal questions an agent asks you in chat don't time out; you answer those with a reply whenever you're ready.", kind: "duration", now: (c) => ms(c.security.approvalTimeoutMs), live: false },
 	"security.unattendedApproval": {
@@ -1390,8 +1408,8 @@ export const SETTINGS: Record<string, Setting> = {
 		live: true,
 	},
 	"ui.view": {
-		title: "View",
-		about: "Which visual view shows in the Pine app's side panel, matched by file name in Pine's views folder (for example, office for office.ts). You can also switch views at the top of the panel. Set to off to hide the panel and its button. If not set, Pine uses overview (or the first view in the folder).",
+		title: "Views",
+		about: "Which visual view opens in Pine's Views tab: overview (built-in grid of active and recent sessions with live previews and completion status), agents (built-in agent operations and topology view), or a custom script in Pine's views folder (for example, office or workshop). You can also switch views at the top of the tab. Set to off to hide Views. If not set, Pine uses overview.",
 		kind: "view",
 		now: (c) => c.ui.view ?? `not set (${viewInForce(undefined, listViews(c.home)) ?? "no view"})`,
 		live: true,

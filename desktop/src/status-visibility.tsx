@@ -21,7 +21,7 @@ export interface AgentVisibilityCoverage {
 /** True when any counter in a `TileStatus` is non-zero. */
 export function hasTileStatus(status?: TileStatus): boolean {
 	if (!status) return false;
-	return status.waits > 0 || status.failed > 0 || status.unread > 0 || status.working > 0 || status.queued > 0 || status.draft > 0;
+	return status.waits > 0 || status.failed > 0 || status.unread > 0 || status.working > 0 || status.queued > 0 || status.draft > 0 || status.background > 0;
 }
 
 /**

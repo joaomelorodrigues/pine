@@ -7,7 +7,7 @@
 // No React, no store: the palette and the tests use it too.
 import type { AgentInfo, Extension, McpServer, ModelServer, Provider, Route, Schedule, Setting, Skill, SourceInfo } from "./api.ts";
 import { providerName, providerWords } from "./providers.ts";
-import { fuzzy } from "./text.ts";
+import { queryWords, tightFuzzy, wordBoundaryIndex } from "./search.ts";
 
 /** Where a found thing is: a page of Settings, an optional sub-tab, an agent's page, and the element in it. */
 export interface Place {
@@ -124,6 +124,7 @@ export const PLACES: Static[] = [
 	{ id: "window-opacity", ...appearance, title: "Background opacity", about: "Adjust how opaque panels and the terminal are over the window backdrop.", words: "transparency translucent alpha opacity background-opacity ghostty", find: at("window-opacity"), when: (s) => s.windowAppearance === true },
 	{ id: "sidebar-layout", ...appearance, title: "Sidebar layout", about: "Keep folders and agents flush-left for wider titles, or indent their conversations along a subtle tree rail.", words: "sidebar indent indentation tree rail flush compact layout", find: at("sidebar-layout") },
 	{ id: "hover-previews", ...appearance, title: "Preview conversations on hover", about: "Open a preview card with recent messages and live status when hovering a conversation in the sidebar.", words: "sidebar hover preview card hovercard popover tooltip transcript", find: at("hover-previews") },
+	{ id: "open-links", ...appearance, title: "Open links in", about: "Choose whether clicked web links in conversations open in Pine's browser or your browser.", words: "link url web browser external default click open pine system", find: at("open-links") },
 	{ id: "notifications", ...appearance, title: "Desktop notifications", about: "Get desktop alerts when an agent finishes, stops, or needs your input while the app is in the background.", words: "notify alert banner sound done", find: at("notifications"), when: (s) => !s.mobilePush },
 	{ id: "mobile-notifications", ...appearance, title: "System notifications", about: "End-to-end encrypted push alerts for approvals, questions, finished turns, and live progress.", words: "push notify alert banner sound done live updates live activities lock screen", find: at("notifications"), when: (s) => s.mobilePush === true },
 	{ id: "live-activities", ...appearance, title: "Live Updates & Live Activities", about: "Show ongoing progress for active agent runs on the Lock Screen and status bar.", words: "live updates live activities dynamic island progress ongoing push notification", find: at("live-activities"), when: (s) => s.mobilePush === true },
@@ -306,29 +307,37 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 }
 
 /**
- * The entries that fit the words, best first: every word in the title, then every word somewhere in what is
- * said of it, then the title's letters in order. Words are matched as the start of a word or anywhere in it.
+ * The entries that fit the words, best first: exact title, every word at a word boundary in the title,
+ * every word in the title, every word in title/path/keywords, every word including description, then tight
+ * fuzzy subsequence on the title.
  */
 export function search(all: Entry[], query: string): Entry[] {
 	const q = query.trim().toLowerCase();
 	if (!q) return [];
-	const words = q.split(/\s+/);
+	const words = queryWords(q);
 	const scored: Array<{ e: Entry; score: number }> = [];
 	for (const e of all) {
 		const title = e.title.toLowerCase();
 		const named = `${title} ${e.path.join(" ")} ${e.words ?? ""}`.toLowerCase();
 		const said = `${named} ${e.about ?? ""}`.toLowerCase();
-		const score = title === q
-			? 5
-			: words.every((w) => title.includes(w))
-				? title.startsWith(words[0]) || title.includes(` ${words[0]}`) ? 4 : 3
-				: words.every((w) => named.includes(w))
-					? 2
-					: words.every((w) => said.includes(w))
-						? 1
-						: q.length >= 3 && fuzzy(q, e.title) >= 0
-							? 0.5
-							: 0;
+		const score =
+			title === q
+				? 6
+				: words.every((w) => title.includes(w))
+					? words.every((w) => wordBoundaryIndex(title, w) >= 0)
+						? title.startsWith(words[0])
+							? 5
+							: 4.5
+						: 3.5
+					: words.every((w) => named.includes(w))
+						? words.every((w) => wordBoundaryIndex(named, w) >= 0)
+							? 2.5
+							: 2
+						: words.every((w) => said.includes(w))
+							? 1
+							: words.length === 1 && q.length >= 3 && tightFuzzy(q, e.title) > 0
+								? 0.5
+								: 0;
 		if (score) scored.push({ e, score });
 	}
 	// Stable: within a score, the order of the pages.
