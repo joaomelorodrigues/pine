@@ -177,10 +177,9 @@ for you across connected machines.
 - **GitHub PR and CI state**: the preview card of a conversation and the Changes view name its branch,
   pull request (`#number`, open, merged, closed or draft), CI state and branch stack. GitHub PR/CI badges and branch stacks (`index/size`, `parent ← branch`) stay with that conversation.
 - **Messages**: Both sides are in bubbles, yours in the agent's color where it has one and else in the
-  theme's brand color. **Reply**, **React** and a `…` menu (pin, copy, quote, read aloud, branch, **Undo from
+  theme's brand color. **Reply** and a `…` menu (pin, copy, quote, read aloud, branch, **Undo from
   here…**) stand beside each message. The last is [`/undo`](coding.md) to that message: everything after
-  it goes too, with its file changes, and `/redo` brings it back until you send another message. A
-  reaction is one emoji on a message, yours or the agent's; the agent learns of it with your next message.
+  it goes too, with its file changes, and `/redo` brings it back until you send another message.
 - **Scroll fades & scrollbars**: Scrollable areas (sidebar, transcript, panel, hover cards)
   apply soft edge scroll fades and auto-hiding custom scrollbars (native overlay scrollbar on
   WebKit/iOS). Scrolling up locks position and shows a jump-to-bottom button.

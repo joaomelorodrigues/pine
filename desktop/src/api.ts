@@ -10,7 +10,6 @@ import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInf
 import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { PinnedMessage } from "../../src/pins.ts";
-import type { Reaction } from "../../src/reactions.ts";
 import type { CanvasDoc, CanvasHtmlEdit, CanvasSessionState, CanvasStateOp, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
 import { type InstructionScope, instructionUpdateKey, type MemoryUpdate, normalizeInstructionUpdates, type ToolEditDiff } from "../../src/memory-diff.ts";
@@ -1615,8 +1614,6 @@ export interface OpenConversation {
 	worktree: WorktreeInfo | null;
 	goal?: GoalInfo;
 	swarm?: SwarmInfo;
-	/** Absent from an older pine. */
-	reactions?: Reaction[];
 	todos: Todo[];
 	programs: Program[];
 	boards: BoardBrief[];
@@ -1649,9 +1646,6 @@ export const api = {
 		})),
 	archiveSessions: (items: Array<{ agent: string; session: string }>, archived: boolean) =>
 		post<{ archived: Record<string, number>; zones: Zone[] }>("/zones", { action: "archive", items, archived }),
-	/** None from an older pine, which has no such route. */
-	reactions: (agent: string, session: string): Promise<Reaction[]> => get<Reaction[]>(`${a(agent)}/reactions${s(session)}`).catch(() => []),
-	react: (agent: string, session: string, task: number, part: Reaction["part"], emoji: string | null) => post<Reaction[]>(`${a(agent)}/reactions`, { session, task, part, emoji }),
 	/** None from an older pine, which has no such route. */
 	pinnedMessages: async (agent: string): Promise<PinnedMessage[]> => {
 		try {

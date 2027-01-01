@@ -631,7 +631,6 @@ export class HttpServer {
 						if (sub === "swarm") return send(200, { swarm: this.manager.swarms.get(needAgent(), session) });
 						if (sub === "worktree") return send(200, { worktree: (await this.manager.worktreeStatus(needAgent(), session)) ?? null });
 						if (sub === "nudge") return send(200, { nudge: this.manager.worktreeNudgeOf(needAgent(), session) });
-						if (sub === "reactions") return send(200, this.manager.reactionsOf(needAgent(), session));
 						if (sub === "pinned-messages") return send(200, this.manager.pinnedMessages(needAgent()));
 						if (sub === "design") return send(200, this.manager.designOf(needAgent(), session));
 						if (sub === "canvas") {
@@ -2034,15 +2033,6 @@ export class HttpServer {
 				} catch (e) {
 					if (e && typeof e === "object" && (e as { needsBypass?: boolean }).needsBypass) return send(409, { error: errText(e), needsBypass: true });
 					throw new HttpError(409, errText(e));
-				}
-			}
-			if (parts[0] === "agents" && parts[2] === "reactions" && parts.length === 3) {
-				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
-				if (typeof body.session !== "string" || !body.session) throw new HttpError(400, "session: the conversation's name");
-				try {
-					return send(200, this.manager.react(parts[1], body.session, body.task, body.part, body.emoji));
-				} catch (e) {
-					throw new HttpError(400, errText(e));
 				}
 			}
 			if (parts[0] === "agents" && parts[2] === "pinned-messages" && parts.length === 3) {

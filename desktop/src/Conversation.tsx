@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { EllipsisIcon, SmilePlusIcon, ArrowUpRightIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, PinIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, TargetIcon, TerminalIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
+import { EllipsisIcon, ArrowUpRightIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, PinIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, TargetIcon, TerminalIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
 import { ModelIcon } from "@/components/model-icon";
 import { type ComponentProps, type CSSProperties, Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMediaQuery } from "usehooks-ts";
@@ -927,43 +927,16 @@ function SpeakMessageButton({ tab, bubbleId, text, task }: { tab: Tab; bubbleId:
 	);
 }
 
-/** The reactions offered: agree, disagree, thanks, funny, done, thinking, looking, celebrate. */
-const REACTIONS = ["👍", "👎", "❤️", "😂", "✅", "🤔", "👀", "🎉"];
-
-/** The reaction to a message. A row is drawn again only when its message changes, so what shows it listens for itself. */
-const useReaction = (tab: Tab, task: number, part: "prompt" | "answer"): string | undefined => useSyncExternalStore(tab.subscribe, () => store.reactionTo(tab, task, part));
-
-/** Picks a reaction to a message. The one that is on is marked, and picking it again takes it off. */
-function ReactButton({ tab, task, part }: { tab: Tab; task: number; part: "prompt" | "answer" }) {
-	const [open, setOpen] = useState(false);
-	const on = useReaction(tab, task, part);
-	return (
-		<Popover open={open} onOpenChange={setOpen}>
-			<HoverTooltip>
-				<TooltipTrigger render={<PopoverTrigger render={<Button variant="ghost" size="icon-sm" data-action="react" aria-label="React to the message" />} />}><SmilePlusIcon /></TooltipTrigger>
-				<TooltipContent>React</TooltipContent>
-			</HoverTooltip>
-			<PopoverContent side="top" className="w-auto flex-row gap-0.5 p-1" role="group" aria-label="Reactions">
-				{REACTIONS.map((e) => (
-					<Button key={e} variant={e === on ? "secondary" : "ghost"} size="icon-sm" aria-pressed={e === on} aria-label={`React with ${e}`} className="text-base" onClick={() => (setOpen(false), void store.react(tab, task, part, e))}>{e}</Button>
-				))}
-			</PopoverContent>
-		</Popover>
-	);
-}
-
-/** The pin of a message, if any, listened for as its reaction is. */
+/** The pin of a message, if any, listened for by itself: a row is drawn again only when its message changes. */
 const usePinned = (tab: Tab, task: number, part: "prompt" | "answer"): string | undefined => useSyncExternalStore(tab.subscribe, () => store.pinOf(tab.agent, task, part));
 
-/** The pin and the reaction on a bubble's lower edge; a click takes either off. */
+/** The pin on a bubble's lower edge; a click takes it off. */
 function MessageMarks({ tab, task, part }: { tab: Tab; task: number; part: "prompt" | "answer" }) {
-	const on = useReaction(tab, task, part);
 	const pinned = usePinned(tab, task, part);
-	if (!on && !pinned) return null;
+	if (!pinned) return null;
 	return (
 		<BubbleReactions align={part === "prompt" ? "start" : "end"} className="ring-background">
-			{pinned ? <Button variant="ghost" size="icon-xs" className="rounded-full" data-slot="pinned" aria-label="Pinned. Unpin the message" onClick={() => void store.unpinMessage(tab.agent, pinned)}><PinIcon /></Button> : null}
-			{on ? <Button variant="ghost" size="xs" data-slot="reaction" className="h-6 rounded-full px-1.5 text-sm" aria-label={`Your reaction ${on}. Take it off`} onClick={() => void store.react(tab, task, part, on)}>{on}</Button> : null}
+			<Button variant="ghost" size="icon-xs" className="rounded-full" data-slot="pinned" aria-label="Pinned. Unpin the message" onClick={() => void store.unpinMessage(tab.agent, pinned)}><PinIcon /></Button>
 		</BubbleReactions>
 	);
 }
@@ -972,19 +945,17 @@ function MessageMarks({ tab, task, part }: { tab: Tab; task: number; part: "prom
  * Beside a bubble: reply, and a menu of the rest. The same on both sides. Shown while the pointer or
  * the focus is on the message, and always on a touch screen. `onUndo` takes the conversation back to before the message.
  */
-function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranch, onUndo, react }: { at?: number; /** The message a reaction or a pin goes on; none where there is no agent of this pine to tell. */ react?: { task: number; part: "prompt" | "answer" }; text: string; tab: Tab; bubbleId: string; task?: number; onReply?: () => void; onQuote?: () => void; onBranch?: () => void; onUndo?: () => void }) {
+function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranch, onUndo, pinOn }: { at?: number; /** The message a pin goes on; none where there is no agent of this pine to keep it. */ pinOn?: { task: number; part: "prompt" | "answer" }; text: string; tab: Tab; bubbleId: string; task?: number; onReply?: () => void; onQuote?: () => void; onBranch?: () => void; onUndo?: () => void }) {
 	const snap = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
 	const more = useRef<HTMLButtonElement>(null);
 	const speaking = snap.speakingSource === "bubble" && snap.speakingBubbleId === bubbleId;
 	const reading = !speaking && isBubbleReadGlobally(snap, tab, { task, text });
-	// A phone has no room for three buttons beside a bubble: reply and react are in the menu there.
+	// A phone has no room for two buttons beside a bubble: reply is in the menu there.
 	const phone = useIsMobile();
-	const on = useReaction(tab, react?.task ?? -1, react?.part ?? "answer");
-	const pinned = usePinned(tab, react?.task ?? -1, react?.part ?? "answer");
+	const pinned = usePinned(tab, pinOn?.task ?? -1, pinOn?.part ?? "answer");
 	const items: MenuEntry[] = [
 		...(phone && onReply ? [{ id: "reply", label: "Reply" }] : []),
-		...(phone && react ? [{ id: "react", label: "React", items: REACTIONS.map((e) => ({ id: `react:${e}`, label: e, checked: e === on })) }] : []),
-		...(react ? [{ id: "pin", label: pinned ? "Unpin" : "Pin" }] : []),
+		...(pinOn ? [{ id: "pin", label: pinned ? "Unpin" : "Pin" }] : []),
 		{ id: "copy", label: "Copy" },
 		...(onQuote ? [{ id: "quote", label: "Quote" }] : []),
 		...(supportsSpeech(store.platform) ? [{ id: "speak", label: speaking ? "Stop reading" : "Read aloud", enabled: !reading }] : []),
@@ -994,8 +965,7 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 	];
 	const pick = (id: string) => {
 		if (id === "reply") onReply?.();
-		if (id.startsWith("react:") && react) void store.react(tab, react.task, react.part, id.slice("react:".length));
-		if (id === "pin" && react) void (pinned ? store.unpinMessage(tab.agent, pinned) : store.pinMessage(tab, react.task, react.part, text));
+		if (id === "pin" && pinOn) void (pinned ? store.unpinMessage(tab.agent, pinned) : store.pinMessage(tab, pinOn.task, pinOn.part, text));
 		if (id === "copy") void navigator.clipboard.writeText(text).then(() => store.flash("Copied the message.", "good"), () => store.flash("Could not copy the message.", "warn"));
 		if (id === "quote") onQuote?.();
 		if (id === "speak") readAloud.toggleBubble(tab, bubbleId, text);
@@ -1011,7 +981,6 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 					<TooltipContent>Reply</TooltipContent>
 				</HoverTooltip>
 			) : null}
-			{react && !phone ? <ReactButton tab={tab} {...react} /> : null}
 			<DropdownMenu>
 				<HoverTooltip>
 					<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={more} variant="ghost" size="icon-sm" className="max-md:rounded-full" data-action="more" aria-label="More for the message" />} />}><EllipsisIcon /></TooltipTrigger>
@@ -1622,7 +1591,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, lastAnswer?: boolean, 
 					onQuote={task !== undefined ? () => addQuote(tab, item.text, { task, part: "prompt" }, false) : undefined}
 					onBranch={task !== undefined ? branch : undefined}
 					onUndo={task !== undefined ? () => void undoFrom(tab, task, false) : undefined}
-					react={task !== undefined ? { task, part: "prompt" } : undefined}
+					pinOn={task !== undefined ? { task, part: "prompt" } : undefined}
 				/>
 			) : undefined;
 			const userActions =
@@ -1797,7 +1766,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, lastAnswer?: boolean, 
 					onReply={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, true) : undefined}
 					onQuote={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, false) : undefined}
 					onUndo={asked ? () => void undoFrom(tab, item.task, true) : undefined}
-					react={tab.kind === "chat" ? { task: item.task, part: "answer" } : undefined}
+					pinOn={tab.kind === "chat" ? { task: item.task, part: "answer" } : undefined}
 				/>
 			) : undefined;
 			return (
@@ -1842,7 +1811,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, lastAnswer?: boolean, 
 							<div className="border-l-2 border-info/55 pl-3.5">{bodyNode}</div>
 						) : (
 							<div className="flex w-full min-w-0 gap-1">
-								<Bubble variant="secondary" className={tools ? "max-w-[calc(100%-5.5rem)] max-md:max-w-[calc(100%-2.75rem)] has-data-[slot=bubble-reactions]:mb-3" : "max-w-[92%]"}>
+								<Bubble variant="secondary" className={tools ? "max-w-[calc(100%-3.75rem)] max-md:max-w-[calc(100%-2.75rem)] has-data-[slot=bubble-reactions]:mb-3" : "max-w-[92%]"}>
 									<BubbleContent className="rounded-2xl px-3.5 py-2.5">{bodyNode}</BubbleContent>
 									{tools && tab.kind === "chat" ? <MessageMarks tab={tab} task={item.task} part="answer" /> : null}
 								</Bubble>

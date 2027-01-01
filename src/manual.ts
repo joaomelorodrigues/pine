@@ -188,7 +188,6 @@ const SYNONYMS: string[][] = [
 	["throttle", "dropped", "lost", "missed", "skipped", "ignored"],
 	["vault", "bitwarden", "vaultwarden", "1password", "password manager", "login", "credentials"],
 	["pin", "pinned", "bookmark", "bookmarks", "favorite", "favourite", "star"],
-	["reaction", "reactions", "react", "emoji", "thumbs up"],
 	["container", "docker", "podman", "kubernetes"],
 	["goal", "objective", "target", "aim", "mission", "autonomous", "autonomously", "unattended", "nonstop", "overnight"],
 	["btw", "aside", "side", "sidebar-question", "non-steering", "interrupt", "interject"],

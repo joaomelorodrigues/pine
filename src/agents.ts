@@ -61,7 +61,6 @@ import {
 } from "./design.ts";
 import { bundleWorkspaceFrame, copyDesignWorkspace, listDesignWorkspaces, pruneOldDesigns, readDesignWorkspace, readWorkspaceAsset, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
 import { MAX_PIN_CHARS, MAX_PINS, type PinnedMessage } from "./pins.ts";
-import { isEmoji, type Reaction, reactionLines, reactionList, remapReactions, withReaction } from "./reactions.ts";
 import { actorColorFor, type CanvasActor, formatCanvasNote, MAX_CANVAS_SEND_BYTES, type SharedDesignFrame, type SharedDesignSnapshot } from "./canvas.ts";
 import { CanvasStore, resolveCanvasFileTarget } from "./canvas-store.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
@@ -4229,7 +4228,7 @@ export class AgentManager {
 				fs.renameSync(dir, `${dir}.reset-${Date.now()}`);
 				found = true;
 			}
-			this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "reactions", "title", "refgrant"]);
+			this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "title", "refgrant"]);
 		}
 		const detached = this.detachedOf(agentId, keys);
 		// What was said in it is not its history any more: a UI reads a conversation from its tasks.
@@ -5404,7 +5403,6 @@ export class AgentManager {
 			worktree: worktree ?? null,
 			goal: this.goals.get(agentId, session),
 			swarm: this.swarms.get(agentId, session),
-			reactions: this.reactionsOf(agentId, session),
 			todos: this.todosOf(agentId, session),
 			programs: this.programsOf(agentId, session),
 			boards: this.boardsFor(agentId, session),
@@ -5619,34 +5617,6 @@ export class AgentManager {
 			return [...list.filter((s) => s.pinned).sort(byLast), ...list.filter((s) => !s.pinned).sort(byLast)];
 		}
 		return [...list.filter((s) => s.pinned), ...list.filter((s) => !s.pinned)];
-	}
-
-	/** The owner's reactions in a conversation (src/reactions.ts). */
-	reactionsOf(agentId: string, session: string): Reaction[] {
-		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
-		return reactionList(this.kv.get(`reactions:${agentId}:${sessionKey(session)}`));
-	}
-
-	/** The owner reacts to a message, or takes the reaction off (`emoji` null). Only the control API gets here; it starts no turn. */
-	react(agentId: string, session: string, task: unknown, part: unknown, emoji: unknown): Reaction[] {
-		if (part !== "prompt" && part !== "answer") throw new Error('part: "prompt" for your message, "answer" for the agent\'s');
-		if (emoji !== null && !isEmoji(emoji)) throw new Error("emoji: one emoji, or null to take the reaction off");
-		const key = sessionKey(session);
-		const list = this.reactionsOf(agentId, session);
-		const of = Number.isSafeInteger(task) ? this.tasks.get(task as number) : undefined;
-		if (!of || of.agent !== agentId || sessionKey(of.session) !== key) throw new Error("task: the number of a message in this conversation");
-		const next = withReaction(list, of.id, part, emoji);
-		this.kv.set(`reactions:${agentId}:${key}`, next.length ? next : null);
-		return next;
-	}
-
-	/** The reactions the agent has not heard of, as lines of its next note: each is said once. */
-	private newReactions(agentId: string, key: string): string[] {
-		const list = this.reactionsOf(agentId, key);
-		if (!list.some((r) => !r.told)) return [];
-		const lines = reactionLines(list, this.tasks.list({ agent: agentId, session: key, limit: 500 }));
-		this.kv.set(`reactions:${agentId}:${key}`, list.map((r) => ({ ...r, told: true })));
-		return lines;
 	}
 
 	/** Pinned messages took the place of bookmarks, excerpts kept with a conversation: what an older pine left becomes pins, once. */
@@ -6434,7 +6404,7 @@ export class AgentManager {
 				fs.rmSync(path.join(root, name), { recursive: true, force: true });
 				removed = true;
 			}
-			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "reactions", "title", "todos", "todos-at", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss", "ensure"])) removed = true;
+			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "title", "todos", "todos-at", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss", "ensure"])) removed = true;
 			this.canvas.dropConversation(agentId, key);
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
 			this.artifacts?.removeConversation(agentId, key);
@@ -6824,7 +6794,7 @@ export class AgentManager {
 				map.delete(was);
 				if (had !== undefined) map.set(now, had);
 			}
-			for (const mark of ["taint", "keep", "allowed", "prefix", "note", "timedOut", "visited", "reactions", "title", "todos", "todos-at", "design", "name", "refgrant"]) {
+			for (const mark of ["taint", "keep", "allowed", "prefix", "note", "timedOut", "visited", "title", "todos", "todos-at", "design", "name", "refgrant"]) {
 				const had = this.kv.get(`${mark}:${agentId}:${a}${end}`);
 				this.kv.set(`${mark}:${agentId}:${a}${end}`, null);
 				if (had !== undefined && had !== null) this.kv.set(`${mark}:${agentId}:${b}${end}`, had);
@@ -6985,8 +6955,6 @@ export class AgentManager {
 		if (thinking) this.kv.set(`thinking:${agentId}:${to}`, thinking);
 		const mode = this.kv.get<string>(`mode:${agentId}:${from}`);
 		if (mode) this.kv.set(`mode:${agentId}:${to}`, mode);
-		const reactions = remapReactions(this.reactionsOf(agentId, from), ids);
-		if (reactions.length) this.kv.set(`reactions:${agentId}:${to}`, reactions);
 		this.kv.set(`branch:${agentId}:${to}`, { from, at: msg.id });
 		if (called) this.nameSession(agentId, to, called);
 		this.log.info(`the conversation ${from} of ${agentId} was branched after message #${msg.id} into ${to}${marks.taint ? " (it holds outside content)" : ""}`);
@@ -7060,8 +7028,6 @@ export class AgentManager {
 		if (model && model !== (target.model ?? this.cfg.defaults.model)) this.kv.set(`model:${toAgent}:${to}`, model);
 		const thinking = this.kv.get<string>(`thinking:${agentId}:${from}`);
 		if (thinking && thinking !== target.thinking) this.kv.set(`thinking:${toAgent}:${to}`, thinking);
-		const reactions = remapReactions(this.reactionsOf(agentId, from), ids);
-		if (reactions.length) this.kv.set(`reactions:${toAgent}:${to}`, reactions);
 		// Session-scoped designs move with the conversation (as safe copies); agent-scoped designs stay with the source agent.
 		const srcSessionDesigns = sessionDesignsDir(agent, from);
 		const dstSessionDesigns = sessionDesignsDir(target, to);
@@ -9116,8 +9082,7 @@ export class AgentManager {
 					if (timedOutSec !== undefined) this.kv.set(timedOutName, null);
 					const timedOutNote = timedOutSec !== undefined ? [`Your previous turn was stopped after ${timedOutSec} s (the task inactivity limit). A step you were taking was cut off: take it again if it is still needed.`] : [];
 					// The owner's first message to this agent: it introduces itself in its answer, once (src/hatch.ts). Said in the same note.
-					const reacted = live.trust === "owner" && !live.leaf && !live.ephemeral ? this.newReactions(agent.id, live.key) : [];
-					const said = [...news, ...timedOutNote, ...reacted, ...(introducing ? [INTRODUCE] : [])];
+					const said = [...news, ...timedOutNote, ...(introducing ? [INTRODUCE] : [])];
 					if (note.key !== live.noteKey) {
 						prompt = `${said.length ? note.text.replace(/\n<\/pine-note>$/, `\n${said.join("\n")}\n</pine-note>`) : note.text}\n\n${prompt}`;
 						if (short(live.trust) && !live.ephemeral) this.kv.set(noteName, note.key);
