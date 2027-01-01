@@ -8,7 +8,7 @@ Everything stays lazy until you use it: Pine never probes Xcode or the Android S
 
 - Registered only for owner conversations in `auto` or `bypass` mode (never untrusted or sandboxed runs).
 - **iOS (macOS only):** Requires Xcode with at least one iOS simulator runtime installed. Pine compiles its small native IndigoHID helper on first use (packed macOS builds carry it prebuilt) and sends touches, swipes, keys, and hardware buttons directly without moving your cursor.
-- **Android (macOS, Linux, Windows):** Requires the Android SDK (`adb` and/or `emulator` on `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the OS default SDK folder, or `PATH`). Emulators boot headlessly with gRPC enabled; USB and Wi-Fi phones work over `adb`.
+- **Android (macOS, Linux, Windows):** Requires the Android SDK (`adb` and/or `emulator` on `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the OS default SDK folder, or `PATH`). Emulators boot headlessly with gRPC enabled and relay LAN mDNS into the guest so apps see local services. USB and Wi-Fi phones work over `adb`.
 
 ## Tools
 

@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { SimulatorDevice, SimulatorOrientation } from "../src/simulator-view.ts";
+import { AndroidMdnsRelay } from "./simulator-mdns.ts";
 
 export interface AndroidToolchain {
 	sdk?: string;
@@ -391,9 +392,32 @@ export class AndroidController {
 	/** Last observed frame orientation (`width > height`) so touch mapping adapts cleanly when rotated. */
 	private lastFrameLandscape = new Map<string, boolean>();
 	private activePointer = new Map<string, { x: number; y: number; at: number }>();
+	private mdnsRelays = new Map<string, AndroidMdnsRelay>();
 
 	toolchain(): AndroidToolchain {
 		return findAndroidToolchain();
+	}
+
+	/** Start the best-effort LAN → emulator mDNS relay for an active emulator (never physical phones). */
+	ensureMdnsRelay(serial: string): void {
+		if (!serial.startsWith("emulator-") || this.mdnsRelays.has(serial)) return;
+		const tc = this.toolchain();
+		if (!tc.adb) return;
+		const relay = new AndroidMdnsRelay(tc.adb, serial);
+		this.mdnsRelays.set(serial, relay);
+		relay.start();
+	}
+
+	stopMdnsRelay(serial: string): void {
+		const relay = this.mdnsRelays.get(serial);
+		if (!relay) return;
+		this.mdnsRelays.delete(serial);
+		relay.stop();
+	}
+
+	stopAllMdnsRelays(): void {
+		for (const relay of this.mdnsRelays.values()) relay.stop();
+		this.mdnsRelays.clear();
 	}
 
 	private grpcFor(serial: string): GrpcEndpoint | undefined {
@@ -681,7 +705,10 @@ export class AndroidController {
 		const booted = wanted
 			? devices.find((d) => d.state === "booted" && (d.id === wanted || d.name === wanted || `avd:${d.name}` === wanted))
 			: devices.find((d) => d.state === "booted");
-		if (booted) return booted;
+		if (booted) {
+			if (booted.id.startsWith("emulator-")) this.ensureMdnsRelay(booted.id);
+			return booted;
+		}
 
 		// Stopped AVD to launch with hidden window + GPU acceleration + gRPC enabled.
 		const avdDev = wanted
@@ -729,6 +756,7 @@ export class AndroidController {
 					// Prefer discovered ini endpoint (in case the emulator wrote a token), else our explicit port.
 					const iniEp = discoverGrpcEndpoints().get(serial);
 					this.grpcBySerial.set(serial, iniEp ?? { port: grpcPort });
+					this.ensureMdnsRelay(serial);
 					return appeared;
 				}
 			}
@@ -746,6 +774,7 @@ export class AndroidController {
 		if (!serial.startsWith("emulator-")) {
 			throw new Error("Refusing to shut down a physical Android phone — disconnect it instead.");
 		}
+		this.stopMdnsRelay(serial);
 		this.dropSession(serial);
 		const tc = this.toolchain();
 		if (tc.adb) await exec(tc.adb, ["-s", serial, "emu", "kill"], 10_000);
@@ -765,6 +794,7 @@ export class AndroidController {
 
 	/** Shut down any emulators that Pine itself booted when the MCP server closes. */
 	cleanup(): void {
+		this.stopAllMdnsRelays();
 		for (const serial of [...this.sessions.keys()]) this.dropSession(serial);
 		for (const { proc } of this.owned.values()) {
 			try {

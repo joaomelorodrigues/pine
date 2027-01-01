@@ -489,7 +489,10 @@ class SimulatorRuntime {
 		if (this.active) {
 			const still = this.devices.find((d) => d.id === this.active!.id);
 			if (still) this.active = still;
-			else if (platform === "all" || platform === this.active.platform) this.active = undefined;
+			else if (platform === "all" || platform === this.active.platform) {
+				if (this.active.platform === "android") this.android.stopMdnsRelay(this.active.id);
+				this.active = undefined;
+			}
 		}
 		return { devices: out, missing: Object.keys(missing).length ? missing : undefined };
 	}
@@ -531,7 +534,11 @@ class SimulatorRuntime {
 				}
 			}
 
+			const prev = this.active;
 			const dev = platform === "ios" ? await this.ios.boot(deviceArg) : await this.android.boot(deviceArg);
+			if (prev && prev.platform === "android" && (dev.platform !== "android" || dev.id !== prev.id)) {
+				this.android.stopMdnsRelay(prev.id);
+			}
 			this.active = dev;
 			this.orientation = "portrait";
 			this.invalidateFrame();
