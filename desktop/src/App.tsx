@@ -1,7 +1,7 @@
 // The window: the list of agents and conversations at the side, the tabs along the top, one
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
-import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, VolumeXIcon, XIcon } from "lucide-react";
+import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, LayoutGridIcon, RadioIcon, RotateCwIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, VolumeXIcon, XIcon } from "lucide-react";
 import { useMediaQuery, useResizeObserver } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -41,6 +41,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { PublishDialog } from "./PublishDialog.tsx";
 import { ShareDialog, type ShareConversationOption } from "./ShareDialog.tsx";
 import { macKeys, newApp, shortcut, tilde, until } from "./text.ts";
+import { comboboxFilter } from "./search.ts";
 import { type NavEntry, type NavHistoryItem, navShortcut } from "./nav-history.ts";
 import { LABELS } from "./settings-index.ts";
 import { onPick } from "./lists.tsx";
@@ -910,7 +911,7 @@ function landed(e: React.DragEvent, to: { group: string; before?: string; edge?:
 function PaneLabel({ which }: { which: Beside }) {
 	const s = useModel(store);
 	const tab = s.codeTab;
-	if (which === "view") return <>View{s.view ? ` · ${s.view}` : null}</>;
+	if (which === "view") return <>Views{s.view ? ` · ${s.view}` : null}</>;
 	if (tab?.kind === "live-share") {
 		const shareId = tab.liveShareId ?? tab.session;
 		const share = s.remoteShareOf(shareId);
@@ -956,6 +957,7 @@ function TabFace({ item, trackVisibility = false }: { item: string; trackVisibil
 				working: s.isWorking(tab) ? 1 : 0,
 				queued: !s.isWorking(tab) && tab.isQueued ? 1 : 0,
 				draft: tab.kind === "chat" && tab.hasDraft ? 1 : 0,
+				background: tab.kind === "chat" && !s.isWorking(tab) && s.hasWorkingBackground(tab.agent, tab.session) ? 1 : 0,
 			}
 		: undefined;
 	useStatusIndicator(iconRef, {
@@ -969,7 +971,7 @@ function TabFace({ item, trackVisibility = false }: { item: string; trackVisibil
 		<>
 			<span ref={iconRef} data-slot="tab-icon" className="grid size-5 flex-none place-items-center">
 				{!tab ? (
-					pane === "code" ? <CodeXmlIcon /> : <RadarIcon />
+					pane === "code" ? <CodeXmlIcon /> : <LayoutGridIcon />
 				) : audio === "speaking" ? (
 					<ReadAloudInlineBars loading={speech.speakingPhase === "loading"} stopOnHover={false} className="size-4 text-primary" />
 				) : audio === "remote-speaking" ? (
@@ -998,12 +1000,14 @@ function TabFace({ item, trackVisibility = false }: { item: string; trackVisibil
 					<BookOpenIcon />
 				) : tab.kind === "files" ? (
 					<FolderTreeIcon />
+				) : tab.kind === "view" ? (
+					<LayoutGridIcon />
 				) : tab.kind === "task" ? (
 					<ListIcon />
 				) : null}
 			</span>
 			<span data-slot="tab-name" className={cn("flex-1 truncate", tab?.preview && "italic")}>
-				{pane ? <PaneLabel which={pane} /> : tab!.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab!.liveShareId ?? tab!.session); return rs ? `${rs.hostName} · ${rs.title}` : tab!.agent; })() : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "files" ? "Files" : tab!.kind === "task" ? <>{tab!.agent} #{tab!.task}</> : !s.hasTitle(tab!.agent, tab!.session) ? tab!.agent : <>{tab!.agent} · <Title agent={tab!.agent} session={tab!.session} /></>}
+				{pane ? <PaneLabel which={pane} /> : tab!.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab!.liveShareId ?? tab!.session); return rs ? `${rs.hostName} · ${rs.title}` : tab!.agent; })() : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "files" ? "Files" : tab!.kind === "view" ? <>Views{s.view ? ` · ${s.view}` : null}</> : tab!.kind === "task" ? <>{tab!.agent} #{tab!.task}</> : !s.hasTitle(tab!.agent, tab!.session) ? tab!.agent : <>{tab!.agent} · <Title agent={tab!.agent} session={tab!.session} /></>}
 			</span>
 			{isLiveChat ? <RadioIcon data-slot="tab-live" aria-label="Live shared conversation" className="size-3! shrink-0 text-info" /> : null}
 			{!trackVisibility && browserAudio ? (
@@ -1114,7 +1118,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 					onClick={() => s.front(item)}
 					onDoubleClick={() => tab && s.keepTab(tab)}
 					onAuxClick={(e) => e.button === 1 && close()}
-					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
+					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "Views: all of pine at a glance"}
 				>
 					<TabFace item={item} trackVisibility />
 					{browserAudio && tab ? (
@@ -1159,7 +1163,41 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 }
 
 /**
- * The menu at the right end of the window's top row: the code panel, view, events and home files, then settings and
+ * Toggle button for the conversation's code panel (`⌥⌘B`), sitting beside Attention and the window menu at the right
+ * end of the top row. Reflects whether the panel is currently visible via `aria-pressed`.
+ */
+function CodePanelTrigger({ noDrag }: { noDrag?: boolean }) {
+	const s = useModel(store);
+	const shown = s.shown("code");
+	return (
+		<HoverTooltip>
+			<TooltipTrigger
+				render={
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						data-slot="code-panel-trigger"
+						data-toggle="code"
+						aria-label="Code panel"
+						aria-pressed={shown}
+						disabled={!s.codeTab}
+						className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]")}
+						onClick={() => s.toggle("code")}
+					/>
+				}
+			>
+				<CodeXmlIcon />
+			</TooltipTrigger>
+			<TooltipContent side="bottom">
+				Code panel
+				<Kbd>{shortcut("⌥⌘B")}</Kbd>
+			</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
+/**
+ * The menu at the right end of the window's top row: view, events and home files, then settings and
  * manual (and off a Mac, where the window has no menu bar, the app's native menus).
  */
 function WindowControls() {
@@ -1176,23 +1214,13 @@ function WindowControls() {
 			</HoverTooltip>
 			<DropdownMenuContent align="end" className="w-fit min-w-52">
 				<DropdownMenuGroup>
-					<DropdownMenuCheckboxItem data-window-menu="code" data-toggle="code" checked={s.shown("code")} disabled={!s.codeTab} closeOnClick onCheckedChange={() => s.toggle("code")}>
-						<CodeXmlIcon />
-						Code panel
-						<DropdownMenuShortcut>{shortcut("⌥⌘B")}</DropdownMenuShortcut>
-					</DropdownMenuCheckboxItem>
 					{s.hasView ? (
 						<DropdownMenuCheckboxItem data-window-menu="view" data-toggle="view" checked={s.shown("view")} closeOnClick onCheckedChange={() => s.toggle("view")}>
-							<RadarIcon />
-							View
+							<LayoutGridIcon />
+							Views
 							<DropdownMenuShortcut>{shortcut("⇧⌘O")}</DropdownMenuShortcut>
 						</DropdownMenuCheckboxItem>
 					) : null}
-					<DropdownMenuCheckboxItem data-window-menu="attention" data-toggle="attention" checked={s.attentionOpen} disabled={waiting} closeOnClick onCheckedChange={() => s.toggleAttention()}>
-						<BellIcon />
-						Attention
-						<DropdownMenuShortcut>{shortcut("⇧⌘N")}</DropdownMenuShortcut>
-					</DropdownMenuCheckboxItem>
 					<DropdownMenuItem data-window-menu="events" disabled={waiting} onClick={() => void s.openEvents()}>
 						<AudioLinesIcon />
 						Events
@@ -1248,6 +1276,8 @@ function navEntryLabel(entry: NavEntry): string {
 			return "Manual";
 		case "files":
 			return "Files";
+		case "view":
+			return s.view ? `Views · ${s.view}` : "Views";
 		case "settings": {
 			const parts = ["Settings"];
 			if (entry.section && LABELS[entry.section]) parts.push(LABELS[entry.section]);
@@ -1285,6 +1315,7 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 				working: openTab && s.isWorking(openTab) ? 1 : 0,
 				queued: !(openTab && s.isWorking(openTab)) && openTab?.isQueued ? 1 : 0,
 				draft: openTab ? (openTab.hasDraft ? 1 : 0) : s.hasDraft(entry.agent, entry.session) ? 1 : 0,
+				background: !(openTab && s.isWorking(openTab)) && s.hasWorkingBackground(entry.agent, entry.session) ? 1 : 0,
 			}
 		: undefined;
 	return (
@@ -1298,6 +1329,8 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 					<BookOpenIcon />
 				) : entry.kind === "files" ? (
 					<FolderTreeIcon />
+				) : entry.kind === "view" ? (
+					<LayoutGridIcon />
 				) : entry.kind === "task" ? (
 					<ListIcon />
 				) : audio === "speaking" ? (
@@ -1389,6 +1422,7 @@ function HistoryNav({ noDrag, className }: { noDrag?: boolean; className?: strin
 				void store.goToNav(item.index);
 			}}
 			itemToStringLabel={(item) => navEntryLabel(item.entry)}
+			filter={comboboxFilter}
 			isItemEqualToValue={(a, b) => a.index === b.index}
 		>
 			<ButtonGroup data-slot="history-nav" aria-label="Navigation" className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]", className)}>
@@ -1471,12 +1505,13 @@ function NewConversationButton({ group, disabled, noDrag }: { group?: string; di
 function tabLabel(item: string): string {
 	const s = store;
 	const pane = paneOf(item);
-	if (pane) return pane === "code" ? "Code panel" : "View";
+	if (pane) return pane === "code" ? "Code panel" : "Views";
 	const tab = s.tabOf(item);
 	if (!tab) return item;
 	if (tab.kind === "events") return "Events";
 	if (tab.kind === "manual") return "Manual";
 	if (tab.kind === "files") return "Files";
+	if (tab.kind === "view") return s.view ? `Views · ${s.view}` : "Views";
 	if (tab.kind === "settings") return "Settings";
 	if (tab.kind === "task") return `${tab.agent} #${tab.task}`;
 	if (tab.kind === "live-share") {
@@ -1497,7 +1532,7 @@ function tabLabel(item: string): string {
 function TabListButton({ items, front, noDrag }: { items: string[]; front?: string; noDrag?: boolean }) {
 	const say = "Search the tabs";
 	return (
-		<Combobox<string> items={items} autoHighlight value={front ?? null} onValueChange={(item) => void (item && store.front(item))} itemToStringLabel={tabLabel}>
+		<Combobox<string> items={items} autoHighlight value={front ?? null} onValueChange={(item) => void (item && store.front(item))} itemToStringLabel={tabLabel} filter={comboboxFilter}>
 			<HoverTooltip>
 				<TooltipTrigger render={<ComboboxPrimitive.Trigger render={<Button variant="ghost" size="icon-xs" data-slot="tab-list" className={cn("shrink-0 text-muted-foreground", noDrag && "[-webkit-app-region:no-drag]")} aria-label={say} />} />}><ChevronDownIcon /></TooltipTrigger>
 				<TooltipContent side="bottom">{say}</TooltipContent>
@@ -1634,7 +1669,7 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
 	// The tab list's button and the new conversation's go together, side by side without the bar's gap, on a row that
 	// holds a conversation: a row of the panes alone (two tabs at most) has neither, an empty row only the new conversation's.
-	const talks = items.some((i) => !paneOf(i));
+	const talks = items.some((i) => paneOf(i) !== "code");
 	// The bar has no padding: the last control ends on the edge of the pane's frame below, and the first tab starts the
 	// tab list's own 3px inside the other, room for its focus ring. In wide mode the sidebar toggle and history arrows stay
 	// pinned at top-left while `marginLeft` and the lead activity cluster animate in lockstep with the sidebar shell, keeping
@@ -1687,6 +1722,7 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 				<>
 					<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
 					<AttentionTrigger noDrag />
+					<CodePanelTrigger noDrag />
 					<WindowControls />
 				</>
 			) : sides.top ? (
@@ -1757,6 +1793,7 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 			</div>
 			<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
 			<AttentionTrigger noDrag />
+			<CodePanelTrigger noDrag />
 			<WindowControls />
 		</header>
 	);
@@ -1800,17 +1837,88 @@ class TabBoundary extends Component<{ what: string; close: () => void; children:
 	}
 }
 
+/** Keeps recently active open conversations' CodePanels mounted (hidden) in dock mode so switching tabs never remounts Browser, Design, Canvas, Terminal, or Editor. */
+const MAX_WARM_CODE_PANELS = 8;
+
+function CodePanelHost() {
+	const s = useModel(store);
+	const sheet = !useMediaQuery(ROOM);
+	const envKey = `${s.service.host ?? ""}\0${s.home ?? ""}`;
+	const warmRef = useRef<{ env: string; ids: number[] }>({ env: envKey, ids: [] });
+	if (warmRef.current.env !== envKey) {
+		warmRef.current = { env: envKey, ids: [] };
+	}
+	const openById = new Map(s.tabs.map((t) => [t.id, t]));
+	const current = s.codeTab;
+	if (current) openById.set(current.id, current);
+	const nextIds = warmRef.current.ids.filter((id) => openById.has(id));
+	if (current) {
+		const idx = nextIds.indexOf(current.id);
+		if (idx >= 0) nextIds.splice(idx, 1);
+		nextIds.push(current.id);
+		if (nextIds.length > MAX_WARM_CODE_PANELS) nextIds.splice(0, nextIds.length - MAX_WARM_CODE_PANELS);
+	}
+	warmRef.current.ids = nextIds;
+
+	if (!current) {
+		return (
+			<PaneFrame>
+				<Empty>
+					<EmptyHeader>
+						<EmptyMedia variant="icon"><CodeXmlIcon /></EmptyMedia>
+						<EmptyTitle>No conversation is open</EmptyTitle>
+						<EmptyDescription>The code panel shows the files, changes, terminal, browser and design canvas for the most recent conversation. Open a conversation to use it.</EmptyDescription>
+					</EmptyHeader>
+				</Empty>
+			</PaneFrame>
+		);
+	}
+
+	if (sheet) {
+		return (
+			<TabBoundary key={`code:${current.id}`} what="code panel" close={() => (s.close("code"), s.touch())}>
+				<CodePanel tab={current} active />
+			</TabBoundary>
+		);
+	}
+
+	const mountedTabs = nextIds
+		.map((id) => openById.get(id))
+		.filter((t): t is NonNullable<typeof t> => Boolean(t))
+		.sort((a, b) => a.id - b.id);
+
+	return (
+		<>
+			{mountedTabs.map((tab) => {
+				const isActive = tab.id === current.id;
+				return (
+					<div
+						key={`code:${tab.id}`}
+						aria-hidden={!isActive || undefined}
+						inert={!isActive ? true : undefined}
+						className={isActive ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}
+					>
+						<TabBoundary what="code panel" close={() => (s.close("code"), s.touch())}>
+							<CodePanel tab={tab} active={isActive} />
+						</TabBoundary>
+					</div>
+				);
+			})}
+		</>
+	);
+}
+
 /** What a tab or a pane shows, in its group's body or alone in a narrow window. */
 function Body({ item }: { item: string }) {
 	const s = useModel(store);
 	const pane = paneOf(item);
-	if (pane === "code") return s.codeTab ? <TabBoundary key={`code:${s.codeTab.id}`} what="code panel" close={() => (s.close("code"), s.touch())}><CodePanel tab={s.codeTab} /></TabBoundary> : <PaneFrame><Empty><EmptyHeader><EmptyMedia variant="icon"><CodeXmlIcon /></EmptyMedia><EmptyTitle>No conversation is open</EmptyTitle><EmptyDescription>The code panel shows the files, changes, terminal, browser and design canvas for the most recent conversation. Open a conversation to use it.</EmptyDescription></EmptyHeader></Empty></PaneFrame>;
+	if (pane === "code") return <CodePanelHost />;
 	if (pane === "view") return <ViewAside />;
 	const tab = s.tabOf(item);
 	if (!tab) return <NoTab />;
 	return (
 		<TabBoundary key={tab.id} what={tab.kind === "chat" ? `conversation` : tab.kind} close={() => s.closeTab(tab)}>
-			{tab.kind === "settings" ? <Settings /> : tab.kind === "manual" ? <Manual /> : tab.kind === "files" ? <HomeFiles /> : tab.kind === "events" ? <Events tab={tab} /> : tab.kind === "live-share" ? <LiveShareTab tab={tab} /> : <Conversation key={tab.id} tab={tab} />}
+			{tab.kind === "settings" ? <Settings /> : tab.kind === "manual" ? <Manual /> : tab.kind === "files" ? <HomeFiles /> : tab.kind === "events" ? <Events tab={tab} /> : tab.kind === "view" ? <ViewAside /> : tab.kind === "live-share" ? <LiveShareTab tab={tab} /> : <Conversation key={tab.id} tab={tab} />}
 		</TabBoundary>
 	);
 }
@@ -2778,7 +2886,7 @@ function OwnerApp() {
 	const ready = (s.service.status === "ready" || s.reconnectingInPlace) && s.agents.length > 0 && s.opened;
 	const showWorkspace = ready || s.connecting;
 	const tab = s.active;
-	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "task" ? `${tab.agent} #${tab.task}` : tab.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab.liveShareId ?? tab.session); return rs ? `${rs.hostName} · ${rs.title}` : tab.agent; })() : tab.kind === "peer-chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}` : !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;
+	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "view" ? (s.view ? `Views · ${s.view}` : "Views") : tab.kind === "task" ? `${tab.agent} #${tab.task}` : tab.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab.liveShareId ?? tab.session); return rs ? `${rs.hostName} · ${rs.title}` : tab.agent; })() : tab.kind === "peer-chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}` : !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;
 	const envLabel = s.remote ?? (isLocalHome(s.service.host) ? (s.service.status === "ready" ? s.service.label : s.nameOf(s.service.host!)) : undefined);
 	const windowTitle = [tabLabel, envLabel, "Pine"].filter(Boolean).join(" — ");
 	useEffect(() => {

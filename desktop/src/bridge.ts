@@ -1,5 +1,7 @@
 // What the page has of the world outside itself: the bridge the preload script exposes.
+import type { ConversationArtifactMeta } from "./api.ts";
 import type { ChatParticipantMeta, RoomAgentInfo, ShareAgentWorkingState, SharePresenceEvent, ShareRole, ShareSeenState } from "../../src/live-links.ts";
+import type { CanvasDoc, CanvasSessionState, CanvasStateOp, CanvasUpdateEvent, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import type { Bridge } from "../electron/preload.ts";
 import type { NearbyFound } from "./machines.ts";
 import type { Look } from "./theme.ts";
@@ -52,6 +54,9 @@ export type ServiceState = {
 /** How the sidebar indents rows under folders and agents: flush-left for wider titles, or along a subtle tree rail. */
 export type SidebarLayout = "curved" | "tree" | "flush";
 
+/** Where clicked web links in conversations open by default: Pine's conversation browser or the owner's own browser. */
+export type OpenLinks = "pine" | "browser";
+
 export interface Prefs {
 	home?: string;
 	keepRunning: boolean;
@@ -72,6 +77,8 @@ export interface Prefs {
 	sidebarLayout?: SidebarLayout;
 	/** Whether hovering a conversation in the sidebar opens a preview card. Absent: on. */
 	hoverPreviews?: boolean;
+	/** Where clicked web links in conversations open by default ("pine" for Pine's browser, or "browser" for your browser). Absent: "pine". */
+	openLinks?: OpenLinks;
 	/** Optional BCP-47 speech language override for dictation and Read Aloud (unset = OS default / Android 14+ auto-switch). */
 	voiceLanguage?: string;
 	/** Whether the app downloads a newer release and installs it on a restart or a quit (the desktop app's own; the others leave it out). */
@@ -125,6 +132,7 @@ export interface GuestShareTurn {
 	entries: GuestShareEntry[];
 	answer?: string;
 	answerImages?: string[];
+	artifacts?: ConversationArtifactMeta[];
 	error?: string;
 	participant?: ChatParticipantMeta;
 	responder?: ChatParticipantMeta;
@@ -161,6 +169,7 @@ export interface GuestShareStreamEvent {
 	result?: string;
 	images?: string[];
 	answerImages?: string[];
+	artifacts?: ConversationArtifactMeta[];
 	error?: string;
 	participant?: ChatParticipantMeta;
 	responder?: ChatParticipantMeta;
@@ -184,6 +193,15 @@ export interface GuestShareSnapshot {
 	agents?: RoomAgentInfo[];
 	seen?: ShareSeenState[];
 	workingAgents?: ShareAgentWorkingState[];
+	canvas?: CanvasSessionState;
+	hasDesign?: boolean;
+	boards?: Array<{
+		id: number;
+		name: string;
+		scope?: "local" | "agent";
+		counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+	}>;
+	cursors?: SurfaceCursor[];
 }
 
 export type GuestShareState =
@@ -196,8 +214,10 @@ export type GuestShareState =
 export type GuestShareUpdate =
 	| { kind: "state"; state: GuestShareState }
 	| { kind: "event"; event: GuestShareStreamEvent }
-	| { kind: "meta"; title?: string; agent?: string; session?: string; agents?: RoomAgentInfo[] }
-	| { kind: "presence"; presence: SharePresenceEvent };
+	| { kind: "meta"; title?: string; agent?: string; session?: string; role?: ShareRole; agents?: RoomAgentInfo[] }
+	| { kind: "presence"; presence: SharePresenceEvent }
+	| { kind: "canvas"; canvas: CanvasUpdateEvent }
+	| { kind: "design"; snapshot: SharedDesignSnapshot | null };
 
 /** What the bridge's `state()` answers when the page starts. */
 export interface AppState {
@@ -288,6 +308,7 @@ export type AccessCalls = "access" | "setAccess" | "openPairing" | "copyPairingL
 export type UpdateCalls = "installUpdate" | "onUpdate";
 
 export type { BrowserAudioMap, BrowserRoomAudio, BrowserTabAudio } from "../electron/browser-host.ts";
+export type { BrowserPicture } from "../electron/preload.ts";
 
 /**
  * The agent's real browser laid over the panel (electron/browser-host.ts): only the desktop app's bridge has these
@@ -427,6 +448,8 @@ export interface WakeWordTriggerEvent {
 
 /** Deep-link target delivered when the owner taps a mobile system notification. */
 export interface NotificationTap {
+	/** Resolved by the phone from its own saved hosts. Never taken from the notification. */
+	sshHost?: string;
 	machineId?: string;
 	agent?: string;
 	session?: string;
@@ -450,7 +473,7 @@ export function orderShareAgents<T extends { id: string }>(agents: readonly T[],
  * The bridge as the page sees it: the preload script's, or a stand-in of the same shape (the
  * preview's, the mobile app's, the web client's).
  */
-export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | "share" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls>> & {
+export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "termList" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | "share" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls>> & {
 	state: () => Promise<AppState>;
 	onPrefs?: (fn: (prefs: Prefs) => void) => () => void;
 	/** Live shared conversation updates (web client share links only). */
@@ -465,6 +488,15 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	guestShareTyping?: (active: boolean, name?: string) => void;
 	/** Send ephemeral read receipt in a `role === "chat"` shared conversation (web client share links only). */
 	guestShareSeen?: (taskId: number, name?: string) => void;
+	guestShareCanvasList?: () => Promise<{ state: CanvasSessionState; cursors: SurfaceCursor[] }>;
+	guestShareCanvasGet?: (id: string) => Promise<{ doc: CanvasDoc; cursors: SurfaceCursor[] }>;
+	guestShareCanvasAsset?: (id: string, file: string) => Promise<{ path: string; mime: string; hash: string; data: string }>;
+	guestShareCanvasPatch?: (id: string, ops: CanvasStateOp[], name?: string) => Promise<{ id: string; rev: number; state: Record<string, unknown> }>;
+	guestShareCanvasWrite?: (payload: Record<string, unknown>) => Promise<{ doc: CanvasDoc }>;
+	guestShareCanvasSend?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; taskId: number; ts: number }>;
+	guestShareCanvasErrors?: (id: string, version: number, errors: unknown[], name?: string) => void;
+	guestShareDesignGet?: () => Promise<{ snapshot: SharedDesignSnapshot | null; cursors: SurfaceCursor[] }>;
+	guestShareCursor?: (payload: Record<string, unknown>) => void;
 	/** Other running local pine daemons on this computer, discovered via `pine list --json`. The desktop app's only. */
 	localDaemons?: Bridge["localDaemons"];
 	/** WSL on Windows: its distributions, and the pine the app carries brought into one. The desktop app's only. */
@@ -475,6 +507,8 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	 * desktop app's): off a Mac the shell's Ctrl keys then reach the shell. The others leave it out.
 	 */
 	termFocus?: Bridge["termFocus"];
+	/** Running terminal tabs for a conversation prefix (`agent:session`); desktop app only. */
+	termList?: Bridge["termList"];
 	/**
 	 * The app's menus, for a bridge whose window has them and shows no menu bar (the desktop app's off a
 	 * Mac): the title bar's menu button opens them. The others leave it out, and the page draws no button.
@@ -562,6 +596,11 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	 * which offers it where it says `canOpenApp`.
 	 */
 	openApp?: () => Promise<void>;
+	/**
+	 * Android-only: open the local offline review workspace when the Play review link is submitted in
+	 * the existing pairing link field. Absent on desktop, web, and iOS.
+	 */
+	tryDemo?: (text: string) => boolean;
 	/**
 	 * The first `AppState` when the bridge read it before the page mounted (the web client's
 	 * `page-install.ts` and the mobile app's `install.ts`, which read `state()` up front): hydrated

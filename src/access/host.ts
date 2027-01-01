@@ -7,11 +7,13 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import WsWebSocket from "ws";
 import { verifyPushAction } from "../push-crypto.ts";
 import { createNativeAccessServer, httpDaemonBackend, MAX_CONNECTIONS, type NativeAccessServer, type NativeBackend, type SessionEvent } from "./native.ts";
 import type { NativePairingHandler } from "./pairing.ts";
-import { answer, type IceServer, type Peer, type PeerPath, type RelayServer, type Signal } from "./peer.ts";
+import { answer, type IceServer, type Peer, type PeerPath, type Signal } from "./peer.ts";
 import { ACCESS_FILE } from "./prefs.ts";
+import { acceptRelayTunnel, type RelayTunnel } from "./relay-tunnel.ts";
 import { AccessStore, type Vault } from "./store.ts";
 
 export { ACCESS_FILE };
@@ -103,11 +105,6 @@ export interface AccessHostOptions {
 	retry?: { firstMs?: number; maxMs?: number };
 	/** How long a browser may take to open its channel. */
 	peerTimeoutMs?: number;
-	/**
-	 * The owner's relay server, without its password, which the host reads from its own store (the
-	 * sealed file): every peer connection reserves an address on it, beside the service's STUN servers.
-	 */
-	relay?: Omit<RelayServer, "password">;
 }
 
 export interface AccessHost {
@@ -131,7 +128,7 @@ export interface AccessHost {
 /** What a connection carries for the reports and the device list. */
 interface Tag {
 	path?: PeerPath;
-	peer: Peer;
+	peer?: Peer;
 }
 
 const ICE = (value: unknown): IceServer[] => {
@@ -155,7 +152,6 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 	}
 	const machineId = store.machineId();
 	const publicBlob = store.publicKey();
-	const relay: RelayServer | undefined = options.relay && { ...options.relay, password: store.relayPassword() ?? "" };
 	const maxPeers = options.maxPeers ?? MAX_CONNECTIONS;
 	const firstMs = options.retry?.firstMs ?? 1000;
 	const maxMs = options.retry?.maxMs ?? 60_000;
@@ -194,8 +190,12 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 	let failures = 0;
 	/** Peer connections by the meeting's session, while they are being set up. */
 	const meeting = new Map<string, Peer>();
-	/** Every peer connection there is, set up or connected. */
+	/** Every WebRTC peer connection there is, set up or connected. */
 	const peers = new Set<Peer>();
+	/** Every E2E-encrypted WebSocket relay tunnel currently active. */
+	const relays = new Set<RelayTunnel>();
+	/** Relay sockets currently attaching before `acceptRelayTunnel` completes. */
+	const attachingRelays = new Set<WsWebSocket>();
 	/** The peers that were handed the browser's offer. */
 	const offered = new WeakSet<Peer>();
 
@@ -308,7 +308,7 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 			} catch {
 				return ws.close();
 			}
-			return send({ t: "proof", key: publicBlob.toString("base64"), sig: sig.toString("base64") });
+			return send({ t: "proof", key: publicBlob.toString("base64"), sig: sig.toString("base64"), relay: true });
 		}
 		if (message?.t === "waiting") {
 			failures = 0;
@@ -321,14 +321,14 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 		const s = message?.s;
 		if (typeof s !== "string") return;
 		if (message.t === "open") {
-			if (peers.size >= maxPeers || meeting.has(s)) return send({ t: "close", s });
+			if (peers.size + relays.size + attachingRelays.size >= maxPeers || meeting.has(s)) return send({ t: "close", s });
 			let peer: Peer;
 			try {
-				peer = answer({ ice, relay, send: (d: Signal) => send({ t: "signal", s, d }), timeoutMs: options.peerTimeoutMs });
+				peer = answer({ ice, send: (d: Signal) => send({ t: "signal", s, d }), timeoutMs: options.peerTimeoutMs });
 			} catch {
-				// The library refused the connection (its binary, a server it was handed): the browser is
-				// told at once, and nothing escapes this listener into the app's main process.
-				return send({ t: "close", s });
+				// WebRTC is unavailable (missing native binary or refused setup): leave the meeting
+				// session open so the client can switch to the E2E-encrypted WebSocket relay fallback.
+				return;
 			}
 			meeting.set(s, peer);
 			peers.add(peer);
@@ -345,6 +345,44 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 				},
 				() => {},
 			);
+			return;
+		}
+		if (message.t === "relay" && typeof message.r === "string") {
+			const pending = meeting.get(s);
+			if (pending) {
+				meeting.delete(s);
+				pending.close();
+			}
+			if (lifetime.signal.aborted || peers.size + relays.size + attachingRelays.size >= maxPeers) return;
+			const relayUrl = new URL(`/meet/relay?id=${machineId}&r=${encodeURIComponent(message.r)}`, origin);
+			relayUrl.protocol = relayUrl.protocol === "https:" ? "wss:" : "ws:";
+			const rws = new WsWebSocket(relayUrl.toString());
+			attachingRelays.add(rws);
+			void (async () => {
+				try {
+					const tunnel = await acceptRelayTunnel(
+						rws,
+						{
+							machineId,
+							publicKeyBlob: publicBlob,
+							sign: (data) => store.sign(data),
+						},
+						undefined,
+						{ awaitReady: true },
+					);
+					attachingRelays.delete(rws);
+					if (lifetime.signal.aborted) return tunnel.close();
+					relays.add(tunnel);
+					void tunnel.closed.then(() => relays.delete(tunnel));
+					const tag: Tag = { path: "relay" };
+					if (!server.accept(tunnel.control, tunnel.bulk, tag)) tunnel.close();
+				} catch {
+					attachingRelays.delete(rws);
+					try {
+						rws.close();
+					} catch {}
+				}
+			})();
 			return;
 		}
 		if (message.t === "signal") {
@@ -371,8 +409,8 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 		store,
 		server,
 		status: () => status,
-		connected: () => server.connected().map(({ id, tag }) => ({ id, path: (tag as Tag | undefined)?.peer.path() ?? (tag as Tag | undefined)?.path })),
-		peers: () => peers.size,
+		connected: () => server.connected().map(({ id, tag }) => ({ id, path: (tag as Tag | undefined)?.peer?.path() ?? (tag as Tag | undefined)?.path })),
+		peers: () => peers.size + relays.size,
 		async remove(id) {
 			const removed = await store.remove(id);
 			server.cut(id);
@@ -385,9 +423,17 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 			socket?.close();
 			socket = undefined;
 			server.close();
-			const all = [...peers];
-			for (const peer of all) peer.close();
-			await Promise.all(all.map((p) => p.closed));
+			for (const rws of attachingRelays) {
+				try {
+					rws.close();
+				} catch {}
+			}
+			attachingRelays.clear();
+			const allPeers = [...peers];
+			const allRelays = [...relays];
+			for (const peer of allPeers) peer.close();
+			for (const relay of allRelays) relay.close();
+			await Promise.all([...allPeers.map((p) => p.closed), ...allRelays.map((r) => r.closed)]);
 		},
 	};
 }

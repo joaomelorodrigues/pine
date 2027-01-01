@@ -151,7 +151,7 @@ export function PeerDetailView({
 	const transportLine =
 		peer.transport === "ssh"
 			? `SSH (${peer.sshHost ?? ""})`
-			: "Direct P2P";
+			: "End-to-end encrypted";
 	const agentLine =
 		peer.remoteAgents.length > 0
 			? ` · ${peer.remoteAgents.length} agent${peer.remoteAgents.length === 1 ? "" : "s"}`
@@ -282,6 +282,10 @@ export function PairDialog({
 	const connectTarget = async () => {
 		const raw = target.trim();
 		if (!raw) return;
+		if (/#pair=/i.test(raw) || /^pine:\/\/pair\b/i.test(raw)) {
+			setError("That's a phone or browser pairing link. Open it on the phone or browser you want to pair, or create a computer invite link here instead.");
+			return;
+		}
 		setBusy(true);
 		setError(undefined);
 		try {
@@ -365,7 +369,7 @@ export function PairDialog({
 									onKeyDown={(e) => e.key === "Enter" && target.trim() && !busy && void connectTarget()}
 								/>
 								<FieldDescription>
-									Paste a <span className="font-mono">pine://peer#…</span> invite link, or an SSH address (<span className="font-mono">user@host</span>).
+									Paste a <span className="font-mono">pine://peer#…</span> invite link from another computer, or enter an SSH address (<span className="font-mono">user@host</span>) with key-based login.
 								</FieldDescription>
 							</Field>
 						</DialogFields>

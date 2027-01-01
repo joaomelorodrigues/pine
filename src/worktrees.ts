@@ -46,6 +46,7 @@ export interface Worktree {
 /** Where the worktrees of a repository lie, from its top. */
 export const WORKTREES = path.join(".pine", "worktrees");
 const LONG = 300_000;
+const FETCH_TIMEOUT = 8_000;
 const MAX_INCLUDED = 200;
 const MAX_INCLUDED_SIZE = 1_000_000;
 const MAX_LINKED = 20;
@@ -260,6 +261,74 @@ export async function branches(folder: string): Promise<RepoBranches> {
 	return { repo: true, root: top, ...(head ? { head } : {}), ...(detached ? { detached: true } : {}), branches: ordered };
 }
 
+/** Local repo config keys that can run arbitrary programs or widen transport protocols during `git fetch`. */
+const UNSAFE_FETCH_CONFIG = "^(core\\.(sshcommand|askpass|gitproxy)|credential(\\..+)?\\.helper|remote\\..*\\.(uploadpack|vcs|proxy)|protocol\\..*\\.allow)$";
+
+/** Split a remote-tracking base like `origin/next` into `{ remote, branch }` against the repo's configured remotes. */
+async function parseRemoteBase(repo: string, base: string): Promise<{ remote: string; branch: string } | undefined> {
+	const r = await git(repo, ["remote"]);
+	if (r.code !== 0) return undefined;
+	const remotes = r.out
+		.split("\n")
+		.map((s) => s.trim())
+		.filter((s) => s && !s.startsWith("-"))
+		.sort((a, b) => b.length - a.length);
+	for (const remote of remotes) {
+		if (!base.startsWith(`${remote}/`)) continue;
+		const branch = base.slice(remote.length + 1);
+		if (branch && !branch.startsWith("-")) return { remote, branch };
+	}
+	return undefined;
+}
+
+/**
+ * Best-effort hardened fetch for a single remote-tracking base ref (e.g. `origin/next`) before
+ * creating or updating an owner worktree. Skips local branches, refuses repos whose local
+ * `.git/config` defines executable/protocol overrides (Rule 11), and falls back silently to the
+ * cached local ref when offline or unavailable.
+ */
+async function fetchRemoteBase(repo: string, common: string, base: string): Promise<boolean> {
+	if (!base || base.startsWith("-") || base.includes("..") || base.includes("@{")) return false;
+	const local = await git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${base}^{commit}`]);
+	if (local.code === 0) return false;
+	const target = await parseRemoteBase(repo, base);
+	if (!target) return false;
+	// Never execute programs or protocol overrides named by a repository's own `.git/config`.
+	const badCfg = await git(repo, ["config", "--local", "--includes", "--name-only", "--get-regexp", UNSAFE_FETCH_CONFIG]);
+	if (badCfg.code !== 1) return false;
+	const urlRes = await git(repo, ["config", "--get", `remote.${target.remote}.url`]);
+	const remoteUrl = urlRes.out.trim();
+	if (urlRes.code !== 0 || !remoteUrl || remoteUrl.startsWith("-") || remoteUrl.includes("::")) return false;
+	const r = await git(
+		repo,
+		[
+			"-c", "core.askPass=",
+			"-c", "core.gitProxy=",
+			"-c", "protocol.allow=never",
+			"-c", "protocol.https.allow=always",
+			"-c", "protocol.http.allow=always",
+			"-c", "protocol.ssh.allow=always",
+			"-c", "protocol.git.allow=always",
+			"-c", "protocol.file.allow=always",
+			"fetch",
+			"--quiet",
+			"--no-tags",
+			"--no-recurse-submodules",
+			"--upload-pack=git-upload-pack",
+			"--",
+			target.remote,
+			`+refs/heads/${target.branch}:refs/remotes/${target.remote}/${target.branch}`,
+		],
+		{
+			write: [common],
+			network: true,
+			timeoutMs: FETCH_TIMEOUT,
+			env: { GIT_ASKPASS: "", GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=5" },
+		},
+	);
+	return r.code === 0;
+}
+
 /**
  * Make a worktree of the repository a folder lies in, on a new branch pine/<name> from what is
  * checked out there (or an explicit `base` branch/ref when given; what is not committed stays where
@@ -272,6 +341,7 @@ export async function make(o: { folder: string; name: string; kind: Worktree["ki
 	let baseLabel = at.branch ?? at.head;
 	if (o.base !== undefined) {
 		const wantedBase = validateBaseRef(o.base);
+		if (o.kind === "conversation") await fetchRemoteBase(at.top, at.common, wantedBase);
 		let resolved = await git(at.top, ["rev-parse", "--verify", "--quiet", `refs/heads/${wantedBase}^{commit}`]);
 		if (resolved.code !== 0) resolved = await git(at.top, ["rev-parse", "--verify", "--quiet", `refs/remotes/${wantedBase}^{commit}`]);
 		if (resolved.code !== 0) resolved = await git(at.top, ["rev-parse", "--verify", "--quiet", `${wantedBase}^{commit}`]);
@@ -689,6 +759,7 @@ export async function merge(w: Worktree, how: "merge" | "squash", message?: stri
  * conflict, which is then the agent's to resolve. When git cannot merge it, nothing stays changed.
  */
 export async function update(w: Worktree): Promise<{ merged: number } | { conflicts: string[] }> {
+	await fetchRemoteBase(w.repo, w.common, w.base);
 	const s = await status(w);
 	if (s.gone) throw new Error(`the worktree's folder ${w.path} is gone`);
 	if (s.dirty) throw new Error(`${s.dirty} file${s.dirty === 1 ? "" : "s"} in the worktree ${s.dirty === 1 ? "is" : "are"} changed and not committed. Ask the agent to commit first`);

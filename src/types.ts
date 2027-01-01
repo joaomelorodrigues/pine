@@ -1,9 +1,12 @@
-import type { Level } from "./config.ts";
+import type { Level, Mode } from "./config.ts";
 import type { CallTiming } from "./util.ts";
 import type { DesignTouch, SentDesignChip } from "./design.ts";
 import type { ChatParticipantMeta } from "./live-links.ts";
 import type { SentQuote } from "./quotes.ts";
 import type { SentReference } from "./references.ts";
+import type { InstructionScope, MemoryUpdate, ToolEditDiff } from "./memory-diff.ts";
+
+export type { InstructionScope, MemoryUpdate, ToolEditDiff };
 /** Where a handler's answer should go: an event on `topic` whose payload is `payload` plus `text`. */
 export interface ReplyTarget {
 	topic: string;
@@ -75,10 +78,12 @@ export interface RestoredAttachment {
 	mimeType?: string;
 }
 
-/** A question an agent asked its owner (`question`), as pine cleaned it: a header of 12 characters, two or more options or none. */
+/** A question an agent asked its owner (`question`), as pine cleaned it: a header of 12 characters, optional shared reference media, two or more options or none. */
 export interface AskedQuestion {
 	question: string;
 	header?: string;
+	/** Local image, video, or audio paths shown as shared reference media above the options (never URLs). */
+	media?: string[];
 	/** Two or more answers to pick from, or none: then the owner answers in words. */
 	options?: Array<{ label: string; description?: string; media?: string }>;
 	/** Several options may be picked. Only with options. */
@@ -87,16 +92,44 @@ export interface AskedQuestion {
 	when?: number;
 }
 
+export type CanvasTargetRef = { kind?: "local"; agent: string; session: string } | { kind: "remote"; shareId: string };
+
+export interface TaskArtifactMeta {
+	id: string;
+	name: string;
+	mediaType: string;
+	bytes: number;
+	sha256?: string;
+	fromAgent?: string;
+	fromPeer?: string;
+	taskId?: string;
+	/** Host-only local path inside a receiving workspace inbox or local deliverable (NEVER sent to remote guests). */
+	localPath?: string;
+	kind?: "file" | "folder";
+	storage?: "staged" | "local";
+	fileCount?: number;
+	entries?: Array<{ name: string; bytes: number; mediaType?: string }>;
+	missing?: boolean;
+}
+
 export interface TaskMeta {
 	/**
 	 * For a task another agent handed on: the files its run gave back with give_files, as the copies
 	 * lie in the workspace of the agent that asked. Said with the answer, so that the asker finds them.
 	 */
 	handed?: string[];
+	/** Staged file artifacts published or delivered during this task turn. */
+	artifacts?: TaskArtifactMeta[];
 	quotes?: SentQuote[];
 	references?: SentReference[];
 	designChips?: SentDesignChip[];
 	designTouches?: DesignTouch[];
+	/** Persistent diff of `MEMORY.md` modified during this owner turn (never forwarded to guests/peers; legacy single-file mirror). */
+	memoryUpdate?: MemoryUpdate;
+	/** Persistent diffs of all agent instruction `.md` files modified during this owner turn (never forwarded to guests/peers). */
+	instructionUpdates?: MemoryUpdate[];
+	/** Shared-room conversation whose Canvas this delegated room-agent turn operates on. */
+	canvasTarget?: CanvasTargetRef;
 	/**
 	 * What a UI shows of the message instead of `prompt`: with `quotes`, what was typed after them; without,
 	 * the owner's own words where pine wrote its own around them (the first message of a goal or a swarm),
@@ -124,6 +157,8 @@ export interface TaskMeta {
 	from?: { agent: string; session: string; label?: string };
 	/** Name of the remote peer when this task arrived via Pine-to-Pine `delegate`. */
 	peerFrom?: string;
+	/** Active WebRTC A2A v1.0 task context for `give_files` artifact emission. */
+	a2aContext?: { taskId: string; grantId: string; filesAllowed: boolean };
 	/** Isolated guest-agent turn started over a `Share agent` live reference (`~u`, zero tools, strict privacy wall). */
 	guestShare?: true;
 	/** Sender attribution for a guest room turn (`kind: "guest"` or `kind: "room"`). */
@@ -167,6 +202,14 @@ export interface TaskMeta {
 	via?: "app";
 	/** A steered message that the work it was meant for did not read any more; it is answered as work of its own. */
 	requeued?: boolean;
+	/** The superseded steered task id that this requeued turn replaced. */
+	requeuedFrom?: number;
+	/** Set when a running task was cut off by a daemon stop/crash so startup can auto-continue it once. */
+	interrupted?: { resume?: boolean; inSession?: boolean; mode?: Mode; needsMode?: "bypass" | "plan"; resumed?: number };
+	/** The interrupted task id that this restart-continuation turn replaced. */
+	resumedFrom?: number;
+	/** A scheduled task already retried once after OS sleep interrupted it before any tools ran. */
+	sleepRetried?: boolean;
 	/** The owner's answer to this one question (its id in `GET /questions`), which leaves the turn's other questions open. */
 	answers?: number;
 	/** Trust of whatever started this task. Children inherit the weaker of theirs and their parent's. */
@@ -232,7 +275,7 @@ export interface CostUse {
 	currency: string;
 }
 
-/** How full a session's context window is. `percent` is missing right after a compaction. */
+/** How full a session's context window is. Right after a compaction it is an estimate, until the model answers again. */
 export interface ContextUse {
 	tokens?: number;
 	window: number;
@@ -271,6 +314,8 @@ export interface TranscriptEntry {
 	ok?: boolean;
 	/** Pictures the tool returned, by the id the control API serves them under (GET /media/tool/<id>). */
 	images?: string[];
+	/** Compact diff summary derived from `edit` / `write` tool call arguments. */
+	diff?: ToolEditDiff;
 	ms?: number;
 	result?: string;
 }

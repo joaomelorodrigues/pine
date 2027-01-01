@@ -361,6 +361,199 @@ function VideoPreviewDialog({
 }
 
 /**
+ * Shared reference media gallery attached to a question itself (`question.media`): shows local
+ * images, videos, or audio clips above the choices (or compact thumbnails in answered/folded cards)
+ * without turning them into selectable options.
+ */
+export function QuestionMediaStrip({
+	media,
+	resolveMedia,
+	compact = false,
+}: {
+	media?: ReadonlyArray<string>;
+	resolveMedia?: QuestionMediaResolver;
+	compact?: boolean;
+}) {
+	const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+	const [videoIndex, setVideoIndex] = useState<number | null>(null);
+	const { items, imageSlides, imageSlideByItem, videoSlides, videoSlideByItem } = useMemo(() => {
+		const list: Array<{ kind: QuestionMediaKind; src: string; label: string }> = [];
+		const imgSlides: LightboxSlideEntry[] = [];
+		const imgByItem = new Map<number, number>();
+		const vidSlides: VideoSlideEntry[] = [];
+		const vidByItem = new Map<number, number>();
+		if (resolveMedia && media?.length) {
+			for (const raw of media) {
+				const kind = questionMediaKind(raw);
+				if (!kind) continue;
+				const clean = raw.trim();
+				const src = resolveMedia(clean);
+				if (!src) continue;
+				const idx = list.length;
+				const label = clean.split("/").pop() || clean;
+				list.push({ kind, src, label });
+				const title = `${idx + 1}. ${label}`;
+				if (kind === "image") {
+					imgByItem.set(idx, imgSlides.length);
+					imgSlides.push({ src, title, alt: label });
+				} else if (kind === "video") {
+					vidByItem.set(idx, vidSlides.length);
+					vidSlides.push({ src, title, optionIndex: idx });
+				}
+			}
+		}
+		return { items: list, imageSlides: imgSlides, imageSlideByItem: imgByItem, videoSlides: vidSlides, videoSlideByItem: vidByItem };
+	}, [media, resolveMedia]);
+
+	if (!items.length) return null;
+	const allAudio = items.every((m) => m.kind === "audio");
+	const single = items.length === 1;
+
+	const dialogs = (
+		<>
+			{lightboxIndex !== null && imageSlides.length > 0 ? (
+				<LightboxDialog
+					open
+					onOpenChange={(open) => {
+						if (!open) setLightboxIndex(null);
+					}}
+					slides={imageSlides}
+					initialIndex={lightboxIndex}
+				/>
+			) : null}
+			{videoIndex !== null && videoSlides.length > 0 ? (
+				<VideoPreviewDialog
+					slides={videoSlides}
+					initialIndex={videoIndex}
+					onOpenChange={(open) => {
+						if (!open) setVideoIndex(null);
+					}}
+				/>
+			) : null}
+		</>
+	);
+
+	if (compact) {
+		return (
+			<>
+				<div data-slot="question-media-strip" data-compact="" className="flex min-w-0 flex-wrap items-center gap-1.5">
+					{items.map((item, idx) => {
+						const imgIdx = imageSlideByItem.get(idx);
+						const vidIdx = videoSlideByItem.get(idx);
+						if (item.kind === "image" && imgIdx !== undefined) {
+							return (
+								<button
+									key={idx}
+									type="button"
+									aria-label={`View ${item.label} full size`}
+									onClick={() => setLightboxIndex(imgIdx)}
+									className="size-11 shrink-0 cursor-zoom-in overflow-hidden rounded-md border border-border/60 bg-muted/40 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+								>
+									<OptionImage src={item.src} alt={item.label} sizes="48px" className="size-full object-cover" iconClassName="size-4" />
+								</button>
+							);
+						}
+						if (item.kind === "video" && vidIdx !== undefined) {
+							return (
+								<button
+									key={idx}
+									type="button"
+									aria-label={`Play ${item.label}`}
+									onClick={() => setVideoIndex(vidIdx)}
+									className="relative size-11 shrink-0 cursor-pointer overflow-hidden rounded-md border border-border/60 bg-black/80 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+								>
+									<OptionVideoThumb src={item.src} className="size-full object-cover" iconClassName="size-4" />
+									<span aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30 text-white">
+										<PlayIcon className="ms-0.5 size-3.5 fill-current" />
+									</span>
+								</button>
+							);
+						}
+						return <OptionAudioButton key={idx} src={item.src} label={item.label} size="detail" />;
+					})}
+				</div>
+				{dialogs}
+			</>
+		);
+	}
+
+	return (
+		<>
+			<ScrollArea className="-m-[3px] flex min-w-0 flex-col *:data-[slot=scroll-area-viewport]:p-[3px] *:data-[slot=scroll-area-viewport]:scroll-fade-x">
+				<div data-slot="question-media-strip" className="flex w-full gap-2 pb-1">
+					{items.map((item, idx) => {
+						const imgIdx = imageSlideByItem.get(idx);
+						const vidIdx = videoSlideByItem.get(idx);
+						const tileWidth = single ? "w-[196px]" : "w-[144px] sm:w-[156px]";
+						if (item.kind === "image" && imgIdx !== undefined) {
+							return (
+								<button
+									key={idx}
+									type="button"
+									aria-label={`View ${item.label} full size`}
+									onClick={() => setLightboxIndex(imgIdx)}
+									className={cn(
+										"group/thumb relative aspect-[4/3] shrink-0 cursor-zoom-in overflow-hidden rounded-lg border border-border/60 bg-muted/40 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+										tileWidth,
+									)}
+								>
+									<OptionImage
+										src={item.src}
+										alt={item.label}
+										sizes="200px"
+										className="size-full object-cover transition-transform duration-200 group-hover/thumb:scale-[1.03]"
+									/>
+								</button>
+							);
+						}
+						if (item.kind === "video" && vidIdx !== undefined) {
+							return (
+								<button
+									key={idx}
+									type="button"
+									aria-label={`Play ${item.label}`}
+									onClick={() => setVideoIndex(vidIdx)}
+									className={cn(
+										"group/thumb relative aspect-[4/3] shrink-0 cursor-pointer overflow-hidden rounded-lg border border-border/60 bg-black/80 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+										tileWidth,
+									)}
+								>
+									<OptionVideoThumb
+										src={item.src}
+										className="size-full object-cover transition-transform duration-200 group-hover/thumb:scale-[1.03]"
+									/>
+									<span
+										aria-hidden="true"
+										className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/15 transition-colors group-hover/thumb:bg-black/25"
+									>
+										<span className="flex size-8 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white backdrop-blur-sm">
+											<PlayIcon className="ms-0.5 size-3.5 fill-current" />
+										</span>
+									</span>
+								</button>
+							);
+						}
+						return (
+							<div
+								key={idx}
+								className={cn(
+									"relative shrink-0 overflow-hidden rounded-lg border border-border/60 bg-card",
+									allAudio ? "h-20 w-[200px]" : cn("aspect-[4/3]", tileWidth),
+								)}
+							>
+								<OptionAudioDeck src={item.src} label={item.label} compact={allAudio} />
+							</div>
+						);
+					})}
+				</div>
+				<ScrollBar orientation="horizontal" />
+			</ScrollArea>
+			{dialogs}
+		</>
+	);
+}
+
+/**
  * Horizontal media-option strip inside a `QuestionnaireItem`: uses a native shadcn `ScrollArea`
  * with `scroll-fade-x` (zero vertical scroll), displays option numbers in the top-right badge,
  * supports local images (opens Pine's fullscreen `LightboxDialog` with direct selection), videos
@@ -984,6 +1177,7 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 							{q.question}
 						</QuestionnaireTitle>
 						<QuestionnaireDescription>{aboutOf(q, from)}</QuestionnaireDescription>
+						<QuestionMediaStrip media={q.media} resolveMedia={resolveMedia} />
 						{q.options?.length ? (
 							resolveMedia && hasOptionMedia(q.options, resolveMedia) ? (
 								<MediaChoiceStrip
@@ -1188,6 +1382,7 @@ export function AskedInFull({ questions, numbers, from, resolveMedia, ...props }
 					<ItemContent className="min-w-0 wrap-anywhere">
 						<ItemTitle className="line-clamp-none max-w-full whitespace-pre-wrap select-text">{questionLabel(numbers?.[i] ?? i + 1)} · {q.question}</ItemTitle>
 						<ItemDescription className="line-clamp-none">{aboutOf(q, from)}</ItemDescription>
+						<QuestionMediaStrip media={q.media} resolveMedia={resolveMedia} compact />
 						<OptionDetails question={q} resolveMedia={resolveMedia} />
 					</ItemContent>
 				</Item>
@@ -1537,6 +1732,7 @@ export function AnsweredQuestions({
 							</div>
 							{onEdit ? <ChangeAnswerButton label="Change" aria={`Change answer to ${questionLabel(num)}`} tip={editTip} onClick={() => onEdit(0)} /> : null}
 						</div>
+						<QuestionMediaStrip media={q.media} resolveMedia={resolveMedia} compact />
 						<AnsweredChoiceList question={q} num={num} chosen={chosen} custom={typed?.[0]?.trim() || undefined} resolveMedia={resolveMedia} />
 					</ItemContent>
 				</Item>
@@ -1594,6 +1790,7 @@ export function AnsweredQuestions({
 										) : null}
 									</div>
 								</div>
+								<QuestionMediaStrip media={q.media} resolveMedia={resolveMedia} compact />
 								<AnsweredChoiceList question={q} num={num} chosen={chosen} custom={custom} resolveMedia={resolveMedia} />
 							</ItemContent>
 						</Item>

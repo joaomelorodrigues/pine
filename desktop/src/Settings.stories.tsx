@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, fn, waitFor, within } from "storybook/test";
-import type { AgentDetail, AgentInfo, CatalogView, McpServer, Overview, OwnBrowser, PermissionsList, Route, Schedule, Setting, WebSearch } from "./api.ts";
+import type { AgentDetail, AgentInfo, CatalogSyncStatus, CatalogView, McpServer, Overview, OwnBrowser, PermissionsList, Route, Schedule, Setting, WebSearch } from "./api.ts";
 import { store } from "./model.ts";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -92,6 +92,40 @@ const scout: AgentDetail = {
 	files: { instructions: "You look things up on the web.\n" },
 };
 
+const pineSocialDetail: AgentDetail = {
+	...scout,
+	id: "pine-social",
+	description: "PR demo reels and stable release announcements.",
+	color: "#0d9488",
+	workspace: "/Users/owner/.pine/agents/pine-social/workspace",
+	dir: "/Users/owner/.pine/agents/pine-social",
+	mode: "auto",
+	origin: {
+		catalog: "pmndre",
+		source: "https://github.com/pmndre/pine-agents.git",
+		plugin: "pine-social",
+		version: "1.0.1",
+		commit: "e9dac27c4f01b2a3c4d5e6f708192a3b4c5d6e7f",
+		importedAt: "2026-12-20T10:00:00.000Z",
+		kind: "agent",
+	},
+};
+
+const pineSocialStatus: CatalogSyncStatus = {
+	agentId: "pine-social",
+	origin: pineSocialDetail.origin!,
+	upstreamCommit: "4a1f9c2d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b",
+	upstreamVersion: "1.0.2",
+	upToDate: false,
+	hasLocalChanges: true,
+	hasUpstreamChanges: true,
+	files: [
+		{ path: "AGENTS.md", area: "instructions", state: "both-modified" },
+		{ path: "TOOLS.md", area: "instructions", state: "upstream-only" },
+	],
+	untrackedWorkspaceFiles: [],
+};
+
 /** One route of each kind: state set without an agent, a model's look passed on, an agent woken on that, a decision a filter reads, a pause between alarms. */
 const routes: Route[] = [
 	{ name: "mode", on: ["source/house/message"], when: { "payload.topic": "house/mode" }, set: { "house/mode": "{{payload.value}}" } },
@@ -111,6 +145,9 @@ const schedules: Schedule[] = [
 const answers: Record<string, unknown> = {
 	"/overview": overview,
 	"/agents/scout/detail": scout,
+	"/agents/pine-social/detail": pineSocialDetail,
+	"/catalogs/agents/pine-social/status": pineSocialStatus,
+	"/catalogs/agents/pine-social/status?refresh=1": pineSocialStatus,
 	"/settings": settings,
 	"/models": models,
 	// Signed-in accounts, a hidden provider, and both ways to connect.
@@ -156,6 +193,7 @@ const answers: Record<string, unknown> = {
 		installed: [
 			{ id: "claude-acp", name: "Claude Agent", version: "0.114.0", models: ["acp-claude-acp/default", "acp-claude-acp/opus", "acp-claude-acp/sonnet", "acp-claude-acp/haiku"], auth: ["oauth"], running: false, users: [], login: "pine acp login claude-acp" },
 			{ id: "antigravity-acp", name: "Google Antigravity", version: "1.5.29", models: ["acp-antigravity-acp/default", "acp-antigravity-acp/gemini-4-neon", "acp-antigravity-acp/gemini-4-carbon"], auth: ["oauth"], running: true, users: ["main", "scout"], login: "pine acp login antigravity-acp" },
+			{ id: "gemini", name: "Gemini CLI", version: "0.34.0", models: ["acp-gemini/default"], auth: ["oauth"], running: false, users: [], login: "pine acp login gemini", signIn: "Authentication required" },
 		],
 	},
 	"/schedules": schedules,
@@ -318,6 +356,9 @@ export const Agents: Story = { args: { section: "agents" } };
 /** One agent's page: at the top its avatar in its color (coral), which opens the color, and its name, which renames it; then its model, mode, tools and files. */
 export const AgentPage: Story = { args: { section: "agents", agent: "scout" } };
 
+/** A catalog-installed agent shows its discreet Source row with sync status and chat launch actions under Conversations & workspace. */
+export const AgentPageCatalogOrigin: Story = { args: { section: "agents", agent: "pine-social" } };
+
 /** Extensions: those for all agents with their versions, the agents' own, and what pi has that pine does not, each with Install. */
 export const Extensions: Story = { args: { section: "extensions" } };
 
@@ -343,13 +384,20 @@ export const Models: Story = {
 	},
 };
 
-/** Models › Coding agents (ACP): installed vendor CLIs and the explanation of why ACP exists. */
+/** Models › Coding agents (ACP): signed-in and unsigned vendor CLIs, plus the explanation of why ACP exists. */
 export const ModelsAcp: Story = {
 	args: { section: "models" },
-	play: async ({ canvas, userEvent }) => {
+	play: async ({ canvas, canvasElement, userEvent }) => {
 		await userEvent.click(await canvas.findByRole("tab", { name: "Coding agents (ACP)" }));
 		await expect(await canvas.findByText("What is this for?")).toBeVisible();
 		await expect(await canvas.findByText("Claude Agent")).toBeVisible();
+		const claude = canvasElement.querySelector('[data-acp="claude-acp"]') as HTMLElement;
+		await expect(within(claude).getByText("signed in")).toBeVisible();
+		await expect(within(claude).queryByRole("button", { name: "Sign in" })).toBeNull();
+		const gemini = canvasElement.querySelector('[data-acp="gemini"]') as HTMLElement;
+		await expect(within(gemini).getByText("not signed in")).toBeVisible();
+		await expect(within(gemini).getByRole("button", { name: "Sign in" })).toBeVisible();
+		await expect(within(gemini).getByText("Gemini CLI needs a sign-in")).toBeVisible();
 	},
 };
 
@@ -654,6 +702,8 @@ export const ExportAgent: Story = {
 	),
 	play: async ({ userEvent }) => {
 		const body = within(document.body);
+		await expect(body.getByRole("button", { name: /Export \.zip/i })).toBeInTheDocument();
+		await userEvent.click(await body.findByRole("button", { name: /Customize contents/i }));
 		const toolsCheckbox = await body.findByLabelText("TOOLS.md");
 		const memoryCheckbox = await body.findByLabelText("MEMORY.md");
 		await expect(toolsCheckbox).toHaveAttribute("aria-checked", "true");
@@ -668,7 +718,6 @@ export const ExportAgent: Story = {
 		await userEvent.type(body.getByLabelText(/Extra workspace files/i), "templates/brief.md");
 		await userEvent.click(body.getByRole("button", { name: "Add" }));
 		await expect(body.getByText("templates/brief.md")).toBeInTheDocument();
-		await expect(body.getByRole("button", { name: /Export \.zip/i })).toBeInTheDocument();
 	},
 };
 
@@ -711,8 +760,8 @@ export const ImportAgent: Story = {
 	),
 	play: async ({ userEvent }) => {
 		const body = within(document.body);
-		await userEvent.type(await body.findByLabelText("Source"), "https://github.com/pmndre/pine-social-bundle");
-		await userEvent.click(body.getByRole("button", { name: "Preview bundle" }));
+		await userEvent.type(await body.findByLabelText("Search agents or paste a source"), "https://github.com/pmndre/pine-social-bundle");
+		await userEvent.click(await body.findByRole("button", { name: "Preview" }));
 		await waitFor(async () => {
 			await expect(document.body.querySelector("[data-find=agent-import-preview]")).not.toBeNull();
 		});
@@ -942,23 +991,28 @@ function mockCatalogCalls() {
 	return () => void (window.pine.call = prev);
 }
 
-/** Settings > Agents > Catalogs: configured sources, search, kind filters, and browseable entries. */
+/** Settings > Agents > Import / Browse drill-down: complete agents only, partial skills/tools quietly noted. */
 export const CatalogsBrowse: Story = {
 	args: { section: "agents" },
 	beforeEach: mockCatalogCalls,
 	play: async ({ canvasElement, userEvent }) => {
 		const root = within(canvasElement);
-		const catalogsTab = await root.findByRole("tab", { name: /Catalogs/i });
-		await userEvent.click(catalogsTab);
+		await waitFor(async () => {
+			await expect(root.getByText("Shared with you")).toBeInTheDocument();
+			await expect(root.getByText("scout")).toBeInTheDocument();
+		});
+		const browseBtn = await root.findByRole("button", { name: /Import \/ Browse/i });
+		await userEvent.click(browseBtn);
 		await waitFor(async () => {
 			await expect(canvasElement.querySelector("[data-find=agent-catalogs]")).not.toBeNull();
 			await expect(root.getByText("pine-social")).toBeInTheDocument();
-			await expect(root.getByText("bigquery-toolkit")).toBeInTheDocument();
+			await expect(root.queryByText("bigquery-toolkit")).toBeNull();
+			await expect(root.getByText(/skipped — only complete agents install here/i)).toBeInTheDocument();
 		});
 	},
 };
 
-/** Catalogs tab with the inline Add catalog source panel expanded. */
+/** Import / Browse view with the collapsible Sources disclosure expanded. */
 export const CatalogsAddSource: Story = {
 	args: { section: "agents" },
 	beforeEach: mockCatalogCalls,
@@ -972,15 +1026,15 @@ export const CatalogsAddSource: Story = {
 	},
 	play: async ({ userEvent }) => {
 		const body = within(document.body);
-		await userEvent.click(await body.findByRole("button", { name: "Add source" }));
+		await userEvent.click(await body.findByRole("button", { name: /Sources/i }));
 		await waitFor(async () => {
 			await expect(document.body.querySelector("[data-find=catalog-add-source]")).not.toBeNull();
 		});
-		await expect(body.getByRole("button", { name: "Add & refresh" })).toBeDisabled();
+		await expect(body.getByRole("button", { name: "Add" })).toBeDisabled();
 	},
 };
 
-/** Catalogs inline preview for installing a Pine agent with provenance, disabled automations, and missing .env vars. */
+/** Inline install preview for a complete catalog agent with disabled automations and missing .env vars. */
 export const CatalogsInstallPineAgent: Story = {
 	args: { section: "agents" },
 	beforeEach: mockCatalogCalls,
@@ -1006,29 +1060,18 @@ export const CatalogsInstallPineAgent: Story = {
 	},
 };
 
-/** Catalogs inline preview for attaching a third-party plugin to an existing agent by default. */
-export const CatalogsInstallPlugin: Story = {
+/** Settings > Agents > Shared with you: zero-modal drill-down to clone a shared remote agent. */
+export const AgentsSharedP2PClone: Story = {
 	args: { section: "agents" },
 	beforeEach: mockCatalogCalls,
-	render: () => {
-		store.agents = agents;
-		return (
-			<div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-4">
-				<CatalogsTab onOpenAgent={fn()} />
-			</div>
-		);
-	},
-	play: async ({ userEvent }) => {
-		const body = within(document.body);
-		await body.findByText("bigquery-toolkit");
-		const installButtons = body.getAllByRole("button", { name: "Install…" });
-		await userEvent.click(installButtons[2]);
+	play: async ({ canvasElement, userEvent }) => {
+		const root = within(canvasElement);
+		await root.findByText("scout");
+		await userEvent.click(await root.findByRole("button", { name: "Clone" }));
 		await waitFor(async () => {
-			await expect(document.body.querySelector("[data-find=catalog-install-preview]")).not.toBeNull();
-			await expect(body.getByRole("button", { name: "Attach to main" })).toBeEnabled();
+			await expect(canvasElement.querySelector("[data-find=catalog-p2p-clone-panel]")).not.toBeNull();
+			await expect(root.getByRole("button", { name: "Clone scout" })).toBeEnabled();
 		});
-		const secretInput = await body.findByLabelText("BIGQUERY_PROJECT_ID");
-		await expect(secretInput).toHaveAttribute("type", "password");
 	},
 };
 
@@ -1067,7 +1110,7 @@ export const AccessOffered: Story = {
 	play: async ({ canvasElement, userEvent }) => {
 		await expect(entries(canvasElement).slice(-2)).toEqual(["Storage", "Pair"]);
 		await userEvent.click(await within(canvasElement).findByRole("button", { name: /Advanced/i }));
-		await expect(within(canvasElement).findByText("Phones & browsers")).resolves.toBeVisible();
+		await expect(within(canvasElement).findByText("Allow remote connections")).resolves.toBeVisible();
 	},
 };
 

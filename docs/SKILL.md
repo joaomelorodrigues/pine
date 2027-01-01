@@ -28,6 +28,7 @@ Core facts:
 |---|---|
 | [The Pine app](references/desktop.md) | Desktop app: window, tabs, code panel, settings, Manual tab, browser access |
 | [Design](references/design.md) | Per-agent design workspaces and multi-frame canvas for HTML artboards and images |
+| [Canvas](references/canvas.md) | Live interactive HTML playground (`window.pine` state, presence, cursors, and shared-session co-op) |
 | [Views for the Pine app](references/views.md) | Custom TypeScript scripts that render pine inside the app's view panel |
 | [The terminal UI](references/tui.md) | Tabs, slash commands, keys, modes, approvals, inline media, dictation |
 | [The phone app](references/mobile.md) | Android, iPhone, and iPad over SSH or QR pairing; App Store, TestFlight, APK |
@@ -40,8 +41,8 @@ Core facts:
 |---|---|
 | [Agents](references/agents.md) | Workspace files, persona, conversations, delegation, sub-agents, `/goal`, skills |
 | [Extensions](references/extensions.md) | pi extensions and packages: installing, updating, removing, storage |
-| [Teams of agents: boards and swarms](references/boards.md) | Shared task/note boards and `/swarm` |
-| [Pine-to-Pine peers](references/peers.md) | Pair other pines over WebRTC P2P, Bonjour LAN, or SSH; remote `delegate` (`<agent>@<peer>`) and direct peer chat |
+| [Teams of agents: boards and swarms](references/boards.md) | Shared task/note boards, distributed room boards, `@board` mentions, and `/swarm` |
+| [Pine-to-Pine peers](references/peers.md) | Pair other pines over WebRTC P2P, Bonjour LAN, or SSH; remote `delegate` (`<agent>@<peer>`), direct peer chat, live shared rooms, and owner-peer reverse A2A |
 | [Working on code](references/coding.md) | Folders, git worktrees, code pane, left-running programs, `/undo` |
 | [Cleanup and storage](references/cleanup.md) | Retention rules, disk usage, workspace tidying, idle worktrees |
 | [Agent Client Protocol](references/acp.md) | Vendor agent CLIs (Antigravity, Gemini CLI, Claude Code, Codex, OpenCode) as models |
@@ -79,7 +80,7 @@ To work on pine's own codebase, read [AGENTS.md](../AGENTS.md) and [docs/dev](de
 
 Search `manual` before answering questions about pine or claiming something is impossible, then read the matching part.
 
-**Tool families**: Direct tools are `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `delegate`, `subagent`, `todo`, `question`, `design`, `open_file`, `manual`, `download`, `find_tools`, plus the bundled `web` MCP tools. Other tools are grouped into families (`pine_list`, `pine_sources`, `pine_schedules`, `pine_mcp`, `pine_skills`, `pine_extensions`, `pine_agents`, `pine_settings`, `pine_board`, `pine_other`, `pine_conversations`, and one tool per MCP server). Call a grouped tool with `action: "<name>"` — for example, `pine_sources` with `action: "add_source"`. Use `find_tools` to inspect full arguments and examples ([references/agents.md](references/agents.md)).
+**Tool families**: Direct tools are `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `delegate`, `subagent`, `todo`, `question`, `design`, `canvas`, `open_file`, `manual`, `download`, `find_tools`, plus the bundled `web` MCP tools. Other tools are grouped into families (`pine_list`, `pine_sources`, `pine_schedules`, `pine_mcp`, `pine_skills`, `pine_extensions`, `pine_agents`, `pine_settings`, `pine_board`, `pine_other`, `pine_conversations`, and one tool per MCP server). Call a grouped tool with `action: "<name>"` — for example, `pine_sources` with `action: "add_source"`. Use `find_tools` to inspect full arguments and examples ([references/agents.md](references/agents.md)).
 
 **Configuration rules**:
 - Use setup tools, never edit pine's config files directly (pine's home is closed to agents).
@@ -106,12 +107,13 @@ Available in owner conversations (sub-agents omit setup, delegation, and convers
 | `state_get`, `state_set` | Read or write small shared state values | [agents.md](references/agents.md) |
 | `events` | Read recent visible events from pine's event log (`topic`, `after`, `trace`, `limit`) | [events.md](references/events.md) |
 | `design` | Open, inspect, export (PDF/PNG), or clear pins on HTML artboards and images in `agents/<id>/designs/` | [design.md](references/design.md) |
+| `canvas` | Build and operate live interactive HTML playgrounds shared across owner, guests, and room agents (`window.pine`) | [canvas.md](references/canvas.md) |
 | `download` | Fetch a public `https` URL byte-for-byte into your workspace | [mcp.md](references/mcp.md) |
 | `stop_program` | Stop any process group left running in this conversation (dev server or `background: true` command); omit `id` to list running programs | [coding.md](references/coding.md) |
 | `remove_worktree` | List (omit `name`) or remove sub-task git worktrees owned by this conversation | [coding.md](references/coding.md) |
 | `request_access` | Ask the owner for a folder outside your sandbox or shell network access | [security.md](references/security.md) |
 | `cleanup`, `release_files` | Change retention/protection rules or run cleanup now; mark workspace files safe to tidy (deletes nothing) | [cleanup.md](references/cleanup.md) |
-| `question`, `todo` | Ask the owner a clickable option question (text or local image/video/audio media); maintain a visible step list sent whole each update | [setup.md](references/setup.md) |
+| `question`, `todo` | Ask the owner a clickable option question (text, shared reference `media`, or per-option local image/video/audio `options[].media`); maintain a visible step list sent whole each update | [setup.md](references/setup.md) |
 | `models`, `manual`, `find_tools` | List models, search/read pine docs, inspect full tool schemas | [agents.md](references/agents.md) |
 | `mcp__computer__` | Operate desktop apps with `computer` (owner turns, unsandboxed agents only). Use `app_snapshot` for controls, `app_screenshot` for coordinates and `app_input` for combined gestures | [computer.md](references/computer.md) |
 | `/goal`, `/swarm` | Owner-only slash commands: loop until judged met, or lead sub-agents on a board | [agents.md](references/agents.md) |

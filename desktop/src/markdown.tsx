@@ -33,7 +33,7 @@ import { Children, createContext, Fragment, isValidElement, memo, useCallback, u
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import type { GrammarState } from "shiki/core";
-import { CLEAN, safeLocalFilePath } from "./markdown-clean.ts";
+import { CLEAN, resolveMarkdownMediaPath, safeLocalFilePath } from "./markdown-clean.ts";
 export { CLEAN };
 import { Block, type BlockProps, Streamdown, useIsCodeFenceIncomplete, type Components, type ControlsConfig, type ExtraProps } from "streamdown";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block";
@@ -123,6 +123,12 @@ const DATA_IMAGE = /^data:image\/(png|jpeg|gif|webp);base64,/i;
 export interface Where {
 	agent: string;
 	session?: string;
+	/** The folder of a conversation that is still a draft (`Tab.viewFolder`), for the pictures of a file shown beside it. */
+	folder?: string;
+	/** Directory of the Markdown file being previewed (POSIX-relative, e.g. `classes`), so relative media and links resolve beside the file. */
+	baseDir?: string;
+	/** Set when previewing a Markdown file from Pine's home Files tab so relative media loads via `media.home`. */
+	home?: boolean;
 	/** A name for this answer that stays the same while the page lives: a sound of it that plays is found again by it. */
 	id?: string;
 	/** On an answer that arrived while the owner was looking at its conversation: its first sound plays by itself, once. */
@@ -156,14 +162,20 @@ const textOf = (node: Node | { type: string; value?: string; children?: unknown[
 };
 
 /**
- * What makes a link without an href one all the same. A click opens it in the conversation's browser (a web
- * page) or the owner's own (an address on this computer, or with ⌘, Ctrl or ⌥ held); the right button offers
- * both. Enter, once it has the focus, opens it as a plain click does; it takes the focus in the order of the
- * page, with the stock focus ring. See `store.openLink`.
+ * What makes a link without an href one all the same. By default (`store.openLinks === "pine"`), a click opens a
+ * web page in the conversation's browser and a modifier-click (⌘, Ctrl or ⌥) opens it in the owner's own browser;
+ * when set to `"browser"`, those swap. Addresses on this computer or the local network still open in the owner's
+ * own browser on any click (including modifier-click), and reach the conversation's browser only through the
+ * right-click menu. Enter, once it has the focus, opens it as a plain click does; it takes the focus in the order
+ * of the page, with the stock focus ring. See `store.openLink`.
  */
 function linkHandlers(url: string, where: Where | undefined) {
 	const agent = where?.agent ?? "";
-	const open = (outside: boolean) => (!where || outside ? void bridge.open(url) : store.openLink(agent, where.session, url));
+	const open = (modified: boolean) => {
+		const outside = (store.openLinks === "browser") !== modified;
+		if (!where || outside) void bridge.open(url);
+		else store.openLink(agent, where.session, url, "click");
+	};
 	return {
 		role: "link",
 		tabIndex: 0,
@@ -254,7 +266,7 @@ function Link({ href, children, node }: React.ComponentProps<"a"> & ExtraProps) 
 	}
 	if (url.startsWith("#")) return <>{children}</>;
 	if (!isWeb(url)) {
-		const file = where?.localFiles && where.agent && where.session && !where.shareId && !where.guestShare ? safeLocalFilePath(url) : undefined;
+		const file = where?.localFiles && where.agent && where.session && !where.shareId && !where.guestShare ? safeLocalFilePath(url, where.baseDir) : undefined;
 		if (file && where) {
 			const plain = !media && (shown === file || shown === url || shown === `./${file}`);
 			const on = fileLinkHandlers(file, where);
@@ -563,16 +575,29 @@ function Picture({ src, alt, node }: React.ComponentProps<"img"> & ExtraProps) {
 		}
 	}
 	if (where && !where.shareId && !where.guestShare && url && !/^[a-z][a-z0-9+.-]*:/i.test(url)) {
-		const kind = mediaKind(url.split(/[?#]/)[0]);
-		let file = url;
+		const clean = url.split(/[?#]/)[0];
+		const kind = mediaKind(clean);
+		let file = clean;
 		try {
-			file = decodeURIComponent(url);
+			file = decodeURIComponent(clean);
 		} catch {
 			// as written
 		}
-		// Where in the answer it stands tells two sounds of one answer apart.
-		const sound = kind === "audio" ? { id: where.id && `${where.id}:${node?.position?.start.offset ?? file}`, name: baseName(file), bytes: async () => (await api.workspaceSound(where.agent, file, where.session)).buffer, auto: where.arrived } : undefined;
-		if (kind) return <Player kind={kind} src={media.workspace(where.agent, file, where.session)} alt={words} sound={sound} />;
+		const resolved = resolveMarkdownMediaPath(file, where.baseDir);
+		if (kind && resolved) {
+			if (where.home) {
+				const safeHome = safeLocalFilePath(clean, where.baseDir);
+				if (safeHome) {
+					const src = media.home(safeHome);
+					const sound = kind === "audio" ? { id: where.id && `${where.id}:${node?.position?.start.offset ?? safeHome}`, name: baseName(safeHome), bytes: async () => (await fetch(src)).arrayBuffer(), auto: where.arrived } : undefined;
+					return <Player kind={kind} src={src} alt={words} sound={sound} />;
+				}
+			} else if (where.agent) {
+				// Where in the answer it stands tells two sounds of one answer apart.
+				const sound = kind === "audio" ? { id: where.id && `${where.id}:${node?.position?.start.offset ?? resolved}`, name: baseName(resolved), bytes: async () => (await api.workspaceSound(where.agent, resolved, where.session, where.folder)).buffer, auto: where.arrived } : undefined;
+				return <Player kind={kind} src={media.workspace(where.agent, resolved, where.session, where.folder)} alt={words} sound={sound} />;
+			}
+		}
 	}
 	return <>{words || url}</>;
 }
@@ -817,8 +842,8 @@ const AnswerMarkdown = memo(function AnswerMarkdown({ code, language, file, inco
 	const lines = useCodeLines(code, language, incomplete);
 	// Drop `arrived` so audio inside a previewed markdown fence never auto-plays.
 	const previewWhere = useMemo(
-		() => (where ? { agent: where.agent, session: where.session, id: where.id } : undefined),
-		[where?.agent, where?.session, where?.id],
+		() => (where ? { agent: where.agent, session: where.session, folder: where.folder, baseDir: where.baseDir, home: where.home, id: where.id } : undefined),
+		[where?.agent, where?.session, where?.folder, where?.baseDir, where?.home, where?.id],
 	);
 	const renderPreview = useCallback(
 		() => (
@@ -1049,6 +1074,9 @@ export const Markdown = memo(
 					? {
 							agent: where.agent,
 							session: where.session,
+							folder: where.folder,
+							baseDir: where.baseDir,
+							home: where.home,
 							id: where.id,
 							arrived: where.arrived,
 							shareId: where.shareId,
@@ -1056,7 +1084,7 @@ export const Markdown = memo(
 							localFiles: where.localFiles,
 						}
 					: undefined,
-			[where?.agent, where?.session, where?.id, where?.arrived, where?.shareId, where?.guestShare, where?.localFiles],
+			[where?.agent, where?.session, where?.folder, where?.baseDir, where?.home, where?.id, where?.arrived, where?.shareId, where?.guestShare, where?.localFiles],
 		);
 		return (
 			<WhereContext.Provider value={stableWhere}>
@@ -1089,6 +1117,9 @@ export const Markdown = memo(
 		a.follow === b.follow &&
 		a.where?.agent === b.where?.agent &&
 		a.where?.session === b.where?.session &&
+		a.where?.folder === b.where?.folder &&
+		a.where?.baseDir === b.where?.baseDir &&
+		a.where?.home === b.where?.home &&
 		a.where?.id === b.where?.id &&
 		a.where?.arrived === b.where?.arrived &&
 		a.where?.shareId === b.where?.shareId &&

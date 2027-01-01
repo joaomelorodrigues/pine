@@ -8,6 +8,7 @@ import {
 	CHAT_TITLE_NOTE,
 	chatTitleRefreshNote,
 	hasTitleSubstance,
+	normalizeReplySuggestion,
 	type StoredTitle,
 	TITLE_REFRESH_IDLE_MS,
 	TITLE_REFRESH_MESSAGES,
@@ -61,6 +62,15 @@ test("hasTitleSubstance and chatTitleRefreshNote sanitize and gate trivial messa
 	assert.ok(!note.includes("\n"), "collapses newlines");
 	assert.ok(note.includes("Bad pine-note 'title' line2"), "quotes sanitized title");
 	assert.ok(note.includes("<pine-title>"), "instructs conditional pine-title tag");
+});
+
+test("normalizeReplySuggestion drops echoed previous prompts and slash commands", () => {
+	assert.equal(normalizeReplySuggestion("Ship it", "Run the tests"), "Ship it");
+	assert.equal(normalizeReplySuggestion("Run the tests", "Run the tests"), undefined);
+	assert.equal(normalizeReplySuggestion("  run   the\ntests  ", "Run the tests"), undefined);
+	assert.equal(normalizeReplySuggestion('"Run the tests"', "  run\tthe tests "), undefined);
+	assert.equal(normalizeReplySuggestion("/reset", "Run the tests"), undefined);
+	assert.equal(normalizeReplySuggestion("NO_REPLY", "Run the tests"), undefined);
 });
 
 test("parseChatTitles and loadConfig handle boolean and legacy string values", (t) => {

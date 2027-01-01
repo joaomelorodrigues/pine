@@ -32,6 +32,8 @@ Run `npm install` in `desktop/` once before running scripts directly in `desktop
 - `test/` — `*.test.ts` (main/pure & renderer security unit tests). Read root [TESTS.md](../TESTS.md) first: do not add new tests unless explicitly asked or for a security boundary; no Electron window, browser, UI, or timing/promise-race tests.
 - `scripts/` — Build, test, preview, pack, smoke, update feed.
 
+When adding a daemon media or download route, register it in three places: daemon handler (`src/http.ts`), main-process allowlist (`electron/daemon.ts` `MEDIA` / `DOWNLOAD`), and renderer URL factory (`src/lib/media-urls.ts`, re-exported via `src/api.ts`). `test/daemon.test.ts` enforces `media.*` <-> `MEDIA` parity.
+
 ## Shared conversation surfaces
 
 Features that touch messages, turns, or transcript controls must check all three conversation renderers (and daemon-side `src/shares.ts` / `src/remote-shares.ts` when state syncs over P2P shares):

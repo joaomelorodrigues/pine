@@ -22,9 +22,9 @@ export type { NativeAccessClient, NativeClientKey, NativePairClientOptions, Nati
 
 /** The part of the Worker's meeting module a Node server uses (web/relay/src/meet.ts). */
 interface MeetModule {
-	route(url: URL): { kind: "host" | "join"; id: string } | null;
+	route(url: URL): { kind: "host" | "join"; id: string } | { kind: "relay"; id: string; r: string } | null;
 	inMemory(): {
-		connect(kind: "host" | "join", id: string, origin: string, socket: { send(text: string): void; close(code: number, reason: string): void }): { message(data: unknown): Promise<void>; closed(): void };
+		connect(kind: "host" | "join" | "relay", id: string, origin: string, socket: { send(data: string | ArrayBuffer | Uint8Array): void; close(code: number, reason: string): void }, relayToken?: string): { message(data: unknown): Promise<void>; closed(): void };
 	};
 }
 
@@ -84,7 +84,13 @@ export async function serveMeeting(options: MeetingOptions = {}): Promise<Meetin
 				ws.once("close", () => hostSockets.delete(ws));
 			}
 			const origin = `http://${req.headers.host}`;
-			const connection = meetings.connect(to.kind, id, origin, { send: (text) => ws.send(text), close: (code, reason) => ws.close(code, reason) });
+			const connection = meetings.connect(
+				to.kind,
+				id,
+				origin,
+				{ send: (data) => ws.send(data), close: (code, reason) => ws.close(code, reason) },
+				to.kind === "relay" ? to.r : undefined,
+			);
 			ws.on("message", (data, binary) => void connection.message(binary ? data : data.toString()));
 			ws.once("close", () => connection.closed());
 		});

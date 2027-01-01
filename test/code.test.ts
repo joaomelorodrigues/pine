@@ -143,7 +143,9 @@ test("code view: changes, diffs, files and file text of a conversation's folder,
 	assert.deepEqual(names, ["src/", ".gitattributes", "blob.bin", "fresh.md"], "folders first; git's own folder and a link that leads out are left out");
 	assert.deepEqual((await client.tree("main", "proj", "src")).entries.map((e) => e.name), ["app.ts"]);
 	assert.equal((await client.file("main", "proj", "fresh.md")).text, "# new\n\ntext\n");
-	assert.deepEqual(await client.file("main", "proj", "blob.bin"), { size: 4, binary: true, truncated: false });
+	const blob = await client.file("main", "proj", "blob.bin");
+	assert.equal(typeof blob.mtime, "number");
+	assert.deepEqual({ size: blob.size, binary: blob.binary, truncated: blob.truncated }, { size: 4, binary: true, truncated: false });
 	for (const bad of ["leak.txt", "../notes.txt", path.join(outside, "notes.txt"), "src"]) await assert.rejects(client.file("main", "proj", bad), /nothing there|404/, bad);
 	await assert.rejects(client.tree("main", "proj", ".."), /nothing there|404/);
 
@@ -152,6 +154,38 @@ test("code view: changes, diffs, files and file text of a conversation's folder,
 	assert.equal((await client.changes("main", "main")).repo, false);
 	assert.equal((await fetch(`http://127.0.0.1:${h.pine.http!.port}/agents/main/view/tree?session=proj`)).status, 401);
 	await h.close();
+});
+
+test("code view: a draft's folder is shown and changed before the first message, never past what could be opened or a folder of its own", mac, async (t) => {
+	const dir = project(t);
+	const other = project(t, false);
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: { files: { "own.txt": "in the workspace\n" } }, helper: {} } });
+	t.after(() => h.close());
+	const call = async (url: string, body?: unknown) => {
+		const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}/agents/main/view/${url}`, { headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" }, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
+		return { status: res.status, body: (await res.json()) as any };
+	};
+	const names = async (folder: string) => (await call(`tree?session=fresh&path=&folder=${encodeURIComponent(folder)}`)).body.entries.map((e: { name: string }) => e.name);
+	const workspace = h.pine.cfg.agents.main.workspace;
+
+	assert.ok((await names(dir)).includes("notes.txt"));
+	assert.equal((await call(`changes?session=fresh&folder=${encodeURIComponent(dir)}`)).body.root, dir);
+	assert.equal((await call("write", { session: "fresh", folder: dir, path: "own.txt", text: "in the project\n" })).status, 200);
+	assert.equal((await call("files", { session: "fresh", folder: dir, op: "delete", paths: ["notes.txt"] })).status, 200);
+	assert.equal(fs.readFileSync(path.join(dir, "own.txt"), "utf8"), "in the project\n");
+	assert.ok(!fs.existsSync(path.join(dir, "notes.txt")));
+	assert.equal(fs.readFileSync(path.join(workspace, "own.txt"), "utf8"), "in the workspace\n", "the agent's workspace is left alone");
+	assert.equal(h.pine.agents.folderOf("main", "fresh"), undefined, "looking opens nothing for the conversation");
+
+	// What could not be opened for the conversation is not shown or written either.
+	for (const closed of [h.home, h.pine.cfg.agents.helper.workspace, path.join(dir, "gone")]) {
+		assert.equal((await call(`tree?session=fresh&path=&folder=${encodeURIComponent(closed)}`)).status, 409, closed);
+		assert.equal((await call("write", { session: "fresh", folder: closed, path: "x.txt", text: "x" })).status, 409, closed);
+	}
+
+	// A conversation with a folder keeps to it, whatever a request names.
+	await h.pine.agents.setFolder("main", "fresh", other);
+	assert.equal((await call(`changes?session=fresh&folder=${encodeURIComponent(dir)}`)).body.root, other);
 });
 
 test("home files: the app's file browser reads pine's home and never hands over what holds a secret", async (t) => {

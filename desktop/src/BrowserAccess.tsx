@@ -13,8 +13,7 @@ import { ConfirmButton } from "@/components/confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet, FieldTitle } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { ItemGroup, ItemSeparator } from "@/components/ui/item";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -144,25 +143,6 @@ export function AccessAdvancedFields({
 	const [service, setService] = useState(state.service);
 	const [serviceError, setServiceError] = useState<string>();
 	useEffect(() => setService(state.service), [state.service]);
-	// The relay's fields: the address and user name as kept; the password field always starts empty, and says when one is kept.
-	const [relay, setRelay] = useState({ address: state.relay?.address ?? "", username: state.relay?.username ?? "", password: "" });
-	const [relayError, setRelayError] = useState<string>();
-	useEffect(() => setRelay({ address: state.relay?.address ?? "", username: state.relay?.username ?? "", password: "" }), [state.relay?.address, state.relay?.username]);
-	const relayMoved = relay.address.trim() !== (state.relay?.address ?? "") || relay.username.trim() !== (state.relay?.username ?? "");
-	const relayChanged = relayMoved || relay.password !== "";
-	// A kept password belongs to the relay it was given for: saved with another address or user name, it is forgotten.
-	const needsPassword = Boolean(state.relay?.password && relayMoved && relay.address.trim());
-	const saveRelay = async () => {
-		setRelayError(undefined);
-		try {
-			await actions.set({ relay });
-			setRelay((r) => ({ ...r, password: "" }));
-		} catch (e) {
-			setRelayError(errText(e));
-		}
-	};
-	const check = state.relay?.check;
-	const savedRelay = relayMoved && state.relay?.address ? `Saved relay (${state.relay.address}): ` : "";
 	const saveService = async () => {
 		setServiceError(undefined);
 		try {
@@ -177,47 +157,17 @@ export function AccessAdvancedFields({
 		<>
 			{!hideService ? (
 				<Field data-setting="access-service" data-invalid={serviceError ? true : undefined}>
-					<FieldLabel htmlFor={`${field}-service`}>Browser access service address</FieldLabel>
+					<FieldLabel htmlFor={`${field}-service`}>Connection service</FieldLabel>
 					<InputGroup>
-						<InputGroupInput id={`${field}-service`} className="font-mono" placeholder="https://" value={service} aria-invalid={serviceError ? true : undefined} onChange={(e) => setService(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void saveService()} />
+						<InputGroupInput id={`${field}-service`} className="font-mono text-xs" placeholder="https://" value={service} aria-invalid={serviceError ? true : undefined} onChange={(e) => setService(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void saveService()} />
 						<InputGroupAddon align="inline-end">
 							<InputGroupButton variant="outline" data-action="save" disabled={service.trim() === state.service} onClick={() => void saveService()}>Save</InputGroupButton>
 						</InputGroupAddon>
 					</InputGroup>
-					<FieldDescription>The web address where browsers open Pine and find this {computer}. If you change it, you'll need to pair your existing devices again.</FieldDescription>
+					<FieldDescription>Helps your devices find this {computer} and relays encrypted traffic when a direct link isn't possible. Changing it requires pairing devices again.</FieldDescription>
 					{serviceError ? <FieldError>{serviceError}</FieldError> : null}
 				</Field>
 			) : null}
-
-			{/* Wrap FieldSet so SettingsRows' divide-y border-top + padding apply above <legend>, not behind it. */}
-			<div data-setting="access-relay">
-				<FieldSet>
-					<FieldLegend variant="label">Relay server (TURN)</FieldLegend>
-					<FieldDescription>A backup server (TURN relay) that passes your encrypted connection along when strict Wi-Fi or mobile networks block a direct link. Leave this blank if you don't have one.</FieldDescription>
-					<FieldGroup className="gap-3">
-						<Field data-invalid={relayError ? true : undefined}>
-							<FieldLabel htmlFor={`${field}-relay`}>Address</FieldLabel>
-							<Input id={`${field}-relay`} data-slot="relay-address" className="font-mono" placeholder="turn:relay.example.com:3478" autoComplete="off" spellCheck={false} value={relay.address} aria-invalid={relayError ? true : undefined} onChange={(e) => setRelay({ ...relay, address: e.target.value })} />
-						</Field>
-						<div className="grid grid-cols-1 gap-3 @lg/settings:grid-cols-2">
-							<Field>
-								<FieldLabel htmlFor={`${field}-relay-user`}>User name</FieldLabel>
-								<Input id={`${field}-relay-user`} data-slot="relay-username" autoComplete="off" spellCheck={false} value={relay.username} onChange={(e) => setRelay({ ...relay, username: e.target.value })} />
-							</Field>
-							<Field>
-								<FieldLabel htmlFor={`${field}-relay-password`}>Password</FieldLabel>
-								<Input id={`${field}-relay-password`} data-slot="relay-password" data-kept={!state.relay?.password ? "no" : needsPassword ? "other" : "yes"} type="password" autoComplete="new-password" placeholder={state.relay?.password && !needsPassword ? "Saved. Type a new one to change it" : undefined} aria-describedby={needsPassword ? `${field}-relay-hint` : undefined} value={relay.password} onChange={(e) => setRelay({ ...relay, password: e.target.value })} onKeyDown={(e) => e.key === "Enter" && relayChanged && void saveRelay()} />
-								{needsPassword ? <FieldDescription id={`${field}-relay-hint`}>The saved password was for another address or user name. Enter it again.</FieldDescription> : null}
-							</Field>
-						</div>
-						{/* Save, and beside it how the relay was tried: a failed try is said as an error, like a refused save. */}
-						<Field orientation="horizontal" className="wrap-anywhere">
-							<Button variant="outline" data-action="save" disabled={!relayChanged} onClick={() => void saveRelay()}>Save</Button>
-							{relayError ? <FieldError>{relayError}</FieldError> : check?.result === "failed" ? <FieldError data-slot="relay-check" data-result={check.result} data-why={check.why}>{savedRelay}{check.message}</FieldError> : check ? <FieldDescription data-slot="relay-check" data-result={check.result}>{savedRelay}{check.message}</FieldDescription> : null}
-						</Field>
-					</FieldGroup>
-				</FieldSet>
-			</div>
 
 			{/*
 			  Last, as a stock choice card (a FieldLabel around its Field): wrapped in a row div so SettingsRows'
@@ -263,8 +213,8 @@ export function AccessTurnOnDialog({
 				<div data-slot="access-turn-on" className="contents">
 					<div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
 						<AlertDialogHeader>
-							<AlertDialogTitle>Turn on browser access?</AlertDialogTitle>
-							<AlertDialogDescription>This {computer} will stay ready at the connection service so your paired browsers and phones can connect while Pine is open.</AlertDialogDescription>
+							<AlertDialogTitle>Allow remote connections?</AlertDialogTitle>
+							<AlertDialogDescription>This {computer} will stay ready at the connection service so your paired devices can connect while Pine is open.</AlertDialogDescription>
 						</AlertDialogHeader>
 						<Field orientation="horizontal">
 							<Checkbox id={`${field}-login-first`} checked={login} onCheckedChange={setLogin} />
@@ -302,11 +252,9 @@ export function BrowserAccessView({ state, now, platform, actions }: { state: Ac
 	const s = useModel(store);
 	const find = s.settingsFind?.find;
 	const openAdvanced = Boolean(
-		state.relay?.address ||
-		state.relay?.check ||
 		state.testServices ||
 		state.problem?.kind === "address" ||
-		(find && ["access-service", "access-relay", "access-test-services"].some((n) => find.includes(n))),
+		(find && ["access-service", "access-test-services"].some((n) => find.includes(n))),
 	);
 
 	return (
@@ -328,7 +276,7 @@ export function BrowserAccessView({ state, now, platform, actions }: { state: Ac
 							<FieldDescription>
 								{state.status === "unreachable"
 									? `Pine can't reach the service that helps your paired devices find this ${computer}. It'll keep trying, and everything else works as usual.`
-									: "Use your Pine chats from a paired phone or browser anywhere over a direct device-to-device connection (peer-to-peer), so no server can read your messages. When off, Pine doesn't contact any service and blocks all remote connections."}
+									: "Use your Pine chats from a paired phone or browser anywhere over an end-to-end encrypted connection (directly when possible, or through an encrypted relay otherwise). When off, Pine doesn't contact any service and blocks all remote connections."}
 							</FieldDescription>
 						</FieldContent>
 						<Switch id={`${field}-on`} data-slot="access-switch" checked={state.enabled} disabled={state.problem?.kind === "keychain"} onCheckedChange={turn} />
@@ -358,8 +306,8 @@ export function BrowserAccessView({ state, now, platform, actions }: { state: Ac
 
 			<Disclosure
 				title="Advanced network & testing"
-				about="Change the connection service, add a backup relay server (TURN) for strict networks, or allow preview test builds."
-				badge={state.testServices ? <Badge variant="destructive" className="h-4">test services on</Badge> : state.relay?.address ? <Badge variant="secondary" className="h-4">relay set</Badge> : undefined}
+				about="Change the connection service or allow preview test builds."
+				badge={state.testServices ? <Badge variant="destructive" className="h-4">test services on</Badge> : undefined}
 				openWhen={openAdvanced}
 			>
 				<SettingsRows>

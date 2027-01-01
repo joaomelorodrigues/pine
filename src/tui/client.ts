@@ -248,7 +248,7 @@ export class Client {
 	changes = (agent: string, session: string) => this.get<{ root: string; repo: boolean; branch?: string; worktree?: { branch: string; base: string; ahead: number; behind: number; dirty: number; merged: boolean }; files: Array<{ path: string; status: string; added?: number; removed?: number }>; more: boolean }>(`/agents/${agent}/view/changes?session=${encodeURIComponent(session)}`);
 	diff = (agent: string, session: string, file: string) => this.get<{ diff: string; truncated: boolean }>(`/agents/${agent}/view/diff?session=${encodeURIComponent(session)}&path=${encodeURIComponent(file)}`);
 	tree = (agent: string, session: string, dir: string) => this.get<{ entries: Array<{ name: string; dir: boolean; size: number }>; more: boolean }>(`/agents/${agent}/view/tree?session=${encodeURIComponent(session)}&path=${encodeURIComponent(dir)}`);
-	file = (agent: string, session: string, file: string) => this.get<{ text?: string; size: number; binary: boolean; truncated: boolean }>(`/agents/${agent}/view/file?session=${encodeURIComponent(session)}&path=${encodeURIComponent(file)}`);
+	file = (agent: string, session: string, file: string) => this.get<{ text?: string; size: number; mtime?: number; binary: boolean; truncated: boolean }>(`/agents/${agent}/view/file?session=${encodeURIComponent(session)}&path=${encodeURIComponent(file)}`);
 	/** Take back the owner's last message in a conversation, and bring back what was taken back last. */
 	undo = (agent: string, session: string) => this.post<UndoResult>(`/agents/${agent}/undo`, { session });
 	redo = (agent: string, session: string) => this.post<UndoResult>(`/agents/${agent}/redo`, { session });

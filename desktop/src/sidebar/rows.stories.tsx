@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, waitFor } from "storybook/test";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import type { AgentInfo, Conversation } from "../api.ts";
-import { type Entry, freshLensViews } from "../lenses.ts";
+import { DEFAULT_SESSION_DETAILS, type Entry, freshLensViews } from "../lenses.ts";
 import { store, Tab, useModel } from "../model.ts";
 import { EntryRows } from "./rows.tsx";
 
@@ -39,7 +39,7 @@ const meta = {
 	component: Rows,
 	parameters: { layout: "centered" },
 	beforeEach: () => {
-		const { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees } = store;
+		const { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees, sessionDetails } = store;
 		store.agents = AGENTS;
 		store.titled = true;
 		store.scope = [];
@@ -50,7 +50,8 @@ const meta = {
 		store.subtasks = new Map();
 		store.gitFolders = new Map();
 		store.gitWorktrees = new Map();
-		return () => void Object.assign(store, { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees });
+		store.sessionDetails = [...DEFAULT_SESSION_DETAILS];
+		return () => void Object.assign(store, { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees, sessionDetails });
 	},
 } satisfies Meta<typeof Rows>;
 export default meta;
@@ -256,6 +257,32 @@ export const WithDrafts: Story = {
 		const busyRow = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="vat 2026"]')!;
 		await expect(idleRow.querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "draft");
 		await expect(busyRow.querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "working");
+	},
+};
+
+/** Background commands show the mint terminal icon + muted elapsed time when idle, while all other status marks (working, unread, draft, etc.) take preference. */
+export const WithBackgroundCommands: Story = {
+	beforeEach: () => {
+		const prevBg = new Map(store.backgrounds);
+		const started = Date.now() - 46_000;
+		store.backgrounds = new Map(prevBg);
+		// Idle conversation with only a background command -> terminal icon + muted mono elapsed time.
+		store.backgrounds.set("scout:manifest v3 perms", [{ id: 101, agent: "scout", session: "manifest v3 perms", command: "npm run watch", started, ports: [], stepsInProgress: false }]);
+		// Working conversation with a background command -> keeps the working pulse + green timer.
+		store.backgrounds.set("books:vat 2026", [{ id: 102, agent: "books", session: "vat 2026", command: "npm test", started, ports: [], stepsInProgress: false }]);
+		store.touch();
+		return () => {
+			store.backgrounds = prevBg;
+			store.touch();
+		};
+	},
+	play: async ({ canvasElement }) => {
+		const bgRow = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="manifest v3 perms"]')!;
+		const busyRow = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="vat 2026"]')!;
+		await waitFor(() => expect(bgRow.querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "background"));
+		await expect(bgRow.querySelector("[data-slot=row-time]")).toHaveAttribute("data-background");
+		await expect(busyRow.querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "working");
+		await expect(busyRow.querySelector("[data-slot=row-time]")).toHaveAttribute("data-running");
 	},
 };
 

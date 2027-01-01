@@ -193,8 +193,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TESTFLIGHT_LINK: ${{ vars.TESTFLIGHT_LINK }}
 
-  # The Pine app of a release, once for each kind of Mac, on a runner of that kind: Apple Silicon
-  # (arm64) runs and uploads first so Intel (x64) never claims a macOS runner slot ahead of it.
+  # The Pine app of a release, once for each kind of Mac: Apple Silicon (arm64) runs and uploads
+  # first so Intel (x64) never claims a macOS runner slot ahead of it. Both pack on macos-15-intel
+  # because desktop/scripts/pack.mjs cross-packs macOS arm64 natively (Node, Electron, node-datachannel,
+  # sherpa-onnx, universal Swift helpers, signing, notarisation) and macos-15 (arm64) frequently
+  # times out at 15 min under GitHub's arm64 runner capacity limits — freeing the arm64 pool for
+  # TestFlight (xcode-27).
   app-arm64:
     needs: release
     # After a release from main, or by hand for a release there already is (the release job is then skipped).
@@ -204,7 +208,7 @@ jobs:
     uses: ./.github/workflows/release-mac.yml
     with:
       arch: arm64
-      runner: macos-15
+      runner: macos-15-intel
       version: ${{ inputs.version || needs.release.outputs.version }}
       ref: ${{ inputs.version && format('v{0}', inputs.version) || github.sha }}
       clobber: ${{ github.event_name == 'push' || inputs.replace }}

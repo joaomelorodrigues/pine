@@ -114,7 +114,7 @@ export function useFileActions(host: FileHost) {
 	const clipRoot = root && `${store.service.host ?? ""}\0${tab.peerName ?? ""}\0${store.home ?? ""}\0${root}`;
 	const canPaste = (paths: string[]) => Boolean(clip && clip.root === clipRoot && paths.length <= 1);
 	const change = async (c: FileChange) => {
-		const done = await store.attempt(() => api.changeFiles(tab.agent, session, c));
+		const done = await store.attempt(() => api.changeFiles(tab.agent, session, c, tab.viewFolder));
 		tab.codeTick++;
 		tab.touch();
 		return done;
@@ -165,7 +165,7 @@ export function useFileActions(host: FileHost) {
 				return;
 			case "download":
 				if (canDownload && paths.length) {
-					void downloadFromView(`${agentBasePath(tab.agent)}/view/download`, { session, paths }, suggestedDownloadName(paths, isDir, root));
+					void downloadFromView(`${agentBasePath(tab.agent)}/view/download`, { session, folder: tab.viewFolder, paths }, suggestedDownloadName(paths, isDir, root));
 				}
 				return;
 			case "share":

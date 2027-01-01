@@ -32,7 +32,7 @@ import type { McpServerConfig } from "./config.ts";
 export const FIND_TOOLS = "find_tools";
 
 /** Tools that stay declared by themselves: what almost every conversation uses. */
-export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "design", "open_file", "manual", "download", FIND_TOOLS];
+export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "design", "canvas", "open_file", "manual", "download", FIND_TOOLS];
 /** Of pine's bundled MCP servers, those whose tools stay declared by themselves (by the `pine` name of the server). */
 export const DECLARED_SERVERS = ["web"];
 
@@ -147,7 +147,7 @@ const BRIEF: Record<string, string> = {
 	sign_in: "sign in to a model provider, web search (brave, keenable), or typesafe (owner enters secrets in dialog)",
 	sign_out: "remove a provider, web search, or typesafe sign-in",
 	request_access: "ask owner for a folder outside your workspace or shell network access",
-	give_files: "copy workspace files to the calling agent's workspace (it cannot read your paths)",
+	give_files: "deliver finished downloads, files, or folders as cards to your owner (zero-copy locally), to a shared room, or as copies to the calling agent",
 	stop_program: "stop a running/background program by id, or list running programs if id omitted",
 	remove_worktree: "list or remove an open sub-task worktree from this conversation",
 	boards: "available boards and open/taken/done counts",
@@ -189,7 +189,7 @@ const BROWSER_BRIEF: Record<string, string> = {
 	browser_find: "search the page text for words or a regular expression",
 	browser_wait_for: "wait for text to appear or to go, or for a number of seconds",
 	browser_navigate_back: "go back one page",
-	browser_tabs: "list, open, close or select a tab",
+	browser_tabs: 'list, open, close or select a tab (in Pine in Chrome, action "new" with newWindow: true opens a new foreground browser window when your owner asks for a separate window)',
 	browser_take_screenshot: "a picture of the page or of one element",
 	browser_console_messages: "what the page wrote to the console",
 	browser_handle_dialog: "answer a dialog the page opened",
@@ -198,7 +198,7 @@ const BROWSER_BRIEF: Record<string, string> = {
 	browser_close: "close the page, when your owner asks for that (a page you have read can stay open)",
 	browser_show: "show the browser as a window on your owner's screen",
 	browser_hide: "take the browser's window off your owner's screen again",
-	browser_to_chrome: 'switch to Pine in Chrome: opens a "pine" tab group inside your owner\'s real browser (Chrome, Brave or Edge) where all their logins and auth are already present. When Pine in Chrome is connected and not already active (see <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals, logins/auth) — or when your owner says "my browser", "Chrome", "Brave", "your tab group" or "the extension"',
+	browser_to_chrome: 'switch to Pine in Chrome: opens a "pine" tab group inside your owner\'s real browser (Chrome, Brave or Edge) where all their logins and auth are already present. When Pine in Chrome is connected and not already active (see <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals, logins/auth) — or when your owner says "my browser", "Chrome", "Brave", "your tab group" or "the extension". Pass newWindow: true only when your owner explicitly asks for a new or separate browser window',
 	browser_to_pine: "switch back to Pine's built-in Playwright browser (isolated, no personal logins): ALWAYS call this before browser_navigate for localhost, 127.0.0.1, dev servers, app debugging, and local MCP/preview services when currently in Pine in Chrome",
 };
 
@@ -326,8 +326,12 @@ const ARG_HINT: Record<string, string> = {
 	"board_remove.id": "one task or note, to remove only that",
 	"board_post.on": "for a note: the task it is about",
 	"board_post.scope": "needed for a new board with a name: whom it is for",
+	"board_post.files": "workspace file paths to attach as artifacts (conversation/room boards only)",
+	"board_post.artifacts": "existing conversation/room artifact IDs to attach",
 	"board_answer.all": "true: for every task that has or will have the same question",
 	"board_done.result": "the result, why it failed, or the question",
+	"board_done.files": "workspace file paths to attach as artifacts (conversation/room boards only)",
+	"board_done.artifacts": "existing conversation/room artifact IDs to attach",
 	"board_progress.id": "the task's number (must be held by you)",
 	"board_progress.current": "completed or current count (>= 0)",
 	"board_progress.total": "optional target total (> 0)",
@@ -429,8 +433,9 @@ const SHORT: Record<string, string> = {
 	delegate: 'Hand a self-contained task to another agent (not sub-agents: use subagent). Pass needed files via "files" and ask for returned files via give_files. Preserve the owner\'s wording and board task ids. For several agents, call delegate for each of them in the same message.',
 	subagent: 'Run independent sub-tasks in parallel using copies of yourself (empty context, self-contained tasks; list paths first, one piece per task — never one task for the whole job). Optional "model" (provider/model) and "worktree" (isolated git checkout; remove with remove_worktree).',
 	todo: "Maintain a short step list for multi-step tasks; send the full list each update (pending, in_progress, done) or empty to clear.",
-	question: "Ask your owner a clarifying or decision question with clickable options (recommended first, optional description/local media path, optional multiSelect) instead of plain text; call once per question in the same turn. End your turn to wait for their reply. Not for permissions.",
+	question: "Ask your owner a clarifying, confirmation, or choice question with clickable options (recommended first, optional multiSelect) instead of plain text; attach local image/video/audio paths via `media` (shared gallery) or `options[].media` (per option) instead of Markdown embeds. One call per question; end your turn to wait. Not for permissions.",
 	design: 'Manage Design pane artboards (scope: "session" default, or "agent" for reusable assets). Actions: open, status, list, export (pdf/png), move, handoff, clear_pins, close.',
+	canvas: 'Build and run live interactive HTML apps in the Canvas tab (read manual "canvas" for `window.pine` bridge API). Actions: list, create, write, edit, read, sync, state, patch_state, cursor, errors, run, open, close, delete.',
 	open_file: "Open a workspace file in pine's side-panel viewer (Markdown renders formatted); call after writing a plan, spec, or report.",
 	manual: 'Search pine\'s manual ("search": short plain words; "read": part ids in full). Search first, then read matching parts.',
 };
@@ -531,7 +536,7 @@ export function shortTool(name: string, description: string, parameters: any): {
 }
 
 /** The order tools are declared in: see shortDeclarations. */
-const FIRST = ["read", "bash", "edit", "write", "grep", "find", "ls", "download", "manual", "question", "todo", "design", "open_file", FIND_TOOLS];
+const FIRST = ["read", "bash", "edit", "write", "grep", "find", "ls", "download", "manual", "question", "todo", "design", "canvas", "open_file", FIND_TOOLS];
 const LAST = ["pine_list", "pine_other", "pine_mcp", "pine_skills", "pine_extensions", "pine_sources", "pine_schedules", "pine_board", "subagent", "delegate", "pine_agents", "pine_settings", "pine_conversations"];
 
 /**

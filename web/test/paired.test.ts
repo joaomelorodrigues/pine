@@ -708,7 +708,7 @@ test("persistent outage after wake emits error, and an error already shown updat
 	machine.meeting = "no-path";
 	hidden = false;
 	c.wake();
-	await until(() => c.states.slice(statesBeforeWake).some((s) => s.status === "error" && /no direct connection/.test(message(s))), "updated error emitted immediately after wake");
+	await until(() => c.states.slice(statesBeforeWake).some((s) => s.status === "error" && /Could not connect/.test(message(s))), "updated error emitted immediately after wake");
 	assert.equal(peer.calls, peerBeforeWake + 1, "updated error emitted on the very first post-wake try");
 	c.stop();
 });

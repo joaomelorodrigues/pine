@@ -61,11 +61,18 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 const PEER_PREFIX = String.raw`(?:\/peers\/proxy\/[^/]+)?`;
 const AGENT_PATH = String.raw`${PEER_PREFIX}\/agents\/[^/]+`;
 
-/** What the page may show straight from the daemon: pictures, videos and sounds. Nothing else is served this way. */
+const ARTIFACT_MEDIA = [
+	new RegExp(`^${PEER_PREFIX}\\/artifacts\\/[A-Za-z0-9_-]{8,64}$`),
+	new RegExp(`^${PEER_PREFIX}\\/shares\\/remote\\/[^/]+\\/artifacts\\/[A-Za-z0-9_-]{8,64}$`),
+	new RegExp(`^${PEER_PREFIX}\\/peers\\/[^/]+\\/artifacts\\/[A-Za-z0-9_-]{8,64}$`),
+];
+
+/** What the page may show straight from the daemon: pictures, videos and sounds (plus safe artifact downloads). Nothing else is served this way. */
 export const MEDIA = [
 	new RegExp(`^${PEER_PREFIX}\\/media\\/tool\\/[^/]+$`),
 	new RegExp(`^${PEER_PREFIX}\\/media\\/share\\/[A-Za-z0-9_-]{8,64}\\.[a-z0-9]{2,5}$`),
 	new RegExp(`^${PEER_PREFIX}\\/shares\\/remote\\/[^/]+\\/media$`),
+	...ARTIFACT_MEDIA,
 	new RegExp(`^${PEER_PREFIX}\\/tasks\\/\\d+\\/images\\/\\d+$`),
 	new RegExp(`^${AGENT_PATH}\\/image$`),
 	new RegExp(`^${AGENT_PATH}\\/browser\\/frame$`),
@@ -217,6 +224,21 @@ export async function downloadFromDaemon(daemon: Daemon | undefined, url: string
 	return { response: res, filename: dispositionName(res.headers.get("content-disposition")), contentType };
 }
 
+/** Diagnostic details emitted via `onReject` when `mediaFromDaemon` masks or refuses a request (dev/preview logging only). */
+export interface MediaRejection {
+	reason: "not-allowed" | "upstream" | "mime" | "network";
+	pathname: string;
+	upstreamStatus?: number;
+	detail?: string;
+}
+
+/** One-line diagnostic format for dev/preview `mediaFromDaemon` rejections. */
+export function formatMediaRejection(info: MediaRejection): string {
+	const status = info.upstreamStatus !== undefined ? ` upstream=${info.upstreamStatus}` : "";
+	const detail = info.detail ? ` (${info.detail})` : "";
+	return `${info.reason}${status} ${info.pathname}${detail}`;
+}
+
 /** One of the daemon's media, by its path on the daemon (and the query that goes with it). */
 export async function mediaFromDaemon(
 	daemon: Daemon | undefined,
@@ -225,8 +247,15 @@ export async function mediaFromDaemon(
 	search: string,
 	range?: string,
 	signal?: AbortSignal,
+	onReject?: (info: MediaRejection) => void,
 ): Promise<Response> {
-	if (!daemon || (method !== "GET" && method !== "HEAD") || !MEDIA.some((m) => m.test(pathname))) return new Response("not found", { status: 404 });
+	if (!daemon || (method !== "GET" && method !== "HEAD") || !MEDIA.some((m) => m.test(pathname))) {
+		if (onReject) {
+			const detail = !daemon ? "no daemon" : method !== "GET" && method !== "HEAD" ? `method ${method}` : "path not in MEDIA allowlist";
+			onReject({ reason: "not-allowed", pathname, detail });
+		}
+		return new Response("not found", { status: 404 });
+	}
 	try {
 		const headers: Record<string, string> = { authorization: `Bearer ${daemon.token}` };
 		if (range) headers.range = range;
@@ -245,14 +274,30 @@ export async function mediaFromDaemon(
 			});
 		}
 		if (!res.ok) {
-			void res.body?.cancel().catch(() => {});
+			if (onReject) {
+				const snippet = (await res.text().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 200) || undefined;
+				onReject({ reason: "upstream", pathname, upstreamStatus: res.status, detail: snippet });
+			} else {
+				void res.body?.cancel().catch(() => {});
+			}
 			return new Response("not found", { status: 404 });
 		}
 		const type = res.headers.get("content-type") ?? "application/octet-stream";
 		const lower = type.trim().toLowerCase();
-		// Only what is drawn or played. A page of HTML or a script under this name would be content from outside.
-		if (!/^(image|video|audio)\//.test(lower) || lower.startsWith("image/svg")) {
+		const disposition = res.headers.get("content-disposition") ?? "";
+		const isArtifactRoute = ARTIFACT_MEDIA.some((m) => m.test(pathname));
+		const isSafeAttachment = isArtifactRoute && /^attachment\b/i.test(disposition.trim());
+		const isActiveMime = /^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|(?:text|application)\/(?:x-)?javascript|application\/ecmascript)\b/.test(lower);
+		// Only what is drawn or played inline, or a non-active attachment download on an artifact route.
+		if (isSafeAttachment) {
+			if (isActiveMime) {
+				void res.body?.cancel().catch(() => {});
+				onReject?.({ reason: "mime", pathname, upstreamStatus: res.status, detail: type });
+				return new Response("not shown", { status: 415 });
+			}
+		} else if (!/^(image|video|audio)\//.test(lower) || lower.startsWith("image/svg")) {
 			void res.body?.cancel().catch(() => {});
+			onReject?.({ reason: "mime", pathname, upstreamStatus: res.status, detail: type });
 			return new Response("not shown", { status: 415 });
 		}
 		// Forward byte-range headers (`206`, `Accept-Ranges`, `Content-Range`, `Content-Length`) so `<video>`
@@ -261,6 +306,7 @@ export async function mediaFromDaemon(
 			"content-type": type,
 			"cache-control": "no-store",
 			"x-content-type-options": "nosniff",
+			...(isSafeAttachment ? { "content-disposition": disposition } : {}),
 		};
 		const acceptRanges = res.headers.get("accept-ranges");
 		if (acceptRanges) outHeaders["accept-ranges"] = acceptRanges;
@@ -275,7 +321,8 @@ export async function mediaFromDaemon(
 			return new Response(null, { status, headers: outHeaders });
 		}
 		return new Response(res.body, { status, headers: outHeaders });
-	} catch {
+	} catch (err) {
+		onReject?.({ reason: "network", pathname, detail: err instanceof Error ? err.message : String(err) });
 		return new Response("not found", { status: 404 });
 	}
 }

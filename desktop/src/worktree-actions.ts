@@ -43,6 +43,9 @@ export function worktreeSummary(w: WorktreeInfo): string {
 	return parts.join(" · ");
 }
 
+/** Whether `w.base` is a remote-tracking ref (e.g. `origin/next`) whose upstream may be ahead even when local `behind === 0`. */
+const isRemoteBase = (w: WorktreeInfo): boolean => !w.mergeable && w.base.includes("/");
+
 /**
  * The actions a single worktree's chip offers right now, matching what the daemon accepts for it:
  * merging and updating need a clean worktree (and update needs the folder on disk); committing needs
@@ -51,7 +54,7 @@ export function worktreeSummary(w: WorktreeInfo): string {
 export function worktreeActions(w: WorktreeInfo): WorktreeAction[] {
 	const out: WorktreeAction[] = [];
 	if (w.mergeable && w.ahead && !w.dirty) out.push("merge", "squash");
-	if (w.behind && !w.dirty && !w.gone) out.push("update");
+	if ((w.behind || isRemoteBase(w)) && !w.dirty && !w.gone) out.push("update");
 	if (w.dirty && !w.gone) out.push("commit");
 	out.push("discard", "keep");
 	return out;
@@ -73,7 +76,7 @@ export function singleWorktreePicker(w: WorktreeInfo): { title: string; items: W
 	const items: WorktreePickerItem[] = [];
 	if (actions.includes("merge")) items.push({ value: "merge", label: `Merge into ${w.base}`, about: stand });
 	if (actions.includes("squash")) items.push({ value: "squash", label: `Squash into ${w.base}`, about: "All of it as one commit" });
-	if (actions.includes("update")) items.push({ value: "update", label: `Update from ${w.base}`, about: `Bring the ${plural(w.behind, "new commit")} from ${w.base} into the worktree` });
+	if (actions.includes("update")) items.push({ value: "update", label: `Update from ${w.base}`, about: w.behind ? `Bring the ${plural(w.behind, "new commit")} from ${w.base} into the worktree` : `Fetch and merge any new commits from ${w.base}` });
 	if (actions.includes("commit")) items.push({ value: "commit", label: "Ask the agent to commit", about: "A merge only includes committed changes" });
 	if (actions.includes("discard")) items.push({ value: "discard", label: "Discard the worktree…", about: safe ? "Everything in it is merged" : "The worktree's changes and branch are deleted", tone: safe ? undefined : "bad" });
 	if (actions.includes("keep")) items.push({ value: "keep", label: "Discard, keep the branch", about: `Deletes the folder but keeps ${w.branch} in git` });

@@ -20,7 +20,7 @@ import { isGitRunPath, isInside, ownFileOf, realish, type Roots, tilde } from ".
 export type ActionClass = "look" | "local" | "reach" | "send" | "tell" | "own" | "critical" | "setup";
 
 /** Tools that only look. */
-export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "events", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "peers", "stop_program", "question", "todo", "design", "open_file", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read", "extensions", "storage", "workspace_files"];
+export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "events", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "peers", "stop_program", "question", "todo", "design", "canvas", "open_file", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read", "extensions", "storage", "workspace_files"];
 /** The tools that write on a board (src/boards.ts). */
 const BOARD_WRITES = ["board_post", "board_claim", "board_progress", "board_done", "board_answer"];
 /** Tools that change pine's setup or ask for access. Each asks the owner where it matters, so the gate does not ask again. */
@@ -402,6 +402,9 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 	if (tool === "design" && input?.action === "export") return { cls: "local", note: "renders and writes an exported PDF or PNG inside the design workspace" };
 	if (tool === "design" && input?.action === "move") return { cls: "local", note: "moves a design workspace between session and agent scope" };
 	if (tool === "design" && input?.action === "handoff") return { cls: "local", note: "copies a design workspace to another session or agent" };
+	// Canvas run executes JS inside an open frame; delete permanently removes a canvas from the conversation.
+	if (tool === "canvas" && input?.action === "run") return { cls: "local", note: "runs a script inside the open Canvas frame" };
+	if (tool === "canvas" && input?.action === "delete") return { cls: "local", note: "deletes a Canvas playground from this conversation" };
 	// Subscribing changes what wakes the agent. The gate asks about it where the conversation has read outside content.
 	if (SETUP_TOOLS.includes(tool) || tool === "subscribe" || tool === "unsubscribe") return { cls: "setup" };
 	if (LOOK_TOOLS.includes(tool)) return { cls: "look" };

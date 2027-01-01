@@ -38,7 +38,7 @@ The main conversation's welcome text is UI-only and never sent to the model ([de
 
 ## Instruction files
 
-An agent edits its four top-level workspace files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) itself as you guide it. `agents/<id>/AGENTS.md` holds owner-only rules the agent cannot modify. `MEMORY.md` is sent whole, so pine reminds the agent to trim it past 6,000 characters. To edit another agent's files, ask the main agent (`update_agent` with `instructions`, `soul`, or `tooling`). Untrusted `~u` runs cannot write any of these files ([security.md](security.md)).
+An agent edits its four top-level workspace files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) itself as you guide it. `agents/<id>/AGENTS.md` holds owner-only rules the agent cannot modify. `MEMORY.md` is sent whole, so pine reminds the agent to trim it past 6,000 characters. When an agent updates any workspace instruction file during an owner turn (or when `main` updates shared `AGENTS.md`, `TOOLS.md`, or `USER.md`), the UI shows an inline diff card below the reply. You can edit, undo, or restore the change right there, or jump to the full file in the Agent panel or Settings. To edit another agent's files, ask the main agent (`update_agent` with `instructions`, `soul`, or `tooling`). Untrusted `~u` runs cannot write any of these files ([security.md](security.md)).
 
 ### Shared files for all agents
 
@@ -178,7 +178,7 @@ In the Pine app, steered messages display "not read yet" or "read HH:MM". Until 
 
 | Tool | Behaviour |
 |---|---|
-| `question` | One question per call (optional `header` ≤ 12 chars, ≥2 `options` with labels, optional descriptions, and optional local `media` paths for images, videos, or audio, `multiSelect`). Returns immediately; the agent ends its turn or continues independent work. |
+| `question` | One question per call (optional `header` ≤ 12 chars, optional shared reference `media` array of local image/video/audio paths, ≥2 `options` with labels, optional descriptions, and optional local `media` paths, `multiSelect`). Returns immediately; the agent ends its turn or continues independent work. |
 
 You answer with your next normal message (which settles all open questions in that conversation), by picking an option in the app, or individually via `POST /questions/<id>/answer` and `POST /questions/<id>/cancel` ([api.md](api.md#questions)). Open questions stay open across turns started by schedules, events, or other conversations until you settle them. A turn that calls `question` blocks a goal and puts a swarm into `waiting`.
 
@@ -187,14 +187,14 @@ You answer with your next normal message (which settles all open questions in th
 Zones organize conversations across agents into collapsible wells at the top of the sidebar. Pine ships with two built-in zones and supports custom zones:
 
 - **Pinned** (`pinned`): hidden at rest when empty and revealed as a drop target during drags. Pinned conversations never expire from inactivity. By default they stay in the main list too; enable **Only show in zone** in its menu (or use **Only show in zones** in the sidebar's global `≡` menu) to hide them below.
-- **Archive** (`archive`): hidden at rest when empty or when **Show Archive** is turned off in the sidebar's `≡` menu, and always revealed as a translucent Archive drop well (green check icon, green drag-over ring) during drags. When shown and populated, Archive appears as a subdued gray well with a green check icon; its conversations stay hidden from the main list and are deleted automatically after `cleanup.archiveDays` (default `7`; `0` keeps them forever, configurable globally or per agent in **Settings > Storage > Cleanup rules**).
+- **Archive** (`archive`): hidden at rest when empty or when **Hide → Archive** is checked in the sidebar's `≡` menu, and always revealed as a translucent Archive drop well (green check icon, green drag-over ring) during drags. When shown and populated, Archive appears as a subdued gray well with a green check icon; its conversations stay hidden from the main list and are deleted automatically after `cleanup.archiveDays` (default `7`; `0` keeps them forever, configurable globally or per agent in **Settings > Storage > Cleanup rules**).
 - **Custom zones**: hidden at rest when empty, revealed as drop targets during drags. Cross-agent, mutually exclusive with Pinned and Archive, and never expire from inactivity while in a zone. Default to **Only show in zone** (configurable independently per zone, or toggled across all zones at once via the tri-state **Only show in zones** master option in the sidebar's `≡` menu), support optional section colors, and can be renamed inline on double-click or from their menu. **Removing a zone leaves its conversations intact.**
 
 Zones follow **Global defaults** out of the box (mirroring the sidebar's global view, rails, and alignment) and adhere to sidebar search. Open any zone's `⋯` menu (or right-click its header) for per-zone **Group by**, **Sort by**, **Show**, **Layout**, and **Global defaults** (checked by default, greying out those four presentation options; uncheck it to customize that zone on its own), alongside an independent **Only show in zone** (omitted on Archive), rename, color, remove, or empty Archive. Reorder zones (including Pinned and Archive) by dragging their headers or pressing `Alt+↑`/`Alt+↓`.
 
 | Interface | Operations |
 |---|---|
-| Pine app | Drag onto Pinned, Archive, a custom zone, or `+ New zone` (creates a new zone on drop); right-click **Archive** or **Move to Zone**; reorder headers by drag or `Alt+↑`/`Alt+↓`; double-click to rename, or open `⋯` / right-click for per-zone **Group by**, **Sort by**, **Show**, **Layout**, **Global defaults**, **Only show in zone**, rename, color, remove, or empty Archive; use **Only show in zones**, **Show Archive**, and **Show Ephemeral** in the sidebar's `≡` menu ([desktop.md](desktop.md)) |
+| Pine app | Drag onto Pinned, Archive, a custom zone, or `+ New zone` (creates a new zone on drop); right-click **Archive** or **Move to Zone**; reorder headers by drag or `Alt+↑`/`Alt+↓`; double-click to rename, or open `⋯` / right-click for per-zone **Group by**, **Sort by**, **Show**, **Layout**, **Global defaults**, **Only show in zone**, rename, color, remove, or empty Archive; use **Only show in zones** and **Hide** (**Archive**, **Ephemeral**, and custom pattern rules) in the sidebar's `≡` menu ([desktop.md](desktop.md)) |
 | Control API | `GET /zones`, `POST /zones`, `POST /agents/<id>/pin` ([api.md](api.md)) |
 
 ## Branching a conversation
@@ -249,7 +249,7 @@ Workspaces are mutually isolated; pine copies files across boundaries on demand:
 | Tool | Direction and destination |
 |---|---|
 | `delegate` / `start_conversation` / `ask_conversation` (`files`) | Caller -> receiver: copies land in receiver's `inbox/from-<caller>-<stamp>/`. Omit `files` when calling another conversation of the same agent. |
-| `give_files` (`files`) | Receiver -> caller (only during a delegated or cross-agent `start_conversation` / `ask_conversation` task): copies land in caller's `inbox/from-<agent>-<stamp>/` and are listed in the answer (or the follow-up message if `wait: false`). |
+| `give_files` (`files`) | In a direct owner conversation, registers local files **or folders** zero-copy on disk as deliverable cards under the turn and in **Files → Shared data** (no size cap, no duplicate copy). During a delegated or cross-agent `start_conversation` / `ask_conversation` task, copies land in caller's `inbox/from-<agent>-<stamp>/`. In shared rooms / A2A tasks, stages immutable file artifacts for remote participants. |
 
 Limits: max **20 files** per call, **20 MB** per file, **60 MB** total; files only (no directories). Filenames matching instruction files (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `SYSTEM.md`, `SKILL.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`, `USER.md`) are renamed `copy-of-<name>`. Copies are independent of originals. Untrusted runs and sub-agents cannot send or return files.
 
@@ -320,7 +320,7 @@ Owner conversations (not sub-agents or untrusted runs) can inspect, start, or me
 | `limits.goalJudgeTimeout` | `90s` — timeout for each judge call. |
 | `defaults.judge` | Judge model (`provider/id`); falls back to conversation model, then agent model. Set a separate model on 1-slot llama.cpp servers to avoid evicting the conversation. |
 
-**Stop conditions:** `MET` or `BLOCKED` stops the goal; a turn calling `question` stops as `blocked` without calling the judge; missing/unparseable verdict, owner message (including Telegram reply-expecting messages), round failure, cancel, daemon restart, or rename during judging pauses it; session reset or removal clears it. Mode and approvals still apply ([security.md](security.md)).
+**Stop conditions:** `MET` or `BLOCKED` stops the goal; a turn calling `question` stops as `blocked` without calling the judge; missing/unparseable verdict, owner message (including Telegram reply-expecting messages), round failure, manual cancel, or rename during judging pauses it; active goals resume automatically after a daemon restart (unless `plan` mode or a protected folder needing `bypass` reset); session reset or removal clears it. Mode and approvals still apply ([security.md](security.md)).
 
 **Side questions (`/btw <question>`):** Ask a quick question about the current conversation without steering the active turn, pausing a goal or swarm, queuing behind running work, calling tools, or writing to history. Reads a bounded snapshot of the conversation plus live status (active goal/swarm, in-flight tools, running sub-tasks, background programs, and step list) in a single toolless model call. Owner-only; API: `POST /agents/<id>/btw` ([api.md](api.md)).
 

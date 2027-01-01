@@ -17,6 +17,7 @@ import {
 	normalizeReelQuality,
 	predictNextReleaseTag,
 	resolveCompilationTarget,
+	resolvePendingReleasePriority,
 	resolvePendingReleaseTargets,
 	resolvePrCardCopy,
 	upsertCompilationPreviewInNextMd,
@@ -889,4 +890,128 @@ test("formatCompilationPreviewMarkdown labels pending-release compilations disti
 	assert.match(md, /## Compilation preview \(pending release `v0\.105\.0`\)/);
 	assert.match(md, /\| \*\*Pending release\*\* \| `v0\.105\.0` \|/);
 	assert.match(md, /2 P2 upgrades pending/);
+});
+
+test("resolvePendingReleasePriority drains oldest pendingReleases tag before post-release next PRs", () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-preview-priority-"));
+	try {
+		const repoDir = path.join(tmp, "repo");
+		fs.mkdirSync(repoDir);
+		const git = (...args) =>
+			execFileSync("git", args, {
+				cwd: repoDir,
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: "Test",
+					GIT_AUTHOR_EMAIL: "test@example.com",
+					GIT_COMMITTER_NAME: "Test",
+					GIT_COMMITTER_EMAIL: "test@example.com",
+				},
+				stdio: ["ignore", "pipe", "pipe"],
+			})
+				.toString()
+				.trim();
+
+		git("init", "-b", "next");
+		fs.writeFileSync(path.join(repoDir, "a.txt"), "base\n");
+		git("add", ".");
+		git("commit", "-m", "chore: base");
+		git("tag", "v0.109.0");
+
+		fs.writeFileSync(path.join(repoDir, "a.txt"), "pr834\n");
+		git("add", ".");
+		git("commit", "-m", "feat(shares): room boards (#834)");
+		const sha834 = git("rev-parse", "HEAD");
+
+		fs.writeFileSync(path.join(repoDir, "a.txt"), "pr870\n");
+		git("add", ".");
+		git("commit", "-m", "feat(desktop): file artifacts (#870)");
+		git("tag", "v0.110.0");
+		const sha870 = git("rev-parse", "HEAD");
+
+		fs.writeFileSync(path.join(repoDir, "a.txt"), "pr908\n");
+		git("add", ".");
+		git("commit", "-m", "feat(desktop): default browser setting (#908)");
+		const sha908 = git("rev-parse", "HEAD");
+
+		const tags = ["v0.109.0", "v0.110.0"];
+		const socialState = { pendingReleases: ["v0.110.0"] };
+
+		// 1. Empty pendingReleases -> none
+		assert.deepEqual(
+			resolvePendingReleasePriority({ repoDir, tags, socialState: { pendingReleases: [] }, state: { lastSha: sha908 } }),
+			{ action: "none", tag: null, lastShaCoversTag: false, pendingMaxUpgradePrs: [], nextPr: null },
+		);
+
+		// 2. lastSha has not reached v0.110.0 yet -> drain-release-prs
+		const stateBeforeTag = {
+			lastSha: sha834,
+			processedPrs: {
+				834: { status: "done", quality: "preview", mp4Url: "https://r2/834.mp4" },
+			},
+		};
+		assert.deepEqual(
+			resolvePendingReleasePriority({ repoDir, tags, socialState, state: stateBeforeTag }),
+			{ action: "drain-release-prs", tag: "v0.110.0", lastShaCoversTag: false, pendingMaxUpgradePrs: [834], nextPr: null },
+		);
+
+		// 3. lastSha covers v0.110.0 (even with newer post-release #908 on next) and preview reels remain -> upgrade-max (chronological order)
+		const stateCoveredPreview = {
+			lastSha: sha870,
+			processedPrs: {
+				834: { status: "done", quality: "preview", mp4Url: "https://r2/834.mp4" },
+				870: { status: "done", quality: "preview", mp4Url: "https://r2/870.mp4" },
+			},
+		};
+		assert.deepEqual(
+			resolvePendingReleasePriority({ repoDir, tags, socialState, state: stateCoveredPreview }),
+			{ action: "upgrade-max", tag: "v0.110.0", lastShaCoversTag: true, pendingMaxUpgradePrs: [834, 870], nextPr: 834 },
+		);
+
+		// CLI --list-pending-upgrades surfaces pendingReleasePriority too
+		const statePath = path.join(tmp, "pr-reels-state.json");
+		const socialStatePath = path.join(tmp, "release-social-state.json");
+		fs.writeFileSync(statePath, JSON.stringify(stateCoveredPreview));
+		fs.writeFileSync(socialStatePath, JSON.stringify(socialState));
+		const cliOut = JSON.parse(
+			execFileSync(
+				process.execPath,
+				[
+					CLI,
+					"--list-pending-upgrades",
+					"--state",
+					statePath,
+					"--social-state",
+					socialStatePath,
+					"--repo-dir",
+					repoDir,
+					"--ref",
+					"next",
+				],
+				{ encoding: "utf8" },
+			),
+		);
+		assert.deepEqual(cliOut.pendingReleasePriority, {
+			action: "upgrade-max",
+			tag: "v0.110.0",
+			lastShaCoversTag: true,
+			pendingMaxUpgradePrs: [834, 870],
+			nextPr: 834,
+		});
+
+		// 4. All reels in v0.110.0 upgraded to max -> publish-release
+		const stateCoveredMax = {
+			lastSha: sha908,
+			processedPrs: {
+				834: { status: "done", quality: "max", mp4Url: "https://r2/834.mp4" },
+				870: { status: "done", quality: "max", mp4Url: "https://r2/870.mp4" },
+			},
+		};
+		assert.deepEqual(
+			resolvePendingReleasePriority({ repoDir, tags, socialState, state: stateCoveredMax }),
+			{ action: "publish-release", tag: "v0.110.0", lastShaCoversTag: true, pendingMaxUpgradePrs: [], nextPr: null },
+		);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
 });

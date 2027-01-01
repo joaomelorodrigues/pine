@@ -7,7 +7,7 @@ const samplePreview = (label: string, accent: string) =>
 
 // The message box as a conversation shows it, without a daemon: what the agent runs on reads
 // "model" and "auto" here, as for an agent the app does not know yet.
-function Box({ draft = "", busy = false, files = false, images = false, quotes = false, references = false, replying = false, outside = false, paused = false, swarm = false, stashed = false, skillHints = false, history = [], suggestedReply }: { draft?: string; busy?: boolean; files?: boolean; images?: boolean; quotes?: boolean; references?: boolean; replying?: boolean; outside?: boolean; paused?: boolean; swarm?: boolean; stashed?: boolean; skillHints?: boolean; history?: string[]; suggestedReply?: string }) {
+function Box({ draft = "", busy = false, files = false, images = false, quotes = false, references = false, designs = false, questions = false, replying = false, outside = false, paused = false, swarm = false, stashed = false, skillHints = false, history = [], suggestedReply }: { draft?: string; busy?: boolean; files?: boolean; images?: boolean; quotes?: boolean; references?: boolean; designs?: boolean; questions?: boolean; replying?: boolean; outside?: boolean; paused?: boolean; swarm?: boolean; stashed?: boolean; skillHints?: boolean; history?: string[]; suggestedReply?: string }) {
 	const tab = new Tab("chat", "main", "main");
 	tab.draft = draft;
 	if (busy) tab.running.add(1);
@@ -42,6 +42,31 @@ function Box({ draft = "", busy = false, files = false, images = false, quotes =
 			{ agent: "dev", session: "image-only-message", title: "image-only-message" },
 			{ agent: "dev", session: "stripe-checkout", title: "Stripe checkout" },
 		);
+	if (designs) {
+		tab.design = {
+			open: true,
+			workspace: "brand-v2",
+			scope: "session",
+			files: ["hero.html"],
+			selection: { file: "hero.html", tag: "button", classes: ["cta"], selector: "button.cta", lines: { start: 12, end: 20 } },
+			pins: [{ id: "pin-1", file: "hero.html", tag: "h1", selector: "h1.hero-title", note: "Tighten tracking", x: 120, y: 80, at: Date.now() }],
+			updatedAt: Date.now(),
+		};
+		tab.designRefs.push({ kind: "frame", workspace: "brand-v2", scope: "session", file: "pricing.html", label: "Pricing Page", frameKind: "html" });
+	}
+	if (questions) {
+		tab.roots.add(42);
+		tab.add({
+			t: "questions",
+			task: 42,
+			agent: "main",
+			asked: [
+				{ header: "Database", question: "Which database should we target?", options: [{ label: "Postgres" }, { label: "SQLite" }] },
+				{ header: "Auth", question: "Keep magic links?", options: [{ label: "Yes" }, { label: "No" }] },
+			],
+		});
+		tab.questionDraft = { task: 42, picked: [[1], []], typed: [undefined, undefined], item: 1, nonce: 1 };
+	}
 	if (stashed)
 		tab.stashes.push(
 			{ id: 1, at: Date.now() - 4 * 60_000, draft: "Rename the invoice folders by month, then archive the ones from last year", attachments: [{ name: "screenshot.png", size: 84_200, data: "" }], quotes: [{ id: 3, tab: tab.key, source: { task: 1, part: "answer" }, text: "Folders are named by client today." }], references: [] },
@@ -89,6 +114,9 @@ export const Referenced: Story = { args: { draft: "Reuse the approach of both fo
 export const Stashed: Story = { args: { draft: "First check why the build fails", stashed: true } };
 
 export const MixedAttachments: Story = { args: { files: true, images: true, quotes: true, references: true, stashed: true } };
+
+/** Every composer chip kind together: question answer, design selection/pin/artboard, quote, conversation reference, image, and file. */
+export const AllChips: Story = { args: { draft: "Check", questions: true, designs: true, quotes: true, references: true, images: true, files: true } };
 
 /** Image chips in the composer: clicking a thumbnail opens the lightbox slideshow (saving annotations replaces the attachment in place); clicking the text inserts its @mention. */
 export const ImageAttachments: Story = { args: { draft: "Check the spacing on these two screens", images: true, files: true } };

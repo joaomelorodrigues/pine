@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { useNamedLine } from "./lists.tsx";
 import type { Picker } from "./model.ts";
 import { narrow } from "./text.ts";
+import { ModelIcon } from "@/components/model-icon";
 import { Skeleton } from "@/components/ui/skeleton";
 
 export function PickDialog({ p }: { p: Picker }) {
@@ -49,6 +50,7 @@ export function PickDialog({ p }: { p: Picker }) {
 										</span>
 									) : (
 										<>
+											{i.model ? <ModelIcon model={i.model} /> : null}
 											<span className={cn(i.about ? "max-w-3/5 flex-none truncate" : "min-w-0")}>{i.label}</span>
 											{i.about ? <span className="min-w-0 truncate text-xs text-muted-foreground">{i.about}</span> : null}
 										</>
