@@ -968,7 +968,7 @@ const worktreeNote = (made: WorktreeMade) =>
 export type UpdatePhase = { phase: "waiting" | "ready" | "downloading" | "installing" | "link"; version: string; mine: string; url: string; reason?: string; interrupted?: boolean };
 
 /** `loading`: the dialog is open while what it lists is still asked for, and draws skeleton lines. */
-export type Picker = { title: string; loading?: boolean; items: Array<{ value: string; label: string; about?: string; tone?: Tone; /** Model ref (`provider/model`) to render its brand icon in the row. */ model?: string; /** Not shown: more it is found by in the search (`narrow`). */ words?: string }>; current?: string; done: (value: string | undefined) => void; placeholder?: string; free?: boolean; /** With `free`: the text it starts with, and how much of it is selected (a file's name without its extension). */ initial?: string; selected?: number };
+export type Picker = { title: string; loading?: boolean; items: Array<{ value: string; label: string; about?: string; tone?: Tone; /** Model ref (`provider/model`) to render its brand icon in the row. */ model?: string; /** Not shown: more it is found by in the search (`narrow`). */ words?: string }>; current?: string; done: (value: string | undefined) => void; placeholder?: string; free?: boolean; /** With `free`: the text it starts with, and how much of it is selected (a file's name without its extension). */ initial?: string; selected?: number; /** With `free`: it changes a name, so Cancel and Save stand under the field, and the same name again is no answer. */ rename?: boolean };
 
 const storedLens = (value: string | null | undefined): Lens => (isLens(value) ? value : DEFAULT_LENS);
 
@@ -3186,7 +3186,7 @@ export class Store extends Model {
 	/** Give a machine of the list another name, typed by the owner; the bridge cleans and cuts it. */
 	async renameMachine(host: string): Promise<void> {
 		if (!this.canRename) return;
-		const typed = await this.pick({ title: `Rename ${this.nameOf(host)}`, items: [], free: true, placeholder: "The name this browser shows for it" });
+		const typed = await this.pick({ title: `Rename ${this.nameOf(host)}`, items: [], free: true, rename: true, placeholder: "The name this browser shows for it" });
 		if (!typed?.trim()) return;
 		const prefs = await this.attempt(() => bridge.renameHost!(host, typed));
 		if (prefs) (this.prefs = prefs), this.touch();
@@ -6764,7 +6764,7 @@ export class Store extends Model {
 
 	/** Ask for a folder's name in the side bar (`nameProject`). */
 	async renameProject(folder: string): Promise<void> {
-		const to = await this.pick({ title: `Name ${tilde(folder)} in the side bar`, items: [], free: true, placeholder: "A name of your own. The folder itself keeps its name", initial: this.projectName(folder) });
+		const to = await this.pick({ title: `Name ${tilde(folder)} in the side bar`, items: [], free: true, rename: true, placeholder: "A name of your own. The folder itself keeps its name", initial: this.projectName(folder) });
 		if (to?.trim()) this.nameProject(folder, to);
 	}
 
@@ -12958,7 +12958,7 @@ export class Store extends Model {
 	async askRename(tab: Tab): Promise<void> {
 		if (tab.kind !== "chat") return;
 		const name = this.titleOf(tab.agent, tab.session);
-		const to = await this.pick({ title: `Rename ${name}`, items: [], free: true, placeholder: "New name", initial: name, selected: name.length });
+		const to = await this.pick({ title: `Rename ${name}`, items: [], free: true, rename: true, placeholder: "New name", initial: name, selected: name.length });
 		if (to?.trim()) await this.rename(tab.agent, tab.session, to.trim());
 	}
 

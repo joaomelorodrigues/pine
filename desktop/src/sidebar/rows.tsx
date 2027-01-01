@@ -351,7 +351,7 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 	if (picked === "select") s.toggleSelected(agent, c.session);
 	if (picked === "rename") {
 		const name = s.titleOf(agent, c.session);
-		const to = await s.pick({ title: `Rename ${name}`, items: [], free: true, placeholder: "New name", initial: name, selected: name.length });
+		const to = await s.pick({ title: `Rename ${name}`, items: [], free: true, rename: true, placeholder: "New name", initial: name, selected: name.length });
 		if (to?.trim()) await s.rename(agent, c.session, to.trim());
 	}
 	if (picked === "regenerate-title") await s.regenerateConversationTitle(agent, c.session);
