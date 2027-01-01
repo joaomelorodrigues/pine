@@ -223,8 +223,8 @@ function wrap(channel: SshChannel): Channel {
 }
 
 /**
- * A duplex byte stream that carries the SSH bytes, open: the WebSocket to the relay
- * (`relayStream`), or a data channel to a paired computer. The SSH code after it is the same for both.
+ * A duplex byte stream, open: the WebSocket to the relay (`relayStream`) for SSH, or a WebRTC data
+ * channel (`peer.ts`) for peer/share streams and `pine-control`.
  */
 export type Transport = {
 	/** Sends bytes; settles when the transport took them (one that waits for room settles later). */
@@ -406,8 +406,8 @@ export async function connect(options: ConnectOptions): Promise<Connection> {
 		});
 		session.onClosed(() => resolve());
 	});
-	// Both transports (`relayStream` and `peerStream`) already bound `options.open()` with specific
-	// `RelayClosed` / `PeerClosed` errors; bound the SSH handshake and auth once the transport is open.
+	// `options.open()` bounds opening the transport (`RelayClosed` / `PeerClosed`); bound the SSH
+	// handshake and auth once the transport is open.
 	const handshakeMs = options.handshakeMs ?? 20_000;
 	let timedOut = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;

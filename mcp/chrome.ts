@@ -14,7 +14,7 @@
 // An agent gets here only in the owner's own conversations, when the owner asked for it.
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http, { type IncomingMessage } from "node:http";
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { type WebSocket, WebSocketServer } from "ws";
@@ -226,6 +226,8 @@ export class ChromeHost {
 	private readonly rooms = new Map<string, Room>();
 	private readonly byTab = new Map<number, { room: Room; tab: Tab }>();
 	private readonly asked = new Map<number, { resolve(value: any): void; reject(e: Error): void; timer?: NodeJS.Timeout; tab?: Tab }>();
+	/** Rooms whose next Target.createTarget should open in a new foreground browser window (one-shot). */
+	private readonly nextNewWindow = new Set<string>();
 	private server?: WebSocketServer;
 	private web?: http.Server;
 	private port = 0;
@@ -249,11 +251,11 @@ export class ChromeHost {
 
 	async start(): Promise<void> {
 		if (this.server) return;
-		// Beside the door for Playwright's server: one thing a browser server says itself (`bye`).
+		// Beside the door for Playwright's server: what a browser server asks itself (`tabs`, `bye`).
 		const web = http.createServer((req, res) =>
-			void this.said(req)
-				.then((status) => res.writeHead(status).end())
-				.catch(() => res.writeHead(400).end()),
+			void this.said(req, res).catch(() => {
+				if (!res.headersSent) res.writeHead(400).end();
+			}),
 		);
 		this.web = web;
 		const server = new WebSocketServer({ server: web, maxPayload: 64 * 1024 * 1024 });
@@ -286,19 +288,51 @@ export class ChromeHost {
 	}
 
 	/**
-	 * `POST /<word>/<conversation>/bye`: the agent is done with its browser here (it closed it, or moved back to
-	 * pine's own). The tabs pine opened for that conversation are closed; the owner's stay where they are.
+	 * `GET /<word>/<conversation>/tabs`: read-only list of tabs currently attached to this conversation's group
+	 * (never wakes Playwright or opens a tab).
+	 * `POST /<word>/<conversation>/bye`: the agent is done with its browser here (it closed it, or moved back
+	 * to pine's own). The tabs pine opened for that conversation are closed; the owner's stay where they are.
 	 */
-	private async said(req: IncomingMessage): Promise<number> {
+	private async said(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const at = this.named(req);
-		if (!at || req.method !== "POST" || at.length !== 2 || at[1] !== "bye") return 404;
-		await this.ask({ do: "clear", room: at[0] }, 30_000).catch(() => {});
-		return 204;
+		if (!at || at.length !== 2) return void res.writeHead(404).end();
+		if (req.method === "GET" && at[1] === "tabs") {
+			const tabs = (this.rooms.get(at[0])?.tabs ?? []).map((t) => ({ title: t.title, url: t.url }));
+			res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify({ open: tabs.length > 0, tabs }));
+			return;
+		}
+		if (req.method === "POST" && at[1] === "bye") {
+			this.nextNewWindow.delete(at[0]);
+			await this.ask({ do: "clear", room: at[0] }, 30_000).catch(() => {});
+			res.writeHead(204).end();
+			return;
+		}
+		if (req.method === "POST" && at[1] === "new-window") {
+			const body = await new Promise<string>((resolve) => {
+				let text = "";
+				req.on("data", (chunk) => {
+					if (text.length < 1024) text += String(chunk);
+				});
+				req.on("end", () => resolve(text));
+				req.on("error", () => resolve(""));
+			});
+			let on = true;
+			try {
+				const parsed = JSON.parse(body);
+				if (typeof parsed?.on === "boolean") on = parsed.on;
+			} catch {}
+			if (on) this.nextNewWindow.add(at[0]);
+			else this.nextNewWindow.delete(at[0]);
+			res.writeHead(204).end();
+			return;
+		}
+		res.writeHead(404).end();
 	}
 
 	close(): void {
 		for (const waiting of this.asked.values()) clearTimeout(waiting.timer), waiting.reject(new Error("the browser is gone"));
 		this.asked.clear();
+		this.nextNewWindow.clear();
 		for (const room of this.rooms.values()) {
 			room.ws?.close(1001, "the browser is gone");
 			this.release(room);
@@ -347,7 +381,20 @@ export class ChromeHost {
 			return;
 		}
 		if (!Number.isInteger(m.tabId)) return;
-		if (m.ev === "gone") return this.forget(m.tabId);
+		if (m.ev === "gone") {
+			const room = this.byTab.get(m.tabId)?.room;
+			this.forget(m.tabId);
+			if (room && room.tabs.length === 0 && this.rooms.get(room.key) === room) {
+				// The owner closed, ungrouped, or cancelled the last tab of the group:
+				// release the room and tell the extension to leave so nothing stays attached.
+				const ws = room.ws;
+				this.release(room);
+				this.rooms.delete(room.key);
+				ws?.close(1000, "all tabs closed");
+				void this.ask({ do: "leave", room: room.key }, 30_000).catch(() => {});
+			}
+			return;
+		}
 		if (m.ev === "joined" && typeof m.room === "string") {
 			const room = this.rooms.get(m.room);
 			if (room?.ws) this.add(room, m.tabId, m.targetInfo);
@@ -458,6 +505,7 @@ export class ChromeHost {
 		ws.on("close", () => {
 			// The browser server let go (pine stopped, the conversation rests): the tabs stay where they are, and nobody is attached.
 			if (this.rooms.get(key) !== room) return;
+			this.nextNewWindow.delete(key);
 			this.release(room);
 			this.rooms.delete(key);
 			void this.ask({ do: "leave", room: key }, 30_000).catch(() => {});
@@ -610,7 +658,8 @@ export class ChromeHost {
 					return reply({ windowId: 1, bounds: { left: 0, top: 0, width: 1280, height: 800, windowState: "normal" } });
 				case "Target.createTarget": {
 					const url = typeof m.params?.url === "string" && goes(m.params.url) ? m.params.url : "about:blank";
-					const made = await this.ask({ do: "open", room: room.key, title: groupTitle(room.key), url }, 30_000);
+					const newWindow = this.nextNewWindow.delete(room.key);
+					const made = await this.ask({ do: "open", room: room.key, title: groupTitle(room.key), url, ...(newWindow ? { newWindow: true } : {}) }, 30_000);
 					if (room.ws !== ws) return;
 					const tab = this.add(room, made.tabId, made.targetInfo);
 					return tab ? reply({ targetId: tab.id }) : fail("the browser opened no tab");

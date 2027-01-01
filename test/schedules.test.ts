@@ -42,7 +42,7 @@ test("schedules: what is written in the files wakes whom it is for, with the tas
 
 test("schedules: asked for a time, an agent schedules it for the conversation, for itself, or (the main agent) for all", async () => {
 	const h = await harness({
-		pine: { main: "main" },
+		pine: { main: "main", defaults: { mode: "safe" } },
 		agents: { main: { agent: { mcp: { feed: { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true } } } }, books: {} },
 	});
 	const asked: any[] = [];
@@ -168,6 +168,50 @@ test("schedules: a run missed while pine was not running wakes the agent when pi
 	await until(() => woken(h, "main").length, 6000, "the turn it ran");
 	assert.equal((h.pine.bus.query({ topic: "timer/plants" }).at(-1)?.payload as any).late, true, "and the event says it comes late");
 	assert.ok(h.pine.agents.kv.get<number>("timer:plants")! >= restarted, "the run is written down as the minute pine started in, so it is not caught up twice");
+	await h.close();
+});
+
+test("schedules: what a sleeping computer missed runs once after it stays awake, told by the clock alone", async () => {
+	const h = await harness({
+		pine: { main: "main", schedules: [{ name: "plants", cron: "0 9,18 * * *", task: "Water the plants." }, { name: "beat", cron: "0 9,18 * * *" }] },
+		agents: { main: {}, books: { agent: { schedules: [{ name: "ledger", cron: "0 18 * * *", task: "Close the ledger.", session: "april" }] } } },
+	});
+	const { schedules, bus, agents } = h.pine;
+	const fired = (topic: string) => bus.query({ topic }).map((e: any) => e.payload);
+	// Tomorrow by the scheduler's own clock, so that nothing the real clock does falls into it.
+	const at = (hour: number, minute: number, second = 0) => {
+		const d = new Date();
+		d.setDate(d.getDate() + 1);
+		d.setHours(hour, minute, second, 0);
+		return d.getTime();
+	};
+	for (const key of ["plants", "beat", "ledger@books"]) agents.kv.set(`timer:${key}`, Math.floor(at(8, 0) / 60_000));
+	const awake = (from: number, to: number) => {
+		for (let t = from; t <= to; t += 15_000) schedules!.look(t);
+	};
+	awake(at(8, 0), at(8, 30));
+	// Asleep from 8:30, up for 45 seconds at 9:02 and at 18:13, as a laptop with its lid closed is.
+	awake(at(9, 2), at(9, 2, 45));
+	awake(at(18, 13), at(18, 13, 45));
+	assert.deepEqual(fired("timer/#"), [], "nothing starts in the seconds a sleeping computer is up for");
+	awake(at(21, 53), at(21, 54, 45));
+	assert.deepEqual(fired("timer/#"), []);
+	awake(at(21, 55), at(22, 30));
+	const plants = fired("timer/plants");
+	assert.equal(plants.length, 1, "two missed times are one run");
+	assert.equal(plants[0].scheduled, new Date(at(9, 0)).toISOString());
+	assert.equal(plants[0].late, true);
+	assert.deepEqual(plants[0].missed, { why: "asleep" });
+	assert.deepEqual(fired("timer/ledger@books").map((p: any) => p.missed), [{ why: "asleep", agent: "books", session: "april" }]);
+	assert.deepEqual(fired("timer/beat"), [], "one that does not catch up is left out");
+	await h.close();
+});
+
+test("schedules: a cron schedule that never ran is caught up from when it was added", async () => {
+	const h = await harness({ pine: { main: "main" }, agents: { main: {} } });
+	h.pine.schedules!.add("main", { name: "plants", cron: "0 3 * * *", task: "Water the plants." });
+	const since = h.pine.agents.kv.get<number>("timer:plants@main");
+	assert.ok(since && since < Math.floor(Date.now() / 60_000), "the minute before it was added, so that this very minute still counts");
 	await h.close();
 });
 

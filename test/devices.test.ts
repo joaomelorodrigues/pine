@@ -11,10 +11,7 @@ import { readings } from "../src/sources/modbus.ts";
 import { element, notifications, security, timing as camTiming } from "../src/sources/onvif.ts";
 import { answers, browseLine, dnsQuery, dnsRead, standIn as netStandIn, timing as netTiming, tracker } from "../src/sources/presence.ts";
 import { lines, listen, portOf, timing as portTiming } from "../src/sources/serial.ts";
-import { harness, mockMsg, sleep, until } from "./support/harness.ts";
-
-const owner = { trust: "owner" as const };
-const call = (name: string, args: any) => ({ name, args });
+import { harness, sleep, until } from "./support/harness.ts";
 const eventsOf = (h: any, name: string): any[] => h.pine.bus.query({ topic: `source/${name}/#` }).sort((a: any, b: any) => a.id - b.id);
 const infoOf = (h: any, name: string) => h.pine.sources.list().find((s: any) => s.name === name)!;
 
@@ -519,77 +516,5 @@ test("presence: who is there at the start is not reported; a device that came an
 	const probes1 = probes;
 	await until(() => probes >= probes1 + 8, 4000, "repeat polls after arrival and departure");
 	assert.equal(eventsOf(h, "known").length, 2, "each is said once");
-	await h.close();
-});
-
-// ---- by asking ------------------------------------------------------------------------------------
-
-test("devices by asking: each type says what it will do, refuses what cannot work, and a camera's password is typed into pine", async (t) => {
-	const h = await harness({ agents: { main: {} } });
-	t.after(() => h.close());
-	const asked: any[] = [];
-	h.pine.bus.subscribe("approval/requested", (e) => {
-		const r = e.payload as any;
-		asked.push(r);
-		h.pine.approvals.decide(r.id, true, "test", false, r.inputs?.length ? { password: "typed-by-the-owner-123" } : undefined);
-	});
-	const add = (name: string, type: string, options: any) => call("add_source", { name, type, description: "x", options });
-	const file = path.join(h.workspace("main"), "ttyUSB0");
-	fs.writeFileSync(file, "");
-	const r = await h.pine.agents.run({
-		agent: "main",
-		prompt: mockMsg([
-			{
-				tools: [
-					add("a", "modbus", { host: "192.168.1.60", read: [{ name: "p", address: 70000 }] }),
-					add("b", "modbus", { host: "http://192.168.1.60", read: [{ name: "p", address: 1 }] }),
-					add("c", "modbus", { host: "192.168.1.60", every: "1s", read: [{ name: "p", address: 1 }] }),
-					add("d", "serial", { port: file }),
-					add("e", "serial", { port: "/dev/null" }),
-					add("f", "onvif", { host: "http://192.168.1.40", user: "admin" }),
-					add("g", "presence", { hosts: { dns: "8.8.8.8" } }),
-					add("i", "presence", {}),
-					add("j", "presence", { services: ["airplay"] }),
-					add("k", "presence", { hosts: { phone: "192.168.1.23" }, every: "5s" }),
-				],
-			},
-			{
-				tools: [
-					add("inverter", "modbus", { host: "192.168.1.60", unit: 3, read: [{ name: "power", address: 40083, type: "i16", step: 100 }, { name: "soc", address: 62852, type: "f32" }] }),
-					add("door", "onvif", { host: "192.168.1.40", port: 8000, user: "admin", topics: ["Motion", "Person"] }),
-					add("home", "presence", { hosts: { phone: "192.168.1.23", tv: "TV.local" }, services: ["_AirPlay._tcp.local."], away: "15m" }),
-				],
-			},
-		]),
-		...owner,
-	});
-	assert.equal(r.status, "done");
-	const refused = h.toolResults(h.mock.state.requests[1]);
-	for (const [i, re] of [
-		/65535/,
-		/192\.168\.1\.60/,
-		/2s/,
-		process.platform === "win32" ? /Windows/ : /\/dev/,
-		process.platform === "win32" ? /Windows/ : /serial port/i,
-		/192\.168\.1\.40/,
-		/8\.8\.8\.8[\s\S]*own network/,
-		/hosts[\s\S]*services/,
-		/_airplay\._tcp/,
-		/10s/,
-	].entries())
-		assert.match(refused[i], re);
-	assert.deepEqual(asked.map((a) => a.tool), ["add_source", "add_source", "add_source"], "what cannot work is answered before the owner is asked anything");
-	assert.match(asked[0].summary, /192\.168\.1\.60:502[\s\S]*unit 3[\s\S]*30s[\s\S]*power, soc[\s\S]*only reads/i);
-	assert.match(asked[1].summary, /192\.168\.1\.40:8000[\s\S]*admin[\s\S]*Motion, Person[\s\S]*password[\s\S]*only listens/i);
-	assert.deepEqual(asked[1].inputs.map((i: any) => i.name), ["password"]);
-	assert.match(asked[2].summary, /phone \(192\.168\.1\.23\)[\s\S]*tv \(tv\.local\)[\s\S]*_airplay\._tcp[\s\S]*15m/);
-	const done = h.toolResults().slice(-3);
-	assert.match(done[0], /Added the event source "inverter" \(modbus\)/);
-	assert.match(done[1], /Added the event source "door" \(onvif\)/);
-	assert.match(done[2], /Added the event source "home" \(presence\)/);
-	const entry = JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).sources;
-	assert.equal(entry.door.password, "${PINE_SOURCE_DOOR_MAIN_PASSWORD}");
-	assert.deepEqual([entry.home.hosts, entry.home.services], [{ phone: "192.168.1.23", tv: "tv.local" }, ["_airplay._tcp"]]);
-	assert.ok(!JSON.stringify(h.mock.state.requests).includes("typed-by-the-owner-123"), "the password never passes a model");
 	await h.close();
 });

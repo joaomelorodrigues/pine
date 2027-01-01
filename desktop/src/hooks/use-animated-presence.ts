@@ -10,7 +10,7 @@ const prefersReducedMotion = () =>
  * already-open panels settled on mount (so initial loads and Storybook snapshots never flash
  * an entrance animation). Reversing mid-transition smoothly picks up from the live frame.
  */
-export function useAnimatedPresence(open: boolean, durationMs = 220, propertyName = "width") {
+export function useAnimatedPresence(open: boolean, durationMs = 220, propertyName = "width", immediate = false) {
 	const [mounted, setMounted] = useState(open);
 	const [shown, setShown] = useState(open);
 	const prevOpen = useRef(open);
@@ -21,7 +21,7 @@ export function useAnimatedPresence(open: boolean, durationMs = 220, propertyNam
 
 		if (open) {
 			setMounted(true);
-			if (prefersReducedMotion()) {
+			if (immediate || prefersReducedMotion()) {
 				setShown(true);
 				return;
 			}
@@ -38,13 +38,13 @@ export function useAnimatedPresence(open: boolean, durationMs = 220, propertyNam
 		}
 
 		setShown(false);
-		if (prefersReducedMotion()) {
+		if (immediate || prefersReducedMotion()) {
 			setMounted(false);
 			return;
 		}
 		const timer = window.setTimeout(() => setMounted(false), durationMs + 60);
 		return () => window.clearTimeout(timer);
-	}, [open, durationMs]);
+	}, [open, durationMs, immediate]);
 
 	const onTransitionEnd = useCallback((e: TransitionEvent) => {
 		if (e.target !== e.currentTarget) return;

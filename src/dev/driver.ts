@@ -121,6 +121,7 @@ interface AgentSeed {
 	tools?: string[];
 	delegates?: string[];
 	color?: string;
+	a2a?: Record<string, unknown>;
 	files?: Record<string, string>;
 }
 
@@ -363,6 +364,7 @@ async function createThrowawayHome(
 		if (seed.model) agentCfg.model = seed.model;
 		if (seed.tools) agentCfg.tools = seed.tools;
 		if (seed.color) agentCfg.color = seed.color;
+		if (seed.a2a) agentCfg.a2a = seed.a2a;
 		if (seed.delegates) agentCfg.delegates = seed.delegates;
 		else if (id === "main" && ids.length > 1) agentCfg.delegates = ids.filter((other) => other !== "main");
 		writeFile(path.join(dir, "agent.json"), JSON.stringify(agentCfg, null, 2));

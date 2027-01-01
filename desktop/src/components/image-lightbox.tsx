@@ -145,6 +145,8 @@ export interface LightboxDialogProps {
 	onAttachMany?: (files: File[]) => Promise<void>;
 	/** `"attach"` adds the PNG as a new composer attachment; `"replace"` saves annotations back onto an existing attachment (shown only when annotated). */
 	attachMode?: "attach" | "replace";
+	/** Optional action rendered in the dialog footer for the active slide (e.g. picking an image option from a question). */
+	renderFooterAction?: (index: number, close: () => void) => ReactNode;
 }
 
 const STAGE_PAD = 12;
@@ -486,6 +488,7 @@ export function LightboxDialog({
 	onAttach,
 	onAttachMany,
 	attachMode = "attach",
+	renderFooterAction,
 }: LightboxDialogProps) {
 	const items = useMemo<readonly LightboxSlideEntry[]>(() => {
 		if (slides && slides.length > 0) return slides;
@@ -2266,6 +2269,7 @@ export function LightboxDialog({
 									{attachLabel}
 								</Button>
 							) : null}
+							{renderFooterAction?.(safeIndex, () => onOpenChange(false))}
 						</div>
 					</div>
 				</DialogFooter>

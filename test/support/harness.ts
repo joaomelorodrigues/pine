@@ -14,6 +14,7 @@ import { createLogger } from "../../src/util.ts";
 // test sees does not depend on the browsers of whoever runs it. A test about them names an account of its own.
 process.env.PINE_CHROME_ACCOUNT ??= path.join(os.tmpdir(), "pine-test-no-browsers");
 process.env.PINE_STANDARD_SKILLS_DIR ??= path.join(os.tmpdir(), "pine-test-no-standard-skills");
+process.env.PINE_NO_KEEP_AWAKE ??= "1";
 
 /** The notes pine puts in front of a message when the mode, the state or the day has changed. */
 const NOTE = /<pine-note>[\s\S]*?<\/pine-note>\s*/g;
@@ -151,9 +152,9 @@ export async function harness(spec: { pine?: Record<string, unknown>; agents: Re
 	// run in auto mode, as an agent's would whose mode nobody chose. They are the tests' own (echo,
 	// sleep, a small server), and nothing from outside.
 	const mode = process.platform === "win32" && !sandboxAvailable() ? "auto" : "safe";
-	// And no agent introduces itself (src/hatch.ts): its note would change what the mock echoes.
-	// test/hatch.test.ts turns it on.
-	const defaults = { model: "mock/m", mode, introduce: false, thinking: "off", ...((spec.pine?.defaults as Record<string, unknown> | undefined) ?? {}) };
+	// And no agent introduces itself (src/hatch.ts) or auto-titles: their notes would change what the mock echoes.
+	// test/hatch.test.ts turns introduce on.
+	const defaults = { model: "mock/m", mode, introduce: false, chatTitles: false, thinking: "off", ...((spec.pine?.defaults as Record<string, unknown> | undefined) ?? {}) };
 	// For the question pine asks itself when a call needs something outside the sandbox: a
 	// test that is not about it gets the plain refusal, which is what it is about (test/access.test.ts asks for it).
 	const security = { askAccess: false, ...((spec.pine?.security as Record<string, unknown> | undefined) ?? {}) };

@@ -134,6 +134,11 @@ test("linux sandbox: the same rules as on macOS, said with mounts", { skip: proc
 	assert.equal(fate(helper, path.join(m.sandboxHome, "t.png")), "bind");
 	assert.equal(fate(helper, path.join(m.workspace, "x")), "ro-bind");
 	assert.ok(helper.includes("--unshare-net"));
+	// Opt-in network helper (remote-base git fetch): omits --unshare-net, still read-only outside write and hides system sockets.
+	const netHelper = helperArgs([m.sandboxHome], m.jail.shared, [path.join(m.root, "run", "user")], true, undefined);
+	assert.equal(netHelper.includes("--unshare-net"), false);
+	assert.equal(fate(netHelper, path.join(m.workspace, "x")), "ro-bind");
+	assert.equal(fate(netHelper, bus), "ro-bind:null");
 });
 
 test("linux sandbox: a run in a worktree writes its own part of the shared git folder and nothing else of it; the main checkout's run cannot write the worktrees", { skip: process.platform === "win32" && "bubblewrap's arguments are paths of Linux" }, (t) => {

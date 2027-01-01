@@ -41,8 +41,8 @@ changes meaning.
 
 | From the host | Answer |
 |---|---|
-| `enter {room, title}` | `tabs`: the tabs of the room's group, each attached, with its `targetInfo` |
-| `open {room, title, url}` | A new tab in the group (made with its first tab), attached, never in front |
+| `enter {room, title}` | `tabs`: the tabs of the room's groups, each attached, with its `targetInfo` |
+| `open {room, title, url, newWindow?}` | A new tab in the group (made with its first tab), attached and in the background; with `newWindow: true`, opens in a fresh foreground window with its own group |
 | `close {tabId}` | The tab is closed |
 | `leave {room}` | Detached from every tab of the room. Nothing is closed |
 | `clear {room}` | The tabs pine opened for the room are closed. The owner's stay |

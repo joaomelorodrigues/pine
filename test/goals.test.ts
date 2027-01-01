@@ -340,33 +340,24 @@ test("goal: it survives a restart of the daemon, is not picked up unseen, and is
 	await settled(h);
 	assert.deepEqual([goalOf(h)!.status, goalOf(h)!.round], ["met", 2]);
 
-	// A goal that was being worked on when pine stopped waits for the owner's word.
-	// Its answer waits until pine was restarted: the round is still running when pine stops.
+	// Goals that were active when pine stopped auto-continue on the next start:
+	// one whose round was running when pine stopped,
 	let restarted = false;
 	h.mock.state.scripts.packing = works("slow answer", { until: () => restarted });
 	const slow = "pack the boxes @@REF:packing@@";
 	h.pine.agents.goals.set("main", "side", slow);
 	await until(() => rounds(h, "side")[0]?.status === "running");
-	// So does one whose first round had not started yet,
+	// one whose first round was still queued,
 	const queued = h.pine.agents.goals.set("main", "queue", mockMsg(works(), "label the boxes "));
 	// and one that pine was killed over between two rounds: active in the store, and no round anywhere.
 	h.pine.agents.kv.set("goal:main:late", { ...goalOf(h, "side"), session: "late", task: 987654 });
 	await h.restart();
 	restarted = true;
-	const side = goalOf(h, "side")!;
-	assert.deepEqual([side.status, side.objective, side.round], ["paused", slow, 1]);
-	assert.match(side.note, /pine was stopped while it was working/);
-	for (const session of ["queue", "late"]) {
-		assert.deepEqual([goalOf(h, session)!.status, goalOf(h, session)!.task], ["paused", undefined], session);
-		assert.match(goalOf(h, session)!.note, /pine was restarted/);
+	for (const session of ["side", "queue", "late"]) {
+		await settled(h, session);
+		assert.deepEqual([goalOf(h, session)!.status, goalOf(h, session)!.round], ["met", 1], session);
 	}
-	assert.equal(h.pine.tasks.get(queued.task!)!.status, "cancelled", "the round that waited does not start because pine came back up");
-	await new Promise((r) => setImmediate(r));
-	assert.ok(quiet(h) && rounds(h, "side").length === 1 && rounds(h, "queue").length === 1 && rounds(h, "late").length === 0, "nothing was started by the restart");
-	// The owner's word is what starts it again.
-	h.pine.agents.goals.resume("main", "queue");
-	await settled(h, "queue");
-	assert.deepEqual([goalOf(h, "queue")!.status, goalOf(h, "queue")!.round], ["met", 1]);
+	assert.equal(h.pine.tasks.get(queued.task!)!.status, "done", "the round that waited ran when pine came back up");
 
 	// It has another name when the conversation does, and goes with the conversation.
 	await h.pine.agents.renameSession("main", "side", "boxes");

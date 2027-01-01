@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { type CSSProperties, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
 	collapseDockManually,
@@ -8,7 +8,6 @@ import {
 	expandDockAuto,
 	expandDockManually,
 	INITIAL_DOCK_MORPH,
-	initDockMorph,
 	reopenDockOnWheelDown,
 	stepDockMorphScroll,
 } from "@/lib/dock-scroll-morph";
@@ -26,6 +25,8 @@ export interface ComposerDockShellProps {
 	scroller?: RefObject<HTMLDivElement | null>;
 	/** Resets manual fold/expand lock when the docked item identity changes (e.g. next question or approval). */
 	resetKey?: string;
+	/** Comma-joined pending item IDs; arriving new IDs smoothly re-open an auto-collapsed dock so new approvals stay visible. */
+	itemKey?: string;
 	/** Quiet status/title shown on the top-left chrome bar outside the dock card. */
 	label?: ReactNode;
 	/** Dense 1-line summary shown inside the 38px collapsed strip (clicking it expands in place). */
@@ -57,6 +58,7 @@ export interface ComposerDockShellProps {
 export function ComposerDockShell({
 	scroller,
 	resetKey,
+	itemKey,
 	label,
 	summary,
 	toggleLabel = { collapse: "Collapse", expand: "Expand" },
@@ -77,6 +79,9 @@ export function ComposerDockShell({
 	denseRef.current = dense;
 	const prevScrollTopRef = useRef<number>(0);
 	const prevMaxScrollRef = useRef<number>(0);
+	const prevClientHeightRef = useRef<number>(0);
+	const prevClientWidthRef = useRef<number>(0);
+	const resizeIgnoreUntilRef = useRef<number>(0);
 	const onDenseChangeRef = useRef(onDenseChange);
 	onDenseChangeRef.current = onDenseChange;
 
@@ -104,6 +109,19 @@ export function ComposerDockShell({
 		morphStateRef.current = next;
 		updateDense(next.dense);
 	}, [externalFolded]);
+
+	// Re-open cleanly when a new pending item arrives while collapsed (e.g. a fresh permission during computer-use).
+	const seenItemsRef = useRef<Set<string>>(new Set(itemKey ? itemKey.split(",").filter(Boolean) : []));
+	useEffect(() => {
+		const ids = itemKey ? itemKey.split(",").filter(Boolean) : [];
+		const hasNew = ids.some((id) => !seenItemsRef.current.has(id));
+		seenItemsRef.current = new Set(ids);
+		if (hasNew && !externalFolded && denseRef.current) {
+			const next = expandDockAuto();
+			morphStateRef.current = next;
+			updateDense(false);
+		}
+	}, [itemKey, externalFolded]);
 
 	// Publish `--dock-open-h` synchronously in `useLayoutEffect` (before `ChatScrollProvider`'s parent
 	// layout effect settles initial scroll) so `scrollHeight` already includes the dock clearance on
@@ -193,10 +211,14 @@ export function ComposerDockShell({
 			pendingObserver?.disconnect();
 			pendingObserver = null;
 			const maxScroll0 = Math.max(0, el.scrollHeight - el.clientHeight);
-			const fromBottom0 = Math.max(0, maxScroll0 - el.scrollTop);
 			prevScrollTopRef.current = el.scrollTop;
 			prevMaxScrollRef.current = maxScroll0;
-			const initial = externalFolded ? collapseDockManually() : initDockMorph(fromBottom0, maxScroll0);
+			prevClientHeightRef.current = el.clientHeight;
+			prevClientWidthRef.current = el.clientWidth;
+			// Always start expanded unless explicitly folded (`externalFolded`), so a waiting
+			// approval or question never opens hidden after a tab switch or window-layout remount
+			// (such as entering computer-use compact float). Scrolling up still auto-collapses it.
+			const initial = externalFolded ? collapseDockManually() : INITIAL_DOCK_MORPH;
 			morphStateRef.current = initial;
 			updateDense(initial.dense);
 			// Enable transitions after the settled initial state has painted so mount never animates.
@@ -222,18 +244,44 @@ export function ComposerDockShell({
 			arm();
 		}
 
+		// Window resizes (such as entering computer-use compact float) change viewport dimensions and
+		// line wrapping, shifting scrollTop/maxScroll over subsequent frames without user intent.
+		// Re-baseline and ignore scroll events during the resize settle window instead of collapsing.
+		const markResized = () => {
+			resizeIgnoreUntilRef.current = performance.now() + 250;
+			prevScrollTopRef.current = el.scrollTop;
+			prevMaxScrollRef.current = Math.max(0, el.scrollHeight - el.clientHeight);
+			prevClientHeightRef.current = el.clientHeight;
+			prevClientWidthRef.current = el.clientWidth;
+		};
+		let viewportObserver: ResizeObserver | null = null;
+		if (typeof ResizeObserver !== "undefined") {
+			viewportObserver = new ResizeObserver(markResized);
+			viewportObserver.observe(el);
+		}
+		window.addEventListener("resize", markResized, { passive: true });
+
 		const onScroll = () => {
 			if (!armed || el.hasAttribute("data-pending-scroll")) {
 				prevScrollTopRef.current = el.scrollTop;
 				prevMaxScrollRef.current = Math.max(0, el.scrollHeight - el.clientHeight);
+				prevClientHeightRef.current = el.clientHeight;
+				prevClientWidthRef.current = el.clientWidth;
 				return;
 			}
 			const curTop = el.scrollTop;
 			const prevTop = prevScrollTopRef.current;
 			const prevMax = prevMaxScrollRef.current;
 			const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+			const resized =
+				performance.now() < resizeIgnoreUntilRef.current ||
+				el.clientHeight !== prevClientHeightRef.current ||
+				el.clientWidth !== prevClientWidthRef.current;
 			prevScrollTopRef.current = curTop;
 			prevMaxScrollRef.current = maxScroll;
+			prevClientHeightRef.current = el.clientHeight;
+			prevClientWidthRef.current = el.clientWidth;
+			if (resized) return;
 			// Ignore browser-driven scrollTop clamping when content/dock height shrinks (e.g. approving
 			// one item in a multi-item stack) so shrinking never masquerades as an upward user scroll.
 			if (maxScroll < prevMax && curTop < prevTop && prevTop - curTop <= prevMax - maxScroll + 2) {
@@ -254,6 +302,8 @@ export function ComposerDockShell({
 		el.addEventListener("wheel", onWheel, { passive: true });
 		return () => {
 			pendingObserver?.disconnect();
+			viewportObserver?.disconnect();
+			window.removeEventListener("resize", markResized);
 			if (raf1) window.cancelAnimationFrame(raf1);
 			if (raf2) window.cancelAnimationFrame(raf2);
 			el.removeEventListener("scroll", onScroll);
@@ -327,7 +377,7 @@ export function ComposerDockShell({
 						aria-expanded={!dense}
 						aria-label={tipText}
 						onClick={handleToggle}
-						className="pointer-events-auto inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border/70 bg-card/85 text-muted-foreground shadow-xs transition-colors hover:bg-card/95 hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 supports-[backdrop-filter:blur(1px)]:backdrop-blur-md supports-[backdrop-filter:blur(1px)]:backdrop-saturate-140 dark:bg-card/78"
+						className="pointer-events-auto relative inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border/70 bg-card/85 text-muted-foreground shadow-xs transition-colors after:absolute after:-inset-1.5 after:content-[''] hover:bg-card/95 hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 supports-[backdrop-filter:blur(1px)]:backdrop-blur-md supports-[backdrop-filter:blur(1px)]:backdrop-saturate-140 dark:bg-card/78"
 					>
 						<ChevronDownIcon data-slot="composer-dock-toggle-icon" className="size-2.5" />
 					</button>
@@ -364,7 +414,7 @@ export function ComposerDockShell({
 					ref={bodyRef}
 					data-slot="composer-dock-body"
 					inert={dense || undefined}
-					className="pointer-events-auto relative z-10 max-h-[calc(100cqh-3.5rem)] overflow-y-auto rounded-lg p-px"
+					className="pointer-events-auto relative z-10 flex max-h-[calc(100cqh-1.5rem)] flex-col overflow-y-auto rounded-lg p-px"
 				>
 					{children}
 				</div>
@@ -382,6 +432,7 @@ export function ComposerDockShell({
 					)}
 				>
 					{summary}
+					<ChevronUpIcon aria-hidden="true" className="ms-auto size-3.5 shrink-0 text-muted-foreground" />
 				</button>
 			</div>
 		</div>

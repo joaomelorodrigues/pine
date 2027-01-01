@@ -92,3 +92,55 @@ export const BadgesAndSpacing: Story = {
 		await expect(attn2.top - work1.bottom).toBeGreaterThanOrEqual(4);
 	},
 };
+
+/** First-run default rail: Quick ask sits at #1 above main, and clicking it opens the Quick Ask popup. */
+export const DefaultWithQuickAsk: Story = {
+	beforeEach: () => {
+		const prev = store.favorites;
+		const prevAsk = store.quickAsk;
+		store.favorites = undefined;
+		store.quickAsk = false;
+		return () => {
+			store.favorites = prev;
+			store.quickAsk = prevAsk;
+		};
+	},
+	play: async ({ canvasElement }) => {
+		const tiles = [...canvasElement.querySelectorAll<HTMLElement>("[data-slot=favorite-tile]")];
+		await expect(tiles).toHaveLength(2);
+		await expect(tiles[0]).toHaveAttribute("data-favorite-kind", "ask");
+		await expect(tiles[1]).toHaveAttribute("data-favorite-kind", "agent");
+	},
+};
+
+/** Pinned app pages (Views, Events, Files, Settings, Manual) separated from agents by draggable dividers. */
+export const PagesAndDividers: Story = {
+	beforeEach: () => {
+		const prev = store.favorites;
+		const prevActive = store.active;
+		store.favorites = [
+			{ id: "fav-ask", kind: "ask" },
+			{ id: "fav-main", kind: "agent", agent: "main" },
+			{ id: "fav-div-1", kind: "divider" },
+			{ id: "fav-view", kind: "tab", tab: "view" },
+			{ id: "fav-events", kind: "tab", tab: "events" },
+			{ id: "fav-files", kind: "tab", tab: "files" },
+			{ id: "fav-div-2", kind: "divider" },
+			{ id: "fav-settings", kind: "tab", tab: "settings" },
+			{ id: "fav-manual", kind: "tab", tab: "manual" },
+		];
+		store.active = { kind: "settings" } as typeof store.active;
+		return () => {
+			store.favorites = prev;
+			store.active = prevActive;
+		};
+	},
+	play: async ({ canvasElement }) => {
+		const tiles = [...canvasElement.querySelectorAll<HTMLElement>("[data-slot=favorite-tile]")];
+		const dividers = [...canvasElement.querySelectorAll<HTMLElement>("[data-slot=favorite-divider]")];
+		await expect(tiles).toHaveLength(7);
+		await expect(dividers).toHaveLength(2);
+		const settingsTile = canvasElement.querySelector<HTMLElement>("[data-favorite-tab=settings]");
+		await expect(settingsTile).toHaveAttribute("data-active", "true");
+	},
+};

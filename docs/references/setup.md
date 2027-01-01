@@ -33,16 +33,8 @@ Plan mode blocks all setup mutations and `workspace_files` with `ask: true`; rea
 | **Always (including `bypass`, only when secrets/answers are needed)** | Every secret-input dialog (`add_source` required/`ask` secrets, `add_mcp_server` `secrets`, `add_decision_model` `url` + `key: true`, `add_model_server` API key dialog when locked, keyed `sign_in`) and interactive `sign_in` OAuth/token prompts |
 | **`auto`** | Routine setup runs without confirmation. See [which changes still require approval](security.md#routine-setup-vs-high-risk-confirms). |
 | **`safe` and `manual`** | `remove_agent`; `add_source_type`, `remove_source_type`; `add_extension`, `update_extension`, `remove_extension`; `sign_out`, `sign_in` / `sign_in_mcp_server` pre-confirmation; `cleanup` shortening retention or dropping protection; `clean_workspace` (`tidy: "ask"`, `ask: true`, or `days < idleDays`); `board_remove` on an `agent`/`global` board; `add_mcp_server` (no secrets); `add_source` (no secrets) when opening an outside folder, connection, or port, or with `own: true`, `scope: "global"`, or `manual`; `subscribe` (`global`, `agent` from non-main conversation, or `manual`); `add_schedule` and managed `add_skill` (`global`, `agent` from non-main, or `manual`); `add_skill` and `remove_skill` with `folder`; `remove_source`, `remove_mcp_server`, `remove_schedule`, managed `remove_skill` (non-local or non-main `agent` scope, or `manual`); main agent's `remove_*` and `unsubscribe` for another agent/conversation (`agent`/`conversation`); `create_agent`, `update_agent`, `rename_agent`, `set_setting`; `add_route`, `remove_route`, `add_decision_model` (no `key`), `remove_decision_model`; `add_model_server` (address check), `remove_model_server`, `add_model`, `configure_model`, `remove_model`; `remove_conversation`; `set_conversation` only in `manual` or when closing a non-main tab with conversation-scoped subscriptions; `set_notifications` (`manual`); `cleanup` `now` (`manual`) and `remove` (`manual` or `trashDays: 0`); `request_access` (sandboxed modes) |
-| **`manual` mode only** | Own `unsubscribe`; own-conversation clean `subscribe`; `board_remove` on a `local` board |
-| **Never** | Listing/read-only tools (`sources`, `schedules`, `mcp_servers`, `skills`, `models`, `agents`, `settings`, `routes`, `extensions`, `storage`, `conversations`, `read_conversation`, `boards`, `board_read`, read-only `cleanup`, read-only `set_notifications`, `workspace_files` without `ask: true`, `stop_program`, `remove_worktree` without `name`); clean own-conversation (or `main`) `add_source` (in-workspace), `add_schedule`, managed `add_skill`, and removals; clean non-`manual` `set_notifications`; `set_conversation` pin/open/rename/subscription-free close outside `manual`; `cleanup` lengthening retention or adding `protect`; `clean_workspace` under `tidy: "auto"` with `days >= idleDays` |
-
-### After outside content (taint)
-
-After a conversation reads outside content (web page, external message, `read_source`, or `workspace_files`):
-
-- **Always refused, even with `bypass` kept active:** `add_source_type`, `add_extension`, `update_extension`, `remove_extension`, `sign_in`, `sign_out`, `sign_in_mcp_server`.
-- **Refused unless `bypass` is kept active** ("bypass here anyway" or `security.bypassWhenTainted`): `update_agent`, `rename_agent`, `remove_agent`, `set_setting`, `set_conversation`, `remove_conversation`, `add_model_server`, `add_model`, `configure_model`, and `add_route` with `trust: "owner"`. Clear taint with `/untaint` ("Trust thread"), `/reset`, or a new conversation.
-- **Allowed with outside-content warning (outside active `bypass`):** `create_agent`, `remove_source_type` (always asks), `remove_model_server`, `remove_model`, `add_route` (without `trust: "owner"`), `remove_route`, `add_decision_model`, `remove_decision_model`, `add_source`, `remove_source`, `subscribe`, `add_mcp_server`, `remove_mcp_server`, `add_schedule`, `remove_schedule`, `add_skill` (shows instructions), `remove_skill`, `set_notifications`, `cleanup` (`now`/`remove`; shortening retention always asks), `clean_workspace` (when confirming). `release_files` still runs when tainted, marking entries so auto-tidy skips them without confirmation.
+| **`manual` mode only** | Own `unsubscribe`; own-conversation `subscribe`; `board_remove` on a `local` board |
+| **Never** | Listing/read-only tools (`sources`, `schedules`, `mcp_servers`, `skills`, `models`, `agents`, `settings`, `routes`, `extensions`, `storage`, `conversations`, `read_conversation`, `boards`, `board_read`, read-only `cleanup`, read-only `set_notifications`, `workspace_files` without `ask: true`, `stop_program`, `remove_worktree` without `name`); own-conversation (or `main`) `add_source` (in-workspace), `add_schedule`, managed `add_skill`, and removals; non-`manual` `set_notifications`; `set_conversation` pin/open/rename/subscription-free close outside `manual`; `cleanup` lengthening retention or adding `protect`; `clean_workspace` under `tidy: "auto"` with `days >= idleDays` |
 
 ## Agents
 
@@ -91,6 +83,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `defaults.checker` | Model for `/swarm` answer checker (unset: agent's own) |
 | `defaults.introduce` | Boolean; agents introduce themselves on first reply |
 | `defaults.replySuggestions` | Boolean; show agent-suggested follow-up replies as Tab-acceptable ghost text in the composer (default `true`) |
+| `defaults.chatTitles` | Boolean; name unnamed owner conversations at the end of an answer with no extra turn, and refresh sparingly on topic shifts (default `true`) |
 | `defaults.browser` | `pine` (isolated built-in) or `chrome` (owner's Chrome/Brave/Edge via extension) *(warns)* ([mcp.md](mcp.md)) |
 | `defaults.search` | Default web search: `brave`, `keenable`, `duckduckgo` (unset: keyed Brave -> keyed Keenable -> DuckDuckGo) ([mcp.md](mcp.md)) |
 | `defaults.standardSkills` | Boolean; load read-only skills from `~/.agents/skills` and opened-folder `.agents/skills` / `.claude/skills` (default `false`) |
@@ -114,6 +107,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `cleanup.worktreeDays` | Days before abandoned git worktrees are folded (`0` = manual only) |
 | `cleanup.eventDays` | Days of event log, tool media, and reset backups to keep |
 | `cleanup.logMb` | Max pine log size in MB |
+| `cleanup.artifactsMb` | Max staged artifacts disk quota in MB (default `4096`) |
 | `security.askAccess` | Boolean; prompt automatically when a sandboxed agent hits a blocked path or network |
 | `security.approvalTimeout` | Approval timeout (e.g. `5m`) before auto-denying *(restart)* |
 | `ui.theme` | Pine app theme name from `themes/` |
@@ -142,7 +136,7 @@ For individual models: `add_model` adds a server model (`server/model`, must be 
 
 Routes in `pine.json` react directly to bus events ([events.md](events.md)). `add_route` validates names, agents, models, JSON, durations, reserved topics, and fixed `ask_questions` (no `{{...}}`) up front; changes apply live. To edit a route, remove and re-add it.
 
-- **Main agent:** any route plus `add_decision_model` / `remove_decision_model` (refused while a route uses it). `trust: "owner"` treats matching events as owner messages (refused when tainted unless `bypass` is kept active).
+- **Main agent:** any route plus `add_decision_model` / `remove_decision_model` (refused while a route uses it). `trust: "owner"` treats matching events as owner messages (always asks confirmation outside `bypass`).
 - **Other agents:** own routes only (`of: <agent>`), listening to their own sources, readable shared state, own tasks/schedules, boards, `pine/started`, and `listen` topics; acting only within themselves; querying existing decision models; never setting `trust`.
 - **Hand-edited only:** `reply`, `whenBusy`, `priority`, `key`, and `label` in `pine.json`.
 
@@ -150,10 +144,10 @@ Routes in `pine.json` react directly to bus events ([events.md](events.md)). `ad
 
 Every agent (in owner chats, not sub-agents) can list, read, start, and message its own conversations and those of its `delegates` ([agents.md](agents.md)); main sees all agents and manages UI tabs, pins, names, and removals.
 
-- `start_conversation` creates a new persistent conversation with an opening message in the target agent's default workspace, without opening a tab on your screen, and refuses existing or reserved names. `ask_conversation` messages an existing non-`~u`, non-mode-capped (`~`) conversation, keeping its folder/worktree, and refuses missing names. Both block stricter-to-wider mode calls, cap chain depth, and propagate taint both ways.
+- `start_conversation` creates a new persistent conversation with an opening message in the target agent's default workspace, without opening a tab on your screen, and refuses existing or reserved names. `ask_conversation` messages an existing non-`~u`, non-mode-capped (`~`) conversation, keeping its folder/worktree, and refuses missing names. Both block stricter-to-wider mode calls and cap chain depth.
 - Names accept spaces and emoji (`conversations` shows display name and key; `name` accepts either). Renaming keeps history, pin, tab, zone, and local setup; renaming `main` sets a display name while keeping key `main`.
 - Agent-opened tabs (`set_conversation` with `tab: true`, `main` only) appear behind yours; a new name with `tab: true` opens an empty tab for you to write in. Closing a non-main tab ends its conversation-scoped subscriptions (asking outside `bypass`) while keeping the conversation.
-- `read_conversation` omits tool results and taints the reader if the target holds outside content or ends in `~u`.
+- `read_conversation` omits tool results.
 - No tool can rename, close, or remove the active conversation you are in, or set a conversation's folder or goal.
 
 ## All tools
@@ -236,7 +230,7 @@ Built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) are selec
 | `set_conversation` | Main | `name`, [`agent`], [`pinned`], [`tab`], [`rename`]. Pins, opens/closes tab (new name + `tab: true` opens an empty tab for the owner), or renames |
 | `remove_conversation` | Main | `name`, [`agent`]. Deletes a conversation and its `local` setup |
 | `delegate` | Any with `delegates` | `agent`, `task`, [`wait`], [`thread`], [`worktree`], [`files`]. Hands a task and optional file copies to another agent ([agents.md](agents.md)) |
-| `give_files` | Any (delegated/thread) | `files`. Copies files (≤20 files, ≤20 MB each, ≤60 MB total) back to the requesting agent ([agents.md](agents.md)) |
+| `give_files` | Any (owner chat, shared room, or delegated/thread) | `files`. In a direct owner chat, registers local files or folders zero-copy as deliverable cards (Show in Finder, folder contents, preview/download); in shared rooms/A2A stages file artifacts; in delegated tasks copies files back to the requesting agent ([agents.md](agents.md)) |
 | `subagent` | Any | `tasks` / `stages` / `ids`, [`pool`], [`note`], [`check`], [`verify`], [`model`], [`thinking`], [`worktree`], [`wait`]. Runs parallel sub-agents or board pools ([agents.md](agents.md), [boards.md](boards.md)) |
 | `boards` | Any | Lists accessible boards and task/note counts ([boards.md](boards.md)) |
 | `board_read` | Any | [`board`], [`id`]. Reads a board or one item in full |
@@ -248,9 +242,10 @@ Built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) are selec
 | `state_get` | Any with `state.read` | `key`. Reads shared state ([agents.md](agents.md)) |
 | `state_set` | Any with `state.write` | `key`, `value`. Writes shared state |
 | `events` | Owner runs (not sub-agents) | [`topic`], [`after`], [`trace`], [`limit`] (max 200). Reads visible event history; untrusted events taint ([events.md](events.md)) |
-| `question` | Owner chats only | `question`, [`header` ≤12 chars], [`options`: 2–6 `{label, description?}`], [`choices`], [`multiSelect`]. Returns immediately (`Asked as Q1`); owner replies next turn. Works in `plan`; unavailable in sub-agents, untrusted runs, `delegate`, or `session: "new"` |
+| `question` | Owner chats only | `question`, [`header` ≤12 chars], [`media`: local image/video/audio paths shown as shared reference media above the options (never URLs)], [`options`: ≥2 `{label, description?, media?}` where `media` is a local workspace/designs/folder image, video, or audio path (`image` accepted as alias), never a URL], [`choices`], [`multiSelect`]. Returns immediately (`Asked as Q1`); owner replies next turn. Works in `plan`; unavailable in sub-agents, untrusted runs, `delegate`, or `session: "new"` |
 | `todo` | Owner runs | `items` (≤30 `{text, status: pending \| in_progress \| done}`). Sent whole; reminds after 6 tool calls without update; drops stale lists after the next owner turn |
 | `design` | Owner runs | `action` (`open` \| `status` \| `list` \| `export` \| `clear_pins` \| `close`), [`workspace`], [`file`], [`files`], [`preset`], [`format`], [`scale`], [`ids`]. Controls the Design pane under `agents/<id>/designs/` ([design.md](design.md)) |
+| `canvas` | Owner runs & room agents | `action` (`list` \| `create` \| `write` \| `edit` \| `read` \| `state` \| `patch_state` \| `cursor` \| `errors` \| `run` \| `open` \| `close` \| `delete`), [`id`], [`title`], [`html`], [`edits`], [`state`], [`ops`], [`version`], [`x`], [`y`], [`label`], [`visible`], [`code`], [`waitMs`], [`open`]. Builds and operates live interactive HTML playgrounds with shared `window.pine` state and cursors ([canvas.md](canvas.md)) |
 | `open_file` | Owner runs | `path` (relative to the conversation folder/workspace, or an absolute path inside it). Opens an existing file in the Code panel's **Files** tab; Markdown files open rendered as formatted preview with an **Edit** toggle |
 | `stop_program` | Any with `bash` | [`id`]. Lists or stops daemon-tracked background/left-running commands ([coding.md](coding.md)) |
 | `remove_worktree` | Any | [`name`], [`keepBranch`]. Lists or removes open sub-task worktrees owned by this conversation; never removes the conversation's own worktree ([coding.md](coding.md)) |

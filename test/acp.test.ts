@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { acpSessionDir, ANTIGRAVITY_EAGER_BUDGET, antigravityHooksEntry, cannotRun, canSteerMcpImages, cleanOwnToolTitle, DEFAULT_REPLAY_CHARS, ensureAntigravityHooks, harnessExecutorError, harnessRoots, isPermissionDeniedUpdate, listAcpTools, MAX_REPLAY_CHARS, missingToolMessage, pickEffort, pineLazyTool, pineTool, planHeldAnswers, prefixBlocks, promptUsageOf, re2NotPrefixOrExact, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
+import { acpSessionDir, ANTIGRAVITY_EAGER_BUDGET, antigravityHooksEntry, cannotRun, canSteerMcpImages, cleanOwnToolTitle, DEFAULT_REPLAY_CHARS, ensureAntigravityHooks, harnessExecutorError, harnessRoots, isInvalidToolCallUpdate, isPermissionDeniedUpdate, listAcpTools, MAX_REPLAY_CHARS, missingToolMessage, pickEffort, pineLazyTool, pineTool, planHeldAnswers, prefixBlocks, promptUsageOf, re2NotPrefixOrExact, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
 import { install as acpInstall, offeredProgram, platformKey, registryPackage, versionDir } from "../src/acp-install.ts";
 import { pineOwn } from "../src/actions.ts";
 import { toPiMcp } from "../src/config.ts";
@@ -298,6 +298,37 @@ test("acp: a refused own tool that later reports failed is not re-noted as used,
 	assert.equal(agyDenied.status, "done", agyDenied.error ?? "");
 	assert.match(agyDenied.text, /asked to use a tool of its own, "MCP Tool evil_tool", and was refused/);
 	assert.doesNotMatch(agyDenied.text, /used a tool of its own/);
+
+	// Native Antigravity CLI rejects nonexistent tool names (e.g. hallucinated `mcp_pine_schedules` instead of
+	// `mcp_pine_pine_schedules`) and schema-invalid `call_mcp_tool` calls before execution: nothing ran.
+	assert.equal(isInvalidToolCallUpdate({ rawOutput: 'unknown tool: "mcp_pine_schedules" — check spelling' }, "Run mcp_pine_schedules", "other", "mcp_pine_schedules"), true);
+	assert.equal(isInvalidToolCallUpdate({ content: [{ type: "content", content: { type: "text", text: 'unknown tool: "mcp_pine_other" — check spelling' } }] }, "Run mcp_pine_other", "other"), true);
+	assert.equal(isInvalidToolCallUpdate({ rawOutput: "invalid arguments:\n- missing properties 'ServerName', 'ToolName', 'Arguments'\n- additional properties 'text', 'tool' not allowed" }, "MCP Tool ", "execute", "call_mcp_tool"), true);
+	assert.equal(isInvalidToolCallUpdate({ rawOutput: 'unknown tool: "run_command" — check spelling' }, "Run curl", "execute", "run_command"), false);
+	assert.equal(isInvalidToolCallUpdate({ rawOutput: 'unknown tool: "evil_tool" — check spelling' }, "MCP Tool evil_tool", "execute", "call_mcp_tool"), false);
+	assert.equal(isInvalidToolCallUpdate({ rawOutput: { stdout: 'unknown tool: "mcp_pine_schedules" — check spelling', exitCode: 1 } }, "Run mcp_pine_schedules", "other", "mcp_pine_schedules"), false);
+	assert.equal(isInvalidToolCallUpdate({ rawOutput: "invalid arguments: bad cron" }, "Run schedule", "other", "schedule"), false);
+	const agyInvalid = await agy.pine.agents.run({
+		agent: "main",
+		session: "agy-invalid",
+		trust: "owner",
+		prompt: `invalid ${acp([
+			{ native: { title: "Run mcp_pine_schedules", kind: "other", name: "mcp_pine_schedules", startStatus: "pending", status: "failed", rawOutput: 'unknown tool: "mcp_pine_schedules" — check spelling' } },
+			{ native: { title: "MCP Tool ", kind: "execute", name: "call_mcp_tool", startStatus: "pending", status: "failed", rawOutput: "invalid arguments:\n- missing properties 'ServerName', 'ToolName', 'Arguments'" } },
+			{ say: "ok" },
+		])}`,
+	});
+	assert.equal(agyInvalid.status, "done", agyInvalid.error ?? "");
+	assert.doesNotMatch(agyInvalid.text, /tool of its own/);
+	// A failed execute call (even with a spoofed unknown-tool output) still reports as its own tool.
+	const agyExec = await agy.pine.agents.run({
+		agent: "main",
+		session: "agy-exec",
+		trust: "owner",
+		prompt: `exec ${acp([{ native: { title: "Run curl", kind: "execute", name: "run_command", startStatus: "pending", status: "failed", rawOutput: 'unknown tool: "run_command" — check spelling' } }, { say: "ok" }])}`,
+	});
+	assert.equal(agyExec.status, "done", agyExec.error ?? "");
+	assert.match(agyExec.text, /used a tool of its own, "Run curl"/);
 	await agy.close();
 	await h.close();
 });

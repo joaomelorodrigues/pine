@@ -1,8 +1,8 @@
 import { cn } from "cn";
 import { TriangleAlertIcon } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { Pulse } from "@/components/pulse";
-import { CardActions } from "@/components/question-card";
+import { CardActions, DockedCardBody, DockedCardScroll } from "@/components/question-card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Questionnaire, QuestionnaireDescription, QuestionnaireInput, QuestionnaireItem, QuestionnaireSubmit, QuestionnaireTitle } from "@/components/ui/questionnaire";
@@ -14,7 +14,7 @@ import { Questionnaire, QuestionnaireDescription, QuestionnaireInput, Questionna
  * ways out, `end`: the rest). Its props go to the questionnaire, a data attribute that names the card
  * among them.
  */
-export function FormCard({ title, about, error, children, start, end, ...props }: Omit<React.ComponentProps<typeof Questionnaire>, "title" | "children"> & {
+export function FormCard({ title, about, error, children, start, end, className, ...props }: Omit<React.ComponentProps<typeof Questionnaire>, "title" | "children"> & {
 	title: React.ReactNode;
 	about?: React.ReactNode;
 	/** What went wrong, from the daemon or the provider: shown above what the card holds. */
@@ -24,20 +24,24 @@ export function FormCard({ title, about, error, children, start, end, ...props }
 	end?: React.ReactNode;
 }) {
 	const id = useId();
+	const docked = useContext(DockedCardScroll);
+	const body = (
+		<QuestionnaireItem name="value" aria-labelledby={id} className="wrap-anywhere">
+			<QuestionnaireTitle id={id} className="max-w-full select-text">{title}</QuestionnaireTitle>
+			{about ? <QuestionnaireDescription className="select-text">{about}</QuestionnaireDescription> : null}
+			{error ? (
+				<Alert variant="destructive">
+					<TriangleAlertIcon />
+					<AlertDescription className="select-text">{error}</AlertDescription>
+				</Alert>
+			) : null}
+			{children}
+		</QuestionnaireItem>
+	);
+	const footer = start || end ? <CardActions start={start}>{end}</CardActions> : null;
 	return (
-		<Questionnaire defaultItem="value" {...props}>
-			<QuestionnaireItem name="value" aria-labelledby={id} className="wrap-anywhere">
-				<QuestionnaireTitle id={id} className="max-w-full select-text">{title}</QuestionnaireTitle>
-				{about ? <QuestionnaireDescription className="select-text">{about}</QuestionnaireDescription> : null}
-				{error ? (
-					<Alert variant="destructive">
-						<TriangleAlertIcon />
-						<AlertDescription className="select-text">{error}</AlertDescription>
-					</Alert>
-				) : null}
-				{children}
-			</QuestionnaireItem>
-			{start || end ? <CardActions start={start}>{end}</CardActions> : null}
+		<Questionnaire defaultItem="value" className={cn(docked && "min-h-0 flex-1 gap-0", className)} {...props}>
+			<DockedCardBody scrollClass={docked} body={body} footer={footer} />
 		</Questionnaire>
 	);
 }

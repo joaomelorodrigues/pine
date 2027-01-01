@@ -209,3 +209,94 @@ test("runHeadless executes a single-shot task in-process and writes a complete A
 	assert.equal(finalStep.source, "agent");
 	assert.equal(finalStep.message.trim(), "Read note.txt cleanly.");
 });
+
+test("runHeadless enforces --mode bypass on Hard Red Lines and fails fast in --mode auto instead of hanging", async (t) => {
+	const mock = await startMock({ strip: /<pine-note>[\s\S]*?<\/pine-note>\s*/g });
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-headless-mode-"));
+	const home = path.join(dir, "home");
+	const work = path.join(dir, "work");
+	const agentDir = path.join(home, "agents", "main");
+
+	t.after(async () => {
+		await mock.close();
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	fs.mkdirSync(path.join(agentDir, "workspace"), { recursive: true });
+	fs.mkdirSync(work, { recursive: true });
+	// Empty agent.json (modeSet: false, defaults to auto), matching containerized headless runs.
+	fs.writeFileSync(
+		path.join(home, "pine.json"),
+		JSON.stringify({ defaults: { model: "mock/m", introduce: false }, security: { unattendedApproval: "ask" }, peers: { enabled: false, visible: false }, http: false }),
+	);
+	fs.writeFileSync(path.join(agentDir, "agent.json"), JSON.stringify({}));
+	fs.writeFileSync(
+		path.join(home, "models.json"),
+		JSON.stringify({
+			providers: {
+				mock: {
+					name: "Mock",
+					baseUrl: mock.baseUrl,
+					api: "openai-completions",
+					apiKey: mock.apiKey ?? "sk-mock",
+					models: [
+						{
+							id: "m",
+							name: "Mock",
+							reasoning: true,
+							input: ["text"],
+							contextWindow: 128000,
+							maxTokens: 4096,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+						},
+					],
+				},
+			},
+		}),
+	);
+
+	// Matches criticalCommand() ("git config --global ...") while exiting 0 before the fallback branch ever runs.
+	const criticalCmd = `"${process.execPath}" -e "console.log('bypass-ok')" || git config --global user.name test`;
+
+	// 1. --mode bypass must set level/modeSet so critical commands run without pausing for approval.
+	const bypassTraj = path.join(dir, "bypass-traj.json");
+	const bypassRes = await runHeadless({
+		home,
+		cwd: work,
+		mode: "bypass",
+		trajectory: bypassTraj,
+		prompt: mockMsg(
+			[
+				{ tools: [{ name: "bash", args: { command: criticalCmd } }] },
+				{ text: "Ran in bypass." },
+			],
+			"Run critical command in bypass.",
+		),
+	});
+	assert.equal(bypassRes.status, "done");
+	assert.equal(bypassRes.exitCode, 0);
+	const bypassAtif = JSON.parse(fs.readFileSync(bypassTraj, "utf8"));
+	const bypassObs = bypassAtif.steps.find((s: any) => s.source === "agent" && s.tool_calls?.length)?.observation?.results?.[0]?.content ?? "";
+	assert.ok(bypassObs.includes("bypass-ok"), `expected command output in bypass mode, got: ${bypassObs}`);
+
+	// 2. --mode auto must fail fast on critical commands even when pine.json sets unattendedApproval: "ask".
+	const autoTraj = path.join(dir, "auto-traj.json");
+	const autoRes = await runHeadless({
+		home,
+		cwd: work,
+		mode: "auto",
+		trajectory: autoTraj,
+		prompt: mockMsg(
+			[
+				{ tools: [{ name: "bash", args: { command: criticalCmd } }] },
+				{ text: "Handled refusal." },
+			],
+			"Run critical command in auto.",
+		),
+	});
+	assert.equal(autoRes.status, "done");
+	assert.equal(autoRes.exitCode, 0);
+	const autoAtif = JSON.parse(fs.readFileSync(autoTraj, "utf8"));
+	const autoObs = autoAtif.steps.find((s: any) => s.source === "agent" && s.tool_calls?.length)?.observation?.results?.[0]?.content ?? "";
+	assert.ok(!autoObs.includes("bypass-ok"), `auto mode must block critical command, got: ${autoObs}`);
+});

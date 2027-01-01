@@ -15,6 +15,7 @@ import { promptTopic } from "./util.ts";
 //   folders of its workspace   only the ones the owner named (`folders`), by age
 //   pine's trash               what was tidied out of each workspace (`trash/<agent>/...`), after `trashDays`
 //   pine's log                 its oldest lines, once it holds more than `logMb`
+//   staged artifacts           least-recently-used blobs, once they hold more than `artifactsMb`
 //
 // Nothing else in a workspace is removed by a rule: what an agent keeps there it may rely on, and
 // only the agent knows. That is what the review is for (`listWorkspace`, `toTrash`; the tools

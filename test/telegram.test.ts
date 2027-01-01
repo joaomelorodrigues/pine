@@ -521,7 +521,7 @@ test("mqtt: an agent acts on a device through the source, on the listed topics o
 test("secrets: asked of the owner by pine, or named from .env; a yes without the value is not a yes", async (t) => {
 	const tg = await fakeTelegram();
 	t.after(() => tg.close());
-	const h = await harness({ pine: { http: { port: 0 } }, files: { ".env": `MY_BOT_TOKEN=${TOKEN}\n` }, agents: { main: { agent: { approve: ["bash:*rm *"] } } } });
+	const h = await harness({ pine: { defaults: { mode: "safe" }, http: { port: 0 } }, files: { ".env": `MY_BOT_TOKEN=${TOKEN}\n` }, agents: { main: { agent: { approve: ["bash:*rm *"] } } } });
 	t.after(() => h.close());
 	const asked: any[] = [];
 	h.pine.bus.subscribe("approval/requested", (e) => void asked.push(e.payload));

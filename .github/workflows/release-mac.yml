@@ -1,7 +1,8 @@
 name: Release macOS app
 
-# Reusable workflow called by release.yml so Apple Silicon (arm64) builds and uploads before
-# Intel (x64) claims a macOS runner slot.
+# Reusable workflow called by release.yml for each macOS architecture. Apple Silicon (arm64)
+# builds and uploads before Intel (x64); both cross-pack/pack on macos-15-intel to avoid GitHub's
+# hosted macOS arm64 runner starvation while still verifying every bundled binary's Mach-O arch.
 on:
   workflow_call:
     inputs:
@@ -37,6 +38,8 @@ jobs:
     steps:
       - id: signing
         env:
+          ARCH: ${{ inputs.arch }}
+          GH_TOKEN: ${{ github.token }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_API_KEY_TEXT: ${{ secrets.APPLE_API_KEY }}
@@ -46,6 +49,21 @@ jobs:
           if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "::error::\"$VERSION\" is not the version of a release (like 0.38.0)."
             exit 1
+          fi
+          if [ "$CLOBBER" != true ]; then
+            have="$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+            all_present=true
+            for name in "Pine-$VERSION-$ARCH.dmg" "Pine-$VERSION-$ARCH.zip" "Pine-$ARCH.json"; do
+              if ! printf '%s\n' "$have" | grep -Fxq "$name"; then
+                all_present=false
+                break
+              fi
+            done
+            if [ "$all_present" = true ]; then
+              echo "::notice::All $ARCH assets are already on v$VERSION (replace=true replaces them); skipping build."
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
           missing=""
           for name in CSC_LINK CSC_KEY_PASSWORD APPLE_API_KEY_TEXT APPLE_API_KEY_ID APPLE_API_ISSUER; do
@@ -102,6 +120,25 @@ jobs:
         name: What another Mac will say to it
         run: |
           app="desktop/release/${{ inputs.arch == 'arm64' && 'mac-arm64' || 'mac' }}/Pine.app"
+          want="${{ inputs.arch == 'arm64' && 'arm64' || 'x86_64' }}"
+          for bin in \
+            "$app/Contents/MacOS/Pine" \
+            "$app/Contents/Resources/node/bin/node" \
+            "$app/Contents/Resources/pine/node_modules/@node-datachannel/darwin-${{ inputs.arch }}/node_datachannel.node" \
+            "$app/Contents/Resources/app.asar.unpacked/node_modules/sherpa-onnx-darwin-${{ inputs.arch }}/sherpa-onnx.node" \
+            "$app/Contents/Resources/app.asar.unpacked/node_modules/sherpa-onnx-darwin-${{ inputs.arch }}/libonnxruntime.dylib" \
+            "$app/Contents/Resources/app.asar.unpacked/node_modules/sherpa-onnx-darwin-${{ inputs.arch }}/libsherpa-onnx-c-api.dylib"
+          do
+            if [ ! -f "$bin" ]; then
+              echo "::error::Missing expected binary for ${{ inputs.arch }}: $bin"
+              exit 1
+            fi
+            got="$(lipo -archs "$bin")"
+            if [ "$got" != "$want" ]; then
+              echo "::error::Wrong architecture for $bin: got \"$got\", expected \"$want\""
+              exit 1
+            fi
+          done
           spctl --assess --type execute --verbose=2 "$app"
           xcrun stapler validate "$app"
       - if: steps.signing.outputs.ready == 'true'

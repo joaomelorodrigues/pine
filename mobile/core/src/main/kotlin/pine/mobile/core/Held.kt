@@ -10,8 +10,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
-/** Whether a daemon still answers: `GET /health`, which needs no token, within `timeoutMs`. */
+/** Whether a daemon still answers: native `ping`/`pong` on `pine-control`, or `GET /health` on SSH. */
 fun answers(daemon: Daemon, timeoutMs: Long = 2_500): Boolean {
+	if (daemon is RemoteService && daemon.native != null) return daemon.probe(timeoutMs)
 	val conn = AtomicReference<Duplex?>()
 	val done = AtomicBoolean()
 	val asked = CompletableFuture.supplyAsync {
@@ -52,9 +53,13 @@ class HeldRemote(
 	private val batchMs: Long = 24,
 	/** What the list keeps beside a paired computer (its meeting service, its name), read at each connection; none for user@host. */
 	private val computer: () -> PairedComputer? = { null },
+	/** Optional owner-level handler when the live session dies (replaces internal `again` so reconnects stay cancellable). */
+	private val onDead: ((RemoteService) -> Unit)? = null,
 ) : AutoCloseable {
 	private val lock = Any()
 	private var following: Following? = null
+	@Volatile
+	private var lastEventId: Long? = null
 	@Volatile
 	private var stopped = false
 
@@ -64,26 +69,52 @@ class HeldRemote(
 		private set
 
 	/** The held session when it still answers, else a new one (a `RemoteError` or `HostKeyError` when it cannot be made). `stale`: a session the caller already proved unresponsive, skipped without probing again. */
-	fun ensure(stale: RemoteService? = null): RemoteService = synchronized(lock) {
-		service?.let { s -> if (s !== stale && s.isOpen && answers(s)) return s }
+	fun ensure(stale: RemoteService? = null, cancel: ConnectCancel? = null, fast: Boolean = false): RemoteService = synchronized(lock) {
+		service?.let { s -> if (s !== stale && s.isOpen && s.probe()) return s }
 		letGo(dead = true)
-		if (stopped) throw RemoteError("failed", "The connection to $host was closed.")
-		val s = remote.connect(host, computer())
-		if (stopped) {
+		if (stopped || cancel?.isCancelled == true) throw RemoteError("failed", "The connection to $host was closed.", passing = true)
+		val s = remote.connect(host, computer(), cancel, fast = fast)
+		if (stopped || cancel?.isCancelled == true) {
 			s.stop()
-			throw RemoteError("failed", "The connection to $host was closed.")
+			throw RemoteError("failed", "The connection to $host was closed.", passing = true)
 		}
 		service = s
-		following = followEvents(s, object : EventHandlers by on {
-			// An SSH connection that broke does not come back by waiting: it is made again.
-			override fun lost(times: Int): Boolean {
-				// A closed SSH transport or data channel cannot recover by reopening the event stream.
-				if (times != 5 && s.isOpen) return on.lost(times)
-				thread(isDaemon = true, name = "pine-reconnect") { again(s) }
-				return true
-			}
-		}, retryMs, batchMs)
+		following = if (s.native != null) {
+			s.native.follow(
+				on,
+				after = lastEventId,
+				onLastId = { lastEventId = it },
+				onDead = {
+					if (onDead != null) {
+						if (!stopped) onDead.invoke(s)
+					} else if (!stopped) {
+						thread(isDaemon = true, name = "pine-reconnect") { again(s) }
+					}
+				},
+			)
+		} else {
+			followEvents(s, object : EventHandlers by on {
+				// An SSH connection that broke does not come back by waiting: it is made again.
+				override fun lost(times: Int): Boolean {
+					// A closed SSH transport or data channel cannot recover by reopening the event stream.
+					if (times != 5 && s.isOpen) return on.lost(times)
+					if (onDead != null) {
+						if (!stopped) onDead.invoke(s)
+					} else if (!stopped) {
+						thread(isDaemon = true, name = "pine-reconnect") { again(s) }
+					}
+					return true
+				}
+			}, retryMs, batchMs)
+		}
 		s
+	}
+
+	/** Releases `dead` if it is still the held session, without reconnecting. */
+	fun drop(dead: RemoteService) {
+		synchronized(lock) {
+			if (service === dead) letGo(dead = true)
+		}
 	}
 
 	private fun again(lost: RemoteService) {

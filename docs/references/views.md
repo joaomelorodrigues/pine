@@ -8,22 +8,27 @@ tools, MCP servers, skills, sources, schedules, conversations, boards, and pendi
 
 | View | Description |
 |---|---|
-| `overview` | Default. Text-based board showing triggers, agents, tools, and boards side by side (stacked when tall), joined by live activity lines; swarm leads show `swarm · round X of Y`. |
-| `office` | Pixel-art tower house with a room and color-coded robot per agent (main under the roof), day/night sky, and animated hand-offs. |
-| `workshop` | North Pole workshop: main agent is Santa, other agents are elves. |
+| `overview` | Default. Built-in internal view: live grid of active and recent sessions with visual previews (browser, app control, Design frames, code diffs, terminal/test output, chat excerpts), status, elapsed time, and segmented completion bars. Rendered directly in the app (desktop, web, and mobile). |
+| `agents` | Built-in internal view: live agent operations and topology view with full task/tool/conversation context, active delegation & sub-agent trees, triggers (sources & schedules), live boards with task text, and MCP/skill wiring. Rendered directly in the app (desktop, web, and mobile). |
+| `office` | User-folder script (`~/.pine/views/office.ts`). Pixel-art tower house with a room and color-coded robot per agent (main under the roof), day/night sky, and animated hand-offs. |
+| `workshop` | User-folder script (`~/.pine/views/workshop.ts`). North Pole workshop: main agent is Santa, other agents are elves. |
 
-Pine updates these three on startup. To customize one, copy it to your own filename
-(`my-office.ts`). Editing a built-in file directly causes pine to restore its version and keep
-yours beside it as `<name>-mine.ts` (reported in startup notices). Deleting a built-in keeps it
-deleted.
+`overview` and `agents` live inside the Pine app itself (never stored in `~/.pine/views/`) so they
+can render live session previews, real task/tool details, and one-click actions. On upgrade from an
+older Pine, an unmodified `~/.pine/views/overview.ts` is retired automatically; if you customized
+it, your copy is kept beside it as `overview-mine.ts` (reported in startup notices).
+
+Pine keeps `office.ts` and `workshop.ts` up to date on startup. To customize one, copy it to your
+own filename (`my-office.ts`). Editing a bundled script directly causes pine to restore its version
+and keep yours beside it as `<name>-mine.ts`. Deleting a bundled script keeps it deleted.
 
 | Setting / Rule | Details |
 |---|---|
-| Location | `~/.pine/views/<name>.ts` or `.js` (`.ts` wins over `.js`). |
+| Location | `~/.pine/views/<name>.ts` or `.js` (`.ts` wins over `.js`) for custom script views. |
 | Naming & size | `^[a-z0-9][a-z0-9._-]{0,63}$` (max 64 chars, max 1 MB). |
-| `ui.view` | Selected view name in `pine.json`, also switchable at the top of the View panel (`⇧⌘O`, `☰ > View`, or `View > Toggle View`) or via `set_setting`. Default `overview` (else first valid view); `"off"` hides the panel and menu item. |
-| Platforms | Desktop app only (not mobile or web). |
-| Reloading edits | Close and reopen the View panel to reload a changed file. |
+| `ui.view` | Selected view name in `pine.json`, also switchable at the top of the View panel (`⇧⌘O`, `☰ > View`, or `View > Toggle View`) or via `set_setting`. Default `overview`; `"off"` hides the panel and menu item. |
+| Platforms | Built-in views (`overview`, `agents`) work on desktop, web, and mobile. Custom script views (`office`, `workshop`, and your own `.ts`/`.js` files) run on desktop only in a sandboxed iframe with structure-only state. |
+| Reloading edits | Close and reopen the View panel to reload a changed script file. |
 
 ## Writing a view
 

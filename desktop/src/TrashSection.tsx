@@ -136,6 +136,7 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 		() => ({
 			edits,
 			read: api.homeFile,
+			readBytes: api.homeFileBytes,
 			write: async () => {
 				throw new Error("Trash files are read-only.");
 			},
@@ -229,7 +230,7 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 					<Skeleton className="h-12 w-full rounded-lg" />
 				</div>
 			) : items.length === 0 ? (
-				<Empty data-slot="storage-trash-empty" className="rounded-lg border py-8">
+				<Empty data-slot="storage-trash-empty" className="py-8">
 					<EmptyHeader>
 						<EmptyMedia variant="icon"><Trash2Icon /></EmptyMedia>
 						<EmptyTitle>Trash is empty</EmptyTitle>

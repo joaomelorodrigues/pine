@@ -3,11 +3,12 @@ import { expect, waitFor } from "storybook/test";
 import { LightboxGalleryProvider } from "@/components/image-lightbox";
 import { MessageScrollArea, MessageScrollContent, MessageScrollViewport } from "@/components/message-scroll-area";
 import { MessageScrollerButton, MessageScrollerItem, MessageScrollerProvider } from "@/components/ui/message-scroller";
-import type { Approval } from "./api.ts";
+import type { Approval, TranscriptEntry } from "./api.ts";
 import { Composer } from "./Composer.tsx";
 import { ConversationSkeleton as ConversationSkeletonView, OwnerActions, OwnerTurn, resolveQuestionAnswers, Row, StatusLine, TaskFooter, Welcome } from "./Conversation.tsx";
 import { type Item, store, Tab } from "./model.ts";
 import { resolveSilentEventGroups } from "./silent-event-groups.ts";
+import { transcriptItems } from "./work-runs.ts";
 
 // A conversation as the app draws it: each item is a Row, the way the transcript lists them.
 // The items are made by hand, as the model would make them from what the daemon says.
@@ -16,12 +17,13 @@ type Made = Item extends infer I ? (I extends Item ? Omit<I, "id" | "v"> : never
 function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at work in the conversation. */ running?: number[]; /** The conversation's turns, the latest last. */ turns?: number[]; /** The turn whose questions' card the owner folded away. */ folded?: number }) {
 	const tab = new Tab("chat", "main", "main");
 	for (const id of running ?? []) tab.running.add(id);
-	for (const id of turns ?? []) tab.roots.add(id);
+	for (const id of turns ?? []) (tab.roots.add(id), tab.ownerTurns.add(id));
 	tab.folded = folded;
 	for (const item of items) tab.add(item as never);
 	const openQTask = store.openQuestions(tab)?.task;
 	const { answers: qAnswers, absorbedInto } = resolveQuestionAnswers(tab.items, tab, openQTask);
 	const silentEvents = resolveSilentEventGroups(tab.items, tab.running);
+	const lastAnswerId = tab.items.findLast((it) => it.t === "answer" && !it.live)?.id;
 	return (
 		<div className="flex h-160 w-full max-w-160 flex-col">
 			<MessageScrollerProvider defaultScrollPosition="start">
@@ -35,7 +37,7 @@ function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at 
 								const silentGroup = item.t === "event" ? silentEvents.groups.get(item.id) : undefined;
 								return (
 									<MessageScrollerItem key={item.id} messageId={String(item.id)}>
-										<Row item={item} v={item.v} tab={tab} openQuestions={item.t === "questions" && item.task === openQTask} answer={match?.answer} answerV={match?.answer.v} absorbed={match?.absorbed} silentGroup={silentGroup} silentGroupSig={silentGroup?.sig} />
+										<Row item={item} v={item.v} tab={tab} lastAnswer={item.t === "answer" && !item.live && item.id === lastAnswerId} openQuestions={item.t === "questions" && item.task === openQTask} answer={match?.answer} answerV={match?.answer.v} absorbed={match?.absorbed} silentGroup={silentGroup} silentGroupSig={silentGroup?.sig} />
 									</MessageScrollerItem>
 								);
 							})}
@@ -67,7 +69,7 @@ const conversation: Made[] = [
 		],
 	},
 	{ t: "steps", task: 1, items: [{ text: "Read the notes", status: "done" }, { text: "Sum them up", status: "in_progress" }, { text: "Say what is missing", status: "pending" }] },
-	{ t: "answer", task: 1, agent: "main", live: false, at: now, text: "The notes say **first line**.\n\n```ts\nconst a = 1;\n```\n\n[the docs](https://example.com/docs)" },
+	{ t: "answer", task: 1, agent: "main", live: false, at: now, stats: { input: 2400, cached: 18_600, output: 1420, turns: 2, tools: ["read", "bash"], ms: 4200, timing: { readTokens: 2400, readMs: 920, writeTokens: 1420, writeMs: 6200 } }, text: "The notes say **first line**.\n\n```ts\nconst a = 1;\n```\n\n[the docs](https://example.com/docs)" },
 ];
 
 const approval: Approval = { id: "a1", agent: "main", task: 1, tool: "bash", summary: "echo hello", why: "You listed bash under approve: it asks in every mode.", expires: 0, remember: "bash" };
@@ -86,6 +88,29 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Conversation: Story = { args: { items: conversation } };
+
+/** Progress stays readable between folded groups of calls, including after the turn finishes. */
+export const ProgressUpdates: Story = {
+	args: {
+		items: [
+			{ t: "user", text: "Fix the export so it respects the date filter.", task: 1, at: now },
+			{
+				t: "work", done: true, startedAt: now, ms: 27400,
+				parts: [
+					{ p: "tool", key: "1", tool: "read", subject: "export.ts", status: "ok", depth: 0 },
+					{ p: "tool", key: "2", tool: "read", subject: "filters.ts", status: "ok", depth: 0 },
+					{ p: "words", text: "The table filters rows by date, but the CSV uses every row. I’ll make both use the same filter." },
+					{ p: "tool", key: "3", tool: "edit", subject: "export.ts", status: "ok", depth: 0 },
+					{ p: "tool", key: "4", tool: "bash", subject: "npm test -- export", status: "ok", depth: 0 },
+					{ p: "words", text: "The CSV now matches the **12 rows** in the table. I’ll check what happens when the date range is empty." },
+					{ p: "tool", key: "5", tool: "edit", subject: "export.test.ts", status: "ok", depth: 0 },
+					{ p: "tool", key: "6", tool: "bash", subject: "npm test", status: "ok", depth: 0 },
+				],
+			},
+			{ t: "answer", task: 1, agent: "main", live: false, at: now, text: "Fixed the export. Both tests passed, including the empty date range." },
+		],
+	},
+};
 
 /** Long commands share a row with their duration. Open the failed call to read its output. */
 export const ToolCalls: Story = {
@@ -416,8 +441,8 @@ function StatusLineAtWidths() {
 	workingTab.running.add(1);
 	workingTab.startedAt = Date.now() - (21 * 60 + 53) * 1000;
 	workingTab.toolCalls = 36;
-	workingTab.children.set(2, { agent: "dev", kind: "subagent", label: "reel 1", running: true, calls: new Set() });
-	workingTab.children.set(3, { agent: "dev", kind: "subagent", label: "reel 2", running: true, calls: new Set() });
+	workingTab.children.set(2, { agent: "dev", kind: "subagent", label: "reel 1", running: true, speed: { read: 2400, write: 105 }, calls: new Set() });
+	workingTab.children.set(3, { agent: "dev", kind: "subagent", label: "reel 2", running: true, speed: { read: 2100, write: 98 }, calls: new Set() });
 	workingTab.speed = { read: 4200 };
 
 	const queuedTab = new Tab("chat", "dev", "story-status-queued");
@@ -595,5 +620,54 @@ export const SilentEventRuns: Story = {
 				parts: [{ p: "tool", key: "c3", tool: "bash", subject: "gh pr checks 653 --json name,state", status: "run", depth: 0 }],
 			},
 		],
+	},
+};
+
+const subagentEntries: TranscriptEntry[] = [
+	{ kind: "user", text: "Check chat-titles tests, run tsc and unit tests, and report results." },
+	{ kind: "thinking", text: "Let me inspect git status, read TESTS.md, and locate all TitleSuggestion references." },
+	{ kind: "tool", tool: "bash", subject: "git status && git fetch origin next", ok: true, ms: 811, result: "On branch refactor/auto-titles\nnothing to commit, working tree clean" },
+	{ kind: "tool", tool: "grep", subject: "TitleSuggestion", ok: true, ms: 1100, result: "desktop/src/TitleSuggestionToast.tsx:14" },
+	{ kind: "tool", tool: "read", subject: "TESTS.md", ok: true, ms: 4, result: "# Tests\nDefault to zero new tests." },
+	{ kind: "thinking", text: "Now run the typecheck and unit suite." },
+	{ kind: "tool", tool: "bash", subject: "cd desktop && npm run check && npm run test:unit", ok: true, ms: 3420, result: "ok 184/184" },
+	{ kind: "text", text: "All checks are green (184/184 unit tests passed)." },
+];
+
+/** Sub-agent / ephemeral task transcripts group thoughts and tool calls into the same Work rail as normal chats, collapsed when finished. */
+export const TaskTranscript: Story = {
+	args: {
+		items: [
+			{ t: "note", tone: "muted", text: "sub-agent of dev · task #912 · done" },
+			...transcriptItems(subagentEntries, { taskId: 912, agent: "dev", live: false, startedAt: now - 12_000, finishedAt: now, ms: 12_000 }),
+			{ t: "divider", text: "done · 12.0 s" },
+		],
+	},
+	play: async ({ canvasElement }) => {
+		const work = await waitFor(() => canvasElement.querySelector<HTMLElement>('[data-item="work"]')!);
+		await expect(work.getAttribute("data-tools")).toBe("4");
+		await expect(work.getAttribute("data-open")).toBeNull();
+		const trigger = work.querySelector<HTMLButtonElement>('[data-slot="trace-collapsible-trigger"]')!;
+		trigger.click();
+		await waitFor(() => expect(work.getAttribute("data-open")).toBe("true"));
+		await expect(work.querySelectorAll('[data-part="tool"]')).toHaveLength(4);
+		await expect(work.querySelectorAll('[data-part="thought"]')).toHaveLength(2);
+	},
+};
+
+/** Running sub-agent task transcript shows the live grouped Work rail before finishing. */
+export const TaskTranscriptRunning: Story = {
+	args: {
+		running: [913],
+		items: [
+			{ t: "note", tone: "muted", text: "sub-agent of dev · task #913 · running" },
+			...transcriptItems(subagentEntries.slice(0, -1), { taskId: 913, agent: "dev", live: true, startedAt: now - 8_000 }),
+		],
+	},
+	play: async ({ canvasElement }) => {
+		const work = await waitFor(() => canvasElement.querySelector<HTMLElement>('[data-item="work"]')!);
+		await expect(work.getAttribute("data-tools")).toBe("4");
+		await expect(work.textContent).toContain("4 tool calls so far");
+		await expect(work.querySelectorAll('[data-part="tool"]')).toHaveLength(4);
 	},
 };

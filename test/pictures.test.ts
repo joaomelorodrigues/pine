@@ -73,7 +73,7 @@ test("pictures: daemon serves only verified media inside the workspace, enforces
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 	fs.writeFileSync(path.join(dir, "outside.png"), png());
 
-	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: { files: { "notes.txt": "private notes" } } } });
+	const h = await harness({ pine: { defaults: { mode: "safe" }, http: { port: 0 } }, agents: { main: { files: { "notes.txt": "private notes" } } } });
 	t.after(() => h.close());
 	const ws = h.workspace("main");
 	const sound = wav(0.5);
@@ -232,7 +232,7 @@ test("pictures: GET /media/path returns the resolved file on disk for images, vi
 	t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
 	fs.writeFileSync(path.join(outside, "secret.png"), png());
 
-	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: { files: { "notes.txt": "private" } } } });
+	const h = await harness({ pine: { main: "main", defaults: { mode: "safe" }, http: { port: 0 } }, agents: { main: { files: { "notes.txt": "private" } } } });
 	t.after(() => h.close());
 	const ws = h.workspace("main");
 	const mp4 = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00]);
@@ -316,7 +316,7 @@ test("pictures: relative paths in a folder conversation fall back to the agent w
 	fs.writeFileSync(path.join(folder, "both.png"), folderSharedPng);
 	fs.symlinkSync(path.join(outside, "secret.png"), path.join(folder, "escape-folder.png"));
 
-	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
+	const h = await harness({ pine: { main: "main", defaults: { mode: "safe" }, http: { port: 0 } }, agents: { main: {} } });
 	t.after(() => h.close());
 	const ws = h.workspace("main");
 	fs.mkdirSync(path.join(ws, "mockups"), { recursive: true });

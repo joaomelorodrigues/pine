@@ -8,7 +8,8 @@ export type NavEntry =
 	| { kind: "events" }
 	| { kind: "settings"; section?: string; agent?: string }
 	| { kind: "manual" }
-	| { kind: "files" };
+	| { kind: "files" }
+	| { kind: "view" };
 
 export interface NavHistoryItem {
 	index: number;

@@ -9,6 +9,7 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 | Category | Path / scope | Removal rule | Setting |
 |---|---|---|---|
 | Idle conversations | `agents/<id>/sessions/` | Days without a message. Never removes `main`, pinned, zoned, open-tab, subscribed, scheduled, route-named, or goal/swarm conversations | `cleanup.conversationDays` |
+| Pending one-time reminders created by `add_schedule` | `data/pine.db` | Removed when they fire, are cancelled, or lose their owning conversation or agent. Events and conversation history have their own retention rules. | Automatic |
 | Archived conversations | `agents/<id>/sessions/`, `data/peers/chats/` | Days after placing a conversation in the Archive zone before permanent removal (`0`: keep forever) | `cleanup.archiveDays` |
 | Ephemeral sessions | `data/pine.db`, `agents/<id>/sessions/_tasks/` -> `trash/<agent>/sessions/` | Days after finishing before moving standalone `_t...` runs (from `fresh: true` subscriptions, `session: "new"` schedules/routes, etc.) to Pine's trash, where they wait for `trashDays` before permanent deletion | `cleanup.ephemeralDays` |
 | Sub-agent & delegate logs | `agents/<id>/sessions/_tasks/` | Days after completion (or with parent conversation); final answer stays in thread | `cleanup.runDays` |
@@ -22,6 +23,7 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 | Event log, tool media, reset copies, one-off tasks, answered questions | `data/pine.db`, `data/media/tool/` | Older than event retention window | `cleanup.eventDays` |
 | Image thumbnails | `data/media/thumbs/` | Cached responsive `?w=` image variants capped at 128 MB and 14 days (oldest evicted first on periodic tidy) | Fixed |
 | Daemon log | `data/pine.log` | Drops older half when size exceeds cap | `cleanup.logMb` |
+| Staged artifacts | `data/artifacts`, `data/shares/remote-artifacts` | Evicts least-recently-used blobs when total size exceeds cap | `cleanup.artifactsMb` |
 | Abandoned worktrees | `.pine/worktrees/` | Removed once merged and clean; unmerged folded after threshold | `cleanup.worktreeDays` |
 | Undo snapshots | `data/snapshots/` | Removed when no conversation message references them | Fixed |
 | Peer chat transcripts | `data/peers/chats/` | Days without a message (pruned on periodic tidy; identity and peer config stay) | `cleanup.conversationDays` |
@@ -34,7 +36,7 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 
 ## Settings
 
-Numeric values are whole days or megabytes. `0` means **never** (except `trashDays: 0` = delete immediately, `idleDays: 0` = no wait). `cleanup.eventDays` and `cleanup.logMb` must be `>= 1` (`0` is invalid). `cleanup.folders` accepts `1`–`3650` days.
+Numeric values are whole days or megabytes. `0` means **never** (except `trashDays: 0` = delete immediately, `idleDays: 0` = no wait). `cleanup.eventDays`, `cleanup.logMb`, and `cleanup.artifactsMb` must be `>= 1` (`0` is invalid). `cleanup.folders` accepts `1`–`3650` days.
 
 | Key | Default | Scope | Meaning |
 |---|---|---|---|
@@ -55,6 +57,7 @@ Numeric values are whole days or megabytes. `0` means **never** (except `trashDa
 | `cleanup.worktreeDays` | `7` | Global only | Days before folding abandoned unmerged worktrees (`0`: keep until manual fold/discard). |
 | `cleanup.eventDays` | `30` | Global only | Days of event history, tool media, and one-off task records to retain (`>= 1`; legacy alias: `limits.eventRetentionDays`). |
 | `cleanup.logMb` | `10` | Global only | Max MB for `data/pine.log` before halving (`>= 1`). |
+| `cleanup.artifactsMb` | `4096` | Global only | Max MB for staged conversation, board, and remote-share artifacts before LRU eviction (`>= 1`). |
 
 ### Where to configure
 

@@ -64,7 +64,8 @@ struct PairingTests {
 			#expect(devices.first?["key"] as? String == String(try rig.key.publicKey().split(separator: " ")[1]))
 			// Reached as a paired phone, without a second link.
 			let s = try await rig.remote.connect(paired: PairedComputer(id: link.id, service: TEST_SERVICE, name: "Test Mac"))
-			#expect(s.token == "secret-token")
+			#expect(s.paired)
+			#expect(s.token == "")
 			await s.stop()
 		}
 	}
@@ -218,5 +219,70 @@ struct PairingTests {
 			try await rig.host.command("allow")
 			#expect(try await rig.devices().isEmpty)
 		}
+	}
+
+	@Test("pairNative rejects pair_end ok:true received without a prior host-signed pair_code as impostor")
+	func rejectsPairEndWithoutSignedCode() async throws {
+		let hostKey = DeviceKey(SharedStore())
+		let hostBlob = try hostKey.publicKeyBlob()
+		let machineId = blobKeyId(hostBlob)
+		let clientKey = DeviceKey(SharedStore())
+
+		let hello = try controlFrame([
+			"t": "hello",
+			"v": 2,
+			"key": hostBlob.base64EncodedString(),
+			"nonce": "host-nonce-impostor",
+		])
+		let pairEnd = try controlFrame([
+			"t": "pair_end",
+			"ok": true,
+			"name": "Impostor Mac",
+		])
+		let pair = ScriptedChannels(initial: [hello]) { _, cont in
+			cont.yield(pairEnd)
+		}
+		let told = Told()
+		let result = await pairNative(
+			pair: pair,
+			machineId: machineId,
+			mode: .code,
+			secret: String(repeating: "A", count: 22),
+			deviceName: "Pine on iPhone 17 Pro",
+			expectedService: TEST_SERVICE,
+			key: clientKey
+		) { code, computer in
+			told.add(.pairing(code: code, computer: computer))
+		}
+		#expect(result == .impostor)
+		#expect(told.states.isEmpty)
+	}
+}
+
+private func controlFrame(_ msg: [String: Any]) throws -> [UInt8] {
+	let payload = try JSONSerialization.data(withJSONObject: msg, options: [.withoutEscapingSlashes])
+	let n = UInt32(payload.count)
+	return [UInt8((n >> 24) & 0xff), UInt8((n >> 16) & 0xff), UInt8((n >> 8) & 0xff), UInt8(n & 0xff)] + Array(payload)
+}
+
+private final class ScriptedChannels: NativeChannels, @unchecked Sendable {
+	let controlStream: AsyncStream<[UInt8]>
+	private let continuation: AsyncStream<[UInt8]>.Continuation
+	private let onSend: @Sendable ([UInt8], AsyncStream<[UInt8]>.Continuation) -> Void
+
+	init(initial: [[UInt8]], onSend: @escaping @Sendable ([UInt8], AsyncStream<[UInt8]>.Continuation) -> Void) {
+		var cont: AsyncStream<[UInt8]>.Continuation!
+		self.controlStream = AsyncStream { cont = $0 }
+		self.continuation = cont
+		self.onSend = onSend
+		for frame in initial { cont.yield(frame) }
+	}
+
+	func sendControl(_ bytes: [UInt8]) async throws {
+		onSend(bytes, continuation)
+	}
+
+	func close() {
+		continuation.finish()
 	}
 }

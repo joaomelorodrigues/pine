@@ -314,27 +314,54 @@ const positive = (n: unknown): number | undefined => (typeof n === "number" && N
  * Ask a server what it serves. Nothing follows a redirect: the address the owner agreed to is
  * the only one that gets a request, and the only one that sees the key.
  */
-export async function lookAt(baseUrl: string, key?: string, timeoutMs = 10_000): Promise<Look> {
+export async function lookAt(server: string | Pick<ServerInfo, "baseUrl" | "api">, key?: string, timeoutMs = 10_000): Promise<Look> {
+	const { baseUrl, api } = typeof server === "string" ? { baseUrl: server } : server;
+	const anthropic = api === "anthropic-messages";
+	const headers: Record<string, string> = {};
+	if (anthropic) {
+		headers["anthropic-version"] = "2023-06-01";
+		if (key) headers["x-api-key"] = key;
+	} else if (key) headers.authorization = `Bearer ${key}`;
 	modelOrigins.add(new URL(baseUrl).origin);
-	const get = async (url: string) => {
+	const get = async (url: string, signal = AbortSignal.timeout(timeoutMs), after?: string) => {
 		try {
-			const res = await fetch(url, { headers: key ? { authorization: `Bearer ${key}` } : {}, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+			const res = await fetch(after ? `${url}?after_id=${encodeURIComponent(after)}` : url, { headers, redirect: "error", signal });
 			if (!res.ok) await res.body?.cancel().catch(() => {});
 			return res;
 		} catch (e) {
 			throw new Error(`no model server answers at ${url} (${errText((e as any)?.cause ?? e)})`);
 		}
 	};
-	const res = await get(`${baseUrl}/models`);
-	if (res.status === 401 || res.status === 403) return { locked: true };
-	const body: any = res.ok ? await res.json().catch(() => undefined) : undefined;
-	const list: any[] | undefined = Array.isArray(body?.data) ? body.data : undefined;
-	if (!list) throw new Error(`${baseUrl}/models did not answer with a list of models${res.ok ? "" : ` (HTTP ${res.status})`}. A server that speaks OpenAI's API has one there; check the address and the path`);
+	const root = anthropic ? baseUrl.replace(/\/+$/, "") : baseUrl;
+	const url = anthropic && !root.endsWith("/v1") ? `${root}/v1/models` : `${root}/models`;
+	const signal = AbortSignal.timeout(timeoutMs);
+	const limit = 100;
+	let list: any[] = [];
+	const cursors = new Set<string>();
+	let after: string | undefined;
+	for (;;) {
+		const res = await get(url, signal, after);
+		if (res.status === 401 || res.status === 403) return { locked: true };
+		const body: any = res.ok ? await res.json().catch(() => undefined) : undefined;
+		if (!Array.isArray(body?.data)) throw new Error(`${url} did not answer with a list of models${res.ok ? "" : ` (HTTP ${res.status})`}. Check the address and the path`);
+		if (!anthropic) {
+			list = body.data;
+			break;
+		}
+		// Refresh removes models absent from the list. Never give it a partial Anthropic catalog.
+		const size = list.length + body.data.length;
+		if (size > limit || (size === limit && body.has_more)) throw new Error(`${url} lists more than ${limit} models`);
+		list.push(...body.data);
+		if (!body.has_more) break;
+		after = body.last_id;
+		if (!body.data.length || typeof after !== "string" || !after || cursors.has(after)) throw new Error(`${url} did not provide the next page of models`);
+		cursors.add(after);
+	}
 
 	// llama.cpp (single-model) and Ping report slot context, vision, and reasoning capabilities on /props.
-	const isPing = list.some((m) => m?.owned_by === "pmndre-ping");
+	const isPing = !anthropic && list.some((m) => m?.owned_by === "pmndre-ping");
 	let props: any;
-	if (baseUrl.endsWith("/v1") && (list.length === 1 || isPing)) {
+	if (!anthropic && baseUrl.endsWith("/v1") && (list.length === 1 || isPing)) {
 		const r = await get(`${baseUrl.slice(0, -3)}/props`).catch(() => undefined);
 		props = r?.ok ? await r.json().catch(() => undefined) : undefined;
 	}
@@ -346,7 +373,7 @@ export async function lookAt(baseUrl: string, key?: string, timeoutMs = 10_000):
 	const propsVideoKnown = typeof props?.modalities?.video === "boolean";
 	const propCtx = positive(props?.default_generation_settings?.n_ctx);
 	let skippedNonChat = 0;
-	for (const m of list.slice(0, 100)) {
+	for (const m of list.slice(0, limit)) {
 		// A name is shown to agents and written into the file, so it is a name and nothing else.
 		if (typeof m?.id !== "string" || !MODEL_ID.test(m.id)) continue;
 		// Multi-role schedulers (Pinecone's `meta.use`) list embedding and decision models alongside chat models.
@@ -354,9 +381,9 @@ export async function lookAt(baseUrl: string, key?: string, timeoutMs = 10_000):
 			skippedNonChat++;
 			continue;
 		}
-		const modelCtx = positive(m.max_model_len) ?? positive(m.context_length) ?? positive(m.context_window) ?? positive(m.meta?.context);
-		const maxTokens = positive(m.meta?.max_output);
-		const title = plainTitle(m.meta?.title ?? m.name);
+		const modelCtx = (anthropic ? positive(m.max_input_tokens) : undefined) ?? positive(m.max_model_len) ?? positive(m.context_length) ?? positive(m.context_window) ?? positive(m.meta?.context);
+		const maxTokens = (anthropic ? positive(m.max_tokens) : undefined) ?? positive(m.meta?.max_output);
+		const title = plainTitle((anthropic ? m.display_name : undefined) ?? m.meta?.title ?? m.name);
 		const state = plainState(m.meta?.state ?? m.status?.value ?? m.status);
 
 		const inputList = Array.isArray(m.meta?.input) ? m.meta.input : Array.isArray(m.architecture?.input_modalities) ? m.architecture.input_modalities : Array.isArray(m.input_modalities) ? m.input_modalities : undefined;
@@ -690,7 +717,7 @@ export function checkContext(context: number | undefined): void {
 }
 
 /** A model's entry in models.json, as pine writes it for a model server of the owner's own. */
-function modelEntry(m: ServerModel, context: number, reasoningOverride?: boolean, imagesOverride?: boolean) {
+function modelEntry(m: ServerModel, context: number, reasoningOverride?: boolean, imagesOverride?: boolean, api?: string) {
 	const reasoning = reasoningOverride ?? m.reasoning;
 	const images = imagesOverride ?? m.images;
 	const maxTokens = m.maxTokens !== undefined && m.maxTokens < context ? m.maxTokens : Math.min(8192, Math.floor(context / 2));
@@ -701,6 +728,13 @@ function modelEntry(m: ServerModel, context: number, reasoningOverride?: boolean
 		input: images ? ["text", "image"] : ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	};
+	if (api === "anthropic-messages") {
+		return {
+			...base,
+			...(reasoning ? { reasoning: true } : {}),
+			...(m.video ? { compat: { supportsVideo: true } } : {}),
+		};
+	}
 	// What a plain server may reject is not sent.
 	// Video support is kept in `compat.supportsVideo` because upstream pi currently validates `input` as `("text" | "image")[]`.
 	const baseCompat = { supportsStore: false, supportsDeveloperRole: false, maxTokensField: "max_tokens", ...(m.video ? { supportsVideo: true } : {}) };
@@ -873,7 +907,8 @@ export function addServerModel(home: string, name: string, model: ServerModel, c
 	const size = context ?? model.contextWindow;
 	if (!size) throw new Error(`the server does not say how much context ${model.id} gets. Give it: the number of tokens one request may use (what the server was started with)`);
 	editModels(home, (providers) => {
-		providers[name].models = [...(Array.isArray(providers[name].models) ? providers[name].models : []), modelEntry(model, size)];
+		const api = typeof providers[name].api === "string" ? providers[name].api : undefined;
+		providers[name].models = [...(Array.isArray(providers[name].models) ? providers[name].models : []), modelEntry(model, size, undefined, undefined, api)];
 	});
 	return `${name}/${model.id}`;
 }
@@ -1028,8 +1063,8 @@ export function setDefaultLimits(cfg: PineConfig, refs: string[], limit: number)
 }
 
 /** Merge a refreshed model entry with its previous saved entry when the server omits capabilities. */
-function refreshedModelEntry(m: ServerModel, context: number, prev: any) {
-	const fresh: Record<string, any> = modelEntry(m, context);
+function refreshedModelEntry(m: ServerModel, context: number, prev: any, api?: string) {
+	const fresh: Record<string, any> = modelEntry(m, context, undefined, undefined, api);
 	if (!prev || typeof prev !== "object") return fresh;
 	const seen = reportedByServer.get(m);
 	if (typeof prev.name === "string" && prev.name) fresh.name = prev.name;
@@ -1072,10 +1107,11 @@ export function refreshModelServer(cfg: PineConfig, name: string, models: Server
 	const fallbackCtx = prevList.map((m) => positive(m?.contextWindow)).find((n) => n !== undefined);
 	const unsized = models.filter((m) => !m.contextWindow && !positive(prevById.get(m.id)?.contextWindow) && !fallbackCtx).map((m) => m.id);
 	if (unsized.length) throw new Error(`the server does not say how much context ${unsized.length === 1 ? `the model ${unsized[0]} gets` : "the models get"}`);
+	const api = typeof entry.api === "string" ? entry.api : undefined;
 	const nextEntries = models.map((m) => {
 		const prev = prevById.get(m.id);
 		const context = m.contextWindow ?? positive(prev?.contextWindow) ?? fallbackCtx!;
-		return refreshedModelEntry(m, context, prev);
+		return refreshedModelEntry(m, context, prev, api);
 	});
 	const nextIds = new Set(models.map((m) => m.id));
 	const added = models.filter((m) => !prevById.has(m.id)).map((m) => m.id);
@@ -1109,6 +1145,7 @@ export function removeModelServer(cfg: PineConfig, name: string): boolean {
 export interface ServerInfo {
 	name: string;
 	baseUrl: string;
+	api?: string;
 	/** Where its key comes from, in words. */
 	key: string;
 	/** `limit`: how many runs that model takes at a time, where the owner gave it a number of its own (`limits.models`). */
@@ -1127,6 +1164,7 @@ function describeServers(providers: Record<string, any>): ServerInfo[] {
 		return {
 			name,
 			baseUrl: p.baseUrl,
+			...(typeof p.api === "string" ? { api: p.api } : {}),
 			key: raw.startsWith("!") ? "from a command" : names.length ? `${names.join(", ")} in .env` : !raw || raw === "none" ? "none" : "written in models.json",
 			models: (Array.isArray(p.models) ? p.models : []).filter((m: any) => typeof m?.id === "string").map((m: any) => ({ id: m.id, contextWindow: positive(m.contextWindow), images: Array.isArray(m.input) && m.input.includes("image"), video: supportsNativeVideo(m), reasoning: m.reasoning === true })),
 		};
@@ -1148,7 +1186,7 @@ export async function servedBy(home: string, timeoutMs = 3000): Promise<Served[]
 	return Promise.all(
 		describeServers(providers).map(async (s): Promise<Served> => {
 			try {
-				const look = await lookAt(s.baseUrl, resolveServerKey(s.name, providers[s.name].apiKey, known), timeoutMs);
+				const look = await lookAt(s, resolveServerKey(s.name, providers[s.name].apiKey, known), timeoutMs);
 				if (look.locked) return { name: s.name, error: "it did not accept the key pine has for it" };
 				const have = new Set(s.models.map((m) => m.id));
 				const served = new Set(look.models.map((m) => m.id));

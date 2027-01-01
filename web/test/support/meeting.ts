@@ -9,9 +9,9 @@ import { bundle } from "../../scripts/bundle.ts";
 
 /** The part of the Worker's meeting module a Node server uses (relay/src/meet.ts). */
 type MeetModule = {
-	route(url: URL): { kind: "host" | "join"; id: string } | null;
+	route(url: URL): { kind: "host" | "join"; id: string } | { kind: "relay"; id: string; r: string } | null;
 	inMemory(): {
-		connect(kind: "host" | "join", id: string, origin: string, socket: { send(text: string): void; close(code: number, reason: string): void }): { message(data: unknown): Promise<void>; closed(): void };
+		connect(kind: "host" | "join" | "relay", id: string, origin: string, socket: { send(data: string | ArrayBuffer | Uint8Array): void; close(code: number, reason: string): void }, relayToken?: string): { message(data: unknown): Promise<void>; closed(): void };
 	};
 };
 // Loaded by its address, so that the web client's type check does not compile the Worker's
@@ -51,11 +51,17 @@ export async function serveMeeting(entry: string, config: unknown): Promise<Meet
 		const to = route(new URL(req.url ?? "/", `http://${req.headers.host}`));
 		if (!to) return socket.destroy();
 		wss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
-			sockets.push(to);
+			if (to.kind === "host" || to.kind === "join") sockets.push({ kind: to.kind, id: to.id });
 			if (to.kind === "join" && refused.has(to.id)) return ws.close(refused.get(to.id), "Refused by the test.");
 			if (to.kind === "join" && held.has(to.id)) return ws.send(JSON.stringify({ t: "ready" }));
 			const id = to.kind === "join" ? (swaps.get(to.id) ?? to.id) : to.id;
-			const connection = meetings.connect(to.kind, id, `http://${req.headers.host}`, { send: (text) => ws.send(text), close: (code, reason) => ws.close(code, reason) });
+			const connection = meetings.connect(
+				to.kind,
+				id,
+				`http://${req.headers.host}`,
+				{ send: (data) => ws.send(data), close: (code, reason) => ws.close(code, reason) },
+				to.kind === "relay" ? to.r : undefined,
+			);
 			ws.on("message", (data, binary) => void connection.message(binary ? data : data.toString()));
 			ws.once("close", () => connection.closed());
 		});

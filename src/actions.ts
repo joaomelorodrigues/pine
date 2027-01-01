@@ -20,11 +20,11 @@ import { isGitRunPath, isInside, ownFileOf, realish, type Roots, tilde } from ".
 export type ActionClass = "look" | "local" | "reach" | "send" | "tell" | "own" | "critical" | "setup";
 
 /** Tools that only look. */
-export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "events", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "peers", "stop_program", "question", "todo", "design", "open_file", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read", "extensions", "storage", "workspace_files"];
+export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "events", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "peers", "stop_program", "question", "todo", "design", "canvas", "open_file", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read", "extensions", "storage", "workspace_files"];
 /** The tools that write on a board (src/boards.ts). */
 const BOARD_WRITES = ["board_post", "board_claim", "board_progress", "board_done", "board_answer"];
 /** Tools that change pine's setup or ask for access. Each asks the owner where it matters, so the gate does not ask again. */
-export const SETUP_TOOLS = ["request_access", "add_mcp_server", "remove_mcp_server", "add_source", "remove_source", "add_source_type", "remove_source_type", "add_extension", "update_extension", "remove_extension", "add_skill", "remove_skill", "add_schedule", "remove_schedule", "create_agent", "update_agent", "rename_agent", "remove_agent", "set_setting", "add_route", "remove_route", "add_decision_model", "remove_decision_model", "add_model_server", "remove_model_server", "add_model", "configure_model", "remove_model", "sign_in", "sign_out", "sign_in_mcp_server", "set_conversation", "remove_conversation", "clean_workspace", "cleanup", "set_notifications"];
+export const SETUP_TOOLS = ["request_access", "add_mcp_server", "remove_mcp_server", "add_source", "remove_source", "add_source_type", "remove_source_type", "add_extension", "update_extension", "remove_extension", "add_skill", "remove_skill", "add_schedule", "remove_schedule", "create_agent", "update_agent", "rename_agent", "remove_agent", "export_agent", "import_agent", "set_setting", "add_route", "remove_route", "add_decision_model", "remove_decision_model", "add_model_server", "remove_model_server", "add_model", "configure_model", "remove_model", "sign_in", "sign_out", "sign_in_mcp_server", "set_conversation", "remove_conversation", "clean_workspace", "cleanup", "set_notifications", "catalog_sync"];
 
 /**
  * Files and folders in the owner's home that make other programs run, or that are the keys to
@@ -394,12 +394,17 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 	}
 	// Reading one's own background notification setting only looks; changing it is setup.
 	if (tool === "set_notifications") return { cls: input?.enabled !== undefined ? "setup" : "look" };
+	// Inspecting catalog sync status only looks; advancing origin-base or staging an upstream bundle writes.
+	if (tool === "catalog_sync") return { cls: input?.op === "advance_base" || input?.op === "stage_upstream" ? "setup" : "look" };
 	// Asking another agent and its conversations to classify files starts delegated runs and updates verdicts.
 	if (tool === "workspace_files" && input?.ask === true) return { cls: "setup" };
 	// Rendering/exporting, moving between scopes, or handing off a design workspace writes files on disk.
 	if (tool === "design" && input?.action === "export") return { cls: "local", note: "renders and writes an exported PDF or PNG inside the design workspace" };
 	if (tool === "design" && input?.action === "move") return { cls: "local", note: "moves a design workspace between session and agent scope" };
 	if (tool === "design" && input?.action === "handoff") return { cls: "local", note: "copies a design workspace to another session or agent" };
+	// Canvas run executes JS inside an open frame; delete permanently removes a canvas from the conversation.
+	if (tool === "canvas" && input?.action === "run") return { cls: "local", note: "runs a script inside the open Canvas frame" };
+	if (tool === "canvas" && input?.action === "delete") return { cls: "local", note: "deletes a Canvas playground from this conversation" };
 	// Subscribing changes what wakes the agent. The gate asks about it where the conversation has read outside content.
 	if (SETUP_TOOLS.includes(tool) || tool === "subscribe" || tool === "unsubscribe") return { cls: "setup" };
 	if (LOOK_TOOLS.includes(tool)) return { cls: "look" };

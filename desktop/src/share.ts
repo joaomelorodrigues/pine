@@ -190,7 +190,7 @@ export async function shareWorkspacePaths(
 		title: name,
 		download: {
 			url: `${agentBasePath(tab.agent)}/view/download`,
-			body: { session: tab.viewSession, paths },
+			body: { session: tab.viewSession, folder: tab.viewFolder, paths },
 			name,
 			mime: mimeFromFileName(name),
 		},
