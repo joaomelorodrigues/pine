@@ -19,6 +19,10 @@
     "computer": {
       "pine": "computer",
       "description": "Operate desktop apps with window controls, screenshots, mouse and keyboard gestures. Check the result before a dependent edit."
+    },
+    "simulator": {
+      "pine": "simulator",
+      "description": "Boot, view, and drive iOS simulators and Android emulators or USB/Wi-Fi devices."
     }
   },
   "sources": {},

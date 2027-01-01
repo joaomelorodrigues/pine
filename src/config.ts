@@ -22,7 +22,7 @@ export interface McpServerConfig {
 	timeout?: number;
 	/** Global servers only: which agents get it. Default ["*"]. */
 	agents?: string[];
-	/** Use a server that ships with pine ("web", "browser", "commands", "computer") instead of command/url. */
+	/** Use a server that ships with pine ("web", "browser", "commands", "computer", "simulator") instead of command/url. */
 	pine?: string;
 	options?: Record<string, unknown>;
 	/** Its results are outside content: a session that calls it counts as tainted. */
@@ -682,6 +682,8 @@ export interface PineConfig {
 	schedules: ScheduleConfig[];
 	http?: { host: string; port: number; token?: string; hooks: Record<string, HookConfig> };
 	agents: Record<string, AgentConfig>;
+	/** Bundled MCP servers listed in pine.json / agent.json that this version of pine does not carry (skipped at startup so older checkouts still boot). */
+	unknownBundledMcp?: Array<{ where: string; name: string; pine: string }>;
 }
 
 export class ConfigError extends Error {
@@ -764,23 +766,34 @@ const paths = (v: unknown, base: string): string[] => strings(v, []).map((p) => 
 
 const stringList = (v: unknown): v is string[] => Array.isArray(v) && v.every((item) => typeof item === "string");
 
-function loadMcp(raw: unknown, where: string, problems: string[]): Record<string, McpServerConfig> {
+function loadMcp(
+	raw: unknown,
+	where: string,
+	problems: string[],
+	unknownBundled?: Array<{ where: string; name: string; pine: string }>,
+): Record<string, McpServerConfig> {
 	if (raw == null) return {};
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
 		problems.push(`${where}: mcp must be an object of named servers`);
 		return {};
 	}
+	const out: Record<string, McpServerConfig> = {};
 	for (const [name, s] of Object.entries(raw)) {
 		if (!/^[A-Za-z0-9_-]+$/.test(name)) problems.push(`${where}: invalid MCP server name "${name}"`);
 		if (!s || typeof s !== "object" || Array.isArray(s)) {
 			problems.push(`${where}: mcp.${name} must be an object`);
 			continue;
 		}
-		if (s.pine && !Object.hasOwn(BUNDLED, s.pine)) problems.push(`${where}: mcp.${name}.pine "${s.pine}" is not a bundled server (have: ${Object.keys(BUNDLED).join(", ")})`);
+		if (s.pine && !Object.hasOwn(BUNDLED, s.pine)) {
+			// Skip bundled servers from newer versions or feature branches instead of refusing to start.
+			unknownBundled?.push({ where, name, pine: String(s.pine) });
+			continue;
+		}
 		if (!s.pine && !s.command && !s.url) problems.push(`${where}: mcp.${name} needs "command", "url" or "pine"`);
 		if (s.agents !== undefined && !stringList(s.agents)) problems.push(`${where}: mcp.${name}.agents must be a list of agent IDs`);
+		out[name] = s as McpServerConfig;
 	}
-	return raw as Record<string, McpServerConfig>;
+	return out;
 }
 
 function loadA2A(raw: unknown, where: string, problems: string[]): A2AConfig | undefined {
@@ -852,7 +865,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		model: raw.model,
 		thinking: raw.thinking ?? cfg.defaults.thinking,
 		tools: Array.isArray(raw.tools) ? raw.tools.map(String) : undefined,
-		mcp: loadMcp(raw.mcp, where, problems),
+		mcp: loadMcp(raw.mcp, where, problems, cfg.unknownBundledMcp),
 		globalMcp: raw.globalMcp ?? true,
 		sources: loadSources(raw.sources, dir, `${where}: sources`, problems, Object.keys(cfg.sourceTypes)),
 		subscribe: loadSubscriptions(raw.subscribe, `${where}: subscribe`, problems),
@@ -1258,7 +1271,8 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		search: { ...(fileEnv.BRAVE_API_KEY ? { brave: fileEnv.BRAVE_API_KEY } : {}), ...(fileEnv.KEENABLE_API_KEY ? { keenable: fileEnv.KEENABLE_API_KEY } : {}) },
 		...(fileEnv.GITHUB_TOKEN ? { githubToken: fileEnv.GITHUB_TOKEN } : {}),
 		decisions: loadDecisions(raw.decisions, raw.sources, env, problems),
-		mcp: loadMcp(raw.mcp, "pine.json", problems),
+		mcp: {},
+		unknownBundledMcp: [],
 		sources: loadSources(raw.sources, home, "pine.json: sources", problems, Object.keys(sourceTypes)),
 		sourceTypes,
 		subscribe: loadSubscriptions(raw.subscribe, "pine.json: subscribe", problems),
@@ -1271,6 +1285,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		// Many callers look up an agent by an ID from a request. Only loaded agents may match.
 		agents: Object.create(null),
 	};
+	cfg.mcp = loadMcp(raw.mcp, "pine.json", problems, cfg.unknownBundledMcp);
 	// The reviewer is gone: no model judges an action any more. What configured it says so.
 	for (const key of ["review", "reviewer", "reviewTimeout", "rules"]) {
 		if (raw.security?.[key] !== undefined) problems.push(`pine.json: security.${key} is gone: pine has no reviewer any more. In auto and safe mode you are asked about critical actions, and after outside content about what is sent out. Take the entry out${key === "reviewer" ? ' (the model that judges goals is "defaults.judge" now)' : ""}`);
@@ -1463,6 +1478,7 @@ const BUNDLED: Record<string, { file: string; taints: boolean }> = {
 	browser: { file: `mcp/browser${EXT}`, taints: false },
 	commands: { file: `mcp/commands${EXT}`, taints: false },
 	computer: { file: `mcp/computer${EXT}`, taints: false },
+	simulator: { file: `mcp/simulator${EXT}`, taints: false },
 };
 
 /**

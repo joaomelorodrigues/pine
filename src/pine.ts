@@ -175,6 +175,10 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		}
 	}
 	// What this start has to tell the owner, beside what is told at every start until it is settled (src/notices.ts).
+	if (cfg.unknownBundledMcp?.length) {
+		const list = cfg.unknownBundledMcp.map((u) => `${u.name} ("${u.pine}" in ${u.where})`).join(", ");
+		log.warn(`skipped unknown bundled MCP ${cfg.unknownBundledMcp.length === 1 ? "server" : "servers"} not in this version of pine: ${list}`);
+	}
 	const notices = new Notices(cfg, kv);
 	if (viewNews) notices.views(viewNews);
 	const tasks = new TaskStore(db);

@@ -43,7 +43,7 @@ export interface NoticeFacts {
 	chrome: Pick<ChromeState, "browsers" | "connected" | "store">;
 }
 
-const IDS = ["browser", "own-browser", "views", "worktrees"] as const;
+const IDS = ["browser", "own-browser", "views", "worktrees", "unknown-mcp"] as const;
 const LATER = "notice:later:";
 const VIEWS = "notice:news:views";
 const WORKTREES = "notice:news:worktrees";
@@ -107,6 +107,16 @@ export class Notices {
 				text: `${left === 1 ? "A conversation was deleted while its worktree still had unmerged changes, so the worktree is still in your repository." : `${left} conversations were deleted while their worktrees still had unmerged changes, so those worktrees are still in your repository.`} pine removes a worktree once its changes are merged. After the retention period in General > Cleanup, it commits any open changes to the branch and removes the folder. To handle it now or discard the work, open Settings > Storage.`,
 				action: { do: "storage", label: "Show storage" },
 				terminal: "pine storage",
+			});
+		}
+		const unknown = this.cfg.unknownBundledMcp ?? [];
+		if (unknown.length && later("unknown-mcp") !== releaseOf(f.version)) {
+			const list = unknown.map((u) => `${u.name} ("${u.pine}" in ${u.where})`);
+			out.push({
+				id: "unknown-mcp",
+				kind: "news",
+				title: unknown.length === 1 ? "Skipped an unknown bundled MCP server" : `Skipped ${unknown.length} unknown bundled MCP servers`,
+				text: `${names(list)} ${unknown.length === 1 ? "isn't" : "aren't"} included in this version of pine (for example, if you switched branches or downgraded). Pine skipped ${unknown.length === 1 ? "it" : "them"} so it could still start, and left your config untouched.`,
 			});
 		}
 		return out;

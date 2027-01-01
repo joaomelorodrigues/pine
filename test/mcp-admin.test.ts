@@ -568,7 +568,7 @@ test("startPine seeds missing bundled MCP servers once without overriding remova
 	const db = openDb(cfg.dataDir);
 	try {
 		const kv = new Kv(db);
-		assert.deepEqual(seedBundledMcp(cfg, kv), ["web"]);
+		assert.deepEqual(seedBundledMcp(cfg, kv), ["web", "simulator"]);
 		const disk = JSON.parse(fs.readFileSync(path.join(h2.home, "pine.json"), "utf8"));
 		assert.equal(disk.mcp.browser.enabled, false, "disabled server stays disabled");
 		assert.equal(disk.mcp.computer, undefined, "custom-named computer server prevents duplicate");
