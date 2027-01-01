@@ -90,7 +90,7 @@ export const COMMANDS: Command[] = [
 			const word = args.trim().toLowerCase();
 			if (!word) return store.command("code");
 			if (word === "off") return void (store.close("code"), store.touch());
-			if (!["agent", "changes", "base", "turn", "files", "shared", "artifacts", "running", "board", "terminal", "browser", "design", "canvas"].includes(word)) return store.flash("The panel shows: agent, files, shared, changes, base, turn, running, board, terminal, browser, design, canvas.");
+			if (!["agent", "changes", "base", "turn", "files", "shared", "artifacts", "running", "board", "terminal", "browser", "simulator", "design", "canvas"].includes(word)) return store.flash("The panel shows: agent, files, shared, changes, base, turn, running, board, terminal, browser, simulator, design, canvas.");
 			return store.command(`code-${word === "shared" ? "artifacts" : word}`);
 		},
 	},
@@ -121,6 +121,19 @@ export const COMMANDS: Command[] = [
 	},
 	{ name: "terminal", title: "Terminal", about: "Your own shell in the conversation's folder, in the code panel", keys: "⌃`", chat: true, run: () => store.command("code-terminal") },
 	{ name: "browser", title: "Browser", about: "The agent's browser, in the code panel", keys: "⇧⌘B", run: menu("browser") },
+	{
+		name: "simulator",
+		title: "Simulator",
+		about: "Live iOS simulator and Android emulator/device view, in the code panel",
+		chat: true,
+		run: (_args, tab) => {
+			const t = chat(tab);
+			if (!t) return;
+			t.simulatorActive = true;
+			store.setCodeView("simulator");
+			if (!store.shown("code")) store.open("code");
+		},
+	},
 	{
 		name: "design",
 		title: "Design",

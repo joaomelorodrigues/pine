@@ -765,6 +765,8 @@ export class Tab extends Model {
 	browserOpenSeq = 0;
 	/** Latest BrowserState returned by showInBrowser so BrowserView applies it without an extra GET roundtrip. */
 	browserState?: BrowserState;
+	/** True once a simulator/emulator is active or opened in this conversation (keeps the Code pane tab hidden until needed). */
+	simulatorActive = false;
 	/** Code blocks the owner ran from an answer, waiting for the terminal to type them (Terminal.tsx). */
 	runs: string[] = [];
 	/** Open terminal tabs for this conversation (Terminal.tsx). */
@@ -16494,6 +16496,17 @@ export class Store extends Model {
 							this.open("code");
 						} else {
 							this.pendingCodeViews.set(tab.key, "browser");
+						}
+					}
+					// The agent booted or drove an iOS simulator / Android device: reveal the conditional Simulator tab.
+					if (!replay && /(^|__)sim_(boot|launch|install|open_url|screenshot|tap|swipe|type|button)$/.test(String(p.tool)) && depth === 0) {
+						tab.simulatorActive = true;
+						if (tab === this.codeTab) {
+							this.pendingCodeViews.delete(tab.key);
+							if (!this.isCodeTabVisible("simulator")) this.setCodeView("simulator");
+							this.open("code");
+						} else {
+							this.pendingCodeViews.set(tab.key, "simulator");
 						}
 					}
 					// A question to the owner is not work: it stands in the thread as what was asked, and prose
