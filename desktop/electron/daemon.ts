@@ -276,7 +276,9 @@ export async function mediaFromDaemon(
 			});
 		}
 		if (!res.ok) {
-			if (onReject) {
+			// Plain upstream 404s (e.g. deleted workspace images in old chats or unready preview frames)
+			// pass through unmasked; only log statuses that mediaFromDaemon masks as 404.
+			if (onReject && res.status !== 404) {
 				const snippet = (await res.text().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 200) || undefined;
 				onReject({ reason: "upstream", pathname, upstreamStatus: res.status, detail: snippet });
 			} else {
@@ -324,7 +326,7 @@ export async function mediaFromDaemon(
 		}
 		return new Response(res.body, { status, headers: outHeaders });
 	} catch (err) {
-		onReject?.({ reason: "network", pathname, detail: err instanceof Error ? err.message : String(err) });
+		if (!signal?.aborted) onReject?.({ reason: "network", pathname, detail: err instanceof Error ? err.message : String(err) });
 		return new Response("not found", { status: 404 });
 	}
 }
