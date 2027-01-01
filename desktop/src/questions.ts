@@ -3,7 +3,7 @@ import type { AskedQuestion } from "./api.ts";
 /**
  * Whether a task or live turn event is an owner reply that closes earlier open questions,
  * mirroring `ANSWERED_BY_MESSAGE` in `src/store.ts`: a top-level untainted owner `prompt`
- * (or `event` with a `reply` target, such as Telegram), excluding single-question API answers
+ * (or `event` with a `reply` target, such as Telegram, or an owner's message from a peer), excluding single-question API answers
  * (`answers`), `notify` turns (goal rounds, background completions), and non-reply events.
  */
 export function isOwnerQuestionReply(t: {
@@ -13,14 +13,14 @@ export function isOwnerQuestionReply(t: {
 	trust?: string;
 	tainted?: unknown;
 	answers?: unknown;
-	meta?: { trust?: string; tainted?: unknown; answers?: unknown };
+	meta?: { trust?: string; tainted?: unknown; answers?: unknown; peerDirect?: boolean };
 }): boolean {
 	if (t.parent !== undefined && t.parent !== null) return false;
 	const trust = t.trust ?? t.meta?.trust;
 	if (trust !== undefined && trust !== "owner") return false;
 	if ((t.tainted ?? t.meta?.tainted) != null) return false;
 	if ((t.answers ?? t.meta?.answers) != null) return false;
-	return t.kind === "prompt" || (t.kind === "event" && t.reply != null);
+	return t.kind === "prompt" || (t.kind === "event" && t.reply != null) || (t.kind === "delegate" && t.meta?.peerDirect === true);
 }
 
 export type QuestionMediaKind = "image" | "video" | "audio";
