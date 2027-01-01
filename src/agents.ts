@@ -60,7 +60,7 @@ import {
 	type SentDesignChip,
 } from "./design.ts";
 import { bundleWorkspaceFrame, copyDesignWorkspace, listDesignWorkspaces, pruneOldDesigns, readDesignWorkspace, readWorkspaceAsset, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
-import { MAX_PIN_CHARS, MAX_PINS, type PinnedMessage } from "./pins.ts";
+import { checkPinRoom, MAX_PIN_CHARS, pinId, type PinnedMessage } from "./pins.ts";
 import { actorColorFor, type CanvasActor, formatCanvasNote, MAX_CANVAS_SEND_BYTES, type SharedDesignFrame, type SharedDesignSnapshot } from "./canvas.ts";
 import { CanvasStore, resolveCanvasFileTarget } from "./canvas-store.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
@@ -5634,7 +5634,7 @@ export class AgentManager {
 
 	private keepPin(agentId: string, task: number, part: PinnedMessage["part"], text: string, excerpt: boolean, pinned = Date.now()): PinnedMessage {
 		const of = this.tasks.get(task);
-		const id = `${task}-${part}${excerpt ? `-${createHash("sha256").update(text).digest("hex").slice(0, 16)}` : ""}`;
+		const id = pinId(task, part, text, excerpt);
 		const pin: PinnedMessage = { id, task, part, text, ...(excerpt ? { excerpt } : {}), at: (part === "answer" ? of?.finished : undefined) ?? of?.created ?? pinned, pinned };
 		this.kv.set(`pinned-messages:${agentId}:${id}`, pin);
 		return pin;
@@ -5661,7 +5661,7 @@ export class AgentManager {
 		if (text.length > MAX_PIN_CHARS) throw new Error(`a pinned message has at most ${MAX_PIN_CHARS} characters`);
 		const of = Number.isSafeInteger(task) ? this.tasks.get(task as number) : undefined;
 		if (!of || of.agent !== agentId || sessionKey(of.session) !== sessionKey(session)) throw new Error("task: the number of a message in this conversation");
-		if (this.pinnedMessages(agentId).length >= MAX_PINS) throw new Error(`an agent has at most ${MAX_PINS} pinned messages; unpin one first`);
+		checkPinRoom(this.pinnedMessages(agentId), pinId(of.id, part, text, excerpt));
 		return { ...this.keepPin(agentId, of.id, part, text, excerpt), session: of.session };
 	}
 

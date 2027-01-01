@@ -2300,7 +2300,7 @@ export class Store extends Model {
 		const moved = (key: string) => (key === from ? to : key.startsWith(`${from}:`) ? `${to}${key.slice(from.length)}` : /^section:[a-z]+:agent:/.test(key) && key.endsWith(`:agent:${from}`) ? `${key.slice(0, -from.length)}${to}` : key);
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === from) ((t.agent = to), t.touch());
 		for (const key of [...this.markedUnread()]) if (moved(key) !== key) this.markKey(key, false), this.markKey(moved(key), true);
-		for (const map of [this.conversations, this.taints, this.sessionModes, this.busy, this.busySince, this.ended, this.titles, this.codeFiles, this.pendingCodeViews, this.envDrafts()] as Array<Map<string, unknown>>) {
+		for (const map of [this.conversations, this.taints, this.sessionModes, this.busy, this.busySince, this.ended, this.titles, this.codeFiles, this.pendingCodeViews, this.pinnedMessages, this.envDrafts()] as Array<Map<string, unknown>>) {
 			for (const [key, value] of [...map]) {
 				if (moved(key) === key) continue;
 				map.delete(key);
@@ -3795,6 +3795,7 @@ export class Store extends Model {
 
 	private forgetAgentLists(id: string): void {
 		this.conversations.delete(id);
+		this.pinnedMessages.delete(id);
 		this.convAgain.delete(id);
 		this.briefDetails.delete(id);
 		this.clearPreviews(id);
@@ -10467,6 +10468,7 @@ export class Store extends Model {
 		this.keepTab(tab);
 		const r = await this.attempt(() => (redo ? api.redo(tab.agent, tab.session) : api.undo(tab.agent, tab.session, to)));
 		if (!r) return;
+		this.refreshPins(tab.agent);
 		tab.clear();
 		const history = (await api.history(tab.agent, tab.session).catch(() => [] as Task[])).filter((t) => isConversationTurn(t)).reverse();
 		for (const t of history) {
@@ -10563,6 +10565,7 @@ export class Store extends Model {
 		const ok = await this.pick({ title: `Start the conversation ${this.titleOf(tab.agent, tab.session)} with ${agentName(tab.agent)} over?`, items: [{ value: "yes", label: "Forget it and start fresh", about: "This deletes the messages, the permissions you gave the agent here, the goal and the conversation's own subscriptions.", tone: "bad" }, { value: "no", label: "Cancel" }] });
 		if (ok !== "yes") return;
 		if (!(await this.attempt(() => api.reset(tab.agent, tab.session)))) return;
+		this.refreshPins(tab.agent);
 		this.freshen(tab);
 		void this.refreshConversations(tab.agent);
 	}
@@ -12329,6 +12332,11 @@ export class Store extends Model {
 		if (epoch === this.loadEpoch) this.setPins(agent, list);
 	}
 
+	/** After messages went or came back: where a pinned one is found, if anywhere, changed with them. */
+	private refreshPins(agent: string): void {
+		if (this.pinsOf(agent).length) void this.loadPins(agent).catch(() => {});
+	}
+
 	private setPins(agent: string, list: PinnedMessage[]): void {
 		this.pinnedMessages.set(agent, list);
 		// A message shows its pin by its own tab.
@@ -12767,7 +12775,7 @@ export class Store extends Model {
 		if (e.source === "timer") return void this.tellLateSchedule(e);
 		if (e.topic === "pine/conversation") {
 			// Where a pinned message is found, if anywhere, goes with its conversation.
-			if ((p.change === "remove" || p.change === "rename") && this.pinsOf(p.agent).length) void this.loadPins(p.agent).catch(() => {});
+			if (p.change === "remove" || p.change === "rename") this.refreshPins(p.agent);
 			return void (WORK.touch(), this.followed(p));
 		}
 		if (e.topic === "pine/background" && typeof p.agent === "string" && typeof p.session === "string") {

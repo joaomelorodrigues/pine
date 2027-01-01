@@ -796,8 +796,11 @@ resolved, has to be inside), and its last part is acted on as it is, so that a l
 moved, copied (`cp -P`) or deleted itself and never what it points at. Nothing is put where
 something already is. A new kind of change is one more script there, never a second road.
 The one exception is `discard` (back to the last commit), which is git's own `restore` and
-`clean`: through `git()` with `write` set to the folder and the repository's git directory, and
-refused for a file whose attributes name a filter, since restoring it would run that program.
+`clean`: through `git()` with `write` set to the folder and the repository's git directory. It is
+refused, before anything changes, when the attributes of any file it would touch name a filter,
+since restoring that file would run the program: each file in a folder is looked at, by the
+attributes as they are and by those of the last commit. The restore itself runs with every filter
+replaced (`neutral`), for attributes that change meanwhile, and never goes into a submodule.
 
 ## Rule 12: What an agent left running is found by the daemon, not reported by the agent
 

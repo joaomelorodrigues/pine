@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isInside, realish } from "./security.ts";
-import { checkoutStatus, git, inFolder, type GitOptions } from "./workspace-view.ts";
+import { checkoutStatus, git, inFolder, neutral, type GitOptions } from "./workspace-view.ts";
 
 // A worktree is a second checkout of a repository, on a branch of its own, sharing the history.
 // pine makes one for a conversation (or a sub-agent's task) so that several of them can work on
@@ -80,27 +80,6 @@ const said = (err: string) =>
 		.filter((l) => l && !/^(could not read greeting|initialization for subprocess|cat died|Unexpected line 'git-filter-client')/.test(l))
 		.slice(0, 6)
 		.join("\n");
-
-/**
- * What keeps a repository's configuration from running programs in pine's git calls: every
- * filter it names is replaced by one that does nothing (`true` fails the handshake, and a filter
- * that is not required is then left out), and every merge driver by `false`, which leaves such a
- * file to the agent as a conflict. Large files of Git LFS arrive as their pointers.
- */
-async function neutral(cwd: string): Promise<string[]> {
-	const r = await git(cwd, ["config", "--name-only", "--get-regexp", "^(filter|merge)\\."]);
-	// Exit 1 means no matching keys. Never work from an incomplete list of drivers.
-	if (r.code !== 0 && r.code !== 1) throw new Error(said(r.err) || `git config ended with ${r.code}`);
-	const filters = new Set<string>();
-	const merges = new Set<string>();
-	for (const line of r.out.split("\n")) {
-		const f = /^filter\.(.+)\.[^.]+$/.exec(line.trim());
-		if (f) filters.add(f[1]);
-		const m = /^merge\.(.+)\.driver$/.exec(line.trim());
-		if (m) merges.add(m[1]);
-	}
-	return [...[...filters].flatMap((f) => ["-c", `filter.${f}.process=cat`, "-c", `filter.${f}.clean=cat`, "-c", `filter.${f}.smudge=cat`, "-c", `filter.${f}.required=false`]), ...[...merges].flatMap((m) => ["-c", `merge.${m}.driver=false`])];
-}
 
 /** Who a commit of pine's is by: the owner, as git knows them, or pine where git knows nobody. */
 async function author(cwd: string): Promise<Record<string, string>> {

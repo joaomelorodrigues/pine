@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 /**
  * A message the owner pinned, or a part of one. It is kept with the agent, text and all, not with its conversation:
  * it stays when the conversation is reset or removed, and goes when the agent does.
@@ -19,3 +21,10 @@ export interface PinnedMessage {
 
 export const MAX_PINS = 500;
 export const MAX_PIN_CHARS = 100_000;
+
+export const pinId = (task: number, part: PinnedMessage["part"], text: string, excerpt: boolean): string => `${task}-${part}${excerpt ? `-${createHash("sha256").update(text).digest("hex").slice(0, 16)}` : ""}`;
+
+/** One that is pinned already takes no room of its own: pinning it again is fine however many there are. */
+export function checkPinRoom(pins: readonly Pick<PinnedMessage, "id">[], id: string): void {
+	if (pins.length >= MAX_PINS && !pins.some((p) => p.id === id)) throw new Error(`an agent has at most ${MAX_PINS} pinned messages; unpin one first`);
+}
