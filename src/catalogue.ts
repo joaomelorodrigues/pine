@@ -213,10 +213,10 @@ const ARG_HINT: Record<string, string> = {
 	"add_schedule.start": "true: each time pine starts (not now: from the next start on)",
 	"add_source.description": "one line: what it reports",
 	"add_source.options": 'the options of the type, e.g. {"dir": "~/Scans", "mask": "*.pdf"}',
-	"add_source.note": "what you are to do when it reports something; with it you are subscribed at once",
+	"add_source.note": "what to do on each event (add_source: also subscribes immediately)",
 	"add_source.own": "true only if your owner said nobody else can put content there",
 	"add_source.ask": "names of secret options pine is to ask your owner for",
-	"subscribe.note": "what you are to do when it reports something",
+	"subscribe.note": "what to do on each event (add_source: also subscribes immediately)",
 	"subscribe.when": 'JSON filter, e.g. {"payload.value.state":"FINISH"}',
 	"subscribe.throttle": 'wake at most once in this long, with what came meanwhile ("5m"; "0s": every event by itself)',
 	"subscribe.debounce": 'wait until the source was quiet this long ("5s"), then wake once with the whole burst',
@@ -233,20 +233,20 @@ const ARG_HINT: Record<string, string> = {
 	"add_skill.instructions": "the steps, in Markdown, written to yourself",
 	"add_skill.description": "what it is for and when to use it",
 	"add_skill.files": "a folder in your workspace that goes along",
-	"add_skill.folder": "instead of name and instructions: a folder in your workspace to make a skill folder, e.g. skills",
-	"remove_skill.folder": "instead of a name: a skill folder of yours to stop using; its files stay",
-	"create_agent.instructions": 'who it is and how it works, written to the agent itself ("You are ..."): the agent\'s job, what it should and should not do, how it reports. This becomes the agent\'s instruction file. The first paragraph says what the agent is for: other agents read it',
-	"create_agent.model": "provider/model; leave out for pine's default",
-	"create_agent.color": "the agent's color in the Pine app, #rrggbb; only when your owner names one",
-	"create_agent.notify": "whether UIs send unfocused/background notifications for this agent (default true); set false for autonomous agents with their own channel or silent scheduled/event work",
-	"update_agent.instructions": "the whole new text, which replaces what is there; the first paragraph says what the agent is for. Read the present text first (pine_list: agents with id)",
+	"add_skill.folder": "workspace skill folder instead of name/instructions (e.g. skills)",
+	"remove_skill.folder": "skill folder to unregister instead of a name (files stay)",
+	"create_agent.instructions": 'who it is and how it works ("You are ...": job, rules, reporting); first paragraph says its purpose (other agents read it)',
+	"create_agent.model": 'provider/model (create_agent: omit for default; update_agent: "default" resets)',
+	"create_agent.color": 'app color #rrggbb (create_agent: only if named; update_agent: "none" clears)',
+	"create_agent.notify": "send unfocused alerts (default true); false for autonomous/silent agents",
+	"update_agent.instructions": "full replacement text (read current via pine_list: agents with id first); first paragraph says its purpose",
 	"agents.id": "with agents: one agent in full",
-	"update_agent.color": 'the agent\'s color in the Pine app, #rrggbb; "none" takes it away',
-	"update_agent.scroll": "where the agent's conversations go in the Pine app when your owner sends a message: top (the message moves to the top; the default) or follow (stay at the end, follow the answer)",
-	"update_agent.notify": "whether UIs send unfocused/background notifications for this agent (default true); set false for autonomous agents with their own channel or silent scheduled/event work",
-	"update_agent.soul": "the whole new text of the agent's SOUL.md (character and tone), when your owner speaks of how it should be or sound",
-	"update_agent.tooling": "the whole new text of the agent's own TOOLS.md: defaults and preferences for tools for this agent alone, on top of the TOOLS.md for all agents",
-	"update_agent.model": 'provider/model, or "default"',
+	"update_agent.color": 'app color #rrggbb (create_agent: only if named; update_agent: "none" clears)',
+	"update_agent.scroll": "chat scroll on send: top (default) or follow",
+	"update_agent.notify": "send unfocused alerts (default true); false for autonomous/silent agents",
+	"update_agent.soul": "full replacement for SOUL.md (character and tone)",
+	"update_agent.tooling": "full replacement for this agent's TOOLS.md (overrides shared TOOLS.md)",
+	"update_agent.model": 'provider/model (create_agent: omit for default; update_agent: "default" resets)',
 	"update_agent.tools": "all of the agent's built-in tools, separated by commas",
 	"update_agent.delegates": 'the agents it may hand work to, separated by commas; "*" is all',
 	"update_agent.read": "folders outside the agent's workspace it may read, full paths",
@@ -300,29 +300,32 @@ const ARG_HINT: Record<string, string> = {
 	"configure_model.model": "server/model, as the models list names it",
 	"configure_model.runs": "1 to 64; 0 for pine's own limit",
 	"remove_model.model": "server/model, as the models list names it",
-	"read_conversation.name": "the conversation's name",
-	"read_conversation.agent": "whose it is; leave out for your own",
-	"start_conversation.name": "name for the new conversation (must not already exist)",
-	"start_conversation.message": "first message to send to the new conversation, self-contained",
-	"start_conversation.agent": "whose conversation to start; leave out for your own",
-	"start_conversation.wait": "false: do not wait; the answer arrives later as a separate message. Default true",
-	"start_conversation.files": "paths of files to copy to another agent's conversation (omit for your own)",
-	"ask_conversation.name": "the conversation's name, as conversations lists it",
-	"ask_conversation.message": "what to ask or tell that conversation, self-contained",
-	"ask_conversation.agent": "whose it is; leave out for your own",
-	"ask_conversation.wait": "false: do not wait; the answer arrives later as a separate message. Default true",
-	"ask_conversation.files": "paths of files to copy to another agent's conversation (omit for your own)",
-	"set_conversation.name": "the conversation's name",
-	"set_conversation.agent": "whose it is; leave out for your own",
-	"remove_conversation.name": "the conversation's name",
-	"remove_conversation.agent": "whose it is; leave out for your own",
+	"read_conversation.name": "conversation name (start_conversation: new name, must not exist yet)",
+	"read_conversation.agent": "whose conversation; omit for your own",
+	"start_conversation.name": "conversation name (start_conversation: new name, must not exist yet)",
+	"start_conversation.message": "self-contained message to send",
+	"start_conversation.agent": "whose conversation; omit for your own",
+	"start_conversation.wait": "false: don't wait (reply arrives later); default true",
+	"start_conversation.files": "file paths to copy to another agent's conversation (omit for own)",
+	"ask_conversation.name": "conversation name (start_conversation: new name, must not exist yet)",
+	"ask_conversation.message": "self-contained message to send",
+	"ask_conversation.agent": "whose conversation; omit for your own",
+	"ask_conversation.wait": "false: don't wait (reply arrives later); default true",
+	"ask_conversation.files": "file paths to copy to another agent's conversation (omit for own)",
+	"set_conversation.name": "conversation name (start_conversation: new name, must not exist yet)",
+	"set_conversation.agent": "whose conversation; omit for your own",
+	"remove_conversation.name": "conversation name (start_conversation: new name, must not exist yet)",
+	"remove_conversation.agent": "whose conversation; omit for your own",
 	"read_conversation.last": "how many, from the end; default 10",
 	"read_conversation.before": "a number: what stands before it",
 	"set_conversation.tab": "true opens it, false closes it",
-	"board_read.board": "a board's name; leave out for this conversation's",
-	"board_post.board": "a board's name; leave out for this conversation's",
-	"board_claim.board": "a board's name; leave out for this conversation's",
-	"board_remove.board": "a board's name; leave out for this conversation's",
+	"board_read.board": "board name; omit for this conversation's",
+	"board_post.board": "board name; omit for this conversation's",
+	"board_claim.board": "board name; omit for this conversation's",
+	"board_progress.board": "board name; omit for this conversation's",
+	"board_done.board": "board name; omit for this conversation's",
+	"board_answer.board": "board name; omit for this conversation's",
+	"board_remove.board": "board name; omit for this conversation's",
 	"board_remove.id": "one task or note, to remove only that",
 	"board_post.on": "for a note: the task it is about",
 	"board_post.scope": "needed for a new board with a name: whom it is for",
@@ -942,7 +945,7 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 		// Only the main agent sets things up for all agents: the choice is there for whom the tool itself names it to.
 		if (!f.prefix && k === "scope") {
 			const all = /global/.test(String(v?.description ?? ""));
-			return { type: "string", enum: [...(t.name === "unsubscribe" ? ["local", "agent", "all"] : ["local", "agent"]), ...(all ? ["global"] : [])], description: t.name === "board_post" ? `needed for a new board with a name, whom it is for: local (this conversation only), agent (all your conversations)${all ? ", global (all agents)" : ""}` : `whom it is for; leave it out unless your owner says it is for you as an agent${all ? ", or for all agents" : ""}` };
+			return { type: "string", enum: [...(t.name === "unsubscribe" ? ["local", "agent", "all"] : ["local", "agent"]), ...(all ? ["global"] : [])], description: t.name === "board_post" ? `for a new named board: local (this chat), agent (all your chats)${all ? ", global (all agents)" : ""}` : `omit unless owner specifies agent${all ? " or global" : ""} scope` };
 		}
 		const lean = leanSchema(v, "none", 1);
 		const hint = ARG_HINT[`${t.name}.${k}`];
@@ -1023,10 +1026,10 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 			about += " For desktop apps only — use the browser tool (and browser_to_chrome when Pine in Chrome is connected) for web pages instead of driving a browser window with computer tools.";
 		}
 		if (several) {
-			f.description = `${about} Give "what": one of these, or several at once. When your owner asks for a change and a list ("add this, and show me what else there is"), call it in the same answer as the tool that makes the change.\n${[...f.action].map(([a, t]) => `- ${a}: ${BRIEF[t.name] ?? firstSentence(t.description, 100)}`).join("\n")}${forOthers ? '\nFor what another agent has (its sources, schedules, MCP servers, skills), give "agent": X.' : ""}`;
+			f.description = `${about} Give "what": one or several at once (combine with changes in the same turn).\n${[...f.action].map(([a, t]) => `- ${a}: ${BRIEF[t.name] ?? firstSentence(t.description, 100)}`).join("\n")}${forOthers ? '\nPass "agent": X to query another agent.' : ""}`;
 			return;
 		}
-		f.description = `${about}${f.guide ? `\n\nWhat the server says about using it:\n${f.guide}\n\n` : " "}Give "${f.key}" and the arguments of that ${f.key === "action" ? "action" : "tool"} (? marks an optional one). Two actions are two calls, which can go in one answer:\n${[...f.action].map(([a, t]) => line(a, t)).join("\n")}${forOthers ? '\nTo do one of these for another agent (your owner wants agent X to watch, to be woken, to have a skill), give "agent": X.' : ""}`;
+		f.description = `${about}${f.guide ? `\n\nWhat the server says about using it:\n${f.guide}\n\n` : " "}Pass "${f.key}" and its args (? = optional); multiple calls can go in one turn:\n${[...f.action].map(([a, t]) => line(a, t)).join("\n")}${forOthers ? '\nPass "agent": X to target another agent.' : ""}`;
 	};
 
 	const prepare = (f: Family) => (loadout: any) => {
@@ -1132,6 +1135,10 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 		label: "Tool details",
 		description: 'Everything about an action of one of your tools: what each argument takes, the limits, examples. For when the line in the tool\'s description is not enough. "names": actions ("add_source", "click") or a whole tool ("browser").',
 		parameters: Type.Object({ names: Type.Union([Type.String(), Type.Array(Type.String())]) }),
+		prepareLoadout: (loadout: any) => {
+			const hasFamilyMember = (loadout.declared as Tool[]).some((t) => !names.has(t.name) && Boolean(familyOf(t)));
+			return hasFamilyMember ? {} : { hiddenDeclarations: [FIND_TOOLS] };
+		},
 		execute: async (_id, p) => {
 			const out: string[] = [];
 			const skipped: string[] = [];

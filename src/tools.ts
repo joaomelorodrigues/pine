@@ -742,7 +742,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 	// On the main agent, declared wherever its list lets it hand work on even while no other agent
 	// exists yet: the main agent that makes its first agent in a turn can hand that agent work in
 	// the same turn. Other agents cannot create agents, so an empty roster gets no delegate tool.
-	const mayDelegate = isMain && live.trust === "owner" && !profile.leaf && agent.delegates.length > 0;
+	const mayDelegate = isMain && live.trust === "owner" && !profile.leaf && !live.headless && agent.delegates.length > 0;
 	const hasRemoteDelegates = !profile.leaf && (manager.peers?.hasConfiguredRemoteDelegates(agent, live.trust) ?? false);
 	if (profile.delegates.length || mayDelegate || hasRemoteDelegates) {
 		const roster = profile.delegates.map((id) => `${id} (${purposeOf(cfg.agents[id]) || "no purpose given"})`).join("; ") || "none yet";
@@ -5300,5 +5300,9 @@ ${found.description}`,
 			};
 		}
 	}
+	// Single-shot headless CLI runs (`pine run`) have no running daemon or UI, so drop
+	// daemon-admin/setup/UI tools and keep only task execution tools (`subagent`, plus
+	// `delegate` if other agents are actually configured).
+	if (live.headless) return tools.filter((t) => t.name === "subagent" || t.name === "delegate");
 	return tools;
 }
