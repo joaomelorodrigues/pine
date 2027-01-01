@@ -20,11 +20,13 @@ const otherAgents = (but?: string): MenuEntry[] => store.agents.filter((a) => a.
 /** What a conversation's right click offers. */
 export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 	const archived = agent ? store.isArchived(agent, c.session) : c.archived !== undefined;
+	const unread = agent && c.tasks ? [{ id: "unread", label: store.isUnread(agent, c.session) ? "Mark as Read" : "Mark as Unread" }] : [];
 	if (agent && store.isPeerTarget(agent)) {
 		return [
 			{ id: "open", label: "Open" },
 			{ id: "sep-manage", label: "", separator: true },
 			{ id: "sep", label: "", separator: true },
+			...unread,
 			{ id: "pin", label: c.pinned ? "Unpin" : "Pin", warn: !c.pinned },
 			{ id: "archive", label: archived ? "Unarchive" : "Archive", positive: !archived },
 			{ id: "remove", label: "Remove…", danger: true },
@@ -56,6 +58,7 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 		{ id: "rename", label: "Rename…" },
 		...(agent && !c.session.endsWith("~u") && otherAgents(agent).length ? [{ id: "to-agent", label: "Move to Agent", items: otherAgents(agent) }] : []),
 		{ id: "sep", label: "", separator: true },
+		...unread,
 		{ id: "pin", label: c.pinned ? "Unpin" : "Pin", warn: !c.pinned },
 		...(agent ? [{ id: "archive", label: archived ? "Unarchive" : "Archive", positive: !archived }] : []),
 		...(hasDraft ? [{ id: "discard-draft", label: "Discard Draft", danger: true }] : []),
@@ -86,6 +89,7 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 		await s.openTab(agent, c.session);
 		if (s.active?.kind === "chat") await s.makeWorktree(s.active);
 	}
+	if (picked === "unread") s.setUnread(agent, c.session, !s.isUnread(agent, c.session));
 	if (picked === "pin") await s.pin({ agent, session: c.session }, !c.pinned);
 	if (picked === "rename") {
 		const name = s.titleOf(agent, c.session);

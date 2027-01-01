@@ -138,8 +138,9 @@ for you across connected machines.
   works, waits, has a new answer or was idle for days), mute or turn on notifications, settings, remove.
 - **Conversation** (right-click): open (also in a new window), branch (also into a worktree), worktree
   actions, copy branch, path or reference, **Reference Here**, share as Markdown, show in the file
-  manager, rename, **Move to Agent**, pin, archive, remove. Archived ones are deleted after
-  `cleanup.archiveDays`.
+  manager, rename, **Move to Agent**, **Mark as Unread**, pin, archive, remove. Archived ones
+  are deleted after `cleanup.archiveDays`. One marked as unread has the dot of a new answer until you
+  open it again or write in it; the mark is kept on this device.
 
 ### Tabs, windows, and responsive layout
 

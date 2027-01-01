@@ -1374,6 +1374,40 @@ export class Store extends Model {
 	 * (`unread`) or an error (`failed`). "agent:session"; it goes when that conversation is brought to the front.
 	 */
 	ended = new Map<string, "unread" | "failed">();
+	/** The conversations the owner marked as unread, kept on this device for each machine: they outlast a restart, unlike `ended`. */
+	private marks?: { at: string; keys: Set<string> };
+	private markedUnread(): Set<string> {
+		const at = `pine.unread:${this.service.host ?? ""}`;
+		if (this.marks?.at !== at) this.marks = { at, keys: new Set(localJson(at, [] as string[], isStringArray)) };
+		return this.marks.keys;
+	}
+
+	private markKey(key: string, unread: boolean): void {
+		if (!unread && !this.markedUnread().has(key)) return;
+		// Another window may have marked one since.
+		this.marks = undefined;
+		const keys = this.markedUnread();
+		if (unread) keys.add(key);
+		else keys.delete(key);
+		localStorage.setItem(`pine.unread:${this.service.host ?? ""}`, JSON.stringify([...keys]));
+	}
+
+	/** Whether a conversation has something the owner has not looked at, or is marked so. */
+	isUnread(agent: string, session: string): boolean {
+		const key = `${agent}:${session}`;
+		return this.markedUnread().has(key) || this.ended.has(key) || this.tabs.some((t) => (t.kind === "chat" || t.kind === "peer-chat") && t.unread && `${t.agent}:${t.session}` === key);
+	}
+
+	/** The owner's own mark. It stays on the conversation in front too, until that is opened again or written in. */
+	setUnread(agent: string, session: string, unread: boolean): void {
+		const key = `${agent}:${session}`;
+		this.markKey(key, unread);
+		if (!unread) {
+			this.ended.delete(key);
+			for (const t of this.tabs) if ((t.kind === "chat" || t.kind === "peer-chat") && `${t.agent}:${t.session}` === key) t.unread = false;
+		}
+		this.touch();
+	}
 	/** What was said lately, in every conversation: for finding one by its words, and for naming one that has no name of its own. */
 	said: Task[] = [];
 	titles = new Map<string, string>();
@@ -2265,6 +2299,7 @@ export class Store extends Model {
 		if (!done) return false;
 		const moved = (key: string) => (key === from ? to : key.startsWith(`${from}:`) ? `${to}${key.slice(from.length)}` : /^section:[a-z]+:agent:/.test(key) && key.endsWith(`:agent:${from}`) ? `${key.slice(0, -from.length)}${to}` : key);
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === from) ((t.agent = to), t.touch());
+		for (const key of [...this.markedUnread()]) if (moved(key) !== key) this.markKey(key, false), this.markKey(moved(key), true);
 		for (const map of [this.conversations, this.taints, this.sessionModes, this.busy, this.busySince, this.ended, this.titles, this.codeFiles, this.pendingCodeViews, this.envDrafts()] as Array<Map<string, unknown>>) {
 			for (const [key, value] of [...map]) {
 				if (moved(key) === key) continue;
@@ -5250,6 +5285,12 @@ export class Store extends Model {
 			if (!key.includes(":")) continue;
 			raiseSession(key, kind === "failed" ? "failed" : "unread");
 		}
+		for (const key of this.markedUnread()) {
+			const sep = key.indexOf(":");
+			const [agent, session] = [key.slice(0, sep), key.slice(sep + 1)];
+			// One that is gone (removed here or on another device) calls for nothing.
+			if (this.convOf(agent, session) || this.peerChats.some((c) => c.target === agent && c.session === session)) raiseSession(key, "unread");
+		}
 		for (const c of this.peerChats) {
 			if (c.running) raiseSession(`${c.target}:${c.session}`, "working");
 		}
@@ -6582,6 +6623,8 @@ export class Store extends Model {
 		if (nav) this.recordNav(nav);
 		tab.unread = false;
 		if (tab.kind === "chat" || tab.kind === "peer-chat") ((this.chatLast = tab), this.ended.delete(`${tab.agent}:${tab.session}`));
+		// What a start brings back was not opened by the owner.
+		if (this.opened && (tab.kind === "chat" || tab.kind === "peer-chat")) this.markKey(`${tab.agent}:${tab.session}`, false);
 		this.placeNoModelNotice(tab);
 		this.closeAttentionToastsForTab(tab);
 		this.place(tab);
@@ -10072,6 +10115,7 @@ export class Store extends Model {
 
 	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false): Promise<void> {
 		if (tab.starting) return;
+		this.markKey(`${tab.agent}:${tab.session}`, false);
 		this.keepTab(tab);
 		if (!alone && tab.kind !== "peer-chat") raw = tab.takePaths(raw);
 		const typed0 = raw.trim();
@@ -13694,6 +13738,7 @@ export class Store extends Model {
 			}
 			const ended = this.ended.get(`${agent}:${session}`);
 			if (ended) this.ended.delete(`${agent}:${session}`), this.ended.set(`${agent}:${p.to}`, ended);
+			if (this.markedUnread().has(`${agent}:${session}`)) this.markKey(`${agent}:${session}`, false), this.markKey(`${agent}:${p.to}`, true);
 			const pendingView = this.pendingCodeViews.get(`${agent}:${session}`);
 			if (pendingView) this.pendingCodeViews.delete(`${agent}:${session}`), this.pendingCodeViews.set(`${agent}:${p.to}`, pendingView);
 			const bg = this.backgrounds.get(`${agent}:${session}`);
