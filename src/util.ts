@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { attachedFiles } from "./attached.ts";
+import { attachedFiles, pathNames } from "./attached.ts";
 import { stripDesignRefsNote } from "./design.ts";
 import { stripReferencesNote } from "./references.ts";
 
@@ -493,7 +493,7 @@ export function stripPromptSuffixes(text: string): string {
  */
 export function promptTopic(text: string): string | undefined {
 	// A message that is only files is called by them.
-	const line = stripPromptSuffixes(text).replace(/\s+/g, " ").trim() || attachedFiles(text).join(", ");
+	const line = pathNames(stripPromptSuffixes(text)).replace(/\s+/g, " ").trim() || attachedFiles(text).join(", ");
 	if (!line) return undefined;
 	return line.length > 48 ? `${line.slice(0, 47)}…` : line;
 }

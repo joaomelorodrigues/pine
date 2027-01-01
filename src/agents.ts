@@ -25,7 +25,7 @@ import { allUnreadSkills, bundledSkillDirsFor, dropConversationSkills, expandSki
 import { AwakeClock, SleepLock } from "./awake.ts";
 import { loadedFor } from "./extensions.ts";
 import { calledOf } from "./agent-name.ts";
-import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionCanvasesDir, sessionDesignsDir, SHARED_FILES, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
+import { holdsProtected, isInitials, isModelHidden, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionCanvasesDir, sessionDesignsDir, SHARED_FILES, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { ToolLoopGuard } from "./loop-guard.ts";
 import { buildCompactionPrompt, buildConsolidationPrompt, collectCompactionFiles, extractInitialRequest, formatCompactionFiles, pinOriginalRequest, shouldConsolidateCompaction } from "./compaction.ts";
@@ -2746,10 +2746,8 @@ export class AgentManager {
 	async availableModels(opts?: { includeHidden?: boolean }): Promise<string[]> {
 		await this.ensureModelsFresh();
 		const rt = this.modelRuntime;
-		const hidden = opts?.includeHidden ? undefined : new Set(this.cfg.providers.hidden);
-		const hiddenModels = opts?.includeHidden ? undefined : new Set(this.cfg.providers.hiddenModels);
 		return [...(await rt.getAvailable())]
-			.filter((m: any) => rt.hasConfiguredAuth(m.provider) && (!hidden || !hidden.has(m.provider)) && (!hiddenModels || !hiddenModels.has(`${m.provider}/${m.id}`)))
+			.filter((m: any) => rt.hasConfiguredAuth(m.provider) && (opts?.includeHidden || !isModelHidden(this.cfg, `${m.provider}/${m.id}`)))
 			.map((m: any) => `${m.provider}/${m.id}`)
 			.sort();
 	}

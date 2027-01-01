@@ -8,6 +8,12 @@ export function attachmentName(rawPath: string): string {
 	return /(?:^|[\\/])inbox[\\/]/.test(trimmed) ? base.replace(/^[0-9a-z]{7,}-/, "") : base;
 }
 
+/** A path written into a message by the app, `@"/Users/me/My files/"`; a folder's ends in a separator. */
+export const PATH_MENTION = /(?<=^|[\s([{])@"((?:\/|[A-Za-z]:[\\/]|\\\\)[^"\n]*)"/g;
+
+/** A message in one line of a list or a heading: its paths by their names alone. */
+export const pathNames = (text: string): string => text.replace(PATH_MENTION, (_, p: string) => p.split(p.startsWith("/") ? "/" : /[\\/]/).filter(Boolean).pop() ?? p);
+
 /** The names of the files that came with a message. */
 export function attachedFiles(prompt: string): string[] {
 	const m = prompt.match(/\[files attached by your owner, saved in your workspace: ([^\]]+)\]\s*$/);

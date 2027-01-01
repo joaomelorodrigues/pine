@@ -28,10 +28,10 @@ import {
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatLateScheduleNotification, formatQuestionNotification, lateSchedule } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, cleanFavorites, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeTabName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite } from "../electron/window-layout.ts";
-import { addPrinted, aggregateSpeed, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, isRestartContinue, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, pathMention, pathNames, short, shortcut, splitNamed, splitPaths, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
+import { addPrinted, aggregateSpeed, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, isRestartContinue, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, splitNamed, splitPaths, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines, withAllPaths } from "./text.ts";
 import { matchesAllWords, snippetAround } from "./search.ts";
 import { runnable } from "./runnable.ts";
-import { attachedFiles } from "../../src/attached.ts";
+import { attachedFiles, pathNames } from "../../src/attached.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
 import { isUntrustedSession, MAX_REFERENCES, parseReferenceUrl, parseReferenceUrls, referenceUrl, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
 import { type DesignPin, type DesignScope, type DesignSelection, type DesignState, type DesignTouch, EMPTY_DESIGN, formatDesignPinsForPrompt, MAX_DESIGN_CHIPS, sanitizeDesignState, type SentDesignChip, stripDesignRefsNote } from "../../src/design.ts";
@@ -932,18 +932,9 @@ export class Tab extends Model {
 		this.touchDraft();
 	}
 
-	/** A text of this draft with its short names written out as the paths they stand for. */
-	withPaths(text: string): string {
-		return splitNamed(text, this.attachments).map((seg) => (seg.path ? pathMention(seg.path) : seg.text)).join("");
-	}
-
-	/** The text to send: paths written out, and those it does not name at its end. They are no attachments from here on. */
-	takePaths(text: string): string {
-		const named = new Set(splitNamed(text, this.attachments).flatMap((seg) => seg.path ?? []));
-		const rest = this.attachments.flatMap((a) => (a.path && !named.has(a.path) ? [pathMention(a.path)] : []));
-		const whole = [this.withPaths(text), rest.join(" ")].filter((s) => s.trim()).join(" ");
+	/** Take the paths off the draft, once its text went with them written out (`withAllPaths`). */
+	dropPaths(): void {
 		this.attachments = this.attachments.filter((a) => !a.path);
-		return whole;
 	}
 
 	/** Paths written out in the draft (a message taken back, an earlier input) become short names with their chips again. */
@@ -1076,13 +1067,14 @@ function trimDraftText(text: string): string {
 }
 
 function serializeKeptDraft(d: KeptDraft, fallbackAt: number): StoredDraft | undefined {
-	const draft = trimDraftText(d.draft ?? "");
+	// A path is kept in the text: the composer makes a chip of it again.
+	const draft = trimDraftText(withAllPaths(d.draft ?? "", d.attachments ?? []));
 	const quotes = d.quotes?.length ? d.quotes.map((q) => ({ ...q })) : undefined;
 	const references = d.references?.length ? d.references.map((r) => ({ ...r })) : undefined;
 	const designRefs = d.designRefs?.length ? d.designRefs.map((r) => ({ ...r })) : undefined;
 	const stashes: StoredStash[] = [];
 	for (const s of d.stashes ?? []) {
-		const sDraft = trimDraftText(s.draft ?? "");
+		const sDraft = trimDraftText(withAllPaths(s.draft ?? "", s.attachments ?? []));
 		const sQuotes = s.quotes?.length ? s.quotes.map((q) => ({ ...q })) : undefined;
 		const sRefs = s.references?.length ? s.references.map((r) => ({ ...r })) : undefined;
 		const sDesign = s.designRefs?.length ? s.designRefs.map((r) => ({ ...r })) : undefined;
@@ -10118,7 +10110,7 @@ export class Store extends Model {
 		if (tab.starting) return;
 		this.markKey(`${tab.agent}:${tab.session}`, false);
 		this.keepTab(tab);
-		if (!alone && tab.kind !== "peer-chat") raw = tab.takePaths(raw);
+		if (!alone && tab.kind !== "peer-chat") raw = withAllPaths(raw, tab.attachments);
 		const typed0 = raw.trim();
 		const qState = alone ? undefined : this.activeQuestionDraft(tab);
 		const answeredText = qState
@@ -10148,6 +10140,7 @@ export class Store extends Model {
 			tab.starting = true;
 			if (!alone) {
 				tab.draft = "";
+				tab.dropPaths();
 				tab.touchDraft();
 			}
 			tab.touch();
@@ -10180,6 +10173,7 @@ export class Store extends Model {
 			tab.starting = true;
 			if (!alone) {
 				tab.draft = "";
+				tab.dropPaths();
 				tab.touchDraft();
 			}
 			const mine = tab.add({ t: "user", text: loopTyped, at: Date.now() });
@@ -10250,7 +10244,8 @@ export class Store extends Model {
 		const sent = quotes.length ? quotes.map((q): SentQuote => ({ text: q.text, source: q.source, ...(q.reply?.trim() ? { reply: q.reply.trim() } : {}) })) : undefined;
 		const sentRefs = references.length ? references.map((r): SentReference => ({ ...r })) : undefined;
 		const text = withQuotes(sent ?? [], typed);
-		const files = alone ? [] : tab.attachments.splice(0);
+		// Paths are in the text already.
+		const files = alone ? [] : tab.attachments.splice(0).filter((f) => !f.path);
 		tab.questionDraft = undefined;
 		if (!alone) {
 			tab.draft = "";
@@ -10273,7 +10268,7 @@ export class Store extends Model {
 		const firstLine = (typed || text).trim();
 		let setTitle = false;
 		if (firstLine && !conv?.name && !conv?.topic && !this.titles.has(titleKey)) {
-			this.titles.set(titleKey, short(oneLine(firstLine), 48));
+			this.titles.set(titleKey, short(oneLine(pathNames(firstLine)), 48));
 			setTitle = true;
 		}
 		// An owner message in this conversation answers any open questions it had.
@@ -13271,7 +13266,7 @@ export class Store extends Model {
 				if (p.kind === "prompt" && !p.compact && !this.titles.has(key)) {
 					const conv = this.convOf(p.agent, p.session);
 					const rawText = typeof p.body === "string" && p.body.trim() ? p.body : typeof p.prompt === "string" ? p.prompt : "";
-					const clean = oneLine(stripReferencesNote(rawText).replace(/(?:^|\n\n)\[(?:your owner points at|files attached by your owner,)[\s\S]*$/, "").trim()) || attachedFiles(String(p.prompt ?? "")).join(", ");
+					const clean = oneLine(pathNames(stripReferencesNote(rawText)).replace(/(?:^|\n\n)\[(?:your owner points at|files attached by your owner,)[\s\S]*$/, "").trim()) || attachedFiles(String(p.prompt ?? "")).join(", ");
 					if (clean && !conv?.topic) this.titles.set(key, short(clean, 48));
 				}
 				this.dirty.add(this);

@@ -6,9 +6,10 @@ import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { mediaSrcSet } from "../api.ts";
+import { pathNames } from "../../../src/attached.ts";
 import { LinkedText, type Where } from "../markdown.tsx";
 import type { OwnerImage, SentQuote, SentReference } from "../model.ts";
-import { pathNames, plural } from "../text.ts";
+import { plural } from "../text.ts";
 
 export type StickyUserStatus = "queued" | "steered" | "read";
 
