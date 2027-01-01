@@ -29,6 +29,7 @@ import { Markdown, Video, type Where } from "./markdown.tsx";
 import { isMarkdownFile, parentDirOf } from "./markdown-clean.ts";
 import { BoardTab } from "./Board.tsx";
 import { CanvasPanel, LiveShareDesignPanel } from "./Canvas.tsx";
+import { SimulatorView } from "./Simulator.tsx";
 import { bridge, type BrowserRoomAudio, type ShareAnchor } from "./bridge.ts";
 import { codeTabOf, resolveCodeDock } from "./code-dock.ts";
 import * as dock from "./dock.ts";
@@ -1101,6 +1102,7 @@ const CODE_TAB_LABELS: Record<CodeTabName, string> = {
 	files: "Files",
 	terminal: "Terminal",
 	browser: "Browser",
+	simulator: "Simulator",
 	design: "Design",
 	canvas: "Canvas",
 	agent: "Agent",
@@ -1674,6 +1676,7 @@ function CodeToolBody({
 	}
 	if (item === "board") return <BoardTab tab={tab} />;
 	if (item === "browser") return <BrowserView key={panelKey(tab)} tab={tab} active={active} />;
+	if (item === "simulator") return <SimulatorView key={panelKey(tab)} tab={tab} active={active} />;
 	if (item === "design") return isLiveShare ? <LiveShareDesignPanel key={panelKey(tab)} tab={tab} /> : <DesignPanel key={panelKey(tab)} tab={tab} active={active} />;
 	if (item === "canvas") return <CanvasPanel key={panelKey(tab)} tab={tab} active={active} />;
 	if (item === "terminal") {
@@ -1723,7 +1726,7 @@ export function CodePanel({ tab, active = true }: { tab: Tab; active?: boolean }
 		? rawView === "canvas" || rawView === "design" || rawView === "files" || rawView === "artifacts" || (rawView === "board" && canLiveShareBoard)
 			? rawView
 			: "participants"
-		: isPeer && (rawView === "design" || rawView === "canvas" || rawView === "running" || rawView === "board" || rawView === "artifacts")
+		: isPeer && (rawView === "design" || rawView === "canvas" || rawView === "running" || rawView === "board" || rawView === "artifacts" || rawView === "simulator")
 			? "files"
 			: rawView;
 	const liveShareSnap = isLiveShare && tab.liveShareId ? store.liveShareSnapshotOf(tab.liveShareId) : undefined;
@@ -1764,13 +1767,14 @@ export function CodePanel({ tab, active = true }: { tab: Tab; active?: boolean }
 		const list: CodeTabName[] = ["changes", "files"];
 		if (!remoteHost) list.push("terminal");
 		list.push("browser");
+		if (!isPeer && (tab.simulatorActive || activeTab === "simulator")) list.push("simulator");
 		if (!isPeer) list.push("design", "canvas");
 		list.push("agent");
 		if (!isPeer && (hasParticipants || activeTab === "participants")) list.push("participants");
 		if (!isPeer && (tab.programs.length > 0 || activeTab === "running")) list.push("running");
 		if (!isPeer && (tab.boards.length > 0 || activeTab === "board")) list.push("board");
 		return list;
-	}, [isLiveShare, isPeer, remoteHost, artifactsCount, canLiveShareBoard, hasParticipants, tab.programs.length, tab.boards.length, activeTab]);
+	}, [isLiveShare, isPeer, remoteHost, artifactsCount, canLiveShareBoard, hasParticipants, tab.simulatorActive, tab.programs.length, tab.boards.length, activeTab]);
 
 	const meta: CodeTabMeta = {
 		tab,

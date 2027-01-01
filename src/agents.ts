@@ -69,6 +69,7 @@ import { cleanStalePiMcp, editJson, removeServer } from "./mcp-config.ts";
 import { fetchToFile, hostMatches, httpTarget, isLoopbackHost, isMetadataHost, isPrivateAddress, isUnspecifiedAddress, normalizeHost } from "./net.ts";
 import { isExplicitBrowserLocalRule, matchPermission, type PermissionRule, type PersistOffer, ruleMatches, samePermissionRule, suggestBashTarget } from "./permissions.ts";
 import { APP_LOOK, appInputTools, appTarget, computerSession } from "./computer.ts";
+import { SIM_LOOK, simulatorSession } from "./simulator.ts";
 import { browserInputTools } from "./browser-input.ts";
 import { plainFileTools, sandboxedFileTools, sandboxExec, sandboxStreamOut, sniffImage } from "./sandbox-fs.ts";
 import { ARTIFACT_HARD_BYTES, ARTIFACT_HARD_TOTAL, HAND_FILES, type HandedFile, handedText, placeFiles, placeStagedFiles } from "./handover.ts";
@@ -98,6 +99,7 @@ import { askedOf, pineTools } from "./tools.ts";
 import { type Program, Programs } from "./programs.ts";
 import { type BrowserState, BrowserViews, keptAddress, VISITED } from "./browser-view.ts";
 import { type ComputerState, ComputerViews } from "./computer-view.ts";
+import { type SimulatorState, SimulatorViews } from "./simulator-view.ts";
 import { chromeConnected, chromeFile } from "./chrome.ts";
 import { Goals } from "./goals.ts";
 import { Swarms } from "./swarm.ts";
@@ -1371,6 +1373,9 @@ export class AgentManager {
 	/** Standby pre-prompt browsers for unsent draft conversations, keyed by `"agent:session"`. */
 	private draftBrowsers = new Map<string, { proc: ChildProcess; timer?: NodeJS.Timeout; adopted: boolean; ready: Promise<boolean> }>();
 	private readonly computerViews: ComputerViews;
+	private readonly simulatorViews: SimulatorViews;
+	/** On-demand standalone simulator servers when the owner interacts with the Simulator tab before the agent opens a session. */
+	private draftSimulators = new Map<string, { proc: ChildProcess; timer?: NodeJS.Timeout; ready: Promise<boolean> }>();
 	/** How much of a subscription's usage windows is used (Claude, ChatGPT sign-ins), from the model's answers (src/quota.ts). */
 	readonly quotas = new Quotas();
 	/** Until when a UI of the owner's counts as showing the browser itself (browserEmbedded). */
@@ -1544,6 +1549,7 @@ export class AgentManager {
 		this.programs = new Programs(path.join(deps.cfg.dataDir, "programs"));
 		this.views = new BrowserViews(path.join(deps.cfg.dataDir, "browser-view"));
 		this.computerViews = new ComputerViews(path.join(deps.cfg.dataDir, "computer-views"));
+		this.simulatorViews = new SimulatorViews(path.join(deps.cfg.dataDir, "simulator-views"));
 		this.denials = new Denials(deps.log, denialTools());
 		this.goals = new Goals(this, deps.log, sessionKey);
 		this.swarms = new Swarms(this, deps.log, sessionKey);
@@ -1826,6 +1832,122 @@ export class AgentManager {
 	/** Owner-only: bring the currently previewed app window to the front on the host computer. */
 	computerFocus(agentId: string, session: string): Promise<boolean> {
 		return this.computerViews.focus(this.browserOf(agentId, session));
+	}
+
+	/** Whether an owner conversation on `agentId` has an enabled built-in simulator MCP server, and why not if missing. */
+	private simulatorAvailability(agent: AgentConfig | undefined, rawSession: string): { server?: McpServerConfig; reason?: "not-configured" | "sandbox-mode" } {
+		if (!agent || !rawSession || rawSession.includes("~") || rawSession.startsWith("_t") || rawSession.startsWith("_e") || rawSession.startsWith("peer:")) {
+			return { reason: "sandbox-mode" };
+		}
+		const key = sessionKey(rawSession);
+		const server = Object.values(effectiveMcp(this.cfg, agent, key)).find((s) => s.pine === "simulator");
+		if (!server) return { reason: "not-configured" };
+		if (!this.simulatorFor(agent, "owner", undefined, key)) return { reason: "sandbox-mode" };
+		return { server };
+	}
+
+	private simulatorServerOf(agent: AgentConfig, rawSession: string): McpServerConfig | undefined {
+		return this.simulatorAvailability(agent, rawSession).server;
+	}
+
+	private async stopDraftSimulator(perm: string): Promise<void> {
+		const entry = this.draftSimulators.get(perm);
+		if (!entry) return;
+		this.draftSimulators.delete(perm);
+		clearTimeout(entry.timer);
+		try {
+			entry.proc.stdin?.end();
+			entry.proc.kill();
+		} catch {
+			// ignore
+		}
+	}
+
+	private startDraftSimulator(agent: AgentConfig, key: string): Promise<boolean> {
+		if (this.stopping) return Promise.resolve(false);
+		const perm = `${agent.id}:${key}`;
+		if (this.simulatorViews.has(perm)) return Promise.resolve(true);
+		const existing = this.draftSimulators.get(perm);
+		if (existing && existing.proc.exitCode === null && existing.proc.signalCode === null) return existing.ready;
+		const server = this.simulatorServerOf(agent, key);
+		if (!server) return Promise.resolve(false);
+		const extra = simulatorSession({ owner: true, level: this.sessionLevel(agent, key), dataDir: this.cfg.dataDir, viewFile: this.simulatorViews.file(perm) });
+		if (!extra) return Promise.resolve(false);
+		const spec = toPiMcp("simulator", server, extra) as { command: string; args: string[]; env?: Record<string, string> };
+		const proc = spawn(spec.command, spec.args, {
+			cwd: agent.workspace,
+			env: { ...process.env, ...(spec.env ?? {}) },
+			stdio: ["pipe", "ignore", "inherit"],
+		});
+		proc.stdin?.on("error", () => {});
+		let resolveReady!: (ok: boolean) => void;
+		const ready = new Promise<boolean>((resolve) => {
+			resolveReady = resolve;
+		});
+		const entry = { proc, timer: undefined as NodeJS.Timeout | undefined, ready };
+		this.draftSimulators.set(perm, entry);
+		const arm = () => {
+			clearTimeout(entry.timer);
+			entry.timer = setTimeout(() => void this.stopDraftSimulator(perm), Math.max(agent.idleMs, 5 * 60_000));
+		};
+		arm();
+		proc.once("exit", () => {
+			clearTimeout(entry.timer);
+			if (this.draftSimulators.get(perm) === entry) this.draftSimulators.delete(perm);
+		});
+		proc.on("error", () => {
+			clearTimeout(entry.timer);
+			if (this.draftSimulators.get(perm) === entry) this.draftSimulators.delete(perm);
+		});
+		void (async () => {
+			for (let i = 0; i < 200 && !this.stopping && !this.simulatorViews.has(perm) && proc.exitCode === null && proc.signalCode === null; i++) {
+				await sleep(25);
+			}
+			const ok = !this.stopping && this.simulatorViews.has(perm) && proc.exitCode === null && proc.signalCode === null;
+			if (!ok && this.draftSimulators.get(perm) === entry) await this.stopDraftSimulator(perm);
+			resolveReady(ok);
+		})();
+		return ready;
+	}
+
+	/** Live iOS Simulator / Android Emulator state for a conversation (never probes SDKs until used). */
+	async simulatorState(agentId: string, session: string): Promise<SimulatorState> {
+		const perm = this.browserOf(agentId, session);
+		const state = await this.simulatorViews.state(perm);
+		const avail = this.simulatorAvailability(this.cfg.agents[agentId], session);
+		if (!state.open && !avail.server) return { ...state, available: false, unavailableReason: avail.reason };
+		return state;
+	}
+
+	/** On-demand device discovery for the Simulator tab (spawns a standby door if no session is up yet). */
+	async simulatorDevices(agentId: string, session: string): Promise<SimulatorState> {
+		const perm = this.browserOf(agentId, session);
+		if (!this.simulatorViews.has(perm)) {
+			const agent = this.cfg.agents[agentId];
+			const avail = this.simulatorAvailability(agent, session);
+			if (!agent || !avail.server || !(await this.startDraftSimulator(agent, sessionKey(session)))) {
+				return { open: false, devices: [], hasFrame: false, seq: 0, available: false, unavailableReason: avail.reason ?? "not-configured" };
+			}
+		}
+		return this.simulatorViews.devices(perm);
+	}
+
+	/** Latest JPEG/PNG frame of the conversation's active simulator or Android device. */
+	simulatorFrame(agentId: string, session: string): Promise<{ bytes: Buffer; mime: "image/jpeg" | "image/png" } | undefined> {
+		return this.simulatorViews.frame(this.browserOf(agentId, session));
+	}
+
+	/** Owner-driven simulator action (boot, select, shutdown, tap, swipe, key, text, button, open_url). */
+	async simulatorInput(agentId: string, session: string, op: Record<string, unknown>): Promise<SimulatorState> {
+		const perm = this.browserOf(agentId, session);
+		if (!this.simulatorViews.has(perm)) {
+			const agent = this.cfg.agents[agentId];
+			const avail = this.simulatorAvailability(agent, session);
+			if (!agent || !avail.server || !(await this.startDraftSimulator(agent, sessionKey(session)))) {
+				return { open: false, devices: [], hasFrame: false, seq: 0, available: false, unavailableReason: avail.reason ?? "not-configured" };
+			}
+		}
+		return this.simulatorViews.input(perm, op);
 	}
 
 	/** What the owner did in the picture: clicks, keys, the wheel. Checked by the browser's server, piece by piece. */
@@ -2138,6 +2260,7 @@ export class AgentManager {
 		fs.rmSync(path.join(this.cfg.dataDir, "browser-local"), { recursive: true, force: true });
 		this.views.clear();
 		this.computerViews.clear();
+		this.simulatorViews.clear();
 		this.lookAtSkills();
 		// Snapshot already-queued tasks before startup recovery submits any new continuation tasks.
 		const pending = this.tasks.byStatus("pending");
@@ -6512,6 +6635,7 @@ export class AgentManager {
 		for (const s of (this.schedules?.available(agentId) ?? []).filter((x) => x.scope === agentId)) this.schedules!.remove(agentId, s.name);
 		for (const live of [...this.lives.values()]) if (live.agent.id === agentId) await this.dispose(live, "end");
 		for (const perm of [...this.draftBrowsers.keys()]) if (perm.startsWith(`${agentId}:`)) await this.stopDraftBrowser(perm, { force: true });
+		for (const perm of [...this.draftSimulators.keys()]) if (perm.startsWith(`${agentId}:`)) await this.stopDraftSimulator(perm);
 		for (const key of ["main", "main~u"]) {
 			this.releaseBgClaims(`${agentId}:${key}`);
 			this.programs.stopAll(`${agentId}:${key}`);
@@ -6578,6 +6702,7 @@ export class AgentManager {
 		if (keys.some((k) => this.programs.list(k).length || this.programs.running(k).length)) throw new Error(`${from} left programs running in a conversation; stop them first (they are listed beside it), then rename it`);
 		for (const live of [...this.lives.values()]) if (live.agent.id === from) await this.dispose(live);
 		for (const perm of [...this.draftBrowsers.keys()]) if (perm.startsWith(`${from}:`)) await this.stopDraftBrowser(perm, { force: true });
+		for (const perm of [...this.draftSimulators.keys()]) if (perm.startsWith(`${from}:`)) await this.stopDraftSimulator(perm);
 		await this.sources?.detach(from);
 		this.forgetAgentCaches(from);
 		const done = renameAgent(this.cfg, { kv: this.kv, tasks: this.tasks, boards: this.boards }, from, to);
@@ -6682,7 +6807,7 @@ export class AgentManager {
 					if (files.sessionFile) files.sessionFile = path.join(files.sessionDir, path.basename(files.sessionFile));
 				}
 			}
-			for (const [old, fresh] of [[this.views.file(was), this.views.file(now)], [this.computerViews.file(was), this.computerViews.file(now)], [this.localFile(was), this.localFile(now)]]) if (fs.existsSync(old)) fs.renameSync(old, fresh);
+			for (const [old, fresh] of [[this.views.file(was), this.views.file(now)], [this.computerViews.file(was), this.computerViews.file(now)], [this.simulatorViews.file(was), this.simulatorViews.file(now)], [this.localFile(was), this.localFile(now)]]) if (fs.existsSync(old)) fs.renameSync(old, fresh);
 			for (const l of this.lives.values()) {
 				if (l.perm === was) l.perm = now;
 				if (l.board === was) l.board = now;
@@ -8290,6 +8415,7 @@ export class AgentManager {
 		clearTimeout(grace);
 		await Promise.allSettled([...this.lives.values()].map((l) => this.dispose(l)));
 		await Promise.allSettled([...this.draftBrowsers.keys()].map((perm) => this.stopDraftBrowser(perm, { force: true })));
+		await Promise.allSettled([...this.draftSimulators.keys()].map((perm) => this.stopDraftSimulator(perm)));
 		for (const [id, w] of this.waiters) this.settleWaiters({ id, agent: w.agent, status: "cancelled", text: "", error: INTERRUPTED });
 		this.openWords.clear();
 		await this.acp.stop();
@@ -12526,7 +12652,7 @@ export class AgentManager {
 		// App control is registered only where it may be used: the owner's own conversations that work
 		// without a sandbox ("auto", "bypass"), on a system that has it. Everything else never sees the server.
 		const session = task ? this.permSession(task) : "main";
-		const apps = Object.entries(p.mcp).filter(([, s]) => s.pine === "computer" && !this.computerFor(agent, trust, s, task?.meta.level, session));
+		const apps = Object.entries(p.mcp).filter(([, s]) => (s.pine === "computer" && !this.computerFor(agent, trust, s, task?.meta.level, session)) || (s.pine === "simulator" && !this.simulatorFor(agent, trust, task?.meta.level, session)));
 		if (apps.length) p = { ...p, mcp: Object.fromEntries(Object.entries(p.mcp).filter(([n]) => !apps.some(([name]) => name === n))) };
 		if (leaf) p = { ...p, tools: task?.meta.tools ? p.tools.filter((t) => task.meta.tools!.includes(t)) : p.tools, mcp: agent.subagents.mcp ? p.mcp : {}, delegates: [], subagents: false };
 		return p;
@@ -12536,6 +12662,12 @@ export class AgentManager {
 	private computerFor(agent: AgentConfig, trust: Trust, server: McpServerConfig, cap?: Level, session = "main", viewFile?: string): { helperDir: string; viewFile?: string } | undefined {
 		const base = trust === "owner" ? this.sessionLevel(agent, session) : levelOf(agent);
 		return computerSession({ owner: trust === "owner", level: stricter(base, cap), dataDir: this.cfg.dataDir, viewFile, standIn: Boolean((server.options as { helper?: unknown } | undefined)?.helper) });
+	}
+
+	/** What pine tells the mobile simulator server of a session, or undefined where the session does not get it (see simulatorSession). */
+	private simulatorFor(agent: AgentConfig, trust: Trust, cap?: Level, session = "main", viewFile?: string): { helperDir: string; viewFile?: string } | undefined {
+		const base = trust === "owner" ? this.sessionLevel(agent, session) : levelOf(agent);
+		return simulatorSession({ owner: trust === "owner", level: stricter(base, cap), dataDir: this.cfg.dataDir, viewFile });
 	}
 
 	private isUnattendedTask(task: Task): boolean {
@@ -14205,7 +14337,10 @@ export class AgentManager {
 						browserHandoff = { attachFile: this.views.file(live.perm) };
 					}
 				}
-				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id), this.cfg.http?.port, browserHandoff) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
+				if (server.pine === "simulator" && live.trust === "owner" && !profile.leaf && this.draftSimulators.has(live.perm)) {
+					void this.stopDraftSimulator(live.perm);
+				}
+				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id), this.cfg.http?.port, browserHandoff) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "simulator" ? (this.simulatorFor(agent, live.trust, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.simulatorViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
 				pi.registerMcpServer(name, toPiMcp(name, server, extra, { acp }));
 			}
 
@@ -14608,6 +14743,9 @@ export class AgentManager {
 				// A tool of the bundled app control server, by its own name ("app_click").
 				const appServer = prefixes.find((p) => tool.startsWith(p.prefix) && profile.mcp[p.name]?.pine === "computer");
 				const appTool = appServer ? tool.slice(appServer.prefix.length) : undefined;
+				// A tool of the bundled mobile simulator server ("sim_boot", "sim_tap", ...).
+				const simServer = prefixes.find((p) => tool.startsWith(p.prefix) && profile.mcp[p.name]?.pine === "simulator");
+				const simTool = simServer ? tool.slice(simServer.prefix.length) : undefined;
 				// Once a goal turn has asked the owner a question, pause further non-question tools
 				// until the question is answered (multi-question turns may still call `question`).
 				if (run.goalPaused && tool !== "question" && this.openQuestions(agent.id, run.task.session).length > 0) {
@@ -14627,7 +14765,7 @@ export class AgentManager {
 						cwd: roots.cwd,
 						shellReaches: true,
 						router: live.routers?.has(tool),
-						mcp: s !== undefined ? { readOnly: pi.getAllTools().find((x: any) => x.name === tool)?.annotations?.readOnlyHint === true, watched: false } : undefined,
+						mcp: s !== undefined ? { readOnly: pi.getAllTools().find((x: any) => x.name === tool)?.annotations?.readOnlyHint === true || (simTool !== undefined && SIM_LOOK.includes(simTool)), watched: false } : undefined,
 						app: appTool !== undefined ? { look: APP_LOOK.includes(appTool) } : undefined,
 						sends: false,
 						peerTrust: plannedPeer ? this.peers?.get(plannedPeer.peer)?.trust : undefined,
@@ -14896,7 +15034,7 @@ export class AgentManager {
 					shellReaches: !sandboxed || agent.sandbox.network || network || live.wide(),
 					tainted: false,
 					router: live.routers?.has(tool),
-					mcp: server !== undefined ? { readOnly: pi.getAllTools().find((x: any) => x.name === tool)?.annotations?.readOnlyHint === true, watched: false } : undefined,
+					mcp: server !== undefined ? { readOnly: pi.getAllTools().find((x: any) => x.name === tool)?.annotations?.readOnlyHint === true || (simTool !== undefined && SIM_LOOK.includes(simTool)), watched: false } : undefined,
 					app: appTool !== undefined ? { look: APP_LOOK.includes(appTool) } : undefined,
 					uploadPaths,
 					sends: false,

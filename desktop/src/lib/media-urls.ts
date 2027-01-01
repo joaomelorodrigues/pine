@@ -23,6 +23,8 @@ export function createMediaUrls(mediaBase: string) {
 		browser: (agent: string, session: string, n: number) => `${mediaBase}${agentBasePath(agent)}/browser/frame?session=${e(session)}&n=${n}`,
 		/** Latest live JPEG frame of the app currently steered by computer-use; `n` busts browser cache. */
 		computer: (agent: string, session: string, n: number) => `${mediaBase}${agentBasePath(agent)}/computer/frame?session=${e(session)}&n=${n}`,
+		/** Latest live JPEG/PNG frame of the conversation's iOS Simulator or Android device; `n` busts cache. */
+		simulator: (agent: string, session: string, n: number) => `${mediaBase}${agentBasePath(agent)}/simulator/frame?session=${e(session)}&n=${n}`,
 		tool: (id: string, peer?: string) => `${mediaBase}${peerRoot(peer)}/media/tool/${e(id)}`,
 		/** An uploaded P2P shared-room media file (`<dataDir>/media/share/<file>`). */
 		share: (file: string, peer?: string) => `${mediaBase}${peerRoot(peer)}/media/share/${e(file)}`,

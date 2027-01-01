@@ -171,14 +171,14 @@ export type NonChatTab = (typeof NON_CHAT_TABS)[number];
 export const isNonChatTab = (value: unknown): value is NonChatTab => typeof value === "string" && (NON_CHAT_TABS as readonly string[]).includes(value);
 
 /** Side panel views that can be persisted across restarts. */
-export const CODE_VIEWS = ["agent", "participants", "files", "artifacts", "changes", "base", "turn", "running", "board", "terminal", "browser", "design", "canvas"] as const;
+export const CODE_VIEWS = ["agent", "participants", "files", "artifacts", "changes", "base", "turn", "running", "board", "terminal", "browser", "simulator", "design", "canvas"] as const;
 
 export type CodeViewName = (typeof CODE_VIEWS)[number];
 
 export const isCodeView = (value: unknown): value is CodeViewName => typeof value === "string" && (CODE_VIEWS as readonly string[]).includes(value);
 
 /** Top-level tool tabs inside the Code pane, in their canonical order. */
-export const CODE_TABS = ["changes", "files", "terminal", "browser", "design", "canvas", "agent", "participants", "running", "board"] as const;
+export const CODE_TABS = ["changes", "files", "terminal", "browser", "simulator", "design", "canvas", "agent", "participants", "running", "board"] as const;
 
 export type CodeTabName = (typeof CODE_TABS)[number];
 

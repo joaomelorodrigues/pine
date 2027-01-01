@@ -11,6 +11,7 @@ import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, Des
 import type { CanvasDoc, CanvasHtmlEdit, CanvasSessionState, CanvasStateOp, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
+import type { SimulatorDevice, SimulatorKind, SimulatorOrientation, SimulatorPlatform, SimulatorState } from "../../src/simulator-view.ts";
 import { type InstructionScope, instructionUpdateKey, type MemoryUpdate, normalizeInstructionUpdates, type ToolEditDiff } from "../../src/memory-diff.ts";
 import type {
 	ReleaseTimeline,
@@ -34,6 +35,11 @@ export type {
 	TimelinePoint,
 	TimelineReleaseMark,
 	TimelineSeries,
+	SimulatorDevice,
+	SimulatorKind,
+	SimulatorOrientation,
+	SimulatorPlatform,
+	SimulatorState,
 };
 
 export interface ReleaseHighlight {
@@ -1667,6 +1673,10 @@ export const api = {
 	/** Live app-control preview state and owner-only window focus for a conversation. */
 	computer: (agent: string, session: string) => get<ComputerState>(`${a(agent)}/computer${s(session)}`),
 	computerFocus: (agent: string, session: string) => post<{ ok: boolean }>(`${a(agent)}/computer/focus`, { session }),
+	/** Live iOS Simulator / Android Emulator state, on-demand device discovery, and owner interaction. */
+	simulator: (agent: string, session: string) => get<SimulatorState>(`${a(agent)}/simulator${s(session)}`),
+	simulatorDevices: (agent: string, session: string) => get<SimulatorState>(`${a(agent)}/simulator/devices${s(session)}`),
+	simulatorInput: (agent: string, session: string, op: Record<string, unknown>) => post<SimulatorState>(`${a(agent)}/simulator/input`, { session, op }),
 	design: (agent: string, session: string) => get<DesignState>(`${a(agent)}/design${s(session)}`),
 	canvasList: (agent: string, session: string) => get<{ state: CanvasSessionState; cursors: SurfaceCursor[] }>(`${a(agent)}/canvas${s(session)}`),
 	canvasDoc: (agent: string, session: string, id: string, version?: number) =>
