@@ -578,7 +578,7 @@ class SimulatorRuntime {
 		if (this.frameInflight) return this.frameInflight;
 		this.frameInflight = (async () => {
 			try {
-				const frame = dev.platform === "ios" ? await this.ios.screenshot(dev.id, maxEdge, force ? 0.82 : 0.72) : await this.android.screenshot(dev.id, maxEdge);
+				const frame = dev.platform === "ios" ? await this.ios.screenshot(dev.id, maxEdge, force ? 0.82 : 0.72) : await this.android.screenshot(dev.id, maxEdge, force);
 				this.frameCache = { ...frame, at: Date.now() };
 				this.seq++;
 				this.error = undefined;

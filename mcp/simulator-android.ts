@@ -1,9 +1,11 @@
 // Pure Node.js Android Emulator & USB/Wi-Fi device backend for Pine's bundled "simulator" MCP server.
 // Zero external dependencies:
 //   - Lazy SDK discovery (ANDROID_HOME, ANDROID_SDK_ROOT, OS default folders, PATH) — never runs until used.
-//   - Headless Android Emulator control via Google's official gRPC EmulatorController over node:http2
-//     (matching Android Studio's embedded emulator) with a tiny hand-coded protobuf wire encoder/decoder.
-//   - Automatic ADB fallback for emulators without gRPC AND for physical USB/Wi-Fi Android phones.
+//   - Hardware-accelerated hidden-window AVD boot (`-qt-hide-window -gpu host`, matching Android Studio's
+//     embedded emulator, with automatic `-no-window` fallback on headless machines without GPU).
+//   - Persistent HTTP/2 gRPC connection to Google's official `EmulatorController` (`streamScreenshot`
+//     event-driven frame push + `sendTouch` / `sendKey` / `setPhysicalModel`), with automatic idle stream
+//     teardown and ADB fallback for physical USB/Wi-Fi Android phones.
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import http2 from "node:http2";
@@ -29,6 +31,15 @@ export interface AndroidFrame {
 interface GrpcEndpoint {
 	port: number;
 	token?: string;
+}
+
+interface StreamState {
+	stream: http2.ClientHttp2Stream;
+	maxEdge: number;
+	latest?: AndroidFrame & { seq: number; at: number };
+	waiters: Array<(frame: AndroidFrame | undefined) => void>;
+	idleTimer?: ReturnType<typeof setTimeout>;
+	closed: boolean;
 }
 
 const isWin = process.platform === "win32";
@@ -103,6 +114,12 @@ export function androidMissingHint(tc: AndroidToolchain): string | undefined {
 }
 
 // ---- Minimal protobuf wire encoder/decoder for EmulatorController gRPC --------------------------
+// Field numbers match Google's `android.emulation.control.EmulatorController` (`emulator_controller.proto`):
+//   ImageFormat { format=1 (PNG=0, RGBA8888=1, RGB888=2), rotation=2, width=3, height=4, display=5 }
+//   Image       { format=1, width=2 (deprecated), height=3 (deprecated), image=4 (bytes), seq=5 }
+//   Touch       { x=1, y=2, identifier=3, pressure=4 }; TouchEvent { touches=1, display=2 }
+//   KeyboardEvent { codeType=1, eventType=2 (keydown=0, keyup=1, keypress=2), keyCode=3, key=4, text=5 }
+//   PhysicalModelValue { target=1 (ROTATION=1), status=2, value=3 (ParameterValue { data=1 packed float }), interpolation=4 }
 
 function encodeVarint(value: number | bigint): Buffer {
 	let v = typeof value === "bigint" ? BigInt.asUintN(64, value) : BigInt.asUintN(64, BigInt(Math.trunc(value)));
@@ -128,10 +145,10 @@ function pbString(field: number, value: string): Buffer {
 	return pbBytes(field, Buffer.from(value, "utf8"));
 }
 
-function pbFloat(field: number, value: number): Buffer {
-	const buf = Buffer.allocUnsafe(4);
-	buf.writeFloatLE(value, 0);
-	return Buffer.concat([encodeVarint((field << 3) | 5), buf]);
+function pbPackedFloats(field: number, values: number[]): Buffer {
+	const buf = Buffer.allocUnsafe(values.length * 4);
+	for (let i = 0; i < values.length; i++) buf.writeFloatLE(values[i], i * 4);
+	return pbBytes(field, buf);
 }
 
 function decodeVarint(buf: Buffer, offset: number): { value: number; next: number } {
@@ -158,8 +175,8 @@ function skipField(buf: Buffer, offset: number, wire: number): number {
 	return buf.length;
 }
 
-/** Decode ImageFormat { format=1, width=2, height=3 } */
-function decodeImageFormat(buf: Buffer): { format: number; width: number; height: number } {
+/** Decode ImageFormat { format=1, rotation=2, width=3, height=4 } */
+export function decodeImageFormat(buf: Buffer): { format: number; width: number; height: number } {
 	let i = 0;
 	let format = 0;
 	let width = 0;
@@ -169,12 +186,12 @@ function decodeImageFormat(buf: Buffer): { format: number; width: number; height
 		const field = tag.value >>> 3;
 		const wire = tag.value & 7;
 		i = tag.next;
-		if (wire === 0 && (field === 1 || field === 2 || field === 3)) {
+		if (wire === 0 && (field === 1 || field === 3 || field === 4)) {
 			const v = decodeVarint(buf, i);
 			i = v.next;
 			if (field === 1) format = v.value;
-			else if (field === 2) width = v.value;
-			else if (field === 3) height = v.value;
+			else if (field === 3) width = v.value;
+			else if (field === 4) height = v.value;
 		} else {
 			i = skipField(buf, i, wire);
 		}
@@ -182,12 +199,13 @@ function decodeImageFormat(buf: Buffer): { format: number; width: number; height
 	return { format, width, height };
 }
 
-/** Decode Image { format=1 (ImageFormat), image=3 (bytes) } */
-function decodeImageReply(buf: Buffer): { format: number; width: number; height: number; image: Buffer } {
+/** Decode Image { format=1 (ImageFormat), width=2, height=3, image=4 (bytes), seq=5 } */
+export function decodeImageReply(buf: Buffer): { format: number; width: number; height: number; image: Buffer; seq: number } {
 	let i = 0;
 	let format = 0;
 	let width = 0;
 	let height = 0;
+	let seq = 0;
 	let image = Buffer.alloc(0);
 	while (i < buf.length) {
 		const tag = decodeVarint(buf, i);
@@ -199,18 +217,37 @@ function decodeImageReply(buf: Buffer): { format: number; width: number; height:
 			const sub = buf.subarray(len.next, len.next + len.value);
 			const parsed = decodeImageFormat(sub);
 			format = parsed.format;
-			width = parsed.width;
-			height = parsed.height;
+			if (parsed.width > 0) width = parsed.width;
+			if (parsed.height > 0) height = parsed.height;
 			i = len.next + len.value;
-		} else if (field === 3 && wire === 2) {
+		} else if (field === 2 && wire === 0) {
+			const v = decodeVarint(buf, i);
+			if (!width && v.value > 0) width = v.value;
+			i = v.next;
+		} else if (field === 3 && wire === 0) {
+			const v = decodeVarint(buf, i);
+			if (!height && v.value > 0) height = v.value;
+			i = v.next;
+		} else if (field === 4 && wire === 2) {
 			const len = decodeVarint(buf, i);
 			image = Buffer.from(buf.subarray(len.next, len.next + len.value));
 			i = len.next + len.value;
+		} else if (field === 5 && wire === 0) {
+			const v = decodeVarint(buf, i);
+			seq = v.value;
+			i = v.next;
 		} else {
 			i = skipField(buf, i, wire);
 		}
 	}
-	return { format, width, height, image };
+	return { format, width, height, image, seq };
+}
+
+/** Encode ImageFormat { format=0 (PNG), width=maxEdge, height=maxEdge }. Emulator preserves aspect ratio within bounds. */
+export function encodeImageFormatPng(maxEdge: number): Buffer {
+	const bound = Math.max(240, Math.min(Math.round(maxEdge) || 900, 1440));
+	// PNG=0 is proto3 default so field 1 can be omitted or set explicitly; width=3, height=4.
+	return Buffer.concat([pbVarint(3, bound), pbVarint(4, bound)]);
 }
 
 function grpcFrame(msg: Buffer): Buffer {
@@ -220,92 +257,60 @@ function grpcFrame(msg: Buffer): Buffer {
 	return Buffer.concat([header, msg]);
 }
 
-function grpcUnary(endpoint: GrpcEndpoint, method: string, payload: Buffer, timeoutMs = 10_000): Promise<Buffer> {
-	return new Promise((resolve, reject) => {
-		const client = http2.connect(`http://127.0.0.1:${endpoint.port}`);
-		let settled = false;
-		const done = (err: Error | null, data?: Buffer) => {
-			if (settled) return;
-			settled = true;
-			clearTimeout(timer);
-			try {
-				client.close();
-			} catch {
-				// ignore
-			}
-			if (err) reject(err);
-			else resolve(data ?? Buffer.alloc(0));
-		};
-		const timer = setTimeout(() => done(new Error(`gRPC ${method} timed out`)), timeoutMs);
-		client.on("error", (e) => done(e));
-
-		const headers: http2.OutgoingHttpHeaders = {
-			":method": "POST",
-			":path": `/android.emulation.control.EmulatorController/${method}`,
-			"content-type": "application/grpc",
-			te: "trailers",
-		};
-		if (endpoint.token) headers.authorization = `Bearer ${endpoint.token}`;
-
-		const req = client.request(headers);
-		const chunks: Buffer[] = [];
-		let grpcStatus = "0";
-		let grpcMessage = "";
-		req.on("data", (c: Buffer) => chunks.push(c));
-		req.on("trailers", (t) => {
-			if (t["grpc-status"] !== undefined) grpcStatus = String(t["grpc-status"]);
-			if (t["grpc-message"] !== undefined) grpcMessage = decodeURIComponent(String(t["grpc-message"]));
-		});
-		req.on("response", (h) => {
-			if (h["grpc-status"] !== undefined) grpcStatus = String(h["grpc-status"]);
-			if (h["grpc-message"] !== undefined) grpcMessage = decodeURIComponent(String(h["grpc-message"]));
-		});
-		req.on("error", (e) => done(e));
-		req.on("end", () => {
-			if (grpcStatus !== "0") return done(new Error(`gRPC error ${grpcStatus}: ${grpcMessage || method}`));
-			const raw = Buffer.concat(chunks);
-			if (raw.length < 5) return done(null, Buffer.alloc(0));
-			const len = raw.readUInt32BE(1);
-			done(null, raw.subarray(5, 5 + len));
-		});
-		req.end(grpcFrame(payload));
-	});
+function grpcHeaders(endpoint: GrpcEndpoint, method: string): http2.OutgoingHttpHeaders {
+	const headers: http2.OutgoingHttpHeaders = {
+		":method": "POST",
+		":path": `/android.emulation.control.EmulatorController/${method}`,
+		"content-type": "application/grpc",
+		te: "trailers",
+	};
+	if (endpoint.token) headers.authorization = `Bearer ${endpoint.token}`;
+	return headers;
 }
 
 // ---- Running emulator gRPC discovery ------------------------------------------------------------
 
-function runningIniDir(): string {
-	if (process.platform === "darwin") return path.join(os.homedir(), "Library", "Caches", "TemporaryItems", "avd", "running");
-	if (process.platform === "win32") return path.join(process.env.LOCALAPPDATA ?? os.homedir(), "Temp", "avd", "running");
-	const runtime = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`;
-	return path.join(runtime, "avd", "running");
+function runningIniDirs(): string[] {
+	const dirs = new Set<string>();
+	if (process.platform === "darwin") {
+		dirs.add(path.join(os.homedir(), "Library", "Caches", "TemporaryItems", "avd", "running"));
+	} else if (process.platform === "win32") {
+		if (process.env.LOCALAPPDATA) dirs.add(path.join(process.env.LOCALAPPDATA, "Temp", "avd", "running"));
+		dirs.add(path.join(os.tmpdir(), "avd", "running"));
+	} else {
+		const runtime = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`;
+		dirs.add(path.join(runtime, "avd", "running"));
+		dirs.add(path.join(os.tmpdir(), "avd", "running"));
+	}
+	return [...dirs];
 }
 
 function discoverGrpcEndpoints(): Map<string, GrpcEndpoint> {
 	const map = new Map<string, GrpcEndpoint>();
-	const dir = runningIniDir();
-	let files: string[];
-	try {
-		files = fs.readdirSync(dir).filter((f) => /^pid_\d+\.ini$/.test(f));
-	} catch {
-		return map;
-	}
-	for (const file of files) {
+	for (const dir of runningIniDirs()) {
+		let files: string[];
 		try {
-			const text = fs.readFileSync(path.join(dir, file), "utf8");
-			const kv: Record<string, string> = {};
-			for (const line of text.split(/\r?\n/)) {
-				const eq = line.indexOf("=");
-				if (eq > 0) kv[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
-			}
-			const port = Number(kv["grpc.port"]);
-			if (!Number.isInteger(port) || port <= 0) continue;
-			const ep: GrpcEndpoint = { port, token: kv["grpc.token"] || undefined };
-			if (kv["port.serial"]) map.set(`emulator-${kv["port.serial"]}`, ep);
-			if (kv["avd.id"]) map.set(kv["avd.id"], ep);
-			if (kv["avd.name"]) map.set(kv["avd.name"], ep);
+			files = fs.readdirSync(dir).filter((f) => /^pid_\d+\.ini$/.test(f));
 		} catch {
-			// ignore stale ini
+			continue;
+		}
+		for (const file of files) {
+			try {
+				const text = fs.readFileSync(path.join(dir, file), "utf8");
+				const kv: Record<string, string> = {};
+				for (const line of text.split(/\r?\n/)) {
+					const eq = line.indexOf("=");
+					if (eq > 0) kv[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+				}
+				const port = Number(kv["grpc.port"]);
+				if (!Number.isInteger(port) || port <= 0) continue;
+				const ep: GrpcEndpoint = { port, token: kv["grpc.token"] || undefined };
+				if (kv["port.serial"]) map.set(`emulator-${kv["port.serial"]}`, ep);
+				if (kv["avd.id"]) map.set(kv["avd.id"], ep);
+				if (kv["avd.name"]) map.set(kv["avd.name"], ep);
+			} catch {
+				// ignore stale ini
+			}
 		}
 	}
 	return map;
@@ -345,16 +350,248 @@ function parseJpegSize(buf: Buffer): { width: number; height: number } {
 	return { width: 0, height: 0 };
 }
 
+// W3C KeyboardEvent.key names accepted by Android EmulatorController.sendKey (instant <2ms, no adb spawn).
+const GRPC_BUTTON_KEYS: Record<string, string> = {
+	home: "GoHome",
+	back: "GoBack",
+	recents: "AppSwitch",
+	lock: "Power",
+	power: "Power",
+	volume_up: "AudioVolumeUp",
+	volume_down: "AudioVolumeDown",
+};
+
+const GRPC_SPECIAL_KEYS: Record<string, string> = {
+	enter: "Enter",
+	return: "Enter",
+	backspace: "Backspace",
+	delete: "Delete",
+	escape: "Escape",
+	esc: "Escape",
+	tab: "Tab",
+	arrowup: "ArrowUp",
+	up: "ArrowUp",
+	arrowdown: "ArrowDown",
+	down: "ArrowDown",
+	arrowleft: "ArrowLeft",
+	left: "ArrowLeft",
+	arrowright: "ArrowRight",
+	right: "ArrowRight",
+};
+
 // ---- AndroidController --------------------------------------------------------------------------
 
 export class AndroidController {
 	private owned = new Map<string, { proc: ChildProcess; grpcPort: number; avd: string }>();
 	private grpcBySerial = new Map<string, GrpcEndpoint>();
-	private screenSize = new Map<string, { width: number; height: number }>();
+	private sessions = new Map<string, { endpoint: GrpcEndpoint; client: http2.ClientHttp2Session }>();
+	private streams = new Map<string, StreamState>();
+	/** Physical device resolution (from `wm size`), kept separate from scaled screenshot dimensions so touch coordinates stay exact. */
+	private displaySize = new Map<string, { width: number; height: number }>();
+	/** Last observed frame orientation (`width > height`) so touch mapping adapts cleanly when rotated. */
+	private lastFrameLandscape = new Map<string, boolean>();
 	private activePointer = new Map<string, { x: number; y: number; at: number }>();
 
 	toolchain(): AndroidToolchain {
 		return findAndroidToolchain();
+	}
+
+	private grpcFor(serial: string): GrpcEndpoint | undefined {
+		const cached = this.grpcBySerial.get(serial);
+		if (cached) return cached;
+		if (!serial.startsWith("emulator-")) return undefined;
+		const discovered = discoverGrpcEndpoints();
+		const ep = discovered.get(serial);
+		if (ep) this.grpcBySerial.set(serial, ep);
+		return ep;
+	}
+
+	/** Reuse one persistent HTTP/2 session per emulator so touch & frame RPCs skip TCP/H2 handshakes. */
+	private sessionFor(serial: string, ep: GrpcEndpoint): http2.ClientHttp2Session {
+		const existing = this.sessions.get(serial);
+		if (
+			existing &&
+			existing.endpoint.port === ep.port &&
+			existing.endpoint.token === ep.token &&
+			!existing.client.closed &&
+			!existing.client.destroyed
+		) {
+			return existing.client;
+		}
+		this.dropSession(serial);
+		const client = http2.connect(`http://127.0.0.1:${ep.port}`);
+		client.on("error", () => {
+			if (this.sessions.get(serial)?.client === client) this.dropSession(serial);
+		});
+		client.on("close", () => {
+			if (this.sessions.get(serial)?.client === client) this.dropSession(serial);
+		});
+		this.sessions.set(serial, { endpoint: ep, client });
+		return client;
+	}
+
+	private dropSession(serial: string): void {
+		this.stopStream(serial);
+		const cur = this.sessions.get(serial);
+		if (cur) {
+			this.sessions.delete(serial);
+			try {
+				cur.client.close();
+			} catch {
+				// ignore
+			}
+		}
+	}
+
+	private grpcUnary(serial: string, ep: GrpcEndpoint, method: string, payload: Buffer, timeoutMs = 8_000): Promise<Buffer> {
+		return new Promise((resolve, reject) => {
+			let client: http2.ClientHttp2Session;
+			try {
+				client = this.sessionFor(serial, ep);
+			} catch (e) {
+				return reject(e);
+			}
+			let settled = false;
+			let req: http2.ClientHttp2Stream;
+			const done = (err: Error | null, data?: Buffer) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				if (err) reject(err);
+				else resolve(data ?? Buffer.alloc(0));
+			};
+			const timer = setTimeout(() => {
+				try {
+					req?.close(http2.constants.NGHTTP2_CANCEL);
+				} catch {
+					// ignore
+				}
+				done(new Error(`gRPC ${method} timed out`));
+			}, timeoutMs);
+
+			try {
+				req = client.request(grpcHeaders(ep, method));
+			} catch (e) {
+				this.dropSession(serial);
+				return done(e instanceof Error ? e : new Error(String(e)));
+			}
+			const chunks: Buffer[] = [];
+			let grpcStatus = "0";
+			let grpcMessage = "";
+			req.on("data", (c: Buffer) => chunks.push(c));
+			req.on("trailers", (t) => {
+				if (t["grpc-status"] !== undefined) grpcStatus = String(t["grpc-status"]);
+				if (t["grpc-message"] !== undefined) grpcMessage = decodeURIComponent(String(t["grpc-message"]));
+			});
+			req.on("response", (h) => {
+				if (h["grpc-status"] !== undefined) grpcStatus = String(h["grpc-status"]);
+				if (h["grpc-message"] !== undefined) grpcMessage = decodeURIComponent(String(h["grpc-message"]));
+			});
+			req.on("error", (e) => {
+				this.dropSession(serial);
+				done(e);
+			});
+			req.on("end", () => {
+				if (grpcStatus !== "0") return done(new Error(`gRPC error ${grpcStatus}: ${grpcMessage || method}`));
+				const raw = Buffer.concat(chunks);
+				if (raw.length < 5) return done(null, Buffer.alloc(0));
+				const len = raw.readUInt32BE(1);
+				done(null, raw.subarray(5, 5 + len));
+			});
+			req.end(grpcFrame(payload));
+		});
+	}
+
+	private stopStream(serial: string): void {
+		const st = this.streams.get(serial);
+		if (!st) return;
+		this.streams.delete(serial);
+		st.closed = true;
+		if (st.idleTimer) clearTimeout(st.idleTimer);
+		try {
+			st.stream.close(http2.constants.NGHTTP2_CANCEL);
+		} catch {
+			// ignore
+		}
+		for (const w of st.waiters.splice(0)) w(st.latest);
+	}
+
+	private touchStreamIdle(serial: string, st: StreamState): void {
+		if (st.idleTimer) clearTimeout(st.idleTimer);
+		// Tear down the screenshot stream automatically when the UI stops polling (zero idle CPU).
+		st.idleTimer = setTimeout(() => {
+			if (this.streams.get(serial) === st) this.stopStream(serial);
+		}, 5_000);
+	}
+
+	/** Open an event-driven `streamScreenshot` subscription that pushes PNG frames only when the screen changes. */
+	private ensureStream(serial: string, ep: GrpcEndpoint, maxEdge: number): StreamState | undefined {
+		const bound = Math.max(240, Math.min(Math.round(maxEdge) || 900, 1440));
+		const existing = this.streams.get(serial);
+		if (existing && !existing.closed && existing.maxEdge === bound) {
+			this.touchStreamIdle(serial, existing);
+			return existing;
+		}
+		if (existing) this.stopStream(serial);
+
+		let client: http2.ClientHttp2Session;
+		let stream: http2.ClientHttp2Stream;
+		try {
+			client = this.sessionFor(serial, ep);
+			stream = client.request(grpcHeaders(ep, "streamScreenshot"));
+		} catch {
+			this.dropSession(serial);
+			return undefined;
+		}
+
+		const st: StreamState = { stream, maxEdge: bound, waiters: [], closed: false };
+		this.streams.set(serial, st);
+		this.touchStreamIdle(serial, st);
+
+		let pending: Buffer = Buffer.alloc(0);
+		const finish = () => {
+			if (this.streams.get(serial) === st) this.streams.delete(serial);
+			st.closed = true;
+			if (st.idleTimer) clearTimeout(st.idleTimer);
+			for (const w of st.waiters.splice(0)) w(st.latest);
+		};
+
+		stream.on("data", (chunk: Buffer) => {
+			if (st.closed) return;
+			pending = pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk;
+			while (pending.length >= 5) {
+				const compressed = pending[0];
+				const len = pending.readUInt32BE(1);
+				if (len > 24_000_000) {
+					this.stopStream(serial);
+					return;
+				}
+				if (pending.length < 5 + len) break;
+				const body = pending.subarray(5, 5 + len);
+				pending = pending.subarray(5 + len);
+				if (compressed !== 0) continue;
+				const reply = decodeImageReply(body);
+				if (reply.image.length > 8) {
+					const dims = reply.width > 0 && reply.height > 0 ? { width: reply.width, height: reply.height } : parsePngSize(reply.image);
+					if (dims.width > 0 && dims.height > 0) this.lastFrameLandscape.set(serial, dims.width > dims.height);
+					const frame: AndroidFrame & { seq: number; at: number } = {
+						bytes: reply.image,
+						mime: "image/png",
+						width: dims.width,
+						height: dims.height,
+						seq: reply.seq,
+						at: Date.now(),
+					};
+					st.latest = frame;
+					for (const w of st.waiters.splice(0)) w(frame);
+				}
+			}
+		});
+		stream.on("error", finish);
+		stream.on("close", finish);
+		stream.on("end", finish);
+		stream.end(grpcFrame(encodeImageFormatPng(bound)));
+		return st;
 	}
 
 	async listDevices(): Promise<{ devices: SimulatorDevice[]; missing?: string }> {
@@ -423,13 +660,13 @@ export class AndroidController {
 		return { devices };
 	}
 
-	private grpcFor(serial: string): GrpcEndpoint | undefined {
-		const cached = this.grpcBySerial.get(serial);
-		if (cached) return cached;
-		const discovered = discoverGrpcEndpoints();
-		const ep = discovered.get(serial);
-		if (ep) this.grpcBySerial.set(serial, ep);
-		return ep;
+	private spawnAvd(emulatorBin: string, avdName: string, grpcPort: number, headlessFallback: boolean): ChildProcess {
+		// Use `-qt-hide-window -gpu host` (same as Android Studio's embedded emulator) so Android renders on
+		// the host GPU instead of dropping to slow SwiftShader CPU rendering as `-no-window` does.
+		const args = headlessFallback
+			? ["-avd", avdName, "-no-window", "-gpu", "swiftshader_indirect", "-no-audio", "-no-boot-anim", "-grpc", String(grpcPort)]
+			: ["-avd", avdName, "-qt-hide-window", "-gpu", "host", "-no-audio", "-no-boot-anim", "-grpc", String(grpcPort)];
+		return spawn(emulatorBin, args, { stdio: "ignore", detached: false });
 	}
 
 	async boot(targetId?: string): Promise<SimulatorDevice> {
@@ -446,7 +683,7 @@ export class AndroidController {
 			: devices.find((d) => d.state === "booted");
 		if (booted) return booted;
 
-		// Stopped AVD to launch headlessly with gRPC enabled.
+		// Stopped AVD to launch with hidden window + GPU acceleration + gRPC enabled.
 		const avdDev = wanted
 			? devices.find((d) => d.state === "shutdown" && (d.id === wanted || d.name === wanted || d.id === `avd:${wanted}`))
 			: devices.find((d) => d.state === "shutdown");
@@ -457,28 +694,41 @@ export class AndroidController {
 
 		const grpcPort = await freePort();
 		const before = new Set((await this.listDevices()).devices.filter((d) => d.state === "booted").map((d) => d.id));
-		const proc = spawn(
-			tc.emulator,
-			["-avd", avdDev.name, "-no-window", "-no-audio", "-no-boot-anim", "-grpc", String(grpcPort)],
-			{ stdio: "ignore", detached: false },
-		);
+		let usedFallback = false;
+		let proc = this.spawnAvd(tc.emulator, avdDev.name, grpcPort, false);
 		let exited: string | undefined;
-		proc.on("exit", (code) => {
-			exited = `emulator exited with code ${code ?? "unknown"}`;
-		});
+		const bindExit = (p: ChildProcess) => {
+			exited = undefined;
+			p.on("exit", (code) => {
+				exited = `emulator exited with code ${code ?? "unknown"}`;
+			});
+		};
+		bindExit(proc);
 
-		const deadline = Date.now() + 90_000;
-		let serial: string | undefined;
+		const startedAt = Date.now();
+		const deadline = startedAt + 90_000;
 		while (Date.now() < deadline) {
-			if (exited) throw new Error(`Failed to boot Android AVD "${avdDev.name}": ${exited}`);
+			if (exited) {
+				// On headless boxes without a GPU or Qt display, retry once with `-no-window -gpu swiftshader_indirect`.
+				if (!usedFallback && Date.now() - startedAt < 12_000) {
+					usedFallback = true;
+					proc = this.spawnAvd(tc.emulator, avdDev.name, grpcPort, true);
+					bindExit(proc);
+					await delay(500);
+					continue;
+				}
+				throw new Error(`Failed to boot Android AVD "${avdDev.name}": ${exited}`);
+			}
 			const cur = await this.listDevices();
 			const appeared = cur.devices.find((d) => d.state === "booted" && (!before.has(d.id) || d.name === avdDev.name));
 			if (appeared) {
 				const bootProp = await exec(tc.adb, ["-s", appeared.id, "shell", "getprop", "sys.boot_completed"], 4_000);
 				if (bootProp.stdout.toString("utf8").trim() === "1") {
-					serial = appeared.id;
+					const serial = appeared.id;
 					this.owned.set(serial, { proc, grpcPort, avd: avdDev.name });
-					this.grpcBySerial.set(serial, { port: grpcPort });
+					// Prefer discovered ini endpoint (in case the emulator wrote a token), else our explicit port.
+					const iniEp = discoverGrpcEndpoints().get(serial);
+					this.grpcBySerial.set(serial, iniEp ?? { port: grpcPort });
 					return appeared;
 				}
 			}
@@ -496,6 +746,7 @@ export class AndroidController {
 		if (!serial.startsWith("emulator-")) {
 			throw new Error("Refusing to shut down a physical Android phone — disconnect it instead.");
 		}
+		this.dropSession(serial);
 		const tc = this.toolchain();
 		if (tc.adb) await exec(tc.adb, ["-s", serial, "emu", "kill"], 10_000);
 		const owned = this.owned.get(serial);
@@ -508,11 +759,13 @@ export class AndroidController {
 			this.owned.delete(serial);
 		}
 		this.grpcBySerial.delete(serial);
-		this.screenSize.delete(serial);
+		this.displaySize.delete(serial);
+		this.lastFrameLandscape.delete(serial);
 	}
 
 	/** Shut down any emulators that Pine itself booted when the MCP server closes. */
 	cleanup(): void {
+		for (const serial of [...this.sessions.keys()]) this.dropSession(serial);
 		for (const { proc } of this.owned.values()) {
 			try {
 				proc.kill();
@@ -523,26 +776,47 @@ export class AndroidController {
 		this.owned.clear();
 	}
 
-	async screenshot(serial: string, maxEdge = 1080): Promise<AndroidFrame> {
-		// Prefer gRPC getScreenshot (fast, scaled in-emulator, zero adb overhead) when available.
+	async screenshot(serial: string, maxEdge = 900, fresh = false): Promise<AndroidFrame> {
 		const ep = this.grpcFor(serial);
 		if (ep) {
+			// 1. Prefer persistent event-driven `streamScreenshot` (<1 ms from RAM whenever frames are flowing).
+			if (!fresh) {
+				const st = this.ensureStream(serial, ep, maxEdge);
+				if (st) {
+					if (st.latest) return st.latest;
+					const first = await new Promise<AndroidFrame | undefined>((resolve) => {
+						const t = setTimeout(() => {
+							const idx = st.waiters.indexOf(onFrame);
+							if (idx >= 0) st.waiters.splice(idx, 1);
+							resolve(st.latest);
+						}, 2_000);
+						const onFrame = (f: AndroidFrame | undefined) => {
+							clearTimeout(t);
+							resolve(f);
+						};
+						st.waiters.push(onFrame);
+					});
+					if (first) return first;
+				}
+			}
+
+			// 2. Fallback to unary `getScreenshot` on the persistent HTTP/2 session.
 			try {
-				// ImageFormat: format=1 (PNG=0, RGB888=1, RGBA8888=2), width=2, height=3
-				// Request PNG (format=0) so browsers render it directly without raw RGB conversion.
-				const req = Buffer.concat([pbVarint(1, 0), pbVarint(2, 0), pbVarint(3, Math.min(maxEdge, 1440))]);
-				const reply = decodeImageReply(await grpcUnary(ep, "getScreenshot", req, 6_000));
+				const reply = decodeImageReply(await this.grpcUnary(serial, ep, "getScreenshot", encodeImageFormatPng(maxEdge), 6_000));
 				if (reply.image.length > 8) {
-					const dims = reply.width && reply.height ? { width: reply.width, height: reply.height } : parsePngSize(reply.image);
-					if (dims.width > 0 && dims.height > 0) this.screenSize.set(serial, dims);
+					const dims = reply.width > 0 && reply.height > 0 ? { width: reply.width, height: reply.height } : parsePngSize(reply.image);
+					if (dims.width > 0 && dims.height > 0) this.lastFrameLandscape.set(serial, dims.width > dims.height);
 					return { bytes: reply.image, mime: "image/png", width: dims.width, height: dims.height };
 				}
 			} catch {
-				// Fall through to adb screencap
-				this.grpcBySerial.delete(serial);
+				// Re-discover endpoint in case token/port refreshed; do not permanently drop gRPC on transient errors.
+				this.dropSession(serial);
+				const refreshed = discoverGrpcEndpoints().get(serial);
+				if (refreshed) this.grpcBySerial.set(serial, refreshed);
 			}
 		}
 
+		// 3. ADB fallback for physical USB/Wi-Fi phones (or emulators started without gRPC).
 		const tc = this.toolchain();
 		if (!tc.adb) throw new Error("adb not found.");
 		const res = await exec(tc.adb, ["-s", serial, "exec-out", "screencap", "-p"], 12_000);
@@ -551,25 +825,49 @@ export class AndroidController {
 		}
 		const mime: "image/png" | "image/jpeg" = res.stdout[0] === 0xff && res.stdout[1] === 0xd8 ? "image/jpeg" : "image/png";
 		const dims = mime === "image/png" ? parsePngSize(res.stdout) : parseJpegSize(res.stdout);
-		if (dims.width > 0 && dims.height > 0) this.screenSize.set(serial, dims);
+		if (dims.width > 0 && dims.height > 0) this.lastFrameLandscape.set(serial, dims.width > dims.height);
 		return { bytes: res.stdout, mime, width: dims.width, height: dims.height };
 	}
 
+	/** Physical screen dimensions for touch coordinate mapping, adapted to current portrait/landscape orientation. */
 	private async deviceDims(serial: string): Promise<{ width: number; height: number }> {
-		const cached = this.screenSize.get(serial);
-		if (cached && cached.width > 0 && cached.height > 0) return cached;
-		const tc = this.toolchain();
-		if (tc.adb) {
-			const res = await exec(tc.adb, ["-s", serial, "shell", "wm", "size"], 5_000);
-			const m = /(\d+)x(\d+)/.exec(res.stdout.toString("utf8"));
-			if (m) {
-				const dims = { width: Number(m[1]), height: Number(m[2]) };
-				this.screenSize.set(serial, dims);
-				return dims;
+		let base = this.displaySize.get(serial);
+		if (!base) {
+			const tc = this.toolchain();
+			if (tc.adb) {
+				const res = await exec(tc.adb, ["-s", serial, "shell", "wm", "size"], 5_000);
+				// Prefer "Override size: WxH" if present, else "Physical size: WxH".
+				const text = res.stdout.toString("utf8");
+				const matches = [...text.matchAll(/(\d+)x(\d+)/g)];
+				const last = matches.at(-1);
+				if (last) {
+					base = { width: Number(last[1]), height: Number(last[2]) };
+					this.displaySize.set(serial, base);
+				}
+			}
+			if (!base) {
+				const shot = await this.screenshot(serial);
+				base = { width: shot.width || 1080, height: shot.height || 2400 };
 			}
 		}
-		const shot = await this.screenshot(serial);
-		return { width: shot.width || 1080, height: shot.height || 2400 };
+		const wantLandscape = this.lastFrameLandscape.get(serial);
+		if (wantLandscape !== undefined && (base.width > base.height) !== wantLandscape) {
+			return { width: base.height, height: base.width };
+		}
+		return base;
+	}
+
+	private async grpcTouch(serial: string, ep: GrpcEndpoint, x: number, y: number, pressure: number): Promise<void> {
+		const msg = pbBytes(1, Buffer.concat([pbVarint(1, x), pbVarint(2, y), pbVarint(3, 0), pbVarint(4, pressure)]));
+		await this.grpcUnary(serial, ep, "sendTouch", msg, 3_000);
+	}
+
+	private async grpcKey(serial: string, ep: GrpcEndpoint, opts: { key?: string; text?: string }): Promise<void> {
+		// KeyboardEvent { eventType=2 (keypress=2), key=4, text=5 }
+		const parts: Buffer[] = [pbVarint(2, 2)];
+		if (opts.text !== undefined) parts.push(pbString(5, opts.text));
+		else if (opts.key !== undefined) parts.push(pbString(4, opts.key));
+		await this.grpcUnary(serial, ep, "sendKey", Buffer.concat(parts), 3_000);
 	}
 
 	async pointer(serial: string, phase: "down" | "move" | "up", xRatio: number, yRatio: number): Promise<void> {
@@ -579,12 +877,10 @@ export class AndroidController {
 		const ep = this.grpcFor(serial);
 		if (ep) {
 			try {
-				const pressure = phase === "up" ? 0 : 1;
-				const msg = pbBytes(1, Buffer.concat([pbVarint(1, x), pbVarint(2, y), pbVarint(3, 0), pbVarint(4, pressure)]));
-				await grpcUnary(ep, "sendTouch", msg, 4_000);
+				await this.grpcTouch(serial, ep, x, y, phase === "up" ? 0 : 1);
 				return;
 			} catch {
-				this.grpcBySerial.delete(serial);
+				this.dropSession(serial);
 			}
 		}
 		// ADB fallback (physical phones / non-gRPC emulators): record start on down and emit tap or swipe on up.
@@ -610,15 +906,12 @@ export class AndroidController {
 		const ep = this.grpcFor(serial);
 		if (ep) {
 			try {
-				// Touch { x=1, y=2, identifier=3, pressure=4 }; TouchEvent { touches=1 (repeated Touch) }
-				const down = pbBytes(1, Buffer.concat([pbVarint(1, x), pbVarint(2, y), pbVarint(3, 0), pbVarint(4, 1)]));
-				const up = pbBytes(1, Buffer.concat([pbVarint(1, x), pbVarint(2, y), pbVarint(3, 0), pbVarint(4, 0)]));
-				await grpcUnary(ep, "sendTouch", down, 4_000);
+				await this.grpcTouch(serial, ep, x, y, 1);
 				await delay(Math.max(20, Math.min(holdMs, 10_000)));
-				await grpcUnary(ep, "sendTouch", up, 4_000);
+				await this.grpcTouch(serial, ep, x, y, 0);
 				return;
 			} catch {
-				this.grpcBySerial.delete(serial);
+				this.dropSession(serial);
 			}
 		}
 
@@ -639,6 +932,25 @@ export class AndroidController {
 		const y2 = Math.round(Math.min(Math.max(y2Ratio, 0), 1) * dims.height);
 		const ms = Math.max(50, Math.min(durationMs, 5000));
 
+		const ep = this.grpcFor(serial);
+		if (ep) {
+			try {
+				const steps = Math.max(4, Math.min(20, Math.round(ms / 18)));
+				const stepMs = Math.max(8, Math.round(ms / steps));
+				for (let i = 0; i <= steps; i++) {
+					const t = i / steps;
+					const x = Math.round(x1 + (x2 - x1) * t);
+					const y = Math.round(y1 + (y2 - y1) * t);
+					await this.grpcTouch(serial, ep, x, y, 1);
+					if (i < steps) await delay(stepMs);
+				}
+				await this.grpcTouch(serial, ep, x2, y2, 0);
+				return;
+			} catch {
+				this.dropSession(serial);
+			}
+		}
+
 		const tc = this.toolchain();
 		if (!tc.adb) throw new Error("adb not found.");
 		const res = await exec(tc.adb, ["-s", serial, "shell", "input", "swipe", String(x1), String(y1), String(x2), String(y2), String(ms)], 15_000);
@@ -646,6 +958,21 @@ export class AndroidController {
 	}
 
 	async typeText(serial: string, text: string, submit = false): Promise<void> {
+		const ep = this.grpcFor(serial);
+		// Fast gRPC KeyboardEvent path for printable ASCII chunks (emulator rejects non-ASCII in sendKey.text).
+		if (ep && /^[\x20-\x7e\r\n]*$/.test(text) && text.length <= 512) {
+			try {
+				const lines = text.split(/\r?\n/);
+				for (let i = 0; i < lines.length; i++) {
+					if (lines[i].length > 0) await this.grpcKey(serial, ep, { text: lines[i] });
+					if (i < lines.length - 1 || submit) await this.grpcKey(serial, ep, { key: "Enter" });
+				}
+				return;
+			} catch {
+				this.dropSession(serial);
+			}
+		}
+
 		const tc = this.toolchain();
 		if (!tc.adb) throw new Error("adb not found.");
 		// Android's `input text` treats `%s` as space and requires escaping shell metacharacters.
@@ -667,6 +994,21 @@ export class AndroidController {
 	}
 
 	async key(serial: string, key: string): Promise<void> {
+		const ep = this.grpcFor(serial);
+		const grpcKeyName = GRPC_SPECIAL_KEYS[key.toLowerCase()];
+		if (ep && grpcKeyName) {
+			try {
+				await this.grpcKey(serial, ep, { key: grpcKeyName });
+				return;
+			} catch {
+				this.dropSession(serial);
+			}
+		}
+		if (key.length === 1) {
+			await this.typeText(serial, key, false);
+			return;
+		}
+
 		const tc = this.toolchain();
 		if (!tc.adb) throw new Error("adb not found.");
 		const codes: Record<string, number> = {
@@ -693,17 +1035,10 @@ export class AndroidController {
 			if (res.code !== 0) throw new Error(res.stderr.trim() || `adb keyevent ${code} failed`);
 			return;
 		}
-		if (key.length === 1) {
-			await this.typeText(serial, key, false);
-			return;
-		}
 		throw new Error(`Unsupported Android key: ${key}`);
 	}
 
 	async button(serial: string, button: string, currentOrientation: SimulatorOrientation): Promise<SimulatorOrientation> {
-		const tc = this.toolchain();
-		if (!tc.adb) throw new Error("adb not found.");
-
 		if (button === "rotate_left" || button === "rotate_right") {
 			const order: SimulatorOrientation[] = ["portrait", "landscape-right", "portrait-upside-down", "landscape-left"];
 			const idx = Math.max(0, order.indexOf(currentOrientation));
@@ -712,21 +1047,37 @@ export class AndroidController {
 			const ep = this.grpcFor(serial);
 			if (ep) {
 				try {
-					// PhysicalModelValue { target=1 (ROTATION=1), value=3 (ParameterValue { data=1 (repeated float: [0,0,deg]) }) }
+					// PhysicalModelValue { target=1 (ROTATION=1), value=3 (ParameterValue { data=1 packed float [0,0,deg] }) }
 					const zDeg = nextIdx * 90;
-					const pv = Buffer.concat([pbFloat(1, 0), pbFloat(1, 0), pbFloat(1, zDeg)]);
+					const pv = pbPackedFloats(1, [0, 0, zDeg]);
 					const req = Buffer.concat([pbVarint(1, 1), pbBytes(3, pv)]);
-					await grpcUnary(ep, "setPhysicalModel", req, 4_000);
+					await this.grpcUnary(serial, ep, "setPhysicalModel", req, 4_000);
 				} catch {
-					// fall through to adb rotation
+					this.dropSession(serial);
 				}
 			}
-			await exec(tc.adb, ["-s", serial, "shell", "settings", "put", "system", "accelerometer_rotation", "0"], 5_000);
-			await exec(tc.adb, ["-s", serial, "shell", "settings", "put", "system", "user_rotation", String(nextIdx)], 5_000);
-			this.screenSize.delete(serial);
+			const tc = this.toolchain();
+			if (tc.adb) {
+				await exec(tc.adb, ["-s", serial, "shell", "settings", "put", "system", "accelerometer_rotation", "0"], 5_000);
+				await exec(tc.adb, ["-s", serial, "shell", "settings", "put", "system", "user_rotation", String(nextIdx)], 5_000);
+			}
+			this.displaySize.delete(serial);
 			return next;
 		}
 
+		const ep = this.grpcFor(serial);
+		const grpcBtnKey = GRPC_BUTTON_KEYS[button];
+		if (ep && grpcBtnKey) {
+			try {
+				await this.grpcKey(serial, ep, { key: grpcBtnKey });
+				return currentOrientation;
+			} catch {
+				this.dropSession(serial);
+			}
+		}
+
+		const tc = this.toolchain();
+		if (!tc.adb) throw new Error("adb not found.");
 		const keycodes: Record<string, number> = {
 			home: 3,
 			back: 4,
