@@ -6,7 +6,7 @@
 // (`touch`). A conversation gets a hundred events a second while a model writes; copying its
 // list for each would be the slowest thing the app does.
 import { computerName, peersFrom, remoteAgentAbout } from "./peer-names.ts";
-import type { ToolCallsMode } from "./work-runs.ts";
+import { type ToolCallsMode, transcriptItems } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundChange, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationArtifactMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type InstructionScope, instructionUpdateKey, type KeptQuestion, type MemoryUpdate, normalizeInstructionUpdates, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type ToolEditDiff, type UiSidebar,  media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
@@ -14,7 +14,10 @@ import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionP
 import { bridge, orderShareAgents, type AppState, type BrowserAudioMap, type BrowserRoomAudio, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type OpenLinks, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget,  type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
 import {
+	isShareRole,
 	parseLiveShareLink,
+	shareRoleCanBoard,
+	shareRoleCanChat,
 	type ChatParticipantMeta,
 	type PromptTarget,
 	type ShareAgentWorkingState,
@@ -25,7 +28,7 @@ import {
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatLateScheduleNotification, formatQuestionNotification, lateSchedule } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, cleanFavorites, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeTabName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite } from "../electron/window-layout.ts";
-import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, isRestartContinue, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, pathMention, pathNames, short, shortcut, splitNamed, splitPaths, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
+import { addPrinted, aggregateSpeed, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, isRestartContinue, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, pathMention, pathNames, short, shortcut, splitNamed, splitPaths, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { matchesAllWords, snippetAround } from "./search.ts";
 import { runnable } from "./runnable.ts";
 import { attachedFiles } from "../../src/attached.ts";
@@ -239,7 +242,7 @@ export type Item = Base &
 		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer; /** Owner message sent only to guests in a shared room without waking the local agent. */ roomOnly?: boolean }
 		| { t: "guest"; task: number; text: string; name: string; grantId?: string; at?: number; images?: Array<{ name: string; url: string }> }
 		| { t: "join"; task: number; participant: ChatParticipantMeta; at?: number }
-		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** Participant metadata when an invited local or remote agent answered in this thread. */ responder?: ChatParticipantMeta; /** Tool-returned images forwarded from an invited local agent turn. */ images?: Array<{ name: string; url: string }>; /** File artifacts published or delivered during this turn. */ artifacts?: ConversationArtifactMeta[]; /** Design artboards/zones/exports touched by this turn. */ designTouches?: DesignTouch[]; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
+		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** Participant metadata when an invited local or remote agent answered in this thread. */ responder?: ChatParticipantMeta; /** Tool-returned images forwarded from an invited local agent turn. */ images?: Array<{ name: string; url: string }>; /** File artifacts published or delivered during this turn. */ artifacts?: ConversationArtifactMeta[]; /** Design artboards/zones/exports touched by this turn. */ designTouches?: DesignTouch[]; /** Turn duration, token usage, and timing once settled. */ stats?: Stats; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; openGroups?: Record<string, boolean>; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
 		| { t: "compact"; task: number; status: "running" | "done" | "failed" | "cancelled"; text: string; summary?: string; tokensBefore?: number; tokensAfter?: number; /** True when a summary can be expanded (inline or fetched lazily via `/tasks/:id/transcript` for older compactions). */ hasSummary?: boolean; /** Set when a lazy fetch found no stored summary on disk. */ missing?: boolean; error?: string }
@@ -638,7 +641,7 @@ export class Tab extends Model {
 	tools = new Map<string, Extract<Part, { p: "tool" }>>();
 	thoughts = new Map<number, Extract<Part, { p: "thought" }>>();
 	lastThought?: { task: number; part: Extract<Part, { p: "thought" }> };
-	children = new Map<number, { agent: string; kind: string; label: string; running: boolean; part?: Extract<Part, { p: "child" }>; calls: Set<string> }>();
+	children = new Map<number, { agent: string; kind: string; label: string; running: boolean; parent?: number; speed?: Speed; part?: Extract<Part, { p: "child" }>; calls: Set<string> }>();
 	approvals = new Map<string, Of<"approval">>();
 	steps?: Of<"steps">;
 	/** The turn whose questions' card the owner folded away (the chevron in the card's corner, `FoldButton`). The page's alone, not kept. */
@@ -668,6 +671,14 @@ export class Tab extends Model {
 	quota?: Quota;
 	cacheShare?: number;
 	speed?: Speed;
+	/** Live throughput for the status line: sums active leaf sub-tasks while running, otherwise this tab's own speed. */
+	get liveSpeed(): Speed | undefined {
+		if (!this.children.size) return this.speed;
+		return aggregateSpeed(
+			this.busy ? this.speed : undefined,
+			[...this.children.entries()].map(([task, c]) => ({ task, parent: c.parent, running: c.running, speed: c.speed })),
+		);
+	}
 	lastAnswer?: string;
 	/** Pre-drafted follow-up reply suggested for the latest completed turn (shown as ghost text in the composer). */
 	suggestedReply?: string;
@@ -4095,18 +4106,18 @@ export class Store extends Model {
 			if (r.snapshot && !this.liveShareSnapshots.has(r.id)) {
 				this.liveShareSnapshots.set(r.id, r.snapshot);
 			}
-			if (r.ownerRoom && r.role === "chat" && !r.revoked && Array.isArray(r.snapshot?.boards) && !this.liveShareBoards.has(r.id)) {
+			if (this.canLiveShareBoard(r) && Array.isArray(r.snapshot?.boards) && !this.liveShareBoards.has(r.id)) {
 				this.seedLiveShareBoards(r.id, r.snapshot.boards);
 			}
 		}
 		for (const id of [...this.liveShareSnapshots.keys()]) {
 			if (!liveIds.has(id)) this.liveShareSnapshots.delete(id);
 		}
-		const ownerBoardIds = new Set(
-			nextRemote.filter((r) => r.ownerRoom && r.role === "chat" && !r.revoked).map((r) => r.id),
+		const boardShareIds = new Set(
+			nextRemote.filter((r) => this.canLiveShareBoard(r)).map((r) => r.id),
 		);
 		for (const id of [...this.liveShareBoards.keys()]) {
-			if (!ownerBoardIds.has(id)) {
+			if (!boardShareIds.has(id)) {
 				this.liveShareBoards.delete(id);
 				this.liveShareBoardTick.set(id, (this.liveShareBoardTick.get(id) ?? 0) + 1);
 			}
@@ -4149,7 +4160,7 @@ export class Store extends Model {
 	hasChatGuests(agent: string, session: string): boolean {
 		const s = this.shares.get(`${agent}:${session}`);
 		if (!s) return false;
-		return s.grants.some((g) => g.role === "chat");
+		return s.grants.some((g) => shareRoleCanChat(g.role));
 	}
 
 	/** Guest-brought remote agents participating in `(agent, session)` (symmetric room sharing). */
@@ -4158,8 +4169,24 @@ export class Store extends Model {
 		return (s?.roomAgents ?? []).filter((a) => a.owner === "guest");
 	}
 
+	liveRooms(): RemoteShareSummary[] {
+		return this.remoteShares.filter((r) => isShareRole(r.role));
+	}
+
 	remoteShareOf(id: string): RemoteShareSummary | undefined {
 		return this.remoteShares.find((r) => r.id === id);
+	}
+
+	liveShareBoardAccessOf(share: RemoteShareSummary | undefined): "owner" | "collaborator" | "none" {
+		if (!share || share.revoked) return "none";
+		if (share.boardAccess) return share.boardAccess;
+		if ((share.ownerPeer || share.ownerRoom) && shareRoleCanChat(share.role)) return "owner";
+		if (shareRoleCanBoard(share.role)) return "collaborator";
+		return "none";
+	}
+
+	canLiveShareBoard(share: RemoteShareSummary | undefined): boolean {
+		return this.liveShareBoardAccessOf(share) !== "none";
 	}
 
 	hasLiveShareBoards(id: string): boolean {
@@ -4178,7 +4205,7 @@ export class Store extends Model {
 			id,
 			boards.map((b) => ({
 				id: b.id,
-				scope: "local" as const,
+				scope: (b.scope === "agent" ? "agent" : "local") as "local" | "agent",
 				agent: "",
 				session: "",
 				name: b.name,
@@ -4194,7 +4221,7 @@ export class Store extends Model {
 
 	async refreshLiveShareBoards(id: string): Promise<void> {
 		const share = this.remoteShareOf(id);
-		if (!share || !share.ownerRoom || share.role !== "chat" || share.revoked) {
+		if (!this.canLiveShareBoard(share)) {
 			if (this.liveShareBoards.delete(id)) {
 				this.liveShareBoardTick.set(id, (this.liveShareBoardTick.get(id) ?? 0) + 1);
 				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
@@ -4203,13 +4230,12 @@ export class Store extends Model {
 			}
 			return;
 		}
-		if (!share.online) return;
 		try {
 			const res = await api.remoteShareBoards(id);
 			const next: BoardBrief[] = Array.isArray(res?.boards)
 				? res.boards.map((b) => ({
 						id: b.id,
-						scope: "local" as const,
+						scope: (b.scope === "agent" ? "agent" : "local") as "local" | "agent",
 						agent: "",
 						session: "",
 						name: b.name,
@@ -4479,15 +4505,23 @@ export class Store extends Model {
 				() => false,
 			);
 			void this.refreshShares();
-			if (role === "chat") void this.followMode(agent, session);
+			if (shareRoleCanChat(role)) void this.followMode(agent, session);
 			const title = this.titleOf(agent, session);
 			const roleDesc =
-				role === "chat"
-					? "Reusable · chat & @ agents in this room · expires in 24 h"
-					: "Reusable · read-only · expires in 24 h";
+				role === "collaborator"
+					? "Reusable · chat, shared boards & artifacts · expires in 24 h"
+					: role === "chat"
+						? "Reusable · chat & @ agents in this room · expires in 24 h"
+						: "Reusable · read-only · expires in 24 h";
 			const canShare = Boolean(this.shareSupport && typeof bridge.share === "function");
 			toast.add({
-				title: copied ? "Chat link copied" : "Chat link created",
+				title: copied
+					? role === "collaborator"
+						? "Collaborator link copied"
+						: "Chat link copied"
+					: role === "collaborator"
+						? "Collaborator link created"
+						: "Chat link created",
 				description: roleDesc,
 				type: "success",
 				timeout: 6000,
@@ -4560,7 +4594,7 @@ export class Store extends Model {
 			if (redeemed.snapshot) {
 				this.liveShareSnapshots.set(redeemed.id, redeemed.snapshot);
 				this.seedLiveSharePresence(redeemed.id, redeemed.snapshot);
-				if (redeemed.ownerRoom && redeemed.role === "chat" && Array.isArray(redeemed.snapshot.boards)) {
+				if (this.canLiveShareBoard(redeemed) && Array.isArray(redeemed.snapshot.boards)) {
 					this.seedLiveShareBoards(redeemed.id, redeemed.snapshot.boards);
 				}
 			}
@@ -4580,7 +4614,12 @@ export class Store extends Model {
 			}
 			toast.add({
 				title: `Joined ${redeemed.hostName}'s chat`,
-				description: redeemed.role === "chat" ? "Live chat · type @ to ask or invite agents" : "Live read-only view",
+				description:
+					redeemed.role === "collaborator"
+						? "Collaborator · live chat, shared boards & artifacts"
+						: shareRoleCanChat(redeemed.role)
+							? "Live chat · type @ to ask or invite agents"
+							: "Live read-only view",
 				type: "success",
 				timeout: 4500,
 			});
@@ -4640,7 +4679,7 @@ export class Store extends Model {
 			if (updated.snapshot) {
 				this.liveShareSnapshots.set(id, updated.snapshot);
 				this.seedLiveSharePresence(id, updated.snapshot);
-				if (updated.ownerRoom && updated.role === "chat" && Array.isArray(updated.snapshot.boards)) {
+				if (this.canLiveShareBoard(updated) && Array.isArray(updated.snapshot.boards)) {
 					this.seedLiveShareBoards(id, updated.snapshot.boards);
 				}
 			}
@@ -4755,6 +4794,47 @@ export class Store extends Model {
 		await this.attempt(async () => {
 			await api.shareRevokeGrant(id);
 			await this.refreshShares();
+		});
+	}
+
+	async updateShareGrantRole(id: string, role: ShareRole): Promise<void> {
+		await this.attempt(async () => {
+			await api.shareUpdateGrant(id, role);
+			await this.refreshShares();
+		});
+	}
+
+	async setRoomExposedBoards(agent: string, session: string, boards: string[]): Promise<void> {
+		await this.attempt(async () => {
+			await api.shareSetRoomBoards(agent, session, boards);
+			await this.refreshShares();
+		});
+	}
+
+	async takeOverRemoteBoard(shareId: string, opts?: { board?: string; scope?: "local" | "agent"; agent?: string }): Promise<void> {
+		await this.attempt(async () => {
+			const res = await api.remoteShareBoardTakeOver(shareId, opts);
+			const copiedLink = res.inviteLink
+				? await navigator.clipboard.writeText(res.inviteLink).then(
+						() => true,
+						() => false,
+					)
+				: false;
+			await this.refreshShares();
+			await this.openTab(res.agent, res.session);
+			const parts = [
+				`${res.copiedTasks} task${res.copiedTasks === 1 ? "" : "s"}`,
+				`${res.copiedNotes} note${res.copiedNotes === 1 ? "" : "s"}`,
+				...(res.copiedArtifacts ? [`${res.copiedArtifacts} file${res.copiedArtifacts === 1 ? "" : "s"}`] : []),
+				...(res.missingArtifacts ? [`${res.missingArtifacts} missing`] : []),
+				...(copiedLink ? ["collaborator link copied"] : []),
+			];
+			toast.add({
+				title: res.offline ? "Took over board from offline cache" : "Took over board as host",
+				description: parts.join(" · "),
+				type: res.missingArtifacts ? "warning" : "success",
+				timeout: 6500,
+			});
 		});
 	}
 
@@ -8001,7 +8081,7 @@ export class Store extends Model {
 			}
 			if (t.result && !silent(t.result)) tab.lastAnswer = t.result;
 			const answerText = silent(t.result) ? "" : t.result || (toolImages.length || artifacts.length ? "" : "(no answer)");
-			tab.add({ t: "answer", task: t.id, agent: t.meta?.responder?.name ?? t.agent, text: answerText, live: false, ...(t.meta?.responder ? { responder: t.meta.responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(artifacts.length ? { artifacts } : {}), ...(t.meta?.designTouches?.length ? { designTouches: t.meta.designTouches } : {}), at: t.finished ?? t.created });
+			tab.add({ t: "answer", task: t.id, agent: t.meta?.responder?.name ?? t.agent, text: answerText, live: false, ...(t.meta?.responder ? { responder: t.meta.responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(artifacts.length ? { artifacts } : {}), ...(t.meta?.designTouches?.length ? { designTouches: t.meta.designTouches } : {}), ...(t.meta?.stats ? { stats: t.meta.stats } : {}), at: t.finished ?? t.created });
 			for (const update of instructionUpdates) tab.add({ t: "memory", task: t.id, agent: t.agent, update });
 		} else {
 			tab.suggestedReply = undefined;
@@ -8188,10 +8268,45 @@ export class Store extends Model {
 		const live = task.status === "running" || task.status === "pending";
 		const spec = [model, thinking ? `reasoning ${thinking}` : ""].filter(Boolean).join(" · ");
 		tab.note(`${who} · task #${id}${task.parent !== undefined ? ` · started by task #${task.parent}` : ""} · ${task.status}`, "muted", { lines: [...(spec ? [{ text: spec }] : []), { text: "This tab shows the task's work and is read-only." }] });
-		if (entries.length) for (const entry of entries) tab.add({ t: "entry", entry });
-		else {
+		if (entries.length) {
+			const built = transcriptItems(entries, {
+				taskId: id,
+				agent: task.agent,
+				live,
+				startedAt: task.started ?? task.created,
+				finishedAt: task.finished,
+				ms: task.meta.stats?.ms,
+			});
+			let lastWork: Of<"work"> | undefined;
+			let lastAnswer: Of<"answer"> | undefined;
+			for (const item of built) {
+				const added = tab.add(item);
+				if (added.t === "work") {
+					lastWork = added;
+					lastAnswer = undefined;
+					for (const part of added.parts) this.holders.set(part, added);
+				} else if (added.t === "answer") {
+					lastAnswer = added;
+				} else {
+					lastWork = undefined;
+					lastAnswer = undefined;
+				}
+			}
+			if (live) {
+				if (lastWork) {
+					tab.work = lastWork;
+					tab.toolCalls = lastWork.parts.filter((p) => p.p === "tool").length;
+				}
+				if (lastAnswer) {
+					tab.said = { task: id, item: lastAnswer };
+					tab.streamed.add(id);
+				}
+			} else if (lastAnswer && task.meta.stats) {
+				lastAnswer.stats = task.meta.stats;
+			}
+		} else {
 			tab.add({ t: "user", text: task.prompt, from: "task" });
-			if (task.result && !silent(task.result)) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false, at: task.finished ?? task.created });
+			if (task.result && !silent(task.result)) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false, ...(task.meta.stats ? { stats: task.meta.stats } : {}), at: task.finished ?? task.created });
 		}
 		if (live) {
 			tab.running.add(id);
@@ -12871,19 +12986,29 @@ export class Store extends Model {
 				return;
 			}
 			if (p.kind === "meta") {
-				if (p.ownerRoom === false) {
+				const rawRole = isShareRole(p.role) ? p.role : undefined;
+				const boardsVal = Array.isArray(p.boards)
+					? (p.boards as NonNullable<GuestShareSnapshot["boards"]>)
+					: p.boards === null
+						? null
+						: undefined;
+				if (boardsVal === null) {
 					this.liveShareBoards.delete(id);
 					this.liveShareBoardTick.set(id, (this.liveShareBoardTick.get(id) ?? 0) + 1);
+				} else if (Array.isArray(boardsVal)) {
+					this.seedLiveShareBoards(id, boardsVal);
 				}
 				if (cur) {
 					const next = {
 						...cur,
 						...(typeof p.title === "string" && p.title ? { title: p.title } : {}),
+						...(rawRole ? { role: rawRole } : {}),
 						...(Array.isArray(p.agents) ? { agents: p.agents as import("./api.ts").RoomAgentInfo[] } : {}),
-						...(p.ownerRoom === false ? { boards: undefined } : {}),
+						...(boardsVal === null ? { boards: undefined } : Array.isArray(boardsVal) ? { boards: boardsVal } : {}),
 					};
 					this.liveShareSnapshots.set(id, next);
 				}
+				void this.refreshShares();
 				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
 				if (open) this.dirty.add(open);
 				this.dirty.add(this);
@@ -13904,7 +14029,36 @@ export class Store extends Model {
 	/** One live event of a task in a tab. `depth` is counted from what the tab shows: 0 is its own task. */
 	private live(tab: Tab, kind: string, p: any, depth: number, opts?: { replay?: boolean; ts?: number }): void {
 		// Child prose is visible only in its own tab. Don't invalidate the parent on every token.
-		if (depth > 0 && (kind === "delta" || kind === "thinking" || kind === "message" || kind === "todos")) return;
+		if (depth > 0 && (kind === "delta" || kind === "thinking" || kind === "todos")) return;
+		if (kind === "speed") {
+			const s = p.speed as Speed | undefined;
+			if (!s || (!s.read && !s.write)) return;
+			if (depth > 0) {
+				const child = tab.children.get(p.task);
+				if (child) {
+					child.speed = { ...child.speed, ...(s.read ? { read: s.read } : {}), ...(s.write ? { write: s.write } : {}) };
+					this.dirty.add(tab);
+					this.dirty.add(this);
+				}
+			} else {
+				tab.speed = { ...tab.speed, ...(s.read ? { read: s.read } : {}), ...(s.write ? { write: s.write } : {}) };
+				this.dirty.add(tab);
+				this.dirty.add(this);
+			}
+			return;
+		}
+		if (depth > 0 && kind === "message") {
+			const child = tab.children.get(p.task);
+			if (child && p.speed && (p.speed.read || p.speed.write)) {
+				child.speed = {
+					...(p.speed.read ? { read: p.speed.read } : child.speed?.read ? { read: child.speed.read } : {}),
+					...(p.speed.write ? { write: p.speed.write } : child.speed?.write ? { write: child.speed.write } : {}),
+				};
+				this.dirty.add(tab);
+				this.dirty.add(this);
+			}
+			return;
+		}
 		const replay = opts?.replay === true;
 		const at = opts?.ts ?? Date.now();
 		// Fast path: steady-state streaming text deltas only touch `tab.streamModel` (frame-coalesced) so only the single active row re-renders.
@@ -13967,7 +14121,7 @@ export class Store extends Model {
 					tools: 0,
 					failed: 0,
 				};
-				tab.children.set(p.task, { agent: p.agent, kind: p.kind, label: short(oneLine(String(p.label ?? p.prompt ?? "")), 60), running: true, part, calls: new Set() });
+				tab.children.set(p.task, { agent: p.agent, kind: p.kind, label: short(oneLine(String(p.label ?? p.prompt ?? "")), 60), running: true, parent: typeof p.parent === "number" ? p.parent : undefined, part, calls: new Set() });
 				if (tab.steps) tab.steps.v++;
 				this.did(tab, part, at);
 				break;
@@ -14162,7 +14316,9 @@ export class Store extends Model {
 					const child = tab.children.get(p.task);
 					if (child) {
 						child.running = false;
+						child.speed = undefined;
 						child.calls.clear();
+						this.dirty.add(this);
 						// AgentView shows the last eight. Older completed rows already live in the transcript.
 						let older = tab.children.size - 8;
 						for (const [id, entry] of tab.children) {
@@ -14264,18 +14420,19 @@ export class Store extends Model {
 						if (touches?.length) targetAnswer.designTouches = touches;
 						if (toolImages.length) targetAnswer.images = toolImages;
 						if (artifacts.length) targetAnswer.artifacts = artifacts;
+						if (p.stats) targetAnswer.stats = p.stats;
 						if (responder) {
 							targetAnswer.responder = responder;
 							targetAnswer.agent = responder.name;
 						}
-						if (touches?.length || responder || toolImages.length || artifacts.length) {
+						if (touches?.length || responder || toolImages.length || artifacts.length || p.stats) {
 							targetAnswer.v++;
 							this.dirty.add(tab);
 						}
 					}
 					const hasText = Boolean(p.text && !silent(p.text));
 					if (!targetAnswer && !tab.streamed.has(p.task) && (hasText || toolImages.length > 0 || artifacts.length > 0)) {
-						tab.add({ t: "answer", task: p.task, agent: responder?.name ?? p.agent ?? tab.agent, text: hasText ? p.text : "", live: false, ...(responder ? { responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(artifacts.length ? { artifacts } : {}), ...(touches?.length ? { designTouches: touches } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
+						tab.add({ t: "answer", task: p.task, agent: responder?.name ?? p.agent ?? tab.agent, text: hasText ? p.text : "", live: false, ...(responder ? { responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(artifacts.length ? { artifacts } : {}), ...(touches?.length ? { designTouches: touches } : {}), ...(p.stats ? { stats: p.stats } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
 						if (!replay && depth === 0 && hasText) this.readAloudHooks?.onDelta(tab, p.task, p.text);
 					}
 					const settledUpdates =

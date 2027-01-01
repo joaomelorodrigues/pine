@@ -31,6 +31,7 @@ import {
 	type SurfaceCursor,
 } from "../../src/canvas.ts";
 import { instrumentHtml } from "../../src/design.ts";
+import { shareRoleCanChat, type ShareRole } from "../../src/live-links.ts";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CursorOverlay } from "@/components/cursor-overlay";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -867,7 +868,7 @@ export function CanvasPanel({ tab }: { tab: Tab }) {
 
 	const transport = useMemo<CanvasTransport>(() => {
 		if (isLiveShare && shareId) {
-			const readOnly = snap?.role !== "chat";
+			const readOnly = !shareRoleCanChat(snap?.role);
 			const guestName = store.remoteShareDisplayName || "Guest";
 			const actorId = `guest:${snap?.shareId ?? shareId}`;
 			return {
@@ -1124,10 +1125,10 @@ export function LiveShareDesignPanel({ tab }: { tab: Tab }) {
 /** Convenience factory for Web browser GuestConversation.tsx. */
 export function createWebGuestCanvasTransport(opts: {
 	shareId: string;
-	role: "viewer" | "chat";
+	role: ShareRole;
 	guestName: string;
 }): CanvasTransport {
-	const readOnly = opts.role !== "chat";
+	const readOnly = !shareRoleCanChat(opts.role);
 	const actorId = `guest:${opts.shareId}`;
 	return {
 		mode: "web-guest",
@@ -1137,7 +1138,7 @@ export function createWebGuestCanvasTransport(opts: {
 			name: opts.guestName || "Guest",
 			color: actorColorFor(actorId),
 			kind: "guest",
-			role: opts.role,
+			role: readOnly ? "viewer" : "chat",
 		},
 		list: () => bridge.guestShareCanvasList?.() ?? Promise.resolve({ state: EMPTY_CANVAS_STATE, cursors: [] }),
 		getDoc: (id) => {

@@ -6,8 +6,8 @@
 // - Magic-byte MIME sniffing + strict HTTP headers (`X-Content-Type-Options: nosniff`,
 //   `Content-Disposition: attachment` by default; `inline` strictly limited to raster images,
 //   video, and audio — NEVER HTML, SVG, or JavaScript).
-// - Enforces a bounded LRU disk quota (default 2 GiB), age-based TTL pruning, and immediate
-//   cleanup on conversation removal or grant revocation.
+// - Enforces a bounded LRU disk quota (default 4 GiB / 4096 MiB), age-based TTL pruning, and immediate
+//   cleanup on conversation removal, agent-board removal, or grant revocation.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -22,8 +22,8 @@ import {
 /** Valid artifact identifier (opaque URL-safe token, 8-64 chars). */
 export const ARTIFACT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
-/** Default LRU disk quota for the artifact staging directory (2 GiB). */
-export const DEFAULT_ARTIFACT_QUOTA_BYTES = 2 * 1024 * 1024 * 1024;
+/** Default LRU disk quota for the artifact staging directory (4 GiB / 4096 MiB). */
+export const DEFAULT_ARTIFACT_QUOTA_BYTES = 4 * 1024 * 1024 * 1024;
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
@@ -142,6 +142,7 @@ export function safeLocalArtifactEntryPath(raw: string | undefined): string | un
 
 export type ArtifactScope =
 	| { kind: "conversation"; agent: string; session: string; turnTaskId?: number; fromAgent?: string; fromPeer?: string }
+	| { kind: "agent-board"; agent: string; board: string; fromAgent?: string; fromPeer?: string }
 	| { kind: "a2a"; grantId: string; taskId: string }
 	| { kind: "remote-cache"; shareId: string };
 
@@ -411,7 +412,7 @@ interface PersistedArtifactIndex {
 
 export interface ArtifactStoreOptions {
 	dir: string;
-	quotaBytes?: number;
+	quotaBytes?: number | (() => number);
 	now?: () => number;
 }
 
@@ -423,7 +424,7 @@ export interface ArtifactStoreOptions {
  */
 export class ArtifactStore {
 	readonly dir: string;
-	private readonly quotaBytes: number;
+	private quotaSource: number | (() => number);
 	private readonly now: () => number;
 	private readonly indexFile: string;
 	private readonly records = new Map<string, StagedArtifactRecord>();
@@ -431,10 +432,24 @@ export class ArtifactStore {
 
 	constructor(opts: ArtifactStoreOptions) {
 		this.dir = opts.dir;
-		this.quotaBytes = Math.max(1024, opts.quotaBytes ?? DEFAULT_ARTIFACT_QUOTA_BYTES);
+		this.quotaSource = opts.quotaBytes ?? DEFAULT_ARTIFACT_QUOTA_BYTES;
 		this.now = opts.now ?? (() => Date.now());
 		this.indexFile = path.join(this.dir, "index.json");
 		this.load();
+	}
+
+	/** Current active LRU disk quota in bytes (reads live config getter when provided). */
+	quotaBytes(): number {
+		const raw = typeof this.quotaSource === "function" ? this.quotaSource() : this.quotaSource;
+		return Math.max(1024, Math.floor(Number.isFinite(raw) ? raw : DEFAULT_ARTIFACT_QUOTA_BYTES));
+	}
+
+	/** Update the active LRU disk quota and immediately evict oldest blobs if over budget. */
+	setQuotaBytes(bytes: number): number {
+		this.quotaSource = Math.max(1024, Math.floor(bytes));
+		const removed = this.enforceQuota();
+		if (removed > 0) this.save();
+		return removed;
 	}
 
 	private ensureDir(): void {
@@ -714,11 +729,24 @@ export class ArtifactStore {
 	}
 
 	/** Check whether `access` is authorized to read artifact `id`. */
-	canRead(id: string, access: { grantId?: string; conversation?: { agent: string; session: string } }): boolean {
+	canRead(
+		id: string,
+		access: {
+			grantId?: string;
+			conversation?: { agent: string; session: string };
+			agentBoards?: ReadonlyArray<{ agent: string; board: string }>;
+		},
+	): boolean {
 		const rec = this.get(id);
 		if (!rec) return false;
 		if (access.grantId && rec.scope.kind === "a2a" && rec.scope.grantId === access.grantId) {
 			return true;
+		}
+		if (access.agentBoards?.length && rec.scope.kind === "agent-board") {
+			const scope = rec.scope;
+			if (access.agentBoards.some((b) => b.agent === scope.agent && b.board === scope.board)) {
+				return true;
+			}
 		}
 		if (access.conversation) {
 			if (
@@ -737,6 +765,32 @@ export class ArtifactStore {
 			}
 		}
 		return false;
+	}
+
+	/** List all staged artifacts scoped to an agent board `(agent, board)`. */
+	listAgentBoard(agent: string, board: string): StagedArtifactRecord[] {
+		const out: StagedArtifactRecord[] = [];
+		for (const rec of this.records.values()) {
+			if (rec.scope.kind === "agent-board" && rec.scope.agent === agent && rec.scope.board === board) {
+				const live = this.get(rec.id);
+				if (live) out.push(live);
+			}
+		}
+		out.sort((a, b) => a.createdAt - b.createdAt);
+		return out;
+	}
+
+	/** Remove all staged artifacts owned by an agent-scoped board `(agent, board)`. */
+	removeAgentBoard(agent: string, board: string): number {
+		let removed = 0;
+		for (const [id, rec] of [...this.records]) {
+			if (rec.scope.kind === "agent-board" && rec.scope.agent === agent && rec.scope.board === board) {
+				this.deleteRecord(id);
+				removed++;
+			}
+		}
+		if (removed > 0) this.save();
+		return removed;
 	}
 
 	/** Remove a single artifact by id. */
@@ -842,12 +896,13 @@ export class ArtifactStore {
 	}
 
 	private enforceQuota(keepId?: string): number {
+		const limit = this.quotaBytes();
 		let total = this.totalBytes();
-		if (total <= this.quotaBytes) return 0;
+		if (total <= limit) return 0;
 		const sorted = [...this.records.values()].sort((a, b) => a.lastAccessAt - b.lastAccessAt || a.createdAt - b.createdAt);
 		let removed = 0;
 		for (const rec of sorted) {
-			if (total <= this.quotaBytes) break;
+			if (total <= limit) break;
 			if (rec.id === keepId) continue;
 			this.deleteRecord(rec.id);
 			total -= rec.bytes;

@@ -68,7 +68,7 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
-import { type AgentDetail, type AskedQuestion, media, peerOf, type ToolEditDiff, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AskedQuestion, media, peerOf, type Stats, type ToolEditDiff, type TranscriptEntry } from "./api.ts";
 import { bridge, type VoiceModelsState, type WakeWordState } from "./bridge.ts";
 import { SHOW_IN } from "./FileActions.tsx";
 import { Composer, type DropKind, dropFiles, isFileDrag, takeRow } from "./Composer.tsx";
@@ -84,7 +84,7 @@ import { COMPUTER_USE_TOOL, type DesignTouch, isPick, type Item, mediaKind, type
 import { isBubbleReadGlobally, readAloud, supportsSpeech } from "./read-aloud.ts";
 import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
-import { ago, childKind, cleanThought, clock, count, formatCompactionSummary, formatCompactionTokens, oneLine, plural, queuePlace, short, shortcut, speedText, tilde, took } from "./text.ts";
+import { ago, answerStatsText, childKind, cleanThought, clock, count, formatCompactionSummary, formatCompactionTokens, oneLine, plural, queuePlace, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { isHex, onColor } from "./theme.ts";
 import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
 import { isQuotePart, MAX_QUOTE_CHARS, sameSource } from "../../src/quotes.ts";
@@ -786,6 +786,25 @@ function MessageTime({ at, className }: { at?: number; className?: string }) {
 	return useMessageTimes() && at ? <MessageFooter className={className}><When at={at} /></MessageFooter> : null;
 }
 
+/** Under an answer whose actions sit beside the bubble: the time, where the owner wants it, and the stats of that answer. The last settled answer keeps its stats in view; the others show them with the pointer or the focus. */
+function AnswerMeta({ at, stats, lastAnswer }: { at?: number; stats?: Stats; lastAnswer?: boolean }) {
+	const shown = useMessageTimes();
+	const statsLine = answerStatsText(stats);
+	const time = shown && at ? <When at={at} /> : null;
+	if (!time && !statsLine) return null;
+	return (
+		<MessageFooter className="gap-1.5 px-0 font-normal tabular-nums">
+			{time}
+			{statsLine ? (
+				<span className={cn("flex min-w-0 items-center gap-1.5", !lastAnswer && "opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100")}>
+					{time ? <span aria-hidden="true" className="shrink-0">·</span> : null}
+					<span data-part="stats" className="min-w-0 truncate" title={statsLine}>{statsLine}</span>
+				</span>
+			) : null}
+		</MessageFooter>
+	);
+}
+
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
 export function OwnerTurn({ at, text, tools, mark, from, files, images, references, onOpenReference, designChips, onOpenDesignChip, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { /** When it was sent: under the bubble, where the owner wants it on every message. */ at?: number; text?: string; /** Beside the bubble (`MessageTools`). */ tools?: ReactNode; /** On the bubble (`MessageMarks`). */ mark?: ReactNode; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; designChips?: SentDesignChip[]; onOpenDesignChip?: (chip: SentDesignChip) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
 	const time = useMessageTimes() && at ? <When at={at} /> : null;
@@ -1061,11 +1080,12 @@ export function OwnerActions({ at, text, last, tab, bubbleId, onRewind, onBranch
  * Under a settled answer of the agent's: copying it, sharing it, reading it aloud, quoting it into the composer, quoting it with a dedicated
  * reply box, and when it arrived. Mirrors `OwnerActions` on the start side.
  */
-export function AnswerActions({ at, text, tab, bubbleId, task, onQuote, onReply }: { at?: number; text?: string; tab?: Tab; bubbleId?: string; task?: number; onQuote?: () => void; onReply?: () => void }) {
+export function AnswerActions({ at, stats, text, tab, bubbleId, task, onQuote, onReply }: { at?: number; stats?: Stats; text?: string; tab?: Tab; bubbleId?: string; task?: number; onQuote?: () => void; onReply?: () => void }) {
 	const shown = useMessageTimes();
 	const actions = useRef<HTMLDivElement>(null);
 	const hasText = Boolean(text?.trim());
-	if (!hasText && !at) return null;
+	const statsLine = answerStatsText(stats);
+	if (!hasText && !at && !statsLine) return null;
 	return (
 		<>
 			{hasText ? (
@@ -1091,7 +1111,13 @@ export function AnswerActions({ at, text, tab, bubbleId, task, onQuote, onReply 
 					) : null}
 				</div>
 			) : null}
-			{at && !shown ? <When at={at} /> : null}
+			{(at && !shown) || statsLine ? (
+				<span className="flex min-w-0 items-center gap-1.5 font-normal tabular-nums">
+					{at && !shown ? <When at={at} /> : null}
+					{at && !shown && statsLine ? <span aria-hidden="true" className="shrink-0">·</span> : null}
+					{statsLine ? <span data-part="stats" className="min-w-0 truncate" title={statsLine}>{statsLine}</span> : null}
+				</span>
+			) : null}
 		</>
 	);
 }
@@ -1573,12 +1599,12 @@ function RoomHumanAvatar({ name }: { name: string }) {
 }
 
 /** One item of a conversation, drawn as what it is. */
-export const Row = memo(function Row({ item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup, hideDesignFrameChips }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; openQuestions?: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string; hideDesignFrameChips?: boolean }) {
-	const body = rowContent(item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup, hideDesignFrameChips);
+export const Row = memo(function Row({ item, tab, last, lastAnswer, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup, hideDesignFrameChips }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; /** The last settled assistant answer in the conversation (keeps its footer metrics visible at rest). */ lastAnswer?: boolean; openQuestions?: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string; hideDesignFrameChips?: boolean }) {
+	const body = rowContent(item, tab, last, lastAnswer, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup, hideDesignFrameChips);
 	return body ? <LightboxGroupProvider groupId={String(item.id)}>{body}</LightboxGroupProvider> : null;
 });
 
-function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean, answer?: Extract<Item, { t: "user" }>, absorbed?: boolean, isRoom?: boolean, seenReceipt?: { seenBy: string[] }, silentGroup?: SilentEventGroup, hideDesignFrameChips?: boolean): ReactNode {
+function rowContent(item: Item, tab: Tab, last?: boolean, lastAnswer?: boolean, openQuestions?: boolean, answer?: Extract<Item, { t: "user" }>, absorbed?: boolean, isRoom?: boolean, seenReceipt?: { seenBy: string[] }, silentGroup?: SilentEventGroup, hideDesignFrameChips?: boolean): ReactNode {
 	switch (item.t) {
 		case "user": {
 			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
@@ -1642,7 +1668,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 				avatar: { id: item.name, neutral: true },
 				online: matchingGrant?.online,
 				roleLabel: matchingGrant
-					? `Guest · ${matchingGrant.role === "chat" ? "Can chat" : "View only"}`
+					? `Guest · ${matchingGrant.role === "collaborator" ? "Collaborator" : matchingGrant.role === "chat" ? "Can chat" : "View only"}`
 					: "Guest",
 			};
 			return (
@@ -1697,7 +1723,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 		}
 		case "answer": {
 			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
-			const hasActions = !item.live && Boolean(item.text.trim() || item.at);
+			const hasActions = !item.live && Boolean(item.text.trim() || item.at || item.stats);
 			const touches = hideDesignFrameChips
 				? item.designTouches?.filter((t) => !isDesignFrameTouch(t))
 				: item.designTouches;
@@ -1857,11 +1883,12 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 								})}
 							</AttachmentGroup>
 						) : null}
-						{item.live ? null : <MessageTime at={item.at} />}
+						{item.live ? null : tools ? <AnswerMeta at={item.at} stats={item.stats} lastAnswer={lastAnswer} /> : <MessageTime at={item.at} />}
 						{hasActions && !tools ? (
-							<MessageFooter data-part="actions" className="gap-2 px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 [@media(hover:none)]:opacity-100">
+							<MessageFooter data-part="actions" className={cn("gap-2 px-0", !lastAnswer && "opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 [@media(hover:none)]:opacity-100")}>
 								<AnswerActions
 									at={item.at}
+									stats={item.stats}
 									text={item.text}
 									tab={tab}
 									bubbleId={`a:${tab.id}:${item.id}`}
@@ -1991,12 +2018,12 @@ const ZERO_VERSION = () => 0;
  * updates in place instead of unmounting and remounting the DOM (preserving selection, `<details>`,
  * Mermaid diagrams, and scroll layout with zero flash).
  */
-const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, stickyAnchor, openQuestions, answer, answerV, absorbed, isRoom, seenReceipt, silentGroup, silentGroupSig, hideDesignFrameChips }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; stickyAnchor?: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string; hideDesignFrameChips?: boolean }) {
+const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, lastAnswer, stickyAnchor, openQuestions, answer, answerV, absorbed, isRoom, seenReceipt, silentGroup, silentGroupSig, hideDesignFrameChips }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; lastAnswer?: boolean; stickyAnchor?: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string; hideDesignFrameChips?: boolean }) {
 	const streamV = useSyncExternalStore(live ? tab.streamModel.subscribe : NOOP_SUBSCRIBE, live ? tab.streamModel.version : ZERO_VERSION);
 	if (item.t === "approval" && item.state === "open") return null;
 	return (
 		<ChatScrollItem messageId={String(item.id)} data-last-user-anchor={stickyAnchor ? "" : undefined}>
-			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} isRoom={isRoom} seenReceipt={seenReceipt} silentGroup={silentGroup} silentGroupSig={silentGroup ? `${silentGroupSig ?? silentGroup.sig}:${live ? streamV : 0}` : undefined} hideDesignFrameChips={hideDesignFrameChips} />
+			<Row item={item} v={item.v || v} tab={tab} last={last} lastAnswer={lastAnswer} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} isRoom={isRoom} seenReceipt={seenReceipt} silentGroup={silentGroup} silentGroupSig={silentGroup ? `${silentGroupSig ?? silentGroup.sig}:${live ? streamV : 0}` : undefined} hideDesignFrameChips={hideDesignFrameChips} />
 		</ChatScrollItem>
 	);
 });
@@ -2348,7 +2375,10 @@ export function StatusLine({ tab }: { tab: Tab }) {
 		if (swarm) return line(<UsersIcon />, `swarm · round ${swarm.round} of ${swarm.until} · ${swarm.checking ? "checking the answer" : "looking at the board"}`, <Button variant="outline" size="xs" data-action="pause" onClick={() => void store.setSwarm(tab, "pause")}>Pause</Button>, false, "swarm");
 		if (goal) return line(<TargetIcon />, `goal · round ${goal.round} of ${goal.until} · checking whether it is met`, <Button variant="outline" size="xs" data-action="pause" onClick={() => void store.setGoal(tab, "pause")}>Pause</Button>, false, "goal");
 		if (held) return line(<TriangleAlertIcon />, `${agentName(held.req.agent)} has a question for you in another conversation.`, <Button variant="outline" size="xs" data-action="go" onClick={() => void store.goToAsk(held.req)}>Go there</Button>, true, "question-elsewhere");
-		if (helpers) return line(<Pulse className="size-1.5" />, `${plural(helpers, "sub-task")} running`, undefined, false, "subtasks");
+		if (helpers) {
+			const parts = [`${plural(helpers, "sub-task")} running`, speedText(tab.liveSpeed)].filter(Boolean);
+			return line(<Pulse className="size-1.5" />, parts.join(" · "), undefined, false, "subtasks");
+		}
 		if (bg.length) {
 			const secs = Math.max(0, Math.round((Date.now() - Math.min(...bg.map((b) => b.started))) / 1000));
 			const steps = tab.steps?.items ?? [];
@@ -2377,7 +2407,7 @@ export function StatusLine({ tab }: { tab: Tab }) {
 		tab.toolCalls ? plural(tab.toolCalls, "tool call") : "",
 		helpers ? `${plural(helpers, "sub-task")} running` : "",
 		tab.tokens.output ? `${count(total)}↑${tab.tokens.cached ? ` (${Math.round((100 * tab.tokens.cached) / Math.max(1, total))}% cached)` : ""} ${count(tab.tokens.output)}↓` : "",
-		speedText(tab.speed),
+		speedText(tab.liveSpeed),
 	].filter(Boolean);
 	return line(<Pulse className="size-1.5" />, parts.join(" · "), tab.dockFolded && approval ? <Button variant="outline" size="xs" data-action="open" onClick={() => store.ask(approval.req.id)}>Show</Button> : null, waiting.length > 0, waiting.length ? "waiting" : tab.thinking ? "thinking" : "working");
 }
@@ -3012,6 +3042,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 	const ownerAnchor = owner >= 0 ? (absorbedInto.get(owner) ?? owner) : -1;
 	// The owner's last message that can be taken back: the one ⇧⌘Z takes back, whose tooltip says so.
 	const lastOwner = tab.items.findLast((it) => it.t === "user" && it.task !== undefined)?.id;
+	const lastAnswerId = tab.items.findLast((it) => it.t === "answer" && !it.live)?.id;
 	const sent = owner >= 0 && before.current && !before.current.has(tab.items[owner].id) ? tab.items[ownerAnchor].id : undefined;
 	const initialScroll = useRef<number | undefined>(undefined);
 	if (loaded && initialScroll.current === undefined) initialScroll.current = chat ? store.scrollOf(`chat:${tab.key}`) : 0;
@@ -3265,6 +3296,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 													tab={tab}
 													live={isLive}
 													last={isLast}
+													lastAnswer={item.t === "answer" && !item.live && item.id === lastAnswerId}
 													stickyAnchor={showStickyUser && i === owner}
 													openQuestions={openQ}
 													answer={match?.answer}
