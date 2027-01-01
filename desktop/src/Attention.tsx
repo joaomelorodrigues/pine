@@ -6,12 +6,10 @@ import {
 	KeyRoundIcon,
 	MessageCircleQuestionIcon,
 	MinusIcon,
-	ShieldAlertIcon,
 	XIcon,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -576,9 +574,7 @@ function DrawerRow({
 									</span>
 								}
 							/>
-							<TooltipContent side="left">
-								{item.guarded ? "Flagged: skipped by Select all. Tick to include." : "Include in bulk Allow/Deny"}
-							</TooltipContent>
+							<TooltipContent side="left">Include in bulk Allow/Deny</TooltipContent>
 						</HoverTooltip>
 					) : item.kind === "token" ? (
 						<ItemMedia variant="icon" className="size-4 group-has-data-[slot=item-description]/item:translate-y-0">
@@ -639,14 +635,6 @@ function DrawerRow({
 					{item.kind === "perm" && req ? (
 						<>
 							<ApprovalBody req={req} />
-							{item.guarded ? (
-								<Alert variant="destructive">
-									<ShieldAlertIcon />
-									<AlertDescription>
-										Held out of Select all by default. Confirm individually or tick the checkbox to include it.
-									</AlertDescription>
-								</Alert>
-							) : null}
 							<WhyLines req={req} />
 							<ItemFooter className="flex-wrap items-center justify-end gap-2">
 								{left ? <span className="mr-auto text-xs text-muted-foreground tabular-nums">{left}</span> : null}
@@ -703,14 +691,13 @@ export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = 
 	const visibleSummary = useMemo(() => summarizeAttention(visible), [visible]);
 	const selectAllId = useId();
 
-	// Track explicit user checkbox overrides (`id -> checked`). Unflagged permissions default to checked;
-	// flagged (`critical` / `tainted`) default to unchecked so they cannot be rubber-stamped accidentally.
+	// Track explicit user checkbox overrides (`id -> checked`). All plain yes/no permissions default to checked.
 	const [overrides, setOverrides] = useState<Map<string, boolean>>(() => new Map());
 	const selected = useMemo(() => {
 		const set = new Set<string>();
 		for (const item of visible) {
 			if (item.kind !== "perm" || !item.req) continue;
-			const picked = overrides.has(item.req.id) ? overrides.get(item.req.id)! : !item.guarded;
+			const picked = overrides.has(item.req.id) ? overrides.get(item.req.id)! : true;
 			if (picked) set.add(item.req.id);
 		}
 		return set;
@@ -741,10 +728,10 @@ export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = 
 		});
 	};
 
-	const selectAllSafe = () => {
+	const selectAllVisible = () => {
 		setOverrides((prev) => {
 			const copy = new Map(prev);
-			for (const id of visibleSummary.safePermIds) copy.set(id, true);
+			for (const id of visibleSummary.allPermIds) copy.set(id, true);
 			return copy;
 		});
 	};
@@ -760,10 +747,9 @@ export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = 
 	if (!presence.mounted) return null;
 
 	const selectedIds = [...selected];
-	const selectedSafeCount = visibleSummary.safePermIds.filter((id) => selected.has(id)).length;
-	const allSafeSelected = visibleSummary.safePermIds.length > 0 && selectedSafeCount === visibleSummary.safePermIds.length;
-	const heldOutCount = visibleSummary.guardedPermIds.filter((id) => !selected.has(id)).length;
+	const allSelected = visibleSummary.allPermIds.length > 0 && selectedIds.length === visibleSummary.allPermIds.length;
 	const partial = selectedIds.length > 0 && selectedIds.length < visibleSummary.allPermIds.length;
+	const hasOtherVisible = visibleSummary.tokenCount > 0 || visibleSummary.questionCount > 0;
 	const showFilterBar =
 		allSummary.total > 0 ||
 		s.attentionFilter !== "all";
@@ -840,32 +826,23 @@ export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = 
 
 			{visibleSummary.allPermIds.length > 0 ? (
 				<div className="flex flex-none items-center gap-2 border-b border-line-soft px-3 py-1.5" data-slot="attention-select-bar">
-					{visibleSummary.safePermIds.length > 0 ? (
-						<span className="relative grid shrink-0 place-items-center">
-							<Checkbox
-								id={selectAllId}
-								aria-label={allSafeSelected ? "Deselect all permissions" : "Select all safe permissions"}
-								checked={allSafeSelected && !partial}
-								indeterminate={partial}
-								className="data-indeterminate:*:hidden"
-								onCheckedChange={() => allSafeSelected ? deselectAllVisible() : selectAllSafe()}
-							/>
-							{partial ? <MinusIcon aria-hidden className="pointer-events-none absolute size-3.5" /> : null}
-						</span>
-					) : null}
-					<label htmlFor={visibleSummary.safePermIds.length ? selectAllId : undefined} className="min-w-0 flex-1 text-xs text-muted-foreground tabular-nums [&[for]]:cursor-pointer">
-						{visibleSummary.safePermIds.length === 0 && selectedIds.length === 0 ? (
-							<span>{visibleSummary.guardedPermIds.length} flagged · tick individually</span>
-						) : (
-							<>
-								<span className="font-medium text-foreground">{selectedIds.length}</span> of {visibleSummary.allPermIds.length} selected{" "}
-								{heldOutCount > 0 ? <span className="inline-block text-destructive">{` · ${heldOutCount} flagged held out`}</span> : null}
-							</>
-						)}
+					<span className="relative grid shrink-0 place-items-center">
+						<Checkbox
+							id={selectAllId}
+							aria-label={allSelected ? "Deselect all permissions" : "Select all permissions"}
+							checked={allSelected}
+							indeterminate={partial}
+							className="data-indeterminate:*:hidden"
+							onCheckedChange={() => (allSelected ? deselectAllVisible() : selectAllVisible())}
+						/>
+						{partial ? <MinusIcon aria-hidden className="pointer-events-none absolute size-3.5" /> : null}
+					</span>
+					<label htmlFor={selectAllId} className="min-w-0 flex-1 cursor-pointer text-xs text-muted-foreground tabular-nums">
+						<span className="font-medium text-foreground">{selectedIds.length}</span> of {visibleSummary.allPermIds.length} selected
 					</label>
 					<div className="flex shrink-0 items-center gap-1">
-						{visibleSummary.safePermIds.length > 0 && !allSafeSelected ? (
-							<Button size="xs" variant="ghost" data-action="select-all" onClick={selectAllSafe}>
+						{!allSelected ? (
+							<Button size="xs" variant="ghost" data-action="select-all" onClick={selectAllVisible}>
 								Select all
 							</Button>
 						) : null}
@@ -918,10 +895,11 @@ export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = 
 									? `${selectedIds.length} permission${selectedIds.length === 1 ? "" : "s"} selected`
 									: "No permissions selected"}
 							</div>
-							<div className="text-xs text-muted-foreground">
-								{heldOutCount > 0 ? `${heldOutCount} flagged held out · ` : ""}
-								{!settled ? "Allow unlocks in a moment…" : "Tokens & questions answered individually"}
-							</div>
+							{!settled || hasOtherVisible ? (
+								<div className="text-xs text-muted-foreground">
+									{!settled ? "Allow unlocks in a moment…" : "Tokens & questions answered individually"}
+								</div>
+							) : null}
 						</div>
 						<Button
 							size="sm"

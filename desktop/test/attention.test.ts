@@ -10,7 +10,6 @@ import {
 	approvalKind,
 	type AttentionItem,
 	folderLabelOf,
-	isBulkSafeApproval,
 	isYesNoApproval,
 	matchesAttentionFilter,
 	summarizeAttention,
@@ -71,7 +70,7 @@ const makeQuestionItem = (q: Partial<KeptQuestion> = {}, extra: Partial<Attentio
 	};
 };
 
-test("approvalKind, isYesNoApproval, and isBulkSafeApproval separate plain permissions from flagged, token, and choice requests", () => {
+test("approvalKind and isYesNoApproval separate yes/no permissions (including flagged) from token and choice requests", () => {
 	const plain = baseApproval({ id: "plain" });
 	const critical = baseApproval({ id: "crit", critical: true });
 	const tainted = baseApproval({ id: "taint", tainted: true });
@@ -80,23 +79,18 @@ test("approvalKind, isYesNoApproval, and isBulkSafeApproval separate plain permi
 
 	assert.equal(approvalKind(plain), "perm");
 	assert.equal(isYesNoApproval(plain), true);
-	assert.equal(isBulkSafeApproval(plain), true);
 
 	assert.equal(approvalKind(critical), "perm");
 	assert.equal(isYesNoApproval(critical), true);
-	assert.equal(isBulkSafeApproval(critical), false, "critical permissions stay out of default bulk Allow");
 
 	assert.equal(approvalKind(tainted), "perm");
 	assert.equal(isYesNoApproval(tainted), true);
-	assert.equal(isBulkSafeApproval(tainted), false, "flagged permissions stay out of default bulk Allow");
 
 	assert.equal(approvalKind(token), "token");
 	assert.equal(isYesNoApproval(token), false);
-	assert.equal(isBulkSafeApproval(token), false);
 
 	assert.equal(approvalKind(choice), "choice");
 	assert.equal(isYesNoApproval(choice), false);
-	assert.equal(isBulkSafeApproval(choice), false);
 });
 
 test("folderLabelOf returns the basename of POSIX and Windows paths", () => {
@@ -127,7 +121,7 @@ test("matchesAttentionFilter buckets choices with questions and isolates permiss
 	assert.equal(matchesAttentionFilter(question, "perm"), false);
 });
 
-test("summarizeAttention computes type counts, safe vs guarded permission ids, and per-agent provenance summaries", () => {
+test("summarizeAttention computes type counts, permission ids, and per-agent provenance summaries", () => {
 	const items: AttentionItem[] = [
 		makeApprovalItem(baseApproval({ id: "a1", agent: "dev", folder: "/repo/pine", branch: "next" }), 100),
 		makeApprovalItem(baseApproval({ id: "a2", agent: "dev", folder: "/repo/pine", branch: "next", critical: true }), 200),
@@ -140,7 +134,6 @@ test("summarizeAttention computes type counts, safe vs guarded permission ids, a
 	assert.equal(summary.permCount, 2);
 	assert.equal(summary.tokenCount, 1);
 	assert.equal(summary.questionCount, 1);
-	assert.deepEqual(summary.safePermIds, ["a1"]);
 	assert.deepEqual(summary.guardedPermIds, ["a2"]);
 	assert.deepEqual(summary.allPermIds, ["a1", "a2"]);
 	assert.deepEqual(summary.byAgent.map((a) => [a.agent, a.count]), [["dev", 2], ["scout", 1], ["design", 1]]);
@@ -222,8 +215,8 @@ test("multi-agent Attention daemon bridge: provenance, grouped yes/no bulk decis
 	assert.equal(devReq.folder, realRepo);
 	assert.equal(devReq.title, "Build pipeline");
 	assert.ok(devReq.persist, "bash approval carries persist rule offer");
-	assert.equal(isBulkSafeApproval(devReq), true);
-	assert.equal(isBulkSafeApproval(mainReq), true);
+	assert.equal(isYesNoApproval(devReq), true);
+	assert.equal(isYesNoApproval(mainReq), true);
 	assert.equal(isYesNoApproval(scoutReq), false, "token approval is excluded from yes/no bulk allow");
 	assert.ok(scoutReq.inputs?.length, "token approval exposes secret input fields");
 
@@ -232,12 +225,12 @@ test("multi-agent Attention daemon bridge: provenance, grouped yes/no bulk decis
 	assert.equal(badAllow.ok, false);
 	assert.equal(badAllow.status, 400);
 
-	// Summarize across agents/folders and bulk-allow only safePermIds (main + dev).
+	// Summarize across agents/folders and bulk-allow all yes/no permissions (main + dev).
 	const items = approvals.map((r, i) => makeApprovalItem(r, i + 1));
-	const { safePermIds } = summarizeAttention(items);
-	assert.deepEqual(new Set(safePermIds), new Set([mainReq.id, devReq.id]));
+	const { allPermIds } = summarizeAttention(items);
+	assert.deepEqual(new Set(allPermIds), new Set([mainReq.id, devReq.id]));
 
-	await Promise.all(safePermIds.map((id) => callDaemon(daemon, "POST", `/approvals/${id}`, { allow: true })));
+	await Promise.all(allPermIds.map((id) => callDaemon(daemon, "POST", `/approvals/${id}`, { allow: true })));
 	assert.equal((await mainRun).text, "main done");
 	assert.equal((await devRun).text, "dev done");
 

@@ -150,7 +150,7 @@ export default meta;
 
 type Story = StoryObj<typeof meta>;
 
-/** Docked Attention drawer showing permissions, critical hold-out, token input, and a questionnaire grouped across agents. */
+/** Docked Attention drawer showing permissions, critical request, token input, and a questionnaire grouped across agents. */
 export const DrawerMixed: Story = { args: { open: true } };
 
 /** Closed drawer showing the top-bar `Needs you` trigger with its hover overview card. */
