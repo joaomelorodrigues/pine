@@ -27,7 +27,7 @@ import { loadedFor } from "./extensions.ts";
 import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionCanvasesDir, sessionDesignsDir, SHARED_FILES, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { ToolLoopGuard } from "./loop-guard.ts";
-import { buildCompactionPrompt, buildConsolidationPrompt, collectCompactionFiles, extractInitialRequest, formatCompactionFiles, pinOriginalRequest, shouldConsolidateCompaction } from "./compaction.ts";
+import { buildCompactionPrompt, buildConsolidationPrompt, collectCompactionFiles, extractInitialRequest, formatCompactionFiles, isNonOverflowLengthCompaction, pinOriginalRequest, shouldConsolidateCompaction } from "./compaction.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs, supportsNativeVideo } from "./models.ts";
 import { createPatchExtensions } from "./patches/index.ts";
 import { sniffVideo as sniffNativeVideo } from "./patches/native-video.ts";
@@ -225,7 +225,7 @@ const sessionCostOf = (session: any, acp?: AcpHost): CostUse | undefined => {
  * leaked unclosed internal reasoning verbatim as reply text, or ended with a dangling
  * raw tool-call tag. Returns `undefined` for normal completions.
  */
-export function continuationPrompt(lastMsg: any): string | undefined {
+export function continuationPrompt(lastMsg: any, opts?: { omitted?: boolean }): string | undefined {
 	if (!lastMsg || lastMsg.role !== "assistant") return undefined;
 	const blocks: any[] = Array.isArray(lastMsg.content) ? lastMsg.content : [];
 	if (blocks.some((c) => c?.type === "toolCall")) return undefined;
@@ -243,6 +243,9 @@ export function continuationPrompt(lastMsg: any): string | undefined {
 	if (lastMsg.stopReason === "length") {
 		if (!replyText) {
 			return "<pine-note>\nYour previous turn spent the entire output token limit on internal reasoning without emitting a tool call or reply, so that reasoning was cut off. Keep your reasoning brief and take one concrete tool call or give a concise answer now.\n</pine-note>";
+		}
+		if (opts?.omitted) {
+			return "<pine-note>\nYour previous response hit the output token limit before finishing and was omitted. Keep it concise and take the next concrete step or give your final answer now.\n</pine-note>";
 		}
 		return "<pine-note>\nYour previous response hit the output token limit before finishing. Continue directly from where you stopped and take the next concrete step.\n</pine-note>";
 	}
@@ -8852,6 +8855,7 @@ export class AgentManager {
 			// Live activity for viewers (the TUI, `pine events -f`). None of it is stored.
 			const live_ = { persist: false, source } as const;
 			let compacted = "";
+			let lastEndedAssistant: any;
 			let pendingText = "";
 			/** Whether the answer being written has been shown yet: until then it may still be NO_REPLY, which is shown nowhere. */
 			let spoke = false;
@@ -9072,6 +9076,7 @@ export class AgentManager {
 						if (isBgEvent(waiting.kind, waiting.reply, waiting.answers)) ctx.bgSteerReads = (ctx.bgSteerReads ?? 0) + 1;
 					}
 				} else if (e.type === "message_end" && e.message?.role === "assistant") {
+					lastEndedAssistant = e.message;
 					// A reply that came after a steered message was read has taken it into account.
 					if (e.message.stopReason !== "aborted" && e.message.stopReason !== "error") {
 						ctx.errored = false;
@@ -9387,6 +9392,7 @@ export class AgentManager {
 					const promptImages = extraImages?.length ? [...(task.meta.images ?? []), ...extraImages] : task.meta.images;
 					leafBeforePrompt = live.session.sessionManager.getLeafId();
 					promptSent = true;
+					lastEndedAssistant = undefined;
 					await live.session.prompt(prompt, { expandPromptTemplates: false, images: loadImages(promptImages) }).catch(stoppedForNow);
 					// The owner stopped the step under way for a message steered into this work (`sendNow`): the
 					// work goes on with that message, in pine's words, so that it is answered and not only read.
@@ -9401,6 +9407,7 @@ export class AgentManager {
 						}
 						const said = now.map((x) => x.text).join("\n\n");
 						const frame = `<pine-note>\nYour owner stopped your work for ${said ? "the message below" : "their message above"}. A step you were taking was cut off: take it again if it is still needed. Answer the message first. Then go on with your work, unless the message says otherwise.\n</pine-note>`;
+						lastEndedAssistant = undefined;
 						await live.session.prompt(said ? `${frame}\n\n${said}` : frame, { expandPromptTemplates: false, images: loadImages(now.flatMap((x) => x.images ?? [])) }).catch(stoppedForNow);
 					}
 					// If the model stopped mid-work without emitting a tool call (output token limit,
@@ -9412,10 +9419,16 @@ export class AgentManager {
 					const MAX_TOTAL_CONTINUATIONS = 12;
 					let consecCont = 0;
 					for (let totalCont = 0; totalCont < MAX_TOTAL_CONTINUATIONS && consecCont < MAX_CONSEC_CONTINUATIONS && !ctx.cancelled && !ctx.timedOut && !ctx.loopStopped && !ctx.interrupted && !streamStalled && !compacted; totalCont++) {
-						const lastMsg = live.session.messages.findLast((m: any) => m.role === "assistant");
-						const note = continuationPrompt(lastMsg);
+						const projectedLast = live.session.messages.findLast((m: any) => m.role === "assistant");
+						// pi's overflow recovery omits a provider-capped length response from live.session.messages
+						// before running (or skipping/cancelling) compaction; inspect lastEndedAssistant so
+						// continuation recovery still fires instead of exiting silently mid-task.
+						const omittedLength = Boolean(lastEndedAssistant && lastEndedAssistant !== projectedLast && lastEndedAssistant.stopReason === "length");
+						const lastMsg = omittedLength ? lastEndedAssistant : projectedLast;
+						const note = continuationPrompt(lastMsg, { omitted: omittedLength });
 						if (!note) break;
 						const toolsBefore = stats.tools.length;
+						lastEndedAssistant = undefined;
 						await live.session.prompt(note, { expandPromptTemplates: false }).catch(stoppedForNow);
 						consecCont = stats.tools.length > toolsBefore ? 0 : consecCont + 1;
 					}
@@ -14994,10 +15007,17 @@ export class AgentManager {
 				const preparation = event?.preparation;
 				if (!preparation) return;
 				const branchEntries = event.branchEntries ?? [];
+				const model = ctx?.model ?? live.session?.model;
+				// Providers that enforce a server-side output cap below model.maxTokens (e.g. 64k on a 1M model)
+				// trigger pi's isRecoverableLength overflow compaction even when context is nearly empty.
+				// Cancel that spurious compaction so prompt cache and exact working state stay intact for continuationPrompt().
+				if (isNonOverflowLengthCompaction(event.reason, branchEntries, model?.contextWindow)) {
+					this.log.info(`skipping non-overflow length compaction (${agent.id}): tokensBefore=${preparation.tokensBefore} / ${model?.contextWindow}`);
+					return { cancel: true };
+				}
 				const consolidate = shouldConsolidateCompaction(preparation);
 				const initialRequest = extractInitialRequest(branchEntries, preparation.firstKeptEntryId);
 				if (!consolidate && !initialRequest) return;
-				const model = ctx?.model ?? live.session?.model;
 				if (!model || !model.api) return;
 				if (event.signal?.aborted) return;
 				const place = await this.callSlot(model, `${agent.id}:~compact-${live.key}`, event.signal);
@@ -15006,13 +15026,14 @@ export class AgentManager {
 						? buildConsolidationPrompt(preparation, event.customInstructions)
 						: buildCompactionPrompt(preparation, event.customInstructions);
 					const thinking = live.session?.thinkingLevel;
+					const compactThinking = thinking === "max" || thinking === "xhigh" || thinking === "high" ? "low" : thinking;
 					const options: Record<string, unknown> = {
 						signal: event.signal,
 						cacheRetention: "none",
 						sessionId: "pine-compact",
 						onPayload: (payload: any) => (place.slot === undefined ? undefined : { ...payload, id_slot: place.slot }),
 					};
-					if (model.reasoning && thinking && thinking !== "off") options.reasoning = thinking;
+					if (model.reasoning && compactThinking && compactThinking !== "off") options.reasoning = compactThinking;
 					const response: any = await this.models.completeSimple(
 						model,
 						{ systemPrompt, messages: [{ role: "user", content: [{ type: "text", text: userPrompt }], timestamp: Date.now() }] } as any,
