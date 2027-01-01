@@ -612,7 +612,7 @@ const ownerWords = (prompt: unknown, x?: { quotes?: unknown; body?: unknown }) =
 const isGoalRound = (kind: unknown, label: unknown) => kind === "notify" && typeof label === "string" && (label.startsWith("goal: ") || label.startsWith("swarm: "));
 const isRestartContinue = (kind: unknown, label: unknown) => kind === "notify" && label === "continued after restart";
 
-/** Mirrors daemon `ANSWERED_BY_MESSAGE` (`src/store.ts`): only an untainted owner `prompt` or reply-bearing `event` closes open questions. */
+/** Mirrors daemon `ANSWERED_BY_MESSAGE` (`src/store.ts`): only an untainted owner `prompt`, reply-bearing `event` or message from a peer (`peerDirect`) closes open questions. */
 const isOwnerQuestionReply = (t: {
 	parent?: number | null;
 	kind?: string;
@@ -620,14 +620,15 @@ const isOwnerQuestionReply = (t: {
 	trust?: string;
 	tainted?: unknown;
 	answers?: unknown;
-	meta?: { trust?: string; tainted?: unknown; answers?: unknown };
+	peerDirect?: boolean;
+	meta?: { trust?: string; tainted?: unknown; answers?: unknown; peerDirect?: boolean };
 }): boolean => {
 	if (t.parent !== undefined && t.parent !== null) return false;
 	const trust = t.trust ?? t.meta?.trust;
 	if (trust !== undefined && trust !== "owner") return false;
 	if ((t.tainted ?? t.meta?.tainted) != null) return false;
 	if ((t.answers ?? t.meta?.answers) != null) return false;
-	return t.kind === "prompt" || (t.kind === "event" && t.reply != null);
+	return t.kind === "prompt" || (t.kind === "event" && t.reply != null) || (t.kind === "delegate" && (t.peerDirect ?? t.meta?.peerDirect) === true);
 };
 
 /** The microphone and the room around it, in cells. */
