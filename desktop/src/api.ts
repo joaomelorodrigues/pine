@@ -10,7 +10,7 @@ import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInf
 import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { PinnedMessage } from "../../src/pins.ts";
-import type { CanvasDoc, CanvasHtmlEdit, CanvasSessionState, CanvasStateOp, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
+import type { CanvasCapabilities, CanvasDoc, CanvasHostExecRequest, CanvasHostExecResponse, CanvasHostFetchRequest, CanvasHostFetchResponse, CanvasHostFsRequest, CanvasHostFsResponse, CanvasHtmlEdit, CanvasSessionState, CanvasStateOp, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
 import type { SimulatorChrome, SimulatorChromeButton, SimulatorDevice, SimulatorKind, SimulatorOrientation, SimulatorPlatform, SimulatorState } from "../../src/simulator-view.ts";
 import { type InstructionScope, instructionUpdateKey, type MemoryUpdate, normalizeInstructionUpdates, type ToolEditDiff } from "../../src/memory-diff.ts";
@@ -418,7 +418,7 @@ export interface GoalInfo {
 	agent: string;
 	session: string;
 	objective: string;
-	status: "active" | "paused" | "met" | "blocked" | "limit";
+	status: "active" | "waiting" | "paused" | "met" | "blocked" | "limit";
 	round: number;
 	until: number;
 	/** The task of the round it is in: for a goal that was just set, the owner's objective as a message. */
@@ -535,6 +535,56 @@ export interface SessionSurfaceFacts {
 	browserOwn?: boolean;
 	computer?: boolean;
 	programs?: number;
+}
+
+export interface SessionDesignFrameImpression {
+	workspace: string;
+	scope: DesignScope;
+	file: string;
+	frameKind: "html" | "image";
+	label?: string;
+	mtime?: number;
+}
+
+export interface SessionCanvasImpression {
+	id: string;
+	title: string;
+	version: number;
+	updatedAt: number;
+}
+
+export interface SessionImageImpression {
+	kind: "tool" | "task" | "artifact" | "share";
+	id?: string;
+	taskId?: number;
+	index?: number;
+	label?: string;
+}
+
+export interface SessionVisitedSite {
+	host: string;
+	path?: string;
+	url: string;
+}
+
+/** Persistent visual impressions & surface metadata for one conversation (`GET /agents/:id/impressions`). */
+export interface SessionImpressions {
+	design?: {
+		workspace: string;
+		scope: DesignScope;
+		total: number;
+		frames: SessionDesignFrameImpression[];
+	};
+	canvas?: {
+		total: number;
+		items: SessionCanvasImpression[];
+	};
+	images?: {
+		total: number;
+		items: SessionImageImpression[];
+	};
+	sites?: SessionVisitedSite[];
+	tools?: string[];
 }
 
 /** Ongoing work across every agent: boards, step lists, goals, swarms, and active surfaces. */
@@ -1691,9 +1741,10 @@ export const api = {
 	simulatorDevices: (agent: string, session: string) => get<SimulatorState>(`${a(agent)}/simulator/devices${s(session)}`),
 	simulatorInput: (agent: string, session: string, op: Record<string, unknown>) => post<SimulatorState>(`${a(agent)}/simulator/input`, { session, op }),
 	design: (agent: string, session: string) => get<DesignState>(`${a(agent)}/design${s(session)}`),
+	impressions: (agent: string, session: string) => get<SessionImpressions>(`${a(agent)}/impressions${s(session)}`),
 	canvasList: (agent: string, session: string) => get<{ state: CanvasSessionState; cursors: SurfaceCursor[] }>(`${a(agent)}/canvas${s(session)}`),
 	canvasDoc: (agent: string, session: string, id: string, version?: number) =>
-		get<{ doc: CanvasDoc; cursors: SurfaceCursor[] }>(`${a(agent)}/canvas/doc?session=${e(session)}&id=${e(id)}${version !== undefined ? `&version=${version}` : ""}`),
+		get<{ doc: CanvasDoc; cursors: SurfaceCursor[]; capabilities?: CanvasCapabilities }>(`${a(agent)}/canvas/doc?session=${e(session)}&id=${e(id)}${version !== undefined ? `&version=${version}` : ""}`),
 	canvasAsset: (agent: string, session: string, id: string, file: string) =>
 		get<{ path: string; mime: string; hash: string; data: string }>(`${a(agent)}/canvas/asset?session=${e(session)}&id=${e(id)}&file=${e(file)}`),
 	canvasSync: (agent: string, session: string, id: string, force = true) =>
@@ -1722,6 +1773,14 @@ export const api = {
 		post<{ taskId: number }>(`${a(agent)}/canvas/send`, { session, ...body }),
 	canvasRunResult: (agent: string, session: string, body: { runId: string; ok: boolean; value?: unknown; error?: string }) =>
 		post<{ ok: boolean }>(`${a(agent)}/canvas/run-result`, { session, ...body }),
+	canvasTrust: (agent: string, session: string, id: string) =>
+		post<{ doc: CanvasDoc; capabilities: CanvasCapabilities }>(`${a(agent)}/canvas/trust`, { session, id }),
+	canvasHostFetch: (agent: string, session: string, req: CanvasHostFetchRequest) =>
+		post<CanvasHostFetchResponse>(`${a(agent)}/canvas/host/fetch`, { session, ...req }),
+	canvasHostExec: (agent: string, session: string, req: CanvasHostExecRequest) =>
+		post<CanvasHostExecResponse>(`${a(agent)}/canvas/host/exec`, { session, ...req }),
+	canvasHostFs: (agent: string, session: string, req: CanvasHostFsRequest) =>
+		post<CanvasHostFsResponse>(`${a(agent)}/canvas/host/fs`, { session, ...req }),
 	setDesign: (
 		agent: string,
 		session: string,

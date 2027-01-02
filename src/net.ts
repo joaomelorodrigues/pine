@@ -223,6 +223,92 @@ export function localTarget(raw: unknown): { host: string; port: number; key: st
 	return { host: t.host, port: t.port, key: t.key, loopback: t.loopback, metadata: t.metadata };
 }
 
+export interface CdpTarget {
+	host: string;
+	port: number;
+	key: string;
+	url: string;
+	ws: boolean;
+	pathname: string;
+}
+
+/**
+ * Parse and validate a local Chrome DevTools Protocol (--remote-debugging-port) target.
+ * Accepts a loopback port (number or string), http://127.0.0.1:<port>, http://localhost:<port>,
+ * http://[::1]:<port>, or ws://<loopback>:<port>/devtools/... — strictly loopback, explicit port,
+ * no credentials, no query/hash, so remote/LAN targets and Pine's own internal hosts are refused.
+ */
+export function cdpTarget(input: unknown): { ok: true; target: CdpTarget } | { ok: false; error: string } {
+	let rawEndpoint: unknown;
+	let rawPort: unknown;
+	if (typeof input === "number" || typeof input === "string") {
+		rawEndpoint = input;
+	} else if (input && typeof input === "object") {
+		rawEndpoint = (input as { endpoint?: unknown }).endpoint;
+		rawPort = (input as { port?: unknown }).port;
+	}
+	if (rawEndpoint === undefined || rawEndpoint === null || String(rawEndpoint).trim() === "") {
+		if (rawPort === undefined || rawPort === null || String(rawPort).trim() === "") {
+			return { ok: false, error: 'Give a loopback CDP port or endpoint, e.g. port: 9222 or endpoint: "http://127.0.0.1:9222".' };
+		}
+		const n = typeof rawPort === "number" ? rawPort : Number(String(rawPort).trim());
+		if (!Number.isInteger(n) || n < 1 || n > 65535) {
+			return { ok: false, error: `Invalid CDP port "${String(rawPort).slice(0, 40)}": expected an integer from 1 to 65535.` };
+		}
+		const key = hostPort("127.0.0.1", n);
+		return { ok: true, target: { host: "127.0.0.1", port: n, key, url: `http://${key}`, ws: false, pathname: "/" } };
+	}
+	const text = String(rawEndpoint).trim();
+	if (/^\d{1,5}$/.test(text)) {
+		const n = Number(text);
+		if (!Number.isInteger(n) || n < 1 || n > 65535) {
+			return { ok: false, error: `Invalid CDP port "${text}": expected an integer from 1 to 65535.` };
+		}
+		const key = hostPort("127.0.0.1", n);
+		return { ok: true, target: { host: "127.0.0.1", port: n, key, url: `http://${key}`, ws: false, pathname: "/" } };
+	}
+	const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`;
+	const parsed = URL.parse(candidate);
+	if (!parsed) return { ok: false, error: `Invalid CDP endpoint "${text.slice(0, 120)}".` };
+	if (parsed.protocol !== "http:" && parsed.protocol !== "ws:") {
+		return { ok: false, error: `Refused CDP endpoint "${text.slice(0, 120)}": only http:// and ws:// loopback endpoints are allowed.` };
+	}
+	if (parsed.username || parsed.password) {
+		return { ok: false, error: `Refused CDP endpoint "${text.slice(0, 120)}": credentials are not allowed.` };
+	}
+	if (parsed.search || parsed.hash) {
+		return { ok: false, error: `Refused CDP endpoint "${text.slice(0, 120)}": query strings and fragments are not allowed.` };
+	}
+	if (!parsed.port) {
+		return { ok: false, error: `Invalid CDP endpoint "${text.slice(0, 120)}": an explicit port is required (e.g. http://127.0.0.1:9222).` };
+	}
+	const port = Number(parsed.port);
+	if (!Number.isInteger(port) || port < 1 || port > 65535) {
+		return { ok: false, error: `Invalid CDP port "${parsed.port}": expected an integer from 1 to 65535.` };
+	}
+	const host = normalizeHost(parsed.hostname);
+	if (!host || !isLoopbackHost(host) || isUnspecifiedAddress(host)) {
+		return {
+			ok: false,
+			error: `Refused CDP endpoint "${text.slice(0, 120)}": only loopback addresses (127.0.0.1, localhost, ::1) are allowed. For remote targets, forward the port locally over SSH or adb.`,
+		};
+	}
+	const ws = parsed.protocol === "ws:";
+	const pathname = parsed.pathname || "/";
+	if (ws) {
+		if (!pathname.startsWith("/devtools/")) {
+			return { ok: false, error: `Refused CDP WebSocket "${text.slice(0, 120)}": expected a /devtools/ debugger path.` };
+		}
+		const key = hostPort(host, port);
+		return { ok: true, target: { host, port, key, url: `ws://${key}${pathname}`, ws: true, pathname } };
+	}
+	if (pathname !== "/" && pathname !== "/json/version" && pathname !== "/json/version/") {
+		return { ok: false, error: `Refused CDP endpoint "${text.slice(0, 120)}": pass the base address (e.g. http://${hostPort(host, port)}).` };
+	}
+	const key = hostPort(host, port);
+	return { ok: true, target: { host, port, key, url: `http://${key}`, ws: false, pathname: "/" } };
+}
+
 export interface Fetched {
 	/** A file with a random name in the system's temp folder. The caller moves or deletes it. */
 	file: string;

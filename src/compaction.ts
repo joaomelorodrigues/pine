@@ -122,6 +122,36 @@ export interface CompactionPreparationLike {
 	};
 }
 
+/**
+ * Whether an automatic `"overflow"` compaction was triggered solely by a provider-side
+ * output-token cap (`stopReason === "length"` with `usage.output > 0`) while the prompt is
+ * still well below the model's context window (pi's `isRecoverableLength`). Compacting there
+ * wipes the warm KV cache and exact working state unnecessarily; letting Pine's continuation
+ * recovery nudge the model preserves both.
+ */
+export function isNonOverflowLengthCompaction(
+	reason: unknown,
+	branchEntries: any[],
+	contextWindow: number | undefined,
+): boolean {
+	if (reason !== "overflow" || !Array.isArray(branchEntries) || !(contextWindow && contextWindow > 0)) return false;
+	let lastAssistant: any;
+	for (let i = branchEntries.length - 1; i >= 0; i--) {
+		const entry = branchEntries[i];
+		if (entry?.type === "compaction") break;
+		if (entry?.type === "message" && entry.message?.role === "assistant") {
+			lastAssistant = entry.message;
+			break;
+		}
+	}
+	if (!lastAssistant || lastAssistant.stopReason !== "length") return false;
+	const usage = lastAssistant.usage;
+	const output = Number(usage?.output ?? 0);
+	if (!(output > 0)) return false;
+	const promptTokens = Number(usage?.input ?? 0) + Number(usage?.cacheRead ?? 0);
+	return promptTokens < contextWindow * 0.75;
+}
+
 /** Whether a compaction should consolidate an already-large previous summary instead of appending to it. */
 export function shouldConsolidateCompaction(preparation: Pick<CompactionPreparationLike, "previousSummary">): boolean {
 	const prev = stripCompactionMeta(preparation.previousSummary ?? "");

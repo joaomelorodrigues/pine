@@ -20,11 +20,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	actorColorFor,
 	blankCanvasHtml,
+	type CanvasCapabilities,
 	type CanvasDoc,
 	type CanvasError,
+	type CanvasHostExecRequest,
+	type CanvasHostExecResponse,
+	type CanvasHostFetchRequest,
+	type CanvasHostFetchResponse,
+	type CanvasHostFsRequest,
+	type CanvasHostFsResponse,
 	type CanvasSessionState,
 	type CanvasStateOp,
 	type CanvasUpdateEvent,
+	EMPTY_CANVAS_CAPABILITIES,
 	EMPTY_CANVAS_STATE,
 	type SharedDesignFrame,
 	type SharedDesignSnapshot,
@@ -55,7 +63,7 @@ export interface CanvasTransport {
 	readOnly: boolean;
 	me: { id: string; name: string; color: string; kind: "host" | "guest" | "agent"; role: "owner" | "chat" | "viewer" };
 	list: () => Promise<{ state: CanvasSessionState; cursors: SurfaceCursor[] }>;
-	getDoc: (id: string) => Promise<{ doc: CanvasDoc; cursors: SurfaceCursor[] }>;
+	getDoc: (id: string) => Promise<{ doc: CanvasDoc; cursors: SurfaceCursor[]; capabilities?: CanvasCapabilities }>;
 	getAsset?: (id: string, file: string) => Promise<{ path: string; mime: string; hash: string; data: string }>;
 	write?: (opts: { id?: string; title?: string; html?: string; open?: boolean }) => Promise<{ doc: CanvasDoc }>;
 	sync?: (id: string) => Promise<{ doc: CanvasDoc; changed: boolean }>;
@@ -67,6 +75,12 @@ export interface CanvasTransport {
 	sendCursor: (payload: { targetId: string; x?: number; y?: number; visible?: boolean; data?: unknown }) => void;
 	sendToAgent?: (payload: { id: string; text?: string; data?: unknown; target?: string }) => Promise<unknown>;
 	runResult?: (payload: { runId: string; ok: boolean; value?: unknown; error?: string }) => void;
+	trustCanvas?: (id: string) => Promise<{ doc: CanvasDoc; capabilities: CanvasCapabilities }>;
+	hostFetch?: (req: CanvasHostFetchRequest) => Promise<CanvasHostFetchResponse>;
+	hostExec?: (req: CanvasHostExecRequest) => Promise<CanvasHostExecResponse>;
+	hostFs?: (req: CanvasHostFsRequest) => Promise<CanvasHostFsResponse>;
+	/** Owner conversation mode used to keep `pine.capabilities` accurate without refetching. */
+	hostMode?: CanvasCapabilities["mode"];
 }
 
 interface PendingDownload {
@@ -122,17 +136,21 @@ export function CanvasSurface({
 	const [confirmDelete, setConfirmDelete] = useState(false);
 	const [pendingDownload, setPendingDownload] = useState<PendingDownload | null>(null);
 	const [reloadKey, setReloadKey] = useState(0);
+	const [capabilities, setCapabilities] = useState<CanvasCapabilities>(EMPTY_CANVAS_CAPABILITIES);
+	const [trusting, setTrusting] = useState(false);
 
 	const iframeRef = useRef<HTMLIFrameElement | null>(null);
 	const portRef = useRef<MessagePort | null>(null);
 	const portReadyRef = useRef(false);
 	const docRef = useRef<CanvasDoc | null>(null);
+	const capsRef = useRef<CanvasCapabilities>(EMPTY_CANVAS_CAPABILITIES);
 	const renderedKeyRef = useRef<string>("");
 	const renderSeqRef = useRef(0);
 	const assetCacheRef = useRef<Map<string, { mime: string; hash: string; data: string }>>(new Map());
 	const transportRef = useRef(transport);
 	transportRef.current = transport;
 	docRef.current = doc;
+	capsRef.current = capabilities;
 
 	// Sync external state / cursors pushed from daemon or WebRTC share channel.
 	useEffect(() => {
@@ -176,17 +194,28 @@ export function CanvasSurface({
 		? (sessionState.activeId ?? sessionState.items[0]?.id)
 		: (selectedId && sessionState.items.some((i) => i.id === selectedId) ? selectedId : sessionState.activeId ?? sessionState.items[0]?.id);
 
+	const deriveCapabilities = useCallback((targetDoc: CanvasDoc | null, explicit?: CanvasCapabilities): CanvasCapabilities => {
+		if (explicit) return explicit;
+		const t = transportRef.current;
+		const mode = t.hostMode ?? "safe";
+		if (t.mode !== "owner" || !targetDoc || targetDoc.guestModified) {
+			return { host: false, mode, net: false, exec: false, fs: false };
+		}
+		return { host: true, mode, net: true, exec: true, fs: true };
+	}, []);
+
 	const loadDoc = useCallback(async (id: string) => {
 		try {
 			const res = await transportRef.current.getDoc(id);
 			setDoc(res.doc);
 			setCodeDraft(res.doc.html);
+			setCapabilities(deriveCapabilities(res.doc, res.capabilities));
 			if (res.cursors?.length) setCursors(res.cursors);
 			setError(null);
 		} catch (e) {
 			setError(errText(e));
 		}
-	}, []);
+	}, [deriveCapabilities]);
 
 	useEffect(() => {
 		if (!activeId) {
@@ -323,12 +352,28 @@ export function CanvasSurface({
 					me: transportRef.current.me,
 					presence: activeCursors,
 					readOnly: transportRef.current.readOnly,
+					capabilities: deriveCapabilities(targetDoc, capsRef.current.mode === (transportRef.current.hostMode ?? capsRef.current.mode) ? capsRef.current : undefined),
+					guestModified: Boolean(targetDoc.guestModified),
 				});
 			};
 			void run();
 		},
 		[activeCursors, reloadKey],
 	);
+
+	// Keep `window.pine.capabilities` synced if conversation mode or guestModified trust changes.
+	useEffect(() => {
+		const next = deriveCapabilities(doc);
+		setCapabilities(next);
+		if (doc && portRef.current && portReadyRef.current) {
+			portRef.current.postMessage({
+				type: "canvas-capabilities",
+				id: doc.id,
+				capabilities: next,
+				guestModified: Boolean(doc.guestModified),
+			});
+		}
+	}, [doc?.id, doc?.guestModified, transport.hostMode, transport.mode, deriveCapabilities]);
 
 	useEffect(() => {
 		if (doc) pushRenderToFrame(doc);
@@ -414,6 +459,29 @@ export function CanvasSurface({
 			if (m.type === "canvas-download" && typeof m.filename === "string" && typeof m.dataBase64 === "string") {
 				const approxBytes = Math.floor((m.dataBase64.length * 3) / 4);
 				setPendingDownload({ filename: m.filename, dataBase64: m.dataBase64, bytes: approxBytes });
+				return;
+			}
+			if (
+				(m.type === "canvas-host-fetch" || m.type === "canvas-host-exec" || m.type === "canvas-host-fs") &&
+				typeof m.id === "string" &&
+				typeof m.reqId === "string" &&
+				m.payload &&
+				typeof m.payload === "object"
+			) {
+				const t = transportRef.current;
+				const fn =
+					m.type === "canvas-host-fetch"
+						? t.hostFetch
+						: m.type === "canvas-host-exec"
+							? t.hostExec
+							: t.hostFs;
+				if (!fn || t.mode !== "owner") {
+					channel.port1.postMessage({ type: "canvas-host-result", reqId: m.reqId, ok: false, error: "Host APIs are only available in the owner's conversation." });
+					return;
+				}
+				void (fn as (req: Record<string, unknown>) => Promise<unknown>)({ ...(m.payload as Record<string, unknown>), id: m.id })
+					.then((value) => channel.port1.postMessage({ type: "canvas-host-result", reqId: m.reqId, ok: true, value }))
+					.catch((e) => channel.port1.postMessage({ type: "canvas-host-result", reqId: m.reqId, ok: false, error: errText(e) }));
 				return;
 			}
 			if (m.type === "canvas-run-result" && typeof m.runId === "string") {
@@ -737,6 +805,32 @@ export function CanvasSurface({
 				</div>
 			) : null}
 
+			{doc?.guestModified && transport.mode === "owner" && transport.trustCanvas ? (
+				<div className="flex items-center justify-between gap-2 border-b bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
+					<span className="truncate">Edited by a guest — host APIs (fetch, exec, fs) are paused for this version.</span>
+					<Button
+						variant="secondary"
+						size="xs"
+						disabled={trusting}
+						onClick={async () => {
+							if (!doc || !transport.trustCanvas || trusting) return;
+							setTrusting(true);
+							try {
+								const res = await transport.trustCanvas(doc.id);
+								setDoc(res.doc);
+								setCapabilities(res.capabilities);
+							} catch (e) {
+								setError(errText(e));
+							} finally {
+								setTrusting(false);
+							}
+						}}
+					>
+						Trust for host access
+					</Button>
+				</div>
+			) : null}
+
 			{/* Main stage */}
 			{!doc ? (
 				<Empty className="min-h-0 flex-1">
@@ -793,8 +887,9 @@ export function CanvasSurface({
 					<iframe
 						key={`${doc.id}@v${doc.version}:${reloadKey}`}
 						ref={iframeRef}
-						src="design.html"
-						sandbox="allow-scripts"
+						src="canvas.html"
+						sandbox="allow-scripts allow-modals allow-pointer-lock"
+						referrerPolicy="no-referrer"
 						title={doc.title}
 						onLoad={handleFrameLoad}
 						className="h-full w-full border-0 bg-transparent"
@@ -866,6 +961,10 @@ export function CanvasPanel({ tab, active = true }: { tab: Tab; active?: boolean
 	const docEvent = store.canvasEventOf(roomKey);
 	const runEvent = !isLiveShare ? store.canvasRunOf(roomKey) : undefined;
 
+	const hostMode = !isLiveShare
+		? ((tab.mode ?? store.agents.find((a) => a.id === tab.agent)?.mode ?? "auto") as CanvasCapabilities["mode"])
+		: undefined;
+
 	const transport = useMemo<CanvasTransport>(() => {
 		if (isLiveShare && shareId) {
 			const readOnly = !shareRoleCanChat(snap?.role);
@@ -894,6 +993,7 @@ export function CanvasPanel({ tab, active = true }: { tab: Tab; active?: boolean
 		return {
 			mode: "owner",
 			readOnly: false,
+			hostMode,
 			me: {
 				id: "host",
 				name: store.hostDisplayName || "You",
@@ -914,8 +1014,12 @@ export function CanvasPanel({ tab, active = true }: { tab: Tab; active?: boolean
 			sendCursor: (payload) => void api.canvasCursor(tab.agent, tab.session, { surface: "canvas", ...payload }).catch(() => {}),
 			sendToAgent: (payload) => api.canvasSend(tab.agent, tab.session, payload),
 			runResult: (payload) => void api.canvasRunResult(tab.agent, tab.session, payload).catch(() => {}),
+			trustCanvas: (id) => api.canvasTrust(tab.agent, tab.session, id),
+			hostFetch: (req) => api.canvasHostFetch(tab.agent, tab.session, req),
+			hostExec: (req) => api.canvasHostExec(tab.agent, tab.session, req),
+			hostFs: (req) => api.canvasHostFs(tab.agent, tab.session, req),
 		};
-	}, [isLiveShare, shareId, snap?.role, snap?.shareId, tab.agent, tab.session]);
+	}, [isLiveShare, shareId, snap?.role, snap?.shareId, tab.agent, tab.session, hostMode]);
 
 	return (
 		<CanvasSurface

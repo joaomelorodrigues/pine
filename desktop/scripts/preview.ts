@@ -315,16 +315,32 @@ function previewServer(service: Service, nonce: string): Plugin {
 					// scripts Vite writes into the page and its socket for reloading.
 					const host = req.headers.host ?? "localhost";
 					const isDesign = url.pathname.toLowerCase().endsWith("/design.html");
+					const isCanvas = url.pathname.toLowerCase().endsWith("/canvas.html");
 					const isView = url.pathname.toLowerCase().endsWith("/view.html");
 					res.setHeader(
 						"content-security-policy",
-						pageCsp({
-							media: [],
-							connect: [`ws://${host}`],
-							script: isDesign || isView ? [`'nonce-${nonce}'`, "blob:"] : [`'nonce-${nonce}'`],
-							style: isDesign ? ["blob:", "data:"] : [],
-							frame: isDesign || isView ? [] : ["'self'"],
-						}),
+						isCanvas
+							? [
+									"default-src 'none'",
+									`script-src 'self' 'nonce-${nonce}' blob: 'unsafe-eval' 'wasm-unsafe-eval' https:`,
+									"style-src 'self' 'unsafe-inline' blob: data: https:",
+									"img-src data: blob: https:",
+									"font-src 'self' data: blob: https:",
+									"media-src data: blob: https:",
+									`connect-src data: blob: https: wss: ws://${host} ws://localhost:* ws://127.0.0.1:*`,
+									"worker-src blob:",
+									"frame-src https:",
+									"object-src 'none'",
+									"base-uri 'none'",
+									"form-action 'none'",
+								].join("; ")
+							: pageCsp({
+									media: [],
+									connect: [`ws://${host}`],
+									script: isDesign || isView ? [`'nonce-${nonce}'`, "blob:"] : [`'nonce-${nonce}'`],
+									style: isDesign ? ["blob:", "data:"] : [],
+									frame: isDesign || isView ? [] : ["'self'"],
+								}),
 					);
 					// Sandboxed view.html / design.html iframes run with an opaque origin ("null") and load Vite ESM modules cross-origin.
 					if (req.headers.origin === "null") {

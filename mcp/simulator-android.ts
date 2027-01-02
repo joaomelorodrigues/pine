@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { SimulatorDevice, SimulatorOrientation } from "../src/simulator-view.ts";
+import { AndroidMdnsRelay } from "./simulator-mdns.ts";
 
 export interface AndroidToolchain {
 	sdk?: string;
@@ -391,9 +392,32 @@ export class AndroidController {
 	/** Last observed frame orientation (`width > height`) so touch mapping adapts cleanly when rotated. */
 	private lastFrameLandscape = new Map<string, boolean>();
 	private activePointer = new Map<string, { x: number; y: number; at: number }>();
+	private mdnsRelays = new Map<string, AndroidMdnsRelay>();
 
 	toolchain(): AndroidToolchain {
 		return findAndroidToolchain();
+	}
+
+	/** Start the best-effort LAN → emulator mDNS relay for an active emulator (never physical phones). */
+	ensureMdnsRelay(serial: string): void {
+		if (!serial.startsWith("emulator-") || this.mdnsRelays.has(serial)) return;
+		const tc = this.toolchain();
+		if (!tc.adb) return;
+		const relay = new AndroidMdnsRelay(tc.adb, serial);
+		this.mdnsRelays.set(serial, relay);
+		relay.start();
+	}
+
+	stopMdnsRelay(serial: string): void {
+		const relay = this.mdnsRelays.get(serial);
+		if (!relay) return;
+		this.mdnsRelays.delete(serial);
+		relay.stop();
+	}
+
+	stopAllMdnsRelays(): void {
+		for (const relay of this.mdnsRelays.values()) relay.stop();
+		this.mdnsRelays.clear();
 	}
 
 	private grpcFor(serial: string): GrpcEndpoint | undefined {
@@ -681,7 +705,10 @@ export class AndroidController {
 		const booted = wanted
 			? devices.find((d) => d.state === "booted" && (d.id === wanted || d.name === wanted || `avd:${d.name}` === wanted))
 			: devices.find((d) => d.state === "booted");
-		if (booted) return booted;
+		if (booted) {
+			if (booted.id.startsWith("emulator-")) this.ensureMdnsRelay(booted.id);
+			return booted;
+		}
 
 		// Stopped AVD to launch with hidden window + GPU acceleration + gRPC enabled.
 		const avdDev = wanted
@@ -729,6 +756,7 @@ export class AndroidController {
 					// Prefer discovered ini endpoint (in case the emulator wrote a token), else our explicit port.
 					const iniEp = discoverGrpcEndpoints().get(serial);
 					this.grpcBySerial.set(serial, iniEp ?? { port: grpcPort });
+					this.ensureMdnsRelay(serial);
 					return appeared;
 				}
 			}
@@ -746,6 +774,7 @@ export class AndroidController {
 		if (!serial.startsWith("emulator-")) {
 			throw new Error("Refusing to shut down a physical Android phone — disconnect it instead.");
 		}
+		this.stopMdnsRelay(serial);
 		this.dropSession(serial);
 		const tc = this.toolchain();
 		if (tc.adb) await exec(tc.adb, ["-s", serial, "emu", "kill"], 10_000);
@@ -765,6 +794,7 @@ export class AndroidController {
 
 	/** Shut down any emulators that Pine itself booted when the MCP server closes. */
 	cleanup(): void {
+		this.stopAllMdnsRelays();
 		for (const serial of [...this.sessions.keys()]) this.dropSession(serial);
 		for (const { proc } of this.owned.values()) {
 			try {
@@ -958,59 +988,44 @@ export class AndroidController {
 	}
 
 	async typeText(serial: string, text: string, submit = false): Promise<void> {
-		const ep = this.grpcFor(serial);
-		// Fast gRPC KeyboardEvent path for printable ASCII chunks (emulator rejects non-ASCII in sendKey.text).
-		if (ep && /^[\x20-\x7e\r\n]*$/.test(text) && text.length <= 512) {
-			try {
-				const lines = text.split(/\r?\n/);
-				for (let i = 0; i < lines.length; i++) {
-					if (lines[i].length > 0) await this.grpcKey(serial, ep, { text: lines[i] });
-					if (i < lines.length - 1 || submit) await this.grpcKey(serial, ep, { key: "Enter" });
-				}
-				return;
-			} catch {
-				this.dropSession(serial);
-			}
-		}
-
 		const tc = this.toolchain();
-		if (!tc.adb) throw new Error("adb not found.");
-		// Android's `input text` treats `%s` as space and requires escaping shell metacharacters.
-		const lines = text.split(/\r?\n/);
-		for (let i = 0; i < lines.length; i++) {
-			const seg = lines[i];
-			if (seg.length > 0) {
-				const escaped = seg
-					.replace(/\\/g, "\\\\")
-					.replace(/([&|;<>()$`"'*?[\]#~=%])/g, "\\$1")
-					.replace(/ /g, "%s");
-				const res = await exec(tc.adb, ["-s", serial, "shell", "input", "text", escaped], 10_000);
-				if (res.code !== 0) throw new Error(res.stderr.trim() || "adb input text failed");
+		if (tc.adb) {
+			// Prefer `adb shell input text` over gRPC `sendKey`: AVDs with `hw.keyboard=no` silently drop gRPC keyboard events.
+			const lines = text.split(/\r?\n/);
+			for (let i = 0; i < lines.length; i++) {
+				const seg = lines[i];
+				if (seg.length > 0) {
+					const escaped = seg
+						.replace(/\\/g, "\\\\")
+						.replace(/([&|;<>()$`"'*?[\]#~=%])/g, "\\$1")
+						.replace(/ /g, "%s");
+					const res = await exec(tc.adb, ["-s", serial, "shell", "input", "text", escaped], 10_000);
+					if (res.code !== 0) throw new Error(res.stderr.trim() || "adb input text failed");
+				}
+				if (i < lines.length - 1 || submit) {
+					await exec(tc.adb, ["-s", serial, "shell", "input", "keyevent", "66"], 5_000);
+				}
 			}
-			if (i < lines.length - 1 || submit) {
-				await exec(tc.adb, ["-s", serial, "shell", "input", "keyevent", "66"], 5_000);
-			}
+			return;
 		}
+		const ep = this.grpcFor(serial);
+		if (ep && /^[\x20-\x7e\r\n]*$/.test(text) && text.length <= 512) {
+			const lines = text.split(/\r?\n/);
+			for (let i = 0; i < lines.length; i++) {
+				if (lines[i].length > 0) await this.grpcKey(serial, ep, { text: lines[i] });
+				if (i < lines.length - 1 || submit) await this.grpcKey(serial, ep, { key: "Enter" });
+			}
+			return;
+		}
+		throw new Error("adb not found.");
 	}
 
 	async key(serial: string, key: string): Promise<void> {
-		const ep = this.grpcFor(serial);
-		const grpcKeyName = GRPC_SPECIAL_KEYS[key.toLowerCase()];
-		if (ep && grpcKeyName) {
-			try {
-				await this.grpcKey(serial, ep, { key: grpcKeyName });
-				return;
-			} catch {
-				this.dropSession(serial);
-			}
-		}
 		if (key.length === 1) {
 			await this.typeText(serial, key, false);
 			return;
 		}
-
 		const tc = this.toolchain();
-		if (!tc.adb) throw new Error("adb not found.");
 		const codes: Record<string, number> = {
 			enter: 66,
 			return: 66,
@@ -1030,11 +1045,18 @@ export class AndroidController {
 			right: 22,
 		};
 		const code = codes[key.toLowerCase()];
-		if (code !== undefined) {
+		if (tc.adb && code !== undefined) {
 			const res = await exec(tc.adb, ["-s", serial, "shell", "input", "keyevent", String(code)], 5_000);
 			if (res.code !== 0) throw new Error(res.stderr.trim() || `adb keyevent ${code} failed`);
 			return;
 		}
+		const ep = this.grpcFor(serial);
+		const grpcKeyName = GRPC_SPECIAL_KEYS[key.toLowerCase()];
+		if (ep && grpcKeyName) {
+			await this.grpcKey(serial, ep, { key: grpcKeyName });
+			return;
+		}
+		if (!tc.adb) throw new Error("adb not found.");
 		throw new Error(`Unsupported Android key: ${key}`);
 	}
 
@@ -1065,19 +1087,9 @@ export class AndroidController {
 			return next;
 		}
 
-		const ep = this.grpcFor(serial);
-		const grpcBtnKey = GRPC_BUTTON_KEYS[button];
-		if (ep && grpcBtnKey) {
-			try {
-				await this.grpcKey(serial, ep, { key: grpcBtnKey });
-				return currentOrientation;
-			} catch {
-				this.dropSession(serial);
-			}
-		}
-
+		// Prefer `adb shell input keyevent` over gRPC `sendKey`: modern AVDs with `hw.mainKeys=no`
+		// or `hw.keyboard=no` silently accept and drop hardware `GoHome`/`GoBack`/`AppSwitch` events.
 		const tc = this.toolchain();
-		if (!tc.adb) throw new Error("adb not found.");
 		const keycodes: Record<string, number> = {
 			home: 3,
 			back: 4,
@@ -1090,9 +1102,18 @@ export class AndroidController {
 		};
 		const code = keycodes[button];
 		if (code === undefined) throw new Error(`Unsupported Android button: ${button}`);
-		const res = await exec(tc.adb, ["-s", serial, "shell", "input", "keyevent", String(code)], 5_000);
-		if (res.code !== 0) throw new Error(res.stderr.trim() || `adb button ${button} failed`);
-		return currentOrientation;
+		if (tc.adb) {
+			const res = await exec(tc.adb, ["-s", serial, "shell", "input", "keyevent", String(code)], 5_000);
+			if (res.code !== 0) throw new Error(res.stderr.trim() || `adb button ${button} failed`);
+			return currentOrientation;
+		}
+		const ep = this.grpcFor(serial);
+		const grpcBtnKey = GRPC_BUTTON_KEYS[button];
+		if (ep && grpcBtnKey) {
+			await this.grpcKey(serial, ep, { key: grpcBtnKey });
+			return currentOrientation;
+		}
+		throw new Error("adb not found.");
 	}
 
 	async install(serial: string, apkPath: string): Promise<string> {

@@ -55,7 +55,99 @@ export interface CanvasItem {
 	updatedAt: number;
 	updatedBy: CanvasActor;
 	errorCount: number;
+	/** True when a shared-room guest wrote or edited this canvas; disables host bridges until the owner trusts or overwrites it. */
+	guestModified?: boolean;
 }
+
+/** Live host-bridge capabilities available to the currently viewing Canvas frame. */
+export interface CanvasCapabilities {
+	/** True only in an owner conversation when the active canvas version is not guest-modified. */
+	host: boolean;
+	mode: "bypass" | "auto" | "safe" | "manual" | "plan";
+	net: boolean;
+	exec: boolean;
+	fs: boolean;
+}
+
+export const EMPTY_CANVAS_CAPABILITIES: CanvasCapabilities = {
+	host: false,
+	mode: "safe",
+	net: false,
+	exec: false,
+	fs: false,
+};
+
+/** Sealed `.env` header spec injected server-side by the daemon without exposing raw secrets to Canvas JS. */
+export interface CanvasSecretHeader {
+	/** Environment variable name stored in Pine's `.env` file (e.g. "PROXMOX_TOKEN"). */
+	secret: string;
+	prefix?: string;
+	suffix?: string;
+}
+
+export interface CanvasHostFetchRequest {
+	id: string;
+	url: string;
+	method?: string;
+	headers?: Record<string, string>;
+	secretHeaders?: Record<string, CanvasSecretHeader>;
+	body?: string;
+	bodyBase64?: string;
+	responseType?: "text" | "json" | "base64";
+	timeoutMs?: number;
+	/** Allow self-signed TLS on approved local/LAN targets only (e.g. Proxmox/Portainer). */
+	insecureTls?: boolean;
+}
+
+export interface CanvasHostFetchResponse {
+	ok: boolean;
+	status: number;
+	statusText: string;
+	headers: Record<string, string>;
+	text?: string;
+	json?: unknown;
+	base64?: string;
+}
+
+export interface CanvasHostExecRequest {
+	id: string;
+	command: string;
+	cwd?: string;
+	stdin?: string;
+	timeoutMs?: number;
+	env?: Record<string, string>;
+}
+
+export interface CanvasHostExecResponse {
+	code: number | null;
+	stdout: string;
+	stderr: string;
+	truncated: boolean;
+	timedOut: boolean;
+}
+
+export interface CanvasHostFsEntry {
+	name: string;
+	kind: "file" | "dir" | "other";
+	size: number;
+	mtimeMs: number;
+}
+
+export type CanvasHostFsRequest =
+	| { id: string; op: "read"; path: string; encoding?: "utf8" | "base64"; maxBytes?: number }
+	| { id: string; op: "write"; path: string; content: string; encoding?: "utf8" | "base64" }
+	| { id: string; op: "list"; path?: string }
+	| { id: string; op: "stat"; path: string }
+	| { id: string; op: "mkdir"; path: string }
+	| { id: string; op: "remove"; path: string; recursive?: boolean };
+
+export type CanvasHostFsResponse =
+	| { op: "read"; content: string; encoding: "utf8" | "base64"; bytes: number }
+	| { op: "write"; bytes: number }
+	| { op: "list"; entries: CanvasHostFsEntry[] }
+	| { op: "stat"; exists: boolean; kind?: "file" | "dir" | "other"; size?: number; mtimeMs?: number }
+	| { op: "mkdir"; ok: true }
+	| { op: "remove"; ok: true };
 
 /** Relative asset file stored inside a disk-backed canvas folder. */
 export interface CanvasAssetEntry {

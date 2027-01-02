@@ -10,13 +10,23 @@ const EXACT_CYCLE_NUDGE = 4;
 const EXACT_CYCLE_BLOCK = 7;
 const NORM_P1_NUDGE = 8;
 const NORM_P1_BLOCK = 14;
+const NORM_CYCLE_NUDGE = 6;
+const NORM_CYCLE_BLOCK = 10;
 const MAX_CONSECUTIVE_BLOCKS = 3;
+const MAX_TOTAL_BLOCKS = 6;
+
+const HEX_ADDR_RE = /0x[0-9a-fA-F]{4,}/g;
+const UUID_RE = /\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b/g;
+const ISO_TS_RE = /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b/g;
+const CLOCK_TS_RE = /\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b/g;
+const DURATION_RE = /\b\d+(?:\.\d+)?\s*(?:ms|µs|us|ns|s|sec|secs|seconds)\b/g;
 
 interface StepRecord {
 	tool: string;
 	callKey: string;
 	normCallKey: string;
 	resultKey: string;
+	volatileResultKey: string;
 	normResultKey: string;
 	longArgs: boolean;
 }
@@ -30,8 +40,22 @@ function hash(s: string): string {
 	return createHash("sha256").update(s).digest("hex").slice(0, 24);
 }
 
+/**
+ * Strip volatile runtime tokens (memory addresses like `0x7f...`, UUIDs, timestamps,
+ * elapsed durations) without erasing progress counters such as line numbers, pass counts,
+ * or training metrics.
+ */
+function normalizeVolatile(s: string): string {
+	return s
+		.replace(UUID_RE, "<uuid>")
+		.replace(ISO_TS_RE, "<ts>")
+		.replace(CLOCK_TS_RE, "<ts>")
+		.replace(HEX_ADDR_RE, "0x#")
+		.replace(DURATION_RE, "<dur>");
+}
+
 function normalizeDigits(s: string): string {
-	return s.replace(/\d+/g, "#");
+	return s.replace(HEX_ADDR_RE, "0x#").replace(/\d+/g, "#");
 }
 
 function stableStringify(value: unknown, depth = 0): string {
@@ -64,32 +88,35 @@ function fingerprintCall(tool: string, input: unknown): { callKey: string; normC
 	};
 }
 
-function fingerprintResult(isError: boolean, content: unknown): { resultKey: string; normResultKey: string } {
+function fingerprintResult(isError: boolean, content: unknown): { resultKey: string; volatileResultKey: string; normResultKey: string } {
 	const text = extractResultText(content);
 	const prefix = isError ? "E\0" : "O\0";
 	return {
 		resultKey: hash(`${prefix}${text}`),
+		volatileResultKey: hash(`${prefix}${normalizeVolatile(text)}`),
 		normResultKey: hash(`${prefix}${normalizeDigits(text)}`),
 	};
 }
 
 /**
  * Detects degenerate repeating tool-call loops within a single agent turn (identical single calls,
- * short exact cycles of length 2-4, and near-identical long commands that only increment numbers)
- * where both the calls and their results repeat without progress.
+ * short exact cycles of length 2-4, and near-identical long commands/cycles that only increment
+ * numbers) where both the calls and their results repeat without progress.
  */
 export class ToolLoopGuard {
 	private history: StepRecord[] = [];
 	private blockedIds = new Set<string>();
 	private consecutiveBlocks = 0;
+	private totalBlocks = 0;
 
 	reset(): void {
 		this.history = [];
 		this.blockedIds.clear();
 		this.consecutiveBlocks = 0;
+		this.totalBlocks = 0;
 	}
 
-	/** Trailing count of exact identical `(callKey, resultKey)` entries at the end of history. */
+	/** Trailing count of exact identical calls with identical (volatile-normalized) results. */
 	private trailingExactP1(): number {
 		const n = this.history.length;
 		if (n === 0) return 0;
@@ -97,13 +124,13 @@ export class ToolLoopGuard {
 		let count = 1;
 		for (let i = n - 2; i >= 0; i--) {
 			const cur = this.history[i];
-			if (cur.callKey === last.callKey && cur.resultKey === last.resultKey) count++;
+			if (cur.callKey === last.callKey && cur.volatileResultKey === last.volatileResultKey) count++;
 			else break;
 		}
 		return count;
 	}
 
-	/** Trailing full-cycle count for exact repeating `(callKey, resultKey)` cycles of period 2..4. */
+	/** Trailing full-cycle count for exact repeating calls with volatile-normalized results of period 2..4. */
 	private trailingExactCycle(): { period: number; cycles: number } | undefined {
 		const n = this.history.length;
 		for (let p = 2; p <= 4; p++) {
@@ -114,7 +141,7 @@ export class ToolLoopGuard {
 				for (let k = 0; k < p; k++) {
 					const a = this.history[n - p + k];
 					const b = this.history[n - p * (cycles + 1) + k];
-					if (a.callKey !== b.callKey || a.resultKey !== b.resultKey) {
+					if (a.callKey !== b.callKey || a.volatileResultKey !== b.volatileResultKey) {
 						match = false;
 						break;
 					}
@@ -142,6 +169,38 @@ export class ToolLoopGuard {
 		return count;
 	}
 
+	/** Trailing full-cycle count for digit-normalized repeating cycles of period 2..4 containing at least one long-argument call. */
+	private trailingNormCycle(): { period: number; cycles: number } | undefined {
+		const n = this.history.length;
+		for (let p = 2; p <= 4; p++) {
+			if (n < p * 2) continue;
+			let hasLong = false;
+			for (let k = 0; k < p; k++) {
+				if (this.history[n - p + k].longArgs) {
+					hasLong = true;
+					break;
+				}
+			}
+			if (!hasLong) continue;
+			let cycles = 1;
+			while (n >= p * (cycles + 1)) {
+				let match = true;
+				for (let k = 0; k < p; k++) {
+					const a = this.history[n - p + k];
+					const b = this.history[n - p * (cycles + 1) + k];
+					if (a.tool !== b.tool || a.normCallKey !== b.normCallKey || a.normResultKey !== b.normResultKey) {
+						match = false;
+						break;
+					}
+				}
+				if (!match) break;
+				cycles++;
+			}
+			if (cycles >= 2) return { period: p, cycles };
+		}
+		return undefined;
+	}
+
 	/**
 	 * Check whether an incoming tool call continues an already-stuck loop past the block threshold.
 	 * Returns a block/abort decision, or undefined to let the call run.
@@ -161,12 +220,18 @@ export class ToolLoopGuard {
 			loopReason = `Loop detected: you ran this exact ${tool} call ${exactP1} times in a row with the same result. Change your approach or give your final answer.`;
 		} else {
 			const cycle = this.trailingExactCycle();
-			if (cycle && cycle.cycles >= EXACT_CYCLE_BLOCK && callKey === this.history[n - cycle.period].callKey) {
+			if (cycle && cycle.cycles >= EXACT_CYCLE_BLOCK && this.history.slice(n - cycle.period).some((s) => s.callKey === callKey)) {
 				loopReason = `Loop detected: you repeated the same ${cycle.period}-step tool sequence ${cycle.cycles} times with identical results. Break the cycle, try a different approach, or give your final answer.`;
 			} else if (longArgs) {
 				const normP1 = this.trailingNormP1();
 				if (normP1 >= NORM_P1_BLOCK && tool === last.tool && normCallKey === last.normCallKey) {
 					loopReason = `Loop detected: you ran nearly the same ${tool} call ${normP1} times in a row with the same result. Change your approach or give your final answer.`;
+				}
+			}
+			if (!loopReason) {
+				const normCycle = this.trailingNormCycle();
+				if (normCycle && normCycle.cycles >= NORM_CYCLE_BLOCK && this.history.slice(n - normCycle.period).some((s) => s.tool === tool && s.normCallKey === normCallKey)) {
+					loopReason = `Loop detected: you repeated nearly the same ${normCycle.period}-step tool sequence ${normCycle.cycles} times with the same results. Break the cycle, try a different approach, or give your final answer.`;
 				}
 			}
 		}
@@ -177,7 +242,8 @@ export class ToolLoopGuard {
 		}
 		if (toolCallId) this.blockedIds.add(toolCallId);
 		this.consecutiveBlocks++;
-		if (this.consecutiveBlocks >= MAX_CONSECUTIVE_BLOCKS) {
+		this.totalBlocks++;
+		if (this.consecutiveBlocks >= MAX_CONSECUTIVE_BLOCKS || this.totalBlocks >= MAX_TOTAL_BLOCKS) {
 			return {
 				abort: true,
 				reason: "Stopped: repeated the same tool-call loop despite warnings.",
@@ -194,8 +260,8 @@ export class ToolLoopGuard {
 		if (toolCallId && this.blockedIds.delete(toolCallId)) return undefined;
 		this.consecutiveBlocks = 0;
 		const { callKey, normCallKey, longArgs } = fingerprintCall(tool, input);
-		const { resultKey, normResultKey } = fingerprintResult(isError, content);
-		this.history.push({ tool, callKey, normCallKey, resultKey, normResultKey, longArgs });
+		const { resultKey, volatileResultKey, normResultKey } = fingerprintResult(isError, content);
+		this.history.push({ tool, callKey, normCallKey, resultKey, volatileResultKey, normResultKey, longArgs });
 		if (this.history.length > MAX_HISTORY) this.history.splice(0, this.history.length - MAX_HISTORY);
 
 		const exactP1 = this.trailingExactP1();
@@ -209,6 +275,10 @@ export class ToolLoopGuard {
 		const normP1 = this.trailingNormP1();
 		if (normP1 >= NORM_P1_NUDGE) {
 			return `[pine: you ran nearly the same ${tool} call ${normP1} times in a row with the same result. Stop repeating it, try a different approach, or wrap up.]`;
+		}
+		const normCycle = this.trailingNormCycle();
+		if (normCycle && normCycle.cycles >= NORM_CYCLE_NUDGE) {
+			return `[pine: you repeated nearly the same ${normCycle.period}-step tool sequence ${normCycle.cycles} times in a row with the same results. Break the cycle, try a different approach, or wrap up.]`;
 		}
 		return undefined;
 	}

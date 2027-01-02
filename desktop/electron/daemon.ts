@@ -286,7 +286,9 @@ export async function mediaFromDaemon(
 			});
 		}
 		if (!res.ok) {
-			if (onReject) {
+			// Plain upstream 404s (e.g. deleted workspace images in old chats or unready preview frames)
+			// pass through unmasked; only log statuses that mediaFromDaemon masks as 404.
+			if (onReject && res.status !== 404) {
 				const snippet = (await res.text().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 200) || undefined;
 				onReject({ reason: "upstream", pathname, upstreamStatus: res.status, detail: snippet });
 			} else {
@@ -334,7 +336,7 @@ export async function mediaFromDaemon(
 		}
 		return new Response(res.body, { status, headers: outHeaders });
 	} catch (err) {
-		onReject?.({ reason: "network", pathname, detail: err instanceof Error ? err.message : String(err) });
+		if (!signal?.aborted) onReject?.({ reason: "network", pathname, detail: err instanceof Error ? err.message : String(err) });
 		return new Response("not found", { status: 404 });
 	}
 }
@@ -504,20 +506,54 @@ export const DESIGN_CSP = [
 ].join("; ");
 
 /**
- * What the system lets a page do. Two things, for the app's own main frame at its own origin alone:
- * - `clipboard-sanitized-write`: writing text via `navigator.clipboard` (Copy buttons, Copy Last Answer, terminal).
- * - `fullscreen`: entering HTML fullscreen on a user gesture (the fullscreen button on `<video>` players).
- * Neither reads system data, and the page runs no script but the app's own. A view's frame (`isMainFrame` false),
- * a tab of the agent's browser (`appWindow` false), any other origin, `automatic-fullscreen`, and every other
- * permission (camera, microphone, geolocation, reading the clipboard, notifications, etc.) are refused.
+ * The policy of the sandboxed interactive Canvas frame (canvas.html, src/design-frame.ts):
+ * keeps the opaque-origin iframe boundary (`sandbox="allow-scripts allow-modals allow-pointer-lock"`,
+ * never `allow-same-origin`, zero access to Pine's preload bridge or daemon token), while enabling
+ * modern web & WASM apps: CDN scripts/modules, WebAssembly (`'wasm-unsafe-eval'`), Web Workers
+ * (`worker-src blob:`), `fetch()` of local `blob:`/`data:` assets, outbound `https:`/`wss:`,
+ * local `ws://localhost:*` streams, and `https:` embeds (`frame-src https:`). Plain `http:` stays
+ * blocked directly so cloud metadata (`169.254.169.254`) and Pine's loopback HTTP control port are
+ * unreachable from the frame; localhost/LAN HTTP goes through daemon-gated `window.pine.fetch`.
+ */
+export const CANVAS_CSP = [
+	"default-src 'none'",
+	"script-src 'self' blob: 'unsafe-eval' 'wasm-unsafe-eval' https:",
+	"style-src 'self' 'unsafe-inline' blob: data: https:",
+	"img-src data: blob: https:",
+	"font-src 'self' data: blob: https:",
+	"media-src data: blob: https:",
+	"connect-src data: blob: https: wss: ws://localhost:* ws://127.0.0.1:*",
+	"worker-src blob:",
+	"frame-src https:",
+	"object-src 'none'",
+	"base-uri 'none'",
+	"form-action 'none'",
+].join("; ");
+
+/**
+ * What the system lets a page do.
+ * - App main frame at its own origin: `clipboard-sanitized-write` (Copy buttons, Copy Last Answer, terminal)
+ *   and user-initiated `fullscreen` (`<video>` players).
+ * - Sandboxed Canvas frame (`<origin>/canvas.html` only): user-initiated `fullscreen` and `pointerLock`
+ *   (so games/emulators/3D scenes work natively).
+ * Neither reads system data. `view.html`, `design.html`, agent browser tabs (`appWindow` false), any other
+ * origin, `automatic-fullscreen`, and every sensitive permission (camera, microphone, geolocation, reading
+ * the clipboard, notifications, fileSystem, etc.) stay refused.
  */
 export function pagePermits(permission: string, opts: { appWindow: boolean; isMainFrame?: boolean; requestingUrl?: string; origin: string }): boolean {
-	if (permission !== "clipboard-sanitized-write" && permission !== "fullscreen") return false;
-	if (!opts.appWindow || !opts.isMainFrame || !opts.origin) return false;
+	if (!opts.appWindow || !opts.origin) return false;
+	let u: URL;
 	try {
-		const u = new URL(opts.requestingUrl ?? "");
-		return `${u.protocol}//${u.host}` === opts.origin;
+		u = new URL(opts.requestingUrl ?? "");
 	} catch {
 		return false;
 	}
+	if (`${u.protocol}//${u.host}` !== opts.origin) return false;
+	if (opts.isMainFrame) {
+		return permission === "clipboard-sanitized-write" || permission === "fullscreen";
+	}
+	if (u.pathname.toLowerCase() === "/canvas.html") {
+		return permission === "fullscreen" || permission === "pointerLock";
+	}
+	return false;
 }

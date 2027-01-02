@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { continuationPrompt } from "../src/agents.ts";
 import {
 	buildConsolidationPrompt,
 	clampCompactionSummary,
 	collectCompactionFiles,
 	COMPACTION_CONSOLIDATE_CHARS,
 	COMPACTION_SUMMARY_MAX_CHARS,
+	isNonOverflowLengthCompaction,
 	shouldConsolidateCompaction,
 	stripCompactionFileTags,
 } from "../src/compaction.ts";
@@ -161,3 +163,43 @@ test("when pi shortens the conversation by itself after an answer, the turn says
 	assert.ok(context?.tokens && context.tokens < 90_000, `what is left after the compaction, not ${context?.tokens}`);
 	assert.equal(context.percent, Math.round((100 * context.tokens) / WINDOW));
 });
+
+test("isNonOverflowLengthCompaction distinguishes provider output-cap length stops from true context overflows", () => {
+	const WINDOW = 1_048_576;
+	const lengthEntry = (input: number, cacheRead: number, output: number) => [
+		{ type: "message", id: "m1", message: { role: "assistant", stopReason: "length", usage: { input, cacheRead, output } } },
+		{ type: "context_edit", id: "e1", targetId: "m1", replacement: null },
+	];
+
+	// 15% full, hit 64k provider output cap -> NOT a context overflow, must cancel compaction.
+	assert.equal(isNonOverflowLengthCompaction("overflow", lengthEntry(15_000, 140_000, 65_536), WINDOW), true);
+	// Same entry under threshold or manual compaction -> allow compaction.
+	assert.equal(isNonOverflowLengthCompaction("threshold", lengthEntry(15_000, 140_000, 65_536), WINDOW), false);
+	assert.equal(isNonOverflowLengthCompaction("manual", lengthEntry(15_000, 140_000, 65_536), WINDOW), false);
+	// Output=0 length stop (silent context overflow) -> allow compaction.
+	assert.equal(isNonOverflowLengthCompaction("overflow", lengthEntry(15_000, 140_000, 0), WINDOW), false);
+	// Context actually >=75% full -> allow compaction.
+	assert.equal(isNonOverflowLengthCompaction("overflow", lengthEntry(200_000, 600_000, 65_536), WINDOW), false);
+	// Error overflow -> allow compaction.
+	assert.equal(
+		isNonOverflowLengthCompaction(
+			"overflow",
+			[{ type: "message", id: "m2", message: { role: "assistant", stopReason: "error", errorMessage: "context length exceeded", usage: { input: 50_000, cacheRead: 0, output: 0 } } }],
+			WINDOW,
+		),
+		false,
+	);
+});
+
+test("continuationPrompt produces a follow-up for length stops whether kept or omitted", () => {
+	const thinkingOnly = { role: "assistant", stopReason: "length", content: [{ type: "thinking", thinking: "hmm..." }] };
+	const partialText = { role: "assistant", stopReason: "length", content: [{ type: "text", text: "partial reply" }] };
+	const withToolCall = { role: "assistant", stopReason: "length", content: [{ type: "toolCall", id: "c1", name: "bash", arguments: {} }] };
+
+	assert.ok(continuationPrompt(thinkingOnly, { omitted: true }));
+	const kept = continuationPrompt(partialText);
+	const omitted = continuationPrompt(partialText, { omitted: true });
+	assert.ok(kept && omitted && kept !== omitted);
+	assert.equal(continuationPrompt(withToolCall, { omitted: true }), undefined);
+});
+

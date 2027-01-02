@@ -242,7 +242,7 @@ Agents can work directly inside your running browser—Chrome (Stable/Beta/Canar
 | Setup (once) | Settings > General > **Your own browser** > Connect, or `pine chrome install`, then install the **Pine** extension from the Chrome Web Store (`https://chromewebstore.google.com/detail/pgfllnbofabjfobfgpejjlombgfpolba`). Restart the browser if already running |
 | `pine chrome` | Shows registered browsers and live extension status. `pine chrome install` registers; `pine chrome remove` unregisters and cleans `<home>/chrome/` |
 | `mcp__browser__browser_to_chrome` | Switches to Pine in Chrome: opens a tab group inside your running browser where your logins and auth are already present. Pass `newWindow: true` when you ask for a separate foreground window |
-| `mcp__browser__browser_to_pine` | Switches back to Pine's built-in Playwright browser; closes agent-opened tabs, leaves yours open |
+| `mcp__browser__browser_to_pine` | Switches back from Pine in Chrome or an attached CDP app (`browser_attach`) to Pine's built-in Playwright browser; closes agent-opened Chrome tabs, leaves yours and attached CDP apps open |
 | `defaults.browser` | `"chrome"` starts owner conversations in your browser whenever the extension is running; `"pine"` (default) starts in Pine's built-in browser |
 | `defaults.closeBrowserTabs` | `true` (default) closes the tabs agents opened in your browser once they are done; `false` leaves them open. In the app: **Settings > Tools & Web > Browser > Close tabs agents opened** |
 
@@ -254,6 +254,18 @@ Agents can work directly inside your running browser—Chrome (Stable/Beta/Canar
 - Agents close the tabs they opened when a task is done, except a page you asked to see or have to finish. What is left closes 2 hours after the conversation went idle, and an empty group goes with it. Tabs you dragged in are never closed; drag a tab out of the group to keep it. `defaults.closeBrowserTabs` turns this off.
 - Another extension that opens a menu or panel in a page (a password manager at a login form) makes Chrome cut pine off from that tab. Pine goes on by itself once the menu closes. If a panel stays, such as "Save this login?", the agent goes on in a copy of the tab and leaves the first one to you.
 - Uses your live logins with **no** guard proxy. Owner conversations only (never outside runs or sub-agents). Falls back to pine's browser when the browser or extension is unavailable.
+
+### Attaching to a local Electron app or browser (CDP)
+
+Agents in owner conversations (`auto` or `bypass` mode) can attach directly to any local Electron app or Chromium browser launched with `--remote-debugging-port=<port>` (including forwarded SSH or `adb forward` ports) so all `browser_*` tools operate on its real windows, preload, and IPC without stealing focus.
+
+| Tool | Behaviour |
+|---|---|
+| `mcp__browser__browser_attach` | Attaches to a loopback CDP endpoint (`port: 9222`, `endpoint: "http://127.0.0.1:9222"`, or `ws://127.0.0.1:9222/devtools/...`). Call `browser_to_pine` (or `browser_close`) to detach without closing the target app |
+
+- **Loopback only**: accepts `127.0.0.1`, `localhost`, and `::1` with an explicit port. Probes `/json/version` on loopback and validates `webSocketDebuggerUrl` before attaching; refuses Pine's own control, browser host, Chrome host, and view ports.
+- **Mode & permissions**: unavailable in untrusted runs and sandboxed modes (`safe`, `manual`). Control with `browser:cdp` permission rules (`allow`, `ask`, `deny` against `host:port`, e.g. `127.0.0.1:9222` or `*`).
+- **No leakage**: cookies and storage state are never carried into or out of an attached app, and detaching leaves the target app running untouched.
 
 ### Local addresses
 

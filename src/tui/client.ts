@@ -100,7 +100,7 @@ export interface GoalInfo {
 	agent: string;
 	session: string;
 	objective: string;
-	status: "active" | "paused" | "met" | "blocked" | "limit";
+	status: "active" | "waiting" | "paused" | "met" | "blocked" | "limit";
 	round: number;
 	until: number;
 	note: string;

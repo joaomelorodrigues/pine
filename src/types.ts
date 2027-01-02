@@ -161,7 +161,7 @@ export interface TaskMeta {
 	peerDirect?: true;
 	/** Active WebRTC A2A v1.0 task context for `give_files` artifact emission. */
 	a2aContext?: { taskId: string; grantId: string; filesAllowed: boolean };
-	/** Isolated guest-agent turn started over a `Share agent` live reference (`~u`, zero tools, strict privacy wall). */
+	/** Isolated guest-agent turn started over a shared room (`~u`, OS-sandboxed to workspace + own skills, strict privacy wall). */
 	guestShare?: true;
 	/** Sender attribution for a guest room turn (`kind: "guest"` or `kind: "room"`). */
 	participant?: ChatParticipantMeta;
@@ -182,6 +182,8 @@ export interface TaskMeta {
 	coalesced?: { items: string[]; dropped: number };
 	/** A run pine started by itself, with nobody there to answer (the weekly tidying): nothing in it asks the owner. */
 	unattended?: boolean;
+	/** Single-shot headless CLI run (`pine run`): no long-running daemon or UI, so daemon-admin tools are omitted. */
+	headless?: boolean;
 	/**
 	 * A one-off run that begins with a copy of what was said in this conversation of its agent's, and answers
 	 * for it: pine asking a conversation which files it still needs, without writing into it. The conversation

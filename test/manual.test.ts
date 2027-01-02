@@ -74,6 +74,7 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["always allow persist approval rule", /^(security|commands|api)($|#)/],
 		["hard red lines irreversible sudo force push", /^security($|#)/],
 		["cloud metadata imds loopback browser", /^security($|#)/],
+		["attach electron remote-debugging-port cdp", /^mcp($|#)/],
 		["pine approve --persist", /^commands#/],
 		["pine permissions remove allow deny", /^(security|commands)($|#)/],
 		["GET /permissions POST /permissions", /^api($|#)/],

@@ -127,6 +127,8 @@ interface StoredCanvasDoc {
 	html?: string;
 	/** Last observed disk signature (`index.html` + assets) for change detection. */
 	diskSig?: string;
+	/** True when a shared-room guest wrote or edited this canvas; cleared when the owner trusts or overwrites it. */
+	guestModified?: boolean;
 	state: Record<string, unknown>;
 	errors: CanvasError[];
 	versions: StoredCanvasVersion[];
@@ -375,6 +377,7 @@ function toItem(doc: StoredCanvasDoc): CanvasItem {
 		updatedAt: doc.updatedAt,
 		updatedBy: doc.updatedBy,
 		errorCount: doc.errors.length,
+		...(doc.guestModified ? { guestModified: true } : {}),
 	};
 }
 
@@ -476,6 +479,7 @@ export class CanvasStore {
 				updatedAt: doc.updatedAt,
 				updatedBy: doc.updatedBy,
 				...(doc.diskSig ? { diskSig: doc.diskSig } : {}),
+				...(doc.guestModified ? { guestModified: true } : {}),
 				state: doc.state,
 				errors: doc.errors,
 				versions: doc.versions.map((v) => ({ version: v.version, at: v.at, by: v.by })),
@@ -698,6 +702,8 @@ export class CanvasStore {
 			diskSig = scanned.sig;
 		}
 
+		const guestModified =
+			opts.actor.kind === "guest" ? true : opts.actor.kind === "host" ? false : existing?.doc.guestModified === true;
 		const doc: StoredCanvasDoc = {
 			id,
 			title: opts.title !== undefined ? cleanCanvasTitle(opts.title, existing?.doc.title ?? title) : existing?.doc.title ?? title,
@@ -707,6 +713,7 @@ export class CanvasStore {
 			updatedBy: opts.actor,
 			...(root ? {} : { html }),
 			...(diskSig ? { diskSig } : {}),
+			...(guestModified ? { guestModified: true } : {}),
 			state: nextState,
 			errors: [], // Writing a new version clears errors from the previous version.
 			versions,
@@ -767,6 +774,8 @@ export class CanvasStore {
 		this.writeDiskHtml(root, clean, nextVersion, html, versions.map((v) => v.version));
 		const rescan = scanCanvasAssets(dir, html);
 
+		const guestModified =
+			opts.actor.kind === "guest" ? true : opts.actor.kind === "host" ? false : existing?.doc.guestModified === true;
 		const doc: StoredCanvasDoc = {
 			id: clean,
 			title,
@@ -775,6 +784,7 @@ export class CanvasStore {
 			updatedAt: ts,
 			updatedBy: opts.actor,
 			diskSig: rescan.sig,
+			...(guestModified ? { guestModified: true } : {}),
 			state: existing?.doc.state ?? {},
 			errors: [],
 			versions,
@@ -1012,6 +1022,20 @@ export class CanvasStore {
 		const state = this.sessionState(agent, session);
 		this.emit(agent, session, { kind: "list", state }, opts.source);
 		return state;
+	}
+
+	/** Owner explicitly clears `guestModified` on a canvas so host bridges may run for it. */
+	trust(agent: string, session: string, id: string, source = "pine"): CanvasDoc {
+		const existing = this.readDoc(agent, session, id);
+		if (!existing) throw new Error(`no such canvas "${id}"`);
+		if (existing.doc.guestModified) {
+			delete existing.doc.guestModified;
+			this.writeDoc(agent, session, existing.doc);
+		}
+		const pub = this.toPublicDoc(existing);
+		const sessState = this.sessionState(agent, session);
+		this.emit(agent, session, { kind: "doc", doc: pub, sessionState: sessState, open: false }, source);
+		return pub;
 	}
 
 	/** Delete a canvas from the conversation (SQLite metadata/state + on-disk folder). */

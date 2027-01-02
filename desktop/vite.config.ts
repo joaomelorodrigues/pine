@@ -4,7 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import esbuild from "esbuild";
 import { defineConfig, type Plugin } from "vite";
-import { DESIGN_CSP } from "./electron/daemon.ts";
+import { CANVAS_CSP, DESIGN_CSP } from "./electron/daemon.ts";
 
 /**
  * Two pages where desktop/ is the root: the app's, and the frame a view of the owner's runs in (view.html,
@@ -68,6 +68,23 @@ function designFrame(): Plugin {
 		<meta http-equiv="Content-Security-Policy" content="${DESIGN_CSP}" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<title>Design Artboard</title>
+	</head>
+	<body>
+		<script src="./${jsFile}"></script>
+	</body>
+</html>
+`,
+			});
+			this.emitFile({
+				type: "asset",
+				fileName: "canvas.html",
+				source: `<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta http-equiv="Content-Security-Policy" content="${CANVAS_CSP}" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Canvas</title>
 	</head>
 	<body>
 		<script src="./${jsFile}"></script>

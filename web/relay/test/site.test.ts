@@ -15,6 +15,8 @@ const ASSETS = {
 			"/page/": ["text/html", "<!doctype html><title>page</title>"],
 			"/page/design.html": ["text/html", "<!doctype html><title>design</title>"],
 			"/page/design": ["text/html", "<!doctype html><title>design</title>"],
+			"/page/canvas.html": ["text/html", "<!doctype html><title>canvas</title>"],
+			"/page/canvas": ["text/html", "<!doctype html><title>canvas</title>"],
 			"/page/assets/index.js": ["text/javascript", "2"],
 			"/page/assets/index.css": ["text/css", "3"],
 		};
@@ -49,7 +51,7 @@ test("the page's files are fetched by an opaque origin: allowed to any origin, f
 	assert.equal(page.headers.get("access-control-allow-origin"), "*");
 	// The sandboxed design artboard is framed by /page/ (opaque origin), so it omits frame-ancestors
 	// both at /page/design.html and at /page/design (Cloudflare auto-trailing-slash).
-	for (const path of ["/page/design.html", "/page/design"]) {
+	for (const path of ["/page/design.html", "/page/design", "/page/canvas.html", "/page/canvas"]) {
 		const frame = await get(path);
 		assert.equal(frame.headers.get("content-security-policy"), null, path);
 		assert.equal(frame.headers.get("access-control-allow-origin"), "*", path);

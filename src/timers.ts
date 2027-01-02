@@ -175,6 +175,8 @@ export class Scheduler {
 	private awakeSince = 0;
 	/** The minute up to which the cron times were looked through. */
 	private lookedTo = 0;
+	/** Called when a schedule is removed or paused so waiting goals can check whether anything can still wake them. */
+	onChange?: (agentId?: string, session?: string) => void;
 
 	constructor(cfg: PineConfig, bus: Bus, kv: Kv, log: Logger, router?: Router) {
 		this.cfg = cfg;
@@ -223,6 +225,7 @@ export class Scheduler {
 		}
 		this.wire();
 		this.arm();
+		if (paused) this.onChange?.(agentId);
 	}
 
 	/** Pause or resume directly when no SourceHost is mounted. */
@@ -575,11 +578,13 @@ export class Scheduler {
 	}
 
 	remove(agentId: string | undefined, name: string): boolean {
+		const session = agentId ? this.cfg.agents[agentId]?.schedules.find((s) => s.name === name)?.session ?? "main" : undefined;
 		const done = this.drop(agentId, name);
 		if (done) {
 			this.arm();
 			automationsChanged(this.bus);
 			this.log.info(`schedule ${name} removed ${agentId ? `from ${agentId}` : "for all agents"}`);
+			this.onChange?.(agentId, session);
 		}
 		return done;
 	}
