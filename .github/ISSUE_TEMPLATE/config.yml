@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Ideas, feature proposals, and changes
+    url: https://github.com/pmndre/pine/discussions/categories/ideas
+    about: Propose a feature or change (link a fork or branch if you have one). Pull requests are restricted to collaborators.
+  - name: Questions and help
+    url: https://github.com/pmndre/pine/discussions/categories/q-a
+    about: Ask usage or setup questions in Discussions Q&A.

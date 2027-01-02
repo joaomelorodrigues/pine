@@ -1,6 +1,11 @@
 # Contributing to pine
 
-Thank you for contributing. The default branch is `next` — open pull requests against `next`.
+Pull request creation on this repository is restricted to collaborators so review stays sustainable on a small team.
+
+- **Bugs:** open an [Issue](https://github.com/pmndre/pine/issues).
+- **Ideas, feature proposals, and changes:** start a [Discussion](https://github.com/pmndre/pine/discussions) (feel free to link a fork or branch there). Once we align on an approach, maintainers can promote it to an issue, invite you as a collaborator, or pull the change in.
+
+For collaborators, the default branch is `next` — open pull requests against `next`.
 
 ## Guides (humans and coding agents)
 
@@ -35,7 +40,7 @@ Optional contributor/agent skills pinned in `skills-lock.json` (`branchstat`, `d
 - **Keep shared conversation surfaces in sync.** Changes to messages or turns apply across `Conversation.tsx` (owner), `LiveShareTab.tsx` (P2P guest tab in desktop/mobile), and `GuestConversation.tsx` (shared web viewer/chat). See [desktop/AGENTS.md](desktop/AGENTS.md#shared-conversation-surfaces).
 - **Verify in Storybook and disposable preview.** Add or update the relevant `*.stories.tsx` (`npm --prefix desktop run storybook`) and check both `pmndre` and `github-light` themes at `360×780` and `1280×820` per [Before approval](desktop/DESIGN.md#before-approval). Use fixture data, never personal conversations.
 
-## Pull requests
+## Pull requests (collaborators)
 
 - Target `next` and fill out [.github/pull_request_template.md](.github/pull_request_template.md), including `## Model` (exact AI model, version, and reasoning effort used, or `none` if written without AI).
 - For visible UI changes, include clean before/after captures on fixture data.
