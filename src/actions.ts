@@ -270,13 +270,28 @@ function writesProtectedPath(command: string, cwd: string): boolean {
 	return false;
 }
 
+/** A shell always runs what is piped into it. The others do so only without a program of their own (-c, -e, -m, a script file): then the download is data. */
+const DOWNLOAD_RUN = [
+	/\b(curl|wget|fetch)\b[^|;&\n]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b/,
+	/\b(curl|wget)\b[^|;&\n]*\|\s*(sudo\s+)?python(\d(\.\d+)?)?\b(?![.\d]|\s+(-[BIOsSuqE]+\s+)*(-[BIOsSuqE]*c|-[BIOsSuqE]*m\s*(?!code\b|asyncio\b)\w|[\w./~-]+\.py\b))/,
+	/\b(curl|wget)\b[^|;&\n]*\|\s*(sudo\s+)?node\b(?!\s+((-pe?|-e|--eval|--print)(?![\w-])|[\w./~-]+\.[cm]?js\b))/,
+	/\b(curl|wget)\b[^|;&\n]*\|\s*(sudo\s+)?perl\b(?!\s+((-[0lnpaw]+\s+)*-[0lnpaw]*[eE]|[\w./~-]+\.pl\b))/,
+	/\b(curl|wget)\b[^|;&\n]*\|\s*(sudo\s+)?ruby\b(?!\s+((-[lnpaw]+\s+)*-[lnpaw]*e|[\w./~-]+\.rb\b))/,
+];
+
+function runsDownload(c: string): boolean {
+	// A "&" or ";" inside a quoted URL does not end the command. Read both ways, so that `sh -c "curl … | sh"` stays seen.
+	const unquoted = c.replace(/"[^"\n]*"|'[^'\n]*'/g, (q) => q.replace(/[|;&]/g, "_"));
+	return DOWNLOAD_RUN.some((re) => re.test(c) || re.test(unquoted));
+}
+
 /** Why a command line is critical (Hard Red Lines only), or undefined. Patterns are a net, not a wall: what they catch is put to the owner. */
 export function criticalCommand(command: string, cwd = process.cwd()): string | undefined {
 	return criticalShell(command, cwd, readOnlyCommand(command));
 }
 
 function criticalShell(c: string, cwd: string, readOnly: boolean): string | undefined {
-	if (/\b(curl|wget|fetch)\b[^|;&\n]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b|\b(curl|wget)\b[^|;&\n]*\|\s*(sudo\s+)?(python\d?|node|perl|ruby)\b/.test(c)) return "downloads a program and runs it in one step";
+	if (runsDownload(c)) return "downloads a program and runs it in one step";
 	if (/\brm\s+((-[a-zA-Z]*|--[a-z-]+)\s+)*(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\s+((-[a-zA-Z]*|--[a-z-]*)\s+)*["']?(\/|~|\$HOME|\$\{HOME\}|\/Users\/[^/\s"']+|\/home\/[^/\s"']+|[A-Za-z]:[\\/]?|[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+|\/[a-z]\/Users\/[^/\s"']+|\/[a-z])[\\/]?(\*)?["']?(\s|$|[;&|)])/i.test(c)) return "deletes a home folder or the whole disk";
 	const gitPrefix = String.raw`\bgit(?:\s+(?:-[Cc]\s+\S+|-[cC]\S+|--git-dir(?:=\S+|\s+\S+)|--work-tree(?:=\S+|\s+\S+)|--no-pager|--bare))*`;
 	if (new RegExp(`${gitPrefix}\\s+push\\b[^\\n;&|]*(\\s--force\\b(?!-with-lease)|\\s-f\\b|\\s\\+\\S)`).test(c)) return "rewrites what was pushed (force push)";

@@ -59,7 +59,7 @@ In `auto` mode, shell and file calls pause only for **Hard Red Lines** (`critica
 
 | Hard Red Line | What triggers it |
 |---|---|
-| `curl \| sh` | Piping `curl`, `wget`, or `fetch` into `sh`/`bash`/`zsh`/`dash`/`ksh`, or piping `curl`/`wget` into `python`, `node`, `perl`, or `ruby` |
+| `curl \| sh` | Piping `curl`, `wget`, or `fetch` into `sh`/`bash`/`zsh`/`dash`/`ksh`, or piping `curl`/`wget` into `python`, `node`, `perl`, or `ruby` that runs what it reads (with `-c`, `-e`, `-m` or a script file the download is only data, and doesn't prompt) |
 | `rm -rf /` / `rm -rf ~` | Recursive `rm` targeting `/`, `~`, `$HOME`, `/Users/<name>`, `/home/<name>`, or a drive root |
 | `git push --force` | `git push` with `--force`, `-f`, or `+ref` (`--force-with-lease` is allowed without pausing) |
 | `sudo` | Running a command with administrator privileges |

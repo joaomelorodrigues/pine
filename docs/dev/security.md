@@ -114,7 +114,7 @@ Classes: `look`, `local`, `reach`, `send`, `tell`, `own`, `critical`, `setup`.
   otherwise (relying on each source's own recipient or topic allowlist).
 - **Hard Red Lines (`critical`)**: pause in `auto`, `safe`, and `manual` unless allowed by a
   persistent rule or already remembered for that `critical:<note>` kind in the conversation:
-  - `criticalCommand()`: download-and-execute pipes (`curl|wget|fetch ... | sh/python/node/perl/ruby`),
+  - `criticalCommand()`: download-and-execute pipes (`curl|wget|fetch ... | sh/python/node/perl/ruby`; an interpreter given its own program reads data and passes),
     recursive deletes of `/` or home (`rm -rf /|~`), force pushes (`git push --force`, `-f`, or
     `+ref`, excluding `--force-with-lease`), `sudo`, `chmod`/`chown -R` on `/` or home, persistence
     hooks (`launchctl load/bootstrap/submit`, `systemctl enable`, `crontab` other than `-l`), and

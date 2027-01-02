@@ -15716,7 +15716,7 @@ export class AgentManager {
 					const summary = `${tool}${subject ? `: ${subject}` : ""}\n${truncate(JSON.stringify(input), 1200)}`;
 					const details = toolApprovalDetails(tool, input, subject);
 					const decision = await this.askApproval(agent, live, run, { agent: agent.id, task: run.task.id, root: run.task.meta.root ?? run.task.id, tool, summary, details, why: why!, remember, persist, critical }, ctx?.signal);
-					if (!decision.allow) return { block: true, reason: `not approved (${decision.by}). Do not retry; tell the user what you wanted to do and why.` };
+					if (!decision.allow) return { block: true, reason: `not approved (${decision.by}${decision.by === "unattended" ? `: ${why}` : ""}). Do not retry; tell the user what you wanted to do and why.` };
 					if (decision.persist && persist) {
 						this.addPermissionRule(agent.id, { action: persist.action, target: persist.target, effect: "allow" });
 					}
