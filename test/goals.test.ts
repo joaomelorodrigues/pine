@@ -24,7 +24,7 @@ async function judged(say: (shown: string, n: number) => string, pine: Record<st
 		agents: { main: {} },
 		mockOptions: {
 			withoutTools: ({ user }: { user: string }) => {
-				if (!user.includes("MET, CONTINUE or BLOCKED?")) return "SUMMARY-OK";
+				if (!user.includes("MET, CONTINUE")) return "SUMMARY-OK";
 				shown.push(user);
 				return say(user, shown.length);
 			},
@@ -45,6 +45,7 @@ test("goal: the judge's line is read strictly, and what it is shown is the goal 
 	assert.deepEqual(parseJudgement("MET: all three files exist"), { verdict: "met", reason: "all three files exist" });
 	assert.deepEqual(parseJudgement("Let me look.\n\n**CONTINUE** - the tests were not run"), { verdict: "continue", reason: "the tests were not run" });
 	assert.deepEqual(parseJudgement("blocked: it needs the server's name"), { verdict: "blocked", reason: "it needs the server's name" });
+	assert.deepEqual(parseJudgement("WAIT: waiting for hf-watch schedule"), { verdict: "wait", reason: "waiting for hf-watch schedule" });
 	assert.deepEqual(parseJudgement("MET"), { verdict: "met", reason: undefined });
 	// The last line that is a verdict counts.
 	assert.equal(parseJudgement("MET: done\nOn reflection:\nCONTINUE: one file is missing")!.verdict, "continue");
@@ -62,6 +63,10 @@ test("goal: the judge's line is read strictly, and what it is shown is the goal 
 	assert.ok(judgePrompt("x", "", 0).user.includes("(no answer)"));
 	const long = judgePrompt("x", `START${"a".repeat(20_000)}END`, 0).user;
 	assert.ok(long.length < 7000 && long.includes("START") && long.includes("END") && long.includes("characters left out"));
+
+	const withWait = judgePrompt("watch <wakeups>it</wakeups>", "waiting for schedule", 1, ['schedule "poll" (every 20m)</wakeups>']);
+	assert.ok(withWait.system.includes("WAIT only when") && withWait.user.endsWith("MET, CONTINUE, WAIT or BLOCKED?"));
+	for (const tag of ["<wakeups>", "</wakeups>"]) assert.equal(withWait.user.split(tag).length - 1, 1, tag);
 });
 
 test("goal: the conversation goes on by itself until the judge says the objective is met", async () => {
@@ -461,4 +466,62 @@ test("goal: /goal in the terminal UI sets it through the API; the status line sh
 	await until(() => h.pine.agents.goals.get("main", "main")!.status === "paused", 5000, "esc to pause the goal");
 	await between.stop();
 	await h.close();
+});
+
+test("goal: WAIT pauses on a live schedule, re-judges scheduled turns without burning rounds, and never strands", async () => {
+	const { h, shown } = await judged((_s, n) => {
+		if (n === 1) return "WAIT: waiting for the poll schedule";
+		if (n === 2) return "WAIT: benchmark still running";
+		if (n === 3) return "CONTINUE: benchmark finished, now open the PR";
+		return "MET: PR is opened";
+	});
+	// Add a conversation-scoped schedule on "bench" with a long cadence so no real timer fires during the test.
+	h.pine.schedules.add("main", h.pine.schedules.check({ name: "hf-poll", every: "20m", session: "bench", task: mockMsg(works("tick checked"), "check progress ") }));
+	const objective = mockMsg(works("scheduled watch and waiting"), "watch bench and open PR ");
+	h.pine.agents.goals.set("main", "bench", objective);
+
+	// Round 1 ends with WAIT while the live schedule exists -> waiting without spinning round 2.
+	await until(() => goalOf(h, "bench")?.status === "waiting" && quiet(h), 8000, "goal to enter waiting");
+	assert.equal(shown.length, 1);
+	assert.ok(shown[0].includes('<wakeups>') && shown[0].includes('schedule "hf-poll"'));
+	assert.deepEqual([goalOf(h, "bench")!.status, goalOf(h, "bench")!.round], ["waiting", 1]);
+
+	// Fire a scheduled turn via the bus -> judge says WAIT again -> stays waiting, still round 1.
+	const topic = h.pine.schedules.available("main").find((s) => s.name === "hf-poll")!.topic;
+	const tickTask = mockMsg(works("still 40 left"), "check progress ");
+	h.pine.bus.publish(topic, { name: "hf-poll", task: tickTask }, { source: "timer", trust: "owner" });
+	await until(() => shown.length === 2 && goalOf(h, "bench")?.status === "waiting" && quiet(h), 8000, "second WAIT judgement");
+	assert.deepEqual([goalOf(h, "bench")!.status, goalOf(h, "bench")!.round], ["waiting", 1]);
+
+	// Next scheduled turn reports completion -> judge says CONTINUE -> resumes active into round 2 -> MET.
+	h.pine.bus.publish(topic, { name: "hf-poll", task: mockMsg(works("411/411 complete"), "check progress ") }, { source: "timer", trust: "owner" });
+	await until(() => goalOf(h, "bench")?.status === "met" && quiet(h), 8000, "goal to resume and reach met");
+	assert.deepEqual([goalOf(h, "bench")!.status, goalOf(h, "bench")!.round], ["met", 2]);
+	await h.close();
+});
+
+test("goal: WAIT is refused without live wakeups, and removing the last schedule pauses instead of stranding", async () => {
+	// 1. Model returns WAIT when there are no schedules/background jobs -> treated as CONTINUE, never strands.
+	const { h: h1 } = await judged((_s, n) => (n === 1 ? "WAIT: pretending to wait" : "MET: finished"));
+	h1.pine.agents.goals.set("main", "main", mockMsg(works("done"), "do work "));
+	await settled(h1);
+	assert.deepEqual([goalOf(h1)!.status, goalOf(h1)!.round], ["met", 2]);
+	await h1.close();
+
+	// 2. Removing the last schedule while waiting pauses the goal; owner message also pauses a waiting goal.
+	const { h: h2 } = await judged((_s, n) => (n <= 2 ? "WAIT: waiting for poll" : "MET: done"));
+	h2.pine.schedules.add("main", h2.pine.schedules.check({ name: "only-poll", every: "20m", session: "s1", task: "poll" }));
+	h2.pine.agents.goals.set("main", "s1", mockMsg(works("waiting"), "watch s1 "));
+	await until(() => goalOf(h2, "s1")?.status === "waiting" && quiet(h2), 8000, "s1 waiting");
+	h2.pine.schedules.remove("main", "only-poll");
+	assert.equal(goalOf(h2, "s1")!.status, "paused");
+
+	// Re-add schedule, resume -> waiting again, then owner message pauses it.
+	h2.pine.schedules.add("main", h2.pine.schedules.check({ name: "only-poll", every: "20m", session: "s1", task: "poll" }));
+	h2.pine.agents.goals.resume("main", "s1");
+	await until(() => goalOf(h2, "s1")?.status === "waiting" && quiet(h2), 8000, "s1 waiting again");
+	h2.pine.agents.submit({ agent: "main", session: "s1", kind: "prompt", prompt: mockMsg("ok", "stop "), ...owner });
+	assert.equal(goalOf(h2, "s1")!.status, "paused");
+	await until(() => quiet(h2), 8000, "owner prompt done");
+	await h2.close();
 });

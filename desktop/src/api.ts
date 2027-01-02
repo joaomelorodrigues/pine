@@ -409,7 +409,7 @@ export interface GoalInfo {
 	agent: string;
 	session: string;
 	objective: string;
-	status: "active" | "paused" | "met" | "blocked" | "limit";
+	status: "active" | "waiting" | "paused" | "met" | "blocked" | "limit";
 	round: number;
 	until: number;
 	/** The task of the round it is in: for a goal that was just set, the owner's objective as a message. */

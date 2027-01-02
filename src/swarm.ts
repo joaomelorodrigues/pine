@@ -134,7 +134,8 @@ export class Swarms extends LoopStore<Swarm, Manager> {
 		if (!objective) throw new Error("a swarm needs a job: say what is to be done");
 		if (objective.length > 4000) throw new Error("the job of a swarm is at most 4000 characters: put the details into a file and name the file");
 		if (!this.m.cfg.agents[agent].subagents.enabled) throw new Error(`${agent} has no sub-agents (subagents.enabled is off), and a swarm is made of them`);
-		if (this.m.goals.get(agent, key)?.status === "active") throw new Error("this conversation works on a goal. /goal clear first, or start the swarm in another conversation");
+		const goalStatus = this.m.goals.get(agent, key)?.status;
+		if (goalStatus === "active" || goalStatus === "waiting") throw new Error("this conversation works on a goal. /goal clear first, or start the swarm in another conversation");
 		// The model the answer is checked on has to be there before the work starts, not when it is over.
 		if (this.m.cfg.defaults.checker) {
 			try {

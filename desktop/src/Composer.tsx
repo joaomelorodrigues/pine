@@ -1186,14 +1186,14 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 	const paused = store.bypassPaused(tab);
 	const tainted = store.taints.get(`${tab.agent}:${tab.session}`);
 	const untrusted = tab.session.endsWith("~u");
-	const goal = tab.goal && tab.goal.status !== "met" ? tab.goal : undefined;
+	const goal = tab.goal && (tab.goal.status === "paused" || tab.goal.status === "blocked" || tab.goal.status === "limit") ? tab.goal : undefined;
 	const swarm = tab.swarm && (tab.swarm.status === "paused" || tab.swarm.status === "limit") ? tab.swarm : undefined;
 
 	// shadcn's Prompt Input pattern: an Input Group with attachments above and actions below;
 	// folder, checkout, model/effort, and security mode live in the permanent ComposerFooterBar underneath.
 	return (
 		<>
-			{goal && goal.status !== "active" ? (
+			{goal ? (
 				<Alert className={NOTICE}>
 					<ClockIcon />
 					<AlertTitle>Goal {goal.status === "paused" ? "paused" : goal.status === "blocked" ? "waiting for you" : "limit reached"}</AlertTitle>
@@ -1538,7 +1538,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 												? "Describe the job for sub-agents to split, execute, and verify…"
 												: tab.draftSetup?.loop === "board-task"
 													? `First task for ${tab.agent}'s board…`
-													: tab.goal?.status === "active"
+													: tab.goal?.status === "active" || tab.goal?.status === "waiting"
 														? `Message ${tab.agent} (pauses goal) · /btw asks without pausing`
 														: tab.busy
 															? `Say something to ${tab.agent} · /btw for a side question`

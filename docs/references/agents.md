@@ -306,7 +306,7 @@ Owner conversations (not sub-agents or untrusted runs) can inspect, start, or me
 
 `/swarm <task>` turns the agent into a coordinator working through sub-agents on the conversation's board, with a final check ([boards.md](boards.md)).
 
-**Goal mode** keeps an agent working across turns (**rounds**) until a toolless **judge** call returns `MET`, `CONTINUE`, or `BLOCKED` (with a one-line reason shown to you, never fed back to the agent). Owner-only — no agent tool exists; API: `POST /agents/<id>/goal` ([api.md](api.md)).
+**Goal mode** keeps an agent working across turns (**rounds**) until a toolless **judge** call returns `MET`, `CONTINUE`, `WAIT` (only when a live schedule, background command, or async task is armed on the conversation), or `BLOCKED` (with a one-line reason shown to you, never fed back to the agent). Owner-only — no agent tool exists; API: `POST /agents/<id>/goal` ([api.md](api.md)).
 
 | Command / Key | Default / Behaviour |
 |---|---|
@@ -320,7 +320,7 @@ Owner conversations (not sub-agents or untrusted runs) can inspect, start, or me
 | `limits.goalJudgeTimeout` | `90s` — timeout for each judge call. |
 | `defaults.judge` | Judge model (`provider/id`); falls back to conversation model, then agent model. Set a separate model on 1-slot llama.cpp servers to avoid evicting the conversation. |
 
-**Stop conditions:** `MET` or `BLOCKED` stops the goal; a turn calling `question` stops as `blocked` without calling the judge; missing/unparseable verdict, owner message (including Telegram reply-expecting messages), round failure, manual cancel, or rename during judging pauses it; active goals resume automatically after a daemon restart (unless `plan` mode or a protected folder needing `bypass` reset); session reset or removal clears it. Mode and approvals still apply ([security.md](security.md)).
+**Stop conditions:** `MET` or `BLOCKED` stops the goal; `WAIT` parks the goal in `waiting` (without burning a round) until a scheduled turn, background command exit, or async sub-agent/delegation reply completes and is re-judged (if the last wakeup is removed or paused, the goal pauses instead of stranding); a turn calling `question` stops as `blocked` without calling the judge; missing/unparseable verdict, owner message (including Telegram reply-expecting messages), round failure, manual cancel, or rename during judging pauses it; active goals resume automatically after a daemon restart (unless `plan` mode or a protected folder needing `bypass` reset); session reset or removal clears it. Mode and approvals still apply ([security.md](security.md)).
 
 **Side questions (`/btw <question>`):** Ask a quick question about the current conversation without steering the active turn, pausing a goal or swarm, queuing behind running work, calling tools, or writing to history. Reads a bounded snapshot of the conversation plus live status (active goal/swarm, in-flight tools, running sub-tasks, background programs, and step list) in a single toolless model call. Owner-only; API: `POST /agents/<id>/btw` ([api.md](api.md)).
 

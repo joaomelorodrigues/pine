@@ -2183,6 +2183,7 @@ export function StatusLine({ tab }: { tab: Tab }) {
 		}
 		if (swarm) return line(<UsersIcon />, `swarm · round ${swarm.round} of ${swarm.until} · ${swarm.checking ? "checking the answer" : "looking at the board"}`, <Button variant="outline" size="xs" data-action="pause" onClick={() => void store.setSwarm(tab, "pause")}>Pause</Button>, false, "swarm");
 		if (goal) return line(<TargetIcon />, `goal · round ${goal.round} of ${goal.until} · checking whether it is met`, <Button variant="outline" size="xs" data-action="pause" onClick={() => void store.setGoal(tab, "pause")}>Pause</Button>, false, "goal");
+		if (tab.goal?.status === "waiting") return line(<ClockIcon />, `goal · round ${tab.goal.round} of ${tab.goal.until} · ${tab.goal.note}`, <Button variant="outline" size="xs" data-action="pause" onClick={() => void store.setGoal(tab, "pause")}>Pause</Button>, false, "goal-waiting");
 		if (held) return line(<TriangleAlertIcon />, `${held.req.agent} has a question for you in another conversation.`, <Button variant="outline" size="xs" data-action="go" onClick={() => void store.goToAsk(held.req)}>Go there</Button>, true, "question-elsewhere");
 		if (helpers) {
 			const parts = [`${plural(helpers, "sub-task")} running`, speedText(tab.liveSpeed)].filter(Boolean);

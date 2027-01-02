@@ -47,7 +47,7 @@ export interface ViewConversation {
 	/** It has read content from outside. */
 	outside: boolean;
 	/** It has a goal (goal mode), and where that stands. */
-	goal?: "active" | "paused" | "met" | "blocked" | "limit";
+	goal?: "active" | "waiting" | "paused" | "met" | "blocked" | "limit";
 	/**
 	 * It has a swarm (its agent leads a job that sub-agents work through on the conversation's board), and where that
 	 * stands: "active" while it works, "waiting" for the owner's answer, "done", "paused", or at its "limit" of
@@ -247,7 +247,7 @@ export type ViewHappening =
 	| { k: "said"; work: number; agent: string }
 	| { k: "branched"; agent: string; conversation: number; from?: number; worktree: boolean }
 	| { k: "worktree"; agent: string; conversation: number; made: boolean }
-	| { k: "goal"; agent: string; conversation?: number; status: "active" | "paused" | "met" | "blocked" | "limit" }
+	| { k: "goal"; agent: string; conversation?: number; status: "active" | "waiting" | "paused" | "met" | "blocked" | "limit" }
 	/** A conversation's swarm changed: it started, its lead was called again, its answer is being checked, it is done or it stopped. */
 	| { k: "swarm"; agent: string; conversation?: number; status: "active" | "waiting" | "done" | "paused" | "limit"; checking: boolean }
 	| { k: "outside"; agent: string; conversation?: number }

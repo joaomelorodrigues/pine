@@ -577,9 +577,11 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	await sources.start();
 	const timers = new Scheduler(cfg, bus, kv, log.child("timers"), router);
 	sources.onSubscriptionsPaused = (agentId, paused) => timers.setPaused(agentId, paused);
+	timers.onChange = (agentId, session) => agents.goals.wakeupsChanged(agentId, session);
 	agents.schedules = timers;
 	startup.defer(() => timers.stop());
 	timers.start();
+	agents.goals.checkWaiting();
 	peers.start();
 	push.start();
 	// The tidying, at the start and every few hours (src/cleanup.ts): the event log and the log file keep to

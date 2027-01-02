@@ -4750,6 +4750,7 @@ export class PineTui {
 			if (t.swarm?.status === "active") parts.unshift(`swarm · round ${t.swarm.round} of ${t.swarm.until}`);
 			line = `${c.yellow("◷")} ${c.gray(parts.join(" · "))}`;
 		} else if (t.goal?.status === "active") line = c.gray(`◎ goal · round ${t.goal.round} of ${t.goal.until} · checking whether it is met · esc to pause`);
+		else if (t.goal?.status === "waiting") line = c.gray(`‖ goal · round ${t.goal.round} of ${t.goal.until} · ${short(oneLine(t.goal.note), 80)}`);
 		// A swarm between two turns of its lead: pine looks at the board, or has the answer checked.
 		else if (t.swarm?.status === "active") line = c.gray(`◎ swarm · round ${t.swarm.round} of ${t.swarm.until} · ${t.swarm.checking ? "checking the answer" : "looking at the board"} · esc to pause`);
 		else if (t.children.size) {

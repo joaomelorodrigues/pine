@@ -77,7 +77,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `POST /agents/<id>/untaint` | `{ session? }`: legacy compatibility no-op on owner chats (`{ untainted }`; owner conversations don't taint; `400` on `~u` untrusted runs) |
 | `POST /agents/<id>/undo` | `{ session?, to? }`: undo last owner message + file changes (or back through task `to`; `409` if unavailable) |
 | `POST /agents/<id>/redo` | `{ session? }`: redo last undone turn |
-| `GET /agents/<id>/goal?session=` | `{ goal }` (`objective`, `status`: `active\|paused\|met\|blocked\|limit`, round, note, judge reason) |
+| `GET /agents/<id>/goal?session=` | `{ goal }` (`objective`, `status`: `active\|waiting\|paused\|met\|blocked\|limit`, round, note, judge reason) |
 | `POST /agents/<id>/goal` | `{ session?, objective }` to start, or `{ session?, action: "pause" \| "resume" \| "clear" }` |
 | `POST /agents/<id>/btw` | `{ session?, question, wait? }`: toolless side question against the live conversation snapshot without steering, pausing a goal, or mutating history (`200 { id, answer, model }`, or `202 { id }` with `wait: false`; streams `agent/<id>/btw` SSE events) |
 | `POST /agents/<id>/btw/cancel` | `{ id }`: cancel an in-flight `/btw` side question (`{ cancelled }`) |

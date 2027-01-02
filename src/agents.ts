@@ -2318,7 +2318,62 @@ export class AgentManager {
 		if (this.bgClaims.has(conversation) && !this.lanes.has(conversation) && !this.tellingEnded.has(conversation) && !this.hasActiveBackground(conversation)) {
 			this.releaseBgClaims(conversation);
 		}
+		if (!this.tellingEnded.has(conversation) && !this.hasActiveBackground(conversation)) {
+			this.goals.wakeupsChanged(agent, session);
+		}
 		this.syncBgProgressWatcher();
+	}
+
+	/**
+	 * Live, daemon-verified wakeups armed for an owner conversation: active schedules targeting it,
+	 * daemon-tracked background commands, async sub-agent/delegation tasks that will report back, or
+	 * an already-queued wakeup turn. Used by goal mode (`src/goals.ts`) to allow `WAIT` only when
+	 * something real will wake the conversation.
+	 */
+	goalWakeups(agent: string, session: string): string[] {
+		const out: string[] = [];
+		const conv = `${agent}:${session}`;
+		for (const s of this.schedules?.available(agent) ?? []) {
+			if (s.paused || s.start || !s.task) continue;
+			const target = s.scope === "global" ? "main" : (s.session ?? "main");
+			if (target !== session) continue;
+			out.push(`schedule "${s.name}" (${s.when})`);
+		}
+		const bgSeen = new Set<number>();
+		for (const j of [...this.programs.running(conv), ...this.programs.ended(conv)]) {
+			if (bgSeen.has(j.id)) continue;
+			bgSeen.add(j.id);
+			out.push(`background command #${j.id} (${truncate(j.command.replace(/\s+/g, " ").trim(), 80)})`);
+		}
+		const batches = this.tasks.batchesOf(agent, [session]);
+		if (batches.length) out.push(batches.length === 1 ? "1 running sub-agent" : `${batches.length} running sub-agents`);
+		const notifySeen = new Set<number>();
+		for (const t of [...this.tasks.byStatus("pending"), ...this.tasks.byStatus("running"), ...this.tasks.untoldNotifies()]) {
+			if (notifySeen.has(t.id)) continue;
+			const n = t.meta.notify;
+			if (!n || n.agent !== agent) continue;
+			const target = n.session.startsWith("_t") ? "main" : parseSessionKey(n.session).session;
+			if (target !== session) continue;
+			notifySeen.add(t.id);
+			out.push(`async task #${t.id} on ${t.agent}`);
+		}
+		for (const t of this.tasks.list({ agent, session, status: "pending", limit: 20 })) {
+			if (t.meta.trust !== "owner" || t.meta.compact || t.meta.label?.startsWith("swarm: ")) continue;
+			if (t.kind === "notify" || isScheduledTask(t)) out.push(`queued wakeup (${t.meta.label ?? t.kind})`);
+		}
+		if (!out.length && this.tellingEnded.has(conv)) out.push("background command output arriving");
+		return out;
+	}
+
+	/** Whether an owner wakeup turn (schedule, background exit, or async notify) is currently running or queued on `(agent, session)`. */
+	hasRunningWakeup(agent: string, session: string): boolean {
+		const conv = `${agent}:${session}`;
+		if (this.tellingEnded.has(conv)) return true;
+		for (const t of [...this.tasks.list({ agent, session, status: "running", limit: 10 }), ...this.tasks.list({ agent, session, status: "pending", limit: 20 })]) {
+			if (t.meta.trust !== "owner" || t.meta.compact || t.meta.label?.startsWith("swarm: ")) continue;
+			if (t.kind === "notify" || isScheduledTask(t)) return true;
+		}
+		return false;
 	}
 
 	/**
@@ -9889,7 +9944,14 @@ export class AgentManager {
 		// Every task of the call is marked, so that the look after a restart finds only calls whose answer was never given.
 		for (const t of rows) if (t) this.tasks.update(t.id, { meta: { ...t.meta, batch: { ids, told: true } } });
 		if (this.hushed.has(done.meta.root ?? done.parent)) return;
-		if (rows.every((t) => !t || t.status === "cancelled")) return;
+		if (rows.every((t) => !t || t.status === "cancelled")) {
+			const parent = this.tasks.get(done.parent);
+			if (parent) {
+				const parsed = parent.session.startsWith("_t") ? { session: "main" } : parseSessionKey(parent.session);
+				this.goals.wakeupsChanged(parent.agent, parsed.session);
+			}
+			return;
+		}
 		const parent = this.tasks.get(done.parent);
 		if (!parent || !this.cfg.agents[parent.agent]) return;
 		const res: TaskResult[] = rows.map((t, i) => (t ? this.resultOf(t) : { id: ids[i], agent: done.agent, status: "cancelled", text: "", error: "removed" }));
@@ -9978,7 +10040,12 @@ export class AgentManager {
 	/** The answer of a task handed on without waiting goes to the conversation that handed it on (`TaskMeta.notify`). */
 	private tellAsker(task: Task): void {
 		const n = task.meta.notify;
-		if (!n || task.status === "cancelled" || !this.cfg.agents[n.agent]) return;
+		if (!n || !this.cfg.agents[n.agent]) return;
+		if (task.status === "cancelled") {
+			const parsed = n.session.startsWith("_t") ? { session: "main" } : parseSessionKey(n.session);
+			this.goals.wakeupsChanged(n.agent, parsed.session);
+			return;
+		}
 		const { status, error } = task;
 		const text = task.result ?? "";
 		const threadName = task.kind === "thread" ? (this.nameOf(task.agent, task.session) ?? task.session) : undefined;

@@ -161,8 +161,8 @@ export interface Sched {
 	last?: number;
 }
 
-export type GoalStatus = "active" | "paused" | "met" | "blocked" | "limit";
-const GOAL: GoalStatus[] = ["active", "paused", "met", "blocked", "limit"];
+export type GoalStatus = "active" | "waiting" | "paused" | "met" | "blocked" | "limit";
+const GOAL: GoalStatus[] = ["active", "waiting", "paused", "met", "blocked", "limit"];
 export type SwarmStatus = "active" | "waiting" | "done" | "paused" | "limit";
 const SWARM: SwarmStatus[] = ["active", "waiting", "done", "paused", "limit"];
 
