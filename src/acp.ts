@@ -1816,7 +1816,7 @@ export class AcpHost {
 					if (announced) {
 						if (sess.harness === "cursor" && announced.title === CURSOR_UNNAMED && typeof u.title === "string" && u.title) {
 							announced.title = u.title;
-							announced.rawInput = u.rawInput;
+							if (u.rawInput !== undefined) announced.rawInput = u.rawInput;
 						}
 						if (announced.name === undefined && typeof u.name === "string" && u.name) announced.name = u.name;
 						if (announced.rawInput === undefined && u.rawInput !== undefined) announced.rawInput = u.rawInput;

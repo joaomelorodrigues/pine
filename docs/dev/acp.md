@@ -215,8 +215,8 @@ Found on OpenCode 2.2.5 / 2.4.4 (`opencode acp`):
 Found on Cursor 2026.12.23 (`cursor-agent acp`), with a legacy Pro+ account:
 
 - The registry gives no `sha256` for its archives. `OFFERED.cursor.pin` holds a version, its archives and the
-  checksums pine's authors took from `downloads.cursor.com`; `pinned()` puts it in the entry's place, and leaves an
-  entry that has a checksum alone. To move to a newer version: the URL from the registry, `shasum -a 256` of each
+  checksums pine's authors took from `downloads.cursor.com`; `pinned()` puts it in the entry's place, and keeps the
+  version and archive of an entry that has a checksum. Both start with the pin's arguments and environment, as `--local` does. To move to a newer version: the URL from the registry, `shasum -a 256` of each
   archive, and a run with a real account.
 - Its one ACP method, `cursor_login`, only uses a sign-in that is there. The sign-in itself is `cursor-agent login`
   (`signInArgs`), which prints an address and waits; no code is pasted. `AcpHost.start` sends `authenticate` after

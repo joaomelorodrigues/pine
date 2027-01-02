@@ -2682,7 +2682,9 @@ test("acp: Cursor comes from the registry without a checksum, so pine installs t
 	}
 	assert.equal(pinned(entry, "windows-x86_64"), entry, "no pin for the system: the entry stays, without a checksum, and is refused");
 	const summed = { ...entry, distribution: { binary: { "darwin-aarch64": { ...entry.distribution.binary["darwin-aarch64"], sha256: "a".repeat(64) } } } };
-	assert.equal(pinned(summed, "darwin-aarch64"), summed, "the registry's own checksum goes before pine's");
+	const own = pinned(summed, "darwin-aarch64");
+	assert.equal(own.version, summed.version, "the registry's own checksum goes before pine's");
+	assert.deepEqual(own.distribution.binary?.["darwin-aarch64"], { ...summed.distribution.binary["darwin-aarch64"], args: pin.args, env: pin.env }, "and it still starts as pine needs it to");
 	const other = { ...entry, id: "someone-else" };
 	assert.equal(pinned(other, "darwin-aarch64"), other);
 });

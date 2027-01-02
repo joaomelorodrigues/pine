@@ -70,7 +70,7 @@ export const OFFERED: Record<string, { name: string; vendor: string; toolPatienc
 	"claude-acp": { name: "Claude Agent", vendor: "Anthropic", toolPatienceSec: 300 },
 	"codex-acp": { name: "Codex", vendor: "OpenAI", toolPatienceSec: 300 },
 	opencode: { name: "OpenCode", vendor: "Anomaly", toolPatienceSec: 300, terminalLogin: true, localArgs: () => ["acp"] },
-	cursor: { name: "Cursor", vendor: "Anysphere", toolPatienceSec: 60, signInArgs: ["login"], pin: CURSOR_PIN },
+	cursor: { name: "Cursor", vendor: "Anysphere", toolPatienceSec: 60, signInArgs: ["login"], pin: CURSOR_PIN, localArgs: () => CURSOR_PIN.args },
 };
 
 export function offeredProgram(id: string) {
@@ -130,11 +130,17 @@ export interface Available {
 /**
  * A registry entry as pine installs it. Where the registry gives no checksum for this system and pine
  * has one of its own (`Pin`), the pinned version takes the entry's place; the checksum is never left out.
+ * An entry with a checksum keeps its version and archive, and still starts with the pin's arguments and environment.
  */
 export function pinned(e: RegistryEntry, system = platformKey()): RegistryEntry {
 	const pin = offeredProgram(e.id)?.pin;
 	const at = pin && Object.hasOwn(pin.archives, system) ? pin.archives[system] : undefined;
-	if (!pin || !at || e.distribution.binary?.[system]?.sha256) return e;
+	if (!pin || !at) return e;
+	const listed = e.distribution.binary?.[system];
+	if (listed?.sha256) {
+		const args = listed.args ?? [];
+		return { ...e, distribution: { binary: { [system]: { ...listed, args: [...pin.args.filter((a) => !args.includes(a)), ...args], env: { ...listed.env, ...pin.env } } } } };
+	}
 	return { ...e, version: pin.version, distribution: { binary: { [system]: { ...at, cmd: pin.cmd, args: pin.args, ...(pin.env ? { env: pin.env } : {}) } } } };
 }
 
@@ -301,6 +307,7 @@ async function installLocal(cfg: PineConfig, id: string, source: string, explici
 			dir,
 			command: path.join(dir, binName),
 			args,
+			...(offered?.pin?.env ? { env: offered.pin.env } : {}),
 			sha256,
 			local: { from: real, ...(signature ? { signature } : {}) },
 			toolPatienceSec: offered?.toolPatienceSec ?? 180,
