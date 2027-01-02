@@ -679,7 +679,8 @@ export class HttpServer {
 								const doc = this.manager.canvas.get(aId, session, cid, Number.isInteger(ver) ? ver : undefined);
 								if (!doc) throw new HttpError(404, "no such canvas");
 								const cursors = this.manager.canvas.listCursors(aId, session, { surface: "canvas", targetId: doc.id });
-								return send(200, { doc, cursors });
+								const capabilities = this.manager.canvasCapabilities(aId, session, doc.id);
+								return send(200, { doc, cursors, capabilities });
 							} catch (e) {
 								if (e instanceof HttpError) throw e;
 								throw new HttpError(400, errText(e));
@@ -1072,7 +1073,7 @@ export class HttpServer {
 				(parts[0] === "agents" && parts[2] === "view" && parts[3] === "write" && parts.length === 4) ||
 				(parts[0] === "home" && parts[1] === "write" && parts.length === 2) ||
 				(parts[0] === "agents" && parts[2] === "design" && (parts[3] === "import-file" || (parts[3] === "frame" && parts[4] === "write"))) ||
-				(parts[0] === "agents" && parts[2] === "canvas" && (parts[3] === "write" || parts[3] === "patch" || parts[3] === "run-result")) ||
+				(parts[0] === "agents" && parts[2] === "canvas" && (parts[3] === "write" || parts[3] === "patch" || parts[3] === "run-result" || (parts[3] === "host" && (parts[4] === "fetch" || parts[4] === "fs")))) ||
 				(parts[0] === "shares" && parts[1] === "remote" && parts[2] === "canvas" && (parts[3] === "write" || parts[3] === "patch")) ||
 				url.pathname === "/agents/import";
 			const body = (await this.json(req, isPrompt || isPeerChat || isShareUpload || isShareA2ASend || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
@@ -2251,6 +2252,29 @@ export class HttpServer {
 							open: typeof body.open === "boolean" ? body.open : true,
 						});
 						return send(200, { doc });
+					}
+					if (parts[3] === "trust" && parts.length === 4) {
+						if (typeof body.id !== "string" || !body.id.trim()) throw new HttpError(400, "id required");
+						const doc = this.manager.canvas.trust(agentId, session, body.id.trim(), "pine");
+						const capabilities = this.manager.canvasCapabilities(agentId, session, doc.id);
+						return send(200, { doc, capabilities });
+					}
+					if (parts[3] === "host" && parts.length === 5) {
+						if (typeof body.id !== "string" || !body.id.trim()) throw new HttpError(400, "id required");
+						res.setTimeout(0);
+						const ac = new AbortController();
+						req.once("close", () => {
+							if (!res.writableEnded) ac.abort();
+						});
+						if (parts[4] === "fetch") {
+							return send(200, await this.manager.canvasHostFetch(agentId, session, body, ac.signal));
+						}
+						if (parts[4] === "exec") {
+							return send(200, await this.manager.canvasHostExec(agentId, session, body, ac.signal));
+						}
+						if (parts[4] === "fs") {
+							return send(200, await this.manager.canvasHostFs(agentId, session, body, ac.signal));
+						}
 					}
 				} catch (e) {
 					if (e instanceof HttpError) throw e;

@@ -21,7 +21,7 @@ import type { Cipher } from "../../src/access/host.ts";
 import { ACCESS_FILE, type AccessChange, type AccessPrefs, type AccessState, pairAddress, parseAccessChange, readAccessPrefs } from "../../src/access/prefs.ts";
 import { fileClipboardEntries } from "./clipboard-file.ts";
 import { type Command, install, look, remove, said } from "./command.ts";
-import { callDaemon, cleanDownloadName, DESIGN_CSP, downloadFromDaemon, followEvents, formatMediaRejection, isDownloadPath, mediaFromDaemon, pageCsp, pagePermits, VIEW_CSP } from "./daemon.ts";
+import { callDaemon, CANVAS_CSP, cleanDownloadName, DESIGN_CSP, downloadFromDaemon, followEvents, formatMediaRejection, isDownloadPath, mediaFromDaemon, pageCsp, pagePermits, VIEW_CSP } from "./daemon.ts";
 import { NotificationCenter, type NotifyOptions } from "./notifications.ts";
 import { cleanShareFileName, MAX_SHARE_TOTAL_BYTES, type ShareOutcome, validateSharePayload } from "./share.ts";
 import { droppedHosts, notePrefs, readPrefsFile, setAside, writePrefsFile } from "./prefs-file.ts";
@@ -1434,8 +1434,8 @@ const accessOn = () => {
 
 // ---- the page ----------------------------------------------------------------------------------
 
-// The page may hold two sandboxed frame types: view.html (View.tsx) and design.html (Design.tsx).
-const CSP = pageCsp({ frame: ["app://pine/view.html", "app://pine/design.html"] });
+// The page may hold three sandboxed frame types: view.html (View.tsx), design.html (Design.tsx), and canvas.html (Canvas.tsx).
+const CSP = pageCsp({ frame: ["app://pine/view.html", "app://pine/design.html", "app://pine/canvas.html"] });
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json", ".map": "application/json" };
 
@@ -1450,11 +1450,14 @@ function page(request: Request): Response {
 	}
 	const file = path.normalize(path.join(dist, rel));
 	if (!file.startsWith(dist + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return new Response("not found", { status: 404 });
-	// Check the normalized relative file path case-insensitively so //view.html or /Design.html cannot bypass frame CSP.
-	const view = path.relative(dist, file).toLowerCase() === "view.html";
-	const design = path.relative(dist, file).toLowerCase() === "design.html";
+	// Check the normalized relative file path case-insensitively so //view.html, /Design.html, or /Canvas.html cannot bypass frame CSP.
+	const relLower = path.relative(dist, file).toLowerCase();
+	const view = relLower === "view.html";
+	const design = relLower === "design.html";
+	const canvas = relLower === "canvas.html";
 	// Sandboxed frame documents get their own strict policy; their scripts are read across their opaque origin.
-	return new Response(fs.readFileSync(file), { headers: { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream", "content-security-policy": view ? VIEW_CSP : design ? DESIGN_CSP : CSP, "x-content-type-options": "nosniff", ...(/\.(m?js|css)$/.test(file) ? { "access-control-allow-origin": "*" } : {}) } });
+	const frameCsp = view ? VIEW_CSP : design ? DESIGN_CSP : canvas ? CANVAS_CSP : CSP;
+	return new Response(fs.readFileSync(file), { headers: { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream", "content-security-policy": frameCsp, "x-content-type-options": "nosniff", ...(/\.(m?js|css)$/.test(file) ? { "access-control-allow-origin": "*" } : {}) } });
 }
 
 /** Resolves and validates the calling ManagedWindow for any IPC event (main frame at app origin only). */
@@ -1593,10 +1596,26 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 	});
 	win.webContents.on("will-frame-navigate", (e) => {
 		if (e.isMainFrame) return;
-		// Sandboxed iframes (view.html, design.html) must never navigate elsewhere (raw IPs, loopback, pine-media://).
-		if (e.url !== `${ORIGIN}/view.html` && e.url !== `${ORIGIN}/design.html`) {
-			e.preventDefault();
+		// Sandboxed iframes (view.html, design.html, canvas.html) stay on their own frame URLs;
+		// nested embeds inside canvas.html may load https: pages only (matching CANVAS_CSP frame-src https:).
+		if (e.url === `${ORIGIN}/view.html` || e.url === `${ORIGIN}/design.html` || e.url === `${ORIGIN}/canvas.html`) return;
+		let insideCanvas = false;
+		let parent = e.frame?.parent ?? null;
+		while (parent) {
+			if (parent.url === `${ORIGIN}/canvas.html`) {
+				insideCanvas = true;
+				break;
+			}
+			parent = parent.parent ?? null;
 		}
+		if (insideCanvas) {
+			try {
+				if (new URL(e.url).protocol === "https:") return;
+			} catch {
+				// invalid URL; fall through to preventDefault
+			}
+		}
+		e.preventDefault();
 	});
 	win.webContents.on("will-attach-webview", (e) => e.preventDefault());
 	// Off a Mac the shell's own Ctrl keys reach the shell while the terminal has the keyboard, not the menu (shellKeeps).

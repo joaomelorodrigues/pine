@@ -4,7 +4,7 @@
 // port transferred on boot before any design script runs, so design JavaScript can never spoof
 // host messages or trigger file writes.
 import { type DesignTokenMode, resolveRelativeAsset, rewriteCssUrls } from "../../src/design.ts";
-import { applyCanvasOps, type CanvasActor, type CanvasStateOp, type SurfaceCursor } from "../../src/canvas.ts";
+import { applyCanvasOps, type CanvasActor, type CanvasCapabilities, type CanvasStateOp, EMPTY_CANVAS_CAPABILITIES, type SurfaceCursor } from "../../src/canvas.ts";
 
 type ToolMode = "select" | "annotate" | "preview";
 
@@ -56,11 +56,15 @@ type InMsg =
 			me: { id: string; name: string; color: string; kind: "host" | "guest" | "agent"; role: "owner" | "chat" | "viewer" };
 			presence: SurfaceCursor[];
 			readOnly: boolean;
+			capabilities?: CanvasCapabilities;
+			guestModified?: boolean;
 	  }
+	| { type: "canvas-capabilities"; id: string; capabilities: CanvasCapabilities; guestModified?: boolean }
 	| { type: "canvas-state"; id: string; rev: number; state: Record<string, unknown>; by?: CanvasActor }
 	| { type: "canvas-presence-update"; id: string; entries: SurfaceCursor[] }
 	| { type: "canvas-send-result"; reqId: string; ok: boolean; error?: string }
 	| { type: "canvas-asset-result"; reqId: string; ok: boolean; path?: string; mime?: string; data?: string; error?: string }
+	| { type: "canvas-host-result"; reqId: string; ok: boolean; value?: unknown; error?: string }
 	| { type: "canvas-run"; runId: string; code: string };
 
 interface BoxRect {
@@ -668,12 +672,20 @@ function waitForLoad(el: HTMLLinkElement | HTMLScriptElement, timeout: number): 
 	});
 }
 
-function runBlobScript(src: string, isModule: boolean): Promise<void> {
+function runBlobScript(
+	src: string,
+	isModule: boolean,
+	opts?: { external?: boolean; crossOrigin?: string | null; integrity?: string | null; noModule?: boolean },
+): Promise<void> {
 	const el = document.createElement("script");
 	el.setAttribute("data-pine-design-script", "1");
 	if (isModule) el.type = "module";
+	if (opts?.noModule) el.noModule = true;
+	if (opts?.crossOrigin !== undefined && opts.crossOrigin !== null) el.crossOrigin = opts.crossOrigin;
+	if (opts?.integrity) el.integrity = opts.integrity;
+	if (opts?.external) el.referrerPolicy = "no-referrer";
 	el.src = src;
-	const loaded = waitForLoad(el, 4000);
+	const loaded = waitForLoad(el, opts?.external ? 15_000 : 4_000);
 	document.body.appendChild(el);
 	return loaded;
 }
@@ -871,6 +883,10 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 		kind: "classic" | "module";
 		src?: string;
 		code?: string;
+		external?: boolean;
+		crossOrigin?: string | null;
+		integrity?: string | null;
+		noModule?: boolean;
 	}
 	const pendingScripts: PendingScript[] = [];
 	const externalScripts: string[] = [];
@@ -880,8 +896,20 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 		const srcAttr = s.getAttribute("src")?.trim();
 		s.remove();
 		if (srcAttr) {
-			if (srcAttr.startsWith("blob:")) pendingScripts.push({ kind, src: srcAttr });
-			else if (/^https?:\/\//i.test(srcAttr) || srcAttr.startsWith("//")) externalScripts.push(srcAttr);
+			if (srcAttr.startsWith("blob:")) {
+				pendingScripts.push({ kind, src: srcAttr });
+			} else if (canvasMode && (/^https:\/\//i.test(srcAttr) || srcAttr.startsWith("//"))) {
+				pendingScripts.push({
+					kind,
+					src: srcAttr.startsWith("//") ? `https:${srcAttr}` : srcAttr,
+					external: true,
+					crossOrigin: s.getAttribute("crossorigin"),
+					integrity: s.getAttribute("integrity"),
+					noModule: s.hasAttribute("nomodule"),
+				});
+			} else if (/^https?:\/\//i.test(srcAttr) || srcAttr.startsWith("//")) {
+				externalScripts.push(srcAttr);
+			}
 		} else {
 			const code = s.textContent ?? "";
 			if (code.trim()) pendingScripts.push({ kind, code });
@@ -921,7 +949,12 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 		for (const ps of pendingScripts) {
 			if (seq !== renderSeq) return;
 			if (ps.src) {
-				await runBlobScript(ps.src, ps.kind === "module");
+				await runBlobScript(ps.src, ps.kind === "module", {
+					external: ps.external,
+					crossOrigin: ps.crossOrigin,
+					integrity: ps.integrity,
+					noModule: ps.noModule,
+				});
 			} else if (ps.code) {
 				// Isolate classic canvas scripts in a block scope so top-level `const`/`let` never collide across renders.
 				const body = canvasMode && ps.kind === "classic" ? `{ ${ps.code}\n}` : ps.code;
@@ -1254,6 +1287,22 @@ function handleMessage(m: InMsg) {
 		void renderCanvasDocument(m);
 		return;
 	}
+	if (m.type === "canvas-capabilities") {
+		if (m.id === canvasId) {
+			canvasCapabilities = m.capabilities ?? EMPTY_CANVAS_CAPABILITIES;
+			if (typeof m.guestModified === "boolean") canvasGuestModified = m.guestModified;
+		}
+		return;
+	}
+	if (m.type === "canvas-host-result") {
+		const pending = canvasHostPending.get(m.reqId);
+		if (pending) {
+			canvasHostPending.delete(m.reqId);
+			if (m.ok) pending.resolve(m.value);
+			else pending.reject(new Error(m.error || "Host call failed"));
+		}
+		return;
+	}
 	if (m.type === "canvas-state") {
 		if (m.id === canvasId) {
 			canvasStateValue = m.state ?? {};
@@ -1307,6 +1356,8 @@ let canvasId = "";
 let canvasVersion = 0;
 let canvasRev = 0;
 let canvasReadOnly = false;
+let canvasGuestModified = false;
+let canvasCapabilities: CanvasCapabilities = { ...EMPTY_CANVAS_CAPABILITIES };
 let canvasStateValue: Record<string, unknown> = {};
 let canvasMe: { id: string; name: string; color: string; kind: "host" | "guest" | "agent"; role: "owner" | "chat" | "viewer" } = {
 	id: "host",
@@ -1320,6 +1371,7 @@ const canvasStateWatchers = new Set<(state: Record<string, unknown>, meta: { rev
 const canvasPresenceWatchers = new Set<(entries: SurfaceCursor[]) => void>();
 const canvasSendPending = new Map<string, { resolve: (v: { ok: true }) => void; reject: (e: Error) => void }>();
 const canvasAssetPending = new Map<string, { resolve: (url: string) => void; reject: (e: Error) => void }>();
+const canvasHostPending = new Map<string, { resolve: (value: unknown) => void; reject: (e: Error) => void }>();
 let canvasErrorBuffer: Array<{ kind: "console" | "uncaught" | "blocked"; text: string }> = [];
 let canvasErrorTimer: number | undefined;
 let canvasHooksInstalled = false;
@@ -1482,9 +1534,29 @@ function installWindowPine() {
 		}
 	};
 
+	const hostCall = (kind: "canvas-host-fetch" | "canvas-host-exec" | "canvas-host-fs", payload: Record<string, unknown>) => {
+		if (!canvasCapabilities.host) {
+			return Promise.reject(
+				new Error(
+					canvasGuestModified
+						? "Host APIs are disabled because this canvas was edited by a guest. Ask the owner to trust this canvas first."
+						: "Host APIs (pine.fetch / pine.exec / pine.fs) are only available on the owner's machine.",
+				),
+			);
+		}
+		const reqId = `h_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+		return new Promise<unknown>((resolve, reject) => {
+			canvasHostPending.set(reqId, { resolve, reject });
+			tell({ type: kind, id: canvasId, reqId, payload });
+		});
+	};
+
 	const pineApi = {
 		get meta() {
-			return { id: canvasId, version: canvasVersion, readOnly: canvasReadOnly };
+			return { id: canvasId, version: canvasVersion, readOnly: canvasReadOnly, guestModified: canvasGuestModified };
+		},
+		get capabilities(): CanvasCapabilities {
+			return { ...canvasCapabilities };
 		},
 		state: {
 			get value() {
@@ -1564,6 +1636,10 @@ function installWindowPine() {
 			if (canvasReadOnly) {
 				return Promise.reject(new Error("Read-only viewer cannot send to the agent."));
 			}
+			const ua = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation;
+			if (canvasGuestModified && ua && !ua.isActive) {
+				return Promise.reject(new Error("Guest-modified canvas can only call pine.send() from a direct user click or key press."));
+			}
 			const reqId = `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 			const payload =
 				typeof payloadOrText === "string"
@@ -1609,6 +1685,32 @@ function installWindowPine() {
 			tell({ type: "canvas-download", id: canvasId, filename: String(filename || "download.bin").slice(0, 200), dataBase64: btoa(bin) });
 			return true;
 		},
+		fetch(url: string, init?: Record<string, unknown>) {
+			return hostCall("canvas-host-fetch", { ...(init && typeof init === "object" ? init : {}), url: String(url ?? "") });
+		},
+		exec(command: string, opts?: Record<string, unknown>) {
+			return hostCall("canvas-host-exec", { ...(opts && typeof opts === "object" ? opts : {}), command: String(command ?? "") });
+		},
+		fs: {
+			read(filePath: string, opts?: { encoding?: "utf8" | "base64"; maxBytes?: number }) {
+				return hostCall("canvas-host-fs", { op: "read", path: String(filePath ?? ""), ...(opts ?? {}) });
+			},
+			write(filePath: string, content: string, opts?: { encoding?: "utf8" | "base64" }) {
+				return hostCall("canvas-host-fs", { op: "write", path: String(filePath ?? ""), content: String(content ?? ""), ...(opts ?? {}) });
+			},
+			list(dirPath?: string) {
+				return hostCall("canvas-host-fs", { op: "list", ...(dirPath !== undefined ? { path: String(dirPath) } : {}) });
+			},
+			stat(filePath: string) {
+				return hostCall("canvas-host-fs", { op: "stat", path: String(filePath ?? "") });
+			},
+			mkdir(dirPath: string) {
+				return hostCall("canvas-host-fs", { op: "mkdir", path: String(dirPath ?? "") });
+			},
+			remove(filePath: string, opts?: { recursive?: boolean }) {
+				return hostCall("canvas-host-fs", { op: "remove", path: String(filePath ?? ""), ...(opts ?? {}) });
+			},
+		},
 	};
 	(window as any).pine = pineApi;
 }
@@ -1637,6 +1739,8 @@ async function renderCanvasDocument(msg: Extract<InMsg, { type: "canvas-render" 
 	canvasVersion = msg.version;
 	canvasRev = msg.rev;
 	canvasReadOnly = msg.readOnly;
+	canvasGuestModified = Boolean(msg.guestModified);
+	canvasCapabilities = msg.capabilities ? { ...msg.capabilities } : { ...EMPTY_CANVAS_CAPABILITIES };
 	canvasMe = msg.me;
 	canvasStateValue = msg.state ?? {};
 	canvasPresenceList = Array.isArray(msg.presence) ? msg.presence : [];

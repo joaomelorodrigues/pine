@@ -59,7 +59,8 @@ import {
 	type SentDesignChip,
 } from "./design.ts";
 import { bundleWorkspaceFrame, copyDesignWorkspace, listDesignWorkspaces, pruneOldDesigns, readDesignWorkspace, readWorkspaceAsset, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
-import { actorColorFor, type CanvasActor, formatCanvasNote, MAX_CANVAS_SEND_BYTES, type SharedDesignFrame, type SharedDesignSnapshot } from "./canvas.ts";
+import { actorColorFor, type CanvasActor, type CanvasCapabilities, type CanvasHostExecRequest, type CanvasHostExecResponse, type CanvasHostFetchRequest, type CanvasHostFetchResponse, type CanvasHostFsRequest, type CanvasHostFsResponse, formatCanvasNote, MAX_CANVAS_SEND_BYTES, type SharedDesignFrame, type SharedDesignSnapshot } from "./canvas.ts";
+import { canvasCapabilitiesOf, type CanvasHostContext, runCanvasHostExec, runCanvasHostFetch, runCanvasHostFs } from "./canvas-host.ts";
 import { CanvasStore, resolveCanvasFileTarget } from "./canvas-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
@@ -14164,6 +14165,88 @@ export class AgentManager {
 			whenBusy: "steer",
 		});
 		return { taskId: task.id };
+	}
+
+	/** Live host-bridge capabilities for an owner viewing a Canvas in `(agentId, session)`. */
+	canvasCapabilities(agentId: string, session: string, canvasId?: string): CanvasCapabilities {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) throw new Error(`unknown agent "${agentId}"`);
+		const key = sessionKey(session);
+		if (isUntrustedSession(session)) {
+			return canvasCapabilitiesOf("safe", { owner: false });
+		}
+		const mode = this.sessionMode(agent, key);
+		const doc = canvasId ? this.canvas.get(agentId, key, canvasId) : undefined;
+		return canvasCapabilitiesOf(mode, { owner: true, guestModified: doc?.guestModified });
+	}
+
+	/** Build a daemon host-bridge context for an owner-local Canvas call (refuses guests, `~u`, and guest-modified versions). */
+	private canvasHostContext(agentId: string, session: string, canvasId: string, signal?: AbortSignal): CanvasHostContext {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) throw new Error(`unknown agent "${agentId}"`);
+		if (isUntrustedSession(session)) {
+			throw new Error("Host Canvas bridges are disabled for untrusted sessions.");
+		}
+		const key = sessionKey(session);
+		const doc = this.canvas.get(agentId, key, canvasId);
+		if (!doc) throw new Error(`no such canvas "${canvasId}"`);
+		if (doc.guestModified) {
+			throw new Error("This canvas was last edited by a guest. Trust or edit it as the owner before using host APIs.");
+		}
+		const perm = `${agent.id}:${key}`;
+		const mode = this.sessionMode(agent, key);
+		const roots = rootsFor(this.cfg, agent);
+		const folder = this.folderOf(agent.id, key);
+		if (folder) {
+			roots.cwd = folder;
+			if (!roots.write.includes(folder)) roots.write.push(folder);
+			if (!roots.read.includes(folder)) roots.read.push(folder);
+		}
+		const g = this.grants.get(perm);
+		if (g) {
+			for (const p of g.read) if (!roots.read.includes(p)) roots.read.push(p);
+			for (const p of g.write) if (!roots.write.includes(p)) roots.write.push(p);
+		}
+		roots.sources = received(this.cfg, roots, this.sources?.filesFor(agent.id) ?? []);
+		const allowedKeys = new Set<string>(this.allowed.get(perm)?.keys() ?? []);
+		return {
+			cfg: this.cfg,
+			agent,
+			session: key,
+			perm,
+			canvasId: doc.id,
+			canvasTitle: doc.title,
+			mode,
+			roots,
+			cwd: roots.cwd,
+			rules: [...this.cfg.permissions, ...agent.permissions],
+			allowed: allowedKeys,
+			remember: (k) => this.rememberAllowed(perm, k, "tainted"),
+			persistRule: (rule) => {
+				this.addPermissionRule(agent.id, rule);
+			},
+			requestApproval: (req, sig) => this.approvals.request(req, sig),
+			sandboxed: sandboxAvailable(),
+			signal,
+		};
+	}
+
+	/** Owner-only daemon-proxied HTTP(S) call from a live Canvas (`window.pine.fetch`). */
+	async canvasHostFetch(agentId: string, session: string, req: CanvasHostFetchRequest, signal?: AbortSignal): Promise<CanvasHostFetchResponse> {
+		const ctx = this.canvasHostContext(agentId, session, req.id, signal);
+		return runCanvasHostFetch(ctx, req);
+	}
+
+	/** Owner-only daemon-gated command execution from a live Canvas (`window.pine.exec`). */
+	async canvasHostExec(agentId: string, session: string, req: CanvasHostExecRequest, signal?: AbortSignal): Promise<CanvasHostExecResponse> {
+		const ctx = this.canvasHostContext(agentId, session, req.id, signal);
+		return runCanvasHostExec(ctx, req);
+	}
+
+	/** Owner-only daemon-gated filesystem operation from a live Canvas (`window.pine.fs`). */
+	async canvasHostFs(agentId: string, session: string, req: CanvasHostFsRequest, signal?: AbortSignal): Promise<CanvasHostFsResponse> {
+		const ctx = this.canvasHostContext(agentId, session, req.id, signal);
+		return runCanvasHostFs(ctx, req);
 	}
 
 	/** Actor descriptor for an agent operating on a Canvas. */

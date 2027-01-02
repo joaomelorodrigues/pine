@@ -102,6 +102,10 @@ Pine evaluates global rules top to bottom, then the agent's rules top to bottom.
 |---|---|
 | `bash` | Shell command string (case-sensitive; trailing ` *` also matches the bare command, so `"git push *"` matches both `"git push"` and `"git push origin main"`) |
 | `browser:local` | Local, LAN, or private-resolving DNS `host:port` (case-insensitive, e.g. `"192.168.1.10:8080"`, `"localhost:3000"`, `"dashboard.example-tailnet.ts.net:443"`, `"*.ts.net:443"`) |
+| `canvas:net` | Canvas `pine.fetch` destination `host:port` (case-insensitive, e.g. `"192.168.1.10:8006"`, `"api.github.com:443"`) |
+| `canvas:secret` | Canvas `.env` secret header pair `SECRET_NAME@host:port` (e.g. `"PROXMOX_TOKEN@192.168.1.10:8006"`) |
+| `canvas:exec` | Canvas `pine.exec` shell command string (e.g. `"docker ps *"`) |
+| `canvas:fs` | Canvas `pine.fs` operation and path `read:<path>` or `write:<path>` |
 | `computer` | App name or `"screen"` (case-insensitive, e.g. `"Safari"`, `"screen"`) |
 | `send` | Event source name (case-insensitive) |
 | `mcp:<server>` | MCP tool name suffix or `"*"` |

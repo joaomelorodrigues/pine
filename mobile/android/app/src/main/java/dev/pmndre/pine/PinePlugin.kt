@@ -246,7 +246,7 @@ class PinePlugin : Plugin() {
 			return WebResourceResponse(type.substringBefore(';').trim(), charset, answer.status, reason, headers, body)
 		}
 
-		// The page stays the page; subframes only load the sandboxed design artboard; an address of the web opens in the phone's browser, anything else nowhere.
+		// The page stays the page; subframes load the sandboxed design/canvas frames (plus nested https: embeds inside canvas.html); an address of the web opens in the phone's browser, anything else nowhere.
 		override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
 			val url = request.url.toString()
 			if (request.isForMainFrame) {
@@ -254,7 +254,8 @@ class PinePlugin : Plugin() {
 				if (request.hasGesture() && outside(url)) openOutside(url)
 				return true
 			}
-			return url != "$APP_ORIGIN/design.html"
+			if (url == "$APP_ORIGIN/design.html" || url == "$APP_ORIGIN/canvas.html" || url.startsWith("https://")) return false
+			return true
 		}
 	}
 

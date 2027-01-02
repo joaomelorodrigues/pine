@@ -12,7 +12,14 @@ Every canvas belongs to its conversation: HTML (`index.html`), up to 12 version 
 
 ## Sandbox and `window.pine` runtime
 
-Every canvas renders inside an opaque-origin `<iframe sandbox="allow-scripts">` under `DESIGN_CSP` (`connect-src 'none'`, `frame-src 'none'`, `object-src 'none'`). It has no network access, no storage or cookies, and no access to daemon tokens. All communication with Pine runs over a private `MessageChannel` port transferred before any script executes.
+Every canvas renders inside an opaque-origin `<iframe src="canvas.html" sandbox="allow-scripts allow-modals allow-pointer-lock">` under `CANVAS_CSP`. It stays isolated from Pine's host page, storage, and daemon tokens, while supporting web and WASM apps out of the box:
+
+- External `https:` scripts, ES module import maps, styles, images, fonts, media, `https:`/`wss:` requests, and nested `https:` embeds (`frame-src https:`).
+- WebAssembly (`'wasm-unsafe-eval'`), Web Workers (`worker-src blob:`), `fetch()` of local `blob:`/`data:` assets, and direct local WebSockets (`ws://localhost:*`, `ws://127.0.0.1:*`).
+- Native `<input type="file">` and drag-and-drop for local files (ROMs, disk images, media) without uploading anything to a server.
+- Fullscreen and pointer lock on user gesture inside the canvas frame.
+
+Plaintext `http:` stays blocked from direct browser requests so cloud metadata endpoints and Pine's loopback control port aren't reachable directly; local HTTP and CORS-free requests go through daemon-gated `window.pine.fetch`. All communication with Pine runs over a private `MessageChannel` port transferred before any script executes.
 
 Pine injects `window.pine` before your inline `<script>` runs:
 
@@ -29,11 +36,28 @@ Pine injects `window.pine` before your inline `<script>` runs:
 | `pine.presence.me` | Current viewer descriptor: `{ id, name, color, kind, role }`. |
 | `pine.presence.list()` / `pine.presence.watch(fn)` | Live list of active viewers, agents, and their ephemeral presence payloads. |
 | `pine.presence.set(data)` | Broadcasts ephemeral JSON (up to 4 KB, rate-limited) to everyone viewing the canvas. |
-| `pine.send(payload)` | Sends a string or `{ text?, data?, target? }` into the conversation as the interacting user (with optional `@agent` target). Refused in read-only viewer mode. |
+| `pine.send(payload)` | Sends a string or `{ text?, data?, target? }` into the conversation as the interacting user (with optional `@agent` target). Refused in read-only viewer mode; guest-edited canvases require a user click or key press. |
 | `pine.asset(path)` | Synchronously returns the sandboxed `blob:` URL for a pre-loaded relative file in this canvas's folder (all HTML/CSS-referenced files plus assets ≤ 2 MiB). |
 | `pine.loadAsset(path)` | Async loader returning a sandboxed `blob:` URL for any relative file in this canvas's folder (on-demand for large videos/audio/assets, cached per version hash). |
 | `pine.download(blob, filename)` | Prompts the user to save a file as `application/octet-stream` outside the sandbox. |
-| `pine.meta` | `{ id, version, readOnly }`. |
+| `pine.capabilities` | `{ host, mode, net, exec, fs }` reflecting the live conversation mode and whether host APIs are active. |
+| `pine.fetch(url, init?)` | Owner-only daemon-proxied HTTP(S) without CORS limits (up to 10 MiB). Supports `method`, `headers`, `body` / `bodyBase64`, `responseType` (`"text" \| "json" \| "base64"`), `timeoutMs`, `insecureTls` (approved local/LAN targets only), and `secretHeaders` (`{ Authorization: { secret: "PROXMOX_TOKEN", prefix: "PVEAPIToken=" } }`) to inject `.env` secrets server-side without exposing raw values to canvas JS. |
+| `pine.exec(command, opts?)` | Owner-only command runner (`cwd`, `stdin`, `timeoutMs`, `env`) returning `{ code, stdout, stderr, truncated, timedOut }`. Obeys conversation mode, OS sandbox (`safe`/`manual`), `pineOwn`, and Hard Red Lines. |
+| `pine.fs` | Owner-only local filesystem bridge (`read`, `write`, `list`, `stat`, `mkdir`, `remove`), resolving relative paths against the opened folder or agent workspace. Uses the OS sandbox in `safe`/`manual` and obeys Hard Red Lines on protected paths. |
+| `pine.meta` | `{ id, version, readOnly, guestModified }`. |
+
+### Host bridge modes and permissions
+
+Host calls (`pine.fetch`, `pine.exec`, `pine.fs`) are available only in owner conversations (never to shared-room guests or `~u` runs) and obey your conversation's mode plus saved `permissions` rules (`canvas:net`, `canvas:secret`, `canvas:exec`, `canvas:fs`):
+
+| Mode | `pine.fetch` | `pine.exec` | `pine.fs` |
+|---|---|---|---|
+| `bypass` | Runs without prompts (Pine's control port stays closed) | Runs without prompts | Runs without prompts |
+| `auto` | Public HTTPS and `localhost` run; LAN and `secretHeaders` ask once with **Always allow** | Read-only commands (`ps`, `df`, `git status`, etc.) run; mutating commands and Hard Red Lines ask once with **Always allow** | Workspace/local paths run; protected paths (`~/.ssh`, `.git/hooks`, etc.) ask |
+| `safe` / `manual` | Asks per `host:port` with **Always allow** (`canvas:net`) | Runs inside the OS sandbox; mutating commands ask | Runs inside the OS sandbox; paths outside workspace ask |
+| `plan` | `GET`/`HEAD` only (no LAN unless allowed) | Read-only commands only | Workspace reads only |
+
+If a guest edits a canvas in a shared room, Pine marks that version `guestModified` and pauses host APIs until you edit it or click **Trust for host access** in the Canvas banner.
 
 Relative `<img src>`, `<video src>`, `<audio src>`, `<source src>`, `<script src>`, `<link rel="stylesheet" href>`, CSS `url(...)`, and static relative ES module imports in `.js`/`.mjs` files resolve automatically to `blob:` URLs inside the sandbox. Owner conversations have read/write sandbox access to `~/.pine/agents/<agent-id>/conversations/<session>/canvases/`, so agents can write or drop files directly into `<canvas-id>/` and changes stream live to viewers.
 

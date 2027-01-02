@@ -21,7 +21,7 @@ export interface PersistOffer {
 	label: string;
 }
 
-const CASE_INSENSITIVE_ACTIONS = new Set(["computer", "browser:local", "send"]);
+const CASE_INSENSITIVE_ACTIONS = new Set(["computer", "browser:local", "canvas:net", "send"]);
 
 /** Match the fixed-width parts in order. Taking the earliest match leaves the most room for
  * the next part and avoids backtracking across combinations of stars on long commands. */
