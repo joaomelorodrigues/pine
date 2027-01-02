@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "cn";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -14,9 +14,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 export function PickDialog({ p }: { p: Picker }) {
 	const [query, setQuery] = useState(p.initial ?? "");
 	// A name to change starts selected up to its extension, as a file's name is renamed elsewhere; once the dialog has put the focus in it.
-	const select = (el: HTMLInputElement | null) => {
-		if (el && p.initial && p.selected !== undefined) requestAnimationFrame(() => el.setSelectionRange(0, p.selected!));
-	};
+	// Kept between renders: a new ref is called again, and would select what was just typed.
+	const select = useCallback(
+		(el: HTMLInputElement | null) => {
+			if (el && p.initial && p.selected !== undefined) requestAnimationFrame(() => el.setSelectionRange(0, p.selected!));
+		},
+		[p],
+	);
 	const shown = useMemo(() => (p.free ? p.items : narrow(query, p.items)), [query, p]);
 	// In a removal picker both the action and its consequences have to be readable in full.
 	const removal = p.items.some((i) => i.tone === "bad");
