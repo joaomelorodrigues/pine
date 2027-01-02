@@ -35,6 +35,9 @@ export const PickDialogLong: Story = {
 /** A name of the owner's own, taken with Enter: no list under the title. */
 export const PickDialogFree: Story = { args: { p: { title: "Rename the conversation", placeholder: "New name", free: true, items: [], done: () => {} } } };
 
+/** A file's name to change: it starts selected up to its extension. */
+export const PickDialogRename: Story = { args: { p: { title: "Rename plan.md", placeholder: "New name", free: true, items: [], initial: "plan.md", selected: 4, done: () => {} } } };
+
 /** A choice that cannot be taken back makes it an alert dialog, drawn like the others. */
 export const PickDialogRemoving: Story = {
 	args: {
