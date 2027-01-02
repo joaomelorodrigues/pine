@@ -1488,6 +1488,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			try {
 				const grant = loginKey && takeLogin(o.loginDir!, loginCall(msg.params.arguments), loginKey);
 				if (!grant) throw new Error("Your owner has not allowed this login. Call browser_login again.");
+				// Any program on this computer can read a page through its debugging port, the filled-in field too. The grant is used up above.
+				if (cdp) throw new Error(`No login of the vault is filled in while the browser is attached to ${cdp.label}. Call browser_to_pine first, or ask your owner to sign in there.`);
 				if (grant.password) secrets.add(grant.password);
 				signing = { call: msg, id: ++ownIds, grant, origin: grant.origin, username: grant.username };
 				const code = `async page => page.pineLogin(${signing.id})`;

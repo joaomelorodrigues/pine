@@ -12,6 +12,7 @@ import { cdpTarget } from "../src/net.ts";
 import { matchDownloadedFile, matchesDownloadName } from "../mcp/chrome.ts";
 import { classify } from "../src/actions.ts";
 import { browserSession } from "../src/agents.ts";
+import { grantLogin } from "../src/browser-login.ts";
 import { keptAddress, VISITED } from "../src/browser-view.ts";
 import { httpTarget, localTarget } from "../src/net.ts";
 import { isExplicitBrowserLocalRule } from "../src/permissions.ts";
@@ -1810,9 +1811,13 @@ test("browser_attach: gates tool registration, validates probeCdpEndpoint bounda
 	assert.deepEqual(probed, { endpoint: "ws://127.0.0.1:9222/devtools/browser/abc", label: "Electron/35.0.0" });
 
 	// Relay attach/detach contract: no cookie carryover, no browser_close sent to the attached app, and panel size ops filtered.
+	const loginDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-login-"));
+	t.after(() => fs.rmSync(loginDir, { recursive: true, force: true }));
 	const b = await fakeBrowser(t, {
 		window: true,
 		cdp: true,
+		loginDir,
+		block: ["browser_evaluate"],
 		tools: [...CORE_TOOLS, "login"],
 		probeCdp: async (target: { port: number }) => ({ endpoint: `ws://127.0.0.1:${target.port}/devtools/browser/e1`, label: "Electron/35.0.0" }),
 	});
@@ -1827,6 +1832,15 @@ test("browser_attach: gates tool registration, validates probeCdpEndpoint bounda
 	assert.match(attached.text, /Attached over CDP to Electron\/35\.0\.0 \(127\.0\.0\.1:9222\)/);
 	assert.ok(!b.raw().some((l) => l.includes("storage_state")), "never carries cookies/storage into attached CDP app");
 	assert.match((await b.call("browser_snapshot")).text, /window: cdp:ws:\/\/127\.0\.0\.1:9222\/devtools\/browser\/e1/);
+
+	// A login the owner allowed is not filled in there, and its grant is used up.
+	const call = { username: "e1", password: "e2" };
+	grantLogin(loginDir, call, { origin: "https://shop.example", username: "joe", password: "hunter22" });
+	const login = await b.call("browser_login", call);
+	assert.equal(login.failed, true);
+	assert.match(login.text, /No login of the vault is filled in while the browser is attached/);
+	assert.ok(!b.raw().some((l) => l.includes("pineLogin")), "nothing is filled in");
+	assert.deepEqual(fs.readdirSync(loginDir).filter((f) => f.endsWith(".login")), []);
 
 	// Panel resize ops must not resize an external Electron window.
 	const beforeSize = b.raw().length;
