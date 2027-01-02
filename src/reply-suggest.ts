@@ -177,9 +177,10 @@ function advanceFence(fence: FenceState, line: string): void {
 
 /**
  * Clean and validate a candidate pre-drafted reply before showing it in the composer.
- * Rejects slash commands so untrusted/tainted content can never steer Tab+Enter into a client command.
+ * Rejects slash commands so untrusted/tainted content can never steer Tab+Enter into a client command,
+ * and drops suggestions that repeat the owner's previous prompt verbatim (case/whitespace-insensitive).
  */
-function normalizeReplySuggestion(raw: string | undefined): string | undefined {
+export function normalizeReplySuggestion(raw: string | undefined, previousPrompt?: string): string | undefined {
 	if (!raw) return undefined;
 	let s = raw
 		.replace(/[\x00-\x1f\x7f]/g, " ")
@@ -195,6 +196,13 @@ function normalizeReplySuggestion(raw: string | undefined): string | undefined {
 	}
 	if (!s || s.length > MAX_SUGGESTION_CHARS) return undefined;
 	if (s.startsWith("/") || silent(s)) return undefined;
+	if (previousPrompt) {
+		const prev = previousPrompt
+			.replace(/[\x00-\x1f\x7f]/g, " ")
+			.replace(/\s+/g, " ")
+			.trim();
+		if (prev && s.toLowerCase() === prev.toLowerCase()) return undefined;
+	}
 	return s;
 }
 

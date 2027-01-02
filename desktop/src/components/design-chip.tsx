@@ -821,7 +821,7 @@ export function DesignChip({
 				const thumbSrcSet = mediaSrcSet(thumbUrl);
 				return (
 					<AttachmentMedia variant="image">
-						<img src={thumbUrl} srcSet={thumbSrcSet} sizes={thumbSrcSet ? "auto, 40px" : undefined} alt="" loading="lazy" />
+						<img src={thumbUrl} srcSet={thumbSrcSet} sizes={thumbSrcSet ? "auto, 40px" : undefined} alt="" draggable={false} loading="lazy" />
 					</AttachmentMedia>
 				);
 			})() : (

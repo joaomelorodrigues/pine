@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronRightIcon, FolderIcon, PlusIcon, StarIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, FolderIcon, PlusIcon } from "lucide-react";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
@@ -15,7 +15,7 @@ import { baseName, plural, tilde } from "../text.ts";
 import { agentEntries, oneAgent, StartWith } from "./add-menu.tsx";
 import { endDrag, startDrag } from "./drag.ts";
 import { FolderGitChip, gitTitle } from "./git.tsx";
-import { agentRail, EntryRows, PAIR_ROOM, ROW_ACTION, RowMore, rowSlot, treeRail, useSidebarLayout, WideSlot, ZoneAppearance, ZoneId } from "./rows.tsx";
+import { agentRail, EntryRows, PAIR_ROOM, PinnedSlot, ROW_ACTION, RowMore, treeRail, useSidebarLayout, WideSlot, ZoneAppearance, ZoneId } from "./rows.tsx";
 import { FoldLine, LensSection } from "./section.tsx";
 
 /**
@@ -39,8 +39,6 @@ export function ProjectLine({ project, sectionKey, agent, children }: { project:
 	// Where it lies: the folders above it; under a name of the owner's, the whole path, since the name no longer says the last part.
 	const within = name === own ? tilde(project.folder).slice(0, -own.length).replace(/\/+$/, "") : tilde(project.folder);
 	const mark = sectionStanding(s.entriesStanding(projectEntries(project)), open);
-	const Icon = pinned ? StarIcon : FolderIcon;
-	const iconClass = pinned ? "size-3! fill-current stroke-none text-warn" : "text-sidebar-section";
 	const isRepo = project.entries.some((e) => e.c.repo || e.c.worktree);
 	const git = s.folderGit(project.folder);
 	const gitSummary = git ? gitTitle(git, "folder") : "";
@@ -119,16 +117,16 @@ export function ProjectLine({ project, sectionKey, agent, children }: { project:
 					<SectionColorPicker label={name} color={color} open={coloring} onOpenChange={setColoring} onChange={(next) => s.setSectionColor(pinKey, next)} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} />
 					{/* Room for its buttons with the pointer or the keyboard on the line, aligned to the conversation rows' right rail. */}
 					<FoldLine data-slot="project-line" className={pad} title={`${project.folder}: ${plural(project.count, "conversation")}${gitSummary ? ` · ${gitSummary}` : ""}`}>
-						<span data-slot="row-slot" className={rowSlot(wide)}>
-							{searching ? <Icon className={iconClass} /> : open ? (
+						<PinnedSlot pinned={pinned} wide={wide}>
+							{searching ? <FolderIcon className="text-sidebar-section" /> : open ? (
 								<>
-									<Icon className={cn(iconClass, "group-hover/menu-button:hidden group-focus-visible/menu-button:hidden")} />
+									<FolderIcon className="text-sidebar-section group-hover/menu-button:hidden group-focus-visible/menu-button:hidden" />
 									<ChevronDownIcon className="hidden text-faint group-hover/menu-button:block group-focus-visible/menu-button:block" />
 								</>
 							) : (
 								<ChevronRightIcon className="text-faint" />
 							)}
-						</span>
+						</PinnedSlot>
 						<span className="flex min-w-0 flex-1 items-center gap-2">
 							<span data-slot="project-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground", git?.branch ? "flex-1" : "flex-initial")}>{name}</span>
 							{git?.branch ? (

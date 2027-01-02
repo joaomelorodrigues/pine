@@ -7,7 +7,7 @@
 // No React, no store: the palette and the tests use it too.
 import type { AgentInfo, Extension, McpServer, ModelServer, Provider, Route, Schedule, Setting, Skill, SourceInfo } from "./api.ts";
 import { providerName, providerWords } from "./providers.ts";
-import { fuzzy } from "./text.ts";
+import { queryWords, tightFuzzy, wordBoundaryIndex } from "./search.ts";
 
 /** Where a found thing is: a page of Settings, an optional sub-tab, an agent's page, and the element in it. */
 export interface Place {
@@ -124,6 +124,7 @@ export const PLACES: Static[] = [
 	{ id: "window-opacity", ...appearance, title: "Background opacity", about: "Adjust how opaque panels and the terminal are over the window backdrop.", words: "transparency translucent alpha opacity background-opacity ghostty", find: at("window-opacity"), when: (s) => s.windowAppearance === true },
 	{ id: "sidebar-layout", ...appearance, title: "Sidebar layout", about: "Keep folders and agents flush-left for wider titles, or indent their conversations along a subtle tree rail.", words: "sidebar indent indentation tree rail flush compact layout", find: at("sidebar-layout") },
 	{ id: "hover-previews", ...appearance, title: "Preview conversations on hover", about: "Open a preview card with recent messages and live status when hovering a conversation in the sidebar.", words: "sidebar hover preview card hovercard popover tooltip transcript", find: at("hover-previews") },
+	{ id: "open-links", ...appearance, title: "Open links in", about: "Choose whether clicked web links in conversations open in Pine's browser or your browser.", words: "link url web browser external default click open pine system", find: at("open-links") },
 	{ id: "notifications", ...appearance, title: "Desktop notifications", about: "Get desktop alerts when an agent finishes, stops, or needs your input while the app is in the background.", words: "notify alert banner sound done", find: at("notifications"), when: (s) => !s.mobilePush },
 	{ id: "mobile-notifications", ...appearance, title: "System notifications", about: "End-to-end encrypted push alerts for approvals, questions, finished turns, and live progress.", words: "push notify alert banner sound done live updates live activities lock screen", find: at("notifications"), when: (s) => s.mobilePush === true },
 	{ id: "live-activities", ...appearance, title: "Live Updates & Live Activities", about: "Show ongoing progress for active agent runs on the Lock Screen and status bar.", words: "live updates live activities dynamic island progress ongoing push notification", find: at("live-activities"), when: (s) => s.mobilePush === true },
@@ -145,8 +146,8 @@ export const PLACES: Static[] = [
 
 	// Agents
 	{ id: "new-agent", section: "agents", tab: "list", title: "New agent", about: "Create a new agent with its own instructions, model, and permissions.", words: "create add make agent" },
-	{ id: "catalogs", section: "agents", tab: "catalogs", title: "Catalogs", about: "Browse and install Pine agents and third-party plugins from Git or local marketplace catalogs.", words: "catalogs catalog marketplace taps tap plugins plugin agents install registry", find: at("agent-catalogs") },
-	{ id: "import-agent", section: "agents", tab: "import", title: "Import agent", about: "Import an Agent Plugins bundle from a git URL or local folder.", words: "import bundle plugin git zip agent", find: at("agent-import") },
+	{ id: "catalogs", section: "agents", tab: "catalogs", title: "Agent sources", about: "Manage Git, local, or registry sources for browsing complete agents.", words: "catalogs catalog sources marketplace taps tap agents install registry", find: at("agent-sources") },
+	{ id: "import-agent", section: "agents", tab: "browse", title: "Import or browse agents", about: "Install a complete agent from a Git link, .zip archive, local folder, or catalog source.", words: "import browse bundle plugin git zip agent install", find: at("agent-import-browse") },
 	{ id: "shared-instructions", section: "agents", tab: "shared", title: "Instructions for all agents", about: "Shared instruction files that every agent reads before replying.", words: "AGENTS.md TOOLS.md USER.md shared everybody prompt rules notes", find: at("shared-instructions") },
 
 	// Tools & Web (section: mcp)
@@ -179,11 +180,11 @@ export const PLACES: Static[] = [
 	// Pair (single Devices screen + collapsed Advanced)
 	{ id: "peers-list", section: "pair", title: "Devices", about: "Paired computers, phones, browsers, and nearby devices on this network.", words: "peer pair device computer phone browser nearby trust sandbox owner qr code ssh", find: at("peers-list"), when: (s) => s.local },
 	{ id: "peers-this", section: "pair", title: "Visible on this network", about: "Let your other devices find this computer on the same Wi-Fi without a link.", words: "visible network bonjour lan discoverable", find: "[data-setting=peers-this]", when: (s) => s.local },
-	{ id: "access-computer", section: "pair", path: ["Advanced"], title: "Phones & browsers access", about: "Turn remote access for paired phones and browsers on or off, or open Pine at login.", words: "browser access remote phone mobile web pair qr open at login startup", find: "[data-setting=access]", when: (s) => s.access },
-	{ id: "peers-service", section: "pair", path: ["Advanced"], title: "Signaling service", about: "WebRTC meeting service used to connect computers, phones, and browsers.", words: "peers meet signaling webrtc browser access worker url", find: "[data-setting=peers-service]", when: (s) => s.local },
-	{ id: "access-relay", section: "pair", path: ["Advanced"], title: "Relay server (TURN)", about: "A TURN relay server that passes traffic through when a direct connection is blocked.", words: "turn stun nat network mobile browser access", find: "[data-setting=access-relay]", when: (s) => s.access },
+	{ id: "access-login", section: "pair", title: "Open Pine at login", about: "Start Pine when you sign in so this computer stays reachable.", words: "login startup autostart boot", find: "[data-setting=access-login]", when: (s) => s.access },
+	{ id: "access-computer", section: "pair", path: ["Advanced"], title: "Allow remote connections", about: "Keep this computer reachable from your paired computers, phones, and browsers while Pine is open.", words: "browser access remote phone mobile web pair qr p2p relay", find: "[data-setting=access]", when: (s) => s.local },
+	{ id: "peers-service", section: "pair", path: ["Advanced"], title: "Connection service", about: "Helps your devices find this computer and relays encrypted traffic when a direct link isn't possible.", words: "peers meet signaling webrtc relay browser access worker url", find: "[data-setting=peers-service]", when: (s) => s.local },
 	{ id: "access-test-services", section: "pair", path: ["Advanced"], title: "Test services", about: "Allow preview builds of the web client to pair with this computer while testing.", words: "preview pr test sensitive browser access", find: "[data-setting=access-test-services]", when: (s) => s.access },
-	{ id: "machine-needs", section: "pair", path: ["Advanced"], title: "SSH requirements", about: "What a remote computer needs set up before you can connect over SSH.", words: "environments ssh key authorized_keys setup", find: at("machine-needs") },
+	{ id: "machine-needs", section: "pair", title: "Machine requirements", about: "What a remote computer needs set up before you can connect over SSH.", words: "environments ssh key authorized_keys setup", find: at("machine-needs"), when: (s) => !s.local },
 ];
 
 /** The fields of an agent's page, found for each agent, with the tab they live on. */
@@ -197,7 +198,7 @@ export const AGENT_PLACES: Array<{ id: string; tab: string; path: string; title:
 	{ id: "notify", tab: "overview", path: "Overview", title: "Notifications", about: "Send a desktop notification when this agent finishes, stops, or needs your input while Pine is in the background.", words: "notify mute silence alert banner sound quiet autonomous" },
 	{ id: "conversations", tab: "overview", path: "Overview", title: "Conversations and workspace", about: "View this agent's chats and open its workspace folder.", words: "workspace folder files chats" },
 	{ id: "designs", tab: "overview", path: "Overview", title: "Designs", about: "View or clear this agent's saved design workspaces.", words: "designs artboard canvas clear folder" },
-	{ id: "export", tab: "export", path: "Export", title: "Export bundle", about: "Package this agent as a portable, secret-free Agent Plugins bundle (.zip archive or local folder).", words: "export download zip folder bundle plugin share backup memory tools skills mcp" },
+	{ id: "export", tab: "export", path: "Export", title: "Export agent", about: "Package this agent as a portable, secret-free bundle (.zip archive or local folder).", words: "export download zip folder bundle plugin share backup memory tools skills mcp" },
 	{ id: "remove", tab: "overview", path: "Overview", title: "Remove this agent", about: "Delete this agent along with its chats, skills, sources, schedules, and routes.", words: "delete", main: false },
 	{ id: "instructions", tab: "instructions", path: "Instructions", title: "Instructions", about: "Edit the instruction and memory files this agent reads before replying.", words: "AGENTS.md SOUL.md TOOLS.md MEMORY.md prompt files" },
 	{ id: "network", tab: "permissions", path: "Permissions", title: "Network for shell commands", about: "Let shell commands reach the internet in safe or manual mode.", words: "internet offline" },
@@ -306,29 +307,37 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 }
 
 /**
- * The entries that fit the words, best first: every word in the title, then every word somewhere in what is
- * said of it, then the title's letters in order. Words are matched as the start of a word or anywhere in it.
+ * The entries that fit the words, best first: exact title, every word at a word boundary in the title,
+ * every word in the title, every word in title/path/keywords, every word including description, then tight
+ * fuzzy subsequence on the title.
  */
 export function search(all: Entry[], query: string): Entry[] {
 	const q = query.trim().toLowerCase();
 	if (!q) return [];
-	const words = q.split(/\s+/);
+	const words = queryWords(q);
 	const scored: Array<{ e: Entry; score: number }> = [];
 	for (const e of all) {
 		const title = e.title.toLowerCase();
 		const named = `${title} ${e.path.join(" ")} ${e.words ?? ""}`.toLowerCase();
 		const said = `${named} ${e.about ?? ""}`.toLowerCase();
-		const score = title === q
-			? 5
-			: words.every((w) => title.includes(w))
-				? title.startsWith(words[0]) || title.includes(` ${words[0]}`) ? 4 : 3
-				: words.every((w) => named.includes(w))
-					? 2
-					: words.every((w) => said.includes(w))
-						? 1
-						: q.length >= 3 && fuzzy(q, e.title) >= 0
-							? 0.5
-							: 0;
+		const score =
+			title === q
+				? 6
+				: words.every((w) => title.includes(w))
+					? words.every((w) => wordBoundaryIndex(title, w) >= 0)
+						? title.startsWith(words[0])
+							? 5
+							: 4.5
+						: 3.5
+					: words.every((w) => named.includes(w))
+						? words.every((w) => wordBoundaryIndex(named, w) >= 0)
+							? 2.5
+							: 2
+						: words.every((w) => said.includes(w))
+							? 1
+							: words.length === 1 && q.length >= 3 && tightFuzzy(q, e.title) > 0
+								? 0.5
+								: 0;
 		if (score) scored.push({ e, score });
 	}
 	// Stable: within a score, the order of the pages.

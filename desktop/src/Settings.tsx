@@ -1,14 +1,14 @@
 // Settings: everything about pine that is otherwise a command in a shell or a sentence to the
 // main agent. Each page asks the daemon what there is and tells it what to change; the daemon
 // checks every change as it checks the main agent's, and nothing here writes a file itself.
-import { AudioLinesIcon, BlocksIcon, DownloadIcon, EllipsisIcon, EyeOffIcon, BookIcon, BotIcon, Link2Icon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FileArchiveIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UploadIcon, UsersIcon, Volume2Icon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
+import { AudioLinesIcon, BlocksIcon, DownloadIcon, EllipsisIcon, EyeOffIcon, BookIcon, BotIcon, Link2Icon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FileArchiveIcon, FolderIcon, GitBranchIcon, GitMergeIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UploadIcon, UsersIcon, Volume2Icon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSeparator, FieldSet, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -17,6 +17,7 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Sidebar as SidebarRoot, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider } from "@/components/ui/sidebar";
 import { Pulse } from "@/components/pulse";
+import { ModelIcon } from "@/components/model-icon";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
@@ -25,7 +26,7 @@ import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "cn";
 import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, type AgentExportInventory, type AgentExportOptions, type AgentImportAutomations, type AgentImportResult, api, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
+import { type AcpAvailable, type AcpProgram, type AgentDetail, type AgentExportInventory, type AgentExportOptions, api, type BundleProvenance, type CatalogSyncStatus, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type P2PCatalogEntry, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
 import { bridge, type PushStatus, type VoiceModelInfo, type VoiceModelsState, type WakeWordPhrase, type WakeWordState, type WindowMaterial } from "./bridge.ts";
 import { MAX_OPACITY, materialsFor, MIN_OPACITY } from "../electron/window-appearance.ts";
 import { useInterval } from "usehooks-ts";
@@ -40,6 +41,7 @@ import { AcpPrograms, limitText, progressText, progressValue } from "./acp-progr
 /** What a part follows while what it follows is not there yet. */
 const IDLE = new Model();
 import { ago, commaList, errText, MODES, newApp, plural, REASONING, sameList, SCROLLS, short, SUBAGENT_WAITS, tilde } from "./text.ts";
+import { matchesAllWords } from "./search.ts";
 import type { DialogRootActions } from "@base-ui/react/dialog";
 import { Dialog, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockTitle } from "@/components/ui/code-block";
@@ -70,7 +72,7 @@ import { providerAbout, providerName, providerWords, SUBSCRIPTIONS } from "./pro
 import { CLEANUP_FIELDS, type CleanupKey, foldersChange, foldersText, numberChange, protectChange, sizeText, TIDY, tidySummary } from "./cleanup-fields.ts";
 import { TrashSection } from "./TrashSection.tsx";
 import { NearbyComputers, PairLinkField } from "./Pairing.tsx";
-import { CatalogsTab, countCatalogEntries } from "./CatalogsTab.tsx";
+import { ImportBrowseAgentsContent, ImportBrowseAgentsPage, P2PClonePage, P2PInvokePage, SharedAgentsSection } from "./CatalogsTab.tsx";
 export { CatalogsTab } from "./CatalogsTab.tsx";
 
 const SECTION_ICONS: Record<string, LucideIcon> = {
@@ -255,7 +257,7 @@ const FORM_GRID = "grid grid-cols-1 @lg/settings:grid-cols-2";
  * list opens below it. Either way the list is as wide as its longest option, and one that does not fit wraps.
  * With a `placeholder`, an empty value is nothing chosen yet.
  */
-function Choose<T extends string>({ id, label, items, value, onChange, row, placeholder, disabled, required }: { id: string; label?: string; items: Array<{ value: T; label: string }>; value: T | ""; onChange: (value: T) => void; row?: boolean; placeholder?: string; disabled?: boolean; required?: boolean }) {
+function Choose<T extends string>({ id, label, items, value, onChange, row, placeholder, disabled, required }: { id: string; label?: string; items: Array<{ value: T; label: string; icon?: ReactNode }>; value: T | ""; onChange: (value: T) => void; row?: boolean; placeholder?: string; disabled?: boolean; required?: boolean }) {
 	// Only what the list offers is handed on: the select itself may say "nothing".
 	const pick = (v: string | null) => {
 		const next = (v ?? "") as T;
@@ -265,13 +267,22 @@ function Choose<T extends string>({ id, label, items, value, onChange, row, plac
 		<Select items={items as Array<{ value: string; label: string }>} value={(placeholder !== undefined && !value ? null : value) as string | null} onValueChange={pick}>
 			<SelectTrigger id={id} aria-label={label} size={row ? "sm" : "default"} className={row ? PICKER : "w-full"} disabled={disabled} aria-required={required || undefined}>
 				<SelectValue className="min-w-0" placeholder={placeholder}>
-					{(v) => <span className="truncate">{items.find((o) => o.value === v)?.label ?? placeholder}</span>}
+					{(v) => {
+						const hit = items.find((o) => o.value === v);
+						return (
+							<span className="inline-flex min-w-0 items-center gap-1.5">
+								{hit?.icon}
+								<span className="truncate">{hit?.label ?? placeholder}</span>
+							</span>
+						);
+					}}
 				</SelectValue>
 			</SelectTrigger>
 			<SelectContent className={LIST} {...(row ? { alignItemWithTrigger: false, align: "end" as const } : {})}>
 				<SelectGroup>
 					{items.map((o) => (
 						<SelectItem key={o.value} value={o.value} data-value={o.value}>
+							{o.icon ? <span className="mt-[3px] inline-flex shrink-0 self-start">{o.icon}</span> : null}
 							<Wrapped>{o.label}</Wrapped>
 						</SelectItem>
 					))}
@@ -283,9 +294,9 @@ function Choose<T extends string>({ id, label, items, value, onChange, row, plac
 
 /** The models a form offers: the default first (named where it is known), then each; one the thing is set to that is no longer offered stays in the list. */
 const modelChoices = (models: string[] | undefined, fallback?: string, current?: string) => [
-	{ value: "", label: fallback ? `The default (${fallback})` : "The default model" },
-	...(current && !(models ?? []).includes(current) ? [{ value: current, label: `${current} (unavailable)` }] : []),
-	...(models ?? []).map((m) => ({ value: m, label: m })),
+	{ value: "", label: fallback ? `The default (${fallback})` : "The default model", icon: fallback ? <ModelIcon model={fallback} className="size-3.5" /> : undefined },
+	...(current && !(models ?? []).includes(current) ? [{ value: current, label: `${current} (unavailable)`, icon: <ModelIcon model={current} className="size-3.5 opacity-60" /> }] : []),
+	...(models ?? []).map((m) => ({ value: m, label: m, icon: <ModelIcon model={m} className="size-3.5" /> })),
 ];
 
 // ---- general ----------------------------------------------------------------------------------------
@@ -402,8 +413,8 @@ function SettingRow({ s, models, reload, hint }: { s: Setting; models?: string[]
 			k === "model"
 				? [
 						{ value: "", label: unset ? s.now.replace(/^not set \((.+)\)$/, "$1") : "pine's default" },
-						...(!unset && !models!.includes(s.now) ? [{ value: s.now, label: `${s.now} (unavailable)` }] : []),
-						...models!.map((m) => ({ value: m, label: m })),
+						...(!unset && !models!.includes(s.now) ? [{ value: s.now, label: `${s.now} (unavailable)`, icon: <ModelIcon model={s.now} className="size-3.5 opacity-60" /> }] : []),
+						...models!.map((m) => ({ value: m, label: m, icon: <ModelIcon model={m} className="size-3.5" /> })),
 					]
 				: [...(k.one.includes(s.now) ? [] : [{ value: "", label: s.now }]), ...k.one.map((v) => ({ value: v, label: s.labels?.[v] ?? (s.key === "ui.toolCalls" ? v.charAt(0).toUpperCase() + v.slice(1) : v) }))];
 		const value = k === "model" ? (unset ? "" : s.now) : k.one.includes(s.now) ? s.now : "";
@@ -528,6 +539,31 @@ function General() {
 					{toolCalls ? <SettingRow s={toolCalls} reload={settings.reload} /> : null}
 					{replySuggestions ? <SettingRow s={replySuggestions} reload={settings.reload} hint="Press Tab to accept a suggestion." /> : null}
 					{chatTitles ? <SettingRow s={chatTitles} reload={settings.reload} /> : null}
+					<Field orientation="responsive" data-find="open-links">
+						<FieldContent className="min-w-0 flex-row items-center gap-1.5">
+							<FieldLabel htmlFor={`${field}-open-links`}>Open links in</FieldLabel>
+							<AboutPopover
+								label="Open links in"
+								text={
+									s.platform === "android" || s.platform === "ios"
+										? "Where tapped web links in conversations open by default. Local addresses still open in your browser unless you pick Pine's browser from the link menu."
+										: `Where clicked web links in conversations open by default. Hold ${s.platform === "darwin" ? "⌘ or ⌥" : "Ctrl or Alt"} while clicking to use the other browser. Local addresses still open in your browser unless you pick Pine's browser from the link menu.`
+								}
+							/>
+						</FieldContent>
+						<Control>
+							<Choose
+								id={`${field}-open-links`}
+								row
+								value={s.openLinks}
+								items={[
+									{ value: "pine", label: "Pine's browser" },
+									{ value: "browser", label: "Your browser" },
+								]}
+								onChange={(openLinks) => void setPref({ openLinks })}
+							/>
+						</Control>
+					</Field>
 					{supportsSpeech(s.platform) ? (
 						<Field orientation="responsive" data-find="voice-language">
 							<FieldContent>
@@ -980,7 +1016,6 @@ const AGENT_TABS = [
 	{ id: "permissions", label: "Permissions" },
 	{ id: "capabilities", label: "Capabilities" },
 	{ id: "cleanup", label: "Cleanup" },
-	{ id: "export", label: "Export" },
 ];
 
 const agentLead = (a: Pick<AgentDetail, "main" | "description" | "workspace">) =>
@@ -1019,6 +1054,108 @@ function CleanupInput({ id, error, ...props }: ComponentProps<typeof Input> & { 
 	);
 }
 
+const displayOriginSource = (source: string): string => {
+	const trimmed = source.trim();
+	if (trimmed.startsWith("https://github.com/")) return trimmed.slice("https://github.com/".length).replace(/\.git$/, "");
+	return tilde(trimmed);
+};
+
+const shortCommit = (commit?: string): string | undefined => (commit ? commit.slice(0, 7) : undefined);
+
+/** Discreet provenance & chat-sync row shown only for agents installed from a catalog (`origin.json`). */
+function AgentOriginRow({ id, origin }: { id: string; origin: BundleProvenance }) {
+	const statusLoad = useLoad(() => api.agentCatalogStatus(id), [id]);
+	const [override, setOverride] = useState<CatalogSyncStatus>();
+	const [checking, setChecking] = useState(false);
+	useEffect(() => {
+		setOverride(undefined);
+	}, [id]);
+	const status = override ?? statusLoad.data;
+	const checkUpdates = async () => {
+		setChecking(true);
+		try {
+			const fresh = await store.attempt(() => api.agentCatalogStatus(id, { refresh: true }));
+			if (fresh) setOverride(fresh);
+		} finally {
+			setChecking(false);
+		}
+	};
+	const launchSync = (mode: "pull" | "push") => {
+		void store.openDraft({ agent: id, folder: "", draft: `/skill:catalog-sync ${mode}` });
+	};
+	const baseRev = shortCommit(origin.commit);
+	const upRev = shortCommit(status?.upstreamCommit);
+	const rev = baseRev && upRev && baseRev !== upRev ? `${baseRev} → ${upRev}` : baseRev;
+	const version =
+		origin.version && status?.upstreamVersion && status.upstreamVersion !== origin.version
+			? `v${origin.version} → v${status.upstreamVersion}`
+			: origin.version
+				? `v${origin.version}`
+				: undefined;
+	const summary = [
+		displayOriginSource(origin.source),
+		origin.plugin !== id ? origin.plugin : undefined,
+		version,
+		rev,
+		status?.hasUpstreamChanges && status.hasLocalChanges ? "local changes" : undefined,
+	]
+		.filter(Boolean)
+		.join(" · ");
+	const error = status?.upstreamError ?? statusLoad.error;
+	const badge = checking ? (
+		<Badge variant="secondary">Checking…</Badge>
+	) : statusLoad.loading && !status ? (
+		<Skeleton className="h-5 w-16 rounded-full" />
+	) : error ? (
+		<Badge variant="outline">Check failed</Badge>
+	) : status?.hasUpstreamChanges ? (
+		<Badge variant="default">Update available</Badge>
+	) : status?.hasLocalChanges ? (
+		<Badge variant="outline">Local changes</Badge>
+	) : status?.upToDate ? (
+		<Badge variant="secondary">Up to date</Badge>
+	) : null;
+	return (
+		<Field orientation="responsive" data-find="agent-origin">
+			<FieldContent className="min-w-0">
+				<FieldTitle className="flex-wrap">
+					Source
+					{badge}
+				</FieldTitle>
+				<FieldDescription className="wrap-anywhere">
+					<span className="font-mono">{summary}</span>
+				</FieldDescription>
+				{error ? <FieldDescription className="wrap-anywhere">{error}</FieldDescription> : null}
+			</FieldContent>
+			<Control>
+				<DropdownMenu>
+					<DropdownMenuTrigger render={<Button variant="outline" data-action="catalog-sync" disabled={checking} />}>
+						<GitMergeIcon data-icon="inline-start" />
+						Sync
+						<ChevronDownIcon data-icon="inline-end" />
+					</DropdownMenuTrigger>
+					<DropdownMenuContent align="end">
+						<DropdownMenuGroup>
+							<DropdownMenuItem data-action="catalog-sync-pull" onClick={() => launchSync("pull")}>
+								Pull updates in chat
+							</DropdownMenuItem>
+							<DropdownMenuItem data-action="catalog-sync-push" onClick={() => launchSync("push")}>
+								Contribute upstream in chat
+							</DropdownMenuItem>
+						</DropdownMenuGroup>
+						<DropdownMenuSeparator />
+						<DropdownMenuGroup>
+							<DropdownMenuItem data-action="catalog-sync-check" disabled={checking} onClick={() => void checkUpdates()}>
+								Check for updates
+							</DropdownMenuItem>
+						</DropdownMenuGroup>
+					</DropdownMenuContent>
+				</DropdownMenu>
+			</Control>
+		</Field>
+	);
+}
+
 function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const s = useModel(store);
 	useModel(DISK);
@@ -1042,6 +1179,10 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const [clearingDesigns, setClearingDesigns] = useState(false);
 	const field = useId();
 	const [tab, setTab] = useSettingsTab(`agent:${id}`, "overview", AGENT_TABS.map((t) => t.id), s.settingsFind?.tab);
+	const [exporting, setExporting] = useState(s.settingsFind?.tab === "export");
+	useEffect(() => {
+		if (s.settingsFind?.tab === "export") setExporting(true);
+	}, [s.settingsFind]);
 	if (!d) {
 		const agent = s.agent(id);
 		return (
@@ -1192,12 +1333,34 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const instructionsDirty = dirtyFiles.length > 0;
 	const permissionsDirty = "network" in change || "tools" in change || "delegates" in change || "listen" in change || "allowWhenTainted" in change || "unattendedApproval" in change || "read" in change || "write" in change || "forget" in change;
 	const dirtyTabs: Record<string, boolean> = { overview: overviewDirty, instructions: instructionsDirty, permissions: permissionsDirty, cleanup: "cleanup" in change || anyCleanBad };
+	if (exporting) {
+		return (
+			<Page
+				back={{ label: d.id, onClick: () => setExporting(false) }}
+				title={`Export ${d.id}`}
+				lead="Share this agent as a portable archive or folder. Private keys, memory, and conversations are excluded by default."
+			>
+				<AgentExportTab agent={d} />
+			</Page>
+		);
+	}
 	return (
 		<Page
 			back={{ label: "Agents", onClick: back }}
 			title={<AgentHeading id={d.id} color={(store.agent(d.id) ?? d).color} initials={(store.agent(d.id) ?? d).initials} />}
 			lead={agentLead(d)}
-			actions={<Button variant="outline" data-action="open-conversation" onClick={() => void store.openTab(id, "main")}><MessageSquareIcon data-icon="inline-start" />Open conversation</Button>}
+			actions={
+				<div className="flex flex-wrap items-center gap-2">
+					<Button variant="outline" data-action="open-export" onClick={() => setExporting(true)}>
+						<UploadIcon data-icon="inline-start" />
+						Export
+					</Button>
+					<Button variant="outline" data-action="open-conversation" onClick={() => void store.openTab(id, "main")}>
+						<MessageSquareIcon data-icon="inline-start" />
+						Open conversation
+					</Button>
+				</div>
+			}
 		>
 			<PageTabs
 				value={tab}
@@ -1290,6 +1453,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 									</Control>
 								)}
 							</Field>
+							{d.origin ? <AgentOriginRow id={d.id} origin={d.origin} /> : null}
 							{d.designsDir ? (
 								<Field orientation="responsive" data-find="agent-designs">
 									<FieldContent className="min-w-0">
@@ -1520,10 +1684,6 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 						</div>
 					</Section>
 				</PageTabPanel>
-
-				<PageTabPanel value="export">
-					<AgentExportTab agent={d} />
-				</PageTabPanel>
 			</PageTabs>
 
 			{/* While something is changed, the way to keep it stays in sight at the foot of the page, wherever the change was made. */}
@@ -1590,15 +1750,6 @@ export function NewAgent({ close, made }: { close: () => void; made: (id: string
 	);
 }
 
-function formatAutomationsSummary(a: AgentImportAutomations) {
-	const parts = [
-		a.sources.length ? `sources: ${a.sources.join(", ")}` : "",
-		a.routes.length ? `routes: ${a.routes.join(", ")}` : "",
-		a.schedules.length ? `schedules: ${a.schedules.join(", ")}` : "",
-	].filter(Boolean);
-	return parts.length ? parts.join(" · ") : "None";
-}
-
 const BUNDLE_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 const EXPORT_FILE_ABOUT: Record<"AGENTS.md" | "SOUL.md" | "TOOLS.md" | "MEMORY.md", string> = {
@@ -1655,6 +1806,7 @@ export function AgentExportTab({ agent }: { agent: { id: string } }) {
 	const [includeDefaults, setIncludeDefaults] = useState(true);
 	const [extraFiles, setExtraFiles] = useState<string[]>([]);
 	const [extraDraft, setExtraDraft] = useState("");
+	const [customizeOpen, setCustomizeOpen] = useState(false);
 	const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
 	const [selectedMcp, setSelectedMcp] = useState<string[]>([]);
 	const [selectedAutomations, setSelectedAutomations] = useState<string[]>([]);
@@ -1776,9 +1928,28 @@ export function AgentExportTab({ agent }: { agent: { id: string } }) {
 		.filter(Boolean)
 		.join(" · ");
 
+	const includedFileCount =
+		data.workspaceFiles.filter((file) => {
+			if (!file.exists) return false;
+			if (file.name === "AGENTS.md") return true;
+			if (file.name === "SOUL.md") return includeSoul;
+			if (file.name === "TOOLS.md") return includeTools;
+			return includeMemory;
+		}).length + extraFiles.length;
+	const customizeSummary = [
+		`v${versionTrimmed || "1.0.0"}`,
+		plural(includedFileCount, "file"),
+		selectedSkills.length ? plural(selectedSkills.length, "skill") : "",
+		selectedMcp.length ? plural(selectedMcp.length, "MCP server") : "",
+		selectedAutomations.length ? plural(selectedAutomations.length, "automation") : "",
+		requiredEnv.length ? plural(requiredEnv.length, "env var") : "",
+	]
+		.filter(Boolean)
+		.join(" · ");
+
 	return (
 		<>
-			<Section title="Destination" about="Package this agent as a portable, secret-free Agent Plugins 1.1.0 bundle." data-find="agent-export">
+			<Section title="Destination" about="Package this agent as a portable, secret-free bundle ready to share or commit." data-find="agent-export">
 				<SettingsRows>
 					<Field orientation="responsive" data-disabled={busy || undefined}>
 						<FieldContent className="min-w-0">
@@ -1810,7 +1981,7 @@ export function AgentExportTab({ agent }: { agent: { id: string } }) {
 							<FieldContent className="min-w-0">
 								<FieldLabel htmlFor={`${field}-outdir`}>Destination folder</FieldLabel>
 								<FieldDescription>
-									Must be outside <span className="font-mono">~/.pine</span>. Existing plugin files are replaced cleanly.
+									Must be outside <span className="font-mono">~/.pine</span>. Existing bundle files are replaced cleanly.
 								</FieldDescription>
 							</FieldContent>
 							<div className="w-full shrink-0 @md/field-group:w-72">
@@ -1844,26 +2015,6 @@ export function AgentExportTab({ agent }: { agent: { id: string } }) {
 							</div>
 						</Field>
 					) : null}
-					<Field orientation="responsive" data-invalid={versionBad || undefined} data-disabled={busy || undefined}>
-						<FieldContent className="min-w-0">
-							<FieldLabel htmlFor={`${field}-version`}>Version</FieldLabel>
-							<FieldDescription>
-								Semver written to <span className="font-mono">plugin.json</span>.
-							</FieldDescription>
-						</FieldContent>
-						<div className="flex w-full shrink-0 flex-col gap-1 @md/field-group:w-40">
-							<Input
-								id={`${field}-version`}
-								className="font-mono"
-								disabled={busy}
-								value={version}
-								placeholder="1.0.0"
-								aria-invalid={versionBad || undefined}
-								onChange={(e) => setVersion(e.target.value)}
-							/>
-							{versionBad ? <FieldError>Use semver, e.g. 1.0.0</FieldError> : null}
-						</div>
-					</Field>
 					<div className="flex flex-wrap items-center justify-between gap-2">
 						<span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
 							{format === "zip" ? data.filename : outDir.trim() || `~/exports/${slug}-plugin`}
@@ -1880,230 +2031,278 @@ export function AgentExportTab({ agent }: { agent: { id: string } }) {
 				</SettingsRows>
 			</Section>
 
-			<Section
-				title="Workspace files"
-				about={
-					<>
-						Copied under <span className="font-mono">dev.pmndre.pine/</span> with local paths normalized to <span className="font-mono">{"${PINE_WORKSPACE}"}</span>.
-					</>
-				}
+			<Collapsible
+				open={customizeOpen || versionBad}
+				onOpenChange={setCustomizeOpen}
+				className="flex flex-col gap-4.5"
+				data-find="agent-export-customize"
 			>
-				<SettingsRows>
-					{data.workspaceFiles.map((file) => {
-						const checked =
-							file.name === "AGENTS.md"
-								? true
-								: file.name === "SOUL.md"
-									? includeSoul
-									: file.name === "TOOLS.md"
-										? includeTools
-										: includeMemory;
-						const setChecked = (on: boolean) => {
-							if (file.name === "SOUL.md") setIncludeSoul(on);
-							else if (file.name === "TOOLS.md") setIncludeTools(on);
-							else if (file.name === "MEMORY.md") setIncludeMemory(on);
-						};
-						const disabled = busy || file.required || !file.exists;
-						const inputId = `${field}-file-${file.name}`;
-						return (
-							<Field key={file.name} orientation="horizontal" data-disabled={disabled || undefined}>
-								<Checkbox id={inputId} checked={checked && file.exists} disabled={disabled} onCheckedChange={(on) => setChecked(on === true)} />
+				<CollapsibleTrigger
+					render={
+						<Button
+							variant="ghost"
+							className="-mx-2 h-auto justify-between gap-3 px-2 py-1.5 text-left whitespace-normal"
+						/>
+					}
+				>
+					<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+						<span className="text-sm font-medium">Customize contents</span>
+						<span className="text-xs font-normal text-muted-foreground">{customizeSummary}</span>
+					</span>
+					<ChevronDownIcon className={cn("size-4 shrink-0 text-muted-foreground transition-transform duration-150", (customizeOpen || versionBad) && "rotate-180")} />
+				</CollapsibleTrigger>
+				<CollapsibleContent className="flex flex-col gap-4.5">
+					<Section title="Version">
+						<SettingsRows>
+							<Field orientation="responsive" data-invalid={versionBad || undefined} data-disabled={busy || undefined}>
 								<FieldContent className="min-w-0">
-									<div className="flex flex-wrap items-center gap-1.5">
-										<FieldLabel htmlFor={inputId} className="font-mono font-medium">
-											{file.name}
-										</FieldLabel>
-										{file.required ? <Badge variant="secondary">Required</Badge> : null}
-										{file.name === "MEMORY.md" && file.exists ? (
-											<Badge variant={includeMemory ? "destructive" : "outline"}>
-												{includeMemory ? "Included" : "Excluded by default"}
-											</Badge>
-										) : null}
-										{!file.exists ? <Badge variant="outline">Not present</Badge> : null}
-									</div>
-									<FieldDescription>{EXPORT_FILE_ABOUT[file.name]}</FieldDescription>
+									<FieldLabel htmlFor={`${field}-version`}>Version</FieldLabel>
+									<FieldDescription>
+										Semver written to <span className="font-mono">plugin.json</span>.
+									</FieldDescription>
 								</FieldContent>
-								{file.exists ? <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{sizeText(file.bytes)}</span> : null}
+								<div className="flex w-full shrink-0 flex-col gap-1 @md/field-group:w-40">
+									<Input
+										id={`${field}-version`}
+										className="font-mono"
+										disabled={busy}
+										value={version}
+										placeholder="1.0.0"
+										aria-invalid={versionBad || undefined}
+										onChange={(e) => setVersion(e.target.value)}
+									/>
+									{versionBad ? <FieldError>Use semver, e.g. 1.0.0</FieldError> : null}
+								</div>
 							</Field>
-						);
-					})}
-					<Field data-disabled={busy || undefined}>
-						<div className="flex flex-wrap items-center gap-1.5">
-							<FieldLabel htmlFor={`${field}-extra`}>Extra workspace files</FieldLabel>
-							<Badge variant="outline" className="font-mono">
-								--include
-							</Badge>
-						</div>
-						{extraFiles.length > 0 ? (
+						</SettingsRows>
+					</Section>
+
+					<Section
+						title="Workspace files"
+						about={
+							<>
+								Copied under <span className="font-mono">dev.pmndre.pine/</span> with local paths normalized to <span className="font-mono">{"${PINE_WORKSPACE}"}</span>.
+							</>
+						}
+					>
+						<SettingsRows>
+							{data.workspaceFiles.map((file) => {
+								const checked =
+									file.name === "AGENTS.md"
+										? true
+										: file.name === "SOUL.md"
+											? includeSoul
+											: file.name === "TOOLS.md"
+												? includeTools
+												: includeMemory;
+								const setChecked = (on: boolean) => {
+									if (file.name === "SOUL.md") setIncludeSoul(on);
+									else if (file.name === "TOOLS.md") setIncludeTools(on);
+									else if (file.name === "MEMORY.md") setIncludeMemory(on);
+								};
+								const disabled = busy || file.required || !file.exists;
+								const inputId = `${field}-file-${file.name}`;
+								return (
+									<Field key={file.name} orientation="horizontal" data-disabled={disabled || undefined}>
+										<Checkbox id={inputId} checked={checked && file.exists} disabled={disabled} onCheckedChange={(on) => setChecked(on === true)} />
+										<FieldContent className="min-w-0">
+											<div className="flex flex-wrap items-center gap-1.5">
+												<FieldLabel htmlFor={inputId} className="font-mono font-medium">
+													{file.name}
+												</FieldLabel>
+												{file.required ? <Badge variant="secondary">Required</Badge> : null}
+												{file.name === "MEMORY.md" && file.exists ? (
+													<Badge variant={includeMemory ? "destructive" : "outline"}>
+														{includeMemory ? "Included" : "Excluded by default"}
+													</Badge>
+												) : null}
+												{!file.exists ? <Badge variant="outline">Not present</Badge> : null}
+											</div>
+											<FieldDescription>{EXPORT_FILE_ABOUT[file.name]}</FieldDescription>
+										</FieldContent>
+										{file.exists ? <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{sizeText(file.bytes)}</span> : null}
+									</Field>
+								);
+							})}
+							<Field data-disabled={busy || undefined}>
+								<div className="flex flex-wrap items-center gap-1.5">
+									<FieldLabel htmlFor={`${field}-extra`}>Extra workspace files</FieldLabel>
+									<Badge variant="outline" className="font-mono">
+										--include
+									</Badge>
+								</div>
+								{extraFiles.length > 0 ? (
+									<div className="flex flex-wrap gap-1.5">
+										{extraFiles.map((p) => (
+											<Badge key={p} variant="secondary" className="gap-1 pr-1 font-mono">
+												<span>{p}</span>
+												<button
+													type="button"
+													disabled={busy}
+													aria-label={`Remove ${p}`}
+													className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+													onClick={() => setExtraFiles((prev) => prev.filter((x) => x !== p))}
+												>
+													<XIcon className="size-3" />
+												</button>
+											</Badge>
+										))}
+									</div>
+								) : null}
+								<div className="flex gap-2">
+									<Input
+										id={`${field}-extra`}
+										className="font-mono"
+										disabled={busy}
+										value={extraDraft}
+										placeholder="Add relative path, e.g. scripts/ or guides/style.md"
+										onChange={(e) => setExtraDraft(e.target.value)}
+										onKeyDown={(e) => {
+											if (e.key === "Enter") {
+												e.preventDefault();
+												addExtra();
+											}
+										}}
+									/>
+									<Button variant="outline" disabled={busy || !extraDraft.trim()} onClick={addExtra}>
+										<PlusIcon data-icon="inline-start" />
+										Add
+									</Button>
+								</div>
+							</Field>
+						</SettingsRows>
+					</Section>
+
+					{includeMemory ? (
+						<Alert data-find="agent-export-memory-warning">
+							<TriangleAlertIcon />
+							<AlertDescription>
+								<span className="font-mono">MEMORY.md</span> may contain personal context or machine-specific notes. Review it before sharing publicly — <span className="font-mono">.env</span> values and token patterns are still blocked automatically.
+							</AlertDescription>
+						</Alert>
+					) : null}
+
+					<Section title="Capabilities & configuration" flush>
+						<ItemGroup className={FLUSH_LIST}>
+							<Item size="sm" className="flex-col items-stretch gap-2 rounded-none border-0 px-3.5 py-2.5">
+								<div className="flex items-center justify-between gap-2">
+									<span className="text-xs font-medium">Skills</span>
+									<Badge variant="secondary" className="tabular-nums">
+										{`${selectedSkills.length}/${data.skills.length}`}
+									</Badge>
+								</div>
+								{data.skills.length > 0 ? (
+									<div className="flex flex-wrap gap-1.5">
+										{data.skills.map((skill) => (
+											<ExportChip
+												key={skill}
+												id={`${field}-skill-${skill}`}
+												checked={selectedSkillSet.has(skill)}
+												disabled={busy}
+												onToggle={(on) => setSelectedSkills((prev) => toggleIn(prev, skill, on))}
+											>
+												<span className="font-mono">{skill}</span>
+											</ExportChip>
+										))}
+									</div>
+								) : (
+									<p className="text-xs text-muted-foreground">No agent-scoped skills.</p>
+								)}
+							</Item>
+							<ItemSeparator className="my-0" />
+							<Item size="sm" className="flex-col items-stretch gap-2 rounded-none border-0 px-3.5 py-2.5">
+								<div className="flex items-center justify-between gap-2">
+									<div className="flex items-center gap-1.5">
+										<span className="text-xs font-medium">MCP servers</span>
+										<Badge variant="outline">env refs only</Badge>
+									</div>
+									<Badge variant="secondary" className="tabular-nums">
+										{`${selectedMcp.length}/${data.mcpServers.length}`}
+									</Badge>
+								</div>
+								{data.mcpServers.length > 0 ? (
+									<div className="flex flex-wrap gap-1.5">
+										{data.mcpServers.map((mcp) => (
+											<ExportChip
+												key={mcp.name}
+												id={`${field}-mcp-${mcp.name}`}
+												checked={selectedMcpSet.has(mcp.name)}
+												disabled={busy}
+												onToggle={(on) => setSelectedMcp((prev) => toggleIn(prev, mcp.name, on))}
+											>
+												<span className="font-mono">{mcp.name}</span>
+											</ExportChip>
+										))}
+									</div>
+								) : (
+									<p className="text-xs text-muted-foreground">No agent-scoped MCP servers.</p>
+								)}
+							</Item>
+							<ItemSeparator className="my-0" />
+							<Item size="sm" className="flex-col items-stretch gap-2 rounded-none border-0 px-3.5 py-2.5">
+								<div className="flex items-center justify-between gap-2">
+									<div className="flex items-center gap-1.5">
+										<span className="text-xs font-medium">Automations</span>
+										<Badge variant="outline">Imported disabled</Badge>
+									</div>
+									<Badge variant="secondary" className="tabular-nums">
+										{`${selectedAutomations.length}/${data.automations.length}`}
+									</Badge>
+								</div>
+								{data.automations.length > 0 ? (
+									<div className="flex flex-wrap gap-1.5">
+										{data.automations.map((auto) => {
+											const key = automationKey(auto.kind, auto.name);
+											return (
+												<ExportChip
+													key={key}
+													id={`${field}-auto-${key}`}
+													checked={selectedAutoSet.has(key)}
+													disabled={busy}
+													onToggle={(on) => setSelectedAutomations((prev) => toggleIn(prev, key, on))}
+												>
+													<span className="font-mono">{auto.name}</span>
+													<span className="text-[11px] text-muted-foreground">{auto.kind}</span>
+												</ExportChip>
+											);
+										})}
+									</div>
+								) : (
+									<p className="text-xs text-muted-foreground">No sources, routes, or schedules.</p>
+								)}
+							</Item>
+							<ItemSeparator className="my-0" />
+							<Item size="sm" className="rounded-none border-0 px-3.5 py-2.5">
+								<Field orientation="horizontal" data-disabled={busy || undefined}>
+									<Checkbox id={`${field}-defaults`} checked={includeDefaults} disabled={busy} onCheckedChange={(on) => setIncludeDefaults(on === true)} />
+									<FieldContent className="min-w-0">
+										<FieldLabel htmlFor={`${field}-defaults`}>Model & runtime defaults</FieldLabel>
+										<FieldDescription className="font-mono text-xs">{defaultsSummary}</FieldDescription>
+									</FieldContent>
+								</Field>
+							</Item>
+						</ItemGroup>
+					</Section>
+
+					<Section
+						title="Required environment variables"
+						about="Detected from selected MCP servers and automations — names only, importers provide their own values."
+						data-find="agent-export-env"
+					>
+						{requiredEnv.length > 0 ? (
 							<div className="flex flex-wrap gap-1.5">
-								{extraFiles.map((p) => (
-									<Badge key={p} variant="secondary" className="gap-1 pr-1 font-mono">
-										<span>{p}</span>
-										<button
-											type="button"
-											disabled={busy}
-											aria-label={`Remove ${p}`}
-											className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
-											onClick={() => setExtraFiles((prev) => prev.filter((x) => x !== p))}
-										>
-											<XIcon className="size-3" />
-										</button>
+								{requiredEnv.map((envName) => (
+									<Badge key={envName} variant="secondary" className="font-mono">
+										{envName}
 									</Badge>
 								))}
 							</div>
-						) : null}
-						<div className="flex gap-2">
-							<Input
-								id={`${field}-extra`}
-								className="font-mono"
-								disabled={busy}
-								value={extraDraft}
-								placeholder="Add relative path, e.g. scripts/ or guides/style.md"
-								onChange={(e) => setExtraDraft(e.target.value)}
-								onKeyDown={(e) => {
-									if (e.key === "Enter") {
-										e.preventDefault();
-										addExtra();
-									}
-								}}
-							/>
-							<Button variant="outline" disabled={busy || !extraDraft.trim()} onClick={addExtra}>
-								<PlusIcon data-icon="inline-start" />
-								Add
-							</Button>
-						</div>
-					</Field>
-				</SettingsRows>
-			</Section>
-
-			{includeMemory ? (
-				<Alert data-find="agent-export-memory-warning">
-					<TriangleAlertIcon />
-					<AlertDescription>
-						<span className="font-mono">MEMORY.md</span> may contain personal context or machine-specific notes. Review it before sharing publicly — <span className="font-mono">.env</span> values and token patterns are still blocked automatically.
-					</AlertDescription>
-				</Alert>
-			) : null}
-
-			<Section title="Capabilities & configuration" flush>
-				<ItemGroup className={FLUSH_LIST}>
-					<Item size="sm" className="flex-col items-stretch gap-2 rounded-none border-0 px-3.5 py-2.5">
-						<div className="flex items-center justify-between gap-2">
-							<span className="text-xs font-medium">Skills</span>
-							<Badge variant="secondary" className="tabular-nums">
-								{`${selectedSkills.length}/${data.skills.length}`}
-							</Badge>
-						</div>
-						{data.skills.length > 0 ? (
-							<div className="flex flex-wrap gap-1.5">
-								{data.skills.map((skill) => (
-									<ExportChip
-										key={skill}
-										id={`${field}-skill-${skill}`}
-										checked={selectedSkillSet.has(skill)}
-										disabled={busy}
-										onToggle={(on) => setSelectedSkills((prev) => toggleIn(prev, skill, on))}
-									>
-										<span className="font-mono">{skill}</span>
-									</ExportChip>
-								))}
-							</div>
 						) : (
-							<p className="text-xs text-muted-foreground">No agent-scoped skills.</p>
+							<p className="text-sm text-muted-foreground">None referenced by the current selection.</p>
 						)}
-					</Item>
-					<ItemSeparator className="my-0" />
-					<Item size="sm" className="flex-col items-stretch gap-2 rounded-none border-0 px-3.5 py-2.5">
-						<div className="flex items-center justify-between gap-2">
-							<div className="flex items-center gap-1.5">
-								<span className="text-xs font-medium">MCP servers</span>
-								<Badge variant="outline">env refs only</Badge>
-							</div>
-							<Badge variant="secondary" className="tabular-nums">
-								{`${selectedMcp.length}/${data.mcpServers.length}`}
-							</Badge>
-						</div>
-						{data.mcpServers.length > 0 ? (
-							<div className="flex flex-wrap gap-1.5">
-								{data.mcpServers.map((mcp) => (
-									<ExportChip
-										key={mcp.name}
-										id={`${field}-mcp-${mcp.name}`}
-										checked={selectedMcpSet.has(mcp.name)}
-										disabled={busy}
-										onToggle={(on) => setSelectedMcp((prev) => toggleIn(prev, mcp.name, on))}
-									>
-										<span className="font-mono">{mcp.name}</span>
-									</ExportChip>
-								))}
-							</div>
-						) : (
-							<p className="text-xs text-muted-foreground">No agent-scoped MCP servers.</p>
-						)}
-					</Item>
-					<ItemSeparator className="my-0" />
-					<Item size="sm" className="flex-col items-stretch gap-2 rounded-none border-0 px-3.5 py-2.5">
-						<div className="flex items-center justify-between gap-2">
-							<div className="flex items-center gap-1.5">
-								<span className="text-xs font-medium">Automations</span>
-								<Badge variant="outline">Imported disabled</Badge>
-							</div>
-							<Badge variant="secondary" className="tabular-nums">
-								{`${selectedAutomations.length}/${data.automations.length}`}
-							</Badge>
-						</div>
-						{data.automations.length > 0 ? (
-							<div className="flex flex-wrap gap-1.5">
-								{data.automations.map((auto) => {
-									const key = automationKey(auto.kind, auto.name);
-									return (
-										<ExportChip
-											key={key}
-											id={`${field}-auto-${key}`}
-											checked={selectedAutoSet.has(key)}
-											disabled={busy}
-											onToggle={(on) => setSelectedAutomations((prev) => toggleIn(prev, key, on))}
-										>
-											<span className="font-mono">{auto.name}</span>
-											<span className="text-[11px] text-muted-foreground">{auto.kind}</span>
-										</ExportChip>
-									);
-								})}
-							</div>
-						) : (
-							<p className="text-xs text-muted-foreground">No sources, routes, or schedules.</p>
-						)}
-					</Item>
-					<ItemSeparator className="my-0" />
-					<Item size="sm" className="rounded-none border-0 px-3.5 py-2.5">
-						<Field orientation="horizontal" data-disabled={busy || undefined}>
-							<Checkbox id={`${field}-defaults`} checked={includeDefaults} disabled={busy} onCheckedChange={(on) => setIncludeDefaults(on === true)} />
-							<FieldContent className="min-w-0">
-								<FieldLabel htmlFor={`${field}-defaults`}>Model & runtime defaults</FieldLabel>
-								<FieldDescription className="font-mono text-xs">{defaultsSummary}</FieldDescription>
-							</FieldContent>
-						</Field>
-					</Item>
-				</ItemGroup>
-			</Section>
-
-			<Section
-				title="Required environment variables"
-				about="Detected from selected MCP servers and automations — names only, importers provide their own values."
-				data-find="agent-export-env"
-			>
-				{requiredEnv.length > 0 ? (
-					<div className="flex flex-wrap gap-1.5">
-						{requiredEnv.map((envName) => (
-							<Badge key={envName} variant="secondary" className="font-mono">
-								{envName}
-							</Badge>
-						))}
-					</div>
-				) : (
-					<p className="text-sm text-muted-foreground">None referenced by the current selection.</p>
-				)}
-			</Section>
+					</Section>
+				</CollapsibleContent>
+			</Collapsible>
 
 			<Alert>
 				<ShieldIcon />
@@ -2115,234 +2314,20 @@ export function AgentExportTab({ agent }: { agent: { id: string } }) {
 	);
 }
 
-/** Import an Agent Plugins 1.0.0/1.1.0 bundle from a git URL or local folder inside Settings > Agents > Import. */
+/** Standalone wrapper kept for Storybook and direct mounts of the unified Import / Browse view. */
 export function ImportAgentTab({ imported }: { imported: (id: string) => void }) {
-	const [source, setSource] = useState("");
-	const [id, setId] = useState("");
-	const [preview, setPreview] = useState<AgentImportResult>();
-	const [envValues, setEnvValues] = useState<Record<string, string>>({});
-	const [busy, setBusy] = useState(false);
-	const field = useId();
-	const reset = () => {
-		setPreview(undefined);
-		setEnvValues({});
-	};
-	const work = async <T,>(what: () => Promise<T>) => {
-		setBusy(true);
-		try {
-			return await store.attempt(what);
-		} finally {
-			setBusy(false);
-		}
-	};
-	const pickFolder = async () => {
-		const dir = await store.chooseFolder("Choose an agent bundle folder");
-		if (dir) {
-			setSource(dir);
-			reset();
-		}
-	};
-	const look = async () => {
-		setEnvValues({});
-		const res = await work(() => api.importAgent({ source: source.trim(), ...(id.trim() ? { id: id.trim() } : {}), dryRun: true }));
-		setPreview(res || undefined);
-	};
-	const doImport = async () => {
-		if (!preview) return;
-		const env = Object.fromEntries(Object.entries(envValues).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
-		setEnvValues({});
-		const done = await work(() => api.importAgent({ source: source.trim(), ...(id.trim() ? { id: id.trim() } : {}), dryRun: false, ...(Object.keys(env).length ? { env } : {}) }));
-		if (!done) return;
-		store.agents = await store.askAgents().catch(() => store.agents);
-		void store.refreshConversations();
-		if (done.missingEnv.length > 0) {
-			store.flash(`Imported ${done.id}. Add missing .env variables: ${done.missingEnv.join(", ")}.`, "warn", 10000);
-		} else {
-			store.flash(`Imported agent ${done.id}.`, "good");
-		}
-		setSource("");
-		setId("");
-		setPreview(undefined);
-		imported(done.id);
-	};
-	const automationsSummary = (r: AgentImportResult) => formatAutomationsSummary(r.automations ?? r.disabledItems);
-	const missingSet = new Set(preview?.missingEnv ?? []);
-	return (
-		<>
-			<Section
-				title="Import agent bundle"
-				about="Import a portable Agent Plugins 1.1.0 bundle from a git URL or local folder. Preview its contents and required environment variables before installing."
-				data-find="agent-import"
-			>
-				<SettingsRows>
-					<Field orientation="responsive" data-disabled={busy || undefined}>
-						<FieldContent className="min-w-0">
-							<FieldLabel htmlFor={`${field}-source`}>Source</FieldLabel>
-							<FieldDescription>
-								Git URL (<span className="font-mono">https://…</span> or <span className="font-mono">git:…</span>) or local bundle folder.
-							</FieldDescription>
-						</FieldContent>
-						<div className="w-full shrink-0 @md/field-group:w-80">
-							{store.remote ? (
-								<Input
-									id={`${field}-source`}
-									className="font-mono"
-									disabled={busy}
-									value={source}
-									placeholder="https://github.com/owner/agent-bundle"
-									onChange={(e) => (setSource(e.target.value), reset())}
-									onKeyDown={(e) => e.key === "Enter" && source.trim() && !busy && void look()}
-								/>
-							) : (
-								<InputGroup>
-									<InputGroupInput
-										id={`${field}-source`}
-										className="font-mono"
-										disabled={busy}
-										value={source}
-										placeholder="https://github.com/owner/agent-bundle"
-										onChange={(e) => (setSource(e.target.value), reset())}
-										onKeyDown={(e) => e.key === "Enter" && source.trim() && !busy && void look()}
-									/>
-									<InputGroupAddon align="inline-end">
-										<InputGroupButton disabled={busy} onClick={() => void pickFolder()}>
-											<FolderIcon data-icon="inline-start" />
-											Browse
-										</InputGroupButton>
-									</InputGroupAddon>
-								</InputGroup>
-							)}
-						</div>
-					</Field>
-					<Field orientation="responsive" data-disabled={busy || undefined}>
-						<FieldContent className="min-w-0">
-							<FieldLabel htmlFor={`${field}-id`}>Agent ID</FieldLabel>
-							<FieldDescription>
-								Optional — defaults to the bundle's <span className="font-mono">plugin.json</span> name.
-							</FieldDescription>
-						</FieldContent>
-						<div className="w-full shrink-0 @md/field-group:w-56">
-							<Input
-								id={`${field}-id`}
-								className="font-mono"
-								disabled={busy}
-								value={id}
-								placeholder="pine-social"
-								onChange={(e) => (setId(e.target.value.toLowerCase()), reset())}
-								onKeyDown={(e) => e.key === "Enter" && source.trim() && !busy && void look()}
-							/>
-						</div>
-					</Field>
-					<div className="flex flex-wrap items-center justify-between gap-2">
-						<span className="text-xs text-muted-foreground">
-							{preview ? "Preview loaded — nothing has been written yet." : "Runs a dry-run check first; no files are changed."}
-						</span>
-						<Button variant={preview ? "outline" : "default"} data-action="import-preview" disabled={busy || !source.trim()} onClick={() => void look()}>
-							{busy && !preview ? <Spinner data-icon="inline-start" /> : null}
-							{busy && !preview ? "Previewing" : preview ? "Refresh preview" : "Preview bundle"}
-						</Button>
-					</div>
-				</SettingsRows>
-			</Section>
+	return <ImportBrowseAgentsContent onOpenAgent={imported} />;
+}
 
-			{preview ? (
-				<>
-					<Section title="Bundle preview" flush data-find="agent-import-preview">
-						<ItemGroup className={FLUSH_LIST}>
-							<SettingsItem
-								variant="default"
-								title={
-									<>
-										<span className="font-mono">{preview.id}</span>
-										{preview.version ? <Badge variant="secondary">{`v${preview.version}`}</Badge> : null}
-									</>
-								}
-								description={preview.description || "No description provided."}
-							/>
-							<ItemSeparator className="my-0" />
-							<SettingsItem variant="default" title="Skills" description={preview.skills.length ? preview.skills.join(", ") : "None"} />
-							<ItemSeparator className="my-0" />
-							<SettingsItem variant="default" title="MCP servers" description={preview.mcpServers.length ? preview.mcpServers.join(", ") : "None"} />
-							<ItemSeparator className="my-0" />
-							<SettingsItem variant="default" title="Automations (disabled on import)" description={automationsSummary(preview)} />
-							{preview.requiredEnv.length ? (
-								<>
-									<ItemSeparator className="my-0" />
-									<SettingsItem
-										variant="default"
-										title="Required environment variables"
-										description={
-											<span className="flex flex-wrap gap-1.5 pt-0.5">
-												{preview.requiredEnv.map((envName) => (
-													<Badge key={envName} variant={missingSet.has(envName) ? "destructive" : "secondary"}>
-														<span className="font-mono">{envName}</span>
-														{missingSet.has(envName) ? " (missing)" : ""}
-													</Badge>
-												))}
-											</span>
-										}
-									/>
-								</>
-							) : null}
-						</ItemGroup>
-					</Section>
+type AgentsSubview =
+	| { kind: "browse"; openSources?: boolean }
+	| { kind: "ask"; entry: P2PCatalogEntry }
+	| { kind: "clone"; entry: P2PCatalogEntry };
 
-					{preview.missingEnv.length ? (
-						<Section
-							title="Missing .env variables"
-							about={
-								<>
-									Enter values below to save them to Pine's <span className="font-mono">.env</span> on import, or leave blank to configure later.
-								</>
-							}
-						>
-							<SettingsRows>
-								{preview.missingEnv.map((envName) => (
-									<Field key={envName} orientation="responsive" data-disabled={busy || undefined}>
-										<FieldContent className="min-w-0">
-											<FieldLabel htmlFor={`${field}-env-${envName}`} className="font-mono">
-												{envName}
-											</FieldLabel>
-										</FieldContent>
-										<div className="w-full shrink-0 @md/field-group:w-72">
-											<Input
-												id={`${field}-env-${envName}`}
-												type="password"
-												autoComplete="off"
-												spellCheck={false}
-												disabled={busy}
-												placeholder="Optional — leave blank for later"
-												value={envValues[envName] ?? ""}
-												onChange={(e) => setEnvValues((prev) => ({ ...prev, [envName]: e.target.value }))}
-												onKeyDown={(e) => e.key === "Enter" && !busy && void doImport()}
-											/>
-										</div>
-									</Field>
-								))}
-							</SettingsRows>
-						</Section>
-					) : null}
-
-					<div className="flex flex-wrap items-center justify-end gap-2">
-						<Button variant="outline" disabled={busy} onClick={reset}>
-							Reset
-						</Button>
-						<Button data-action="import-confirm" disabled={busy} onClick={() => void doImport()}>
-							{busy ? <Spinner data-icon="inline-start" /> : <DownloadIcon data-icon="inline-start" />}
-							{busy ? "Importing" : `Import ${preview.id}`}
-						</Button>
-					</div>
-				</>
-			) : null}
-
-			<Alert>
-				<ShieldIcon />
-				<AlertDescription>
-					Imported bundles are validated against Agent Plugins 1.0.0/1.1.0, paths stay confined inside the bundle, and all automations start disabled.
-				</AlertDescription>
-			</Alert>
-		</>
-	);
+function initialAgentsSubview(tab?: string): AgentsSubview | undefined {
+	if (tab === "browse" || tab === "import") return { kind: "browse" };
+	if (tab === "catalogs") return { kind: "browse", openSources: true };
+	return undefined;
 }
 
 function Agents() {
@@ -2352,23 +2337,59 @@ function Agents() {
 	const setOpen = (id?: string) => s.setSettingsPlace(s.settingsSection, id);
 	// The dialog that makes one is the app's (App.tsx), the same one the side bar's agent picker opens.
 	const setAdding = (on: boolean) => ((s.newAgent = on), s.touch());
-	const catalogs = useLoad(() => api.catalogs().then((r) => r.catalogs), [LISTS.v]);
-	const catalogCount = countCatalogEntries(catalogs.data);
+	const [subview, setSubview] = useState<AgentsSubview | undefined>(() => initialAgentsSubview(s.settingsFind?.tab));
+	useEffect(() => {
+		const next = initialAgentsSubview(s.settingsFind?.tab);
+		if (next) setSubview(next);
+	}, [s.settingsFind]);
 	const [tab, setTab] = useSettingsTab(
 		"agents",
 		s.settingsSection === "instructions" ? "shared" : "list",
-		["list", "shared", "import", "catalogs"],
+		["list", "shared"],
 		s.settingsFind?.tab ?? (s.settingsSection === "instructions" ? "shared" : undefined),
 	);
 	if (open && s.agents.some((a) => a.id === open)) return <AgentPage key={open} id={open} back={() => setOpen(undefined)} />;
+	if (subview?.kind === "browse") {
+		return (
+			<ImportBrowseAgentsPage
+				defaultOpenSources={subview.openSources}
+				onBack={() => setSubview(undefined)}
+				onOpenAgent={(id) => {
+					setSubview(undefined);
+					setOpen(id);
+				}}
+			/>
+		);
+	}
+	if (subview?.kind === "ask") {
+		return <P2PInvokePage entry={subview.entry} onBack={() => setSubview(undefined)} />;
+	}
+	if (subview?.kind === "clone") {
+		return (
+			<P2PClonePage
+				entry={subview.entry}
+				onBack={() => setSubview(undefined)}
+				onCloned={(id) => {
+					setSubview(undefined);
+					setOpen(id);
+				}}
+			/>
+		);
+	}
 	return (
 		<Page
 			title="Agents"
 			actions={
-				<Button variant="outline" data-action="new-agent" onClick={() => setAdding(true)}>
-					<PlusIcon data-icon="inline-start" />
-					New agent
-				</Button>
+				<div className="flex flex-wrap items-center gap-2">
+					<Button variant="outline" data-action="import-browse" onClick={() => setSubview({ kind: "browse" })}>
+						<DownloadIcon data-icon="inline-start" />
+						Import / Browse
+					</Button>
+					<Button variant="outline" data-action="new-agent" onClick={() => setAdding(true)}>
+						<PlusIcon data-icon="inline-start" />
+						New agent
+					</Button>
+				</div>
 			}
 		>
 			<PageTabs
@@ -2377,8 +2398,6 @@ function Agents() {
 				tabs={[
 					{ id: "list", label: "Agents", count: s.agents.length },
 					{ id: "shared", label: "Shared instructions" },
-					{ id: "import", label: "Import" },
-					{ id: "catalogs", label: "Catalogs", count: catalogCount },
 				]}
 			>
 				<PageTabPanel value="list">
@@ -2409,25 +2428,13 @@ function Agents() {
 							))}
 						</ItemGroup>
 					</Section>
-					{s.peerAgents.length > 0 ? (
-						<div className="flex items-center justify-between px-1 pt-2 text-xs text-muted-foreground">
-							<span>
-								{s.peerAgents.length} remote agent{s.peerAgents.length === 1 ? "" : "s"} reachable via paired peers.
-							</span>
-							<Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => s.openSettings("pair")}>
-								Manage in Pair →
-							</Button>
-						</div>
-					) : null}
+					<SharedAgentsSection
+						onAsk={(entry) => setSubview({ kind: "ask", entry })}
+						onClone={(entry) => setSubview({ kind: "clone", entry })}
+					/>
 				</PageTabPanel>
 				<PageTabPanel value="shared">
 					<SharedInstructions />
-				</PageTabPanel>
-				<PageTabPanel value="import">
-					<ImportAgentTab imported={(id) => setOpen(id)} />
-				</PageTabPanel>
-				<PageTabPanel value="catalogs">
-					<CatalogsTab catalogsState={catalogs} onOpenAgent={(id) => setOpen(id)} />
 				</PageTabPanel>
 			</PageTabs>
 		</Page>
@@ -2856,9 +2863,12 @@ function ProviderRow({ p, reload }: { p: Provider; reload: () => void }) {
 	return (
 		<div role="listitem" data-provider={p.id} data-hidden={p.hidden ? "true" : undefined} className="flex min-h-13 items-center gap-3 py-2.5 @lg/models:py-1.5">
 			<div className={MODEL_DETAILS}>
-				<div className="flex min-w-0 flex-wrap items-center gap-1.5">
-					<span className="font-medium wrap-anywhere">{name}</span>
-					{p.hidden ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><EyeOffIcon className="size-3.5 shrink-0" />Hidden</span> : null}
+				<div className="flex min-w-0 items-center gap-2">
+					<ModelIcon provider={p.id} className="size-4 shrink-0" />
+					<div className="flex min-w-0 flex-wrap items-center gap-1.5">
+						<span className="font-medium wrap-anywhere">{name}</span>
+						{p.hidden ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><EyeOffIcon className="size-3.5 shrink-0" />Hidden</span> : null}
+					</div>
 				</div>
 				<span className="text-[13px] text-muted-foreground tabular-nums">{p.signedIn ? plural(p.models, "model") : method}</span>
 				{p.signedIn ? <span className="flex items-center gap-1.5 text-[13px] text-add"><CheckIcon className="size-3.5 shrink-0" />Signed in</span> : null}
@@ -3096,6 +3106,7 @@ function ModelServerCard({ server: x, inUse, fallback, hidden, reload }: { serve
 				<CollapsibleTrigger data-action="toggle-server" data-action-row="" className={cn(MODEL_DETAILS, "group rounded-md py-1 text-left @lg/models:py-2")}>
 					<span className="flex min-w-0 items-start gap-2.5">
 						<ChevronRightIcon className="size-3.5 shrink-0 translate-y-0.75 text-muted-foreground group-data-panel-open:rotate-90" />
+						<ModelIcon provider={x.name} local className="size-4 shrink-0 translate-y-0.5" />
 						<span className="flex min-w-0 flex-wrap items-center gap-1.5">
 							<span className="font-medium wrap-anywhere">{x.name}</span>
 							{hidden ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><EyeOffIcon className="size-3.5 shrink-0" />Hidden</span> : null}
@@ -3143,6 +3154,7 @@ function ModelServerCard({ server: x, inUse, fallback, hidden, reload }: { serve
 										className="pr-0 pl-6"
 										contentClassName="basis-full @lg/models:basis-0"
 										title={<>
+												<ModelIcon model={ref} className="size-4 shrink-0" />
 												<span className="font-mono wrap-anywhere">{m.id}</span>
 												{ref === fallback ? <Badge variant="secondary">default</Badge> : null}
 											</>}
@@ -3196,7 +3208,7 @@ function Models() {
 	// With one: each provider whose name, id or what people call it has the words ("gemini" finds Google).
 	const rank = (p: Provider) => (p.signedIn ? 0 : p.hidden ? 1 : SUBSCRIPTIONS[p.id] ? 2 : p.oauth ? 3 : 4);
 	const usual = hosted.filter((p) => rank(p) < 3);
-	const listed = (q ? hosted.filter((p) => providerWords(p).includes(q)) : showAll || !usual.length ? hosted : usual).sort((a, b) => rank(a) - rank(b) || providerName(a).localeCompare(providerName(b)));
+	const listed = (q ? hosted.filter((p) => matchesAllWords(q, providerWords(p))) : showAll || !usual.length ? hosted : usual).sort((a, b) => rank(a) - rank(b) || providerName(a).localeCompare(providerName(b)));
 	const anyModel = Boolean(fallback.data && fallback.data !== "none") && !stuck.some((a) => !a.model);
 	const fallbackWorks = anyModel && !stuck.some((a) => !a.ownModel);
 	return (
@@ -3297,7 +3309,10 @@ function Models() {
 						<Section title="Default model" flush>
 							<div data-setting="fallback-model" className="flex min-h-15.5 items-center justify-between gap-3 px-3.5 py-2.5">
 								<div className="flex min-w-0 flex-col gap-0.5">
-									<code className="wrap-anywhere">{fallback.data}</code>
+									<span className="flex min-w-0 items-center gap-2">
+										<ModelIcon model={fallback.data} className="size-4 shrink-0" />
+										<code className="wrap-anywhere">{fallback.data}</code>
+									</span>
 									<span className="text-[13px] text-muted-foreground">Agents can override this model.</span>
 								</div>
 								<Button variant="outline" size="sm" data-action="change" onClick={() => void store.chooseDefaultModel().then(reload)}>Change…</Button>
@@ -3324,19 +3339,31 @@ function wherePineRuns(s: { remote?: string; local: boolean; platform: string })
 	return s.remote ? `on ${s.remote}, where pine runs` : s.local ? `on this ${computerWord(s.platform)}` : "on the computer pine runs on";
 }
 
-/** A program that is installed: its models, whether it runs, who uses it; asked again, or removed when nothing uses it. */
+/** A program that is installed: its models, whether it is signed in and running, who uses it; asked again, signed in again, or removed when nothing uses it. */
 function AcpProgramRow({ p, acp }: { p: AcpProgram; acp: AcpPrograms }) {
+	const [removing, setRemoving] = useState(false);
 	const answer = acp.answers.get(p.id);
 	const busy = acp.busy?.id === p.id ? acp.busy.step : undefined;
 	const inUse = p.users.length > 0;
+	const signIn = answer?.signIn ?? p.signIn;
+	const signedIn = !signIn;
 	return (
 		<SettingsItem
 			variant="default"
 			data-acp={p.id}
 			data-state={p.running ? "running" : "stopped"}
+			data-signed-in={signedIn ? "true" : "false"}
 			title={<>
+					<ModelIcon provider={p.id} className="size-4 shrink-0" />
 					{p.name}
 					{p.version ? <Badge variant="secondary">{p.version}</Badge> : null}
+					{busy === "refresh" && !signedIn ? (
+						<Badge variant="secondary"><Spinner data-icon="inline-start" />Checking</Badge>
+					) : signedIn ? (
+						<Badge>signed in</Badge>
+					) : (
+						<Badge variant="outline">not signed in</Badge>
+					)}
 					{p.running ? <Badge>running</Badge> : null}
 				</>}
 			description={[
@@ -3345,14 +3372,28 @@ function AcpProgramRow({ p, acp }: { p: AcpProgram; acp: AcpPrograms }) {
 				...(inUse ? [`Used by ${p.users.join(", ")}. Switch those agents to another model first if you want to remove this.`] : []),
 			]}
 			actions={<>
-				<Button variant="outline" size="sm" data-action="sign-in" disabled={Boolean(acp.busy || acp.signing)} onClick={() => void acp.signIn(p.id)}>Sign in</Button>
-				<Button variant="outline" size="sm" data-action="ask-again" disabled={Boolean(acp.busy)} onClick={() => void acp.refresh(p.id)}>
-					{busy === "refresh" ? <><Spinner data-icon="inline-start" />Asking</> : "Ask for models again"}
-				</Button>
-				<ConfirmButton
-					label={busy === "remove" ? <><Spinner data-icon="inline-start" />Removing</> : "Remove"}
-					action="remove"
-					disabled={inUse || Boolean(acp.busy)}
+				{signedIn ? (
+					<Button variant="outline" size="sm" data-action="ask-again" disabled={Boolean(acp.busy)} onClick={() => void acp.refresh(p.id)}>
+						{busy === "refresh" ? <><Spinner data-icon="inline-start" />Asking</> : "Ask for models again"}
+					</Button>
+				) : (
+					<Button variant="outline" size="sm" data-action="sign-in" disabled={Boolean(acp.busy || acp.signing)} onClick={() => void acp.signIn(p.id)}>Sign in</Button>
+				)}
+				<ModelMenu name={p.name}>{(afterClose) => <>
+					{signedIn ? (
+						<DropdownMenuItem data-action="sign-in" disabled={Boolean(acp.busy || acp.signing)} onClick={() => afterClose(() => void acp.signIn(p.id))}>Sign in again</DropdownMenuItem>
+					) : (
+						<DropdownMenuItem data-action="ask-again" disabled={Boolean(acp.busy)} onClick={() => void acp.refresh(p.id)}>
+							{busy === "refresh" ? "Asking…" : "Ask for models again"}
+						</DropdownMenuItem>
+					)}
+					<DropdownMenuItem variant="destructive" data-action="remove" disabled={inUse || Boolean(acp.busy)} onClick={() => afterClose(() => setRemoving(true))}>
+						{busy === "remove" ? "Removing…" : "Remove"}
+					</DropdownMenuItem>
+				</>}</ModelMenu>
+				<ConfirmDialog
+					open={removing}
+					onOpenChange={setRemoving}
 					title={`Remove ${p.name}?`}
 					description="This removes the program and signs you out of it inside Pine. You can always install it again later."
 					confirmLabel="Remove"
@@ -3360,22 +3401,18 @@ function AcpProgramRow({ p, acp }: { p: AcpProgram; acp: AcpPrograms }) {
 				/>
 			</>}
 		>
-			{answer ? <AcpAnswerNote answer={answer} acp={acp} id={p.id} /> : null}
+			{signIn ? <AcpAnswerNote name={p.name} signIn={signIn} /> : null}
 		</SettingsItem>
 	);
 }
 
-/** What a program said when it was installed or asked again that the owner has to act on: that it needs a sign-in. */
-function AcpAnswerNote({ answer, acp, id }: { answer: AcpAnswer; acp: AcpPrograms; id: string }) {
-	if (!answer.signIn) return null;
+/** What a program said when it needed a sign-in (persisted from the last check, or from installing or asking just now). */
+function AcpAnswerNote({ name, signIn }: { name: string; signIn: string }) {
 	return (
 		<Alert data-acp-answer="sign-in">
 			<InfoIcon />
-			<AlertTitle>{answer.name} needs a sign-in</AlertTitle>
-			<AlertDescription className="flex flex-col items-start gap-2">
-				<span className="wrap-anywhere">It said: {answer.signIn}</span>
-				<Button size="sm" disabled={Boolean(acp.signing)} onClick={() => void acp.signIn(id)}>Sign in</Button>
-			</AlertDescription>
+			<AlertTitle>{name} needs a sign-in</AlertTitle>
+			<AlertDescription className="wrap-anywhere">It said: {signIn}</AlertDescription>
 		</Alert>
 	);
 }
@@ -4773,6 +4810,7 @@ function Sources({ agent }: { agent?: string }) {
 								variant="default"
 								data-find={`source:${x.scope}:${x.name}`}
 								media={<span className={cn("size-2 rounded-full", x.error ? "bg-destructive" : x.running ? "bg-primary" : "bg-muted-foreground")} />}
+								mediaVariant="icon"
 								title={<>
 										{x.name}
 										<Badge variant="secondary">{x.type}</Badge>
@@ -5960,7 +5998,7 @@ function PairHowTo() {
 				// The button and what it does, as one stock Field: the button as wide as the column, its line under it.
 				<Field data-slot="open-app">
 					<Button data-slot="open-pine-here" onClick={() => void store.attempt(() => bridge.openApp!())}><ExternalLinkIcon data-icon="inline-start" />Open Pine on this computer</Button>
-					<FieldDescription>If the Pine app is open on this computer with Phones &amp; browsers turned on in Settings &gt; Pair &gt; Advanced, this starts pairing and sends the link straight to your browser.</FieldDescription>
+					<FieldDescription>If the Pine app is open on this computer, this starts pairing and sends the link straight to your browser.</FieldDescription>
 					{/* A preview of the web client: the app pairs here only with Test services on, which the page cannot know. */}
 					{isTestServiceHost(s.serviceHost) ? (
 						<FieldDescription data-slot="open-app-preview">

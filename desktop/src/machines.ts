@@ -257,11 +257,10 @@ export function machinesView(o: { canPair: boolean; canAddHost: boolean; hosts: 
 export const relayLine = (serviceHost: string) => `Connections go through the relay at ${serviceHost}. The relay carries only SSH and cannot read it.`;
 
 /**
- * What the pairing view says: the meeting service passes the few messages that set up the
- * connection, and carries nothing after. The connection is direct, or goes through a relay server
- * (TURN) that the computer's owner named in the Pine app: true of every paired computer, connected or not.
+ * What the pairing view says: the connection service helps the two devices find each other and
+ * carries end-to-end encrypted traffic when a direct link isn't possible.
  */
-export const meetingLine = (serviceHost: string) => `Found through ${serviceHost}. The two devices then connect directly, or through a relay server that the computer's owner chose.`;
+export const meetingLine = (serviceHost: string) => `Connects end-to-end encrypted through ${serviceHost} (directly when possible, relayed otherwise).`;
 
 /**
  * The sentence the first screen draws under its title for an SSH trouble. The bridge's state with

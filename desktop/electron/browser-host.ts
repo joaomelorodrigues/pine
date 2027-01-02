@@ -144,6 +144,22 @@ export interface Bounds {
 	height: number;
 }
 
+export interface BrowserHostPicture {
+	url: string;
+	bounds: Bounds;
+}
+
+interface ShownEntry {
+	view: WebContentsView;
+	key: string;
+	visible: boolean;
+	bounds: Bounds;
+}
+
+function sameBounds(a: Bounds, b: Bounds): boolean {
+	return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
 export interface BrowserHostOptions {
 	/** Called when a window's currently attached WebContentsView is claimed by another window. */
 	onPreempted?: (win: BrowserWindow) => void;
@@ -160,7 +176,7 @@ export class BrowserHost {
 	private server?: WebSocketServer;
 	private started?: Promise<void>;
 	private port = 0;
-	private readonly shownByWindow = new Map<BrowserWindow, { view: WebContentsView; key: string }>();
+	private readonly shownByWindow = new Map<BrowserWindow, ShownEntry>();
 	private readonly watchedWindows = new WeakSet<BrowserWindow>();
 	private readonly htmlFullScreen = new WeakSet<BrowserWindow>();
 	/** The last place the panel had: a tab that is made while nothing is shown is laid out for it. */
@@ -297,7 +313,7 @@ export class BrowserHost {
 		const entry = this.shownByWindow.get(win);
 		if (!entry) return;
 		const tab = this.tabOf(entry.key, entry.view);
-		const nativeActive = !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused();
+		const nativeActive = entry.visible && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused();
 		this.setEmulatedFocus(tab, !nativeActive);
 	}
 
@@ -328,6 +344,11 @@ export class BrowserHost {
 	}
 
 	private detachView(win: BrowserWindow, view: WebContentsView): void {
+		if (!view.webContents.isDestroyed()) {
+			try {
+				view.setVisible(true);
+			} catch {}
+		}
 		if (!win.isDestroyed()) {
 			try {
 				win.contentView.removeChildView(view);
@@ -347,17 +368,46 @@ export class BrowserHost {
 
 	/**
 	 * The page in `win` says where the panel is and which tab is in front (the browser server's order, which
-	 * is the order the tabs were made in). Nothing: the panel is closed, covered or shows something else.
+	 * is the order the tabs were made in). Passing `key` with no `bounds` and `index >= 0` temporarily hides
+	 * that tab in place via `setVisible(false)` so overlays and tab switches avoid tearing down and
+	 * re-compositing the native view. Passing `key` with no `bounds` and `index === -1` detaches only if `win`
+	 * still holds that room (safe for unmounting inactive tabs). Passing `key === undefined` detaches any view.
 	 */
 	show(win: BrowserWindow | undefined, key: string | undefined, index: number, bounds: Bounds | undefined): boolean {
-		const tab = key !== undefined && bounds && win && !this.htmlFullScreen.has(win) ? this.rooms.get(key)?.tabs[index] : undefined;
 		const current = win ? this.shownByWindow.get(win) : undefined;
-		if (current && (current.view !== tab?.view || !win || win.isDestroyed())) {
-			this.detachView(win!, current.view);
-			this.shownByWindow.delete(win!);
+		if (!win || win.isDestroyed()) {
+			if (current && win) {
+				this.shownByWindow.delete(win);
+				this.setEmulatedFocus(this.tabOf(current.key, current.view), true);
+			}
+			return false;
+		}
+		if (key !== undefined && !bounds) {
+			if (index < 0) {
+				if (current && current.key === key) {
+					this.detachView(win, current.view);
+					this.shownByWindow.delete(win);
+					this.setEmulatedFocus(this.tabOf(current.key, current.view), true);
+				}
+				return false;
+			}
+			const tab = this.rooms.get(key)?.tabs[index];
+			if (current && tab && current.view === tab.view) {
+				if (current.visible) {
+					current.view.setVisible(false);
+					current.visible = false;
+					this.setEmulatedFocus(tab, true);
+				}
+			}
+			return false;
+		}
+		const tab = key !== undefined && bounds && !this.htmlFullScreen.has(win) ? this.rooms.get(key)?.tabs[index] : undefined;
+		if (current && current.view !== tab?.view) {
+			this.detachView(win, current.view);
+			this.shownByWindow.delete(win);
 			this.setEmulatedFocus(this.tabOf(current.key, current.view), true);
 		}
-		if (!tab || !win || win.isDestroyed() || !bounds) return false;
+		if (!tab || !bounds) return false;
 		// A WebContentsView can only belong to one BrowserWindow at a time.
 		for (const [ownerWin, entry] of [...this.shownByWindow]) {
 			if (ownerWin === win || entry.view !== tab.view) continue;
@@ -365,32 +415,43 @@ export class BrowserHost {
 				this.shownByWindow.delete(ownerWin);
 				continue;
 			}
-			// If the current owner is in front and the requester is not, keep it there so the requester falls back to canvas.
-			if (this.inFront(ownerWin) && !this.inFront(win)) return false;
+			// If the current owner is visibly showing it in front and the requester is not, keep it there so the requester falls back to canvas.
+			if (entry.visible && this.inFront(ownerWin) && !this.inFront(win)) return false;
 			this.detachView(ownerWin, tab.view);
 			this.shownByWindow.delete(ownerWin);
 			this.onPreempted?.(ownerWin);
 		}
 		this.room = bounds;
-		if (!this.shownByWindow.has(win)) win.contentView.addChildView(tab.view);
-		this.shownByWindow.set(win, { view: tab.view, key: key! });
-		tab.view.setBounds(bounds);
+		const existing = this.shownByWindow.get(win);
+		if (!existing) {
+			tab.view.setVisible(true);
+			win.contentView.addChildView(tab.view);
+			tab.view.setBounds(bounds);
+		} else {
+			if (!sameBounds(existing.bounds, bounds)) tab.view.setBounds(bounds);
+			if (!existing.visible) tab.view.setVisible(true);
+		}
+		this.shownByWindow.set(win, { view: tab.view, key: key!, visible: true, bounds });
 		this.watchWindow(win);
 		this.syncWindowFocus(win);
 		return true;
 	}
 
-	/** The tab in front in `win` as a still picture (a data: address of a JPEG), for while the app's own menus lie over its place. */
-	async picture(win: BrowserWindow | undefined): Promise<string | undefined> {
-		const wc = win ? this.shownByWindow.get(win)?.view.webContents : undefined;
-		if (!wc || wc.isDestroyed()) return undefined;
+	/** The tab visibly in front in `win` as a lossless PNG data URL and its exact DIP bounds, for while the app's own overlays cover its place. */
+	async picture(win: BrowserWindow | undefined): Promise<BrowserHostPicture | undefined> {
+		const entry = win ? this.shownByWindow.get(win) : undefined;
+		if (!entry || !entry.visible) return undefined;
+		const wc = entry.view.webContents;
+		if (wc.isDestroyed()) return undefined;
 		const image = await wc.capturePage().catch(() => undefined);
-		return image && !image.isEmpty() ? `data:image/jpeg;base64,${image.toJPEG(85).toString("base64")}` : undefined;
+		if (!image || image.isEmpty()) return undefined;
+		return { url: `data:image/png;base64,${image.toPNG().toString("base64")}`, bounds: { ...entry.bounds } };
 	}
 
 	/** Puts the keys into the tab in front in `win`, after a click on the panel's own frame around it. */
 	focus(win: BrowserWindow | undefined): void {
-		const wc = win ? this.shownByWindow.get(win)?.view.webContents : undefined;
+		const entry = win ? this.shownByWindow.get(win) : undefined;
+		const wc = entry?.visible ? entry.view.webContents : undefined;
 		if (wc && !wc.isDestroyed()) wc.focus();
 	}
 

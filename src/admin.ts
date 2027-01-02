@@ -16,6 +16,7 @@ import { introducedKey } from "./hatch.ts";
 import { DEFAULT_THEME, listThemes } from "./themes.ts";
 import { listViews, viewInForce } from "./views.ts";
 import { editJson } from "./mcp-config.ts";
+import { reminder, remindersKey } from "./reminders.ts";
 import { isInside, realish, skillFolders } from "./security.ts";
 import { SlotBook } from "./slots.ts";
 import { placeOf } from "./snapshots.ts";
@@ -54,6 +55,8 @@ export interface AgentChange {
 	soul?: string;
 	/** The whole new text of its TOOLS.md: its own defaults and preferences for its tools. Empty takes them back. */
 	tooling?: string;
+	/** The whole new text of its MEMORY.md: notes remembered across conversations. Empty clears it. */
+	memory?: string;
 	/** "default" goes back to pine's default model. */
 	model?: string;
 	thinking?: string;
@@ -128,7 +131,7 @@ const folder = (given: string) => {
  * Check a change to an agent and say what it does, line by line, with what makes it wider.
  * Nothing is written. Throws with what is wrong and how it would be right.
  */
-export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: AgentChange, models: string[]): { lines: string[]; warnings: string[]; mode?: Mode; json: (raw: any) => void; instructions?: string; soul?: string; tooling?: string } {
+export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: AgentChange, models: string[]): { lines: string[]; warnings: string[]; mode?: Mode; json: (raw: any) => void; instructions?: string; soul?: string; tooling?: string; memory?: string } {
 	const lines: string[] = [];
 	const warnings: string[] = [];
 	const steps: Array<(raw: any) => void> = [];
@@ -442,11 +445,13 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 	// Its own tooling can be empty: then only what holds for all agents holds for it.
 	const tooling = change.tooling?.trim();
 	if (tooling !== undefined) lines.push(tooling ? `the agent's own defaults and preferences for tools (the agent's TOOLS.md) replaced by:\n${tooling.length > 1200 ? `${tooling.slice(0, 1200)}...` : tooling}` : "the agent's own defaults and preferences for tools (the agent's TOOLS.md) taken back: the file is emptied");
-	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, initials, scroll, notify, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget, listen, context, standardSkills, subagentWait, cleanup");
-	return { lines, warnings, mode, json: (raw) => steps.forEach((s) => s(raw)), instructions, soul, tooling };
+	const memory = change.memory?.trim();
+	if (change.memory !== undefined) lines.push(memory ? `memory (the agent's MEMORY.md) replaced by:\n${memory.length > 1200 ? `${memory.slice(0, 1200)}...` : memory}` : "memory (the agent's MEMORY.md) cleared: the file is emptied");
+	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, initials, scroll, notify, instructions, soul, tooling, memory, model, thinking, mode, tools, delegates, network, read, write, forget, listen, context, standardSkills, subagentWait, cleanup");
+	return { lines, warnings, mode, json: (raw) => steps.forEach((s) => s(raw)), instructions, soul, tooling, memory };
 }
 
-/** Keep restart-only timeouts and temporary modes across unrelated edits. */
+/** Keep restart-only timeouts, temporary modes and one-time reminders across unrelated edits. */
 export function reloadAgent(cfg: PineConfig, id: string, current?: AgentConfig, mode?: Mode): AgentConfig {
 	const fresh = loadConfig(cfg.home).agents[id];
 	if (!fresh) throw new Error("the agent was not found after the change");
@@ -454,6 +459,9 @@ export function reloadAgent(cfg: PineConfig, id: string, current?: AgentConfig, 
 	const { bashTimeoutSec, taskTimeoutSec } = current ?? cfg.defaults;
 	Object.assign(fresh, { bashTimeoutSec, taskTimeoutSec });
 	if (current && mode === undefined) Object.assign(fresh, { mode: current.mode, level: current.level, modeSet: current.modeSet });
+	for (const s of current?.schedules ?? []) {
+		if (s.runtime && !fresh.schedules.some((other) => other.name === s.name)) fresh.schedules.push(reminder(s, id));
+	}
 	return fresh;
 }
 
@@ -462,7 +470,7 @@ export function reloadAgent(cfg: PineConfig, id: string, current?: AgentConfig, 
  * with everything else: if the configuration does not load, the file is as it was and nothing
  * has changed.
  */
-export function applyAgentChange(cfg: PineConfig, agent: AgentConfig, checked: { json: (raw: any) => void; mode?: Mode; instructions?: string; soul?: string; tooling?: string }): void {
+export function applyAgentChange(cfg: PineConfig, agent: AgentConfig, checked: { json: (raw: any) => void; mode?: Mode; instructions?: string; soul?: string; tooling?: string; memory?: string }): void {
 	const file = path.join(agent.dir, "agent.json");
 	const before = fs.readFileSync(file, "utf8");
 	try {
@@ -475,7 +483,7 @@ export function applyAgentChange(cfg: PineConfig, agent: AgentConfig, checked: {
 	}
 	// The workspace is the agent's to write. A file of that name is taken away and a new one
 	// made, never written through: what lies there could be a link to somewhere else.
-	for (const [name, text] of [["AGENTS.md", checked.instructions], ["SOUL.md", checked.soul], ["TOOLS.md", checked.tooling]] as const) {
+	for (const [name, text] of [["AGENTS.md", checked.instructions], ["SOUL.md", checked.soul], ["TOOLS.md", checked.tooling], ["MEMORY.md", checked.memory]] as const) {
 		if (text === undefined) continue;
 		const target = path.join(agent.workspace, name);
 		fs.rmSync(target, { force: true });
@@ -588,7 +596,14 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 		for (const field of ["grouped", "sorted"] as const) {
 			const map = next[field];
 			if (!map) continue;
-			const kept = Object.fromEntries(Object.entries(map).filter(([k]) => !k.endsWith(`:${id}`)));
+			const kept = Object.fromEntries(
+				Object.entries(map).filter(([k]) => {
+					const colon = k.indexOf(":");
+					if (colon <= 0) return true;
+					const rest = k.slice(colon + 1);
+					return rest !== id && !rest.startsWith(`${id}:folder:`);
+				}),
+			);
 			if (Object.keys(kept).length !== Object.keys(map).length) {
 				if (Object.keys(kept).length) next[field] = kept;
 				else delete next[field];
@@ -613,7 +628,7 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 		}
 		if (isInside(workspace, root) || isInside(dir, root)) fs.rmSync(path.join(snapshots, name), { recursive: true, force: true });
 	}
-	for (const base of [path.join(cfg.dataDir, "programs"), path.join(cfg.dataDir, "browser-local"), path.join(cfg.dataDir, "browser-view"), path.join(cfg.dataDir, "computer-views")]) {
+	for (const base of [path.join(cfg.dataDir, "programs"), path.join(cfg.dataDir, "browser-local"), path.join(cfg.dataDir, "browser-view"), path.join(cfg.dataDir, "computer-views"), path.join(cfg.dataDir, "simulator-views")]) {
 		for (const name of fs.existsSync(base) ? fs.readdirSync(base) : []) if (decodeURIComponent(name).startsWith(`${id}:`)) fs.rmSync(path.join(base, name), { recursive: true, force: true });
 	}
 	// What its event sources kept on disk ("name@agent"), and files its browser downloaded.
@@ -652,7 +667,7 @@ export function checkAgentId(cfg: PineConfig, id: string): void {
 
 /** The prefixes of what pine stores per conversation as "<prefix>:<agent>:<conversation>". */
 const BY_CONVERSATION = ["taint", "keep", "allowed", "folder", "worktree", "nudge", "nudge-dismiss", "todos", "todos-at", "design", "turns", "undone", "prefix", "note", "timedOut", "branch", "visited", "goal", "swarm", "bookmarks", "name", "title", "model", "thinking", "mode", "chrome", "refgrant"];
-const AGENT_KEYS = [introducedKey, (id: string) => `verdict:${id}`];
+const AGENT_KEYS = [introducedKey, (id: string) => `verdict:${id}`, remindersKey];
 
 /** The offline CLI has no live slot book. Apply the same eviction rules to the saved one. */
 function forgetSlots(kv: Kv, id: string): void {
@@ -819,12 +834,22 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 		for (const field of ["grouped", "sorted"] as const) {
 			const map = next[field];
 			if (!map) continue;
-			const suffix = `:${from}`;
 			const renamed = Object.fromEntries(
 				Object.entries(map).map(([k, v]) => {
-					const mapped = k.endsWith(suffix) ? `${k.slice(0, -suffix.length)}:${to}` : k;
-					if (mapped !== k) dirty = true;
-					return [mapped, v];
+					const colon = k.indexOf(":");
+					if (colon > 0) {
+						const lens = k.slice(0, colon);
+						const rest = k.slice(colon + 1);
+						if (rest === from) {
+							dirty = true;
+							return [`${lens}:${to}`, v];
+						}
+						if (rest.startsWith(`${from}:folder:`)) {
+							dirty = true;
+							return [`${lens}:${to}${rest.slice(from.length)}`, v];
+						}
+					}
+					return [k, v];
 				}),
 			);
 			next[field] = renamed;
@@ -835,7 +860,7 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	store.boards?.renameAgent(from, to);
 
 	// The folders under data/ named after it, and the recorded states of its folders, which are found by the folder's path.
-	for (const base of [path.join(cfg.dataDir, "programs"), path.join(cfg.dataDir, "browser-local"), path.join(cfg.dataDir, "browser-view"), path.join(cfg.dataDir, "computer-views")]) {
+	for (const base of [path.join(cfg.dataDir, "programs"), path.join(cfg.dataDir, "browser-local"), path.join(cfg.dataDir, "browser-view"), path.join(cfg.dataDir, "computer-views"), path.join(cfg.dataDir, "simulator-views")]) {
 		for (const name of fs.existsSync(base) ? fs.readdirSync(base) : []) {
 			const plain = decodeURIComponent(name);
 			if (plain.startsWith(`${from}:`)) fs.renameSync(path.join(base, name), path.join(base, encodeURIComponent(`${to}${plain.slice(from.length)}`)));
@@ -894,7 +919,7 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	} catch (e) {
 		problem = errText(e);
 		// pine goes on with the agent as it was, under its new name and in its new folder, until the configuration is corrected.
-		cfg.agents[to] = { ...agent, id: to, dir: after, workspace: moved(agent.workspace) };
+		cfg.agents[to] = { ...agent, id: to, dir: after, workspace: moved(agent.workspace), schedules: agent.schedules.map((s) => s.runtime ? reminder(s, to) : s) };
 	}
 	return { id: to, routes, addresses, problem };
 }
@@ -1365,6 +1390,7 @@ export const SETTINGS: Record<string, Setting> = {
 	"cleanup.worktreeDays": { title: "Clean up abandoned worktrees", about: "How many days to keep an abandoned git worktree (a separate working folder made for a conversation that was deleted while it still had unmerged changes). After this many days, Pine saves any uncommitted changes to its branch, keeps the branch, and removes the folder. Worktrees that are already merged are cleaned up on the next sweep anyway. Set to 0 to leave abandoned worktrees until you remove them manually.", kind: { from: 0, to: 3650 }, now: (c) => String(c.cleanup.worktreeDays), live: true },
 	"cleanup.eventDays": { title: "Keep event log", about: "How many days of activity events to keep. Older events are deleted automatically, along with old pictures returned by tools and backup copies of reset conversations.", kind: { from: 1, to: 3650 }, now: (c) => String(c.cleanup.eventDays), live: true },
 	"cleanup.logMb": { title: "Log file size limit", about: "Maximum size of Pine's log file, in megabytes. When the log gets bigger than this, Pine deletes the older half to make room.", kind: { from: 1, to: 10_000 }, now: (c) => String(c.cleanup.logMb), live: true },
+	"cleanup.artifactsMb": { title: "Staged artifacts size limit", about: "Maximum megabytes of staged conversation, board, and remote-share artifacts Pine keeps on disk. When this limit is reached, Pine evicts the least-recently-used blobs first.", kind: { from: 1, to: 1_000_000 }, now: (c) => String(c.cleanup.artifactsMb), live: true },
 	"security.askAccess": { title: "Ask when an agent needs more", about: "When on, if a sandboxed agent hits a blocked file, folder, or the internet, Pine automatically pops up a permission prompt so you can allow it for this conversation. When off, Pine blocks the action silently without popping up a prompt, so the agent has to ask you directly instead.", kind: "boolean", now: (c) => String(c.security.askAccess), live: true },
 	"security.approvalTimeout": { title: "How long an approval waits", about: "How long an approval prompt waits for your answer (for example, 5m) before automatically saying no. Normal questions an agent asks you in chat don't time out; you answer those with a reply whenever you're ready.", kind: "duration", now: (c) => ms(c.security.approvalTimeoutMs), live: false },
 	"security.unattendedApproval": {
@@ -1382,8 +1408,8 @@ export const SETTINGS: Record<string, Setting> = {
 		live: true,
 	},
 	"ui.view": {
-		title: "View",
-		about: "Which visual view shows in the Pine app's side panel, matched by file name in Pine's views folder (for example, office for office.ts). You can also switch views at the top of the panel. Set to off to hide the panel and its button. If not set, Pine uses overview (or the first view in the folder).",
+		title: "Views",
+		about: "Which visual view opens in Pine's Views tab: overview (built-in grid of active and recent sessions with live previews and completion status), agents (built-in agent operations and topology view), or a custom script in Pine's views folder (for example, office or workshop). You can also switch views at the top of the tab. Set to off to hide Views. If not set, Pine uses overview.",
 		kind: "view",
 		now: (c) => c.ui.view ?? `not set (${viewInForce(undefined, listViews(c.home)) ?? "no view"})`,
 		live: true,

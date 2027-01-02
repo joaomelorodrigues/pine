@@ -21,6 +21,8 @@ Read `.agents/skills/ui-mockup/SKILL.md` and follow its workflow.
 
 ## 2. Mount real Pine Desktop entrypoints
 
+Read [desktop/DESIGN.md](../../../desktop/DESIGN.md) before composing screens (especially *Stock is the design*, *In-flow over modals*, and *Settings and Manual*).
+
 Create temporary files inside `desktop/` (for example `desktop/mockup-<slug>.html` + `desktop/src/mockup-<slug>.tsx`) served by `desktop/`'s Vite dev server, and delete them when done:
 
 - **Bridge stub (required before importing `model.ts`)**: copy the `window.pine` Proxy stub from `desktop/.storybook/preview.tsx` into an inline `<script>` in `<head>`.

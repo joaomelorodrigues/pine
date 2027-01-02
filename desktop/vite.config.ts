@@ -4,7 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import esbuild from "esbuild";
 import { defineConfig, type Plugin } from "vite";
-import { DESIGN_CSP } from "./electron/daemon.ts";
+import { CANVAS_CSP, DESIGN_CSP } from "./electron/daemon.ts";
 
 /**
  * Two pages where desktop/ is the root: the app's, and the frame a view of the owner's runs in (view.html,
@@ -75,6 +75,23 @@ function designFrame(): Plugin {
 </html>
 `,
 			});
+			this.emitFile({
+				type: "asset",
+				fileName: "canvas.html",
+				source: `<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta http-equiv="Content-Security-Policy" content="${CANVAS_CSP}" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Canvas</title>
+	</head>
+	<body>
+		<script src="./${jsFile}"></script>
+	</body>
+</html>
+`,
+			});
 		},
 	};
 }
@@ -93,7 +110,8 @@ export default defineConfig({
 	// The one file from outside this folder that the page is made of: the bars of a sound are measured by
 	// pine's own code. A build takes it as it is; `vite dev` serves nothing from outside unless it is named.
 	// The views' module (src/view-kit.ts) too: the frame gives it to the view it runs.
-	server: { fs: { allow: [import.meta.dirname, path.resolve(import.meta.dirname, "../src/tui/levels.ts"), path.resolve(import.meta.dirname, "../src/view-kit.ts"), path.resolve(import.meta.dirname, "../src/design.ts"), path.resolve(import.meta.dirname, "../src/quotes.ts"), path.resolve(import.meta.dirname, "../src/skill-suggest.ts"), path.resolve(import.meta.dirname, "../src/notifications.ts"), path.resolve(import.meta.dirname, "../src/a2a-sanitize.ts"), path.resolve(import.meta.dirname, "../src/live-links.ts")] } },
+	server: { fs: { allow: [import.meta.dirname, path.resolve(import.meta.dirname, "../src/tui/levels.ts"), path.resolve(import.meta.dirname, "../src/view-kit.ts"), path.resolve(import.meta.dirname, "../src/design.ts"), path.resolve(import.meta.dirname, "../src/canvas.ts"), path.resolve(import.meta.dirname, "../src/quotes.ts"), path.resolve(import.meta.dirname, "../src/skill-suggest.ts"), path.resolve(import.meta.dirname, "../src/notifications.ts"), path.resolve(import.meta.dirname, "../src/a2a-sanitize.ts"), path.resolve(import.meta.dirname, "../src/live-links.ts")] } },
 	// PINE_DESKTOP_DEBUG=1: a build that can be read, for an error that only says where it is in the bundle.
+	worker: { format: "es" },
 	build: { outDir: "dist", emptyOutDir: true, target: "chrome140", chunkSizeWarningLimit: 4000, minify: !process.env.PINE_DESKTOP_DEBUG, cssMinify: process.env.PINE_DESKTOP_DEBUG ? false : "esbuild" },
 });

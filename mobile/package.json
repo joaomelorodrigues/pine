@@ -26,10 +26,10 @@
     "app-store": "node scripts/app-store.ts"
   },
   "devDependencies": {
-    "@capacitor/android": "^8.6.3",
-    "@capacitor/cli": "^8.6.3",
-    "@capacitor/core": "^8.6.3",
-    "@capacitor/ios": "^8.6.3",
+    "@capacitor/android": "^8.7.2",
+    "@capacitor/cli": "^8.7.2",
+    "@capacitor/core": "^8.7.2",
+    "@capacitor/ios": "^8.7.2",
     "@types/node": "^26.6.11",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",

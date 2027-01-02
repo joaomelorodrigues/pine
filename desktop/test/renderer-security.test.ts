@@ -9,10 +9,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import rehypeSanitize from "rehype-sanitize";
-import { DESIGN_CSP, pageCsp, pagePermits, VIEW_CSP } from "../electron/daemon.ts";
+import { CANVAS_CSP, DESIGN_CSP, pageCsp, pagePermits, VIEW_CSP } from "../electron/daemon.ts";
 import { cleanShareFileName, isShareUrl, MAX_SHARE_FILE_BYTES, MAX_SHARE_FILES, validateSharePayload } from "../electron/share.ts";
 import { MERMAID_SECURITY_CONFIG, prepareMermaidSource, sanitizeMermaidSvg } from "../src/lib/mermaid-safe.ts";
-import { CLEAN, safeLocalFilePath } from "../src/markdown-clean.ts";
+import { CLEAN, parentDirOf, resolveMarkdownMediaPath, safeLocalFilePath, safeToolFilePath } from "../src/markdown-clean.ts";
 import { questionMediaKind, safeQuestionMediaPath } from "../src/questions.ts";
 import { viewStateOf } from "../src/view-state.ts";
 import { World } from "../src/view-world.ts";
@@ -91,13 +91,26 @@ test("CSP and Electron webPreferences isolate renderer and sandbox view frames",
 	assert.match(DESIGN_CSP, /object-src 'none'/);
 	assert.match(DESIGN_CSP, /img-src data: blob:/);
 
+	assert.match(CANVAS_CSP, /default-src 'none'/);
+	assert.match(CANVAS_CSP, /script-src 'self' blob: 'unsafe-eval' 'wasm-unsafe-eval' https:/);
+	assert.doesNotMatch(CANVAS_CSP, /script-src[^;]*'unsafe-inline'/, "CANVAS_CSP must never allow inline scripts");
+	assert.doesNotMatch(CANVAS_CSP, /script-src[^;]*http:/, "CANVAS_CSP must never allow plaintext http scripts");
+	assert.match(CANVAS_CSP, /connect-src data: blob: https: wss: ws:\/\/localhost:\* ws:\/\/127\.0\.0\.1:\*/);
+	assert.doesNotMatch(CANVAS_CSP, /connect-src[^;]*http:/, "CANVAS_CSP must keep plaintext http out of direct browser fetch");
+	assert.match(CANVAS_CSP, /worker-src blob:/);
+	assert.match(CANVAS_CSP, /frame-src https:/);
+	assert.match(CANVAS_CSP, /object-src 'none'/);
+	assert.match(CANVAS_CSP, /form-action 'none'/);
+
 	const main = fs.readFileSync(path.join(root, "electron/main.ts"), "utf8");
 	assert.match(main, /contextIsolation:\s*true/);
 	assert.match(main, /sandbox:\s*true/);
 	assert.match(main, /nodeIntegration:\s*false/);
-	assert.match(main, /path\.relative\(dist, file\)\.toLowerCase\(\) === "view\.html"/, "case-insensitive view.html CSP check");
-	assert.match(main, /path\.relative\(dist, file\)\.toLowerCase\(\) === "design\.html"/, "case-insensitive design.html CSP check");
+	assert.match(main, /relLower === "view\.html"/, "case-insensitive view.html CSP check");
+	assert.match(main, /relLower === "design\.html"/, "case-insensitive design.html CSP check");
+	assert.match(main, /relLower === "canvas\.html"/, "case-insensitive canvas.html CSP check");
 	assert.match(main, /app:\/\/pine\/design\.html/, "page CSP allows design.html frame");
+	assert.match(main, /app:\/\/pine\/canvas\.html/, "page CSP allows canvas.html frame");
 	assert.match(main, /return pagePermits\(permission,/, "Electron permission handler delegates to pagePermits");
 
 	const view = fs.readFileSync(path.join(root, "src/View.tsx"), "utf8");
@@ -110,6 +123,12 @@ test("CSP and Electron webPreferences isolate renderer and sandbox view frames",
 	assert.doesNotMatch(design, /sandbox="[^"]*allow-same-origin/, "design iframe must never allow-same-origin");
 	assert.doesNotMatch(design, /<iframe[\s\S]*?src="design\.html"[\s\S]*?allow=/, "design iframe must not delegate browser features");
 
+	const canvas = fs.readFileSync(path.join(root, "src/Canvas.tsx"), "utf8");
+	assert.match(canvas, /<iframe[\s\S]*?src="canvas\.html"[\s\S]*?sandbox="allow-scripts allow-modals allow-pointer-lock"/, "canvas iframe must stay opaque-origin sandboxed without allow-same-origin");
+	assert.match(canvas, /<iframe[\s\S]*?src="design\.html"[\s\S]*?sandbox="allow-scripts"/, "shared design iframe in Canvas.tsx must stay sandboxed with allow-scripts only");
+	assert.doesNotMatch(canvas, /sandbox="[^"]*allow-same-origin/, "canvas iframe must never allow-same-origin");
+	assert.doesNotMatch(canvas, /<iframe[\s\S]*?src="(?:design|canvas)\.html"[\s\S]*?allow=/, "canvas iframe must not delegate browser features");
+
 	const designChip = fs.readFileSync(path.join(root, "src/components/design-chip.tsx"), "utf8");
 	assert.match(designChip, /<iframe[\s\S]*?src="design\.html"[\s\S]*?sandbox="allow-scripts"/, "design chip preview iframe must be sandboxed with allow-scripts only");
 	assert.doesNotMatch(designChip, /sandbox="[^"]*allow-same-origin/, "design chip preview iframe must never allow-same-origin");
@@ -117,21 +136,31 @@ test("CSP and Electron webPreferences isolate renderer and sandbox view frames",
 
 	const viteConfig = fs.readFileSync(path.join(root, "vite.config.ts"), "utf8");
 	assert.match(viteConfig, /<meta http-equiv="Content-Security-Policy" content="\$\{DESIGN_CSP\}"/, "built design.html embeds DESIGN_CSP");
+	assert.match(viteConfig, /<meta http-equiv="Content-Security-Policy" content="\$\{CANVAS_CSP\}"/, "built canvas.html embeds CANVAS_CSP");
 	const mobileVite = fs.readFileSync(path.join(root, "../mobile/vite.config.ts"), "utf8");
-	assert.match(mobileVite, /frame:\s*\[\`\$\{ORIGINS\[platform\]\.app\}\/design\.html\`\]/, "mobile CSP allows only its own origin's design.html");
+	assert.match(mobileVite, /frame:\s*\[\`\$\{ORIGINS\[platform\]\.app\}\/design\.html\`,\s*\`\$\{ORIGINS\[platform\]\.app\}\/canvas\.html\`\]/, "mobile CSP allows only its own origin's design.html and canvas.html");
 	const webVite = fs.readFileSync(path.join(root, "../web/vite.config.ts"), "utf8");
 	assert.match(webVite, /pageCsp\(\{\s*media:\s*\[\],\s*frame:\s*\["'self'"\]\s*\}\)/, "web CSP restricts frames to 'self'");
 });
 
-test("pagePermits allows only clipboard-sanitized-write and user-initiated fullscreen for the app main frame", () => {
+test("pagePermits allows only safe main-frame and canvas.html permissions", () => {
 	const base = { appWindow: true, isMainFrame: true, requestingUrl: "app://pine/", origin: "app://pine" };
 	assert.equal(pagePermits("clipboard-sanitized-write", base), true);
 	assert.equal(pagePermits("fullscreen", base), true);
 	assert.equal(pagePermits("fullscreen", { ...base, requestingUrl: "app://pine/index.html#tab" }), true);
 
-	// Subframes (view.html), non-app windows (agent browser tabs), and other/missing origins are always refused.
-	for (const perm of ["clipboard-sanitized-write", "fullscreen"]) {
-		assert.equal(pagePermits(perm, { ...base, isMainFrame: false }), false, `${perm} must be refused in subframes`);
+	// Sandboxed canvas.html subframe may request fullscreen and pointerLock only (for games/emulators/3D).
+	const canvasSub = { appWindow: true, isMainFrame: false, requestingUrl: "app://pine/canvas.html", origin: "app://pine" };
+	assert.equal(pagePermits("fullscreen", canvasSub), true);
+	assert.equal(pagePermits("pointerLock", canvasSub), true);
+	for (const refused of ["clipboard-sanitized-write", "clipboard-read", "media", "display-capture", "geolocation", "notifications", "openExternal", "fileSystem", "automatic-fullscreen"]) {
+		assert.equal(pagePermits(refused, canvasSub), false, `${refused} must stay refused in canvas.html`);
+	}
+
+	// Other subframes (view.html, design.html), non-app windows (agent browser tabs), and other/missing origins are refused.
+	for (const perm of ["clipboard-sanitized-write", "fullscreen", "pointerLock"]) {
+		assert.equal(pagePermits(perm, { ...base, isMainFrame: false, requestingUrl: "app://pine/view.html" }), false, `${perm} must be refused in view.html`);
+		assert.equal(pagePermits(perm, { ...base, isMainFrame: false, requestingUrl: "app://pine/design.html" }), false, `${perm} must be refused in design.html`);
 		assert.equal(pagePermits(perm, { ...base, appWindow: false }), false, `${perm} must be refused in non-app windows`);
 		assert.equal(pagePermits(perm, { ...base, requestingUrl: "https://example.com/" }), false, `${perm} must be refused on foreign origins`);
 		assert.equal(pagePermits(perm, { ...base, requestingUrl: "" }), false, `${perm} must be refused with empty URL`);
@@ -335,11 +364,49 @@ test("safeLocalFilePath allows workspace-relative file links and rejects URLs, t
 	const hrefs = (out.children ?? []).map((n) => n.properties?.href);
 	assert.deepEqual(hrefs, [undefined, undefined, "exports/left.3mf"]);
 
+	// Relative paths inside a previewed Markdown file resolve against its parent directory while still blocking root escape.
+	assert.equal(parentDirOf("classes/01-was-ist-gnosis.md"), "classes");
+	assert.equal(parentDirOf("a/b/c.md"), "a/b");
+	assert.equal(parentDirOf("README.md"), undefined);
+
+	assert.equal(safeLocalFilePath("01-was-ist-gnosis.md", "classes"), "classes/01-was-ist-gnosis.md");
+	assert.equal(safeLocalFilePath("./images/01.jpg", "classes"), "classes/images/01.jpg");
+	assert.equal(safeLocalFilePath("../AGENTS.md", "classes"), "AGENTS.md");
+	assert.equal(safeLocalFilePath("../shared/doc.md", "a/b"), "a/shared/doc.md");
+	assert.equal(safeLocalFilePath("../../etc/passwd", "classes"), undefined);
+	assert.equal(safeLocalFilePath("sub/%2e%2e/secret.txt", "classes"), undefined);
+	assert.equal(safeLocalFilePath("/etc/passwd", "classes"), undefined);
+	assert.equal(safeLocalFilePath("a.md", "../outside"), undefined);
+	assert.equal(safeLocalFilePath("desktop/src/sidebar/rows.stories.tsx", "/Users/dev/dev/pine"), undefined);
+
+	assert.equal(safeToolFilePath("desktop/src/sidebar/rows.stories.tsx", "/Users/dev/dev/pine"), "desktop/src/sidebar/rows.stories.tsx");
+	assert.equal(safeToolFilePath("./desktop/src/sidebar/rows.stories.tsx", "/Users/dev/dev/pine"), "desktop/src/sidebar/rows.stories.tsx");
+	assert.equal(safeToolFilePath("/Users/dev/dev/pine/desktop/src/sidebar/rows.stories.tsx", "/Users/dev/dev/pine"), "desktop/src/sidebar/rows.stories.tsx");
+	assert.equal(safeToolFilePath("/Users/dev/dev/pine/desktop/src/sidebar/rows.stories.tsx", "/Users/dev/dev/pine/"), "desktop/src/sidebar/rows.stories.tsx");
+	assert.equal(safeToolFilePath("/Users/dev/dev/pine-other/rows.stories.tsx", "/Users/dev/dev/pine"), undefined);
+	assert.equal(safeToolFilePath("/Users/dev/dev/pine/../secret.txt", "/Users/dev/dev/pine"), undefined);
+	assert.equal(safeToolFilePath("/etc/passwd", "/Users/dev/dev/pine"), undefined);
+
+	assert.equal(resolveMarkdownMediaPath("images/01-whiteboard.jpg", "classes"), "classes/images/01-whiteboard.jpg");
+	assert.equal(resolveMarkdownMediaPath("./images/01.jpg", "classes"), "classes/images/01.jpg");
+	assert.equal(resolveMarkdownMediaPath("../shared/pic.png", "classes"), "shared/pic.png");
+	assert.equal(resolveMarkdownMediaPath("../../outside.png", "classes"), undefined);
+	assert.equal(resolveMarkdownMediaPath("/Users/dev/pic.png", "classes"), "/Users/dev/pic.png");
+	assert.equal(resolveMarkdownMediaPath("~/pic.png", "classes"), "~/pic.png");
+	assert.equal(resolveMarkdownMediaPath("images/01.jpg"), "images/01.jpg");
+
 	// Markdown gates local file links strictly to owner chats (never guest/shared views or OS openPath).
 	const mdSrc = fs.readFileSync(path.join(root, "src/markdown.tsx"), "utf8");
-	assert.match(mdSrc, /where\?\.localFiles && where\.agent && where\.session && !where\.shareId && !where\.guestShare \? safeLocalFilePath\(url\)/);
+	assert.match(mdSrc, /where\?\.localFiles && where\.agent && where\.session && !where\.shareId && !where\.guestShare \? safeLocalFilePath\(url, where\.baseDir\)/);
+	assert.match(mdSrc, /const stableWhere = useMemo\([\s\S]*?folder: where\.folder,[\s\S]*?baseDir: where\.baseDir,[\s\S]*?home: where\.home,/);
 	assert.match(mdSrc, /store\.openCodeFile\(where\.agent, where\.session, file\)/);
 	assert.doesNotMatch(mdSrc, /openPath/);
+
+	// Rule 8: link clicks (including modifier-click when default is "browser") never bypass localAddress via "inPine".
+	const linkHandlersMatch = mdSrc.match(/function linkHandlers\([\s\S]*?\n\}/);
+	assert.ok(linkHandlersMatch, "linkHandlers exists in markdown.tsx");
+	assert.match(linkHandlersMatch[0], /store\.openLink\(agent,\s*where\.session,\s*url,\s*"click"\)/);
+	assert.doesNotMatch(linkHandlersMatch[0], /"inPine"/);
 
 	const liveShareSrc = fs.readFileSync(path.join(root, "src/LiveShareTab.tsx"), "utf8");
 	assert.doesNotMatch(liveShareSrc, /localFiles/);

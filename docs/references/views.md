@@ -8,22 +8,27 @@ tools, MCP servers, skills, sources, schedules, conversations, boards, and pendi
 
 | View | Description |
 |---|---|
-| `overview` | Default. Text-based board showing triggers, agents, tools, and boards side by side (stacked when tall), joined by live activity lines; swarm leads show `swarm · round X of Y`. |
-| `office` | Pixel-art tower house with a room and color-coded robot per agent (main under the roof), day/night sky, and animated hand-offs. |
-| `workshop` | North Pole workshop: main agent is Santa, other agents are elves. |
+| `overview` | Default. Built-in internal view: live grid of active and recent sessions. While working, cards show live tooling (browser, app control, diffs, terminal/test output, and progress bars). When idle, cards switch to visual impression grids (Design artboards, Canvas playgrounds, session images), PR/code summaries, visited site strips, terminal receipts, and a unique geometric sigil and short ID per session. Rendered directly in the app (desktop, web, and mobile). |
+| `agents` | Built-in internal view: live agent operations and topology view with full task/tool/conversation context, active delegation & sub-agent trees, triggers (sources & schedules), live boards with task text, and MCP/skill wiring. Rendered directly in the app (desktop, web, and mobile). |
+| `office` | User-folder script (`~/.pine/views/office.ts`). Pixel-art tower house with a room and color-coded robot per agent (main under the roof), day/night sky, and animated hand-offs. |
+| `workshop` | User-folder script (`~/.pine/views/workshop.ts`). North Pole workshop: main agent is Santa, other agents are elves. |
 
-Pine updates these three on startup. To customize one, copy it to your own filename
-(`my-office.ts`). Editing a built-in file directly causes pine to restore its version and keep
-yours beside it as `<name>-mine.ts` (reported in startup notices). Deleting a built-in keeps it
-deleted.
+`overview` and `agents` live inside the Pine app itself (never stored in `~/.pine/views/`) so they
+can render live session previews, real task/tool details, and one-click actions. On upgrade from an
+older Pine, an unmodified `~/.pine/views/overview.ts` is retired automatically; if you customized
+it, your copy is kept beside it as `overview-mine.ts` (reported in startup notices).
+
+Pine keeps `office.ts` and `workshop.ts` up to date on startup. To customize one, copy it to your
+own filename (`my-office.ts`). Editing a bundled script directly causes pine to restore its version
+and keep yours beside it as `<name>-mine.ts`. Deleting a bundled script keeps it deleted.
 
 | Setting / Rule | Details |
 |---|---|
-| Location | `~/.pine/views/<name>.ts` or `.js` (`.ts` wins over `.js`). |
+| Location | `~/.pine/views/<name>.ts` or `.js` (`.ts` wins over `.js`) for custom script views. |
 | Naming & size | `^[a-z0-9][a-z0-9._-]{0,63}$` (max 64 chars, max 1 MB). |
-| `ui.view` | Selected view name in `pine.json`, also switchable at the top of the View panel (`⇧⌘O`, `☰ > View`, or `View > Toggle View`) or via `set_setting`. Default `overview` (else first valid view); `"off"` hides the panel and menu item. |
-| Platforms | Desktop app only (not mobile or web). |
-| Reloading edits | Close and reopen the View panel to reload a changed file. |
+| `ui.view` | Selected view name in `pine.json`, also switchable at the top of the View panel (`⇧⌘O`, `☰ > View`, or `View > Toggle View`) or via `set_setting`. Default `overview`; `"off"` hides the panel and menu item. |
+| Platforms | Built-in views (`overview`, `agents`) work on desktop, web, and mobile. Custom script views (`office`, `workshop`, and your own `.ts`/`.js` files) run on desktop only in a sandboxed iframe with structure-only state. |
+| Reloading edits | Close and reopen the View panel to reload a changed script file. |
 
 ## Writing a view
 
@@ -83,7 +88,7 @@ text, or event payloads. When you select a task, the panel renders its text outs
 |---|---|
 | `ViewState` | `{ at, agents, work, inputs, schedules, boards, selected?, dark, focused }`. Times are page-clock `Date.now()` ms. `dark`: dark theme active. `focused`: app window is in front (throttle animations when `false`). |
 | `ViewAgent` | `{ id, main, color, mode, mcp, skills, sources, schedules, conversations }` (main agent first; `color` is `#rrggbb`). |
-| `ViewConversation` | `{ id, main, branchOf?, worktree, busy, outside, goal?, swarm? }`. `id` is a session-stable number (never the name). `goal`: `"active" \| "paused" \| "met" \| "blocked" \| "limit"`. `swarm`: `{ status: "active" \| "waiting" \| "done" \| "paused" \| "limit", round, until, checking }`. |
+| `ViewConversation` | `{ id, main, branchOf?, worktree, busy, outside, goal?, swarm? }`. `id` is a session-stable number (never the name). `goal`: `"active" \| "waiting" \| "paused" \| "met" \| "blocked" \| "limit"`. `swarm`: `{ status: "active" \| "waiting" \| "done" \| "paused" \| "limit", round, until, checking }`. |
 | `ViewWork` | Active runs and runs ended within 30 minutes: `id`, `agent`, `copy` (sub-agent), `parent?`, `depth`, `from` (`ViewFrom`), `doing` (`ViewDoing`), `tool?`, `mcp?`, `skill?`, `steps?` (`{ done, total }`), `round?`, `board?`, `waitingOn`, `started`, `finished?`, `tools` (count), `calls?` (last 12 `ViewCall`: `{ tool, mcp?, at, ms?, ok? }`), `asking`, `mode?`, `held` (stricter than agent mode), `outside`, `conversation?`, `branch`, `worktree`, `swarm?` (`"lead" \| "check"`). |
 | `ViewFrom` | `{ k: "you" }`, `{ k: "clock", name? }`, `{ k: "source", name }`, `{ k: "outside", name }`, `{ k: "agent", id }`, `{ k: "copy", id }`, `{ k: "pine" }`. |
 | `ViewDoing` | `"thinking" \| "tool" \| "writing" \| "waiting" \| "asking" \| "done" \| "failed" \| "cancelled"`. |

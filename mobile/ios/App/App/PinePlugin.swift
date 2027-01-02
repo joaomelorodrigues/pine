@@ -182,7 +182,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		if let pines { Task { await pines.close() } }
 	}
 
-	// The page stays the page; subframes only load the sandboxed design artboard; an address of the web opens in Safari, anything else nowhere. Runs
+	// The page stays the page; subframes load the sandboxed design/canvas frames (plus nested https: embeds inside canvas.html); an address of the web opens in Safari, anything else nowhere. Runs
 	// before Capacitor's own policy, which would open any scheme in whatever app takes it.
 	override public func shouldOverrideLoad(_ action: WKNavigationAction) -> NSNumber? {
 		let url = action.request.url?.absoluteString ?? ""
@@ -192,7 +192,8 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 			if outside(url), let address = action.request.url { openOutside(address) }
 			return true
 		}
-		return url == "\(appOrigin)/design.html" ? nil : true
+		if url == "\(appOrigin)/design.html" || url == "\(appOrigin)/canvas.html" || url.hasPrefix("https://") { return nil }
+		return true
 	}
 
 	func openOutside(_ url: URL) {

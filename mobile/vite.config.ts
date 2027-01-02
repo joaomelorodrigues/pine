@@ -88,7 +88,7 @@ const csp = (platform: Platform): Plugin => ({
 		order: "post",
 		handler: (html) => {
 			if (!html.includes(charset)) throw new Error(`mobile/index.html has no ${charset}: the content security policy goes after it.`);
-			return html.replace(charset, `${charset}\n\t\t<meta http-equiv="Content-Security-Policy" content="${pageCsp({ media: [MEDIA_SOURCE[platform]], frame: [`${ORIGINS[platform].app}/design.html`] })}" />`);
+			return html.replace(charset, `${charset}\n\t\t<meta http-equiv="Content-Security-Policy" content="${pageCsp({ media: [MEDIA_SOURCE[platform]], frame: [`${ORIGINS[platform].app}/design.html`, `${ORIGINS[platform].app}/canvas.html`] })}" />`);
 		},
 	},
 });

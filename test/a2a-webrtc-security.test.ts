@@ -11,6 +11,7 @@ import {
 	DEFAULT_A2A_SEND_RATE,
 	MAX_A2A_PAYLOAD_BYTES,
 	parseA2ARoomChatMetadata,
+	parseA2ASendParams,
 	PINE_A2A_ROOM_CHAT_EXTENSION_URI,
 	redactSecrets,
 } from "../src/a2a-webrtc.ts";
@@ -147,6 +148,25 @@ describe("A2A v1.0 over WebRTC security invariants (pure)", () => {
 			metadata: { [PINE_A2A_ROOM_CHAT_EXTENSION_URI]: { guestName: "x".repeat(200) } },
 		});
 		assert.equal(longName?.guestName?.length, 80);
+
+		const badRefs = parseA2ASendParams({
+			message: {
+				messageId: "r-bad",
+				role: "ROLE_USER",
+				parts: [{ text: "hi" }],
+				referenceTaskIds: Array.from({ length: 9 }, (_, i) => `t-${i}`),
+			},
+		});
+		assert.ok("error" in badRefs);
+		const badRefChar = parseA2ASendParams({
+			message: {
+				messageId: "r-bad-char",
+				role: "ROLE_USER",
+				parts: [{ text: "hi" }],
+				referenceTaskIds: ["../escape"],
+			},
+		});
+		assert.ok("error" in badRefChar);
 	});
 
 	it("parses a2a.tools with zero-tool default and rejects invalid or unknown tool entries", () => {
@@ -622,6 +642,170 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 			guestB.channel.close();
 			privGuest.channel.close();
 			disGuest.channel.close();
+		}
+	});
+
+	it("enforces contextId/referenceTaskIds grant isolation and owner-peer room trust downgrade on untrusted join", async () => {
+		const host = await harness({
+			mockOptions: { directivesWithoutTools: true },
+			agents: {
+				social: {
+					persona: "# Social Host\n",
+					agent: { mode: "auto", a2a: { enabled: true } },
+				},
+			},
+		});
+		const worker = await harness({
+			mockOptions: { directivesWithoutTools: true },
+			agents: {
+				social: {
+					persona: "# Social Worker\n",
+					agent: { mode: "auto", a2a: { enabled: true } },
+				},
+				secret_local: {
+					persona: "# Secret Local\n",
+					agent: { mode: "auto", a2a: { enabled: true } },
+				},
+				non_a2a: {
+					persona: "# Non A2A\n",
+					agent: { mode: "auto" },
+				},
+			},
+		});
+
+		// 1. contextId reuses grant-scoped `a2a-ctx-*~u` session and `referenceTaskIds` never leaks across grants.
+		const g1 = await connectGuest(host, "social", "ctx-room", "chat", "guest-one");
+		const g2 = await connectGuest(host, "social", "ctx-room", "chat", "guest-two");
+		try {
+			const t1 = (await g1.channel.call("a2a.send", {
+				agent: "social",
+				trust: "owner", // wire spoof MUST be ignored
+				message: {
+					messageId: "c-1",
+					role: "ROLE_USER",
+					contextId: "shared-ctx-42",
+					parts: [{ text: mockMsg([{ text: "ARTIFACT_SECRET_G1" }], "step 1") }],
+				},
+			})) as { task: { id: string; metadata?: { session?: string; ownerPeer?: boolean } } };
+			assert.ok(t1.task.metadata?.session?.startsWith("a2a-ctx-"));
+			assert.ok(t1.task.metadata?.session?.endsWith("~u"));
+			assert.equal(t1.task.metadata?.ownerPeer, undefined, "wire-spoofed trust must never elevate");
+
+			const t2 = (await g1.channel.call("a2a.send", {
+				agent: "social",
+				message: {
+					messageId: "c-2",
+					role: "ROLE_USER",
+					contextId: "shared-ctx-42",
+					referenceTaskIds: [t1.task.id],
+					parts: [{ text: mockMsg([{ text: "step-2-ok" }], "step 2") }],
+				},
+			})) as { task: { id: string; metadata?: { session?: string } } };
+			assert.equal(t2.task.metadata?.session, t1.task.metadata?.session, "same grant + contextId reuses session");
+			const pineT2 = host.pine.tasks.list({ agent: "social" }).find((t) => t.meta?.label === `a2a:${t2.task.id}`);
+			assert.ok(pineT2?.prompt.includes("ARTIFACT_SECRET_G1"), "same-grant referenceTaskId injects prior artifact");
+
+			// Cross-grant referenceTaskId MUST be ignored.
+			const tCross = (await g2.channel.call("a2a.send", {
+				agent: "social",
+				message: {
+					messageId: "c-3",
+					role: "ROLE_USER",
+					contextId: "shared-ctx-42",
+					referenceTaskIds: [t1.task.id],
+					parts: [{ text: mockMsg([{ text: "cross-ok" }], "cross step") }],
+				},
+			})) as { task: { id: string; metadata?: { session?: string } } };
+			assert.notEqual(tCross.task.metadata?.session, t1.task.metadata?.session, "contextId session must be grant-scoped");
+			const pineCross = host.pine.tasks.list({ agent: "social" }).find((t) => t.meta?.label === `a2a:${tCross.task.id}`);
+			assert.equal(pineCross?.prompt.includes("ARTIFACT_SECRET_G1"), false, "cross-grant referenceTaskId must never leak");
+		} finally {
+			g1.channel.close();
+			g2.channel.close();
+		}
+
+		// 2. Pair host <-> worker as `trust: "owner"`, `approval: "auto"`, then test reverse A2A scoping & untrusted downgrade.
+		const peerInv = host.pine.peers.createInvite({ name: "mm", trust: "owner", approval: "auto", agents: ["*"] });
+		await worker.pine.peers.joinInvite({
+			link: peerInv.link,
+			name: "mbp2",
+			trust: "owner",
+			approval: "auto",
+			agents: ["*"],
+			dialOverride: async () => {
+				const [c, s] = duplexPair();
+				void host.pine.peers.acceptStream(s, { sshOwner: false }).catch(() => {});
+				return c;
+			},
+		});
+
+		worker.pine.remoteShares.setDialer(async () => {
+			const [c, s] = duplexPair();
+			void (async () => {
+				const auth = await authenticateChannel(s, host.pine.peers.identity, (ri) => host.pine.shares.prepareGuestAuth(ri));
+				const grant = host.pine.shares.commitGuestAuth(auth.meta);
+				host.pine.shares.attachGuestChannel(grant, s, auth.reader);
+			})().catch(() => {
+				if (!s.destroyed) s.destroy();
+			});
+			return c;
+		});
+
+		host.pine.agents.ensureConversation("social", "owner-queue");
+		const shareInv = host.pine.shares.createInvite("social", "owner-queue", {
+			service: "https://pine.example",
+			peerId: host.pine.peers.identity.peerId,
+			role: "chat",
+		});
+		const joined = await worker.pine.remoteShares.redeem(shareInv.link, { displayName: "mm" });
+		assert.equal(host.pine.shares.isOwnerPeerRoom("social", "owner-queue"), true);
+		assert.equal(worker.pine.remoteShares.isOwnerPeerHost(joined.id, "social"), true);
+
+		// Bring only `social` into the room; verify reverse `a2a.card` / `a2a.send` block `secret_local` and `non_a2a`.
+		const hostGrant = host.pine.shares.list({ agent: "social", session: "owner-queue" })[0].grants[0];
+		await worker.pine.remoteShares.runLocalAgent(joined.id, "social", mockMsg([{ text: "ready" }], "join room"));
+		await assert.rejects(
+			() =>
+				host.pine.shares.askGuestBroughtAgent({
+					agent: "social",
+					session: "owner-queue",
+					grantId: hostGrant.id,
+					remoteAgent: "secret_local",
+					text: "nope",
+					from: "mbp2",
+				}),
+			(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+		);
+
+		// Now an UNTRUSTED third-party guest joins the SAME room -> ownerRoom MUST immediately flip to false on BOTH daemons!
+		const outsider = await connectGuest(host, "social", "owner-queue", "chat", "outsider");
+		try {
+			assert.equal(host.pine.shares.isOwnerPeerRoom("social", "owner-queue"), false, "host must downgrade room trust on untrusted join");
+			// Wait briefly for `share.meta { ownerRoom: false }` push over the duplex channel.
+			const deadline = Date.now() + 2000;
+			while (worker.pine.remoteShares.isOwnerPeerHost(joined.id, "social") && Date.now() < deadline) {
+				await new Promise((r) => setTimeout(r, 20));
+			}
+			assert.equal(
+				worker.pine.remoteShares.isOwnerPeerHost(joined.id, "social"),
+				false,
+				"worker must immediately downgrade ownerRoom when untrusted guest joins",
+			);
+
+			// Subsequent reverse A2A call MUST run strictly untrusted (`~u`) even though host is a paired owner peer.
+			const downgraded = await host.pine.shares.askGuestBroughtAgent({
+				agent: "social",
+				session: "owner-queue",
+				grantId: hostGrant.id,
+				remoteAgent: "social",
+				text: mockMsg([{ text: "sandboxed-after-outsider" }], "after outsider"),
+				from: "mbp2",
+			});
+			assert.equal(downgraded.answer, "sandboxed-after-outsider");
+			assert.ok(downgraded.a2aTask?.metadata?.session?.toString().endsWith("~u"), "downgraded run must execute in ~u");
+			assert.equal(downgraded.a2aTask?.metadata?.ownerPeer, undefined);
+		} finally {
+			outsider.channel.close();
 		}
 	});
 });

@@ -104,13 +104,13 @@ export function site(deps: SiteDeps) {
 				}),
 			);
 		}
-		const meets = url.pathname === "/meet/config" || url.pathname === "/meet/host" || url.pathname === "/meet/join";
+		const meets = url.pathname === "/meet/config" || url.pathname === "/meet/host" || url.pathname === "/meet/join" || url.pathname === "/meet/relay";
 		if (meets && !env.MEET) return text(404, "There is no meeting service on this deployment.");
 		if (url.pathname === "/meet/config") {
 			if (await limited(request, env)) return text(429, "Too many requests from this address. Wait a minute and try again.");
 			return new Response(JSON.stringify(meetConfig(env.ICE, env.RELAY === "on")), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 		}
-		if (url.pathname === "/meet/host" || url.pathname === "/meet/join") {
+		if (url.pathname === "/meet/host" || url.pathname === "/meet/join" || url.pathname === "/meet/relay") {
 			if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return text(426, "A WebSocket upgrade is needed.");
 			const where = route(url);
 			if (!where) return text(400, "Name a machine id: ?id=<43 characters of base64url>.");
@@ -129,14 +129,18 @@ export function site(deps: SiteDeps) {
 		response.headers.set("X-Content-Type-Options", "nosniff");
 		response.headers.set("Referrer-Policy", "no-referrer");
 		const page = url.pathname.startsWith(PAGE);
-		// The sandboxed artboard frame (/page/design.html, or /page/design under Cloudflare's
-		// default auto-trailing-slash html_handling) is embedded by /page/ whose origin is opaque
-		// ("null"), so `frame-ancestors 'self'` would reject it in Chromium and WebKit. design.html
-		// carries its own strict <meta> DESIGN_CSP (connect-src 'none', frame-src 'none').
+		// The sandboxed artboard and canvas frames (/page/design.html, /page/canvas.html, or without
+		// .html under Cloudflare's default auto-trailing-slash html_handling) are embedded by /page/
+		// whose origin is opaque ("null"), so `frame-ancestors 'self'` would reject them in Chromium
+		// and WebKit. Each carries its own <meta> CSP (DESIGN_CSP / CANVAS_CSP).
 		const lowerPath = url.pathname.toLowerCase();
-		const designFrame = lowerPath === `${PAGE}design.html` || lowerPath === `${PAGE}design`;
+		const embeddedFrame =
+			lowerPath === `${PAGE}design.html` ||
+			lowerPath === `${PAGE}design` ||
+			lowerPath === `${PAGE}canvas.html` ||
+			lowerPath === `${PAGE}canvas`;
 		if (page) response.headers.set("Access-Control-Allow-Origin", "*");
-		if ((response.headers.get("content-type") ?? "").startsWith("text/html") && !designFrame) response.headers.set("Content-Security-Policy", page ? "frame-ancestors 'self'" : "frame-ancestors 'none'");
+		if ((response.headers.get("content-type") ?? "").startsWith("text/html") && !embeddedFrame) response.headers.set("Content-Security-Policy", page ? "frame-ancestors 'self'" : "frame-ancestors 'none'");
 		return response;
 	};
 }

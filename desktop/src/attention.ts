@@ -20,7 +20,7 @@ export interface AttentionItem extends AttentionProvenance {
 	kind: AttentionKind;
 	/** Plain yes/no permission eligible for bulk allow/deny. */
 	bulkable: boolean;
-	/** Flagged (`critical` or `tainted`): held out of default bulk selection so it cannot be rubber-stamped. */
+	/** Flagged (`critical` or `tainted`) for visual emphasis. */
 	guarded: boolean;
 	/** Arrival / creation timestamp (ms) for deterministic ordering. */
 	created: number;
@@ -47,9 +47,7 @@ export interface AttentionSummary {
 	permCount: number;
 	tokenCount: number;
 	questionCount: number;
-	/** Approval ids of plain, unguarded yes/no permissions (safe for Select All / bulk Allow). */
-	safePermIds: string[];
-	/** Approval ids of flagged (`critical` / `tainted`) permissions held out of Select All. */
+	/** Approval ids of flagged (`critical` / `tainted`) permissions. */
 	guardedPermIds: string[];
 	/** Approval ids of all plain yes/no permissions in item order. */
 	allPermIds: string[];
@@ -60,11 +58,6 @@ export interface AttentionSummary {
 /** Whether an approval is a plain yes/no permission (no secret inputs and no sign-in choices). */
 export function isYesNoApproval(req: Approval): boolean {
 	return !req.inputs?.length && !req.choices?.length;
-}
-
-/** Whether an approval is a plain yes/no permission with no critical or outside-content flag. */
-export function isBulkSafeApproval(req: Approval): boolean {
-	return isYesNoApproval(req) && !req.critical && !req.tainted;
 }
 
 /** Classifies an approval request into its attention card kind. */
@@ -92,14 +85,13 @@ export function matchesAttentionFilter(item: AttentionItem, filter: AttentionFil
 }
 
 /**
- * Summarizes waiting attention items across counts, safe vs guarded permission ids, and per-agent
+ * Summarizes waiting attention items across counts, permission ids, and per-agent
  * breakdown (preserving first-seen order).
  */
 export function summarizeAttention(items: AttentionItem[]): AttentionSummary {
 	let permCount = 0;
 	let tokenCount = 0;
 	let questionCount = 0;
-	const safePermIds: string[] = [];
 	const guardedPermIds: string[] = [];
 	const allPermIds: string[] = [];
 	const agents = new Map<string, AttentionAgentSummary>();
@@ -110,7 +102,6 @@ export function summarizeAttention(items: AttentionItem[]): AttentionSummary {
 			if (item.req) {
 				allPermIds.push(item.req.id);
 				if (item.guarded) guardedPermIds.push(item.req.id);
-				else safePermIds.push(item.req.id);
 			}
 		} else if (item.kind === "token") {
 			tokenCount++;
@@ -144,7 +135,6 @@ export function summarizeAttention(items: AttentionItem[]): AttentionSummary {
 		permCount,
 		tokenCount,
 		questionCount,
-		safePermIds,
 		guardedPermIds,
 		allPermIds,
 		byAgent: [...agents.values()],

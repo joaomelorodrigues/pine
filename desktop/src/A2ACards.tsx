@@ -4,6 +4,7 @@ import {
 	ChevronDownIcon,
 	ChevronRightIcon,
 	CopyIcon,
+	DownloadIcon,
 	ExternalLinkIcon,
 	FileCodeIcon,
 	FileIcon,
@@ -20,6 +21,7 @@ import {
 	estimateBase64Bytes,
 	formatA2ATaskState,
 	formatBytesCompact,
+	parseA2AArtifactUrl,
 	sanitizeA2AExternalHref,
 } from "../../src/a2a-sanitize.ts";
 import type { A2AArtifact, A2APart, A2ATask, A2ATaskState } from "./api.ts";
@@ -89,9 +91,41 @@ function JsonDataPart({ data, mediaType }: { data: unknown; mediaType?: string }
 	);
 }
 
-function ArtifactPartView({ part }: { part: A2APart }) {
-	const safeHref = part.url !== undefined ? sanitizeA2AExternalHref(part.url) : undefined;
-	const hasUnsafeUrl = part.url !== undefined && !safeHref;
+function downloadBase64File(base64: string, filename: string): void {
+	if (typeof window === "undefined" || typeof document === "undefined") return;
+	try {
+		const bin = window.atob(base64);
+		const bytes = new Uint8Array(bin.length);
+		for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+		const blob = new Blob([bytes], { type: "application/octet-stream" });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement("a");
+		a.href = url;
+		a.download = filename || "attachment";
+		document.body.appendChild(a);
+		a.click();
+		a.remove();
+		window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+	} catch {}
+}
+
+function ArtifactPartView({
+	part,
+	resolveArtifactUrl,
+}: {
+	part: A2APart;
+	resolveArtifactUrl?: (artifactId: string, inline: boolean) => string;
+}) {
+	const a2aArtifactId = part.url !== undefined ? parseA2AArtifactUrl(part.url) : undefined;
+	const safeHref = part.url !== undefined && !a2aArtifactId ? sanitizeA2AExternalHref(part.url) : undefined;
+	const hasUnsafeUrl = part.url !== undefined && !a2aArtifactId && !safeHref;
+	const partBytes =
+		typeof part.metadata?.bytes === "number" && Number.isFinite(part.metadata.bytes)
+			? part.metadata.bytes
+			: typeof part.raw === "string" && part.raw.length > 0
+				? estimateBase64Bytes(part.raw)
+				: undefined;
+	const resolvedArtifactDownload = a2aArtifactId && resolveArtifactUrl ? resolveArtifactUrl(a2aArtifactId, false) : undefined;
 
 	return (
 		<div className="flex flex-col gap-2">
@@ -103,7 +137,29 @@ function ArtifactPartView({ part }: { part: A2APart }) {
 
 			{part.data !== undefined ? <JsonDataPart data={part.data} mediaType={part.mediaType} /> : null}
 
-			{safeHref ? (
+			{a2aArtifactId ? (
+				<div
+					data-a2a-artifact-ref={a2aArtifactId}
+					className="inline-flex w-fit max-w-full items-center gap-2 rounded-md border border-border/70 bg-muted/40 px-2.5 py-1 text-xs text-foreground"
+				>
+					<FileIcon className="size-3.5 shrink-0 text-muted-foreground" />
+					<span className="truncate font-mono">{part.filename || `artifact-${a2aArtifactId.slice(0, 8)}`}</span>
+					{part.mediaType ? <span className="shrink-0 text-muted-foreground">({part.mediaType})</span> : null}
+					{partBytes !== undefined ? (
+						<span className="shrink-0 font-mono text-muted-foreground">{formatBytesCompact(partBytes)}</span>
+					) : null}
+					{resolvedArtifactDownload ? (
+						<a
+							href={resolvedArtifactDownload}
+							download={part.filename || a2aArtifactId}
+							className="inline-flex shrink-0 items-center gap-1 rounded border border-border/70 bg-background/80 px-1.5 py-0.5 text-[11px] hover:bg-muted"
+						>
+							<DownloadIcon className="size-3" />
+							<span>Download</span>
+						</a>
+					) : null}
+				</div>
+			) : safeHref ? (
 				<a
 					href={safeHref}
 					target="_blank"
@@ -125,11 +181,19 @@ function ArtifactPartView({ part }: { part: A2APart }) {
 			) : null}
 
 			{typeof part.raw === "string" && part.raw.length > 0 ? (
-				<div className="inline-flex w-fit max-w-full items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground">
+				<div className="inline-flex w-fit max-w-full items-center gap-2 rounded-md border border-border/70 bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground">
 					<FileIcon className="size-3.5 shrink-0" />
-					<span className="truncate font-mono">{part.filename || "binary attachment"}</span>
+					<span className="truncate font-mono text-foreground">{part.filename || "binary attachment"}</span>
 					{part.mediaType ? <span className="shrink-0">({part.mediaType})</span> : null}
-					<span className="shrink-0 font-mono">{formatBytesCompact(estimateBase64Bytes(part.raw))}</span>
+					<span className="shrink-0 font-mono">{formatBytesCompact(partBytes ?? estimateBase64Bytes(part.raw))}</span>
+					<button
+						type="button"
+						onClick={() => downloadBase64File(part.raw!, part.filename || "attachment")}
+						className="inline-flex shrink-0 items-center gap-1 rounded border border-border/70 bg-background/80 px-1.5 py-0.5 text-[11px] text-foreground hover:bg-muted"
+					>
+						<DownloadIcon className="size-3" />
+						<span>Download</span>
+					</button>
 				</div>
 			) : null}
 		</div>
@@ -137,7 +201,15 @@ function ArtifactPartView({ part }: { part: A2APart }) {
 }
 
 /** Structured A2A v1.0 Artifact card (text, collapsible JSON data, sanitized external URLs, binary chips). */
-export function ArtifactCardView({ artifact, className }: { artifact: A2AArtifact; className?: string }) {
+export function ArtifactCardView({
+	artifact,
+	resolveArtifactUrl,
+	className,
+}: {
+	artifact: A2AArtifact;
+	resolveArtifactUrl?: (artifactId: string, inline: boolean) => string;
+	className?: string;
+}) {
 	const title = artifact.name || `Artifact ${artifact.artifactId.slice(0, 8)}`;
 	return (
 		<div
@@ -159,7 +231,7 @@ export function ArtifactCardView({ artifact, className }: { artifact: A2AArtifac
 			</div>
 			<div className="flex flex-col gap-2">
 				{artifact.parts.map((part, i) => (
-					<ArtifactPartView key={`${artifact.artifactId}:${i}`} part={part} />
+					<ArtifactPartView key={`${artifact.artifactId}:${i}`} part={part} resolveArtifactUrl={resolveArtifactUrl} />
 				))}
 			</div>
 		</div>
@@ -171,11 +243,13 @@ export function A2ATaskCardView({
 	task,
 	agentName,
 	onCancel,
+	resolveArtifactUrl,
 	className,
 }: {
 	task: A2ATask;
 	agentName?: string;
 	onCancel?: () => void;
+	resolveArtifactUrl?: (artifactId: string, inline: boolean) => string;
 	className?: string;
 }) {
 	const resolvedAgent =
@@ -222,7 +296,7 @@ export function A2ATaskCardView({
 			{task.artifacts && task.artifacts.length > 0 ? (
 				<div className="flex flex-col gap-2">
 					{task.artifacts.map((artifact) => (
-						<ArtifactCardView key={artifact.artifactId} artifact={artifact} />
+						<ArtifactCardView key={artifact.artifactId} artifact={artifact} resolveArtifactUrl={resolveArtifactUrl} />
 					))}
 				</div>
 			) : isActive ? (

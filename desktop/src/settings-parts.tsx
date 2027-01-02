@@ -189,7 +189,7 @@ export const SELECT_ACTION_GRID =
 export const SECTION_ACTION = "@min-[29.75rem]/page:w-40";
 
 /** Model names can be longer than their trigger. Let options use the available width and wrap. */
-export const LIST = "w-auto min-w-(--anchor-width) max-w-(--available-width) [&_[data-slot=select-item]>span:first-child]:min-w-0";
+export const LIST = "w-auto min-w-(--anchor-width) max-w-(--available-width)";
 
 export function Wrapped({ children }: { children: ReactNode }) {
 	return <span className="min-w-0 whitespace-normal wrap-anywhere">{children}</span>;
@@ -285,7 +285,7 @@ export function SettingsItem(props: SettingsItemProps) {
 			)}
 			{...rest}
 		>
-			{media ? <ItemMedia variant={mediaVariant}>{media}</ItemMedia> : null}
+			{media ? <ItemMedia variant={mediaVariant} className={cn(mediaVariant === "icon" && "size-4")}>{media}</ItemMedia> : null}
 			<ItemContent className={cn("min-w-0 gap-0.5", actions && !interactive && "basis-44", contentClassName)}>
 				<ItemTitle className={cn("line-clamp-none flex max-w-full flex-wrap wrap-anywhere", titleClassName)}>{title}</ItemTitle>
 				{lines.map((line, i) => <ItemDescription key={i} className={cn("line-clamp-none wrap-anywhere", flush && "text-[13px] leading-5", descriptionClassName)}>{line}</ItemDescription>)}

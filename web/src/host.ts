@@ -148,7 +148,7 @@ function fileName(name: string): string {
 }
 
 /** The page's own preferences, as the bridge keeps them. */
-type PagePrefs = { notify: boolean; updates: boolean; keepRunning: boolean; worktreeByDefault: boolean; sidebarLayout: "curved" | "tree" | "flush"; hoverPreviews: boolean; look?: Look; storage?: PageStorage };
+type PagePrefs = { notify: boolean; updates: boolean; keepRunning: boolean; worktreeByDefault: boolean; sidebarLayout: "curved" | "tree" | "flush"; hoverPreviews: boolean; openLinks: "pine" | "browser"; look?: Look; storage?: PageStorage };
 
 /**
  * What the page keeps in its Web Storage (the side panel's widths, what is folded), which its
@@ -169,7 +169,7 @@ function cleanStorage(value: unknown): PageStorage | undefined {
 }
 type Kept = { prefs: PagePrefs; hosts: string[]; use?: string; names: Record<string, string> };
 
-const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true };
+const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true, openLinks: "pine" };
 const MAX_HOSTS = 20;
 const KEY_COMMENT = "pine-web";
 
@@ -193,14 +193,14 @@ const atStart = (label: string) => (label === YOUR_COMPUTER ? "Your computer" : 
 /** What the owner is told when the way to the paired computer `label` cannot be opened. All three may pass by themselves, so the bridge keeps trying. */
 function peerTrouble(label: string, reason: PeerClosed["reason"]): string {
 	if (reason === "absent") return `${atStart(label)} does not answer: it is off, asleep, or Pine is closed. This browser keeps trying, and connects when ${label} is back.`;
-	if (reason === "no-path") return `${atStart(label)} is there, but no direct connection could be made from this network. Try another network (another Wi-Fi, or your phone's data); this browser keeps trying meanwhile.`;
-	return "The meeting service is over its limits for now. Try again later; this browser keeps trying meanwhile.";
+	if (reason === "no-path") return `Could not connect to ${label} from this network right now. Check your connection; this browser keeps trying meanwhile.`;
+	return "The connection service is over its limits for now. Try again later; this browser keeps trying meanwhile.";
 }
 /** The same, while pairing, when no name is known yet: nothing is tried again, since the link is for one use and two minutes. */
 const PAIR_TROUBLE: Record<PeerClosed["reason"], string> = {
 	absent: "Your computer does not answer: it is off, asleep, or Pine is closed. Open Pine on your computer and add this device again.",
-	"no-path": "Your computer is there, but no direct connection could be made from this network. Try another network (another Wi-Fi, or your phone's data), then add this device again at your computer.",
-	limits: "The meeting service is over its limits for now. Try again later: add this device again at your computer.",
+	"no-path": "Could not connect to your computer right now. Check your connection, then add this device again at your computer.",
+	limits: "The connection service is over its limits for now. Try again later: add this device again at your computer.",
 };
 const notKnown = (label: string) => `This browser is no longer known to ${label}. Open Pine on ${label} and add this device again.`;
 const PAIR_EXPIRED = "This pairing link has expired or was used already. Open Pine on your computer and add this device again.";
@@ -717,7 +717,8 @@ export function webBridge(deps: WebBridgeDeps) {
 			await load();
 			const flag = (k: "notify" | "updates" | "keepRunning" | "worktreeByDefault" | "hoverPreviews") => (typeof change[k] === "boolean" ? (change[k] as boolean) : kept.prefs[k]);
 			const sidebarLayout = change.sidebarLayout === "curved" || change.sidebarLayout === "tree" || change.sidebarLayout === "flush" ? change.sidebarLayout : kept.prefs.sidebarLayout;
-			const next: PagePrefs = { notify: flag("notify"), updates: flag("updates"), keepRunning: flag("keepRunning"), worktreeByDefault: flag("worktreeByDefault"), sidebarLayout, hoverPreviews: flag("hoverPreviews") };
+			const openLinks = change.openLinks === "pine" || change.openLinks === "browser" ? change.openLinks : kept.prefs.openLinks;
+			const next: PagePrefs = { notify: flag("notify"), updates: flag("updates"), keepRunning: flag("keepRunning"), worktreeByDefault: flag("worktreeByDefault"), sidebarLayout, hoverPreviews: flag("hoverPreviews"), openLinks };
 			const look = "look" in change ? cleanLook(change.look) : kept.prefs.look;
 			if (look) next.look = look;
 			const storage = "storage" in change ? cleanStorage(change.storage) : kept.prefs.storage;
@@ -738,7 +739,7 @@ export function webBridge(deps: WebBridgeDeps) {
 		/** A user@host machine; a paired computer is added by its pairing link only. */
 		async addHost(host: string) {
 			await load();
-			if (!canAddHost) throw new Error("This address reaches no user@host machines: pair a computer instead, from Settings > Browser access in the Pine app on it.");
+			if (!canAddHost) throw new Error("This address reaches no user@host machines: pair a computer instead, from Settings > Pair in the Pine app on it.");
 			parseHost(host);
 			if (!kept.hosts.includes(host)) {
 				if (kept.hosts.length >= MAX_HOSTS) throw new Error(`There are ${MAX_HOSTS} machines already: forget one first.`);
@@ -904,6 +905,25 @@ export function webBridge(deps: WebBridgeDeps) {
 		},
 		guestShareTyping: async () => undefined,
 		guestShareSeen: async () => undefined,
+		guestShareCanvasList: async () => ({ state: { open: false, items: [] }, cursors: [] }),
+		guestShareCanvasGet: async () => {
+			throw new Error("Canvas is only available in a shared conversation.");
+		},
+		guestShareCanvasAsset: async () => {
+			throw new Error("Canvas is only available in a shared conversation.");
+		},
+		guestShareCanvasPatch: async () => {
+			throw new Error("Canvas is only available in a shared conversation.");
+		},
+		guestShareCanvasWrite: async () => {
+			throw new Error("Canvas is only available in a shared conversation.");
+		},
+		guestShareCanvasSend: async () => {
+			throw new Error("Canvas is only available in a shared conversation.");
+		},
+		guestShareCanvasErrors: async () => undefined,
+		guestShareDesignGet: async () => ({ snapshot: null, cursors: [] }),
+		guestShareCursor: async () => undefined,
 		/**
 		 * The network is back, the window regained focus, or visibility changed:
 		 * - When hidden, record when hiding started and wake reconnect loops so they park.

@@ -765,13 +765,15 @@ export function findTools(): Promise<void> {
 
 /**
  * What to put in front of a helper that works on things from anywhere (git looking at a folder,
- * a picture converter): it may read, write only in `write`, and has no network. Undefined where
- * there is no sandbox.
+ * a picture converter): it may read, write only in `write`, and has no network unless `opts.network`
+ * is explicitly set (used only for owner-initiated remote-base `git fetch`). Undefined where there
+ * is no sandbox.
  */
-export function helperArgv(write: string[] = []): string[] | undefined {
+export function helperArgv(write: string[] = [], opts: { network?: boolean } = {}): string[] | undefined {
 	const k = sandboxKind();
-	if (k === "linux") return jailed(bwrap, helperArgs(write), false);
-	if (k === "macos") return ["/usr/bin/sandbox-exec", "-p", `(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* ${subpaths(write)} (literal "/dev/null"))`];
+	const net = Boolean(opts.network);
+	if (k === "linux") return jailed(bwrap, helperArgs(write, undefined, undefined, net), net);
+	if (k === "macos") return ["/usr/bin/sandbox-exec", "-p", `(version 1)(allow default)${net ? "" : "(deny network*)"}(deny file-write*)(allow file-write* ${subpaths(write)} (literal "/dev/null"))`];
 	return undefined;
 }
 
@@ -1063,7 +1065,7 @@ export class Approvals {
 	private bus: Bus;
 	private log: Logger;
 	private timeoutMs: number;
-	private open = new Map<string, { req: ApprovalRequest; resolve: (r: ApprovalDecision) => void; timer: NodeJS.Timeout; refresh: () => void }>();
+	private open = new Map<string, { req: ApprovalRequest; resolve: (r: ApprovalDecision) => void; timer?: NodeJS.Timeout; refresh: () => void }>();
 	private contextFor?: (req: ApprovalRequest) => ApprovalContext | undefined;
 
 	constructor(bus: Bus, log: Logger, timeoutMs: number) {
@@ -1079,13 +1081,14 @@ export class Approvals {
 
 	/**
 	 * Puts a request to the owner. It counts as no after the approval timeout, which protects an
-	 * action nobody looked at.
+	 * action nobody looked at (pass `timeoutMs: 0` for prompts that stay open until answered or aborted).
 	 */
-	request(r: Omit<ApprovalRequest, "id" | "expires">, signal?: AbortSignal): Promise<ApprovalDecision> {
+	request(r: Omit<ApprovalRequest, "id" | "expires">, signal?: AbortSignal, opts?: { timeoutMs?: number }): Promise<ApprovalDecision> {
 		if (signal?.aborted) return Promise.resolve({ allow: false, by: "aborted", always: false });
 		let id: string;
 		do id = crypto.randomBytes(4).toString("hex"); while (this.open.has(id));
-		const req: ApprovalRequest = { ...r, summary: truncate(r.summary, 1500), details: clipDetails(r.details), id, expires: Date.now() + this.timeoutMs };
+		const waitMs = opts?.timeoutMs ?? this.timeoutMs;
+		const req: ApprovalRequest = { ...r, summary: truncate(r.summary, 1500), details: clipDetails(r.details), id, expires: waitMs > 0 ? Date.now() + waitMs : 0 };
 		const ctx = this.contextFor?.(req);
 		if (ctx) {
 			if (ctx.session && !req.session) req.session = ctx.session;
@@ -1096,7 +1099,7 @@ export class Approvals {
 		return new Promise((resolve, reject) => {
 			const onAbort = () => finish(false, "aborted");
 			const close = () => {
-				clearTimeout(entry.timer);
+				if (entry.timer) clearTimeout(entry.timer);
 				signal?.removeEventListener("abort", onAbort);
 				this.open.delete(id);
 			};
@@ -1114,7 +1117,8 @@ export class Approvals {
 				}
 			};
 			const arm = () => {
-				const timer = setTimeout(() => finish(false, "timeout"), this.timeoutMs);
+				if (waitMs <= 0) return undefined;
+				const timer = setTimeout(() => finish(false, "timeout"), waitMs);
 				timer.unref?.();
 				return timer;
 			};
@@ -1123,8 +1127,9 @@ export class Approvals {
 				resolve: ({ allow, by, always, values, persist }: ApprovalDecision) => finish(allow, by, always, values, persist),
 				timer: arm(),
 				refresh: () => {
-					clearTimeout(entry.timer);
-					req.expires = Date.now() + this.timeoutMs;
+					if (waitMs <= 0) return;
+					if (entry.timer) clearTimeout(entry.timer);
+					req.expires = Date.now() + waitMs;
 					entry.timer = arm();
 				},
 			};

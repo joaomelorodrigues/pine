@@ -281,3 +281,21 @@ export const Colored: Story = {
 		await expect(notes.hasAttribute("data-section-tinted")).toBe(false);
 	},
 };
+
+/** Pinned folders keep their FolderIcon (when open) or ChevronRightIcon (when folded) with a bottom-right corner star, including tinted folders. */
+export const Pinned: Story = {
+	args: { width: 320 },
+	beforeEach: () => {
+		store.lensPins = new Set([projectKey(PINE), projectKey(COVRFLOW)]);
+		store.folded = new Set([projectKey(COVRFLOW)]);
+		store.sectionColors = new Map([[projectKey(PINE), SECTION_COLORS[0].hex]]);
+	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=project][data-pinned]")).toHaveLength(2));
+		const pine = canvasElement.querySelector<HTMLElement>(`[data-folder="${CSS.escape(PINE)}"]`)!;
+		await expect(pine.querySelector("[data-slot=pin-badge]")).not.toBeNull();
+		const nameColor = getComputedStyle(pine.querySelector("[data-slot=project-name]")!).color;
+		const folderIconColor = getComputedStyle(pine.querySelector("[data-slot=pin-cutout] > svg")!).color;
+		await expect(folderIconColor).toBe(nameColor);
+	},
+};

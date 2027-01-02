@@ -85,17 +85,55 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "code", title: "Code panel", about: "Agent, files, changes, running programs, board, terminal, browser and design for the current conversation", hint: "[agent|files|changes|base|turn|running|board|terminal|browser|design|off]", keys: "⌥⌘B",
+		name: "code", title: "Code panel", about: "Agent, files, changes, running programs, board, terminal, browser, design and canvas for the current conversation", hint: "[agent|files|changes|base|turn|running|board|terminal|browser|design|canvas|off]", keys: "⌥⌘B",
 		run: (args) => {
 			const word = args.trim().toLowerCase();
 			if (!word) return store.command("code");
 			if (word === "off") return void (store.close("code"), store.touch());
-			if (!["agent", "changes", "base", "turn", "files", "running", "board", "terminal", "browser", "design"].includes(word)) return store.flash("The panel shows: agent, files, changes, base, turn, running, board, terminal, browser, design.");
-			return store.command(`code-${word}`);
+			if (!["agent", "changes", "base", "turn", "files", "shared", "artifacts", "running", "board", "terminal", "browser", "simulator", "design", "canvas"].includes(word)) return store.flash("The panel shows: agent, files, shared, changes, base, turn, running, board, terminal, browser, simulator, design, canvas.");
+			return store.command(`code-${word === "shared" ? "artifacts" : word}`);
+		},
+	},
+	{
+		name: "canvas",
+		title: "Canvas",
+		about: "Interactive HTML playground shared across you, agents, and room guests (`fullscreen`, `off`)",
+		hint: "[id|fullscreen|off]",
+		chat: true,
+		run: async (args, tab) => {
+			const t = chat(tab);
+			if (!t) return;
+			const raw = args.trim();
+			const lower = raw.toLowerCase();
+			if (lower === "fullscreen" || lower === "fs") {
+				store.setCanvasFullscreen(!(store.shown("code") && store.codeView === "canvas" && store.designFullscreen));
+				return;
+			}
+			if (lower === "off") {
+				if (store.shown("code") && store.codeView === "canvas") store.close("code");
+				void api.canvasOpen(t.agent, t.session, { open: false }).catch(() => {});
+				return;
+			}
+			store.setCodeView("canvas");
+			if (!store.shown("code")) store.open("code");
+			if (raw) void api.canvasOpen(t.agent, t.session, { open: true, activeId: raw }).catch(() => {});
 		},
 	},
 	{ name: "terminal", title: "Terminal", about: "Your own shell in the conversation's folder, in the code panel", keys: "⌃`", chat: true, run: () => store.command("code-terminal") },
 	{ name: "browser", title: "Browser", about: "The agent's browser, in the code panel", keys: "⇧⌘B", run: menu("browser") },
+	{
+		name: "simulator",
+		title: "Simulator",
+		about: "Live iOS simulator and Android emulator/device view, in the code panel",
+		chat: true,
+		run: (_args, tab) => {
+			const t = chat(tab);
+			if (!t) return;
+			t.simulatorActive = true;
+			store.setCodeView("simulator");
+			if (!store.shown("code")) store.open("code");
+		},
+	},
 	{
 		name: "design",
 		title: "Design",
@@ -148,7 +186,7 @@ export const COMMANDS: Command[] = [
 		chat: true,
 		run: () => store.toggleDesignFullscreen(),
 	},
-	{ name: "view", title: "View", about: "All of pine at a glance in a panel on the right, drawn by the view in pine's views folder", keys: "⇧⌘O", run: menu("view") },
+	{ name: "view", title: "Views", about: "All of pine at a glance: live sessions, agents, and custom views", keys: "⇧⌘O", run: menu("view") },
 	{ name: "goal", title: "Goal", about: "Keep the agent working until a goal is met", hint: "[objective|pause|resume|clear]", chat: true, run: (args, tab) => (chat(tab) ? (args.trim() ? store.setGoal(tab!, args) : store.askGoal(tab!)) : undefined) },
 	{ name: "btw", title: "Side question", about: "Ask a quick question without steering, pausing a goal, or adding to the conversation", hint: "<question>", keys: "⌘↩", chat: true, run: (args, tab) => (chat(tab) ? store.askBtw(tab!, args) : undefined) },
 	{ name: "swarm", title: "Swarm", about: "Have the agent lead a job. Sub-agents work through it on the board, and the answer is checked", hint: "[what is to be done|pause|resume|clear]", chat: true, run: (args, tab) => (chat(tab) ? store.setSwarm(tab!, args) : undefined) },

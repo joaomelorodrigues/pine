@@ -2,7 +2,7 @@ import { attachedFiles, attachmentName } from "../../src/attached.ts";
 import { stripReferencesNote } from "../../src/references.ts";
 import { isOwnerQuestionReply } from "./questions.ts";
 import { silent } from "../../src/silent.ts";
-import type { AskedQuestion, Conversation, GitBrief, GitPrBrief, PineEvent, Task, Todo } from "./api.ts";
+import type { Approval, AskedQuestion, Conversation, GitBrief, GitPrBrief, PineEvent, Task, Todo } from "./api.ts";
 import type { ActiveSubtask, Tab } from "./model.ts";
 import { ago, baseName, childKind, isConversationTurn, oneLine, short } from "./text.ts";
 
@@ -298,6 +298,7 @@ export function buildPreviewFromTab(tab: Tab, openQuestions?: readonly AskedQues
 export function buildPreviewAttention({
 	key,
 	tab,
+	approvals,
 	preview,
 	questions,
 	endedFailed,
@@ -307,6 +308,7 @@ export function buildPreviewAttention({
 }: {
 	key: string;
 	tab?: Tab;
+	approvals?: readonly Approval[];
 	preview?: ConversationPreviewData;
 	questions?: readonly AskedQuestion[];
 	endedFailed: boolean;
@@ -315,16 +317,15 @@ export function buildPreviewAttention({
 	subtasks: readonly ActiveSubtask[];
 }): PreviewAttentionItem[] {
 	const items: PreviewAttentionItem[] = [];
-	if (tab) {
-		for (const { req } of tab.approvals.values()) {
-			items.push({
-				id: `approval:${req.id}`,
-				kind: "approval",
-				title: req.critical ? "Critical approval required" : "Approval required",
-				body: req.summary || req.why || req.tool,
-				...(req.critical ? { critical: true } : {}),
-			});
-		}
+	const reqs = approvals ?? (tab ? [...tab.approvals.values()].map((a) => a.req) : []);
+	for (const req of reqs) {
+		items.push({
+			id: `approval:${req.id}`,
+			kind: "approval",
+			title: req.critical ? "Critical approval required" : "Approval required",
+			body: req.summary || req.why || req.tool,
+			...(req.critical ? { critical: true } : {}),
+		});
 	}
 	for (let idx = 0; idx < (questions?.length ?? 0); idx++) {
 		const q = questions![idx];

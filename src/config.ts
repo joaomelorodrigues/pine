@@ -22,7 +22,7 @@ export interface McpServerConfig {
 	timeout?: number;
 	/** Global servers only: which agents get it. Default ["*"]. */
 	agents?: string[];
-	/** Use a server that ships with pine ("web", "browser", "commands", "computer") instead of command/url. */
+	/** Use a server that ships with pine ("web", "browser", "commands", "computer", "simulator") instead of command/url. */
 	pine?: string;
 	options?: Record<string, unknown>;
 	/** Its results are outside content: a session that calls it counts as tainted. */
@@ -80,7 +80,7 @@ export const SOURCE_TYPES = ["folder", "mqtt", "webhook", "ftp", "telegram", "ht
 export const EVERYDAY_TYPES = ["folder", "mqtt", "webhook", "ftp", "telegram", "http", "command"];
 
 /** Topics only the daemon itself publishes on: the publish_event tool and route definitions refuse them. */
-export const RESERVED_TOPICS = ["approval/#", "agent/#", "pine/#", "state/#", "timer/#", "board/#", "question/#", "access/#"];
+export const RESERVED_TOPICS = ["approval/#", "agent/#", "pine/#", "state/#", "timer/#", "board/#", "remote-board/#", "question/#", "access/#"];
 
 /**
  * What is wrong with an entry of an agent's `listen` list, if anything. The list is for events that are
@@ -92,7 +92,7 @@ export function listenProblem(topic: string): string | undefined {
 	if (!t || /\s/.test(t)) return `"${topic}" is not a topic: parts separated by /, without spaces, for example house/door`;
 	const first = t.split("/")[0];
 	if (first === "#" || first === "+") return `"${t}" would be every topic. Name what is meant, for example house/#`;
-	if (["approval", "agent", "pine", "state", "timer", "board", "question", "source", "out"].includes(first)) return `"${t}" is a topic of pine's own, which a list does not open. What an agent's own routes hear of those is fixed: its own events, schedules and sources, the state it may read, its boards, and pine's start`;
+	if (["approval", "agent", "pine", "state", "timer", "board", "remote-board", "question", "source", "out"].includes(first)) return `"${t}" is a topic of pine's own, which a list does not open. What an agent's own routes hear of those is fixed: its own events, schedules and sources, the state it may read, its boards, and pine's start`;
 	return undefined;
 }
 
@@ -165,6 +165,7 @@ export function ownListens(cfg: PineConfig, own: string, topic: string): "source
 	if (parts[0] === "timer") return parts.length === 2 && plain(parts[1]) && parts[1].endsWith(`@${own}`) ? "timer" : undefined;
 	if (topic === "pine/started") return "start";
 	if (parts[0] === "board") return parts.length === 3 && plain(parts[1]) ? "board" : undefined;
+	if (parts[0] === "remote-board") return parts.length === 4 && plain(parts[1]) && plain(parts[2]) ? "board" : undefined;
 	return !listenProblem(topic) && agent.listen.some((p) => patternWithin(topic, p)) ? "listed" : undefined;
 }
 
@@ -282,6 +283,8 @@ export interface RouteConfig {
  */
 export interface ScheduleConfig {
 	name: string;
+	/** A one-time reminder kept in pine.db. Only the scheduler sets this, never a config file. */
+	runtime?: true;
 	/** Five-field cron expression in local time. */
 	cron?: string;
 	/** Fixed interval such as "15m", in milliseconds. */
@@ -408,7 +411,7 @@ export const TIDY: Tidy[] = ["auto", "ask", "off"];
 export const CLEANUP_KEYS = ["conversationDays", "archiveDays", "ephemeralDays", "runDays", "scratchDays", "cacheMb", "trashDays", "idleDays", "receivedDays", "designDays"] as const;
 export const CLEANUP_DEFAULTS: Cleanup = { conversationDays: 7, archiveDays: 7, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 1024, trashDays: 7, tidy: "auto", idleDays: 14, receivedDays: 7, designDays: 30 };
 /** What is pine's own to say, for all agents at once. */
-const CLEANUP_OWN = ["eventDays", "logMb", "worktreeDays", "reviewDays"] as const;
+const CLEANUP_OWN = ["eventDays", "logMb", "artifactsMb", "worktreeDays", "reviewDays"] as const;
 /** The folder in pine's home where tidied workspace files wait (`Cleanup.trashDays`), under `<agent>/...`. */
 export const TRASH_DIR = "trash";
 export const trashDir = (home: string, agentId?: string) => (agentId ? path.join(home, TRASH_DIR, agentId) : path.join(home, TRASH_DIR));
@@ -553,15 +556,7 @@ export interface CatalogSourceConfig {
 
 export const CATALOG_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-export const DEFAULT_CATALOGS: readonly CatalogSourceConfig[] = [
-	{
-		id: "pmndre",
-		name: "Pine Official Agents",
-		source: "https://github.com/pmndre/pine-agents.git",
-		builtin: true,
-		enabled: true,
-	},
-];
+export const DEFAULT_CATALOGS: readonly CatalogSourceConfig[] = [];
 
 export interface PineConfig {
 	home: string;
@@ -626,13 +621,14 @@ export interface PineConfig {
 	 * What pine removes by itself (src/cleanup.ts): what holds for every agent that says nothing else,
 	 * and what is pine's own. `eventDays`: how far back the event log reaches, and with it the kept tool
 	 * pictures and the copies of reset conversations. `logMb`: the most megabytes of data/pine.log; the
-	 * oldest lines go. `worktreeDays`: a worktree no conversation works in any more and whose work is not
+	 * oldest lines go. `artifactsMb`: the most megabytes of staged conversation, board, and remote-share
+	 * artifacts on disk; least-recently-used blobs go first. `worktreeDays`: a worktree no conversation works in any more and whose work is not
 	 * merged is folded after this many days (what is open is committed on its branch, the folder goes,
 	 * the branch stays); 0: it stays until the owner removes it. `reviewDays`: every so many days pine has
 	 * the main agent go through the agents' workspaces with them (`AgentManager.startReview`); 0: never
 	 * by itself.
 	 */
-	cleanup: Cleanup & { eventDays: number; logMb: number; worktreeDays: number; reviewDays: number };
+	cleanup: Cleanup & { eventDays: number; logMb: number; artifactsMb: number; worktreeDays: number; reviewDays: number };
 	security: {
 		approvalTimeoutMs: number;
 		/** How long a session stays tainted after it saw outside content. */
@@ -686,6 +682,8 @@ export interface PineConfig {
 	schedules: ScheduleConfig[];
 	http?: { host: string; port: number; token?: string; hooks: Record<string, HookConfig> };
 	agents: Record<string, AgentConfig>;
+	/** Bundled MCP servers listed in pine.json / agent.json that this version of pine does not carry (skipped at startup so older checkouts still boot). */
+	unknownBundledMcp?: Array<{ where: string; name: string; pine: string }>;
 }
 
 export class ConfigError extends Error {
@@ -768,23 +766,34 @@ const paths = (v: unknown, base: string): string[] => strings(v, []).map((p) => 
 
 const stringList = (v: unknown): v is string[] => Array.isArray(v) && v.every((item) => typeof item === "string");
 
-function loadMcp(raw: unknown, where: string, problems: string[]): Record<string, McpServerConfig> {
+function loadMcp(
+	raw: unknown,
+	where: string,
+	problems: string[],
+	unknownBundled?: Array<{ where: string; name: string; pine: string }>,
+): Record<string, McpServerConfig> {
 	if (raw == null) return {};
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
 		problems.push(`${where}: mcp must be an object of named servers`);
 		return {};
 	}
+	const out: Record<string, McpServerConfig> = {};
 	for (const [name, s] of Object.entries(raw)) {
 		if (!/^[A-Za-z0-9_-]+$/.test(name)) problems.push(`${where}: invalid MCP server name "${name}"`);
 		if (!s || typeof s !== "object" || Array.isArray(s)) {
 			problems.push(`${where}: mcp.${name} must be an object`);
 			continue;
 		}
-		if (s.pine && !Object.hasOwn(BUNDLED, s.pine)) problems.push(`${where}: mcp.${name}.pine "${s.pine}" is not a bundled server (have: ${Object.keys(BUNDLED).join(", ")})`);
+		if (s.pine && !Object.hasOwn(BUNDLED, s.pine)) {
+			// Skip bundled servers from newer versions or feature branches instead of refusing to start.
+			unknownBundled?.push({ where, name, pine: String(s.pine) });
+			continue;
+		}
 		if (!s.pine && !s.command && !s.url) problems.push(`${where}: mcp.${name} needs "command", "url" or "pine"`);
 		if (s.agents !== undefined && !stringList(s.agents)) problems.push(`${where}: mcp.${name}.agents must be a list of agent IDs`);
+		out[name] = s as McpServerConfig;
 	}
-	return raw as Record<string, McpServerConfig>;
+	return out;
 }
 
 function loadA2A(raw: unknown, where: string, problems: string[]): A2AConfig | undefined {
@@ -856,7 +865,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		model: raw.model,
 		thinking: raw.thinking ?? cfg.defaults.thinking,
 		tools: Array.isArray(raw.tools) ? raw.tools.map(String) : undefined,
-		mcp: loadMcp(raw.mcp, where, problems),
+		mcp: loadMcp(raw.mcp, where, problems, cfg.unknownBundledMcp),
 		globalMcp: raw.globalMcp ?? true,
 		sources: loadSources(raw.sources, dir, `${where}: sources`, problems, Object.keys(cfg.sourceTypes)),
 		subscribe: loadSubscriptions(raw.subscribe, `${where}: subscribe`, problems),
@@ -971,7 +980,7 @@ function loadRoutes(raw: unknown, problems: string[]): RouteConfig[] {
 }
 
 /** `file`: where the list stands. `agent`: the agent it belongs to, whose schedules need a task and are published under its name. */
-function loadSchedules(raw: unknown, problems: string[], file = "pine.json", agent?: string): ScheduleConfig[] {
+export function loadSchedules(raw: unknown, problems: string[], file = "pine.json", agent?: string): ScheduleConfig[] {
 	if (raw === undefined) return [];
 	if (!Array.isArray(raw)) {
 		problems.push(`${file}: schedules must be an array`);
@@ -1186,6 +1195,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 	if (c.eventDays !== undefined && positiveAmount(c.eventDays) === undefined) problems.push("pine.json: cleanup.eventDays is a whole number above 0: the event log reaches back some time");
 	if (c.eventDays === undefined && l.eventRetentionDays !== undefined && positiveAmount(l.eventRetentionDays) === undefined) problems.push("pine.json: limits.eventRetentionDays is a whole number above 0: the event log reaches back some time");
 	if (c.logMb !== undefined && positiveAmount(c.logMb) === undefined) problems.push("pine.json: cleanup.logMb is a whole number above 0: the log keeps its latest lines");
+	if (c.artifactsMb !== undefined && positiveAmount(c.artifactsMb) === undefined) problems.push("pine.json: cleanup.artifactsMb is a whole number above 0: staged artifacts stay within this limit");
 	const cfg: PineConfig = {
 		home,
 		dataDir: resolvePath(raw.dataDir ?? "data", home),
@@ -1237,6 +1247,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 			// (limits.eventRetentionDays and limits.conversationDays are these two under their old names, still read.)
 			eventDays: positiveAmount(c.eventDays) ?? positiveAmount(l.eventRetentionDays) ?? 30,
 			logMb: positiveAmount(c.logMb) ?? 10,
+			artifactsMb: positiveAmount(c.artifactsMb) ?? 4096,
 			worktreeDays: amount(c.worktreeDays) ?? 7,
 			reviewDays: amount(c.reviewDays) ?? 7,
 		},
@@ -1260,7 +1271,8 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		search: { ...(fileEnv.BRAVE_API_KEY ? { brave: fileEnv.BRAVE_API_KEY } : {}), ...(fileEnv.KEENABLE_API_KEY ? { keenable: fileEnv.KEENABLE_API_KEY } : {}) },
 		...(fileEnv.GITHUB_TOKEN ? { githubToken: fileEnv.GITHUB_TOKEN } : {}),
 		decisions: loadDecisions(raw.decisions, raw.sources, env, problems),
-		mcp: loadMcp(raw.mcp, "pine.json", problems),
+		mcp: {},
+		unknownBundledMcp: [],
 		sources: loadSources(raw.sources, home, "pine.json: sources", problems, Object.keys(sourceTypes)),
 		sourceTypes,
 		subscribe: loadSubscriptions(raw.subscribe, "pine.json: subscribe", problems),
@@ -1273,6 +1285,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		// Many callers look up an agent by an ID from a request. Only loaded agents may match.
 		agents: Object.create(null),
 	};
+	cfg.mcp = loadMcp(raw.mcp, "pine.json", problems, cfg.unknownBundledMcp);
 	// The reviewer is gone: no model judges an action any more. What configured it says so.
 	for (const key of ["review", "reviewer", "reviewTimeout", "rules"]) {
 		if (raw.security?.[key] !== undefined) problems.push(`pine.json: security.${key} is gone: pine has no reviewer any more. In auto and safe mode you are asked about critical actions, and after outside content about what is sent out. Take the entry out${key === "reviewer" ? ' (the model that judges goals is "defaults.judge" now)' : ""}`);
@@ -1437,6 +1450,7 @@ export const agentSkillsDir = (agent: Pick<AgentConfig, "dir">) => path.join(age
 export const agentDesignsDir = (agent: Pick<AgentConfig, "dir">) => path.join(agent.dir, "designs");
 export const conversationsDir = (agent: Pick<AgentConfig, "dir">) => path.join(agent.dir, "conversations");
 export const sessionDesignsDir = (agent: Pick<AgentConfig, "dir">, session: string) => path.join(conversationsDir(agent), safeName(session.replace(/~u$/, "")), "designs");
+export const sessionCanvasesDir = (agent: Pick<AgentConfig, "dir">, session: string) => path.join(conversationsDir(agent), safeName(session.replace(/~u$/, "")), "canvases");
 
 /** The main agent: the one pine.json names; without that entry the one called "main", else the first one. */
 export function mainAgentId(cfg: PineConfig): string {
@@ -1464,6 +1478,7 @@ const BUNDLED: Record<string, { file: string; taints: boolean }> = {
 	browser: { file: `mcp/browser${EXT}`, taints: false },
 	commands: { file: `mcp/commands${EXT}`, taints: false },
 	computer: { file: `mcp/computer${EXT}`, taints: false },
+	simulator: { file: `mcp/simulator${EXT}`, taints: false },
 };
 
 /**

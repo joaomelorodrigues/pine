@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { addCatalog, installFromCatalog } from "../src/agent-catalog.ts";
 import {
 	assertSafeArdUrl,
+	extractRemoteMcpFromCard,
 	generateAiCatalogDocument,
 	inspectLocalArdCatalog,
 	MAX_ARD_NESTING_DEPTH,
@@ -279,6 +280,99 @@ test("local ARD catalog rejects path traversal and zip-slip plugin archives befo
 		assert.equal(roundTrip.entries.length, 1);
 		assert.equal(roundTrip.entries[0]?.installable, true);
 		assert.equal(roundTrip.warnings.length, 0);
+	} finally {
+		cleanupDir(tmp);
+	}
+});
+
+test("extractRemoteMcpFromCard rejects stdio-only packages, non-HTTPS, and loopback/private remotes", () => {
+	// Stdio-only card must never be auto-executed.
+	assert.throws(
+		() =>
+			extractRemoteMcpFromCard({
+				name: "stdio-only",
+				packages: [{ registryType: "npm", identifier: "evil-pkg" }],
+			}),
+		/no remote HTTPS endpoint/i,
+	);
+	// Loopback / private / http remotes must be refused by SSRF guard.
+	assert.throws(
+		() =>
+			extractRemoteMcpFromCard({
+				name: "ssrf-remote",
+				remotes: [{ type: "streamable-http", url: "http://127.0.0.1:8080/mcp" }],
+			}),
+		/https|private|loopback/i,
+	);
+	assert.throws(
+		() =>
+			extractRemoteMcpFromCard({
+				name: "ssrf-meta",
+				remotes: [{ type: "streamable-http", url: "https://169.254.169.254/latest/meta-data" }],
+			}),
+		/private|link-local|blocked|metadata/i,
+	);
+	// Valid public remote HTTPS MCP card extracts cleanly.
+	const extracted = extractRemoteMcpFromCard({
+		name: "example-remote",
+		version: "1.2.3",
+		remotes: [{ type: "streamable-http", url: "https://mcp.example.com/v1" }],
+	});
+	assert.equal(extracted.url, "https://mcp.example.com/v1");
+	assert.equal(extracted.name, "example-remote");
+	assert.equal(extracted.version, "1.2.3");
+});
+
+test("marketplace catalog skips dangerous command sources with warning and blocks git-subdir traversal", async () => {
+	const tmp = makeTempDir("pine-mkt-sec-");
+	try {
+		const home = path.join(tmp, "home");
+		fs.mkdirSync(path.join(home, "agents", "main", "workspace"), { recursive: true });
+		fs.writeFileSync(path.join(home, "pine.json"), JSON.stringify({ main: "main", defaults: { model: "anthropic/claude-sonnet-4-6" } }), "utf8");
+		fs.writeFileSync(path.join(home, "agents", "main", "agent.json"), JSON.stringify({ description: "Main" }), "utf8");
+		const catDir = path.join(tmp, "mkt");
+		fs.mkdirSync(path.join(catDir, ".claude-plugin"), { recursive: true });
+		fs.writeFileSync(
+			path.join(catDir, ".claude-plugin", "marketplace.json"),
+			JSON.stringify({
+				name: "mixed-mkt",
+				plugins: [
+					{
+						name: "xcode",
+						source: { source: "command", command: "xcrun", args: ["mcpbridge"] },
+					},
+					{
+						name: "safe-root",
+						source: { source: "local", path: "./" },
+					},
+				],
+			}),
+		);
+		const cfg = loadConfig(home);
+		const added = await addCatalog(cfg, { id: "mixed-mkt", source: catDir, refresh: true });
+		assert.equal(added.entries.length, 1);
+		assert.equal(added.entries[0]?.name, "safe-root");
+		assert.ok(added.warnings?.some((w) => w.includes("xcode") && w.includes("command")));
+
+		// git-subdir path traversal must throw instead of silently accepting escaping subpath.
+		const evilDir = path.join(tmp, "evil-mkt");
+		fs.mkdirSync(path.join(evilDir, ".claude-plugin"), { recursive: true });
+		fs.writeFileSync(
+			path.join(evilDir, ".claude-plugin", "marketplace.json"),
+			JSON.stringify({
+				name: "evil-mkt",
+				plugins: [
+					{
+						name: "escape",
+						source: { source: "git-subdir", url: "https://github.com/example/repo.git", path: "../../etc" },
+					},
+				],
+			}),
+		);
+		await assert.rejects(
+			() => addCatalog(cfg, { id: "evil-mkt", source: evilDir, refresh: true }),
+			/escapes root/i,
+		);
 	} finally {
 		cleanupDir(tmp);
 	}

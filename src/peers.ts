@@ -12,6 +12,12 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import {
+	DEFAULT_A2A_ARTIFACT_GUEST_READ_RATE,
+	DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE,
+	extractA2AFileParts,
+	pullArtifactFromChannel,
+} from "./a2a-artifacts.ts";
+import {
 	type A2AAgentCard,
 	type A2ABundleResponse,
 	type A2ACardResponse,
@@ -25,6 +31,13 @@ import {
 	MAX_A2A_PAYLOAD_BYTES,
 	type ShareA2AProvider,
 } from "./a2a-webrtc.ts";
+import {
+	ARTIFACT_ID_RE,
+	ArtifactStore,
+	type ConversationArtifactMeta,
+	requiresLargeArtifactApproval,
+	type StagedArtifactRecord,
+} from "./artifacts.ts";
 import { type AgentConfig, mainAgentId, matchRemoteDelegate, type PineConfig, purposeOf, validPeerName } from "./config.ts";
 import type { HandedFile } from "./handover.ts";
 import {
@@ -470,6 +483,7 @@ export class PeerManager {
 	private identityFile: string;
 	private peersFile: string;
 	readonly identity: PeerIdentity;
+	readonly artifacts: ArtifactStore;
 
 	private peers = new Map<string, PeerRecord>();
 	private byPeerId = new Map<string, PeerRecord>();
@@ -477,6 +491,8 @@ export class PeerManager {
 	private ephemeralChannels = new Map<PeerChannel, PeerRecord>();
 	private catalogs = new Map<string, RemoteAgentInfo[]>();
 	private a2aCardCache = new Map<string, { cards: A2AAgentCard[]; refreshedAt: number }>();
+	private a2aArtifactRefs = new Map<string, Map<string, ConversationArtifactMeta>>();
+	private artifactInFlight = new Map<string, Promise<StagedArtifactRecord>>();
 	private a2a?: ShareA2AProvider;
 	private invites: InviteStore;
 	private lanGate: LanPairingGate;
@@ -496,10 +512,11 @@ export class PeerManager {
 	private reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private stopped = false;
 
-	constructor(opts: { cfg: PineConfig; bus: Bus; log: Logger; now?: () => number }) {
+	constructor(opts: { cfg: PineConfig; bus: Bus; log: Logger; now?: () => number; artifacts?: ArtifactStore }) {
 		this.cfg = opts.cfg;
 		this.bus = opts.bus;
 		this.log = opts.log;
+		this.artifacts = opts.artifacts ?? new ArtifactStore({ dir: path.join(opts.cfg.dataDir, "artifacts") });
 		this.invites = new InviteStore(opts.now);
 		this.lanGate = new LanPairingGate(opts.now);
 		this.limiter = new RateLimiter(opts.now);
@@ -664,6 +681,25 @@ export class PeerManager {
 
 	get(name: string): PeerRecord | undefined {
 		return this.peers.get(name);
+	}
+
+	/**
+	 * Verify whether an Ed25519-authenticated `peerId` belongs to a locally paired `trust: "owner"`,
+	 * `approval: "auto"` peer (and, when `agentId` is supplied, that `agentId` is exposed to that peer).
+	 * Also surfaces `files` (`peer.files`) so room artifact transfer honors per-peer file permission.
+	 */
+	ownerPeerTrust(peerId: string, agentId?: string): { owner: boolean; peerName?: string; files?: boolean } {
+		if (!peerId) return { owner: false };
+		for (const p of this.peers.values()) {
+			if (p.peerId !== peerId) continue;
+			if (p.trust !== "owner" || p.approval !== "auto") continue;
+			if (agentId) {
+				const allowed = catalogForPeer(p, this.localCatalog()).some((a) => a.id === agentId);
+				if (!allowed) continue;
+			}
+			return { owner: true, peerName: p.name, files: Boolean(p.files) };
+		}
+		return { owner: false };
 	}
 
 	list(): PeerSummary[] {
@@ -1021,6 +1057,11 @@ export class PeerManager {
 				this.a2aCardCache.delete(name);
 				this.a2aCardCache.set(patch.name, a2aCat);
 			}
+			const a2aArts = this.a2aArtifactRefs.get(name);
+			if (a2aArts) {
+				this.a2aArtifactRefs.delete(name);
+				this.a2aArtifactRefs.set(patch.name, a2aArts);
+			}
 			rec.name = patch.name;
 			this.peers.set(rec.name, rec);
 		}
@@ -1087,6 +1128,8 @@ export class PeerManager {
 		this.a2a?.cancelGrant(`peer:${name}`);
 		this.catalogs.delete(name);
 		this.a2aCardCache.delete(name);
+		this.a2aArtifactRefs.delete(name);
+		this.artifacts.revokeRemoteShare(`peer:${name}`);
 		this.limiter.clear(rec.peerId || rec.name);
 		this.savePeers();
 		this.emitChanged();
@@ -1715,11 +1758,15 @@ export class PeerManager {
 					if (!this.a2a.agentCard(targetAgent)) {
 						throw new PeerError("forbidden", `agent "${targetAgent}" does not expose A2A`);
 					}
+					const ownerTrusted = current.trust === "owner";
+					const ownerFiles = ownerTrusted && Boolean(current.files);
 					return await this.a2a.send({
 						grantId: `peer:${current.name}`,
 						channelId,
 						agentId: targetAgent,
 						params: p,
+						trust: ownerTrusted ? "owner" : "untrusted",
+						filesAllowed: ownerFiles,
 						onStatus: (ev) => {
 							if (!channel.isClosed) channel.notify("a2a.status", ev);
 						},
@@ -1738,6 +1785,16 @@ export class PeerManager {
 					if (!this.a2a) throw new PeerError("internal", "a2a is not configured");
 					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
 					return this.a2a.cancel(`peer:${current.name}`, p);
+				}
+				if (method === "a2a.artifact_read") {
+					if (!this.a2a?.readArtifactChunk) throw new PeerError("internal", "a2a artifact streaming is not configured");
+					const limit = current.trust === "owner" ? DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE : DEFAULT_A2A_ARTIFACT_GUEST_READ_RATE;
+					const rate = this.limiter.consume(`a2a-art:${current.peerId || current.name}`, limit);
+					if (!rate.ok) {
+						throw new PeerError("rate_limited", "artifact download rate limit exceeded; try again later");
+					}
+					const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+					return this.a2a.readArtifactChunk(`peer:${current.name}`, p);
 				}
 				if (method === "a2a.bundle") {
 					if (!this.a2a) throw new PeerError("internal", "a2a is not configured");
@@ -1931,20 +1988,96 @@ export class PeerManager {
 		return res;
 	}
 
+	private rememberA2ATaskArtifacts(peerName: string, task: A2ATask | undefined): void {
+		if (!task?.artifacts?.length) return;
+		const parts = extractA2AFileParts(task);
+		if (!parts.length) return;
+		let map = this.a2aArtifactRefs.get(peerName);
+		if (!map) {
+			map = new Map();
+			this.a2aArtifactRefs.set(peerName, map);
+		}
+		for (const p of parts) {
+			if (!p.artifactId || !ARTIFACT_ID_RE.test(p.artifactId)) continue;
+			map.set(p.artifactId, {
+				id: p.artifactId,
+				name: p.name,
+				mediaType: p.mediaType,
+				bytes: p.bytes,
+				sha256: p.sha256,
+			});
+		}
+	}
+
+	/** Fetch a chunked A2A artifact returned by a paired peer (`a2a.artifact_read`, disk-cached + SHA-256 verified). */
+	async fetchArtifact(peerName: string, artifactId: string, signal?: AbortSignal): Promise<StagedArtifactRecord> {
+		const peer = this.peers.get(peerName);
+		if (!peer) throw new PeerError("bad_request", `unknown peer "${peerName}"`);
+		if (!ARTIFACT_ID_RE.test(artifactId)) throw new PeerError("bad_request", "invalid artifactId");
+		const meta = this.a2aArtifactRefs.get(peerName)?.get(artifactId);
+		if (!meta) throw new PeerError("bad_request", "artifact not found for peer");
+		const cacheScopeId = `peer:${peerName}`;
+		const existing = this.artifacts.get(artifactId);
+		if (
+			existing &&
+			existing.scope.kind === "remote-cache" &&
+			existing.scope.shareId === cacheScopeId &&
+			existing.sha256 === meta.sha256 &&
+			fs.existsSync(this.artifacts.blobPath(existing.id))
+		) {
+			return existing;
+		}
+		const check = requiresLargeArtifactApproval([{ bytes: meta.bytes }]);
+		if (check.exceedsHardCap) {
+			throw new PeerError("bad_request", "artifact exceeds 2 GiB hard size limit");
+		}
+		const key = `${peerName}\0${artifactId}`;
+		const inflight = this.artifactInFlight.get(key);
+		if (inflight) return inflight;
+		const { channel } = await this.ensureChannel(peerName);
+		if (!meta.sha256) throw new Error("remote artifact metadata is missing sha256");
+		const run = pullArtifactFromChannel(
+			this.artifacts,
+			channel,
+			{
+				artifactId: meta.id,
+				name: meta.name,
+				mediaType: meta.mediaType,
+				bytes: meta.bytes,
+				sha256: meta.sha256,
+			},
+			{
+				scope: { kind: "remote-cache", shareId: cacheScopeId },
+				preserveId: !existing,
+				signal,
+			},
+		);
+		this.artifactInFlight.set(key, run);
+		try {
+			return await run;
+		} finally {
+			if (this.artifactInFlight.get(key) === run) this.artifactInFlight.delete(key);
+		}
+	}
+
 	/** Invoke an A2A v1.0 agent on a paired peer over PeerChannel (`a2a.send`). */
 	async a2aSend(peerName: string, req: A2ASendRequest, signal?: AbortSignal): Promise<A2ASendResponse> {
 		const { channel } = await this.ensureChannel(peerName);
-		return await channel.call<A2ASendResponse>("a2a.send", req, signal);
+		const res = await channel.call<A2ASendResponse>("a2a.send", req, signal);
+		this.rememberA2ATaskArtifacts(peerName, res?.task);
+		return res;
 	}
 
 	/** Query an A2A v1.0 task on a paired peer (`a2a.get`). */
 	async a2aGet(peerName: string, taskId: string, historyLength?: number, signal?: AbortSignal): Promise<A2ATask> {
 		const { channel } = await this.ensureChannel(peerName);
-		return await channel.call<A2ATask>(
+		const res = await channel.call<A2ATask>(
 			"a2a.get",
 			{ id: taskId, ...(historyLength !== undefined ? { historyLength } : {}) },
 			signal,
 		);
+		this.rememberA2ATaskArtifacts(peerName, res);
+		return res;
 	}
 
 	/** Cancel an active A2A v1.0 task on a paired peer (`a2a.cancel`). */

@@ -7,11 +7,14 @@ import path from "node:path";
 import { Duplex } from "node:stream";
 import { describe, it } from "node:test";
 import { authenticateChannel, generatePeerIdentity, PeerChannel, PeerError } from "../src/peer-protocol.ts";
-import { guestShareInstructionPaths, guestShareProfile, isGuestShareSession } from "../src/agents.ts";
+import { guestShareInstructionPaths, guestShareProfile, guestShareRoots, guestShareSandboxAgent, isGuestShareSession } from "../src/agents.ts";
+import { checkPath } from "../src/security.ts";
+import type { AgentConfig, PineConfig } from "../src/config.ts";
 import {
 	buildRoomAgents,
 	extractMentionedHandles,
 	formatHotRoomInstruction,
+	liveShareAppUrl,
 	matchMentionedRoomAgents,
 	matchRoomAgent,
 	parseAddressedMention,
@@ -239,7 +242,7 @@ function fixture() {
 }
 
 describe("conversation sharing security invariants (Tier 1)", () => {
-	it("never stores raw invite secret on disk, enforces single-use and 24 h TTL", async () => {
+	it("never stores raw invite secret on disk, supports reusable links with per-guest revocation, invite revocation, and 24 h TTL", async () => {
 		const f = fixture();
 		try {
 			const created = f.shares.createInvite("dev", "share-ok", { service: "https://pine.example", peerId: f.hostId.peerId });
@@ -253,32 +256,49 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			const disk = fs.readFileSync(path.join(f.dir, "shares", "shares.json"), "utf8");
 			assert.equal(disk.includes(secret), false);
 
-			// First redemption succeeds
+			// First redemption succeeds and keeps the reusable invite active
 			const { clientChannel } = await f.connectGuest({ secret, expectedHostPeerId: f.hostId.peerId });
 			const snap = await clientChannel.call<GuestSnapshot>("share.snapshot");
 			assert.equal(snap.session, "share-ok");
 			assert.equal(snap.title, "Shared thread");
 			const originalGrantId = snap.shareId;
 			clientChannel.close();
+			assert.equal(f.shares.list({ agent: "dev", session: "share-ok" })[0]?.invites[0]?.uses, 1);
 
-			// Replay of the same secret by a DIFFERENT Ed25519 identity must fail with denied / share_invalid
+			// A SECOND distinct Ed25519 identity (e.g. Pine app after a browser click, or another guest)
+			// can join using the same active reusable link and receives its own scoped grant
 			const otherGuest = generatePeerIdentity();
-			await assert.rejects(
-				() => f.connectGuest({ secret, identity: otherGuest, expectedHostPeerId: f.hostId.peerId }),
-				(err: unknown) => err instanceof PeerError && err.code === "denied" && err.message === "share_invalid",
-			);
+			const second = await f.connectGuest({ secret, identity: otherGuest, expectedHostPeerId: f.hostId.peerId });
+			const secondSnap = await second.clientChannel.call<GuestSnapshot>("share.snapshot");
+			assert.notEqual(secondSnap.shareId, originalGrantId);
+			assert.equal(f.shares.list({ agent: "dev", session: "share-ok" })[0]?.grants.length, 2);
+			assert.equal(f.shares.list({ agent: "dev", session: "share-ok" })[0]?.invites[0]?.uses, 2);
+			second.clientChannel.close();
 
 			// Re-entry with the SAME Ed25519 identity while the grant is still active reconnects to the SAME grant (no duplicate grant)
 			const reentry = await f.connectGuest({ secret, expectedHostPeerId: f.hostId.peerId });
 			const reentrySnap = await reentry.clientChannel.call<GuestSnapshot>("share.snapshot");
 			assert.equal(reentrySnap.shareId, originalGrantId);
-			assert.equal(f.shares.list({ agent: "dev", session: "share-ok" })[0]?.grants.length, 1);
+			assert.equal(f.shares.list({ agent: "dev", session: "share-ok" })[0]?.grants.length, 2);
 			reentry.clientChannel.close();
 
-			// Once the host revokes the grant, even the SAME Ed25519 identity cannot reuse the link
+			// Once the host revokes Guest 1's grant, Guest 1 cannot silently rejoin via the same invite link
 			f.shares.revokeGrant(originalGrantId);
 			await assert.rejects(
 				() => f.connectGuest({ secret, expectedHostPeerId: f.hostId.peerId }),
+				(err: unknown) => err instanceof PeerError && err.code === "denied" && err.message === "share_invalid",
+			);
+
+			// Meanwhile a new third guest can still join while the invite itself is active
+			const thirdGuest = generatePeerIdentity();
+			const third = await f.connectGuest({ secret, identity: thirdGuest, expectedHostPeerId: f.hostId.peerId });
+			third.clientChannel.close();
+
+			// Once the host revokes the invite, no new guest can join via that link
+			assert.equal(f.shares.revokeInvite(created.id), true);
+			const fourthGuest = generatePeerIdentity();
+			await assert.rejects(
+				() => f.connectGuest({ secret, identity: fourthGuest, expectedHostPeerId: f.hostId.peerId }),
 				(err: unknown) => err instanceof PeerError && err.code === "denied" && err.message === "share_invalid",
 			);
 
@@ -549,16 +569,125 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 		}
 	});
 
-	it("locks guestShare agent runs to zero tools/MCPs and excludes USER.md, MEMORY.md, and TOOLS.md", () => {
-		const profile = guestShareProfile();
-		assert.deepEqual(profile.tools, []);
-		assert.deepEqual(profile.mcp, {});
-		assert.deepEqual(profile.delegates, []);
-		assert.deepEqual(profile.publish, []);
-		assert.equal(profile.subagents, false);
-		assert.equal(profile.stateWrite, false);
-		assert.equal(profile.board, false);
-		assert.equal(profile.leaf, true);
+	it("confines guestShare agent runs to OS-sandboxed workspace tools and blocks USER.md, MEMORY.md, shared files, other conversations, network, and env secrets", () => {
+		// Default workspace tools with OS sandbox available; never grants MCPs, delegates, subagents, publish, state/board writes, or owner prompts
+		const full = guestShareProfile(undefined, true);
+		assert.deepEqual(full.tools, ["read", "bash", "edit", "write", "grep", "find", "ls"]);
+		assert.deepEqual(full.mcp, {});
+		assert.deepEqual(full.delegates, []);
+		assert.deepEqual(full.publish, []);
+		assert.equal(full.subagents, false);
+		assert.equal(full.stateWrite, false);
+		assert.equal(full.board, false);
+		assert.equal(full.leaf, true);
+
+		// Never escalates beyond the agent's own configured tools, and strips bash when no OS sandbox is available
+		const narrowed = guestShareProfile({ tools: ["read", "grep", "bash", "unknown_tool"] }, true);
+		assert.deepEqual(narrowed.tools, ["read", "grep", "bash"]);
+		const noSandbox = guestShareProfile({ tools: ["read", "bash", "write"] }, false);
+		assert.deepEqual(noSandbox.tools, ["read", "write"]);
+
+		// Sandbox agent override strips network, sharedTmp, extra host mounts, and env secrets
+		const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "pine-guest-roots-"));
+		try {
+			const agentDir = path.join(tmpHome, "agents", "main");
+			const workspace = path.join(agentDir, "workspace");
+			const ownSkillDir = path.join(agentDir, "skills", "healing-skill");
+			const wsSkillDir = path.join(workspace, "corpus-skill");
+			const convDir = path.join(agentDir, "conversations", "private-chat");
+			const extraHostDir = path.join(tmpHome, "outside-host");
+			const otherWs = path.join(tmpHome, "agents", "other", "workspace");
+			for (const d of [workspace, ownSkillDir, wsSkillDir, convDir, extraHostDir, otherWs, path.join(tmpHome, "data")]) {
+				fs.mkdirSync(d, { recursive: true });
+			}
+			fs.writeFileSync(path.join(tmpHome, "USER.md"), "owner private facts");
+			fs.writeFileSync(path.join(tmpHome, "AGENTS.md"), "shared rules");
+			fs.writeFileSync(path.join(tmpHome, "TOOLS.md"), "shared tools");
+			fs.writeFileSync(path.join(tmpHome, ".env"), "SECRET=123");
+			fs.writeFileSync(path.join(workspace, "MEMORY.md"), "private agent memory");
+			fs.writeFileSync(path.join(workspace, "AGENTS.md"), "agent instructions");
+			fs.writeFileSync(path.join(workspace, "notes.txt"), "workspace doc");
+			fs.writeFileSync(path.join(ownSkillDir, "TREATMENTS.md"), "corpus entry");
+			fs.writeFileSync(path.join(wsSkillDir, "STATUTES.md"), "legal entry");
+			fs.writeFileSync(path.join(convDir, "secret.html"), "private canvas");
+			fs.writeFileSync(path.join(extraHostDir, "host.txt"), "host file");
+			fs.writeFileSync(path.join(otherWs, "other.txt"), "other agent");
+
+			const agent = {
+				id: "main",
+				dir: agentDir,
+				workspace,
+				skills: [wsSkillDir],
+				sandbox: {
+					network: true,
+					sharedTmp: true,
+					read: [extraHostDir],
+					write: [extraHostDir],
+					env: { API_TOKEN: "top-secret" },
+				},
+			} as unknown as AgentConfig;
+			const other = {
+				id: "other",
+				dir: path.join(tmpHome, "agents", "other"),
+				workspace: otherWs,
+				skills: [],
+				sandbox: { network: false, sharedTmp: false, read: [], write: [], env: {} },
+			} as unknown as AgentConfig;
+			const cfg = {
+				home: tmpHome,
+				dataDir: path.join(tmpHome, "data"),
+				main: "main",
+				skills: [],
+				agents: { main: agent, other },
+			} as unknown as PineConfig;
+
+			const hardened = guestShareSandboxAgent(agent);
+			assert.equal(hardened.sandbox.network, false);
+			assert.equal(hardened.sandbox.sharedTmp, false);
+			assert.deepEqual(hardened.sandbox.read, []);
+			assert.deepEqual(hardened.sandbox.write, []);
+			assert.deepEqual(hardened.sandbox.env, {});
+
+			const roots = guestShareRoots(cfg, agent);
+			assert.deepEqual(roots.sources, []);
+			assert.equal(roots.downloads, undefined);
+
+			// Allowed: reading own skills + reading/writing ordinary workspace files
+			assert.equal(checkPath(roots, "read", path.join(ownSkillDir, "TREATMENTS.md"), roots.cwd, "restricted"), undefined);
+			assert.equal(checkPath(roots, "read", path.join(wsSkillDir, "STATUTES.md"), roots.cwd, "restricted"), undefined);
+			assert.equal(checkPath(roots, "read", path.join(workspace, "notes.txt"), roots.cwd, "restricted"), undefined);
+			assert.equal(checkPath(roots, "write", path.join(workspace, "out.txt"), roots.cwd, "restricted"), undefined);
+
+			// Denied reads: USER.md, shared home files (even on main), MEMORY.md, other conversations, extra sandbox.read, .env, other agent
+			for (const deniedRead of [
+				path.join(tmpHome, "USER.md"),
+				path.join(tmpHome, "AGENTS.md"),
+				path.join(tmpHome, "TOOLS.md"),
+				path.join(tmpHome, ".env"),
+				path.join(workspace, "MEMORY.md"),
+				path.join(convDir, "secret.html"),
+				path.join(extraHostDir, "host.txt"),
+				path.join(otherWs, "other.txt"),
+			]) {
+				assert.ok(checkPath(roots, "read", deniedRead, roots.cwd, "restricted"), `expected guestShare read denial for ${deniedRead}`);
+			}
+
+			// Denied writes: instruction files, skills (both agentDir/skills and workspace skills), git hooks, extra sandbox.write
+			for (const deniedWrite of [
+				path.join(workspace, "AGENTS.md"),
+				path.join(workspace, "SOUL.md"),
+				path.join(workspace, "TOOLS.md"),
+				path.join(workspace, "MEMORY.md"),
+				path.join(ownSkillDir, "TREATMENTS.md"),
+				path.join(wsSkillDir, "STATUTES.md"),
+				path.join(workspace, ".git", "hooks", "pre-commit"),
+				path.join(extraHostDir, "host.txt"),
+			]) {
+				assert.ok(checkPath(roots, "write", deniedWrite, roots.cwd, "restricted"), `expected guestShare write denial for ${deniedWrite}`);
+			}
+		} finally {
+			fs.rmSync(tmpHome, { recursive: true, force: true });
+		}
 
 		const dir = path.join("home", ".pine", "agents", "social");
 		const workspace = path.join(dir, "workspace");
@@ -719,6 +848,11 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			peerId: validPeerId,
 			secret: validSecret,
 		});
+
+		for (const origin of ["https://pine-main.drcmda.workers.dev", "https://pine.example:8443", "http://127.0.0.1:8787"]) {
+			const built = liveShareAppUrl(`${origin}/some/path`, validPeerId, validSecret);
+			assert.deepEqual(parseLiveShareLink(built), { service: origin, peerId: validPeerId, secret: validSecret });
+		}
 
 		assert.equal(parseLiveShareLink("https://pine.example/#pair=123.456"), null);
 		assert.equal(parseLiveShareLink("just some normal text"), null);

@@ -12,6 +12,7 @@ import { HAND_BYTES, HAND_FILES, HAND_TOTAL, type HandedFile, handedText, handLi
 import { taskState, type Worktree, worktreeName } from "./worktrees.ts";
 import { NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, SUBAGENTS_LATER, serverTool } from "./catalogue.ts";
 import { type Board, type BoardItem, boardName, type BoardScope, formatProgress, MAX_FAILED_FINALS, MAX_REWORK, normalizeProgress, verdictOf, type Who, JOB_NOTE_CHARS, TASK_CHARS } from "./boards.ts";
+import { parseRemoteBoardRef } from "./live-links.ts";
 import type { AskedQuestion, PineEvent, TaskResult } from "./types.ts";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { addServer, findServer, mcpEnvName, piMcp, removeServer, splitCommand, validateServer } from "./mcp-config.ts";
@@ -29,6 +30,7 @@ import { type ExtensionInfo, install as installExtension, listExtensions, newer 
 import { localTime } from "./timers.ts";
 import { agoText, sizeText } from "./cleanup.ts";
 import { cleanDesignFile, type DesignPreset, type DesignScope, formatDesignStatus, isDesignPreset, isDesignScope, slugifyWorkspaceName } from "./design.ts";
+import { type CanvasHtmlEdit, type CanvasStateOp } from "./canvas.ts";
 import { isDesignExportFormat } from "./design-export.ts";
 import { copyDesignWorkspace, ensureDesignWorkspace, exportWorkspaceFrameFile, listDesignWorkspaces, moveDesignWorkspace, readDesignWorkspace, resolveWorkspaceDir, saveWorkspaceExport, syncWorkspaceFrames } from "./design-store.ts";
 import { cleanName, errText, expandHome, matchesAny, parseDuration, programName, safeName, since, truncate } from "./util.ts";
@@ -120,7 +122,7 @@ const QUESTION_MEDIA_EXT = /\.(?:png|jpe?g|gif|webp|mp4|mov|webm|m4v|wav|mp3|m4a
 const QUESTION_MEDIA_URI = /^(?:[a-z][a-z0-9+.-]+:|\/\/)/i;
 
 /**
- * Clean a `question` option's optional local media path: non-empty path ending in a supported
+ * Clean a `question`'s optional local media path: non-empty path ending in a supported
  * raster image, video, or audio extension, without control characters, query/fragment, or URI
  * schemes (never a remote or `data:` URL — UIs serve it only through `/agents/:id/image`).
  */
@@ -129,6 +131,23 @@ function questionMedia(raw: unknown): string | undefined {
 	const clean = raw.trim();
 	if (!clean || clean.length > 500 || /[\x00-\x1f\x7f?#]/.test(clean) || QUESTION_MEDIA_URI.test(clean)) return undefined;
 	return QUESTION_MEDIA_EXT.test(clean) ? clean : undefined;
+}
+
+/**
+ * Clean shared reference media attached to a `question` itself: accepts an array of local media
+ * paths or a single path string, drops unsafe/unsupported entries, and deduplicates preserving order.
+ */
+export function questionMediaList(raw: unknown): string[] {
+	const items = typeof raw === "string" ? [raw] : Array.isArray(raw) ? raw : [];
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const entry of items) {
+		const media = questionMedia(entry);
+		if (!media || seen.has(media)) continue;
+		seen.add(media);
+		out.push(media);
+	}
+	return out;
 }
 
 /**
@@ -159,9 +178,10 @@ export function questionOptions(options: unknown, choices: unknown): QuestionOpt
 export function askedOf(p: any): AskedQuestion | undefined {
 	const question = truncate(String(p?.question ?? "").trim(), 800);
 	if (!question) return undefined;
+	const media = questionMediaList(p?.media ?? p?.images ?? p?.image);
 	const options = questionOptions(p?.options, p?.choices);
 	const header = String(p?.header ?? "").replace(/\s+/g, " ").trim().slice(0, 12).trim();
-	return { question, ...(header ? { header } : {}), ...(options.length ? { options } : {}), ...(options.length && p?.multiSelect === true ? { multiSelect: true as const } : {}) };
+	return { question, ...(header ? { header } : {}), ...(media.length ? { media } : {}), ...(options.length ? { options } : {}), ...(options.length && p?.multiSelect === true ? { multiSelect: true as const } : {}) };
 }
 
 /**
@@ -296,12 +316,18 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 		const base = t.state === "taken" ? `taken by ${t.holder ?? "a run"}` : waits.length ? `open, waits for ${waits.map((w) => `#${w}`).join(", ")}` : t.state;
 		return t.progress ? `${base} · ${formatProgress(t.progress)}` : base;
 	};
-	const taskLine = (t: BoardItem, n = 200) => `#${t.id} [${stateOf(t)}] ${flat(t.text, n)}${t.result ? `\n    ${t.state === "blocked" ? "waits for an answer to" : t.state === "failed" ? "failed" : "result"}: ${flat(t.result, n)}` : ""}`;
+	const fmtBytes = (b: number) => (b >= 1024 * 1024 ? `${(b / (1024 * 1024)).toFixed(1)} MiB` : b >= 1024 ? `${(b / 1024).toFixed(1)} KiB` : `${b} B`);
+	const artifactInline = (list: BoardItem["artifacts"]) =>
+		list?.length ? ` [artifacts: ${list.map((a) => `${a.name} (${fmtBytes(a.bytes)}, id: ${a.id}${a.expired ? ", expired" : ""})`).join(", ")}]` : "";
+	const artifactLines = (list: BoardItem["artifacts"]) =>
+		list?.length ? ["Artifacts:", ...list.map((a) => `- ${a.name} (${a.mediaType}, ${fmtBytes(a.bytes)}, id: ${a.id}${a.expired ? ", expired" : ""})`)] : [];
+	const taskLine = (t: BoardItem, n = 200) =>
+		`#${t.id} [${stateOf(t)}] ${flat(t.text, n)}${t.result ? `\n    ${t.state === "blocked" ? "waits for an answer to" : t.state === "failed" ? "failed" : "result"}: ${flat(t.result, n)}` : ""}${t.artifacts?.length ? `\n    artifacts: ${t.artifacts.map((a) => `${a.name} (${fmtBytes(a.bytes)}, id: ${a.id}${a.expired ? ", expired" : ""})`).join(", ")}` : ""}`;
 	/** The question a note answers, if it is an answer. */
 	const asked = (x: BoardItem) => (typeof x.data?.question === "string" ? x.data.question : undefined);
 	const noteLine = (x: BoardItem, n = 400) => {
 		const { tasks: _for, question: _q, ...fields } = x.data ?? {};
-		return `#${x.id} ${asked(x) !== undefined ? "answer" : "note"} by ${x.by}${x.about ? ` about #${x.about}` : ""}${asked(x) !== undefined ? ` to "${flat(asked(x)!, 160)}"` : ""}: ${flat(x.text, n)}${Object.keys(fields).length ? ` ${truncate(JSON.stringify(fields), 300)}` : ""}`;
+		return `#${x.id} ${asked(x) !== undefined ? "answer" : "note"} by ${x.by}${x.about ? ` about #${x.about}` : ""}${asked(x) !== undefined ? ` to "${flat(asked(x)!, 160)}"` : ""}: ${flat(x.text, n)}${Object.keys(fields).length ? ` ${truncate(JSON.stringify(fields), 300)}` : ""}${artifactInline(x.artifacts)}`;
 	};
 	/**
 	 * What is shown to this run of a board marks it like what it came from: a post by a run that had
@@ -716,7 +742,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 	// On the main agent, declared wherever its list lets it hand work on even while no other agent
 	// exists yet: the main agent that makes its first agent in a turn can hand that agent work in
 	// the same turn. Other agents cannot create agents, so an empty roster gets no delegate tool.
-	const mayDelegate = isMain && live.trust === "owner" && !profile.leaf && agent.delegates.length > 0;
+	const mayDelegate = isMain && live.trust === "owner" && !profile.leaf && !live.headless && agent.delegates.length > 0;
 	const hasRemoteDelegates = !profile.leaf && (manager.peers?.hasConfiguredRemoteDelegates(agent, live.trust) ?? false);
 	if (profile.delegates.length || mayDelegate || hasRemoteDelegates) {
 		const roster = profile.delegates.map((id) => `${id} (${purposeOf(cfg.agents[id]) || "no purpose given"})`).join("; ") || "none yet";
@@ -1224,8 +1250,8 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			defineTool({
 				name: "give_files",
 				label: "Give files",
-				description: `Give files of yours to the agent whose task you are doing: pictures, documents, data, anything that agent asked for or needs with your answer. Use it whenever another agent's task wants a file from you, and whenever your answer would otherwise name a path: the other agent cannot open your files, and you cannot write into its folders, so a path is of no use to it. It gets copies in its own workspace and is told where they are when your answer arrives; your own files stay as they are. At most ${HAND_FILES} files in one call, each up to ${HAND_BYTES / 1024 / 1024} MB. Only while you work on a task that another agent handed to you with delegate or ask_conversation: files for your owner or another conversation of your own are not given this way (your owner and your own conversations read your workspace), and to send files along with a task you hand on, use "files" of delegate or ask_conversation.`,
-				parameters: Type.Object({ files: Type.Array(Type.String(), { description: "The files, as paths, each one by itself (not a folder)" }) }),
+				description: `Deliver finished files or folders to your owner as deliverable cards, to a shared room / A2A task, or to the agent whose task you are doing: downloads, videos, pictures, documents, archives, or output folders. In a direct conversation with your owner, both files and folders are registered zero-copy on disk (no size limit, no duplicate copy) and shown as cards on this turn and in Files > Shared data (with Show in Finder, folder contents, and preview/download). In a shared room or A2A task, files are staged for remote participants (up to 256 MiB/file automatically and up to 2 GiB with owner approval; folders must be named file by file). In a delegated task from another local agent (delegate or ask_conversation), the other agent gets copies in its own workspace. Your own files stay as they are. At most ${HAND_FILES} paths in one call; to send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`,
+				parameters: Type.Object({ files: Type.Array(Type.String(), { description: "Paths to deliver: files or folders in a direct owner conversation; individual files (not folders) for shared rooms, A2A, or another agent" }) }),
 				execute: async (_id, p, signal) => {
 					const r = run();
 					if (r.task.meta.peerFrom) {
@@ -1235,13 +1261,45 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						manager.collectPeerFiles(r.task.id, files);
 						return ok(`Given to peer ${peer.name}: ${files.length} file${files.length === 1 ? "" : "s"} (${files.map((f) => path.basename(f.from)).join(", ")}). They will be sent back with your answer.`);
 					}
+					if (r.task.meta.a2aContext) {
+						const staged = await manager.giveFilesToA2ATask(agent, live, r.task, p.files, signal);
+						return ok(
+							`Attached ${staged.length} file artifact${staged.length === 1 ? "" : "s"} to the A2A task (${staged.map((f) => `${f.name}, ${(f.bytes / (1024 * 1024)).toFixed(f.bytes >= 1024 * 1024 ? 1 : 2)} MiB`).join("; ")}). Mention each file by name in your answer.`,
+						);
+					}
+					const sharedRoom = manager.sharedRoomForTask(agent.id, r.task);
+					if (sharedRoom) {
+						const metas = await manager.giveFilesToSharedRoom(agent, live, r.task, sharedRoom, p.files, signal);
+						return ok(
+							`Shared ${metas.length} file${metas.length === 1 ? "" : "s"} in this room (${metas.map((f) => `${f.name}, ${(f.bytes / (1024 * 1024)).toFixed(f.bytes >= 1024 * 1024 ? 1 : 2)} MiB`).join("; ")}). Artifact IDs: ${metas.map((m) => `${m.name}=${m.id}`).join(", ")}. Participants can preview/download them and owner-peer agents receive copies in inbox/. Mention each file by name in your answer.`,
+						);
+					}
 					const asker = r.task.kind === "delegate" || r.task.kind === "thread" ? (r.task.meta.chain ?? []).at(-1) : undefined;
 					const to = asker && asker !== agent.id ? cfg.agents[asker] : undefined;
-					if (!to) throw new Error(`there is nobody to give files to: this is not a task another agent handed to you. Your owner and your own conversations read the files in your workspace as they are; to send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`);
-					const given = await handFiles(to, p.files, signal);
-					r.task.meta.handed = [...(r.task.meta.handed ?? []), ...given.files];
-					manager.tasks.update(r.task.id, { meta: r.task.meta });
-					return ok(`Given to ${to.id}: ${given.files.length} file${given.files.length === 1 ? "" : "s"}, as copies in ${to.id}'s workspace (${given.files.map((f) => path.basename(f)).join(", ")}). ${to.id} is told where they are when your answer arrives: say in your answer what each file is, by its name.`);
+					if (to) {
+						const given = await handFiles(to, p.files, signal);
+						r.task.meta.handed = [...(r.task.meta.handed ?? []), ...given.files];
+						manager.tasks.update(r.task.id, { meta: r.task.meta });
+						if (manager.artifacts && live.stageFileForTransfer) {
+							try {
+								await manager.publishConversationArtifacts(agent, live, r.task, p.files, { localPaths: given.files, signal });
+							} catch {}
+						}
+						return ok(`Given to ${to.id}: ${given.files.length} file${given.files.length === 1 ? "" : "s"}, as copies in ${to.id}'s workspace (${given.files.map((f) => path.basename(f)).join(", ")}). ${to.id} is told where they are when your answer arrives: say in your answer what each file is, by its name.`);
+					}
+					if (r.task.meta.leaf || live.trust !== "owner" || !manager.artifacts) {
+						throw new Error(`there is nobody to give files to: this run cannot publish conversation artifacts. To send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`);
+					}
+					const { metas } = await manager.publishLocalConversationArtifacts(agent, live, r.task, p.files, { signal });
+					const allFolders = metas.every((m) => m.kind === "folder");
+					const allFiles = metas.every((m) => m.kind !== "folder");
+					const unit = allFolders ? "folder" : allFiles ? "file" : "item";
+					const desc = metas
+						.map((m) => (m.kind === "folder" ? `${m.name} (${m.fileCount ?? 0} file${m.fileCount === 1 ? "" : "s"})` : m.name))
+						.join(", ");
+					return ok(
+						`Published ${metas.length} ${unit}${metas.length === 1 ? "" : "s"} as conversation artifact${metas.length === 1 ? "" : "s"} (${desc}). Artifact IDs: ${metas.map((m) => `${m.name}=${m.id}`).join(", ")}. Your owner can reveal, inspect, or preview them in this turn and in Shared data.`,
+					);
 				},
 			}),
 		);
@@ -1525,10 +1583,11 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				name: "question",
 				label: "Ask the owner",
 				description:
-					"Ask your owner one question when you cannot go on without their decision: which of two ways, which file, which image/video/audio take, yes or no. Give two or more options to pick from when you can, each a short label with an optional line that says what it means and an optional local media path (image, video, or audio inside your workspace, designs, or conversation folder — never a remote URL), the one you recommend first; they can also answer in their own words. multiSelect when several may be picked. One question per call: for several, call it several times in one turn. It returns at once. Then end your turn, unless you can go on with what does not need the answer: do not guess what your owner would say. The answer comes as your owner's next message. Not for permission to do something: that is asked by itself when it is needed.",
+					"Ask your owner one question when you cannot go on without their decision or confirmation: which of two ways, which file, which image/video/audio take, or yes/no on reference media. Give two or more options to pick from when you can, each a short label with an optional description and an optional local `media` path (image, video, or audio inside your workspace, designs, or conversation folder — never a remote URL), the one you recommend first; they can also answer in their own words. Use top-level `media` (array of local paths) when showing shared reference photos/videos/audio for the question itself (e.g. yes/no confirmation on several images), and `options[].media` when each option has its own take — attach media here instead of writing Markdown `![](...)` embeds in chat. multiSelect when several may be picked. One question per call: for several, call it several times in one turn. It returns at once. Then end your turn, unless you can go on with what does not need the answer: do not guess what your owner would say. The answer comes as your owner's next message. Not for permission to do something: that is asked by itself when it is needed.",
 				parameters: Type.Object({
 					question: Type.String({ description: "The question, in one or two sentences" }),
 					header: Type.Optional(Type.String({ description: 'A few words over the question, 12 characters at most, such as "Database"' })),
+					media: Type.Optional(Type.Array(Type.String(), { description: "Local image/video/audio paths shown with the question (never URLs)" })),
 					options: Type.Optional(
 						// A plain label is taken too (`questionOptions`): a small model often gives one, and the call then still runs.
 						Type.Array(
@@ -1536,7 +1595,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 								Type.Object({
 									label: Type.String({ description: "The answer, in a few words" }),
 									description: Type.Optional(Type.String({ description: "What it means or costs, in one line" })),
-									media: Type.Optional(Type.String({ description: "Local image, video, or audio path to preview with this option (workspace, designs, or open folder — never a URL)" })),
+									media: Type.Optional(Type.String({ description: "Local image/video/audio path for this option (never a URL)" })),
 								}),
 								Type.String(),
 							]),
@@ -1903,6 +1962,257 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					}
 					const warn = missing.length ? `\nNote: not found on disk yet in ${wsDir}: ${missing.join(", ")}` : "";
 					return ok(`Opened ${targetScope}-scoped Design workspace "${synced.name}" (${synced.slug}) at ${wsDir}${next.activeFile ? `, focused on ${next.activeFile}` : ""}.\n${framesDesc}${warn}`);
+				},
+			}),
+			defineTool({
+				name: "canvas",
+				label: "Canvas playground",
+				description: [
+					"Build and operate live interactive HTML apps/playgrounds in the Canvas tab (games, drawing boards, todos, calculators, charts, tools) shared live across the owner, shared-session guests, and room agents.",
+					"Canvases run in a sandboxed iframe (`sandbox=\"allow-scripts\"`, `connect-src 'none'`, `form-action 'none'`; `<form>` submit events work in JS via `onsubmit` + `preventDefault()`, never navigating) with an injected `window.pine` bridge:",
+					"- `pine.state.get()` / `pine.state.value` / `pine.state.watch(fn)` / `pine.state.set(key, val)` / `pine.state.patch(ops)` — shared persistent JSON state (<= 1 MiB) synced live across all viewers and agents.",
+					"- `pine.presence.me` / `pine.presence.watch(fn)` / `pine.presence.set(data)` — ephemeral live per-viewer presence (<= 4 KB) + automatic multi-user cursors.",
+					"- `pine.send({ text?, data?, target? })` — sends structured input from the app straight into the conversation (with optional `@agent` target).",
+					"- `pine.asset(path)` / `await pine.loadAsset(path)` — resolves relative files in this canvas's on-disk folder (`index.html`, `.js`, `.css`, images, videos, audio, fonts, JSON) to sandboxed `blob:` URLs (static `<img src>`, `<video src>`, `<script src>`, `<link href>` resolve automatically too).",
+					"- `pine.download(blob, filename)` — asks the user to save a generated file.",
+					'Actions: "list", "create"/"write" (HTML + optional initial state; auto-opens Canvas), "edit" (exact `{ old, new }[]` replacements), "read" (current or older `version`), "sync" (push changes made directly on disk in the canvas folder live to all viewers), "state" (read live JSON state + viewers + errors), "patch_state" (atomic `ops`: `{ op: "set"|"delete"|"merge"|"push", path, value }`), "cursor" (show/move your live agent cursor at normalized `x`,`y` in 0..1 with optional `label`), "errors" (runtime console/uncaught errors), "run" (eval async JS in open owner frame), "open", "close", "delete".',
+				].join("\n"),
+				parameters: Type.Object({
+					action: Type.Union([
+						Type.Literal("list"),
+						Type.Literal("create"),
+						Type.Literal("write"),
+						Type.Literal("edit"),
+						Type.Literal("read"),
+						Type.Literal("sync"),
+						Type.Literal("state"),
+						Type.Literal("patch_state"),
+						Type.Literal("cursor"),
+						Type.Literal("errors"),
+						Type.Literal("run"),
+						Type.Literal("open"),
+						Type.Literal("close"),
+						Type.Literal("delete"),
+					], { description: "Canvas action to perform" }),
+					id: Type.Optional(Type.String({ description: 'Canvas slug id (e.g. "chess", "todo-board"). Omit to target the active canvas or derive from title.' })),
+					title: Type.Optional(Type.String({ description: 'Display title (for "create"/"write"/"edit")' })),
+					html: Type.Optional(Type.String({ description: 'Full standalone HTML document (inline CSS & JS using window.pine) for "create"/"write"' })),
+					edits: Type.Optional(Type.Array(Type.Object({ old: Type.String(), new: Type.String() }), { description: 'Exact unique replacements for "edit"' })),
+					state: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: 'Initial or replacement JSON state object for "create"/"write"' })),
+					ops: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Unknown()), { description: 'Atomic state ops for "patch_state": { op: "set"|"delete"|"merge"|"push", path: string[], value?: any, max?: number }' })),
+					version: Type.Optional(Type.Number({ description: 'Version number to read (for "read")' })),
+					x: Type.Optional(Type.Number({ description: 'Normalized cursor X in 0..1 (for "cursor")' })),
+					y: Type.Optional(Type.Number({ description: 'Normalized cursor Y in 0..1 (for "cursor")' })),
+					label: Type.Optional(Type.String({ description: 'Short cursor action label (for "cursor", e.g. "Placing X")' })),
+					visible: Type.Optional(Type.Boolean({ description: 'Set false to hide agent cursor (for "cursor")' })),
+					code: Type.Optional(Type.String({ description: 'Async function body to evaluate inside an open Canvas frame (for "run")' })),
+					waitMs: Type.Optional(Type.Number({ description: 'Timeout in ms for "run" (default 10000, max 30000)' })),
+					open: Type.Optional(Type.Boolean({ description: 'Auto-open Canvas tab on create/write/edit (default true)' })),
+				}),
+				execute: async (_id, p) => {
+					const session = live.perm.startsWith(`${agent.id}:`) ? live.perm.slice(agent.id.length + 1) : live.key;
+					const target = manager.canvasTargetOf(agent.id, session, live.current?.task);
+					const actor = manager.canvasActorForAgent(agent.id);
+
+					if (target.kind === "remote") {
+						const rs = manager.remoteShares;
+						if (!rs) throw new Error("remote shared room is not connected");
+						if (p.action === "list") {
+							const st = await rs.canvasList(target.shareId);
+							if (!st.items.length) return ok("No canvases in this shared room yet. Call canvas create with html to build one.");
+							return ok(st.items.map((i) => `- ${i.id} ("${i.title}", v${i.version}, rev ${i.rev}${i.id === st.activeId ? ", active" : ""})`).join("\n"));
+						}
+						if (p.action === "create" || p.action === "write") {
+							const doc = await rs.canvasWrite(target.shareId, {
+								id: p.id,
+								title: p.title,
+								html: p.html,
+								state: p.state,
+								open: p.open,
+							});
+							return ok(`Wrote shared room canvas "${doc.title}" (${doc.id}) v${doc.version} (rev ${doc.rev}).`);
+						}
+						if (p.action === "edit") {
+							const st = await rs.canvasList(target.shareId);
+							const cid = p.id || st.activeId || st.items[0]?.id;
+							if (!cid) throw new Error("no active canvas in this shared room");
+							if (!Array.isArray(p.edits) || !p.edits.length) throw new Error("edits array is required");
+							const doc = await rs.canvasWrite(target.shareId, {
+								id: cid,
+								title: p.title,
+								edits: p.edits as CanvasHtmlEdit[],
+								open: p.open,
+							});
+							return ok(`Edited shared room canvas "${doc.title}" (${doc.id}) -> v${doc.version}.`);
+						}
+						if (p.action === "read" || p.action === "state" || p.action === "errors") {
+							const st = await rs.canvasList(target.shareId);
+							const cid = p.id || st.activeId || st.items[0]?.id;
+							if (!cid) throw new Error("no active canvas in this shared room");
+							const doc = await rs.canvasGet(target.shareId, cid);
+							if (p.action === "read") return ok(`Canvas "${doc.title}" (${doc.id}) v${doc.version}:\n\n${doc.html}`);
+							if (p.action === "errors") {
+								return ok(doc.errors.length ? doc.errors.map((e) => `[${e.kind}] ${e.text}`).join("\n") : `No errors on canvas "${doc.id}" v${doc.version}.`);
+							}
+							return ok(JSON.stringify({ id: doc.id, title: doc.title, version: doc.version, rev: doc.rev, state: doc.state, errors: doc.errors }, null, 2));
+						}
+						if (p.action === "patch_state") {
+							const st = await rs.canvasList(target.shareId);
+							const cid = p.id || st.activeId || st.items[0]?.id;
+							if (!cid) throw new Error("no active canvas in this shared room");
+							if (!Array.isArray(p.ops) || !p.ops.length) throw new Error("ops array is required");
+							const res = await rs.canvasPatch(target.shareId, cid, p.ops as CanvasStateOp[]);
+							return ok(`Patched shared canvas "${res.id}" state -> rev ${res.rev}.`);
+						}
+						if (p.action === "cursor") {
+							const st = await rs.canvasList(target.shareId);
+							const cid = p.id || st.activeId || st.items[0]?.id || "";
+							rs.sendCursor(target.shareId, {
+								surface: "canvas",
+								targetId: cid,
+								x: p.x,
+								y: p.y,
+								visible: p.visible,
+								label: p.label,
+								agent: agent.id,
+							});
+							return ok(`Updated agent cursor on shared canvas${cid ? ` "${cid}"` : ""}.`);
+						}
+						throw new Error(`action "${p.action}" is only available on the host room`);
+					}
+
+					const tAgent = target.agent;
+					const tSess = target.session;
+					const curState = manager.canvas.sessionState(tAgent, tSess);
+					const resolveId = (required = true) => {
+						const id = p.id?.trim() || curState.activeId;
+						if (!id && required) throw new Error("no active canvas; give id or create one first");
+						return id;
+					};
+
+					if (p.action === "list") {
+						const rootDir = manager.canvasesDir(tAgent, tSess);
+						if (!curState.items.length) {
+							return ok(`No canvases in this conversation yet. Call canvas create with html to build one${rootDir ? ` (files live under ${rootDir}/<id>/)` : ""}.`);
+						}
+						return ok(
+							(rootDir ? `Canvases folder: ${rootDir}\n` : "") +
+								curState.items
+									.map((i) => {
+										const viewers = manager.canvas.listCursors(tAgent, tSess, { surface: "canvas", targetId: i.id }).length;
+										return `- ${i.id} ("${i.title}", v${i.version}, rev ${i.rev}, ${viewers} viewing${i.errorCount ? `, ${i.errorCount} errors` : ""}${i.id === curState.activeId ? ", active" : ""})`;
+									})
+									.join("\n"),
+						);
+					}
+					if (p.action === "create" || p.action === "write") {
+						const doc = manager.canvas.write(tAgent, tSess, {
+							id: p.id,
+							title: p.title,
+							html: p.html,
+							state: p.state,
+							open: p.open,
+							actor,
+							source: `agent:${agent.id}`,
+						});
+						return ok(`Wrote canvas "${doc.title}" (${doc.id}) v${doc.version} (rev ${doc.rev})${doc.dir ? ` at ${doc.dir}` : ""}.${p.open !== false ? " Opened in Canvas tab." : ""}`);
+					}
+					if (p.action === "sync") {
+						const cid = resolveId()!;
+						const synced = manager.canvas.syncFromDisk(tAgent, tSess, cid, {
+							actor,
+							source: `agent:${agent.id}`,
+							open: p.open,
+							force: true,
+						});
+						if (!synced) throw new Error(`no index.html found on disk for canvas "${cid}"`);
+						const assetCount = synced.doc.assets?.length ?? 0;
+						return ok(`Synced canvas "${synced.doc.title}" (${synced.doc.id}) -> v${synced.doc.version} (${assetCount} asset${assetCount === 1 ? "" : "s"}${synced.doc.dir ? `, ${synced.doc.dir}` : ""}).`);
+					}
+					if (p.action === "edit") {
+						const cid = resolveId()!;
+						if (!Array.isArray(p.edits) || !p.edits.length) throw new Error("edits array is required for edit");
+						const doc = manager.canvas.edit(tAgent, tSess, {
+							id: cid,
+							edits: p.edits as CanvasHtmlEdit[],
+							title: p.title,
+							open: p.open,
+							actor,
+							source: `agent:${agent.id}`,
+						});
+						return ok(`Edited canvas "${doc.title}" (${doc.id}) -> v${doc.version}.`);
+					}
+					if (p.action === "read") {
+						const cid = resolveId()!;
+						const doc = manager.canvas.get(tAgent, tSess, cid, p.version);
+						if (!doc) throw new Error(`no such canvas "${cid}"`);
+						return ok(`Canvas "${doc.title}" (${doc.id}) v${doc.version} (rev ${doc.rev}):\n\n${doc.html}`);
+					}
+					if (p.action === "state") {
+						const cid = resolveId()!;
+						const doc = manager.canvas.get(tAgent, tSess, cid);
+						if (!doc) throw new Error(`no such canvas "${cid}"`);
+						const presence = manager.canvas.listCursors(tAgent, tSess, { surface: "canvas", targetId: doc.id });
+						return ok(JSON.stringify({ id: doc.id, title: doc.title, version: doc.version, rev: doc.rev, state: doc.state, presence, errors: doc.errors }, null, 2));
+					}
+					if (p.action === "patch_state") {
+						const cid = resolveId()!;
+						if (!Array.isArray(p.ops) || !p.ops.length) throw new Error("ops array is required for patch_state");
+						const res = manager.canvas.patchState(tAgent, tSess, {
+							id: cid,
+							ops: p.ops as CanvasStateOp[],
+							actor,
+							source: `agent:${agent.id}`,
+						});
+						return ok(`Patched canvas "${res.id}" state -> rev ${res.rev}.`);
+					}
+					if (p.action === "cursor") {
+						const cid = resolveId(false) ?? "";
+						manager.canvas.updateCursor(tAgent, tSess, {
+							surface: "canvas",
+							targetId: cid,
+							actorId: actor.id,
+							name: actor.name,
+							actorKind: "agent",
+							color: actor.color,
+							x: p.x,
+							y: p.y,
+							visible: p.visible,
+							label: p.label,
+						});
+						return ok(`Updated agent cursor on canvas${cid ? ` "${cid}"` : ""}.`);
+					}
+					if (p.action === "errors") {
+						const cid = resolveId()!;
+						const doc = manager.canvas.get(tAgent, tSess, cid);
+						if (!doc) throw new Error(`no such canvas "${cid}"`);
+						if (!doc.errors.length) return ok(`No runtime errors on canvas "${doc.id}" v${doc.version}.`);
+						return ok(
+							`Runtime errors on canvas "${doc.id}" v${doc.version} (untrusted runtime text):\n` +
+								doc.errors.map((e) => `- [${e.kind}] (${e.name}) ${e.text}`).join("\n"),
+						);
+					}
+					if (p.action === "run") {
+						const cid = resolveId()!;
+						if (typeof p.code !== "string" || !p.code.trim()) throw new Error("code is required for run");
+						const res = await manager.canvas.requestRun(tAgent, tSess, cid, p.code, p.waitMs);
+						return ok(JSON.stringify(res, null, 2));
+					}
+					if (p.action === "open") {
+						const cid = resolveId(false);
+						const st = manager.canvas.setOpen(tAgent, tSess, { open: true, ...(cid ? { activeId: cid } : {}), source: `agent:${agent.id}` });
+						return ok(`Opened Canvas tab${st.activeId ? ` on "${st.activeId}"` : ""}.`);
+					}
+					if (p.action === "close") {
+						manager.canvas.setOpen(tAgent, tSess, { open: false, source: `agent:${agent.id}` });
+						return ok("Closed Canvas tab.");
+					}
+					if (p.action === "delete") {
+						const cid = resolveId()!;
+						manager.canvas.delete(tAgent, tSess, cid, `agent:${agent.id}`);
+						return ok(`Deleted canvas "${cid}".`);
+					}
+					throw new Error(`unknown canvas action "${p.action}"`);
 				},
 			}),
 			defineTool({
@@ -2728,7 +3038,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 							);
 							if (!decision.allow) throw new Error(`not scheduled (${decision.by}). Do not retry; tell your owner what you wanted to schedule.`);
 						}
-						const made = sched.add(scope === "global" ? undefined : agent.id, entry);
+						const made = sched.add(scope === "global" ? undefined : agent.id, entry, "tool");
 						const woken = scope === "global" ? "all agents are woken, each in their main conversation" : scope === "agent" ? `you are woken in your main conversation${inMain ? " (this one)" : ""}` : "you are woken here, in this conversation";
 						return ok(`Scheduled "${made.name}" for ${whose(scope)}: ${made.when}.${made.next && !at ? ` Next: ${localTime(made.next).replace("T", " ")}.` : ""} When it is time, ${woken} with the task. ${at ? "It removes itself once it has fired." : "It stays until it is removed (remove_schedule)."}${p.start ? " It does not run now: the first time is the next start of pine." : ""} Tell your owner when it will happen.`);
 					},
@@ -4301,7 +4611,7 @@ ${found.description}`,
 	// What is posted carries the outside-content mark of the run that wrote it, and reading it marks the
 	// reader (`shown`). A run that outside content started has these tools only where its profile says so.
 	if (profile.board) {
-		const boardParam = Type.Optional(Type.String({ description: 'Leave out: the board of this conversation, which your sub-agents share. Or the name of another board ("bugs"); the boards list says which there are' }));
+		const boardParam = Type.Optional(Type.String({ description: 'Leave out: the board of this conversation, which your sub-agents share. Or the name of another board ("bugs"), or a shared remote board ("share:<shareId>/<boardName>"); the boards list says which there are' }));
 		/**
 		 * What to do about a board with a name that is not there. Only the main agent makes a board for all agents, so an
 		 * agent that was told of one and does not find it has to say so: a board it made itself under that name would
@@ -4334,23 +4644,107 @@ ${found.description}`,
 			if (!item || !board || !boards.may(board, who)) throw new Error(`there is no #${id} on a board of yours. board_read shows what there is.`);
 			return { item, board };
 		};
+		/** When this owner-trusted run executes inside a shared room with board access, local board calls route transparently to the host's SQLite room boards. */
+		const activeRemoteRoomShareId = (): string | undefined => {
+			if (live.trust !== "owner" || profile.leaf) return undefined;
+			const session = live.perm.startsWith(`${agent.id}:`) ? live.perm.slice(agent.id.length + 1) : live.key;
+			return manager.remoteBoardShareOf(agent.id, session, live.current?.task);
+		};
+		/** Resolve an explicit `share:<shareId>/<boardName>` address (usable by any non-leaf local worker without prior `share.agent_join`). */
+		const explicitRemoteBoard = (raw: unknown): { shareId: string; boardName: string } | undefined => {
+			if (typeof raw !== "string") return undefined;
+			const parsed = parseRemoteBoardRef(raw);
+			if (!parsed) return undefined;
+			if (profile.leaf) throw new Error("a sub-agent cannot address remote shared boards directly");
+			if (!manager.remoteShares?.canCollaborateBoard(parsed.shareId, agent.id)) {
+				throw new Error(`no board access on shared room "${parsed.shareId}"`);
+			}
+			return parsed;
+		};
+		const remoteBoardLabel = (sid: string, name?: string) => manager.remoteShares?.roomBoardLabel(sid, name) ?? (name ? `room board "${name}"` : "the shared room board");
+		const shownRemote = (shareId: string, label: string, items: BoardItem[]) => {
+			const isOwnerBoard = Boolean(manager.remoteShares?.isOwnerPeerBoardHost(shareId, agent.id));
+			const outside = items.find((x) => x.tainted || x.trust === "untrusted");
+			if (outside) {
+				live.taint(`a post on ${label} (${outside.tainted ?? "written by a run that an event from outside started"})`);
+			} else if (!isOwnerBoard && items.length > 0) {
+				live.taint(`a post on shared collaborator board ${label}`);
+			}
+		};
+		const remoteStateOf = (t: BoardItem, byId: Map<number, BoardItem>) => {
+			const waits = t.state === "open" ? t.after.filter((id) => byId.get(id)?.state !== "done") : [];
+			const base = t.state === "taken" ? `taken by ${t.holder ?? "a run"}` : waits.length ? `open, waits for ${waits.map((w) => `#${w}`).join(", ")}` : t.state;
+			return t.progress ? `${base} · ${formatProgress(t.progress)}` : base;
+		};
+		const remoteTaskLine = (t: BoardItem, byId: Map<number, BoardItem>, n = 200) =>
+			`#${t.id} [${remoteStateOf(t, byId)}] ${flat(t.text, n)}${t.result ? `\n    ${t.state === "blocked" ? "waits for an answer to" : t.state === "failed" ? "failed" : "result"}: ${flat(t.result, n)}` : ""}${t.artifacts?.length ? `\n    artifacts: ${t.artifacts.map((a) => `${a.name} (${fmtBytes(a.bytes)}, id: ${a.id}${a.expired ? ", expired" : ""})`).join(", ")}` : ""}`;
+		const formatRemoteBoard = (shareId: string, label: string, items: BoardItem[], counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number }) => {
+			shownRemote(shareId, label, items);
+			const byId = new Map(items.map((x) => [x.id, x]));
+			const tasks = items.filter((x) => x.kind === "task");
+			const notes = items.filter((x) => x.kind === "note");
+			const keep = 30;
+			return [
+				`${label[0].toUpperCase()}${label.slice(1)}: ${tasks.length ? `${counts.open} open, ${counts.taken} taken, ${counts.done} done, ${counts.failed} failed, ${counts.blocked} blocked` : "no tasks"}; ${notes.length} note${notes.length === 1 ? "" : "s"}.`,
+				...(tasks.length ? ["Tasks:", ...tasks.slice(-80).map((t) => remoteTaskLine(t, byId))] : []),
+				...(notes.length ? [`Notes${notes.length > keep ? ` (the last ${keep} of ${notes.length})` : ""}:`, ...notes.slice(-keep).map((x) => noteLine(x))] : []),
+			].join("\n");
+		};
+		const formatRemoteItem = (shareId: string, label: string, item: BoardItem, about: BoardItem[]) => {
+			shownRemote(shareId, label, [item, ...about]);
+			const byId = new Map([[item.id, item]]);
+			const head =
+				item.kind === "task"
+					? `Task #${item.id} on ${label}, posted by ${item.by}: ${remoteStateOf(item, byId)}`
+					: `Note #${item.id} on ${label}, by ${item.by}${item.about ? `, about task #${item.about}` : ""}`;
+			return [
+				head,
+				item.text,
+				...(item.data ? [`Fields: ${JSON.stringify(item.data)}`] : []),
+				...(item.result ? [`${item.state === "blocked" ? "It waits for an answer to" : item.state === "failed" ? "Why it failed" : "Result"}:\n${item.result}`] : []),
+				...artifactLines(item.artifacts),
+				...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : []),
+			].join("\n");
+		};
 		tools.push(
 			defineTool({
 				name: "boards",
 				label: "Boards",
-				description: "List the boards you can use: the board of this conversation, which your sub-agents share, and boards with a name, with whom each is for and how many tasks are open, taken and done. A board holds tasks, each taken by one at a time, and notes for whoever works on the same job.",
+				description: "List the boards you can use: the board of this conversation, which your sub-agents share, named boards, and remote shared boards (addressed as share:<shareId>/<boardName>). A board holds tasks, each taken by one at a time, and notes for whoever works on the same job.",
 				parameters: Type.Object({}),
 				execute: async () => {
+					const lines: string[] = [];
+					const remoteSid = activeRemoteRoomShareId();
+					if (remoteSid) {
+						const { boards: remoteBoards } = await manager.remoteShares!.boardList(remoteSid, { agentId: agent.id });
+						for (const rb of remoteBoards) {
+							const c = rb.counts;
+							lines.push(`- ${rb.name || "(room board)"}: ${remoteBoardLabel(remoteSid, rb.name)}. ${c.open} open, ${c.taken} taken, ${c.done} done, ${c.failed} failed, ${c.blocked} blocked; ${c.notes} note${c.notes === 1 ? "" : "s"}`);
+						}
+					}
+					if (!profile.leaf && manager.remoteShares) {
+						for (const s of manager.remoteShares.list()) {
+							if (s.id === remoteSid || s.revoked || !manager.remoteShares.canCollaborateBoard(s.id, agent.id)) continue;
+							const full = manager.remoteShares.get(s.id);
+							const rbList = full?.snapshot?.boards ?? [];
+							if (rbList.length) {
+								for (const rb of rbList) {
+									const c = rb.counts;
+									const ref = rb.name ? `share:${s.id}/${rb.name}` : `share:${s.id}/`;
+									lines.push(`- ${ref}: ${remoteBoardLabel(s.id, rb.name)}${rb.scope === "agent" ? " (exposed)" : ""}. ${c.open} open, ${c.taken} taken, ${c.done} done, ${c.failed} failed, ${c.blocked} blocked; ${c.notes} note${c.notes === 1 ? "" : "s"}`);
+								}
+							} else {
+								lines.push(`- share:${s.id}/: ${remoteBoardLabel(s.id)} (${s.online ? "online" : "offline"})`);
+							}
+						}
+					}
 					const all = boards.visible(who);
-					if (!all.length) return ok("There is no board yet. board_post makes the board of this conversation with the first note or task you post.");
-					return ok(
-						all
-							.map((b) => {
-								const c = boards.counts(b.id);
-								return `- ${b.name || "(no name)"}: ${boardLabel(b)}. ${c.open} open, ${c.taken} taken, ${c.done} done, ${c.failed} failed, ${c.blocked} blocked; ${c.notes} note${c.notes === 1 ? "" : "s"}`;
-							})
-							.join("\n"),
-					);
+					for (const b of all) {
+						const c = boards.counts(b.id);
+						lines.push(`- ${b.name || "(no name)"}: ${boardLabel(b)}. ${c.open} open, ${c.taken} taken, ${c.done} done, ${c.failed} failed, ${c.blocked} blocked; ${c.notes} note${c.notes === 1 ? "" : "s"}`);
+					}
+					if (!lines.length) return ok("There is no board yet. board_post makes the board of this conversation with the first note or task you post.");
+					return ok(lines.join("\n"));
 				},
 			}),
 			defineTool({
@@ -4362,14 +4756,46 @@ ${found.description}`,
 					id: Type.Optional(Type.Number({ description: "The number of one task or note, to read it in full" })),
 				}),
 				execute: async (_id, p) => {
+					const explicit = explicitRemoteBoard(p.board);
+					const wanted = explicit
+						? explicit.boardName
+						: p.board === undefined || p.board === null || String(p.board).trim() === ""
+							? ""
+							: boardName(p.board);
+					const remoteSid = explicit?.shareId ?? activeRemoteRoomShareId();
 					if (p.id !== undefined) {
+						if (remoteSid) {
+							try {
+								const remote = await manager.remoteShares!.boardRead(remoteSid, {
+									agentId: agent.id,
+									...(wanted ? { board: wanted } : {}),
+									id: Number(p.id),
+								});
+								if (remote.item) return ok(formatRemoteItem(remoteSid, remoteBoardLabel(remoteSid, remote.boardName), remote.item, remote.about ?? []));
+							} catch (err) {
+								if (explicit) throw err;
+								const local = boards.item(Number(p.id));
+								const localBoard = local ? boards.get(local.board) : undefined;
+								if (!local || !localBoard || !boards.may(localBoard, who)) throw err;
+							}
+						}
 						const { item, board } = itemOf(p.id);
 						const about = item.kind === "task" ? boards.items(board.id, { about: item.id }) : [];
 						shown(board, [item, ...about]);
 						const head = item.kind === "task" ? `Task #${item.id} on ${boardLabel(board)}, posted by ${item.by}: ${stateOf(item)}` : `Note #${item.id} on ${boardLabel(board)}, by ${item.by}${item.about ? `, about task #${item.about}` : ""}`;
-						return ok([head, item.text, ...(item.data ? [`Fields: ${JSON.stringify(item.data)}`] : []), ...(item.result ? [`${item.state === "blocked" ? "It waits for an answer to" : item.state === "failed" ? "Why it failed" : "Result"}:\n${item.result}`] : []), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : [])].join("\n"));
+						return ok([head, item.text, ...(item.data ? [`Fields: ${JSON.stringify(item.data)}`] : []), ...(item.result ? [`${item.state === "blocked" ? "It waits for an answer to" : item.state === "failed" ? "Why it failed" : "Result"}:\n${item.result}`] : []), ...artifactLines(item.artifacts), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : [])].join("\n"));
 					}
-					const board = boards.resolve(who, p.board === undefined || String(p.board).trim() === "" ? "" : boardName(p.board));
+					if (remoteSid) {
+						const remote = await manager.remoteShares!.boardRead(remoteSid, { agentId: agent.id, board: wanted });
+						if (remote.boardId !== undefined) {
+							const cachedSuffix = remote.cached ? " (cached offline snapshot)" : "";
+							if (!remote.items.length) return ok(`The ${remoteBoardLabel(remoteSid, remote.boardName)} is empty: nothing was posted yet.${cachedSuffix}`);
+							return ok(formatRemoteBoard(remoteSid, remoteBoardLabel(remoteSid, remote.boardName), remote.items, remote.counts) + cachedSuffix);
+						}
+						if (explicit) return ok(`There is no board "${wanted}" on shared room "${remoteSid}".`);
+						if (!wanted) return ok("The shared room board is empty: nothing was posted yet.");
+					}
+					const board = boards.resolve(who, wanted);
 					if (!board) return ok(p.board ? `There is no board "${p.board}" that you can use. The boards list says which there are. ${notThere()}` : "The board of this conversation is empty: nothing was posted yet.");
 					return ok(boardText(board));
 				},
@@ -4377,7 +4803,7 @@ ${found.description}`,
 			defineTool({
 				name: "board_post",
 				label: "Post on a board",
-				description: `Post on a board. A task ("type": "task"): a piece of work for somebody to take, self-contained. With "after" it waits for other tasks, and whoever does it is shown what came of them: this is how a check follows the work it checks. A note ("type": "note"): something whoever works on the board should know, short, one thing per note; with "on" it is about one task, and whoever does that task is shown it.`,
+				description: `Post on a board. A task ("type": "task"): a piece of work for somebody to take, self-contained. With "after" it waits for other tasks, and whoever does it is shown what came of them: this is how a check follows the work it checks. A note ("type": "note"): something whoever works on the board should know, short, one thing per note; with "on" it is about one task, and whoever does that task is shown it. On conversation or shared-room boards, attach relevant deliverables with "files" (workspace paths) or "artifacts" (existing artifact IDs).`,
 				parameters: Type.Object({
 					text: Type.String({ description: "The note, or the task: what is to be done, self-contained" }),
 					type: Type.Union([Type.Literal("task"), Type.Literal("note")], { description: 'task (work for somebody to take) or note (something to know)' }),
@@ -4385,12 +4811,54 @@ ${found.description}`,
 					on: Type.Optional(Type.Number({ description: "For a note: the number of the task it is about" })),
 					after: Type.Optional(Type.Array(Type.Number(), { description: "For a task: numbers of tasks that have to be done before this one can be taken" })),
 					scope: Type.Optional(Type.String({ description: `Needed when the name is a new board: whom it is for. "local": this conversation and the sub-agents it starts, nobody else. "agent": all your conversations.${isMain ? ' "global": all agents.' : ""} Go by what your owner said; "local" when they said nothing` })),
+					files: Type.Optional(Type.Array(Type.String(), { description: "Workspace file paths to stage and attach as previewable/downloadable artifacts (conversation/room boards only)" })),
+					artifacts: Type.Optional(Type.Array(Type.String(), { description: "Existing conversation/room artifact IDs (from give_files or board_read) to attach" })),
 				}),
-				execute: async (_id, p) => {
-					run();
-					const wanted = p.board === undefined || String(p.board).trim() === "" ? "" : boardName(p.board);
+				execute: async (_id, p, signal) => {
+					const r = run();
+					const explicit = explicitRemoteBoard(p.board);
+					const wanted = explicit
+						? explicit.boardName
+						: p.board === undefined || String(p.board).trim() === ""
+							? ""
+							: boardName(p.board);
 					const asked = p.scope === undefined || String(p.scope).trim() === "" ? undefined : scopeOfBoard(p.scope);
 					if (asked && asked !== "local" && !wanted) throw new Error(`a board for ${asked === "global" ? "all agents" : "all your conversations"} needs a name: give "board" too`);
+					const remoteSid = explicit?.shareId ?? (!asked || asked === "local" ? activeRemoteRoomShareId() : undefined);
+					if (remoteSid) {
+						let useRemote = Boolean(explicit) || !wanted || asked === "local";
+						if (!useRemote && wanted) {
+							const { boards: remoteBoards } = await manager.remoteShares!.boardList(remoteSid, { agentId: agent.id });
+							useRemote = remoteBoards.some((b) => b.name === wanted);
+						}
+						if (useRemote) {
+							const uploadedIds = p.files?.length
+								? await manager.uploadRemoteBoardFiles(agent, live, remoteSid, p.files, {
+										board: wanted,
+										scope: asked === "agent" ? "agent" : asked === "local" ? "local" : undefined,
+										signal,
+									})
+								: [];
+							const mergedArtifacts = [...(p.artifacts ?? []), ...uploadedIds];
+							const kind: "task" | "note" = p.type;
+							const { item, boardName: postedBoard, created } = await manager.remoteShares!.boardPost(remoteSid, {
+								agentId: agent.id,
+								board: wanted,
+								create: !explicit && asked === "local",
+								kind,
+								text: String(p.text ?? ""),
+								after: p.after,
+								about: p.on,
+								...(mergedArtifacts.length ? { artifactIds: mergedArtifacts } : {}),
+								tainted: live.tainted,
+							});
+							const label = remoteBoardLabel(remoteSid, postedBoard);
+							const madeRemote = created && postedBoard ? " The board is new and shared across this room." : "";
+							const attachedNote = item.artifacts?.length ? ` Attached ${item.artifacts.length} artifact${item.artifacts.length === 1 ? "" : "s"} (${item.artifacts.map((a) => `${a.name}, id: ${a.id}`).join("; ")}).` : "";
+							const said = kind === "task" ? `Posted task #${item.id} on ${label}${item.after.length ? `; it can be taken when ${item.after.map((a) => `#${a}`).join(", ")} ${item.after.length === 1 ? "is" : "are"} done` : ""}.` : `Posted note #${item.id} on ${label}.`;
+							return ok(`${said}${attachedNote}${madeRemote}`);
+						}
+					}
 					const place = (scope: BoardScope): [BoardScope, string, string, string] => (scope === "local" ? ["local", who.conversation.agent, who.conversation.session, wanted] : [scope, agent.id, "", wanted]);
 					// With "scope" the board of exactly that place is meant, not a nearer one of the same name.
 					let board = asked && wanted ? boards.find(...place(asked)) : boards.resolve(who, wanted);
@@ -4412,9 +4880,11 @@ ${found.description}`,
 					}
 					// (Required by the schema, which refuses a post without it: a task posted as a note would be one nobody can take.)
 					const kind: "task" | "note" = p.type;
-					const item = boards.post(board, { kind, text: String(p.text ?? ""), after: p.after, about: p.on, ...postedAs() });
+					const artifacts = await manager.resolveBoardArtifacts(agent, live, r.task, board, { files: p.files, artifactIds: p.artifacts, signal });
+					const item = boards.post(board, { kind, text: String(p.text ?? ""), after: p.after, about: p.on, artifacts, ...postedAs() });
+					const attachedNote = item.artifacts?.length ? ` Attached ${item.artifacts.length} artifact${item.artifacts.length === 1 ? "" : "s"} (${item.artifacts.map((a) => `${a.name}, id: ${a.id}`).join("; ")}).` : "";
 					const said = kind === "task" ? `Posted task #${item.id} on ${boardLabel(board)}${item.after.length ? `; it can be taken when ${item.after.map((a) => `#${a}`).join(", ")} ${item.after.length === 1 ? "is" : "are"} done` : ""}.` : `Posted note #${item.id} on ${boardLabel(board)}.`;
-					return ok(`${said}${made}${news(board, item.id)}`);
+					return ok(`${said}${attachedNote}${made}${news(board, item.id)}`);
 				},
 			}),
 			defineTool({
@@ -4427,12 +4897,58 @@ ${found.description}`,
 				}),
 				execute: async (_id, p) => {
 					const r = run();
+					const explicit = explicitRemoteBoard(p.board);
+					const wanted = explicit
+						? explicit.boardName
+						: p.board === undefined || p.board === null || String(p.board).trim() === ""
+							? ""
+							: boardName(p.board);
+					const remoteSid = explicit?.shareId ?? activeRemoteRoomShareId();
+					if (remoteSid) {
+						try {
+							const res = await manager.remoteShares!.boardClaim(remoteSid, {
+								agentId: agent.id,
+								runKey: String(r.task.id),
+								...(wanted ? { board: wanted } : {}),
+								id: p.id === undefined ? undefined : Number(p.id),
+							});
+							if (res.item) {
+								const label = remoteBoardLabel(remoteSid, res.boardName);
+								const about = res.about ?? [];
+								shownRemote(remoteSid, label, [res.item, ...about]);
+								return ok([`You have task #${res.item.id} of ${label}, posted by ${res.item.by}:`, res.item.text, ...(res.item.data ? [`Fields: ${JSON.stringify(res.item.data)}`] : []), ...artifactLines(res.item.artifacts), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : []), `When it is done, call board_done with id ${res.item.id} and the result.`].join("\n"));
+							}
+							if (explicit || !res.boardMissing || !wanted || !boards.resolve(who, wanted)) {
+								return ok(`Nothing taken: ${res.reason ?? "no task available"}.`);
+							}
+						} catch (err) {
+							if (explicit) throw err;
+							if (p.id !== undefined) {
+								const local = boards.item(Number(p.id));
+								const localBoard = local ? boards.get(local.board) : undefined;
+								if (!local || !localBoard || !boards.may(localBoard, who)) throw err;
+							} else {
+								throw err;
+							}
+						}
+					}
 					const board = p.id !== undefined ? itemOf(p.id).board : boardOf(p.board);
 					const got = boards.claim(board, { id: p.id === undefined ? undefined : Number(p.id), holder: agent.id, run: r.task.id, cause: causeOf() });
 					if (typeof got === "string") return ok(`Nothing taken: ${got}.${news(board)}`);
 					const about = boards.items(board.id, { about: got.id });
-					shown(board, [got, ...about]);
-					return ok([`You have task #${got.id} of ${boardLabel(board)}, posted by ${got.by}:`, got.text, ...(got.data ? [`Fields: ${JSON.stringify(got.data)}`] : []), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : []), `When it is done, call board_done with id ${got.id} and the result.`].join("\n") + news(board, got.id));
+					const depsWithArtifacts = got.after
+						.map((depId) => boards.item(depId))
+						.filter((dep): dep is BoardItem => Boolean(dep && dep.board === board.id && dep.artifacts?.length));
+					shown(board, [got, ...about, ...depsWithArtifacts]);
+					const depArtifactLines = depsWithArtifacts.length
+						? [
+								"Artifacts from prerequisite tasks:",
+								...depsWithArtifacts.flatMap((dep) =>
+									(dep.artifacts ?? []).map((a) => `- #${dep.id}: ${a.name} (${a.mediaType}, ${fmtBytes(a.bytes)}, id: ${a.id}${a.expired ? ", expired" : ""})`),
+								),
+							]
+						: [];
+					return ok([`You have task #${got.id} of ${boardLabel(board)}, posted by ${got.by}:`, got.text, ...(got.data ? [`Fields: ${JSON.stringify(got.data)}`] : []), ...artifactLines(got.artifacts), ...depArtifactLines, ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : []), `When it is done, call board_done with id ${got.id} and the result.`].join("\n") + news(board, got.id));
 				},
 			}),
 			defineTool({
@@ -4446,9 +4962,27 @@ ${found.description}`,
 					unit: Type.Optional(Type.String({ description: 'Short unit label, e.g. "frames", "tests", "MB", "%"' })),
 					label: Type.Optional(Type.String({ description: "Short current phase or step description" })),
 					etaSec: Type.Optional(Type.Number({ description: "Estimated seconds remaining (>= 0)" })),
+					board: boardParam,
 				}),
 				execute: async (_id, p) => {
 					const r = run();
+					const explicit = explicitRemoteBoard(p.board);
+					const remoteSid =
+						explicit?.shareId ??
+						manager.remoteShares?.shareIdForClaimedItem(String(r.task.id), Number(p.id)) ??
+						activeRemoteRoomShareId();
+					const localHeld = !explicit && boards.item(Number(p.id))?.run === r.task.id;
+					if (remoteSid && !localHeld) {
+						const progress = normalizeProgress({ current: p.current, total: p.total, unit: p.unit, label: p.label, etaSec: p.etaSec });
+						const { item } = await manager.remoteShares!.boardProgress(remoteSid, {
+							agentId: agent.id,
+							runKey: String(r.task.id),
+							id: Number(p.id),
+							progress,
+							tainted: live.tainted,
+						});
+						return ok(`Updated progress on task #${item.id}: ${formatProgress(item.progress!)}.`);
+					}
 					const { item, board } = itemOf(p.id);
 					const progress = normalizeProgress({ current: p.current, total: p.total, unit: p.unit, label: p.label, etaSec: p.etaSec });
 					const updated = boards.setProgress(item.id, progress, { run: r.task.id, tainted: live.tainted, untrusted: live.trust === "untrusted", cause: causeOf() });
@@ -4458,16 +4992,75 @@ ${found.description}`,
 			defineTool({
 				name: "board_done",
 				label: "Settle a task",
-				description: 'Say what became of a task you took: "done" with the result (the default), "failed" with why, "blocked" with the question that has to be answered before it can go on (whoever gave out the work answers, and the task is given out again), or "open" to give it back for somebody else. The result is what others read of your work: lead with the answer, name files by their path. A task of your own conversation\'s board that nobody has (one that waits for an answer) you can close this way too, without taking it first.',
+				description: 'Say what became of a task you took: "done" with the result (the default), "failed" with why, "blocked" with the question that has to be answered before it can go on (whoever gave out the work answers, and the task is given out again), or "open" to give it back for somebody else. The result is what others read of your work: lead with the answer, name files by their path. On conversation or shared-room boards, attach relevant deliverables with "files" (workspace paths) or "artifacts" (existing artifact IDs). A task of your own conversation\'s board that nobody has (one that waits for an answer) you can close this way too, without taking it first.',
 				parameters: Type.Object({
 					id: Type.Number({ description: "The task's number" }),
 					result: Type.Optional(Type.String({ description: "The result, why it failed, or the question it waits on" })),
 					outcome: Type.Optional(Type.Union([Type.Literal("done"), Type.Literal("failed"), Type.Literal("blocked"), Type.Literal("open")], { description: "done (default), failed, blocked or open" })),
+					board: boardParam,
+					files: Type.Optional(Type.Array(Type.String(), { description: "Workspace file paths to stage and attach as previewable/downloadable artifacts (conversation/room boards only)" })),
+					artifacts: Type.Optional(Type.Array(Type.String(), { description: "Existing conversation/room artifact IDs (from give_files or board_read) to attach" })),
 				}),
-				execute: async (_id, p) => {
+				execute: async (_id, p, signal) => {
 					const r = run();
-					const { item, board } = itemOf(p.id);
 					const outcome = p.outcome ?? "done";
+					if (outcome === "open" && (p.files?.length || p.artifacts?.length)) {
+						throw new Error('artifacts cannot be attached when reopening a task ("outcome": "open")');
+					}
+					const explicit = explicitRemoteBoard(p.board);
+					const remoteSid =
+						explicit?.shareId ??
+						manager.remoteShares?.shareIdForClaimedItem(String(r.task.id), Number(p.id)) ??
+						activeRemoteRoomShareId();
+					const localHeld = !explicit && boards.item(Number(p.id))?.run === r.task.id;
+					if (remoteSid && !localHeld) {
+						if (outcome === "open") {
+							const { item } = await manager.remoteShares!.boardDone(remoteSid, {
+								agentId: agent.id,
+								runKey: String(r.task.id),
+								id: Number(p.id),
+								outcome: "open",
+								tainted: live.tainted,
+							});
+							return ok(`Task #${item.id} is open again for somebody else.`);
+						}
+						const text = String(p.result ?? "").trim();
+						if (!text) throw new Error(outcome === "blocked" ? 'give the question in "result"' : outcome === "failed" ? 'say in "result" why it failed' : 'give the result in "result"');
+						let uploadedIds: string[] = [];
+						if (p.files?.length) {
+							let targetBoard = explicit?.boardName;
+							let targetScope: "local" | "agent" | undefined;
+							if (targetBoard === undefined) {
+								try {
+									const read = await manager.remoteShares!.boardRead(remoteSid, {
+										agentId: agent.id,
+										id: Number(p.id),
+									});
+									targetBoard = read.boardName;
+									targetScope = read.boardScope;
+								} catch {}
+							}
+							uploadedIds = await manager.uploadRemoteBoardFiles(agent, live, remoteSid, p.files, {
+								board: targetBoard,
+								scope: targetScope,
+								signal,
+							});
+						}
+						const mergedArtifacts = [...(p.artifacts ?? []), ...uploadedIds];
+						const { item } = await manager.remoteShares!.boardDone(remoteSid, {
+							agentId: agent.id,
+							runKey: String(r.task.id),
+							id: Number(p.id),
+							outcome,
+							result: text,
+							...(mergedArtifacts.length ? { artifactIds: mergedArtifacts } : {}),
+							tainted: live.tainted,
+						});
+						const attachedCount = mergedArtifacts.length;
+						const attachedNote = item.artifacts?.length && attachedCount ? ` Attached ${attachedCount} artifact${attachedCount === 1 ? "" : "s"}.` : "";
+						return ok(`Task #${item.id} is ${outcome}${outcome === "blocked" ? ": it waits for an answer, and is given out again when one comes. Stop working on it now" : ""}.${attachedNote}`);
+					}
+					const { item, board } = itemOf(p.id);
 					if (outcome === "open") {
 						boards.reopen(item.id, { run: r.task.id, cause: causeOf() });
 						return ok(`Task #${item.id} is open again for somebody else.${news(board)}`);
@@ -4478,10 +5071,17 @@ ${found.description}`,
 					// can settle by itself, a task it does not want done after all). Nobody's claim is touched: there is none.
 					const own = !profile.leaf && board.scope === "local" && board.agent === who.conversation.agent && board.session === who.conversation.session;
 					const unheld = item.state === "blocked" || item.state === "open";
-					const settled = boards.settle(item.id, outcome, text, { ...(own && unheld && outcome !== "blocked" ? {} : { run: r.task.id }), tainted: live.tainted, untrusted: live.trust === "untrusted", cause: causeOf() });
+					const needsClaim = !(own && unheld && outcome !== "blocked");
+					if (item.kind !== "task") throw new Error(`#${item.id} is a note, not a task`);
+					if (needsClaim && (item.state !== "taken" || item.run !== r.task.id)) {
+						throw new Error(`task #${item.id} is ${item.state === "taken" ? `taken by ${item.holder ?? "another run"}` : item.state}, not held by you`);
+					}
+					const artifacts = await manager.resolveBoardArtifacts(agent, live, r.task, board, { files: p.files, artifactIds: p.artifacts, signal });
+					const settled = boards.settle(item.id, outcome, text, { ...(needsClaim ? { run: r.task.id } : {}), artifacts, tainted: live.tainted, untrusted: live.trust === "untrusted", cause: causeOf() });
+					const attachedNote = artifacts?.length ? ` Attached ${artifacts.length} artifact${artifacts.length === 1 ? "" : "s"} (${artifacts.map((a) => `${a.name}, id: ${a.id}`).join("; ")}).` : "";
 					// A check that says so itself, instead of leaving it to its answer: what failed is given out again all the same.
-					if (outcome === "done" && profile.leaf && verdictOf(settled.result) === "fail" && boards.rework(settled, postedAs())) return ok(`Task #${item.id} is done. The work you checked is given out again with what you found, and checked again after that.`);
-					return ok(`Task #${item.id} is ${outcome}${outcome === "blocked" ? ": it waits for an answer, and is given out again when one comes. Stop working on it now" : ""}.${news(board)}`);
+					if (outcome === "done" && profile.leaf && verdictOf(settled.result) === "fail" && boards.rework(settled, postedAs())) return ok(`Task #${item.id} is done.${attachedNote} The work you checked is given out again with what you found, and checked again after that.`);
+					return ok(`Task #${item.id} is ${outcome}${outcome === "blocked" ? ": it waits for an answer, and is given out again when one comes. Stop working on it now" : ""}.${attachedNote}${news(board)}`);
 				},
 			}),
 			defineTool({
@@ -4492,11 +5092,35 @@ ${found.description}`,
 					id: Type.Number({ description: "The number of the task that is blocked" }),
 					text: Type.String({ description: "The answer, self-contained: whoever reads it has not seen this conversation" }),
 					all: Type.Optional(Type.Boolean({ description: "true: the answer is for the whole job. Every other task that waits for an answer is opened again with it, and the tasks that are not finished are shown it: for a question that all of them have or will have" })),
+					board: boardParam,
 				}),
 				execute: async (_id, p) => {
 					run();
 					// The one that was asked is whoever gave out the work, never another of its sub-agents.
 					if (profile.leaf) throw new Error(NOT_A_SUBAGENTS);
+					const explicit = explicitRemoteBoard(p.board);
+					const remoteSid = explicit?.shareId ?? activeRemoteRoomShareId();
+					if (remoteSid) {
+						try {
+							const res = await manager.remoteShares!.boardAnswer(remoteSid, {
+								agentId: agent.id,
+								id: Number(p.id),
+								text: String(p.text ?? ""),
+								all: p.all === true,
+								tainted: live.tainted,
+							});
+							const also = [
+								res.alsoOpened.length ? `${res.alsoOpened.length === 1 ? `Task #${res.alsoOpened[0]}, which asked too, is` : `Tasks ${res.alsoOpened.map((id) => `#${id}`).join(", ")}, which asked too, are`} open again with the same answer.` : "",
+								res.notedTasks.length ? `The ${res.notedTasks.length === 1 ? "1 other task that is" : `${res.notedTasks.length} other tasks that are`} not finished ${res.notedTasks.length === 1 ? "is" : "are"} shown it as well.` : "",
+							].filter(Boolean);
+							return ok(`Answered. Task #${res.item.id} is open again, and whoever takes it is shown the question and your answer.${also.length ? ` ${also.join(" ")}` : ""}`);
+						} catch (err) {
+							if (explicit) throw err;
+							const local = boards.item(Number(p.id));
+							const localBoard = local ? boards.get(local.board) : undefined;
+							if (!local || !localBoard || !boards.may(localBoard, who) || local.state !== "blocked") throw err;
+						}
+					}
 					const { item, board } = itemOf(p.id);
 					if (item.kind !== "task") throw new Error(`#${item.id} is a note, not a task`);
 					if (item.state !== "blocked") throw new Error(`task #${item.id} is ${item.state}, it waits for no answer. board_read shows which tasks are blocked.`);
@@ -4537,6 +5161,42 @@ ${found.description}`,
 				}),
 				execute: async (_id, p, signal) => {
 					run();
+					const explicit = explicitRemoteBoard(p.board);
+					const remoteSid = explicit?.shareId ?? activeRemoteRoomShareId();
+					if (remoteSid) {
+						const wanted = explicit
+							? explicit.boardName
+							: p.board === undefined || p.board === null || String(p.board).trim() === ""
+								? ""
+								: boardName(p.board);
+						if (p.id !== undefined) {
+							try {
+								const res = await manager.remoteShares!.boardRemove(remoteSid, {
+									agentId: agent.id,
+									...(wanted ? { board: wanted } : {}),
+									id: Number(p.id),
+								});
+								if (res.removed && res.item) {
+									const label = remoteBoardLabel(remoteSid, res.boardName);
+									return ok(`${res.item.kind === "task" ? "Task" : "Note"} #${res.item.id} is removed from ${label}${res.item.kind === "task" ? ", with the notes about it" : ""}.`);
+								}
+							} catch (err) {
+								if (explicit) throw err;
+								const local = boards.item(Number(p.id));
+								const localBoard = local ? boards.get(local.board) : undefined;
+								if (!local || !localBoard || !boards.may(localBoard, who)) throw err;
+							}
+						} else {
+							const res = await manager.remoteShares!.boardRemove(remoteSid, { agentId: agent.id, board: wanted });
+							if (res.removed) {
+								const label = remoteBoardLabel(remoteSid, res.boardName);
+								const c = res.counts ?? { open: 0, taken: 0, done: 0, failed: 0, blocked: 0, notes: 0 };
+								const n = c.open + c.taken + c.done + c.failed + c.blocked;
+								return ok(`Removed ${label} (${n} task${n === 1 ? "" : "s"}, ${c.notes} note${c.notes === 1 ? "" : "s"}).`);
+							}
+							if (explicit || !wanted) throw new Error("this shared room has no matching board to remove.");
+						}
+					}
 					const target =
 						p.id !== undefined
 							? itemOf(p.id)
@@ -4640,5 +5300,9 @@ ${found.description}`,
 			};
 		}
 	}
+	// Single-shot headless CLI runs (`pine run`) have no running daemon or UI, so drop
+	// daemon-admin/setup/UI tools and keep only task execution tools (`subagent`, plus
+	// `delegate` if other agents are actually configured).
+	if (live.headless) return tools.filter((t) => t.name === "subagent" || t.name === "delegate");
 	return tools;
 }

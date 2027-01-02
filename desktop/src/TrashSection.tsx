@@ -136,6 +136,7 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 		() => ({
 			edits,
 			read: api.homeFile,
+			readBytes: api.homeFileBytes,
 			write: async () => {
 				throw new Error("Trash files are read-only.");
 			},

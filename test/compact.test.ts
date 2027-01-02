@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { continuationPrompt } from "../src/agents.ts";
 import {
 	buildConsolidationPrompt,
 	clampCompactionSummary,
 	collectCompactionFiles,
 	COMPACTION_CONSOLIDATE_CHARS,
 	COMPACTION_SUMMARY_MAX_CHARS,
+	isNonOverflowLengthCompaction,
 	shouldConsolidateCompaction,
 	stripCompactionFileTags,
 } from "../src/compaction.ts";
@@ -24,6 +26,8 @@ test("compact stores the summary on the task, emits it on done, and serves it vi
 
 	const events: any[] = [];
 	h.pine.bus.subscribe("agent/main/done", (e) => void events.push(e.payload));
+	const contexts: any[] = [];
+	h.pine.bus.subscribe("agent/main/message", (e) => void contexts.push((e.payload as any).context));
 
 	const task = h.pine.agents.compact("main", "work");
 	await until(() => h.pine.tasks.get(task.id)?.status === "done", 5000, "compaction task finishes");
@@ -37,6 +41,14 @@ test("compact stores the summary on the task, emits it on done, and serves it vi
 	assert.ok(doneEv, "done event published");
 	assert.equal(doneEv.compact, true);
 	assert.equal(doneEv.compaction?.summary, stored.meta.compaction?.summary);
+
+	// How full the conversation is now is known at once, not only after the next answer.
+	const after = stored.meta.compaction?.tokensAfter;
+	assert.ok(after, "tokensAfter recorded");
+	assert.equal(contexts.at(-1)?.tokens, after);
+	assert.equal(contexts.at(-1)?.percent, Math.round((100 * after) / contexts.at(-1).window));
+	assert.deepEqual(doneEv.stats?.context, contexts.at(-1));
+	assert.deepEqual(h.pine.agents.status().sessions.find((s: any) => s.session === "work")?.context, contexts.at(-1));
 
 	const tr = h.pine.agents.transcript(task.id);
 	assert.ok(tr, "transcript exists for compact task");
@@ -137,3 +149,57 @@ test("repeated compaction consolidates and clamps growing summaries via session_
 	assert.ok(secondSummary.includes("Build widget"), "preserved goal");
 	assert.ok(secondSummary.includes("Finish widget."), "preserved next steps");
 });
+
+test("when pi shortens the conversation by itself after an answer, the turn says how full it is now, not how full it was", async (t) => {
+	const WINDOW = 100_000;
+	const full = (body: any): number => (JSON.stringify(body.messages?.at(-1) ?? "").includes("fill it up") ? 95_000 : 1000);
+	const h = await harness({ agents: { main: {} }, model: { contextWindow: WINDOW }, mockOptions: { promptTokens: full } });
+	t.after(() => h.close());
+	await h.pine.agents.run({ agent: "main", session: "auto", prompt: mockMsg([{ text: big("first-reply") }], big("first-turn")), ...owner });
+	await h.pine.agents.run({ agent: "main", session: "auto", prompt: mockMsg([{ text: big("second-reply") }], big("second-turn")), ...owner });
+	const task = await h.pine.agents.run({ agent: "main", session: "auto", prompt: mockMsg([{ text: "full" }], "fill it up"), ...owner });
+	const context = h.pine.tasks.get(task.id)?.meta.stats?.context;
+	// The model server counted 95,000; the first turn is a summary now, the second and the instructions are still there.
+	assert.ok(context?.tokens && context.tokens < 90_000, `what is left after the compaction, not ${context?.tokens}`);
+	assert.equal(context.percent, Math.round((100 * context.tokens) / WINDOW));
+});
+
+test("isNonOverflowLengthCompaction distinguishes provider output-cap length stops from true context overflows", () => {
+	const WINDOW = 1_048_576;
+	const lengthEntry = (input: number, cacheRead: number, output: number) => [
+		{ type: "message", id: "m1", message: { role: "assistant", stopReason: "length", usage: { input, cacheRead, output } } },
+		{ type: "context_edit", id: "e1", targetId: "m1", replacement: null },
+	];
+
+	// 15% full, hit 64k provider output cap -> NOT a context overflow, must cancel compaction.
+	assert.equal(isNonOverflowLengthCompaction("overflow", lengthEntry(15_000, 140_000, 65_536), WINDOW), true);
+	// Same entry under threshold or manual compaction -> allow compaction.
+	assert.equal(isNonOverflowLengthCompaction("threshold", lengthEntry(15_000, 140_000, 65_536), WINDOW), false);
+	assert.equal(isNonOverflowLengthCompaction("manual", lengthEntry(15_000, 140_000, 65_536), WINDOW), false);
+	// Output=0 length stop (silent context overflow) -> allow compaction.
+	assert.equal(isNonOverflowLengthCompaction("overflow", lengthEntry(15_000, 140_000, 0), WINDOW), false);
+	// Context actually >=75% full -> allow compaction.
+	assert.equal(isNonOverflowLengthCompaction("overflow", lengthEntry(200_000, 600_000, 65_536), WINDOW), false);
+	// Error overflow -> allow compaction.
+	assert.equal(
+		isNonOverflowLengthCompaction(
+			"overflow",
+			[{ type: "message", id: "m2", message: { role: "assistant", stopReason: "error", errorMessage: "context length exceeded", usage: { input: 50_000, cacheRead: 0, output: 0 } } }],
+			WINDOW,
+		),
+		false,
+	);
+});
+
+test("continuationPrompt produces a follow-up for length stops whether kept or omitted", () => {
+	const thinkingOnly = { role: "assistant", stopReason: "length", content: [{ type: "thinking", thinking: "hmm..." }] };
+	const partialText = { role: "assistant", stopReason: "length", content: [{ type: "text", text: "partial reply" }] };
+	const withToolCall = { role: "assistant", stopReason: "length", content: [{ type: "toolCall", id: "c1", name: "bash", arguments: {} }] };
+
+	assert.ok(continuationPrompt(thinkingOnly, { omitted: true }));
+	const kept = continuationPrompt(partialText);
+	const omitted = continuationPrompt(partialText, { omitted: true });
+	assert.ok(kept && omitted && kept !== omitted);
+	assert.equal(continuationPrompt(withToolCall, { omitted: true }), undefined);
+});
+

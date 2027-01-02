@@ -10,6 +10,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { csc } from "../../src/csharp.ts";
+import { parseLiveShareLink } from "../../src/live-links.ts";
 import { parseNativeReferenceUrl } from "../../src/references.ts";
 import { handleReleaseFallback } from "../../src/releases.ts";
 import { buildVoice, buildVoiceWindows, Listening, NO_CSC, NOT_HERE, voiceTools } from "../../src/tui/voice.ts";
@@ -20,7 +21,7 @@ import type { Cipher } from "../../src/access/host.ts";
 import { ACCESS_FILE, type AccessChange, type AccessPrefs, type AccessState, pairAddress, parseAccessChange, readAccessPrefs } from "../../src/access/prefs.ts";
 import { fileClipboardEntries } from "./clipboard-file.ts";
 import { type Command, install, look, remove, said } from "./command.ts";
-import { callDaemon, cleanDownloadName, DESIGN_CSP, downloadFromDaemon, followEvents, isDownloadPath, mediaFromDaemon, pageCsp, pagePermits, VIEW_CSP } from "./daemon.ts";
+import { callDaemon, CANVAS_CSP, cleanDownloadName, DESIGN_CSP, downloadFromDaemon, followEvents, formatMediaRejection, isDownloadPath, mediaFromDaemon, pageCsp, pagePermits, VIEW_CSP } from "./daemon.ts";
 import { NotificationCenter, type NotifyOptions } from "./notifications.ts";
 import { cleanShareFileName, MAX_SHARE_TOTAL_BYTES, type ShareOutcome, validateSharePayload } from "./share.ts";
 import { droppedHosts, notePrefs, readPrefsFile, setAside, writePrefsFile } from "./prefs-file.ts";
@@ -111,6 +112,8 @@ interface Prefs {
 	voiceLanguage?: string;
 	/** Whether hovering a conversation in the sidebar opens a preview card (Settings > Appearance). */
 	hoverPreviews: boolean;
+	/** Where clicked web links in conversations open by default (Settings > General). */
+	openLinks: "pine" | "browser";
 	/** Whether GitHub is asked for a newer app when this one starts. */
 	updates: boolean;
 	/** Whether a newer app is downloaded and installed when the app restarts or quits; off: the owner gets the link to its page. */
@@ -136,7 +139,7 @@ interface Prefs {
 }
 
 const prefsFile = () => path.join(app.getPath("userData"), "prefs.json");
-let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true, updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
+let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true, openLinks: "pine", updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
 
 /** Preferences shape exposed to renderer pages (omits main-process window geometry and snapshots). */
 const publicPrefs = () => ({ ...prefs, bounds: undefined, layout: undefined, envSidebars: undefined, windows: undefined });
@@ -178,6 +181,7 @@ function loadPrefs(): void {
 			sidebarLayout: raw.sidebarLayout === "tree" || raw.sidebarLayout === "flush" ? raw.sidebarLayout : "curved",
 			voiceLanguage: cleanSpeechLanguage(raw.voiceLanguage),
 			hoverPreviews: raw.hoverPreviews !== false,
+			openLinks: raw.openLinks === "browser" ? "browser" : "pine",
 			updates: raw.updates !== false,
 			autoUpdate: raw.autoUpdate !== false,
 			commandTried: raw.commandTried === true,
@@ -1139,7 +1143,15 @@ async function media(request: Request): Promise<Response> {
 	const url = new URL(request.url);
 	const m = /^window-(.+)$/.exec(url.host);
 	const w = m ? windows.get(m[1]) : focusedWindow();
-	return mediaFromDaemon(w?.service, request.method, url.pathname, url.search, request.headers.get("range") ?? undefined, request.signal);
+	return mediaFromDaemon(
+		w?.service,
+		request.method,
+		url.pathname,
+		url.search,
+		request.headers.get("range") ?? undefined,
+		request.signal,
+		app.isPackaged ? undefined : (info) => console.warn(`[media] ${formatMediaRejection(info)}`),
+	);
 }
 
 // ---- browser access ----------------------------------------------------------------------------
@@ -1371,6 +1383,8 @@ async function pairFromAddress(url: string): Promise<void> {
 const pendingAddresses: string[] = [];
 /** Conversations handed via `pine://conversation/...` before initial windows are created. */
 const startupConversations: Array<{ agent: string; session: string }> = [];
+/** Live share links handed via `pine://live#...` before initial windows are created. */
+const startupLiveShares: string[] = [];
 
 function openConversationFromAddress(ref: { agent: string; session: string }): void {
 	if (!appStarted) {
@@ -1384,11 +1398,25 @@ function openConversationFromAddress(ref: { agent: string; session: string }): v
 	else target.pendingCommands.push(cmd);
 }
 
-/** Dispatches an OS-handed `pine:` URL (`pine://pair` or `pine://conversation/<agent>/<session>`). */
+function openLiveShareFromAddress(canonicalLink: string): void {
+	if (!appStarted) {
+		startupLiveShares.push(canonicalLink);
+		return;
+	}
+	const active = focusedWindow();
+	const target = active && !active.win.isDestroyed() ? showWindow(active) : ensureLocalWindow();
+	const cmd = `live-share:${canonicalLink}`;
+	if (target.ready) sendTo(target, "pine:menu", cmd);
+	else target.pendingCommands.push(cmd);
+}
+
+/** Dispatches an OS-handed `pine:` URL (`pine://pair`, `pine://conversation/<agent>/<session>`, or `pine://live#<service>.<peerId>.<secret>`). */
 async function handleProtocolAddress(url: string): Promise<void> {
 	if (pairAddress(url)) return pairFromAddress(url);
 	const conv = parseNativeReferenceUrl(url);
-	if (conv) openConversationFromAddress(conv);
+	if (conv) return openConversationFromAddress(conv);
+	const live = parseLiveShareLink(url);
+	if (live) openLiveShareFromAddress(`${live.service}/#share=${live.peerId}.${live.secret}`);
 }
 
 /** Where the app is the system's handler of `pine:`: a packed app, or a checkout that asks for it. Never in a test. */
@@ -1406,10 +1434,10 @@ const accessOn = () => {
 
 // ---- the page ----------------------------------------------------------------------------------
 
-// The page may hold two sandboxed frame types: view.html (View.tsx) and design.html (Design.tsx).
-const CSP = pageCsp({ frame: ["app://pine/view.html", "app://pine/design.html"] });
+// The page may hold three sandboxed frame types: view.html (View.tsx), design.html (Design.tsx), and canvas.html (Canvas.tsx).
+const CSP = pageCsp({ frame: ["app://pine/view.html", "app://pine/design.html", "app://pine/canvas.html"] });
 
-const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json", ".map": "application/json" };
+const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json", ".map": "application/json" };
 
 function page(request: Request): Response {
 	const dist = path.join(APP_ROOT, "dist");
@@ -1422,11 +1450,14 @@ function page(request: Request): Response {
 	}
 	const file = path.normalize(path.join(dist, rel));
 	if (!file.startsWith(dist + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return new Response("not found", { status: 404 });
-	// Check the normalized relative file path case-insensitively so //view.html or /Design.html cannot bypass frame CSP.
-	const view = path.relative(dist, file).toLowerCase() === "view.html";
-	const design = path.relative(dist, file).toLowerCase() === "design.html";
+	// Check the normalized relative file path case-insensitively so //view.html, /Design.html, or /Canvas.html cannot bypass frame CSP.
+	const relLower = path.relative(dist, file).toLowerCase();
+	const view = relLower === "view.html";
+	const design = relLower === "design.html";
+	const canvas = relLower === "canvas.html";
 	// Sandboxed frame documents get their own strict policy; their scripts are read across their opaque origin.
-	return new Response(fs.readFileSync(file), { headers: { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream", "content-security-policy": view ? VIEW_CSP : design ? DESIGN_CSP : CSP, "x-content-type-options": "nosniff", ...(/\.(js|css)$/.test(file) ? { "access-control-allow-origin": "*" } : {}) } });
+	const frameCsp = view ? VIEW_CSP : design ? DESIGN_CSP : canvas ? CANVAS_CSP : CSP;
+	return new Response(fs.readFileSync(file), { headers: { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream", "content-security-policy": frameCsp, "x-content-type-options": "nosniff", ...(/\.(m?js|css)$/.test(file) ? { "access-control-allow-origin": "*" } : {}) } });
 }
 
 /** Resolves and validates the calling ManagedWindow for any IPC event (main frame at app origin only). */
@@ -1565,10 +1596,26 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 	});
 	win.webContents.on("will-frame-navigate", (e) => {
 		if (e.isMainFrame) return;
-		// Sandboxed iframes (view.html, design.html) must never navigate elsewhere (raw IPs, loopback, pine-media://).
-		if (e.url !== `${ORIGIN}/view.html` && e.url !== `${ORIGIN}/design.html`) {
-			e.preventDefault();
+		// Sandboxed iframes (view.html, design.html, canvas.html) stay on their own frame URLs;
+		// nested embeds inside canvas.html may load https: pages only (matching CANVAS_CSP frame-src https:).
+		if (e.url === `${ORIGIN}/view.html` || e.url === `${ORIGIN}/design.html` || e.url === `${ORIGIN}/canvas.html`) return;
+		let insideCanvas = false;
+		let parent = e.frame?.parent ?? null;
+		while (parent) {
+			if (parent.url === `${ORIGIN}/canvas.html`) {
+				insideCanvas = true;
+				break;
+			}
+			parent = parent.parent ?? null;
 		}
+		if (insideCanvas) {
+			try {
+				if (new URL(e.url).protocol === "https:") return;
+			} catch {
+				// invalid URL; fall through to preventDefault
+			}
+		}
+		e.preventDefault();
 	});
 	win.webContents.on("will-attach-webview", (e) => e.preventDefault());
 	// Off a Mac the shell's own Ctrl keys reach the shell while the terminal has the keyboard, not the menu (shellKeeps).
@@ -2075,7 +2122,7 @@ function buildMenu(): void {
 				item("Terminal", "code-terminal", "Ctrl+`"),
 				item("Toggle Browser", "browser", "CmdOrCtrl+Shift+B"),
 				item("Toggle Design", "design", "CmdOrCtrl+Shift+U"),
-				item("Toggle View", "view", "CmdOrCtrl+Shift+O"),
+				item("Toggle Views", "view", "CmdOrCtrl+Shift+O"),
 				item("Attention", "attention", "CmdOrCtrl+Shift+N"),
 				item("Events", "events", "CmdOrCtrl+Shift+L"),
 				{ type: "separator" },
@@ -2282,10 +2329,22 @@ function wire(): void {
 			const height = Math.floor((place.y + place.height) * zoom + 0.01) - y;
 			if (width >= 1 && height >= 1) scaled = { x, y, width, height };
 		}
-		return browsers.show(w.win, typeof key === "string" && !w.host && w.service ? key : undefined, fine(index, 99) ? index : 0, scaled);
+		const tabIndex = index === -1 && !scaled ? -1 : fine(index, 99) ? index : 0;
+		return browsers.show(w.win, typeof key === "string" && !w.host && w.service ? key : undefined, tabIndex, scaled);
 	});
 	handle("pine:browser-focus", (w) => browsers.focus(w.win));
-	handle("pine:browser-picture", (w) => browsers.picture(w.win));
+	handle("pine:browser-picture", async (w) => {
+		const shot = await browsers.picture(w.win);
+		if (!shot) return undefined;
+		const zoom = w.win.webContents.getZoomFactor() || 1;
+		return {
+			url: shot.url,
+			x: shot.bounds.x / zoom,
+			y: shot.bounds.y / zoom,
+			width: shot.bounds.width / zoom,
+			height: shot.bounds.height / zoom,
+		};
+	});
 	handle("pine:browser-audio", (w) => (!w.host && w.service ? browsers.audioState() : {}));
 	handle("pine:browser-mute", (w, key: unknown, muted: unknown, index?: unknown) => {
 		if (w.host || !w.service) return {};
@@ -2438,6 +2497,10 @@ function wire(): void {
 		}
 		if (typeof change.hoverPreviews === "boolean") {
 			prefs.hoverPreviews = change.hoverPreviews;
+			globalChanged = true;
+		}
+		if (change.openLinks === "pine" || change.openLinks === "browser") {
+			prefs.openLinks = change.openLinks;
 			globalChanged = true;
 		}
 		if ("voiceLanguage" in change) {
@@ -2798,6 +2861,7 @@ function wire(): void {
 	// The owner's terminal beside a conversation. What is written into it comes from the page's
 	// keyboard, or from a code block of an answer that the owner ran with its button.
 	handle("pine:term-open", (w, id: string, cwd?: string, cols?: number, rows?: number) => terminals.open(String(id), cwd, cols, rows, w.id));
+	handle("pine:term-list", (w, prefix: string) => terminals.list(String(prefix), w.id));
 	handle("pine:term-write", (w, id: string, data: string) => terminals.write(String(id), data, w.id));
 	handle("pine:term-run", (w, id: string, code: string) => terminals.run(String(id), code, w.id));
 	handle("pine:term-resize", (w, id: string, cols: number, rows: number) => terminals.resize(String(id), cols, rows, w.id));
@@ -3085,6 +3149,7 @@ else {
 		appStarted = true;
 		for (const dir of startupFolders.splice(0)) openFolder(dir);
 		for (const ref of startupConversations.splice(0)) openConversationFromAddress(ref);
+		for (const link of startupLiveShares.splice(0)) openLiveShareFromAddress(link);
 		// Off a Mac a folder the app was started with comes as an argument of this first start, not as an event.
 		const dir = isMac ? undefined : folderIn(process.argv);
 		if (dir) openFolder(dir);

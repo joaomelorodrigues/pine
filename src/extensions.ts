@@ -201,8 +201,23 @@ export const AGENT_PLUGIN_SCHEMA_1_0 = "https://agent-plugins.org/schemas/1.0.0/
 export const AGENT_PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json";
 export const AGENT_PLUGIN_SCHEMAS: ReadonlySet<string> = new Set([AGENT_PLUGIN_SCHEMA_1_0, AGENT_PLUGIN_SCHEMA]);
 
+export const AGENT_PLUGIN_MCP_SCHEMA_1_0 = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
+export const AGENT_PLUGIN_MCP_SCHEMA = "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json";
+export const AGENT_PLUGIN_MCP_SCHEMAS: ReadonlySet<string> = new Set([AGENT_PLUGIN_MCP_SCHEMA_1_0, AGENT_PLUGIN_MCP_SCHEMA]);
+
 export function isAgentPluginSchema(value: unknown): value is string {
 	return typeof value === "string" && AGENT_PLUGIN_SCHEMAS.has(value);
+}
+
+export function isAgentPluginMcpSchema(value: unknown): value is string {
+	return typeof value === "string" && AGENT_PLUGIN_MCP_SCHEMAS.has(value);
+}
+
+const AGENT_PLUGIN_SCHEMA_VER_RE = /^https:\/\/agent-plugins\.org\/schemas\/(\d+\.\d+)(?:\.\d+)?\/(?:plugin|mcp)\.schema\.json$/;
+
+export function agentPluginSchemaMajorMinor(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	return AGENT_PLUGIN_SCHEMA_VER_RE.exec(value)?.[1];
 }
 
 /** What a file or a folder says about itself: its package.json, root plugin.json (Agent Plugins 1.0.0/1.1.0), or .claude-plugin/plugin.json, or the comment a file begins with. */

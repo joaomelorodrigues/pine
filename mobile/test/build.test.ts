@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { build } from "vite";
-import { DESIGN_CSP, pageCsp } from "../../desktop/electron/daemon.ts";
+import { CANVAS_CSP, DESIGN_CSP, pageCsp } from "../../desktop/electron/daemon.ts";
 
 const mobile = path.resolve(import.meta.dirname, "..");
 const desktop = path.resolve(mobile, "../desktop");
@@ -53,7 +53,7 @@ test("the mobile page carries the desktop's content security policy, with the or
 	const html = mobileBuild.get("index.html")!;
 	const metas = [...html.matchAll(/<meta http-equiv="Content-Security-Policy" content="([^"]*)"/g)];
 	assert.equal(metas.length, 1);
-	assert.equal(metas[0][1], pageCsp({ media: ["https://localhost"], frame: ["https://localhost/design.html"] }));
+	assert.equal(metas[0][1], pageCsp({ media: ["https://localhost"], frame: ["https://localhost/design.html", "https://localhost/canvas.html"] }));
 	// Before any script of the page, so that it holds for all of them.
 	assert.ok(html.indexOf("Content-Security-Policy") < html.indexOf("<script"));
 });
@@ -68,7 +68,7 @@ function policy(files: Map<string, string>) {
 }
 
 test("the iOS page carries the same policy, with its media from the media scheme and nothing from the app's origin", () => {
-	assert.equal(policy(iosBuild), "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: pine-media:; media-src 'self' blob: pine-media:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-src capacitor://localhost/design.html; object-src 'none'");
+	assert.equal(policy(iosBuild), "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: pine-media:; media-src 'self' blob: pine-media:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-src capacitor://localhost/design.html capacitor://localhost/canvas.html; object-src 'none'");
 	assert.doesNotMatch(policy(iosBuild), /https:\/\/localhost/);
 });
 
@@ -83,6 +83,15 @@ test("every build ships the sandboxed design.html frame with DESIGN_CSP and a cl
 		const script = design.match(/<script src="\.\/(assets\/design-frame-[0-9a-f]+\.js)"><\/script>/);
 		assert.ok(script, `${name} design.html loads a classic non-module bundle (no CORS fetch under opaque origin)`);
 		assert.ok(files.has(script[1]), `${name} build emits ${script[1]}`);
+
+		const canvas = files.get("canvas.html");
+		assert.ok(canvas, `${name} build ships canvas.html`);
+		const cMetas = [...canvas.matchAll(/<meta http-equiv="Content-Security-Policy" content="([^"]*)"/g)];
+		assert.equal(cMetas.length, 1, `${name} canvas.html carries one CSP meta`);
+		assert.equal(cMetas[0][1], CANVAS_CSP, `${name} canvas.html carries CANVAS_CSP`);
+		assert.ok(canvas.indexOf("Content-Security-Policy") < canvas.indexOf("<script"), `${name} canvas.html CSP precedes script`);
+		const cScript = canvas.match(/<script src="\.\/(assets\/design-frame-[0-9a-f]+\.js)"><\/script>/);
+		assert.ok(cScript && files.has(cScript[1]), `${name} canvas.html loads the emitted classic bundle`);
 	}
 	assert.equal(mobileBuild.has("view.html"), false, "Android build ships no view.html");
 	assert.equal(iosBuild.has("view.html"), false, "iOS build ships no view.html");

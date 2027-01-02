@@ -14,6 +14,7 @@ import { addRoute, applyAgentChange, replaceRoute, applyModelLimit, applySetting
 import { AGENT_TOOLS } from "./agent-admin.ts";
 import type { AgentManager } from "./agents.ts";
 import { browserReady } from "./browser-build.ts";
+import { readAgentOrigin } from "./catalog-sync.ts";
 import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, loadConfig, mainAgentId, ownText, PINE_ROOT, type PineConfig, purposeOf, SHARED_FILES, WORKSPACE_FILES } from "./config.ts";
 import { login, logout, type Prompter } from "./login.ts";
 import { findServer, piMcp, serverStates } from "./mcp-config.ts";
@@ -339,8 +340,9 @@ export class OwnerApi {
 			// What pine once put into a file nobody wrote in is shown as what it is: an empty file.
 			const file = (name: string) => { const t = textOf(path.join(a.workspace, name)); return t === undefined ? t : ownText(t); };
 			const files = { instructions: file("AGENTS.md"), soul: file("SOUL.md"), tooling: file("TOOLS.md"), memory: file("MEMORY.md"), rules: textOf(path.join(a.dir, "AGENTS.md")) };
+			const origin = readAgentOrigin(a);
 			return {
-				id: a.id, main: a.id === mainAgentId(cfg), description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, designsDir: agentDesignsDir(a), dir: a.dir,
+				id: a.id, main: a.id === mainAgentId(cfg), description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, designsDir: agentDesignsDir(a), dir: a.dir, ...(origin ? { origin } : {}),
 				...(a.model ? { model: a.model } : {}), defaultModel: cfg.defaults.model, thinking: a.thinking, mode: a.mode,
 				tools: a.tools ?? AGENT_TOOLS, allTools: AGENT_TOOLS, delegates: a.delegates, listen: a.listen, publish: a.publish, allowWhenTainted: a.allowWhenTainted, ...(a.unattendedApproval ? { unattendedApproval: a.unattendedApproval } : {}), defaultUnattendedApproval: cfg.security.unattendedApproval, context: a.context, subagents: a.subagents.enabled, ...(a.subagents.ownWait ? { subagentWait: a.subagents.ownWait } : {}), defaultSubagentWait: cfg.defaults.subagentWait, ...(a.ownStandardSkills !== undefined ? { standardSkills: a.ownStandardSkills } : {}), defaultStandardSkills: cfg.defaults.standardSkills, cleanup: a.cleanup, defaultCleanup: { ...Object.fromEntries(CLEANUP_KEYS.map((k) => [k, cfg.cleanup[k]])), tidy: cfg.cleanup.tidy }, network: a.sandbox.network === true, read: a.sandbox.read, write: a.sandbox.write,
 				holdings: { ...this.manager.holdings(a.id, { files: q.get("brief") !== "1" }), routes: cfg.routes.filter((r) => r.agent === a.id).map((r) => r.name) },
@@ -365,7 +367,7 @@ export class OwnerApi {
 		// its types taken away. The daemon runs none of it: the app runs it in a sandboxed frame.
 		if (at === "views") {
 			const entries = listViews(cfg.home);
-			const views = entries.map((v) => ("problem" in v ? { id: v.id, problem: v.problem } : { id: v.id }));
+			const views = entries.map((v) => ("native" in v ? { id: v.id, native: true } : "problem" in v ? { id: v.id, problem: v.problem } : { id: v.id }));
 			return { view: viewInForce(cfg.ui.view, entries) ?? null, chosen: cfg.ui.view ?? null, views };
 		}
 		if (parts[0] === "views" && parts.length === 2) return viewCode(cfg.home, parts[1]);
@@ -377,11 +379,16 @@ export class OwnerApi {
 				const session = q.get("session") || "main";
 				const untrusted = session.endsWith("~u");
 				let folder = untrusted ? undefined : this.manager.folderOf(agent.id, session);
+				let ref: string | undefined;
 				if (!folder && !untrusted) {
 					const candidate = q.get("folder");
-					if (candidate) folder = this.manager.previewFolder(agent.id, session, candidate);
+					if (candidate) {
+						folder = this.manager.previewFolder(agent.id, session, candidate);
+						const wantedRef = q.get("ref")?.trim();
+						if (folder && wantedRef) ref = wantedRef;
+					}
 				}
-				return await conversationSkills(cfg, agent, session, folder);
+				return await conversationSkills(cfg, agent, session, folder, ref);
 			}
 			return (await allSkillsWithExtensions(cfg)).map((s) => ({ ...s, instructions: skillBody(s.dir) }));
 		}
@@ -927,9 +934,30 @@ export class OwnerApi {
 			return { code: done.code, out: done.out };
 		}
 
+		if (parts[0] === "agents" && parts[2] === "memory" && parts[3] === "update" && parts.length === 4) {
+			this.agent(parts[1]);
+			const taskId = Number(body.task);
+			if (!Number.isInteger(taskId) || taskId <= 0) throw new Refusal(400, "task required: positive task id");
+			const action = String(body.action ?? "");
+			if (action !== "edit" && action !== "revert" && action !== "restore") throw new Refusal(400, 'action must be "edit", "revert", or "restore"');
+			const file = body.file !== undefined ? String(body.file) : undefined;
+			const scopeRaw = body.scope !== undefined ? String(body.scope) : undefined;
+			if (scopeRaw !== undefined && scopeRaw !== "workspace" && scopeRaw !== "shared") throw new Refusal(400, 'scope must be "workspace" or "shared"');
+			if (action === "edit") {
+				if (typeof body.text !== "string") throw new Refusal(400, "text required when action is edit");
+				if (body.text.length > MAX_TEXT) throw new Refusal(400, `that is too long for ${file ?? "MEMORY.md"} (${body.text.length} characters, at most ${MAX_TEXT})`);
+			}
+			return manager.mutateMemoryUpdate(parts[1], taskId, {
+				action,
+				text: typeof body.text === "string" ? body.text : undefined,
+				...(file ? { file } : {}),
+				...(scopeRaw ? { scope: scopeRaw } : {}),
+			});
+		}
+
 		if (parts[0] === "agents" && parts[2] === "view" && (parts[3] === "write" || parts[3] === "files")) {
 			this.agent(parts[1]);
-			const root = manager.viewRoot(parts[1], str(body.session) ?? "main");
+			const root = manager.viewRoot(parts[1], str(body.session) ?? "main", str(body.folder));
 			if (!root) throw new Refusal(404, "no such agent");
 			if (parts[3] === "write") {
 				if (typeof body.path !== "string" || typeof body.text !== "string") throw new Refusal(400, "path and text required: the file, from the top of the folder, and what it is to hold");

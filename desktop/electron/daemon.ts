@@ -71,15 +71,24 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 const PEER_PREFIX = String.raw`(?:\/peers\/proxy\/[^/]+)?`;
 const AGENT_PATH = String.raw`${PEER_PREFIX}\/agents\/[^/]+`;
 
-/** What the page may show straight from the daemon: pictures, videos and sounds. Nothing else is served this way. */
+const ARTIFACT_MEDIA = [
+	new RegExp(`^${PEER_PREFIX}\\/artifacts\\/[A-Za-z0-9_-]{8,64}$`),
+	new RegExp(`^${PEER_PREFIX}\\/shares\\/remote\\/[^/]+\\/artifacts\\/[A-Za-z0-9_-]{8,64}$`),
+	new RegExp(`^${PEER_PREFIX}\\/peers\\/[^/]+\\/artifacts\\/[A-Za-z0-9_-]{8,64}$`),
+];
+
+/** What the page may show straight from the daemon: pictures, videos and sounds (plus safe artifact downloads). Nothing else is served this way. */
 export const MEDIA = [
 	new RegExp(`^${PEER_PREFIX}\\/media\\/tool\\/[^/]+$`),
 	new RegExp(`^${PEER_PREFIX}\\/media\\/share\\/[A-Za-z0-9_-]{8,64}\\.[a-z0-9]{2,5}$`),
 	new RegExp(`^${PEER_PREFIX}\\/shares\\/remote\\/[^/]+\\/media$`),
+	...ARTIFACT_MEDIA,
 	new RegExp(`^${PEER_PREFIX}\\/tasks\\/\\d+\\/images\\/\\d+$`),
 	new RegExp(`^${AGENT_PATH}\\/image$`),
 	new RegExp(`^${AGENT_PATH}\\/browser\\/frame$`),
 	new RegExp(`^${AGENT_PATH}\\/computer\\/frame$`),
+	new RegExp(`^${AGENT_PATH}\\/simulator\\/frame$`),
+	new RegExp(`^${AGENT_PATH}\\/simulator\\/chrome$`),
 	new RegExp(`^${AGENT_PATH}\\/design\\/asset$`),
 	/^\/home\/media$/,
 ];
@@ -227,6 +236,21 @@ export async function downloadFromDaemon(daemon: Daemon | undefined, url: string
 	return { response: res, filename: dispositionName(res.headers.get("content-disposition")), contentType };
 }
 
+/** Diagnostic details emitted via `onReject` when `mediaFromDaemon` masks or refuses a request (dev/preview logging only). */
+export interface MediaRejection {
+	reason: "not-allowed" | "upstream" | "mime" | "network";
+	pathname: string;
+	upstreamStatus?: number;
+	detail?: string;
+}
+
+/** One-line diagnostic format for dev/preview `mediaFromDaemon` rejections. */
+export function formatMediaRejection(info: MediaRejection): string {
+	const status = info.upstreamStatus !== undefined ? ` upstream=${info.upstreamStatus}` : "";
+	const detail = info.detail ? ` (${info.detail})` : "";
+	return `${info.reason}${status} ${info.pathname}${detail}`;
+}
+
 /** One of the daemon's media, by its path on the daemon (and the query that goes with it). */
 export async function mediaFromDaemon(
 	daemon: Daemon | undefined,
@@ -235,8 +259,15 @@ export async function mediaFromDaemon(
 	search: string,
 	range?: string,
 	signal?: AbortSignal,
+	onReject?: (info: MediaRejection) => void,
 ): Promise<Response> {
-	if (!daemon || (method !== "GET" && method !== "HEAD") || !MEDIA.some((m) => m.test(pathname))) return new Response("not found", { status: 404 });
+	if (!daemon || (method !== "GET" && method !== "HEAD") || !MEDIA.some((m) => m.test(pathname))) {
+		if (onReject) {
+			const detail = !daemon ? "no daemon" : method !== "GET" && method !== "HEAD" ? `method ${method}` : "path not in MEDIA allowlist";
+			onReject({ reason: "not-allowed", pathname, detail });
+		}
+		return new Response("not found", { status: 404 });
+	}
 	try {
 		const headers: Record<string, string> = { authorization: `Bearer ${daemon.token}` };
 		if (range) headers.range = range;
@@ -255,14 +286,32 @@ export async function mediaFromDaemon(
 			});
 		}
 		if (!res.ok) {
-			void res.body?.cancel().catch(() => {});
+			// Plain upstream 404s (e.g. deleted workspace images in old chats or unready preview frames)
+			// pass through unmasked; only log statuses that mediaFromDaemon masks as 404.
+			if (onReject && res.status !== 404) {
+				const snippet = (await res.text().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 200) || undefined;
+				onReject({ reason: "upstream", pathname, upstreamStatus: res.status, detail: snippet });
+			} else {
+				void res.body?.cancel().catch(() => {});
+			}
 			return new Response("not found", { status: 404 });
 		}
 		const type = res.headers.get("content-type") ?? "application/octet-stream";
 		const lower = type.trim().toLowerCase();
-		// Only what is drawn or played. A page of HTML or a script under this name would be content from outside.
-		if (!/^(image|video|audio)\//.test(lower) || lower.startsWith("image/svg")) {
+		const disposition = res.headers.get("content-disposition") ?? "";
+		const isArtifactRoute = ARTIFACT_MEDIA.some((m) => m.test(pathname));
+		const isSafeAttachment = isArtifactRoute && /^attachment\b/i.test(disposition.trim());
+		const isActiveMime = /^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|(?:text|application)\/(?:x-)?javascript|application\/ecmascript)\b/.test(lower);
+		// Only what is drawn or played inline, or a non-active attachment download on an artifact route.
+		if (isSafeAttachment) {
+			if (isActiveMime) {
+				void res.body?.cancel().catch(() => {});
+				onReject?.({ reason: "mime", pathname, upstreamStatus: res.status, detail: type });
+				return new Response("not shown", { status: 415 });
+			}
+		} else if (!/^(image|video|audio)\//.test(lower) || lower.startsWith("image/svg")) {
 			void res.body?.cancel().catch(() => {});
+			onReject?.({ reason: "mime", pathname, upstreamStatus: res.status, detail: type });
 			return new Response("not shown", { status: 415 });
 		}
 		// Forward byte-range headers (`206`, `Accept-Ranges`, `Content-Range`, `Content-Length`) so `<video>`
@@ -271,6 +320,7 @@ export async function mediaFromDaemon(
 			"content-type": type,
 			"cache-control": "no-store",
 			"x-content-type-options": "nosniff",
+			...(isSafeAttachment ? { "content-disposition": disposition } : {}),
 		};
 		const acceptRanges = res.headers.get("accept-ranges");
 		if (acceptRanges) outHeaders["accept-ranges"] = acceptRanges;
@@ -285,7 +335,8 @@ export async function mediaFromDaemon(
 			return new Response(null, { status, headers: outHeaders });
 		}
 		return new Response(res.body, { status, headers: outHeaders });
-	} catch {
+	} catch (err) {
+		if (!signal?.aborted) onReject?.({ reason: "network", pathname, detail: err instanceof Error ? err.message : String(err) });
 		return new Response("not found", { status: 404 });
 	}
 }
@@ -455,20 +506,54 @@ export const DESIGN_CSP = [
 ].join("; ");
 
 /**
- * What the system lets a page do. Two things, for the app's own main frame at its own origin alone:
- * - `clipboard-sanitized-write`: writing text via `navigator.clipboard` (Copy buttons, Copy Last Answer, terminal).
- * - `fullscreen`: entering HTML fullscreen on a user gesture (the fullscreen button on `<video>` players).
- * Neither reads system data, and the page runs no script but the app's own. A view's frame (`isMainFrame` false),
- * a tab of the agent's browser (`appWindow` false), any other origin, `automatic-fullscreen`, and every other
- * permission (camera, microphone, geolocation, reading the clipboard, notifications, etc.) are refused.
+ * The policy of the sandboxed interactive Canvas frame (canvas.html, src/design-frame.ts):
+ * keeps the opaque-origin iframe boundary (`sandbox="allow-scripts allow-modals allow-pointer-lock"`,
+ * never `allow-same-origin`, zero access to Pine's preload bridge or daemon token), while enabling
+ * modern web & WASM apps: CDN scripts/modules, WebAssembly (`'wasm-unsafe-eval'`), Web Workers
+ * (`worker-src blob:`), `fetch()` of local `blob:`/`data:` assets, outbound `https:`/`wss:`,
+ * local `ws://localhost:*` streams, and `https:` embeds (`frame-src https:`). Plain `http:` stays
+ * blocked directly so cloud metadata (`169.254.169.254`) and Pine's loopback HTTP control port are
+ * unreachable from the frame; localhost/LAN HTTP goes through daemon-gated `window.pine.fetch`.
+ */
+export const CANVAS_CSP = [
+	"default-src 'none'",
+	"script-src 'self' blob: 'unsafe-eval' 'wasm-unsafe-eval' https:",
+	"style-src 'self' 'unsafe-inline' blob: data: https:",
+	"img-src data: blob: https:",
+	"font-src 'self' data: blob: https:",
+	"media-src data: blob: https:",
+	"connect-src data: blob: https: wss: ws://localhost:* ws://127.0.0.1:*",
+	"worker-src blob:",
+	"frame-src https:",
+	"object-src 'none'",
+	"base-uri 'none'",
+	"form-action 'none'",
+].join("; ");
+
+/**
+ * What the system lets a page do.
+ * - App main frame at its own origin: `clipboard-sanitized-write` (Copy buttons, Copy Last Answer, terminal)
+ *   and user-initiated `fullscreen` (`<video>` players).
+ * - Sandboxed Canvas frame (`<origin>/canvas.html` only): user-initiated `fullscreen` and `pointerLock`
+ *   (so games/emulators/3D scenes work natively).
+ * Neither reads system data. `view.html`, `design.html`, agent browser tabs (`appWindow` false), any other
+ * origin, `automatic-fullscreen`, and every sensitive permission (camera, microphone, geolocation, reading
+ * the clipboard, notifications, fileSystem, etc.) stay refused.
  */
 export function pagePermits(permission: string, opts: { appWindow: boolean; isMainFrame?: boolean; requestingUrl?: string; origin: string }): boolean {
-	if (permission !== "clipboard-sanitized-write" && permission !== "fullscreen") return false;
-	if (!opts.appWindow || !opts.isMainFrame || !opts.origin) return false;
+	if (!opts.appWindow || !opts.origin) return false;
+	let u: URL;
 	try {
-		const u = new URL(opts.requestingUrl ?? "");
-		return `${u.protocol}//${u.host}` === opts.origin;
+		u = new URL(opts.requestingUrl ?? "");
 	} catch {
 		return false;
 	}
+	if (`${u.protocol}//${u.host}` !== opts.origin) return false;
+	if (opts.isMainFrame) {
+		return permission === "clipboard-sanitized-write" || permission === "fullscreen";
+	}
+	if (u.pathname.toLowerCase() === "/canvas.html") {
+		return permission === "fullscreen" || permission === "pointerLock";
+	}
+	return false;
 }

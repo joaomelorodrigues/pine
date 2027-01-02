@@ -2,12 +2,13 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, waitFor } from "storybook/test";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import type { AgentInfo, Conversation } from "../api.ts";
-import { type Entry, freshLensViews } from "../lenses.ts";
+import { DEFAULT_SESSION_DETAILS, type Entry, freshLensViews } from "../lenses.ts";
 import { store, Tab, useModel } from "../model.ts";
 import { EntryRows } from "./rows.tsx";
 
-// Conversation rows as a lens lists them: what each calls for or is (status, star, branch, conversation), its title on
-// one line, and at the end how long ago it was used and its agent's avatar, flush with the right edge.
+// Conversation rows as a lens lists them: what each calls for or is (status, branch, conversation — badged with a
+// corner star when pinned outside the Pinned well), its title on one line, and at the end how long ago it was used and
+// its agent's avatar, flush with the right edge.
 
 const agent = (id: string, color?: string): AgentInfo => ({ id, color, main: id === "main", description: "", workspace: `/home/agents/${id}`, model: "claude-sonnet", mode: "safe", thinking: "medium", delegates: [] });
 const AGENTS = [agent("main"), agent("scout", "#e0805a"), agent("books", "#3aa675")];
@@ -39,7 +40,7 @@ const meta = {
 	component: Rows,
 	parameters: { layout: "centered" },
 	beforeEach: () => {
-		const { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees } = store;
+		const { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees, sessionDetails } = store;
 		store.agents = AGENTS;
 		store.titled = true;
 		store.scope = [];
@@ -50,7 +51,8 @@ const meta = {
 		store.subtasks = new Map();
 		store.gitFolders = new Map();
 		store.gitWorktrees = new Map();
-		return () => void Object.assign(store, { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees });
+		store.sessionDetails = [...DEFAULT_SESSION_DETAILS];
+		return () => void Object.assign(store, { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees, sessionDetails });
 	},
 } satisfies Meta<typeof Rows>;
 export default meta;
@@ -259,6 +261,32 @@ export const WithDrafts: Story = {
 	},
 };
 
+/** Background commands show the mint terminal icon + muted elapsed time when idle, while all other status marks (working, unread, draft, etc.) take preference. */
+export const WithBackgroundCommands: Story = {
+	beforeEach: () => {
+		const prevBg = new Map(store.backgrounds);
+		const started = Date.now() - 46_000;
+		store.backgrounds = new Map(prevBg);
+		// Idle conversation with only a background command -> terminal icon + muted mono elapsed time.
+		store.backgrounds.set("scout:manifest v3 perms", [{ id: 101, agent: "scout", session: "manifest v3 perms", command: "npm run watch", started, ports: [], stepsInProgress: false }]);
+		// Working conversation with a background command -> keeps the working pulse + green timer.
+		store.backgrounds.set("books:vat 2026", [{ id: 102, agent: "books", session: "vat 2026", command: "npm test", started, ports: [], stepsInProgress: false }]);
+		store.touch();
+		return () => {
+			store.backgrounds = prevBg;
+			store.touch();
+		};
+	},
+	play: async ({ canvasElement }) => {
+		const bgRow = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="manifest v3 perms"]')!;
+		const busyRow = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="vat 2026"]')!;
+		await waitFor(() => expect(bgRow.querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "background"));
+		await expect(bgRow.querySelector("[data-slot=row-time]")).toHaveAttribute("data-background");
+		await expect(busyRow.querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "working");
+		await expect(busyRow.querySelector("[data-slot=row-time]")).toHaveAttribute("data-running");
+	},
+};
+
 export const RenamedInPlace: Story = {
 	beforeEach: () => {
 		const { tabs, active, dock, focus, conversations } = store;
@@ -291,5 +319,39 @@ export const RenamedInPlace: Story = {
 		await expect(canvasElement.querySelector('[data-sidebar=menu-button][data-session="the okapi invoice"]')).not.toBeNull();
 		// Reopen the field for the snapshot.
 		await userEvent.dblClick(await row());
+	},
+};
+
+/** Pinned conversations keep their underlying icon (chat, worktree branch, or active StatusMark including SquareTerminal for background commands) with a bottom-right corner star badge over an alpha cutout. */
+export const PinnedStates: Story = {
+	beforeEach: () => {
+		const { tabs, backgrounds } = store;
+		const draftTab = new Tab("chat", "scout", "just asked");
+		draftTab.draft = "Follow up on pinned icon cutout";
+		draftTab.syncDraftState();
+		store.tabs = [...tabs, draftTab];
+		store.backgrounds = new Map(backgrounds);
+		store.backgrounds.set("scout:manifest v3 perms", [{ id: 201, agent: "scout", session: "manifest v3 perms", command: "npm run dev", started: Date.now() - 95_000, ports: [], stepsInProgress: false }]);
+		store.touch();
+		return () => {
+			store.tabs = tabs;
+			store.backgrounds = backgrounds;
+			store.touch();
+		};
+	},
+	render: () => {
+		useModel(store);
+		const pinnedEntries = ENTRIES.slice(0, 5).map((e) => ({ ...e, c: { ...e.c, pinned: true } }));
+		return (
+			<SidebarProvider className="min-h-0 w-72 flex-col p-2">
+				<EntryRows label="Pinned conversations" entries={pinnedEntries} />
+			</SidebarProvider>
+		);
+	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=pin-badge]")).toHaveLength(5));
+		const bgRow = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="manifest v3 perms"]')!;
+		await expect(bgRow.querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "background");
+		await expect(bgRow.querySelector("[data-slot=pin-badge]")).not.toBeNull();
 	},
 };

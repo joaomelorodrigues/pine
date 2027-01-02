@@ -13,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { buildHelper as buildComputer } from "../mcp/computer.ts";
+import { buildIosHelper as buildSimulatorIos } from "../mcp/simulator.ts";
 import { buildHelper as buildSystem } from "../src/sources/system.ts";
 import { buildVoice } from "../src/tui/voice.ts";
 
@@ -89,6 +90,7 @@ try {
 	for (const [source, build] of [
 		["src/tui/voice.swift", buildVoice],
 		["mcp/computer.swift", buildComputer],
+		["mcp/simulator-ios.swift", buildSimulatorIos],
 		["src/sources/system.swift", buildSystem],
 	]) {
 		const from = path.join(tree, source);
