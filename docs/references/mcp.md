@@ -230,7 +230,7 @@ Agents can work directly inside your running browser—Chrome (Stable/Beta/Canar
 | Setup (once) | Settings > General > **Your own browser** > Connect, or `pine chrome install`, then install the **Pine** extension from the Chrome Web Store (`https://chromewebstore.google.com/detail/pgfllnbofabjfobfgpejjlombgfpolba`). Restart the browser if already running |
 | `pine chrome` | Shows registered browsers and live extension status. `pine chrome install` registers; `pine chrome remove` unregisters and cleans `<home>/chrome/` |
 | `mcp__browser__browser_to_chrome` | Switches to Pine in Chrome: opens a tab group inside your running browser where your logins and auth are already present. Pass `newWindow: true` when you ask for a separate foreground window |
-| `mcp__browser__browser_to_pine` | Switches back to Pine's built-in Playwright browser; closes agent-opened tabs, leaves yours open |
+| `mcp__browser__browser_to_pine` | Switches back from Pine in Chrome or an attached CDP app (`browser_attach`) to Pine's built-in Playwright browser; closes agent-opened Chrome tabs, leaves yours and attached CDP apps open |
 | `defaults.browser` | `"chrome"` starts owner conversations in your browser whenever the extension is running; `"pine"` (default) starts in Pine's built-in browser |
 
 - In owner conversations, Pine tells the agent whether Pine in Chrome is connected and which browser is active. When connected, agents use Pine's built-in browser for localhost, dev servers, app debugging, and local MCP or preview services, and switch to Pine in Chrome for remote websites, logged-in portals, shopping, and normal browsing. When not connected, agents use Pine's built-in browser directly.
@@ -239,6 +239,18 @@ Agents can work directly inside your running browser—Chrome (Stable/Beta/Canar
 - Drag a tab into the group to share it; drag it out to revoke access. The agent works in the background with an in-page pointer labeled `pine` (your real cursor never moves) and a pmndre green (`#5de4c7`) viewport border while actively steering a page. Pine's embedded browser and `browser_show` windows show the same glow, and it hides during screenshots.
 - Chrome displays "Pine started debugging this browser" while attached; clicking Cancel detaches all agent tabs immediately, and closing the tab group keeps it closed. Idle conversations detach while leaving tabs open.
 - Uses your live logins with **no** guard proxy. Owner conversations only (never outside runs or sub-agents). Falls back to pine's browser when the browser or extension is unavailable.
+
+### Attaching to a local Electron app or browser (CDP)
+
+Agents in owner conversations (`auto` or `bypass` mode) can attach directly to any local Electron app or Chromium browser launched with `--remote-debugging-port=<port>` (including forwarded SSH or `adb forward` ports) so all `browser_*` tools operate on its real windows, preload, and IPC without stealing focus.
+
+| Tool | Behaviour |
+|---|---|
+| `mcp__browser__browser_attach` | Attaches to a loopback CDP endpoint (`port: 9222`, `endpoint: "http://127.0.0.1:9222"`, or `ws://127.0.0.1:9222/devtools/...`). Call `browser_to_pine` (or `browser_close`) to detach without closing the target app |
+
+- **Loopback only**: accepts `127.0.0.1`, `localhost`, and `::1` with an explicit port. Probes `/json/version` on loopback and validates `webSocketDebuggerUrl` before attaching; refuses Pine's own control, browser host, Chrome host, and view ports.
+- **Mode & permissions**: unavailable in untrusted runs and sandboxed modes (`safe`, `manual`). Control with `browser:cdp` permission rules (`allow`, `ask`, `deny` against `host:port`, e.g. `127.0.0.1:9222` or `*`).
+- **No leakage**: cookies and storage state are never carried into or out of an attached app, and detaching leaves the target app running untouched.
 
 ### Local addresses
 

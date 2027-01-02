@@ -8,7 +8,7 @@ import { test } from "node:test";
 import tls from "node:tls";
 import { fetch as undiciFetch } from "undici";
 import { vet } from "../mcp/browser.ts";
-import { fetchToFile, isLocalHost, isPrivateAddress, localTarget, publicOnlyAgent } from "../src/net.ts";
+import { cdpTarget, fetchToFile, isLocalHost, isPrivateAddress, localTarget, publicOnlyAgent } from "../src/net.ts";
 
 test("isPrivateAddress: recognizes IPv4-mapped IPv6 in both dotted and WHATWG hex forms", () => {
 	// WHATWG URL canonicalizes http://[::ffff:127.0.0.1]/ to hostname [::ffff:7f00:1].
@@ -206,4 +206,47 @@ test("publicOnlyAgent honors allowH2: false in TLS ALPN for HTTP/1.1 fallbacks s
 	assert.equal(offered.length, 2, "both TLS handshakes should reach ALPN negotiation");
 	assert.deepEqual(offered[0], ["http/1.1"], "allowH2: false must advertise only http/1.1 so WebSocket HTTP/1.1 fallback succeeds against H2-capable servers like Discord");
 	assert.ok(offered[1].includes("h2"), "default requests without allowH2: false should still offer h2");
+});
+
+test("cdpTarget: accepts loopback endpoints with explicit ports and refuses remote, metadata, credentialed, or non-devtools targets", () => {
+	for (const [input, expected] of [
+		[{ port: 9222 }, { host: "127.0.0.1", port: 9222, key: "127.0.0.1:9222", url: "http://127.0.0.1:9222", ws: false }],
+		[{ endpoint: "9222" }, { host: "127.0.0.1", port: 9222, key: "127.0.0.1:9222", url: "http://127.0.0.1:9222", ws: false }],
+		[{ endpoint: "http://localhost:9222/" }, { host: "localhost", port: 9222, key: "localhost:9222", url: "http://localhost:9222", ws: false }],
+		[{ endpoint: "http://127.0.0.1:9222/json/version" }, { host: "127.0.0.1", port: 9222, key: "127.0.0.1:9222", url: "http://127.0.0.1:9222", ws: false }],
+		[{ endpoint: "http://[::1]:9229" }, { host: "::1", port: 9229, key: "[::1]:9229", url: "http://[::1]:9229", ws: false }],
+		[{ endpoint: "ws://127.0.0.1:9222/devtools/browser/abc-123" }, { host: "127.0.0.1", port: 9222, key: "127.0.0.1:9222", url: "ws://127.0.0.1:9222/devtools/browser/abc-123", ws: true }],
+	] as const) {
+		const res = cdpTarget(input);
+		assert.equal(res.ok, true, JSON.stringify(input));
+		if (res.ok) {
+			assert.equal(res.target.host, expected.host);
+			assert.equal(res.target.port, expected.port);
+			assert.equal(res.target.key, expected.key);
+			assert.equal(res.target.url, expected.url);
+			assert.equal(res.target.ws, expected.ws);
+		}
+	}
+	for (const bad of [
+		{},
+		{ port: 0 },
+		{ port: 70000 },
+		{ port: 9222.5 },
+		{ endpoint: "http://localhost" },
+		{ endpoint: "https://127.0.0.1:9222" },
+		{ endpoint: "file:///etc/passwd" },
+		{ endpoint: "http://user:pass@127.0.0.1:9222" },
+		{ endpoint: "http://127.0.0.1:9222?proxy=1" },
+		{ endpoint: "http://127.0.0.1:9222/other" },
+		{ endpoint: "ws://127.0.0.1:9222/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
+		{ endpoint: "ws://127.0.0.1:9222/devtools/browser/abc?x=1" },
+		{ endpoint: "http://192.168.1.10:9222" },
+		{ endpoint: "http://169.254.169.254:9222" },
+		{ endpoint: "http://0.0.0.0:9222" },
+		{ endpoint: "http://[::]:9222" },
+		{ endpoint: "http://example.com:9222" },
+	]) {
+		const res = cdpTarget(bad);
+		assert.equal(res.ok, false, JSON.stringify(bad));
+	}
 });

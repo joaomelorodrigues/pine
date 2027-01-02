@@ -199,7 +199,8 @@ const BROWSER_BRIEF: Record<string, string> = {
 	browser_show: "show the browser as a window on your owner's screen",
 	browser_hide: "take the browser's window off your owner's screen again",
 	browser_to_chrome: 'switch to Pine in Chrome: opens a "pine" tab group inside your owner\'s real browser (Chrome, Brave or Edge) where all their logins and auth are already present. When Pine in Chrome is connected and not already active (see <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals, logins/auth) — or when your owner says "my browser", "Chrome", "Brave", "your tab group" or "the extension". Pass newWindow: true only when your owner explicitly asks for a new or separate browser window',
-	browser_to_pine: "switch back to Pine's built-in Playwright browser (isolated, no personal logins): ALWAYS call this before browser_navigate for localhost, 127.0.0.1, dev servers, app debugging, and local MCP/preview services when currently in Pine in Chrome",
+	browser_to_pine: "switch back from Pine in Chrome or an attached CDP app (browser_attach) to Pine's built-in Playwright browser (isolated, no personal logins): ALWAYS call this before browser_navigate for localhost, 127.0.0.1, dev servers, app debugging, and local MCP/preview services when currently in Pine in Chrome",
+	browser_attach: "attach to a running local Electron app or Chromium browser started with --remote-debugging-port (loopback only, e.g. port: 9222 or endpoint: \"http://127.0.0.1:9222\") so all browser_* tools drive it directly without stealing focus; call browser_to_pine to detach",
 };
 
 /** What an argument is, in a few words, where its name and type do not say it. From the tool's own words for it. */

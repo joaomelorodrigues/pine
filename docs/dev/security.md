@@ -46,6 +46,10 @@ Every tool call passes the `tool_call` handler, in this order:
    - Otherwise: loopback (`isLoopbackHost`: `127.0.0.1`, `localhost`, `::1`)
      auto-allows in `auto` mode; LAN and other private hosts ask once per `host:port` per
      conversation and offer `persist` to save a `browser:local` rule.
+   - Loopback CDP attach (`browser_attach`, `cdpTarget` in `src/net.ts`): requires an owner
+     unsandboxed (`auto`/`bypass`) session, rejects non-loopback targets, hard-blocks pine's
+     control port outside `bypass`, and checks `("browser:cdp", target.key)` (`deny` blocks,
+     `ask` prompts with `persist` to save a `browser:cdp` rule; otherwise auto-allows loopback).
 7. App control (`appTarget` in `src/computer.ts`, `allowApp`): refused when `!live.wide()`.
    Ordered `permissions` rules are checked for `("computer", appName)` (or `"screen"` for
    whole-screen capture): `deny` blocks outside `bypass`; `allow` passes. Otherwise `bypass` allows,
@@ -86,11 +90,12 @@ Both `pine.json` (global) and `agent.json` (per-agent) hold an optional `permiss
   bottom; **last matching rule wins**.
 - **Coordinates**: `bash` matches the command string; `write`, `edit`, and `download` match the
   resolved path; `send` matches the source name; MCP tools match `mcp:<server>` against the
-  unprefixed tool name; browser local access uses `browser:local` with `host:port`; app control
+  unprefixed tool name; browser local access uses `browser:local` with `host:port`; loopback CDP
+  attach uses `browser:cdp` with `host:port`; app control
   uses `computer` with the app name (or `"screen"`); other tools use the tool name and subject.
 - **Matching** (`permissionGlob`, `ruleMatches`): `*` matches zero or more characters (including
   newlines), `?` matches one character. `action` is case-insensitive; `target` is case-insensitive
-  for `computer`, `browser:local`, and `send`. For `bash`, a target ending in ` *` (such as
+  for `computer`, `browser:local`, `browser:cdp`, `canvas:net`, and `send`. For `bash`, a target ending in ` *` (such as
   `git push *`) also matches the bare prefix (`git push`).
 - **Approval persistence**: requests that can be saved carry `ApprovalRequest.persist`
   (`PersistOffer`: `{ action, target, label }`, with `suggestBashTarget()` building reusable shell

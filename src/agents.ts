@@ -67,7 +67,7 @@ import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, 
 import type { Bus, KeptQuestion, Kv, State, TaskStore } from "./store.ts";
 import { asksAtEnd, type Board, type BoardArtifactRef, type BoardItem, type BoardProgress, type Boards, formatProgress, normalizeBoardArtifacts, normalizeProgress, projectBoardArtifacts, sameProgress, verdictOf } from "./boards.ts";
 import { cleanStalePiMcp, editJson, removeServer } from "./mcp-config.ts";
-import { fetchToFile, hostMatches, httpTarget, isLoopbackHost, isMetadataHost, isPrivateAddress, isUnspecifiedAddress, normalizeHost } from "./net.ts";
+import { cdpTarget, fetchToFile, hostMatches, httpTarget, isLoopbackHost, isMetadataHost, isPrivateAddress, isUnspecifiedAddress, normalizeHost } from "./net.ts";
 import { isExplicitBrowserLocalRule, matchPermission, type PermissionRule, type PersistOffer, ruleMatches, samePermissionRule, suggestBashTarget } from "./permissions.ts";
 import { APP_LOOK, appInputTools, appTarget, computerSession } from "./computer.ts";
 import { SIM_LOOK, simulatorSession } from "./simulator.ts";
@@ -157,6 +157,7 @@ export const browserSession = (
 	downloadDir?: string,
 	controlPort?: number,
 	handoff?: { standby?: boolean; attachFile?: string },
+	cdp?: boolean,
 ): Record<string, unknown> =>
 	owner
 		? {
@@ -167,13 +168,14 @@ export const browserSession = (
 				room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null,
 				chromeFile: viewFile && chromeFile ? chromeFile : null,
 				chrome: Boolean(viewFile && chromeFile && chrome),
+				cdp: Boolean(cdp),
 				cacheDir: cacheDir ?? null,
 				downloadDir: downloadDir ?? null,
 				controlPort: controlPort ?? null,
 				...(handoff?.standby ? { standby: true } : {}),
 				...(handoff?.attachFile ? { attachFile: handoff.attachFile } : {}),
 			}
-		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: cacheDir ?? null, downloadDir: null, controlPort: controlPort ?? null };
+		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cdp: false, cacheDir: cacheDir ?? null, downloadDir: null, controlPort: controlPort ?? null };
 
 export const subtaskReport = (res: TaskResult[], left: string[] = []): string => res.map((x, i) => `## Sub-task ${i + 1}: ${x.status}\n${x.status === "done" ? x.text : (x.error ?? "")}${left[i] ? `\n\n${left[i]}` : ""}`).join("\n\n");
 
@@ -1841,6 +1843,7 @@ export class AgentManager {
 		if (existing && existing.proc.exitCode === null && existing.proc.signalCode === null) return existing.ready;
 		const server = this.browserServerOf(agent, key);
 		if (!server) return Promise.resolve(false);
+		const draftLevel = this.sessionLevel(agent, key);
 		const extra = browserSession(
 			true,
 			this.localFile(perm),
@@ -1853,6 +1856,7 @@ export class AgentManager {
 			browserDownloadsDir(this.cfg.dataDir, agent.id),
 			this.cfg.http?.port,
 			{ standby: true },
+			draftLevel === "auto" || draftLevel === "bypass",
 		);
 		const spec = toPiMcp("browser", server, extra) as { command: string; args: string[]; env?: Record<string, string> };
 		const proc = spawn(spec.command, spec.args, {
@@ -9252,7 +9256,7 @@ export class AgentManager {
 					const shown = e.isError ? undefined : this.browserTool(agent, live!, String(e.toolName));
 					if (shown === "browser_show" || shown === "browser_hide") live!.window = shown === "browser_show";
 					// The agent moved its browser into the owner's own, or back: kept for the conversation, over the owner's setting.
-					if ((shown === "browser_to_chrome" || shown === "browser_to_pine") && live!.trust === "owner") this.kv.set(`chrome:${live!.perm}`, shown === "browser_to_chrome");
+					if ((shown === "browser_to_chrome" || shown === "browser_to_pine" || shown === "browser_attach") && live!.trust === "owner") this.kv.set(`chrome:${live!.perm}`, shown === "browser_to_chrome");
 					// An address it opened is offered to the owner again where the browser has no page (GET /agents/<id>/browser).
 					if (shown === "browser_navigate" && going.has(String(e.toolCallId))) this.visit(live!.perm, going.get(String(e.toolCallId)));
 					going.delete(String(e.toolCallId));
@@ -14940,7 +14944,8 @@ export class AgentManager {
 				if (server.pine === "simulator" && live.trust === "owner" && !profile.leaf && this.draftSimulators.has(live.perm)) {
 					void this.stopDraftSimulator(live.perm);
 				}
-				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id), this.cfg.http?.port, browserHandoff) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "simulator" ? (this.simulatorFor(agent, live.trust, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.simulatorViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
+				const cdpAllowed = live.trust === "owner" && ((l) => l === "auto" || l === "bypass")(stricter(this.sessionLevel(agent, this.permKey(agent.id, live)), live.cap));
+				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id), this.cfg.http?.port, browserHandoff, cdpAllowed) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "simulator" ? (this.simulatorFor(agent, live.trust, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.simulatorViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
 				pi.registerMcpServer(name, toPiMcp(name, server, extra, { acp }));
 			}
 
@@ -15525,6 +15530,49 @@ export class AgentManager {
 					if (!profile.leaf) await this.views.embed(live.perm, Date.now() < this.embedUntil);
 				}
 				const allRules = [...cfg.permissions, ...agent.permissions];
+				// Attaching to a running local Electron app or Chromium browser over loopback CDP reaches host processes
+				// outside the sandbox: owner-only, auto/bypass only, strictly loopback, never Pine's own control port.
+				if (browser && tool.endsWith("__browser_attach")) {
+					if (live.trust !== "owner") return { block: true, reason: "Attaching to a local app over CDP is only available in owner conversations." };
+					if (sandboxed && !live.wide()) return { block: true, reason: "Attaching to a local app over CDP reaches processes outside your sandbox. Your owner can switch you to auto mode. Tell your owner what you wanted to do; do not look for another way." };
+					const parsed = cdpTarget(input);
+					if (!parsed.ok) return { block: true, reason: parsed.error };
+					if (mode !== "bypass" && cfg.http && parsed.target.port === cfg.http.port) {
+						return { block: true, reason: `${parsed.target.key} is pine's own control port. It stays closed to the browser; do not ask for it.` };
+					}
+					const cdpEffect = matchPermission(allRules, "browser:cdp", parsed.target.key);
+					if (mode !== "bypass" && cdpEffect === "deny") return { block: true, reason: `not allowed by permission rules: browser cannot attach to CDP at ${parsed.target.key}.` };
+					if (mode !== "bypass" && cdpEffect === "ask") {
+						if (lone) return { block: true, reason: `The browser cannot attach to CDP at ${parsed.target.key}. ${SUBAGENT_CANNOT_ASK}` };
+						const persist: PersistOffer = { action: "browser:cdp", target: parsed.target.key, label: parsed.target.key };
+						const decision = await this.askApproval(
+							agent,
+							live,
+							run,
+							{
+								agent: agent.id,
+								task: run.task.id,
+								root: run.task.meta.root ?? run.task.id,
+								tool,
+								summary: `attach browser over CDP to ${parsed.target.key}`,
+								details: {
+									headline: "Attach browser over CDP",
+									facts: [
+										{ label: "Endpoint", value: parsed.target.url, mono: true },
+										{ label: "Target", value: `${parsed.target.key} (local Electron/Chromium process)`, mono: true },
+									],
+								},
+								holds: "this CDP attach call",
+								persist,
+								why: `attaching over CDP lets the agent inspect and drive the local app running on ${parsed.target.key}`,
+							},
+							ctx?.signal,
+						);
+						if (!decision.allow) return { block: true, reason: `not approved (${decision.by}). The browser cannot attach to ${parsed.target.key}. Do not retry; tell the user what you wanted to inspect and why.` };
+						if (decision.persist) this.addPermissionRule(agent.id, { action: persist.action, target: persist.target, effect: "allow" });
+						answeredCall = true;
+					}
+				}
 				const target = browser && !browser.allowPrivate && live.trust === "owner" ? httpTarget(input.url) : undefined;
 				const explicitPrivateDns = target && !target.local && !net.isIP(target.host)
 					? allRules.some((r) => isExplicitBrowserLocalRule(r) && ruleMatches(r, "browser:local", target.key))

@@ -516,6 +516,19 @@ the gate, and a local address the agent opens itself still passes the same `loca
 (`connectChrome`: Settings, `pine chrome install`; no tool), nothing is written before they did, and what
 is written is fixed text and paths of pine's own. `test/chrome.test.ts` fails without each of these.
 
+Attaching to a local Electron app or Chromium browser over CDP (`browser_attach` in `mcp/browser.ts`,
+validated by `cdpTarget` in `src/net.ts` and `probeCdpEndpoint` in `mcp/browser.ts`) is restricted to
+owner conversations in `auto` or `bypass` mode (never untrusted `~u` runs, never sandboxed `safe`/`manual`
+runs; gated both by registration in `browserSession` and dynamically in `coreExtension`). Endpoints must
+be strictly loopback (`127.0.0.1`, `localhost`, `::1`) with an explicit port, `http:` or `ws:/devtools/...`
+only, no credentials or query/hash; Pine's own control port, guard proxy, browser host, Chrome host, and
+view door ports are refused; `/json/version` is probed on literal loopback IPs only (`redirect: "error"`)
+with `webSocketDebuggerUrl` pinned to the same loopback port and `/devtools/` path before Playwright
+connects. `browser:cdp` permission rules govern `allow`/`ask`/`deny` outside `bypass`. `ALWAYS_BLOCKED`
+and URL scheme checks remain enforced, no cookies or storage state are carried in or out, `hostPoll` never
+overrides an active attachment, and detaching (`browser_to_pine` or `browser_close`) retires Playwright
+without sending `browser_close` to the external app.
+
 ## Rule 9: The terminal UI shows where a link goes
 
 Markdown is rendered with hyperlinks off, so a

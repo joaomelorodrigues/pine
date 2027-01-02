@@ -221,6 +221,7 @@ const SYNONYMS: string[][] = [
 	["compact", "compaction", "shorten", "summarise", "summarize", "summary", "full"],
 	["app", "application", "program", "desktop", "mac", "macos", "computer", "gui", "native"],
 	["simulator", "emulator", "ios", "iphone", "ipad", "xcode", "simctl", "android", "adb", "avd"],
+	["cdp", "devtools", "electron", "browser_attach", "remotedebugging", "debugging", "attach"],
 	["tray", "systray", "appindicator", "statusnotifier", "taskbar", "indicator"],
 	["click", "press", "tap", "mouse", "pointer", "button", "control", "operate", "drive", "automate"],
 	["hover", "mousemove", "app_move"],

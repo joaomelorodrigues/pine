@@ -45,7 +45,7 @@ import path from "node:path";
 import { onLines, options } from "./lib.ts";
 import { BROWSER_INPUT, browserPlan, browserShortcut, type BrowserPlan } from "./browser-input.ts";
 import { chromeDownloadDirs, matchDownloadedFile, matchesDownloadName } from "./chrome.ts";
-import { hostMatches, hostPort, isLocalName, isLoopbackHost, isMetadataHost, isPrivateAddress, isUnspecifiedAddress, localTarget, normalizeHost } from "../src/net.ts";
+import { cdpTarget, type CdpTarget, hostMatches, hostPort, isLocalName, isLoopbackHost, isMetadataHost, isPrivateAddress, isUnspecifiedAddress, localTarget, normalizeHost } from "../src/net.ts";
 
 interface BrowserOptions {
 	headed?: boolean;
@@ -93,6 +93,11 @@ interface BrowserOptions {
 	chromeFile?: string;
 	/** Set by pine with chromeFile: this conversation's browser is the owner's own whenever that one is there. */
 	chrome?: boolean;
+	/**
+	 * Set by pine, not by the owner: owner conversation in auto or bypass mode may attach to a
+	 * running local Electron app or Chromium browser via --remote-debugging-port (browser_attach).
+	 */
+	cdp?: boolean;
 	/**
 	 * Set by pine, not by the owner: a folder in pine's home for caching Playwright's `tools/list`
 	 * so idle sessions never spawn `@playwright/mcp` until a browser tool is called. Agents cannot write there.
@@ -163,11 +168,33 @@ export const CHROME_TOOLS = [
 	},
 	{
 		name: "browser_to_pine",
-		description: "Switch back from your owner's real browser (Pine in Chrome) to Pine's built-in Playwright browser (isolated, no personal logins). ALWAYS call this before browser_navigate for localhost, 127.0.0.1, dev servers, app debugging, and local MCP/preview services when currently in Pine in Chrome. Tabs you opened in your owner's browser are closed; their own tabs stay open.",
+		description: "Switch back from your owner's real browser (Pine in Chrome) or an attached CDP app (browser_attach) to Pine's built-in Playwright browser (isolated, no personal logins). ALWAYS call this before browser_navigate for localhost, 127.0.0.1, dev servers, app debugging, and local MCP/preview services when currently in Pine in Chrome. Tabs you opened in your owner's browser are closed; their own tabs and attached CDP apps stay open.",
 		inputSchema: { type: "object", properties: {} },
 	},
 ];
 const isChromeTool = (name: string) => CHROME_TOOLS.some((t) => t.name === name);
+/** pine's own: attach to a running local Electron app or Chromium browser over loopback CDP. */
+export const CDP_TOOLS = [
+	{
+		name: "browser_attach",
+		description:
+			"Attach to a running local Electron app or Chromium browser started with --remote-debugging-port (loopback only, e.g. port 9222 or http://127.0.0.1:9222). All browser_* tools then operate directly on that app's windows (with its real main process, preload, and IPC) without stealing focus. Call browser_to_pine to detach and return to pine's built-in browser while leaving the target app running.",
+		inputSchema: {
+			type: "object",
+			properties: {
+				endpoint: {
+					type: "string",
+					description: 'Loopback CDP address or port, e.g. "http://127.0.0.1:9222", "http://localhost:9222", "ws://127.0.0.1:9222/devtools/browser/...", or "9222".',
+				},
+				port: {
+					type: "integer",
+					description: "Loopback --remote-debugging-port number (1-65535), e.g. 9222. Alternative to endpoint.",
+				},
+			},
+		},
+	},
+];
+const isCdpTool = (name: string) => CDP_TOOLS.some((t) => t.name === name);
 /** What the agent is told when the owner's browser is not there. */
 export const NO_CHROME =
 	"Your owner's browser is not connected to pine. Tell them what it takes: pine's extension in Chrome, Brave or Edge (the Pine app sets it up under Settings > General, at Your own browser; in a terminal it is: pine chrome install), and that browser has to be running. Until then you work in pine's own browser.";
@@ -182,10 +209,12 @@ export const CORE_TOOLS = [
 	"browser_mouse_move_xy", "browser_mouse_click_xy", "browser_mouse_drag_xy", "browser_mouse_down", "browser_mouse_up", "browser_mouse_wheel", "browser_input",
 ];
 
-export function toolAllowed(name: string, o: Pick<BrowserOptions, "tools" | "block" | "window" | "caps" | "chromeFile">): boolean {
+export function toolAllowed(name: string, o: Pick<BrowserOptions, "tools" | "block" | "window" | "caps" | "chromeFile" | "cdp">): boolean {
 	if (ALWAYS_BLOCKED.includes(name) || (o.block ?? []).includes(name)) return false;
 	if (isWindowTool(name)) return o.window === true;
-	if (isChromeTool(name)) return o.window === true && typeof o.chromeFile === "string";
+	if (isCdpTool(name)) return o.window === true && o.cdp === true;
+	if (name === "browser_to_chrome") return o.window === true && typeof o.chromeFile === "string";
+	if (name === "browser_to_pine") return o.window === true && (typeof o.chromeFile === "string" || o.cdp === true);
 	if (UPLOAD_TOOLS.includes(name) && o.window !== true) return false;
 	if (STORAGE_TOOLS.test(name) && !hasCap(o.caps, "storage")) return false;
 	const tools = o.tools ?? "core";
@@ -579,7 +608,7 @@ const looksOnly = (params: any) => LOOKS.includes(String(params?.name)) || (para
 /** Calls that actively steer a page (takeover & input, not read-only lookups, waits, or closing). */
 export function isBrowserSteering(params: any): boolean {
 	const name = String(params?.name ?? "");
-	if (!name || looksOnly(params) || isWindowTool(name) || isChromeTool(name)) return false;
+	if (!name || looksOnly(params) || isWindowTool(name) || isChromeTool(name) || isCdpTool(name)) return false;
 	if (name === "browser_close" || name === "browser_wait_for") return false;
 	if (name === "browser_tabs" && params?.arguments?.action === "close") return false;
 	return true;
@@ -1090,8 +1119,10 @@ async function tryAttach(attachFile: string): Promise<boolean> {
 }
 
 export interface BrowserServer {
-	/** Starts Playwright's server, with a window or without, or on the Pine app's browser at `host`. */
-	launch(headed: boolean, host?: string): ChildProcess;
+	/** Starts Playwright's server, with a window or without, on the Pine app's browser at `host`, or attached to a loopback CDP endpoint `cdp`. */
+	launch(headed: boolean, host?: string, cdp?: string): ChildProcess;
+	/** Verify and resolve a loopback CDP target before spawning Playwright against it. */
+	probeCdp?(target: CdpTarget): Promise<{ endpoint: string; label: string }>;
 	/** One message for the client. */
 	send(msg: unknown): void;
 	/** A folder the browser may write into; a login is kept there for the moment of a restart. */
@@ -1200,6 +1231,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	let hosted: string | undefined = io.initialHost;
 	/** `hosted` is the owner's own browser (io.chrome), not the app's: a tab group there, with the owner's logins. */
 	let inChrome = Boolean(io.initialHost && io.initialChrome);
+	/** External local Electron/Chromium CDP endpoint attached via browser_attach (no guard proxy, no auto-close). */
+	let cdp: { endpoint: string; label: string; key: string } | undefined;
 	/** Pending owner navigation waiting for the page to commit, so polls keep showing the target URL and loading indicator. */
 	let navigating: { tab: number; url: string; from?: string; until: number } | undefined;
 	/** The browser is to be the owner's own whenever that one is there (the owner's setting, browser_to_chrome). */
@@ -1284,7 +1317,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			},
 		};
 	};
-	const filterTools = (raw: any[]) => [...raw.filter((t) => t.name !== BROWSER_INPUT.name).map(withNewWindow), BROWSER_INPUT, ...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o));
+	const filterTools = (raw: any[]) => [...raw.filter((t) => t.name !== BROWSER_INPUT.name).map(withNewWindow), BROWSER_INPUT, ...WINDOW_TOOLS, ...CHROME_TOOLS, ...CDP_TOOLS].filter((t) => toolAllowed(t.name, o));
 	// Never forward a caller's code or filename to Playwright's script runner. Only the
 	// checked plan crosses the private IPC channel, once, for the current guarded call.
 	let playing: { call: any; id: number; plan?: BrowserPlan } | undefined;
@@ -1298,7 +1331,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	};
 
 	const start = (): ChildProcess => {
-		const c = io.launch(headed, hosted);
+		const c = io.launch(headed, hosted, cdp?.endpoint);
 		c.on("message", (msg: any) => {
 			if (child !== c || !c.connected || !playing || playing.call !== inFlight || msg?.input !== playing.id) return;
 			c.send({ id: playing.id, plan: playing.plan, hosted: !!hosted }, () => {});
@@ -1318,11 +1351,27 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			if (recentExits.length >= 5) return io.ended();
 			// Keep this MCP server (and its view door) alive when Playwright or the app host drops:
 			// clear state immediately and let the next tool call or view.open() lazily spawn a fresh child.
+			const droppedCdp = cdp;
+			if (droppedCdp) cdp = undefined;
 			resetState();
-			if (inFlight && !inFlight.job && !starting && !isWindowTool(String(inFlight.params?.name)) && !isChromeTool(String(inFlight.params?.name))) {
+			if (inFlight && !inFlight.job && !starting && !isWindowTool(String(inFlight.params?.name)) && !isChromeTool(String(inFlight.params?.name)) && !isCdpTool(String(inFlight.params?.name))) {
 				const dropped = inFlight;
 				inFlight = undefined;
-				io.send({ jsonrpc: "2.0", id: dropped.id, result: { content: [{ type: "text", text: "The browser restarted unexpectedly. Try that step again." }], isError: true } });
+				io.send({
+					jsonrpc: "2.0",
+					id: dropped.id,
+					result: {
+						content: [
+							{
+								type: "text",
+								text: droppedCdp
+									? `The attached CDP app (${droppedCdp.label}) disconnected. Returned to pine's own browser; call browser_attach again once the app is running.`
+									: "The browser restarted unexpectedly. Try that step again.",
+							},
+						],
+						isError: true,
+					},
+				});
 			}
 			next();
 		});
@@ -1334,7 +1383,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	};
 	const boot = async (refreshHost: boolean, token?: { cancelled: boolean }): Promise<ChildProcess> => {
 		if (closing || token?.cancelled) throw new Error("the browser is closing");
-		if (refreshHost && (io.host || io.chrome)) {
+		if (refreshHost && !cdp && (io.host || io.chrome)) {
 			const chrome = wantChrome ? await io.chrome?.().catch(() => undefined) : undefined;
 			const want = chrome ?? (await io.host?.().catch(() => undefined));
 			if (closing || token?.cancelled) throw new Error("the browser is closing");
@@ -1528,14 +1577,22 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		if (inFlight.job) return void inFlight.job();
 		if (isWindowTool(String(inFlight.params?.name))) return void turn(inFlight);
 		if (isChromeTool(String(inFlight.params?.name))) return void place(inFlight);
+		if (isCdpTool(String(inFlight.params?.name))) return void attach(inFlight);
 		const current = inFlight;
+		if (cdp && current.params?.name === "browser_close") {
+			const was = cdp.label;
+			cdp = undefined;
+			resetState();
+			retireChild();
+			return void answered({ jsonrpc: "2.0", id: current.id, result: { content: [{ type: "text", text: `Detached from ${was} (left running) and returned to pine's own browser.` }] } }, current);
+		}
 		if (!child && !starting && current.params?.name === "browser_close") {
 			if (inChrome && hosted) void io.bye?.(hosted).catch(() => {});
 			return void answered({ jsonrpc: "2.0", id: current.id, result: { content: [{ type: "text", text: "No open page." }] } }, current);
 		}
 		const run = () => {
 			if (inFlight !== current) return;
-			if (headed || hosted || shared) return void guarded(current);
+			if (headed || hosted || shared || cdp) return void guarded(current);
 			forward(current);
 		};
 		if (!child || starting) {
@@ -1566,7 +1623,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		return fresh;
 	};
 	/** A call of the agent's that may close a tab or the browser, or start the browser anew. */
-	const ends = (msg: any) => !msg.job && (isWindowTool(String(msg.params?.name)) || isChromeTool(String(msg.params?.name)) || ["browser_close", "browser_tabs"].includes(String(msg.params?.name)));
+	const ends = (msg: any) => !msg.job && (isWindowTool(String(msg.params?.name)) || isChromeTool(String(msg.params?.name)) || isCdpTool(String(msg.params?.name)) || ["browser_close", "browser_tabs"].includes(String(msg.params?.name)));
 	let framing: Promise<Buffer | undefined> | undefined;
 	/** Something this server does itself (what the owner did, where the browser is): it waits its turn like a call of the agent's. */
 	const between = <T>(job: () => Promise<T>): Promise<T> =>
@@ -1588,16 +1645,18 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		next();
 	};
 
-	/** Ends the browser and starts it again, with a window or without, or as the app's (`host`). */
-	const restart = async (window: boolean, host: string | undefined) => {
+	/** Ends the browser and starts it again, with a window or without, as the app's (`host`), or attached to a loopback CDP app (`nextCdp`). */
+	const restart = async (window: boolean, host: string | undefined, nextCdp?: { endpoint: string; label: string; key: string }) => {
 		const old = child;
+		const leavingCdp = cdp !== undefined;
 		if (old) {
 			const gone = new Promise<void>((r) => {
 				if (old.exitCode !== null || old.signalCode !== null) return r();
 				old.once("exit", () => r());
 			});
 			retired.add(old);
-			await ask("tools/call", { name: "browser_close", arguments: {} }, 5000);
+			// Never send browser_close to an external CDP app: retiring the child closes only our CDP socket and leaves the target app untouched.
+			if (!leavingCdp) await ask("tools/call", { name: "browser_close", arguments: {} }, 5000);
 			if (child === old) child = undefined;
 			failOwn(old);
 			try {
@@ -1608,6 +1667,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		}
 		headed = window;
 		hosted = host;
+		cdp = nextCdp;
 		glowShown = false;
 		maskedGlow = false;
 		navigating = undefined;
@@ -1618,6 +1678,13 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	const turn = async (msg: any) => {
 		const show = msg.params.name === "browser_show";
 		const say = (text: string, isError = false) => answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) } }, msg);
+		if (cdp) {
+			return say(
+				show
+					? `The browser is attached over CDP to ${cdp.label} (${cdp.key}), not a pine browser window. Your owner can view it in that app's own window or in Pine's Browser panel. Call browser_to_pine to detach.`
+					: `The browser is attached over CDP to ${cdp.label} (${cdp.key}), not a pine window. Call browser_to_pine to detach and return to pine's own browser.`,
+			);
+		}
 		// The browser is a tab group in the owner's own browser: that is where they see it.
 		if (inChrome) {
 			if (!show) return say("The browser has no window of pine's. It is a tab group in your owner's own browser; browser_to_pine moves it back to pine's own browser.");
@@ -1738,7 +1805,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				}
 			}
 			// A closed browser is not asked: asking would open it again.
-			if ((!headed && !hosted) || closed) {
+			if ((!headed && !hosted && !cdp) || closed) {
 				seen = undefined;
 				shared = false;
 				if (closed && !waiting.length) retireChild();
@@ -1776,7 +1843,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		tabs: (tabs?.tabs ?? []).map((t) => ({ title: shown(t.title, 200), url: shown(t.url, 2000) })),
 		current: tabs?.current ?? 0,
 		window: headed,
-		scale: headed || hosted ? 1 : (io.scale ?? 1),
+		scale: headed || hosted || cdp ? 1 : (io.scale ?? 1),
 		...(hosted && !inChrome ? { hosted: true } : {}),
 		...(inChrome ? { own: true } : {}),
 		...(navigating && Date.now() < navigating.until ? { loading: true } : {}),
@@ -1855,7 +1922,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				if (!child || starting || inChrome || page === undefined || (inFlight !== undefined && ends(inFlight))) return undefined;
 				// In the device's pixels: the browser draws io.scale of them for a point (VIEW_SCALE). With a window,
 				// in the page's points, which ViewState.scale says.
-				const msg = await ask("tools/call", { name: "browser_take_screenshot", arguments: { type: "jpeg", filename: shot, scale: headed || hosted ? "css" : "device" } }, 10_000);
+				const msg = await ask("tools/call", { name: "browser_take_screenshot", arguments: { type: "jpeg", filename: shot, scale: headed || hosted || cdp ? "css" : "device" } }, 10_000);
 				// The file's path, /… or, on Windows, C:\….
 				const file = failure(msg) ? undefined : textOf(msg).match(/\]\(((?:\/|[A-Za-z]:[\\/])[^)\s#]+)\)/)?.[1];
 				if (!file) return undefined;
@@ -1869,8 +1936,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			})().finally(() => (framing = undefined))),
 		input: (given) =>
 			between(async () => {
-				// The app's own browser has the panel's size already: nothing is laid out for a picture.
-				const ops = cleanOps(given).filter((op) => !(hosted && op.do === "size"));
+				// The app's own browser and attached external CDP apps have their own window size: do not resize them from panel layout.
+				const ops = cleanOps(given).filter((op) => !((hosted || cdp) && op.do === "size"));
 				// In their own browser the owner's hand is on the page itself: none comes through a UI of pine's.
 				if (inChrome) return pack(lastTabs);
 				if (!child || page === undefined || !ops.length) return where();
@@ -1992,9 +2059,9 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	 * keeps its logins to itself and takes none: nothing is carried into it or out of it.
 	 */
 	const moveNow = async (host: string | undefined, toChrome: boolean, newWindow = false): Promise<boolean> => {
-		if (host === hosted && inChrome === (toChrome && host !== undefined) && child) return false;
-		const at = page;
-		const carry = !inChrome && !(toChrome && host !== undefined);
+		if (!cdp && host === hosted && inChrome === (toChrome && host !== undefined) && child) return false;
+		const at = cdp ? undefined : page;
+		const carry = !inChrome && !cdp && !(toChrome && host !== undefined);
 		const left = inChrome ? hosted : undefined;
 		const state = path.join(io.scratch, `state-${process.pid}-${Date.now()}.json`);
 		let openedNew = false;
@@ -2003,7 +2070,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			// The replacement starts with no page. Its navigation reply arrives before its tab list.
 			restoring = true;
 			resetState();
-			await restart(false, host);
+			await restart(false, host, undefined);
 			if (left) await io.bye?.(left).catch(() => {});
 			inChrome = toChrome && host !== undefined;
 			if (kept) await ask("tools/call", { name: "browser_set_storage_state", arguments: { filename: state } }, 10_000);
@@ -2036,6 +2103,45 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	/** Between two calls, like anything this server does itself. */
 	const move = (host: string | undefined, toChrome: boolean) => between(() => moveNow(host, toChrome));
 
+	/** browser_attach: connect directly to a running local Electron app or Chromium browser over loopback CDP. */
+	const attach = async (msg: any) => {
+		const say = (text: string, isError = false) => answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) } }, msg);
+		const parsed = cdpTarget(msg.params?.arguments ?? {});
+		if (!parsed.ok) return say(parsed.error, true);
+		try {
+			const probed = io.probeCdp ? await io.probeCdp(parsed.target) : { endpoint: parsed.target.url, label: parsed.target.key };
+			const nextCdp = { endpoint: probed.endpoint, label: probed.label, key: parsed.target.key };
+			if (cdp && cdp.endpoint === nextCdp.endpoint && child) {
+				const tabs = await tabsNow(15_000).catch(() => undefined);
+				if (tabs) seen = tabs;
+				const list = (tabs?.tabs ?? []).map((t, i) => `- [${i}]${i === tabs?.current ? " (active)" : ""} ${shown(t.title, 120) || "a page"} (${shown(t.url, 300)})`).join("\n");
+				return say(`Already attached over CDP to ${cdp.label} (${cdp.key}).${list ? `\nOpen windows/tabs:\n${list}` : ""}\nCall browser_to_pine to detach and return to pine's own browser.`);
+			}
+			const leftChrome = inChrome ? hosted : undefined;
+			wantChrome = false;
+			inChrome = false;
+			resetState();
+			try {
+				await restart(false, undefined, nextCdp);
+			} catch (e) {
+				cdp = undefined;
+				throw e;
+			}
+			if (leftChrome) await io.bye?.(leftChrome).catch(() => {});
+			const tabs = await tabsNow(15_000).catch(() => undefined);
+			seen = tabs;
+			const front = tabs?.tabs[tabs.current];
+			if (front?.url && front.url !== "about:blank") page = front.url;
+			else if (tabs?.tabs.length) page = front?.url || "about:blank";
+			const list = (tabs?.tabs ?? []).map((t, i) => `- [${i}]${i === tabs?.current ? " (active)" : ""} ${shown(t.title, 120) || "a page"} (${shown(t.url, 300)})`).join("\n");
+			return say(
+				`Attached over CDP to ${nextCdp.label} (${nextCdp.key}). All browser_* tools now operate directly on this app's windows without stealing focus.${list ? `\nOpen windows/tabs:\n${list}\nUse browser_tabs to switch windows/tabs, or browser_snapshot to inspect the active one.` : "\nNo open pages reported yet; call browser_tabs or browser_snapshot once a window is ready."}\nCall browser_to_pine to detach and return to pine's built-in browser (the target app will stay running).`,
+			);
+		} catch (e) {
+			return say(`Could not attach to CDP at ${parsed.target.key}: ${e instanceof Error ? e.message : String(e)}`, true);
+		}
+	};
+
 	/** browser_to_chrome and browser_to_pine: the agent moves its browser, because the owner asked or a site refused. */
 	const place = async (msg: any) => {
 		const to = msg.params.name === "browser_to_chrome";
@@ -2043,6 +2149,16 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		try {
 			if (!to) {
 				wantChrome = false;
+				if (cdp) {
+					const was = cdp.label;
+					const nextHost = await io.host?.().catch(() => undefined);
+					cdp = undefined;
+					hosted = nextHost;
+					inChrome = false;
+					resetState();
+					retireChild();
+					return say(`Detached from ${was} (left running) and switched back to pine's own browser.`);
+				}
 				if (!inChrome) return say("The browser is pine's own already.");
 				const nextHost = await io.host?.();
 				const liveChrome = await chromeLive();
@@ -2065,7 +2181,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			wantChrome = true;
 			let openedNew = false;
 			try {
-				if (!inChrome || hosted !== at) openedNew = await moveNow(at, true, newWindow);
+				if (cdp || !inChrome || hosted !== at) openedNew = await moveNow(at, true, newWindow);
 				else await ensureChild(false);
 				if (newWindow && !openedNew) {
 					await io.chromeNewWindow?.(at, true).catch(() => {});
@@ -2093,7 +2209,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	if (io.host || io.chrome) {
 		let moving = false;
 		const look = async () => {
-			if (moving || closing) return;
+			if (moving || closing || cdp) return;
 			const chrome = wantChrome ? await io.chrome?.().catch(() => undefined) : undefined;
 			const want = chrome ?? (await io.host?.().catch(() => undefined));
 			if (closing || want === hosted) return;
@@ -2272,6 +2388,94 @@ export async function appBrowser(file: string): Promise<string | undefined> {
 	return answers ? url : undefined;
 }
 
+/** Extract any loopback port recorded in a Pine host/view metadata file so CDP attach never targets Pine itself. */
+function readFilePorts(file?: string): number[] {
+	if (!file) return [];
+	try {
+		const said = JSON.parse(fs.readFileSync(file, "utf8"));
+		const ports: number[] = [];
+		if (typeof said?.url === "string") {
+			const p = Number(URL.parse(said.url)?.port);
+			if (Number.isInteger(p) && p > 0) ports.push(p);
+		}
+		for (const key of ["port", "mcpPort"] as const) {
+			const p = Number(said?.[key]);
+			if (Number.isInteger(p) && p > 0) ports.push(p);
+		}
+		return ports;
+	} catch {
+		return [];
+	}
+}
+
+const tcpOpen = (host: string, port: number, timeoutMs = 2_500): Promise<boolean> =>
+	new Promise<boolean>((resolve) => {
+		const socket = net.connect(port, host);
+		const done = (yes: boolean) => (socket.destroy(), resolve(yes));
+		socket.setTimeout(timeoutMs, () => done(false));
+		socket.once("connect", () => done(true));
+		socket.once("error", () => done(false));
+	});
+
+/**
+ * Verify a loopback CDP target before spawning Playwright against it:
+ * refuses Pine-owned ports, avoids DNS rebinding by probing literal loopback IPs only,
+ * validates `/json/version` and its `webSocketDebuggerUrl` (loopback, same port, `/devtools/`),
+ * and returns a pinned WebSocket URL plus a human-readable browser/app label.
+ */
+export async function probeCdpEndpoint(
+	target: CdpTarget,
+	blockedPorts?: () => number[],
+	fetcher: typeof fetch = fetch,
+	tcpProbe: (host: string, port: number) => Promise<boolean> = tcpOpen,
+): Promise<{ endpoint: string; label: string }> {
+	const blocked = new Set((blockedPorts?.() ?? []).filter((p) => Number.isInteger(p) && p > 0));
+	if (blocked.has(target.port)) {
+		throw new Error(`port ${target.port} belongs to pine itself and cannot be attached over CDP`);
+	}
+	const candidates = net.isIP(target.host) ? [target.host] : ["127.0.0.1", "::1"];
+	if (target.ws) {
+		for (const ip of candidates) {
+			if (!(await tcpProbe(ip, target.port))) continue;
+			let label = target.key;
+			try {
+				const res = await fetcher(`http://${hostPort(ip, target.port)}/json/version`, { redirect: "error", signal: AbortSignal.timeout(1_500) });
+				if (res.ok) {
+					const data = (await res.json().catch(() => undefined)) as { Browser?: unknown } | undefined;
+					if (typeof data?.Browser === "string" && data.Browser.trim()) label = data.Browser.trim().slice(0, 80);
+				}
+			} catch {}
+			return { endpoint: `ws://${hostPort(ip, target.port)}${target.pathname}`, label };
+		}
+		throw new Error(`nothing answered on ${target.key}. Make sure the app or browser was launched with --remote-debugging-port=${target.port}.`);
+	}
+	let lastError: string | undefined;
+	for (const ip of candidates) {
+		let res: Response;
+		try {
+			res = await fetcher(`http://${hostPort(ip, target.port)}/json/version`, { redirect: "error", signal: AbortSignal.timeout(3_000) });
+		} catch (e) {
+			lastError = e instanceof Error ? e.message : String(e);
+			continue;
+		}
+		if (!res.ok) {
+			await res.body?.cancel().catch(() => {});
+			throw new Error(`${target.key}/json/version returned HTTP ${res.status} (not a CDP debugging port). Launch the app with --remote-debugging-port=${target.port}.`);
+		}
+		const data = (await res.json().catch(() => undefined)) as { webSocketDebuggerUrl?: unknown; Browser?: unknown } | undefined;
+		if (!data || typeof data.webSocketDebuggerUrl !== "string") {
+			throw new Error(`${target.key}/json/version did not return webSocketDebuggerUrl (not a CDP debugging port).`);
+		}
+		const wsParsed = cdpTarget(data.webSocketDebuggerUrl);
+		if (!wsParsed.ok || !wsParsed.target.ws || wsParsed.target.port !== target.port) {
+			throw new Error(`${target.key}/json/version returned an unsafe webSocketDebuggerUrl ("${data.webSocketDebuggerUrl.slice(0, 120)}").`);
+		}
+		const label = typeof data.Browser === "string" && data.Browser.trim() ? data.Browser.trim().slice(0, 80) : target.key;
+		return { endpoint: `ws://${hostPort(ip, target.port)}${wsParsed.target.pathname}`, label };
+	}
+	throw new Error(`nothing answered on ${target.key}${lastError ? ` (${lastError})` : ""}. Make sure the app or browser was launched with --remote-debugging-port=${target.port}.`);
+}
+
 /**
  * Loopback hook that copies completed Pine-in-Chrome downloads from the owner's Downloads folder into
  * Playwright's `cdpDownloads` folder. Runs inside `mcp/browser.ts` (pine's process) rather than
@@ -2378,7 +2582,7 @@ if (import.meta.main) {
 	const scale = o.viewFile && o.window ? VIEW_SCALE : 1;
 	const dense = path.join(scratch, "pine-browser-dense.json");
 	fs.writeFileSync(dense, JSON.stringify({ browser: { launchOptions: { args: NO_WAY_AROUND }, contextOptions: { deviceScaleFactor: scale } } }));
-	const args = (headed: boolean, host?: string) => [
+	const args = (headed: boolean, host?: string, cdpEndpoint?: string) => [
 		cli,
 		"--config", headed ? sealed : dense,
 		"--init-page", path.join(import.meta.dirname, `browser-player${path.extname(import.meta.filename)}`),
@@ -2391,8 +2595,12 @@ if (import.meta.main) {
 		"--image-responses", o.images === false ? "omit" : "allow",
 		"--caps", caps,
 		...(o.extraArgs ?? []),
-		// The app's browser or Pine in Chrome: pass the guard proxy port and Playwright's CDP downloads folder.
-		...(host ? ["--cdp-endpoint", `${host}/${encodeURIComponent(o.room!)}?proxy=${proxy.port}&downloads=${encodeURIComponent(cdpDownloads)}${dlHook ? `&dlHook=${encodeURIComponent(dlHook.url)}` : ""}`] : own(headed)),
+		// Attached local CDP app, or the app's browser / Pine in Chrome (with guard proxy port and downloads folder).
+		...(cdpEndpoint
+			? ["--cdp-endpoint", cdpEndpoint]
+			: host
+				? ["--cdp-endpoint", `${host}/${encodeURIComponent(o.room!)}?proxy=${proxy.port}&downloads=${encodeURIComponent(cdpDownloads)}${dlHook ? `&dlHook=${encodeURIComponent(dlHook.url)}` : ""}`]
+				: own(headed)),
 	];
 	const own = (headed: boolean) => [
 		"--proxy-server", `http://127.0.0.1:${proxy.port}`,
@@ -2428,8 +2636,21 @@ if (import.meta.main) {
 	const chromeFn = o.chromeFile && o.room && o.window && o.viewFile ? () => appBrowser(o.chromeFile!) : undefined;
 	const initialChrome = o.chrome === true && chromeFn ? await chromeFn() : undefined;
 	const initialHost = initialChrome ?? (hostFn ? await hostFn() : undefined);
+	const blockedCdpPorts = () => {
+		const dlPort = dlHook ? Number(URL.parse(dlHook.url)?.port) : 0;
+		return [
+			...(typeof o.controlPort === "number" && o.controlPort > 0 ? [o.controlPort] : []),
+			proxy.port,
+			...(dlPort > 0 ? [dlPort] : []),
+			...(mcpDoor?.port ? [mcpDoor.port] : []),
+			...readFilePorts(o.hostFile),
+			...readFilePorts(o.chromeFile),
+			...readFilePorts(o.viewFile),
+		];
+	};
 	const server = relay(o, {
-		launch: (headed, host) => spawn(process.execPath, args(headed, host), { cwd: scratch, stdio: ["pipe", "pipe", "inherit", "ipc"] }),
+		launch: (headed, host, cdpEndpoint) => spawn(process.execPath, args(headed, host, cdpEndpoint), { cwd: scratch, stdio: ["pipe", "pipe", "inherit", "ipc"] }),
+		probeCdp: (target) => probeCdpEndpoint(target, blockedCdpPorts),
 		send: (msg) => sendOut(msg),
 		scratch,
 		refused: proxy.refused,

@@ -7,7 +7,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { ALWAYS_BLOCKED, NO_CHROME, ASK_HINT, PRIVATE_DNS_HINT, cleanOps, collectDownloads, CORE_TOOLS, inlineFiles, isBrowserSteering, readToolsCache, relay, startGuardProxy, startMcpDoor, startViewDoor, toolAllowed, UPLOAD_TOOLS, vet, webAddress, writeToolsCache } from "../mcp/browser.ts";
+import { ALWAYS_BLOCKED, NO_CHROME, ASK_HINT, PRIVATE_DNS_HINT, cleanOps, collectDownloads, CORE_TOOLS, inlineFiles, isBrowserSteering, probeCdpEndpoint, readToolsCache, relay, startGuardProxy, startMcpDoor, startViewDoor, toolAllowed, UPLOAD_TOOLS, vet, webAddress, writeToolsCache } from "../mcp/browser.ts";
+import { cdpTarget } from "../src/net.ts";
 import { matchDownloadedFile, matchesDownloadName } from "../mcp/chrome.ts";
 import { classify } from "../src/actions.ts";
 import { browserSession } from "../src/agents.ts";
@@ -697,8 +698,8 @@ async function fakeBrowser(t: { after(fn: () => void | Promise<void>): void }, o
 	const refused: string[] = [];
 	if (typeof o.initialHost === "string" && o.app) fs.writeFileSync(path.join(scratch, "app"), o.initialHost);
 	const server = relay(o as any, {
-		launch: (headed, host) => {
-			const child = spawn(process.execPath, [script, host ? (host.includes("chrome") ? "chrome" : "hosted") : headed ? "headed" : "hidden", log, ...flags], { stdio: ["pipe", "pipe", "inherit"] });
+		launch: (headed, host, cdp) => {
+			const child = spawn(process.execPath, [script, cdp ? `cdp:${cdp}` : host ? (host.includes("chrome") ? "chrome" : "hosted") : headed ? "headed" : "hidden", log, ...flags], { stdio: ["pipe", "pipe", "inherit"] });
 			child.stdin?.on("error", () => {});
 			child.stdout?.on("error", () => {});
 			child.on("error", () => {});
@@ -706,6 +707,7 @@ async function fakeBrowser(t: { after(fn: () => void | Promise<void>): void }, o
 			child.once("close", () => void children.delete(child));
 			return child;
 		},
+		...(typeof o.probeCdp === "function" ? { probeCdp: o.probeCdp as any } : {}),
 		send: (msg: any) => void got.set(msg.id, msg),
 		scratch,
 		refused,
@@ -851,9 +853,11 @@ test("browser: the bundled server is configured like the others and does not tai
 	assert.ok(pi.args[0].endsWith(path.join("mcp", "browser.ts")));
 	assert.deepEqual(JSON.parse(pi.env.PINE_MCP_OPTIONS), { headed: true });
 	// What pine adds for a conversation wins over the options: a run started from outside gets no window and no local addresses.
-	const set = { ...server, options: { window: true, localFile: "/tmp/anything", cacheDir: "/tmp/poison", controlPort: 9999 } };
-	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: false, localFile: null, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null, downloadDir: null, controlPort: null });
-	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: true, localFile: "/home/allowed.json", viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null, downloadDir: null, controlPort: null });
+	const set = { ...server, options: { window: true, cdp: true, localFile: "/tmp/anything", cacheDir: "/tmp/poison", controlPort: 9999 } };
+	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: false, localFile: null, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cdp: false, cacheDir: null, downloadDir: null, controlPort: null });
+	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: true, localFile: "/home/allowed.json", viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cdp: false, cacheDir: null, downloadDir: null, controlPort: null });
+	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true)) as any).env.PINE_MCP_OPTIONS).cdp, true);
+	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true)) as any).env.PINE_MCP_OPTIONS).cdp, false);
 	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, undefined, undefined, 8420)) as any).env.PINE_MCP_OPTIONS).controlPort, 8420);
 	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, undefined, undefined, 8420)) as any).env.PINE_MCP_OPTIONS).controlPort, 8420);
 	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, undefined, "/home/data/downloads/main")) as any).env.PINE_MCP_OPTIONS).downloadDir, "/home/data/downloads/main");
@@ -1760,4 +1764,80 @@ test("browser view: draft chats wake a standby browser without creating sessions
 	assert.ok(!fs.existsSync(localFile("main", "draft2")), "draft browser-local removed on discard");
 	assert.equal(h.pine.agents.designOf("main", "draft2").selection, undefined, "draft inspect selection cleared on discard");
 	assert.ok(!fs.existsSync(sessionDir("main", "draft2")), "no sessions/<key> left after discard");
+});
+
+test("browser_attach: gates tool registration, validates probeCdpEndpoint boundaries, and detaches without closing the external app or leaking cookies", async (t) => {
+	// Registration boundary: only owner conversations with cdp: true get browser_attach; browser_to_pine pairs with it.
+	assert.equal(toolAllowed("browser_attach", { window: true, cdp: true }), true);
+	assert.equal(toolAllowed("browser_attach", { window: true }), false);
+	assert.equal(toolAllowed("browser_attach", { cdp: true }), false);
+	assert.equal(toolAllowed("browser_attach", { tools: "all" }), false);
+	assert.equal(toolAllowed("browser_attach", { window: true, cdp: true, block: ["browser_attach"] }), false);
+	assert.equal(toolAllowed("browser_to_pine", { window: true, cdp: true }), true);
+	assert.equal(isBrowserSteering({ name: "browser_attach" }), false);
+
+	// probeCdpEndpoint refuses Pine's own ports and unsafe webSocketDebuggerUrl redirects, and pins literal loopback IPs.
+	const target9222 = cdpTarget({ endpoint: "http://localhost:9222" });
+	assert.equal(target9222.ok, true);
+	if (!target9222.ok) throw new Error("unreachable");
+	await assert.rejects(() => probeCdpEndpoint(target9222.target, () => [9222]), /belongs to pine itself/);
+	await assert.rejects(
+		() =>
+			probeCdpEndpoint(
+				target9222.target,
+				() => [],
+				(async () => new Response(JSON.stringify({ webSocketDebuggerUrl: "ws://192.168.1.10:9222/devtools/browser/x" }), { status: 200 })) as any,
+			),
+		/unsafe webSocketDebuggerUrl/,
+	);
+	await assert.rejects(
+		() =>
+			probeCdpEndpoint(
+				target9222.target,
+				() => [],
+				(async () => new Response(JSON.stringify({ webSocketDebuggerUrl: "ws://127.0.0.1:9999/devtools/browser/x" }), { status: 200 })) as any,
+			),
+		/unsafe webSocketDebuggerUrl/,
+	);
+	const probed = await probeCdpEndpoint(
+		target9222.target,
+		() => [7777],
+		(async (u: unknown) => {
+			assert.equal(String(u), "http://127.0.0.1:9222/json/version");
+			return new Response(JSON.stringify({ Browser: "Electron/35.0.0", webSocketDebuggerUrl: "ws://localhost:9222/devtools/browser/abc" }), { status: 200 });
+		}) as any,
+	);
+	assert.deepEqual(probed, { endpoint: "ws://127.0.0.1:9222/devtools/browser/abc", label: "Electron/35.0.0" });
+
+	// Relay attach/detach contract: no cookie carryover, no browser_close sent to the attached app, and panel size ops filtered.
+	const b = await fakeBrowser(t, {
+		window: true,
+		cdp: true,
+		tools: [...CORE_TOOLS, "login"],
+		probeCdp: async (target: { port: number }) => ({ endpoint: `ws://127.0.0.1:${target.port}/devtools/browser/e1`, label: "Electron/35.0.0" }),
+	});
+	await b.call("browser_navigate", { url: "https://shop.example/account" });
+	await b.call("login");
+	const bad = await b.call("browser_attach", { endpoint: "http://192.168.1.5:9222" });
+	assert.equal(bad.failed, true);
+	assert.match(bad.text, /only loopback/);
+
+	const attached = await b.call("browser_attach", { port: 9222 });
+	assert.equal(attached.failed, false, attached.text);
+	assert.match(attached.text, /Attached over CDP to Electron\/35\.0\.0 \(127\.0\.0\.1:9222\)/);
+	assert.ok(!b.raw().some((l) => l.includes("storage_state")), "never carries cookies/storage into attached CDP app");
+	assert.match((await b.call("browser_snapshot")).text, /window: cdp:ws:\/\/127\.0\.0\.1:9222\/devtools\/browser\/e1/);
+
+	// Panel resize ops must not resize an external Electron window.
+	const beforeSize = b.raw().length;
+	await b.view.input([{ do: "size", width: 400, height: 300 }]);
+	assert.ok(!b.raw().slice(beforeSize).some((l) => l.includes("run_code")), "size op ignored while attached over CDP");
+
+	// Detaching via browser_to_pine (or browser_close) must never send browser_close to the external CDP app.
+	const beforeDetach = b.log().length;
+	const detached = await b.call("browser_to_pine");
+	assert.equal(detached.failed, false, detached.text);
+	assert.match(detached.text, /Detached from Electron\/35\.0\.0 \(left running\)/);
+	assert.ok(!b.log().slice(beforeDetach).includes("browser_close"), "never calls browser_close on external CDP app");
+	assert.match((await b.call("browser_snapshot")).text, /window: hidden/);
 });
