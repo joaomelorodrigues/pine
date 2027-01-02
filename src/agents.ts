@@ -254,8 +254,10 @@ export function continuationPrompt(lastMsg: any, opts?: { omitted?: boolean }): 
 	}
 
 	if (lastMsg.stopReason === "stop") {
-		// Some servers dump an unclosed <think> stream verbatim into content on stop/EOS.
-		if (thinkingText.length >= 200 && replyText === thinkingText) {
+		// Model ended inside internal reasoning without producing a tool call or reply
+		// (either empty content alongside a thinking block, or a server dumping an
+		// unclosed <think> stream verbatim into content on stop/EOS).
+		if ((!replyText && thinkingText.length > 0) || (thinkingText.length >= 200 && replyText === thinkingText)) {
 			return "<pine-note>\nYour previous turn ended inside internal reasoning without producing a final reply or tool call. Keep your reasoning brief and take one concrete tool call or give your final answer now.\n</pine-note>";
 		}
 		// Malformed/truncated XML tool call leaked into text without any parsed toolCall.
